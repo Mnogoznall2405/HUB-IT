@@ -66,9 +66,10 @@ export function useNavUnreadCounts(): NavUnreadCounts {
     mountedRef.current = true;
     void load();
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-    // Realtime bursts (busy chats, mass task updates) collapse into one refresh.
+    // HubBottomNav stays mounted when hidden. Share one forced refresh across
+    // reconnects and Hub events for both navigation and the launcher badge.
     const scheduleRefresh = () => {
-      if (refreshTimer) return;
+      if (offlineMode || refreshTimer !== null) return;
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
         lastLoadAt = Date.now();
@@ -79,7 +80,7 @@ export function useNavUnreadCounts(): NavUnreadCounts {
     const timer = setInterval(() => {
       // JS timers keep firing while the app is backgrounded on Android: the
       // poll must not burn battery/data when nothing can render the result.
-      if (AppState.currentState !== 'active' || offlineMode) return;
+      if (AppState.currentState !== 'active' || offlineMode || refreshTimer !== null) return;
       const realtimeUp = chatSocket.getStatus() === 'connected' && hubRealtimeSocket.getStatus() === 'connected';
       if (realtimeUp && Date.now() - lastLoadAt < HUB_POLL_CONNECTED_INTERVAL_MS - 1_000) return;
       lastLoadAt = Date.now();
@@ -105,7 +106,7 @@ export function useNavUnreadCounts(): NavUnreadCounts {
         return next;
       });
     });
-    const offHubConnected = hubRealtimeSocket.on('hub.realtime.connected', () => { void load(); });
+    const offHubConnected = hubRealtimeSocket.on('hub.realtime.connected', scheduleRefresh);
     const offHubNotification = hubRealtimeSocket.on('hub.notification.created', scheduleRefresh);
     const offHubTasks = hubRealtimeSocket.onTaskChanged(scheduleRefresh);
     const offHubMail = hubRealtimeSocket.onMailChanged(scheduleRefresh);
@@ -124,7 +125,7 @@ export function useNavUnreadCounts(): NavUnreadCounts {
     return () => {
       mountedRef.current = false;
       clearInterval(timer);
-      if (refreshTimer) clearTimeout(refreshTimer);
+      if (refreshTimer !== null) clearTimeout(refreshTimer);
       offUnreadSummary();
       offHubConnected();
       offHubNotification();

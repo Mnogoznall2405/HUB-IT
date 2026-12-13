@@ -3,7 +3,7 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Print from 'expo-print';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import {
   getCurrentDatabase,
   getEquipment,
@@ -42,7 +42,7 @@ import { findNativeEquipmentCatalogItem, patchNativeEquipmentCatalogItem } from 
 import { chatKeyboardAvoidingProps } from '../../chat/chatKeyboard';
 import { openExternalUrl } from '../../addressBook/messengerLinks';
 import { NativeActionSheetDivider, NativeActionSheetItem, NativeEquipmentActionBar } from '../../components/database/NativeEquipmentActionBar';
-import { NativeCopyableField, copyIconHitSlop, copyNativeFieldValue } from '../../components/database/NativeCopyableField';
+import { NativeCopyableField, copyNativeFieldValue } from '../../components/database/NativeCopyableField';
 import { NativeEquipmentActCard } from '../../components/database/NativeEquipmentActCard';
 import { NativeEquipmentActions, type NativeEquipmentActionsHandle } from '../../components/database/NativeEquipmentActions';
 import { NativeEquipmentOptionPicker, type NativeEquipmentPickerOption } from '../../components/database/NativeEquipmentOptionPicker';
@@ -73,7 +73,11 @@ import {
 import { nativeEquipmentDestination } from '../../database/nativeDatabaseFeature';
 import { buildNativeEquipmentQrPrintHtml } from '../../database/nativeEquipmentQrPrint';
 import {
+  findSavedEquipmentResult,
+  matchesEquipmentDetail,
+  matchesEquipmentRecord,
   nativeEquipmentSnapshotKey,
+  readSavedEquipmentList,
   updateNativeEquipmentDetailSnapshot,
   type NativeDatabaseBootstrapSnapshot,
   type NativeEquipmentDetailSnapshot,
@@ -88,6 +92,12 @@ import {
   AccountSectionCard,
 } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
+
+// Display-only wrapping: long unbroken serial/token runs get zero-width break
+// opportunities every 8 chars; clipboard and accessibility keep the raw value.
+function breakLongTokens(value: string): string {
+  return String(value || '').replace(/[^\s\u200b-]{8}(?=[^\s\u200b-])/gu, '$&\u200b');
+}
 
 function first(value: string | string[] | undefined): string {
   return String(Array.isArray(value) ? value[0] : value || '').trim();
@@ -106,20 +116,22 @@ function statusToneColor(tone: EquipmentStatusTone, tokens: ReturnType<typeof us
 }
 
 export function NativeEquipmentDetailScreen() {
-  const params = useLocalSearchParams<{ invNo?: string | string[]; databaseId?: string | string[] }>();
+  const params = useLocalSearchParams<{ invNo?: string | string[]; databaseId?: string | string[]; fromLocalSearch?: string | string[] }>();
   const { user, hasPermission } = useAuth();
-  return <EquipmentDetailContent key={JSON.stringify([user?.id, first(params.invNo), first(params.databaseId), hasPermission('database.read')])} />;
+  return <EquipmentDetailContent key={JSON.stringify([user?.id, first(params.invNo), first(params.databaseId), first(params.fromLocalSearch), hasPermission('database.read')])} />;
 }
 
 function EquipmentDetailContent() {
   const params = useLocalSearchParams<{
     invNo?: string | string[];
     databaseId?: string | string[];
+    fromLocalSearch?: string | string[];
     tab?: string | string[];
   }>();
   const invNo = first(params.invNo);
   const requestedDatabaseId = first(params.databaseId);
-  const { user, hasPermission, offlineMode } = useAuth();
+  const fromLocalSearch = first(params.fromLocalSearch) === '1';
+  const { user, hasPermission, offlineMode, checkServerNow } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
   const allowed = hasPermission('database.read');
@@ -175,12 +187,36 @@ function EquipmentDetailContent() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [qrPrinting, setQrPrinting] = useState(false);
   const [photosReloadKey, setPhotosReloadKey] = useState(0);
+  const [detailSource, setDetailSource] = useState<'detail' | 'list' | null>(null);
+  const [checkBusy, setCheckBusy] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const checkingRef = useRef(false);
   const actionsRef = useRef<NativeEquipmentActionsHandle>(null);
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width / Math.max(fontScale, 1) < 360;
 
-  const applyCachedDetail = useCallback((snapshot: NativeEquipmentDetailSnapshot) => {
+  const checkConnection = useCallback(async () => {
+    if (checkingRef.current) return;
+    checkingRef.current = true;
+    setCheckBusy(true);
+    try {
+      const online = await checkServerNow();
+      setCheckFailed(!online);
+    } catch {
+      setCheckFailed(true);
+    } finally {
+      checkingRef.current = false;
+      setCheckBusy(false);
+    }
+  }, [checkServerNow]);
+  useEffect(() => { if (!offlineMode) setCheckFailed(false); }, [offlineMode]);
+
+  const applyCachedDetail = useCallback((snapshot: NativeEquipmentDetailSnapshot, keepEquipment = false) => {
     setDatabaseId(snapshot.databaseId);
-    equipmentRef.current = snapshot.equipment;
-    setEquipment(snapshot.equipment);
+    if (!(keepEquipment && equipmentRef.current)) {
+      equipmentRef.current = snapshot.equipment;
+      setEquipment(snapshot.equipment);
+    }
     setActs(snapshot.acts || []);
     setHistory(snapshot.history || []);
     setWorkHistory(snapshot.workHistory || []);
@@ -193,9 +229,10 @@ function EquipmentDetailContent() {
     const current = await getCurrentDatabase();
     if (!requestedDatabaseId || current.id === requestedDatabaseId) return current.id;
     if (current.locked) throw new Error(`Для пользователя закреплена база ${current.name}`);
+    if (fromLocalSearch) throw new Error('Текущая база изменилась. Повторите поиск.');
     const switched = await switchDatabase(requestedDatabaseId);
     return switched.id;
-  }, [requestedDatabaseId]);
+  }, [fromLocalSearch, requestedDatabaseId]);
 
   const loadEquipment = useCallback(async (refresh = false) => {
     const lease = ++requestRef.current;
@@ -211,7 +248,7 @@ function EquipmentDetailContent() {
     let cached: NativeEquipmentDetailSnapshot | null = null;
     let cachedDatabaseId = requestedDatabaseId;
     if (!cachedDatabaseId && userId) {
-      const bootstrap = await readNativeSnapshot<NativeDatabaseBootstrapSnapshot>('database-bootstrap', userId);
+      const bootstrap = await readNativeSnapshot<NativeDatabaseBootstrapSnapshot>('database-bootstrap', userId).catch(() => null);
       if (!current()) return;
       cachedDatabaseId = bootstrap?.data.currentDatabase.id || '';
     }
@@ -220,17 +257,28 @@ function EquipmentDetailContent() {
         'database-item-details',
         userId,
         nativeEquipmentSnapshotKey(cachedDatabaseId, invNo),
-      );
+      ).catch(() => null);
       if (!current()) return;
-      if (snapshot) {
+      if (snapshot && matchesEquipmentDetail(snapshot.data, cachedDatabaseId, invNo)) {
         cached = snapshot.data;
         appliedDetailSnapshotRef.current = `${nativeEquipmentSnapshotKey(cachedDatabaseId, invNo)}@${snapshot.savedAt}`;
+        setDetailSource('detail');
         applyCachedDetail(snapshot.data);
         setLoading(false);
       }
       if (!cached) {
-        const catalogItem = await findNativeEquipmentCatalogItem(userId, cachedDatabaseId, invNo);
+        let catalogItem = await findNativeEquipmentCatalogItem(userId, cachedDatabaseId, invNo).catch(() => null);
         if (!current()) return;
+        if (!matchesEquipmentRecord(catalogItem ?? undefined, cachedDatabaseId, invNo)) catalogItem = null;
+        if (!catalogItem && (offlineMode || fromLocalSearch)) {
+          const list = await readSavedEquipmentList(userId, cachedDatabaseId).catch(() => null);
+          if (!current()) return;
+          catalogItem = list?.equipment.find((item) => matchesEquipmentRecord(item, cachedDatabaseId, invNo)) ?? null;
+        }
+        if (!catalogItem && offlineMode) {
+          catalogItem = await findSavedEquipmentResult(userId, cachedDatabaseId, invNo).catch(() => null);
+          if (!current()) return;
+        }
         if (catalogItem) {
           cached = {
             databaseId: cachedDatabaseId,
@@ -241,6 +289,7 @@ function EquipmentDetailContent() {
             unavailableWorkKinds: [],
             loadedTabs: [],
           };
+          setDetailSource('list');
           applyCachedDetail(cached);
           setLoading(false);
         }
@@ -258,6 +307,7 @@ function EquipmentDetailContent() {
       const result = await getEquipment(invNo, activeDatabaseId);
       if (!current()) return;
       setDatabaseId(activeDatabaseId);
+      setDetailSource('detail');
       equipmentRef.current = result;
       setEquipment(result);
       void touchRecentEquipmentCard(invNo, result, 'view', activeDatabaseId).catch(() => undefined);
@@ -267,12 +317,13 @@ function EquipmentDetailContent() {
         void patchNativeEquipmentCatalogItem(userId, activeDatabaseId, result).catch(() => undefined);
         const snapshotKey = nativeEquipmentSnapshotKey(activeDatabaseId, invNo);
         await queueDetailSnapshotWrite(async () => {
-          const latest = (await readNativeEntitySnapshot<NativeEquipmentDetailSnapshot>(
+          const storedLatest = (await readNativeEntitySnapshot<NativeEquipmentDetailSnapshot>(
             'database-item-details',
             userId,
             snapshotKey,
           ))?.data;
           if (!current()) return;
+          const latest = matchesEquipmentDetail(storedLatest, activeDatabaseId, invNo) ? storedLatest : null;
           const preserved = latest || cached;
           await writeNativeEntitySnapshot<NativeEquipmentDetailSnapshot>(
             'database-item-details',
@@ -298,7 +349,7 @@ function EquipmentDetailContent() {
     } finally {
       if (current()) { setLoading(false); setRefreshing(false); }
     }
-  }, [allowed, applyCachedDetail, ensureDatabase, invNo, offlineMode, queueDetailSnapshotWrite, requestedDatabaseId, user?.id]);
+  }, [allowed, applyCachedDetail, ensureDatabase, fromLocalSearch, invNo, offlineMode, queueDetailSnapshotWrite, requestedDatabaseId, user?.id]);
 
   // Focus-scoped: mount loads the card; returning from a stacked screen
   // (edit form, photo viewer) refreshes it silently via refresh mode.
@@ -310,7 +361,7 @@ function EquipmentDetailContent() {
   }, [loadEquipment]));
 
   const loadTab = useCallback(async (target: EquipmentDetailTab, force = false, silent = false) => {
-    if (!invNo || target === 'general' || target === 'photos' || (target === 'works' && !equipment)
+    if (!allowed || !invNo || target === 'general' || target === 'photos' || (target === 'works' && !equipment)
       || (!force && loadedTabs.has(target) && !invalidatedTabs.has(target as 'acts' | 'history'))) return;
     const lease = requestRef.current;
     const tabLease = (tabRequests.current.get(target) || 0) + 1;
@@ -328,15 +379,15 @@ function EquipmentDetailContent() {
         'database-item-details',
         userId,
         snapshotKey,
-      );
+      ).catch(() => null);
       if (!current()) return;
-      if (snapshot) {
+      if (snapshot && matchesEquipmentDetail(snapshot.data, databaseId || requestedDatabaseId, invNo)) {
         cached = snapshot.data;
         if (snapshot.data.loadedTabs.includes(target as 'works' | 'acts' | 'history')) {
           const applyKey = `${snapshotKey}@${snapshot.savedAt}`;
           if (appliedDetailSnapshotRef.current !== applyKey) {
             appliedDetailSnapshotRef.current = applyKey;
-            applyCachedDetail(snapshot.data);
+            applyCachedDetail(snapshot.data, true);
           }
           if (!silent) setTabLoading(false);
           const dirty = (snapshot.data.invalidatedTabs || []).includes(target as 'acts' | 'history')
@@ -395,12 +446,13 @@ function EquipmentDetailContent() {
       });
       if (userId) {
         await queueDetailSnapshotWrite(async () => {
-          const latest = (await readNativeEntitySnapshot<NativeEquipmentDetailSnapshot>(
+          const storedLatest = (await readNativeEntitySnapshot<NativeEquipmentDetailSnapshot>(
             'database-item-details',
             userId,
             snapshotKey,
           ))?.data;
           if (!current()) return;
+          const latest = matchesEquipmentDetail(storedLatest, databaseId || requestedDatabaseId, invNo) ? storedLatest : null;
           const baseEquipment = equipmentRef.current ?? latest?.equipment ?? equipment;
           if (!baseEquipment) return;
           const remainingInvalidated = new Set(latest ? (latest.invalidatedTabs || []) : [...invalidatedTabs]);
@@ -434,7 +486,7 @@ function EquipmentDetailContent() {
     } finally {
       if (current() && !silent) setTabLoading(false);
     }
-  }, [acts, applyCachedDetail, databaseId, equipment, history, invNo, invalidatedTabs, loadedTabs, offlineMode, queueDetailSnapshotWrite, requestedDatabaseId, unavailableWorkKinds, user?.id, workHistory]);
+  }, [acts, allowed, applyCachedDetail, databaseId, equipment, history, invNo, invalidatedTabs, loadedTabs, offlineMode, queueDetailSnapshotWrite, requestedDatabaseId, unavailableWorkKinds, user?.id, workHistory]);
 
   const lastTabLoadKeyRef = useRef('');
   const resolvedTabDatabaseId = databaseId || requestedDatabaseId;
@@ -464,6 +516,9 @@ function EquipmentDetailContent() {
 
   const openActFile = useCallback(async (act: EquipmentAct) => {
     if (busyAct !== null) return;
+    const lease = requestRef.current;
+    const session = getSessionGeneration();
+    const usable = () => requestRef.current === lease && getSessionGeneration() === session;
     setBusyAct(act.doc_no);
     setTabError('');
     try {
@@ -473,14 +528,17 @@ function EquipmentDetailContent() {
         invNo: firstItem?.inv_no || invNo,
         fileName: `act-${act.doc_number || act.doc_no}.pdf`,
         databaseId,
+        cacheOnly: offlineMode,
       });
+      if (!usable()) return;
       await openNativeFile(file, 'application/pdf');
     } catch (cause) {
+      if (!usable()) return;
       setTabError(formatApiError(cause, 'Не удалось открыть файл акта.'));
     } finally {
       setBusyAct(null);
     }
-  }, [busyAct, databaseId, invNo]);
+  }, [busyAct, databaseId, invNo, offlineMode]);
 
   const goBack = useCallback(() => goBackOrReplace('/(shell)/database'), []);
 
@@ -560,7 +618,14 @@ function EquipmentDetailContent() {
   }, [canWrite, equipment, offlineMode]);
 
   useEffect(() => {
-    if (!editOpen) return;
+    if (!offlineMode) return;
+    setEditOptionsBusy(false);
+    setEditLocationsBusy(false);
+    setEditModelsBusy(false);
+  }, [offlineMode]);
+
+  useEffect(() => {
+    if (!editOpen || offlineMode) return;
     let active = true;
     setEditOptionsBusy(true);
     void Promise.all([
@@ -576,10 +641,10 @@ function EquipmentDetailContent() {
       if (active) setError(formatApiError(cause, 'Не удалось загрузить справочники редактирования.'));
     }).finally(() => { if (active) setEditOptionsBusy(false); });
     return () => { active = false; };
-  }, [databaseId, editOpen]);
+  }, [databaseId, editOpen, offlineMode]);
 
   useEffect(() => {
-    if (!editOpen || editDraft.branch_no === null || editDraft.branch_no === undefined) return;
+    if (!editOpen || offlineMode || editDraft.branch_no === null || editDraft.branch_no === undefined) return;
     let active = true;
     setEditLocationsBusy(true);
     void listEquipmentLocations(editDraft.branch_no, databaseId)
@@ -587,10 +652,10 @@ function EquipmentDetailContent() {
       .catch(() => { if (active) setEditLocations([]); })
       .finally(() => { if (active) setEditLocationsBusy(false); });
     return () => { active = false; };
-  }, [databaseId, editDraft.branch_no, editOpen]);
+  }, [databaseId, editDraft.branch_no, editOpen, offlineMode]);
 
   useEffect(() => {
-    if (!editOpen || !editDraft.type_no) {
+    if (!editOpen || offlineMode || !editDraft.type_no) {
       setEditModels([]);
       return;
     }
@@ -601,10 +666,10 @@ function EquipmentDetailContent() {
       .catch(() => { if (active) setEditModels([]); })
       .finally(() => { if (active) setEditModelsBusy(false); });
     return () => { active = false; };
-  }, [databaseId, editDraft.type_no, editOpen]);
+  }, [databaseId, editDraft.type_no, editOpen, offlineMode]);
 
   useEffect(() => {
-    if (!editOpen || ownerQuery.trim().length < 2) return;
+    if (!editOpen || offlineMode || ownerQuery.trim().length < 2) return;
     let active = true;
     const timer = setTimeout(() => {
       void searchEquipmentOwners(ownerQuery, 20, databaseId)
@@ -612,7 +677,7 @@ function EquipmentDetailContent() {
         .catch(() => { if (active) setOwnerOptions([]); });
     }, 350);
     return () => { active = false; clearTimeout(timer); };
-  }, [databaseId, editOpen, ownerQuery]);
+  }, [databaseId, editOpen, offlineMode, ownerQuery]);
 
   const editDirty = useMemo(() => {
     if (!initialDraft) return false;
@@ -757,7 +822,7 @@ function EquipmentDetailContent() {
           <MaterialCommunityIcons name="dots-vertical" size={22} color={tokens.textPrimary} />
         </Pressable>
       ) : undefined}
-      footer={equipment && canWrite ? (
+      footer={equipment && canWrite && !offlineMode ? (
         <NativeEquipmentActionBar
           tokens={tokens}
           offline={offlineMode}
@@ -767,21 +832,50 @@ function EquipmentDetailContent() {
         />
       ) : undefined}
     >
-      {offlineMode ? <Text accessibilityRole="alert" style={[styles.warning, { color: tokens.warning }]}>Автономный режим: доступны только уже загруженные данные.</Text> : null}
+      {offlineMode ? (
+        <View style={[styles.offlineNote, { backgroundColor: tokens.panelInset }]}>
+          <View style={styles.offlineNoteBody}>
+            <MaterialCommunityIcons name="wifi-off" size={16} color={tokens.warning} />
+            <Text accessibilityRole="alert" style={[styles.offlineNoteText, { color: tokens.textSecondary }]}>
+              {equipment
+                ? (detailSource === 'list' ? 'Данные из списка · Только чтение' : 'Сохранённая карточка · Только чтение')
+                : 'Автономный режим: доступны только уже загруженные данные.'}
+            </Text>
+          </View>
+          <Pressable
+            testID="native-equipment-check-connection"
+            accessibilityRole="button"
+            accessibilityLabel="Проверить связь"
+            accessibilityState={{ disabled: checkBusy, busy: checkBusy }}
+            disabled={checkBusy}
+            onPress={() => { void checkConnection(); }}
+            style={({ pressed }) => [styles.checkConnection, { borderColor: tokens.border, opacity: checkBusy ? 0.6 : pressed ? 0.75 : 1 }]}
+          >
+            {checkBusy
+              ? <ActivityIndicator size="small" color={tokens.primary} />
+              : <Text style={[styles.checkConnectionText, { color: tokens.primary }]}>Проверить связь</Text>}
+          </Pressable>
+          {checkFailed ? (
+            <Text accessibilityLiveRegion="polite" style={[styles.checkFailedText, { color: tokens.textSecondary }]}>Сервер пока недоступен. Повторим проверку автоматически.</Text>
+          ) : null}
+        </View>
+      ) : null}
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
       {loading && !equipment ? <AccountLoading tokens={tokens} /> : null}
       {!loading && !equipment ? (
         <AccountSectionCard tokens={tokens} title="Карточка недоступна" description="Проверьте инвентарный номер или обновите страницу.">
-          <Pressable onPress={() => { void loadEquipment(); }} accessibilityRole="button" style={[styles.retry, { borderColor: tokens.border }]}>
-            <Text style={{ color: tokens.primary, fontWeight: '800' }}>Повторить</Text>
-          </Pressable>
+          {offlineMode ? null : (
+            <Pressable onPress={() => { void loadEquipment(); }} accessibilityRole="button" style={[styles.retry, { borderColor: tokens.border }]}>
+              <Text style={{ color: tokens.primary, fontWeight: '800' }}>Повторить</Text>
+            </Pressable>
+          )}
         </AccountSectionCard>
       ) : null}
 
       {equipment ? (
         <>
           <View style={styles.hero}>
-            <View style={[styles.heroIcon, { backgroundColor: tokens.accentSoft }]}><MaterialCommunityIcons name={equipmentIcon(equipment)} size={30} color={tokens.primary} /></View>
+            {compact ? null : <View style={[styles.heroIcon, { backgroundColor: tokens.accentSoft }]}><MaterialCommunityIcons name={equipmentIcon(equipment)} size={30} color={tokens.primary} /></View>}
             <View style={styles.heroBody}>
               <Pressable
                 testID="native-equipment-title"
@@ -797,7 +891,6 @@ function EquipmentDetailContent() {
                   accessibilityLabel={`Скопировать модель: ${String(equipment.model_name || '').trim() || equipmentTitle(equipment)}`}
                   onPress={copyModelTitle}
                   onLongPress={copyModelTitle}
-                  hitSlop={copyIconHitSlop}
                   style={styles.heroCopyButton}
                 >
                   <MaterialCommunityIcons name="content-copy" size={18} color={tokens.iconMuted} />
@@ -810,9 +903,9 @@ function EquipmentDetailContent() {
                   accessibilityRole="button"
                   accessibilityLabel={`Инвентарный номер ${equipment.inv_no}. Нажмите, чтобы скопировать`}
                   onPress={() => { void copyNativeFieldValue(equipment.inv_no, 'Инвентарный номер скопирован'); }}
-                  style={({ pressed }) => [styles.invPill, { backgroundColor: tokens.accentSoft, opacity: pressed ? 0.75 : 1 }]}
+                  style={({ pressed }) => [styles.invPill, compact && styles.invPillCompact, { backgroundColor: tokens.accentSoft, opacity: pressed ? 0.75 : 1 }]}
                 >
-                  <Text style={[styles.invNo, { color: tokens.primary }]}>Инв. № {equipment.inv_no}</Text>
+                  <Text style={[styles.invNo, { color: tokens.primary, flexShrink: 1, minWidth: 0 }]}>Инв. № {equipment.inv_no}</Text>
                   <MaterialCommunityIcons name="content-copy" size={14} color={tokens.primary} />
                 </Pressable>
                 <View
@@ -821,7 +914,7 @@ function EquipmentDetailContent() {
                   style={[styles.pill, { backgroundColor: tokens.panelInset }]}
                 >
                   <View style={[styles.statusDot, { backgroundColor: statusToneColor(equipmentStatusTone(equipment.status_name), tokens) }]} />
-                  <Text numberOfLines={1} style={[styles.pillText, { color: tokens.textSecondary }]}>{equipment.status_name || 'Статус не указан'}</Text>
+                  <Text style={[styles.pillText, { color: tokens.textSecondary, flexShrink: 1 }]}>{equipment.status_name || 'Статус не указан'}</Text>
                 </View>
                 {equipment.serial_no ? (
                   <Pressable
@@ -829,9 +922,9 @@ function EquipmentDetailContent() {
                     accessibilityRole="button"
                     accessibilityLabel={`Серийный номер ${equipment.serial_no}. Нажмите, чтобы скопировать`}
                     onPress={() => { void copyNativeFieldValue(equipment.serial_no, 'Серийный номер скопирован'); }}
-                    style={({ pressed }) => [styles.invPill, { backgroundColor: tokens.accentSoft, opacity: pressed ? 0.75 : 1 }]}
+                    style={({ pressed }) => [styles.invPill, compact && styles.invPillCompact, { backgroundColor: tokens.accentSoft, opacity: pressed ? 0.75 : 1 }]}
                   >
-                    <Text numberOfLines={1} style={[styles.invNo, { color: tokens.primary }]}>S/N {equipment.serial_no}</Text>
+                    <Text style={[styles.invNo, { color: tokens.primary, flexShrink: 1, minWidth: 0 }]}>S/N {breakLongTokens(equipment.serial_no)}</Text>
                     <MaterialCommunityIcons name="content-copy" size={14} color={tokens.primary} />
                   </Pressable>
                 ) : null}
@@ -855,12 +948,18 @@ function EquipmentDetailContent() {
                 <Pressable
                   key={value}
                   testID={`native-equipment-tab-${value}`}
-                  onPress={() => setTab(value)}
+                  onPress={() => {
+                    if (value === tab) return;
+                    setTabError('');
+                    setTabLoading(false);
+                    for (const key of tabRequests.current.keys()) tabRequests.current.set(key, (tabRequests.current.get(key) || 0) + 1);
+                    setTab(value);
+                  }}
                   accessibilityRole="tab"
                   accessibilityState={{ selected }}
                   style={[styles.tab, { backgroundColor: selected ? tokens.panelSolid : 'transparent' }]}
                 >
-                  <Text numberOfLines={1} style={[styles.tabText, { color: selected ? tokens.primary : tokens.textSecondary }]}>{label}</Text>
+                  <Text style={[styles.tabText, { color: selected ? tokens.primary : tokens.textSecondary }]}>{label}</Text>
                 </Pressable>
               );
             })}
@@ -901,7 +1000,6 @@ function EquipmentDetailContent() {
                             accessibilityLabel="Скопировать: Сотрудник"
                             onPress={() => { void copyNativeFieldValue(equipment.employee_name, 'Сотрудник скопирован'); }}
                             onLongPress={() => { void copyNativeFieldValue(equipment.employee_name, 'Сотрудник скопирован'); }}
-                            hitSlop={copyIconHitSlop}
                             style={styles.inlineCopyButton}
                           >
                             <MaterialCommunityIcons name="content-copy" size={18} color={tokens.iconMuted} />
@@ -932,7 +1030,6 @@ function EquipmentDetailContent() {
                           accessibilityRole="button"
                           accessibilityLabel={`Написать письмо: ${equipment.employee_email}`}
                           onPress={() => { void openExternalUrl(`mailto:${String(equipment.employee_email || '').trim()}`); }}
-                          hitSlop={copyIconHitSlop}
                           style={styles.inlineCopyButton}
                         >
                           <MaterialCommunityIcons name="email-outline" size={18} color={tokens.iconMuted} />
@@ -1001,7 +1098,9 @@ function EquipmentDetailContent() {
                     onOpenEquipment={(targetInvNo) => router.push(nativeEquipmentDestination(targetInvNo, 'general', databaseId) as never)}
                     onOpenFile={act.has_file ? () => { void openActFile(act); } : undefined}
                   />
-                )) : <EmptyTab tokens={tokens} label="Для оборудования нет связанных актов." onRetry={() => { void loadTab('acts', true); }} />
+                )) : (offlineMode && !loadedTabs.has('acts')
+                  ? null
+                  : <EmptyTab tokens={tokens} label="Для оборудования нет связанных актов." onRetry={offlineMode ? undefined : () => { void loadTab('acts', true); }} />)
               ) : null}
               {!tabLoading && tab === 'works' ? (
                 <View>
@@ -1013,15 +1112,19 @@ function EquipmentDetailContent() {
                   {workHistory.length ? workHistory.map((entry) => (
                     <NativeEquipmentWorkHistoryCard key={entry.kind} history={entry} tokens={tokens} />
                   )) : (
-                    <AccountSectionCard
-                      tokens={tokens}
-                      title="История обслуживания пуста"
-                      description={equipmentWorkKinds(equipment).length ? 'Для оборудования пока нет доступных записей.' : 'Для этого типа оборудования сервисные сценарии не определены.'}
-                    >
-                      <Pressable onPress={() => { void loadTab('works', true); }} accessibilityRole="button" style={[styles.retry, { borderColor: tokens.border }]}>
-                        <Text style={{ color: tokens.primary, fontWeight: '800' }}>Обновить</Text>
-                      </Pressable>
-                    </AccountSectionCard>
+                    offlineMode && !loadedTabs.has('works') ? null : (
+                      <AccountSectionCard
+                        tokens={tokens}
+                        title="История обслуживания пуста"
+                        description={equipmentWorkKinds(equipment).length ? 'Для оборудования пока нет доступных записей.' : 'Для этого типа оборудования сервисные сценарии не определены.'}
+                      >
+                        {offlineMode ? null : (
+                          <Pressable onPress={() => { void loadTab('works', true); }} accessibilityRole="button" style={[styles.retry, { borderColor: tokens.border }]}>
+                            <Text style={{ color: tokens.primary, fontWeight: '800' }}>Обновить</Text>
+                          </Pressable>
+                        )}
+                      </AccountSectionCard>
+                    )
                   )}
                   <NativeEquipmentActions
                     equipment={equipment}
@@ -1037,17 +1140,21 @@ function EquipmentDetailContent() {
                 </View>
               ) : null}
               {!tabLoading && tab === 'photos' ? (
-                Number(equipment.id) > 0 ? (
+                Number(equipment.id) > 0 || (offlineMode && canWrite && matchesEquipmentRecord(equipment, databaseId, invNo)) ? (
                   <NativeEquipmentPhotosSection
-                    itemId={Number(equipment.id)}
+                    key={JSON.stringify([user?.id, databaseId, equipment.id])}
+                    itemId={Number(equipment.id) > 0 ? Number(equipment.id) : 0}
+                    invNo={equipment.inv_no}
+                    serialNo={String(equipment.serial_no || '')}
+                    resolveOnReconnect={!(Number(equipment.id) > 0)}
                     databaseId={databaseId}
-                    canWrite={canWrite}
+                    canWrite={canWrite && matchesEquipmentRecord(equipment, databaseId, invNo)}
                     offline={offlineMode}
                     tokens={tokens}
                     reloadKey={photosReloadKey}
                   />
                 ) : (
-                  <EmptyTab tokens={tokens} label="Идентификатор оборудования недоступен — фотографии не загружены." onRetry={() => { void loadEquipment(true); }} />
+                  <EmptyTab tokens={tokens} label="Идентификатор оборудования недоступен — фотографии не загружены." onRetry={offlineMode ? undefined : () => { void loadEquipment(true); }} />
                 )
               ) : null}
               {!tabLoading && tab === 'history' ? (
@@ -1060,7 +1167,9 @@ function EquipmentDetailContent() {
                     <Text style={[styles.historyDescription, { color: tokens.textSecondary }]}>{historyDescription(row)}</Text>
                     <Text style={[styles.historyDate, { color: tokens.textTertiary }]}>{historyDate(row)}</Text>
                   </View>
-                )) : <EmptyTab tokens={tokens} label="История перемещений пуста." onRetry={() => { void loadTab('history', true); }} />
+                )) : (offlineMode && !loadedTabs.has('history')
+                  ? null
+                  : <EmptyTab tokens={tokens} label="История перемещений пуста." onRetry={offlineMode ? undefined : () => { void loadTab('history', true); }} />)
               ) : null}
             </View>
           ) : null}
@@ -1112,16 +1221,18 @@ function EquipmentDetailContent() {
         accessibilityViewIsModal
       >
         <KeyboardAvoidingView style={[styles.editor, { backgroundColor: tokens.pageBg }]} {...chatKeyboardAvoidingProps()}>
-          <View style={[styles.editorHeader, { borderBottomColor: tokens.borderSoft }]}> 
-            <Pressable accessibilityRole="button" accessibilityLabel="Закрыть редактирование" disabled={editBusy} onPress={requestCloseEditor} style={styles.editorHeaderAction}>
+          <View style={[styles.editorHeader, { borderBottomColor: tokens.borderSoft }]}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Закрыть редактирование" disabled={editBusy} onPress={requestCloseEditor} style={[styles.editorHeaderAction, compact && styles.editorHeaderActionCompact]}>
               <Text style={[styles.editorHeaderButton, { color: tokens.textSecondary }]}>Отмена</Text>
             </Pressable>
-            <Text accessibilityRole="header" style={[styles.editorTitle, { color: tokens.textPrimary }]}>Редактирование</Text>
-            <Pressable testID="native-equipment-edit-save" accessibilityRole="button" accessibilityLabel="Сохранить карточку" accessibilityState={{ disabled: editBusy || !editDirty }} disabled={editBusy || !editDirty} onPress={() => { void saveEditor(); }} style={styles.editorHeaderAction}>
-              {editBusy ? <ActivityIndicator size="small" color={tokens.primary} /> : <Text style={[styles.editorHeaderButton, { color: editDirty ? tokens.primary : tokens.textTertiary }]}>Сохранить</Text>}
+            {compact ? null : <Text accessibilityRole="header" style={[styles.editorTitle, { color: tokens.textPrimary }]}>Редактирование</Text>}
+            <Pressable testID="native-equipment-edit-save" accessibilityRole="button" accessibilityLabel="Сохранить карточку" accessibilityState={{ disabled: editBusy || !editDirty || offlineMode }} disabled={editBusy || !editDirty || offlineMode} onPress={() => { void saveEditor(); }} style={[styles.editorHeaderAction, compact && styles.editorHeaderActionCompact]}>
+              {editBusy ? <ActivityIndicator size="small" color={tokens.primary} /> : <Text style={[styles.editorHeaderButton, { color: editDirty && !offlineMode ? tokens.primary : tokens.textTertiary }]}>Сохранить</Text>}
             </Pressable>
           </View>
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.editorContent}>
+            {compact ? <Text accessibilityRole="header" style={[styles.editorTitleInContent, { color: tokens.textPrimary }]}>Редактирование</Text> : null}
+            {offlineMode ? <Text accessibilityRole="alert" style={[styles.editorOfflineNote, { color: tokens.warning }]}>Нет сети. Изменения можно сохранить после подключения.</Text> : null}
             <Text style={[styles.editorHint, { color: tokens.textSecondary }]}>Инв. № {equipment?.inv_no}. Все справочные значения проверяются сервером текущей базы.</Text>
             {editOptionsBusy ? <ActivityIndicator style={styles.editorOptionsLoading} color={tokens.primary} /> : null}
             <EditorPickerRow
@@ -1325,12 +1436,14 @@ function EditorPickerRow({ label, value, hint, disabled, onPress, tokens, testID
   );
 }
 
-function EmptyTab({ tokens, label, onRetry }: { tokens: ReturnType<typeof useFluentTokens>; label: string; onRetry: () => void }) {
+function EmptyTab({ tokens, label, onRetry }: { tokens: ReturnType<typeof useFluentTokens>; label: string; onRetry?: () => void }) {
   return (
     <AccountSectionCard tokens={tokens} title={label}>
-      <Pressable onPress={onRetry} accessibilityRole="button" style={[styles.retry, { borderColor: tokens.border }]}>
-        <Text style={{ color: tokens.primary, fontWeight: '800' }}>Обновить</Text>
-      </Pressable>
+      {onRetry ? (
+        <Pressable onPress={onRetry} accessibilityRole="button" style={[styles.retry, { borderColor: tokens.border }]}>
+          <Text style={{ color: tokens.primary, fontWeight: '800' }}>Обновить</Text>
+        </Pressable>
+      ) : null}
     </AccountSectionCard>
   );
 }
@@ -1340,7 +1453,7 @@ const styles = StyleSheet.create({
   employeeCompareRow: { minHeight: 48, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   employeeCompareText: { flex: 1, minWidth: 0 },
   employeeCompareLabel: { fontSize: 12, fontWeight: '600' },
-  employeeCompareValueRow: { marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  employeeCompareValueRow: { marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 },
   employeeCompareValue: { flexShrink: 1, fontSize: 15, fontWeight: '700' },
   employeeCompareHint: { marginTop: 2, fontSize: 12, fontWeight: '700' },
   maintenanceRow: { paddingVertical: 8, flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
@@ -1349,25 +1462,32 @@ const styles = StyleSheet.create({
   maintenanceLink: { minHeight: 44, justifyContent: 'center' },
   maintenanceLinkText: { fontSize: 13, fontWeight: '800' },
   warning: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
+  offlineNote: { marginBottom: 4, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+  offlineNoteBody: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0, flexGrow: 1, flexShrink: 1, flexBasis: 175 },
+  offlineNoteText: { flex: 1, fontSize: 12, lineHeight: 16, fontWeight: '700' },
+  checkFailedText: { width: '100%', fontSize: 11, lineHeight: 15, fontWeight: '600' },
+  checkConnection: { minHeight: 44, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
+  checkConnectionText: { fontSize: 13, fontWeight: '800' },
   error: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
   workNotice: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '600' },
   retry: { minHeight: 44, borderWidth: 1, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   hero: { flexDirection: 'row', gap: 12, alignItems: 'center', paddingVertical: 5 },
   heroIcon: { width: 56, height: 56, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  heroBody: { flex: 1, gap: 3 },
-  heroTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  heroBody: { flex: 1, minWidth: 0, gap: 3 },
+  heroTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 },
   heroTitle: { flexShrink: 1, fontSize: 21, lineHeight: 26, fontWeight: '900' },
-  heroCopyButton: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
+  heroCopyButton: { width: 44, height: 44, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
   invNo: { fontSize: 13, fontWeight: '900' },
-  invPill: { alignSelf: 'flex-start', minHeight: 34, borderRadius: 9, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  inlineCopyButton: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
+  invPill: { alignSelf: 'flex-start', maxWidth: '100%', minHeight: 44, borderRadius: 9, paddingHorizontal: 9, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  invPillCompact: { width: '100%' },
+  inlineCopyButton: { width: 44, height: 44, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
   heroMeta: { fontSize: 12 },
   pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
-  pill: { minHeight: 34, borderRadius: 9, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  pill: { maxWidth: '100%', minHeight: 34, borderRadius: 9, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 6 },
   statusDot: { width: 8, height: 8, borderRadius: 4 },
   pillText: { fontSize: 12, fontWeight: '800' },
-  tabs: { minHeight: 46, borderRadius: 12, padding: 3, flexDirection: 'row' },
-  tab: { flex: 1, minHeight: 40, borderRadius: 10, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
+  tabs: { minHeight: 46, borderRadius: 12, padding: 3, flexDirection: 'row', flexWrap: 'wrap' },
+  tab: { flexGrow: 1, flexBasis: 'auto', minHeight: 44, borderRadius: 10, paddingHorizontal: 7, paddingVertical: 8, alignItems: 'center', justifyContent: 'center' },
   tabText: { fontSize: 12, fontWeight: '800' },
   tabLoading: { minHeight: 140, alignItems: 'center', justifyContent: 'center' },
   webAction: { minHeight: 74, borderWidth: 1, borderRadius: 14, padding: 12, flexDirection: 'row', gap: 10, alignItems: 'center' },
@@ -1381,6 +1501,9 @@ const styles = StyleSheet.create({
   editor: { flex: 1 },
   editorHeader: { minHeight: 58, borderBottomWidth: 1, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center' },
   editorHeaderAction: { width: 88, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  editorHeaderActionCompact: { flex: 1, width: 'auto' },
+  editorTitleInContent: { marginBottom: 10, fontSize: 16, fontWeight: '900' },
+  editorOfflineNote: { marginBottom: 10, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   editorHeaderButton: { fontSize: 13, fontWeight: '800' },
   editorTitle: { flex: 1, textAlign: 'center', fontSize: 16, fontWeight: '900' },
   editorContent: { padding: 16, paddingBottom: 40 },

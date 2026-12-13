@@ -360,6 +360,15 @@ describe('prepareNativeOfflineData', () => {
     }));
   });
 
+  it('does not fetch mail counters when preparing just the dashboard without mail access', async () => {
+    await prepareNativeOfflineData({
+      userId: 17, isAdmin: false, dashboard: true, feed: false, tasks: false, mail: false,
+      docflow: false, addressBook: false, database: false, myFiles: false, companyStructure: false,
+    });
+    expect(mockDashboard).toHaveBeenCalledTimes(1);
+    expect(mockMailUnread).not.toHaveBeenCalled();
+  });
+
   it('prepares native dashboard, default task list and inbox snapshots', async () => {
     const result = await prepareNativeOfflineData({
       userId: 17,
@@ -458,7 +467,7 @@ describe('prepareNativeOfflineData', () => {
     expect(mockConversationPage).toHaveBeenCalledWith({ limit: 200 });
     expect(mockWriteChatInboxSnapshot).toHaveBeenCalledWith(17, expect.objectContaining({
       items: [expect.objectContaining({ id: 'conversation-1' })],
-    }));
+    }), expect.objectContaining({ isCurrent: expect.any(Function) }));
     expect(mockWriteSnapshot).toHaveBeenCalledWith('chat-folders', 17, expect.any(Object));
     expect(mockWriteSnapshot).toHaveBeenCalledWith('notifications', 17, expect.objectContaining({
       hubItems: [expect.objectContaining({ id: 'notification-1' })],
@@ -524,7 +533,7 @@ describe('prepareNativeOfflineData', () => {
         expect.objectContaining({ id: 'conversation-2' }),
       ],
       has_more: false,
-    }));
+    }), expect.objectContaining({ isCurrent: expect.any(Function) }));
     expect(mockMailMessages).toHaveBeenNthCalledWith(2, expect.objectContaining({ offset: 1, limit: 200 }));
     expect(mockWriteCollectionSnapshot).toHaveBeenLastCalledWith(
       'mail-inbox',

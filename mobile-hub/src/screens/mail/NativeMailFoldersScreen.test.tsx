@@ -152,7 +152,81 @@ it('does not load protected folders without mail.access', async () => {
 
 it('opening mail folders offline must not start remote loads',async()=>{
   mockOfflineMode=true;
-  await render(<NativeMailFoldersScreen />);
+  const view = await render(<NativeMailFoldersScreen />);
   await act(async()=>{});
   expect(mailApi.getMailFolderTree).not.toHaveBeenCalled();
+  expect(view.queryByText('Пользовательских папок нет')).toBeNull();
+});
+
+
+it('clears the previous mailbox immediately while switching and retries only the selected tree', async () => {
+  const secondFolder = { ...customFolder, id: 'second-projects', label: 'Вторые проекты' };
+  let rejectSecond!: (cause: Error) => void;
+  (mailboxApi.listMailboxes as jest.Mock).mockResolvedValue([
+    { id: 'box-1', label: 'Рабочая почта', is_primary: true, is_active: true },
+    { id: 'box-2', label: 'Архивная почта', is_primary: false, is_active: true },
+  ]);
+  (mailApi.getMailFolderTree as jest.Mock).mockImplementation((mailboxId: string) => {
+    if (mailboxId === 'box-2') return new Promise((_resolve, reject) => { rejectSecond = reject; });
+    return Promise.resolve({ items: [customFolder] });
+  });
+  const view = await render(<NativeMailFoldersScreen />);
+  await waitFor(() => expect(view.getByTestId('native-mail-managed-folder-custom-projects')).toBeTruthy());
+
+  await act(async () => {
+    fireEvent.press(view.getByTestId('native-mail-folders-mailbox-box-2'));
+  });
+
+  expect(view.queryByTestId('native-mail-managed-folder-custom-projects')).toBeNull();
+  await act(async () => { rejectSecond(new Error('synthetic switch failure')); });
+  expect(await view.findByText('Повторить загрузку')).toBeTruthy();
+  (mailApi.getMailFolderTree as jest.Mock).mockImplementation((mailboxId: string) => Promise.resolve({
+    items: [mailboxId === 'box-2' ? secondFolder : customFolder],
+  }));
+  await act(async () => {
+    fireEvent.press(view.getByLabelText('Повторить загрузку'));
+  });
+  expect(await view.findByTestId('native-mail-managed-folder-second-projects')).toBeTruthy();
+  expect(view.queryByTestId('native-mail-managed-folder-custom-projects')).toBeNull();
+  expect(mailApi.getMailFolderTree).toHaveBeenLastCalledWith('box-2');
+});
+
+it('resolves the default mailbox once without a repeated mailbox list request', async () => {
+  (useLocalSearchParams as jest.Mock).mockReturnValue({});
+  const view = await render(<NativeMailFoldersScreen />);
+
+  await waitFor(() => expect(view.getByTestId('native-mail-managed-folder-custom-projects')).toBeTruthy());
+  expect(mailboxApi.listMailboxes).toHaveBeenCalledTimes(1);
+  expect(mailApi.getMailFolderTree).toHaveBeenCalledTimes(1);
+  expect(mailApi.getMailFolderTree).toHaveBeenCalledWith('box-1');
+});
+
+it('ignores a deferred delete confirmation after switching mailboxes', async () => {
+  let destructive!: () => void;
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation((_title, _message, buttons) => {
+    destructive = buttons?.find((button) => button.style === 'destructive')?.onPress || (() => undefined);
+  });
+  (mailboxApi.listMailboxes as jest.Mock).mockResolvedValue([
+    { id: 'box-1', label: 'Рабочая почта', is_primary: true, is_active: true },
+    { id: 'box-2', label: 'Архивная почта', is_primary: false, is_active: true },
+  ]);
+  (mailApi.getMailFolderTree as jest.Mock).mockImplementation((mailboxId: string) => Promise.resolve({
+    items: [{ ...customFolder, id: `${mailboxId}-projects`, label: `${mailboxId} проекты` }],
+  }));
+  const view = await render(<NativeMailFoldersScreen />);
+  await waitFor(() => expect(view.getByTestId('native-mail-folder-delete-box-1-projects')).toBeTruthy());
+
+  fireEvent.press(view.getByTestId('native-mail-folder-delete-box-1-projects'));
+  expect(alert).toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.press(view.getByTestId('native-mail-folders-mailbox-box-2'));
+  });
+  await waitFor(() => expect(view.getByTestId('native-mail-managed-folder-box-2-projects')).toBeTruthy());
+  const treeCallsBefore = (mailApi.getMailFolderTree as jest.Mock).mock.calls.length;
+
+  await act(async () => { destructive(); });
+
+  expect(mailApi.deleteMailFolder).not.toHaveBeenCalled();
+  expect((mailApi.getMailFolderTree as jest.Mock).mock.calls.length).toBe(treeCallsBefore);
+  alert.mockRestore();
 });

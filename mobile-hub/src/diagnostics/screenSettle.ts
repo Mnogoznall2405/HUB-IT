@@ -1,12 +1,7 @@
-// TEMPORARY performance instrumentation: how long a screen keeps loading data after
-// the user navigates to it. Needs no per-screen wiring: a trace starts on every
-// route change and ends once the API goes quiet; the duration is the time until the
-// last request of that burst finished (recorded as `load:<screen>` in `opens`).
-// Fixed screen names and numbers only. Remove with uiOpenTiming.ts when the app is fast.
-import { getApiInflightSummary } from './apiInflight';
+// Network settle time for reads in the current area, not time to first paint.
+// A cache hit without a matching read has no network sample.
 import { noteUiOpen } from './uiOpenTiming';
 
-const POLL_MS = 150;
 const QUIET_MS = 400;
 const NO_REQUEST_GIVE_UP_MS = 1_500;
 const MAX_TRACE_MS = 30_000;
@@ -14,46 +9,61 @@ const MAX_TRACE_MS = 30_000;
 type Trace = {
   name: string;
   startedAt: number;
-  requested: boolean;
+  requests: WeakSet<object>;
+  pending: number;
   lastActivityAt: number;
-  timer: ReturnType<typeof setInterval>;
+  timer: ReturnType<typeof setTimeout>;
 };
 
 let trace: Trace | null = null;
 
 function finish(record: boolean): void {
   if (!trace) return;
-  clearInterval(trace.timer);
-  if (record && trace.requested) noteUiOpen(trace.name, trace.lastActivityAt - trace.startedAt);
+  clearTimeout(trace.timer);
+  if (record) noteUiOpen(`load:${trace.name}`.slice(0, 32), trace.lastActivityAt - trace.startedAt);
   trace = null;
 }
 
-function check(): void {
-  if (!trace) return;
-  const now = Date.now();
-  if (now - trace.startedAt > MAX_TRACE_MS) {
-    finish(false);
-    return;
+function matchesArea(area: string, config: { url?: unknown; method?: unknown }): boolean {
+  if (String(config.method ?? 'get').toLowerCase() !== 'get') return false;
+  // Inspect locally; never keep paths, identifiers or query parameters in metrics.
+  const path = String(config.url ?? '').split(/[?#]/, 1)[0];
+  if (/\/(?:unread-counts?|unread-summary)$/.test(path)) return false;
+  switch (area) {
+    case 'feed': return /^\/hub\/announcements(?:\/|$)/.test(path);
+    case 'notifications': return path === '/hub/notifications/poll' || path === '/mail/notifications/feed';
+    case 'mail': return path.startsWith('/mail/') && !path.startsWith('/mail/notifications/');
+    case 'chat-thread': return /^\/chat\/conversations\/[^/]+(?:\/|$)/.test(path);
+    case 'chat': return path === '/chat/conversations' || path === '/chat/folders';
+    case 'database': return /^\/(?:database|equipment)(?:\/|$)/.test(path);
+    case 'computers': return path.startsWith('/inventory/computers/');
+    case 'scan-center': return path.startsWith('/scan/');
+    default: return path.replace(/^\/hub\//, '/').split('/')[1] === area;
   }
-  if (!trace.requested) {
-    // Served entirely from cache: nothing was loading.
-    if (now - trace.startedAt >= NO_REQUEST_GIVE_UP_MS) finish(false);
-    return;
-  }
-  if (getApiInflightSummary().current === 0 && now - trace.lastActivityAt >= QUIET_MS) finish(true);
 }
 
 export function beginScreenLoadTrace(screen: string, now: number = Date.now()): void {
   finish(false);
-  const name = `load:${screen}`.slice(0, 32);
-  trace = { name, startedAt: now, requested: false, lastActivityAt: now, timer: setInterval(check, POLL_MS) };
+  trace = {
+    name: screen, startedAt: now, requests: new WeakSet(), pending: 0, lastActivityAt: now,
+    timer: setTimeout(resetScreenLoadTrace, NO_REQUEST_GIVE_UP_MS),
+  };
 }
 
-/** Called for every API request start/end (from apiInflight). */
-export function noteScreenLoadActivity(now: number = Date.now()): void {
-  if (!trace) return;
-  trace.requested = true;
-  trace.lastActivityAt = now;
+export function noteScreenRequestStart(config: object): void {
+  if (!trace || trace.requests.has(config) || !matchesArea(trace.name, config)) return;
+  trace.requests.add(config);
+  if (++trace.pending === 1) {
+    clearTimeout(trace.timer);
+    trace.timer = setTimeout(resetScreenLoadTrace, Math.max(0, trace.startedAt + MAX_TRACE_MS - Date.now()));
+  }
+}
+
+export function noteScreenRequestEnd(config: object): void {
+  if (!trace || !trace.requests.delete(config) || --trace.pending !== 0) return;
+  trace.lastActivityAt = Date.now();
+  clearTimeout(trace.timer);
+  trace.timer = setTimeout(() => finish(true), QUIET_MS);
 }
 
 export function resetScreenLoadTrace(): void {

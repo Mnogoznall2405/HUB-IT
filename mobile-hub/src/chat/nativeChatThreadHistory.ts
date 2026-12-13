@@ -26,11 +26,13 @@ type ScheduledThreadWrite = {
   generation: number;
   userId: number;
   conversationId: string;
+  viewerId: number;
   snapshot: NativeChatThreadSnapshot;
 };
 
 let writeGeneration = 0;
 let writeChain: Promise<void> = Promise.resolve();
+let queued: { job: ScheduledThreadWrite; result: Promise<boolean> } | null = null;
 
 export function bumpNativeChatThreadHistoryGeneration(): number {
   writeGeneration += 1;
@@ -71,16 +73,30 @@ export function scheduleNativeChatThreadSnapshotWrite(
   const key = String(conversationId || '').trim();
   if (!Number.isInteger(owner) || owner <= 0 || !key) return Promise.resolve(false);
   const generation = options.generation ?? writeGeneration;
+  const viewerId = options.currentUserId ?? owner;
+  const messages = (snapshot.messages || []).filter((message) => !message.local_status);
+  // Fold only adjacent writes that have not started. All callers wait for
+  // the same commit; never append to a snapshot already being persisted.
+  const previous = queued?.job;
+  if (queued && previous && previous.generation === generation && previous.userId === owner
+    && previous.conversationId === key && previous.viewerId === viewerId) {
+    const prior = previous.snapshot;
+    previous.snapshot = {
+      ...snapshot,
+      messages: mergeNativeChatThreadHistory(prior.messages, messages, viewerId),
+      historyMayHaveGaps: Boolean(prior.historyMayHaveGaps || prior.hasOlder || prior.hasNewer || snapshot.historyMayHaveGaps),
+    };
+    return queued.result;
+  }
   const job: ScheduledThreadWrite = {
     generation,
     userId: owner,
     conversationId: key,
-    snapshot: {
-      ...snapshot,
-      messages: (snapshot.messages || []).filter((message) => !message.local_status),
-    },
+    viewerId,
+    snapshot: { ...snapshot, messages },
   };
   const operation = writeChain.then(async (): Promise<boolean> => {
+    if (queued?.job === job) queued = null;
     if (job.generation !== writeGeneration) return false;
     const existing = await readNativeEntitySnapshot<NativeChatThreadSnapshot>(
       'chat-thread-details',
@@ -92,7 +108,7 @@ export function scheduleNativeChatThreadSnapshotWrite(
     const mergedMessages = mergeNativeChatThreadHistory(
       existing?.data.messages || [],
       job.snapshot.messages,
-      options.currentUserId ?? job.userId,
+      job.viewerId,
     );
     const next: NativeChatThreadSnapshot = {
       ...job.snapshot,
@@ -112,6 +128,7 @@ export function scheduleNativeChatThreadSnapshotWrite(
     void recordDiagnosticEvent('native_file_error', undefined, { source: 'chat-thread', stage: 'persist' });
     return false;
   });
+  queued = { job, result: operation };
   writeChain = operation.then(() => undefined, () => undefined);
   return operation;
 }

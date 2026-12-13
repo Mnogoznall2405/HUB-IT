@@ -27,6 +27,7 @@ export function useThreadComposerState({
   const [draftHydrated, setDraftHydrated] = useState(false);
   const [draftError, setDraftError] = useState('');
   const textRevisionRef = useRef(0);
+  const [unreadRevision, setUnreadRevision] = useState<number | null>(null);
   const draftBeforeEditRef = useRef('');
   const [text, setTextState] = useState('');
   const setText = useCallback((value: string | ((previous: string) => string)) => {
@@ -69,6 +70,7 @@ export function useThreadComposerState({
 
   useEffect(() => {
     setDraftHydrated(false);
+    setUnreadRevision(null);
     setDraftError('');
     const initialRevision = textRevisionRef.current;
     let active = true;
@@ -86,10 +88,9 @@ export function useThreadComposerState({
     }).catch(() => {
       if (!active) return;
       setDraftError('Не удалось прочитать черновик. Откройте диалог снова, чтобы повторить.');
-      // Hydration failure must not leave autosave disabled forever with no
-      // visible way out: mark hydrated so the autosave path reports save
-      // failures loudly (and shows the retry affordance) instead of silently
-      // dropping every typed message.
+      // A blank initial editor is not a request to delete an unreadable draft.
+      // Resume autosave with the first real edit, including edits made during read.
+      setUnreadRevision(initialRevision);
       setDraftHydrated(true);
     });
     return () => { active = false; };
@@ -164,7 +165,7 @@ export function useThreadComposerState({
   }, []);
 
   return {
-    draftHydrated,
+    draftHydrated: draftHydrated && unreadRevision !== textRevisionRef.current,
     draftError,
     setDraftError,
     text,

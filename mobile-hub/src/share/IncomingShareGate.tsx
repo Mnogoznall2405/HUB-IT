@@ -1,15 +1,17 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Modal, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
+import { ActivityIndicator, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useReducedMotion } from '../accessibility/useReducedMotion';
 import type { ChatConversationSummary } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { NATIVE_CHAT_ENABLED } from '../chat/nativeChatFeature';
-import { HubButton } from '../components/ui/HubButton';
+import { validateMailUploadFiles } from '../mail/nativeMailFiles';
+import { NATIVE_MAIL_ENABLED } from '../mail/nativeMailFeature';
+import type { NativePickedFile } from '../files/nativeFilePicker';
 import { openPortalPath } from '../navigation/moduleRegistry';
-import { officeTokens } from '../theme/officeTokens';
+import { useAppFluentTokens } from '../theme/fluentTokens';
 import {
   copyIncomingShareFiles,
   discardIncomingShare,
@@ -20,6 +22,11 @@ import {
   type IncomingShare,
   type IncomingShareTarget,
 } from './incomingShare';
+import {
+  pickIncomingShareMailbox,
+  resolveIncomingShareMailboxes,
+  stageIncomingShareMailDraft,
+} from './incomingMailDraft';
 import { ShareChatPicker } from './ShareChatPicker';
 
 function formatShareSize(bytes: number): string {
@@ -47,22 +54,53 @@ export function describeShareFiles(share: IncomingShare): string {
 }
 
 type Step = 'choose' | 'chat';
+type BusyTarget = IncomingShareTarget | null;
 
 export function IncomingShareGate() {
-  const { user, hasPermission } = useAuth();
+  const { user, hasPermission, offlineMode } = useAuth();
+  const tokens = useAppFluentTokens();
   const reduceMotion = useReducedMotion();
   const [share, setShare] = useState<IncomingShare | null>(null);
   const [step, setStep] = useState<Step>('choose');
-  const [busy, setBusy] = useState(false);
+  const [busyTarget, setBusyTarget] = useState<BusyTarget>(null);
   const [error, setError] = useState('');
   const userIdRef = useRef(Number(user?.id || 0));
   userIdRef.current = Number(user?.id || 0);
+  const shareRef = useRef<IncomingShare | null>(null);
+  shareRef.current = share;
+  const hasPermissionRef = useRef(hasPermission);
+  hasPermissionRef.current = hasPermission;
+  const offlineModeRef = useRef(Boolean(offlineMode));
+  offlineModeRef.current = Boolean(offlineMode);
+  // Synchronous delivery lease: a double tap in the same frame must not start
+  // two deliveries before the busy state re-renders. The ticket identifies the
+  // one live delivery so a stale chain can neither block nor release a newer one.
+  const deliveryBusyRef = useRef<symbol | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      deliveryBusyRef.current = null;
+    };
+  }, []);
+  // Native pendingStreams are consumed exactly once per share; retries and a
+  // switch to another target reuse the copies made for this share only.
+  const copiedRef = useRef<{ shareId: string; files: NativePickedFile[] } | null>(null);
+  // Once a draft is written, navigation retries must reuse the same mailbox
+  // instead of rewriting the draft under a freshly resolved one.
+  const stagedRef = useRef<{ shareId: string; mailboxId: string } | null>(null);
 
   const receive = useCallback(async () => {
     const owner = userIdRef.current;
     if (!owner) return;
     const lease = getIncomingShareGeneration();
-    const next = await getPendingIncomingTextShare();
+    let next: IncomingShare | null = null;
+    try {
+      next = await getPendingIncomingTextShare();
+    } catch {
+      return;
+    }
     if (next && (userIdRef.current !== owner || lease !== getIncomingShareGeneration())) {
       // The account changed or the share was cleared while the deferred read
       // was in flight — this share can no longer be attributed to the current
@@ -71,6 +109,17 @@ export function IncomingShareGate() {
       return;
     }
     if (next) {
+      const previous = shareRef.current;
+      if (previous && previous.id !== next.id) {
+        // Replaced before it was consumed: the outgoing share leaves with its
+        // copies and must never reuse the state of the incoming one.
+        discardIncomingShare(previous);
+        copiedRef.current = null;
+        stagedRef.current = null;
+        deliveryBusyRef.current = null;
+        setBusyTarget(null);
+      }
+      shareRef.current = next;
       setStep('choose');
       setError('');
       setShare(next);
@@ -83,7 +132,10 @@ export function IncomingShareGate() {
     setShare(null);
     setStep('choose');
     setError('');
-    setBusy(false);
+    setBusyTarget(null);
+    copiedRef.current = null;
+    stagedRef.current = null;
+    deliveryBusyRef.current = null;
   }, [user?.id]);
 
   useEffect(() => {
@@ -99,18 +151,40 @@ export function IncomingShareGate() {
     };
   }, [receive, user?.id]);
 
+  // Copies that belong to a replaced or cancelled share are never reused.
+  useEffect(() => {
+    copiedRef.current = null;
+    stagedRef.current = null;
+  }, [share?.id]);
+
   const files = share?.files || [];
   const hasFiles = files.length > 0;
+  const busy = busyTarget !== null;
   const canChat = NATIVE_CHAT_ENABLED && hasPermission('chat.read');
-  const canMail = hasPermission('mail.access');
+  const canMail = NATIVE_MAIL_ENABLED && hasPermission('mail.access');
   const canTask = hasPermission('tasks.read');
 
   const cancel = useCallback(() => {
     if (share) discardIncomingShare(share);
+    copiedRef.current = null;
+    stagedRef.current = null;
+    shareRef.current = null;
     setShare(null);
     setStep('choose');
     setError('');
   }, [share]);
+
+  const copyFilesOnce = useCallback(async (current: IncomingShare, ticket: symbol): Promise<NativePickedFile[]> => {
+    if (!current.files?.length) return [];
+    if (copiedRef.current?.shareId === current.id) return copiedRef.current.files;
+    const copied = await copyIncomingShareFiles(current);
+    // A chain that lost its ticket (replaced share, owner switch, unmount) must
+    // not seed the copy cache for whatever share is current afterwards.
+    if (deliveryBusyRef.current === ticket && shareRef.current?.id === current.id) {
+      copiedRef.current = { shareId: current.id, files: copied };
+    }
+    return copied;
+  }, []);
 
   // Copies the files (only now that a destination is known), hands the share to the destination
   // screen and opens it. A failure keeps the dialog so the user can pick another place.
@@ -119,36 +193,142 @@ export function IncomingShareGate() {
     destination: () => void,
     conversationId?: string,
   ) => {
-    if (!share || busy) return;
+    const current = shareRef.current;
+    if (!current || deliveryBusyRef.current) return;
+    const ticket = Symbol(target);
+    deliveryBusyRef.current = ticket;
     const owner = userIdRef.current;
     const lease = getIncomingShareGeneration();
     const stale = () =>
-      userIdRef.current !== owner || lease !== getIncomingShareGeneration();
-    setBusy(true);
+      !mountedRef.current
+      || deliveryBusyRef.current !== ticket
+      || userIdRef.current !== owner
+      || lease !== getIncomingShareGeneration()
+      || shareRef.current?.id !== current.id;
+    setBusyTarget(target);
     setError('');
     try {
-      const copiedFiles = hasFiles ? await copyIncomingShareFiles(share) : [];
+      const copiedFiles = await copyFilesOnce(current, ticket);
       if (stale()) {
         // Cleared or handed to another account while files were copying — the
         // copied files belong to the outgoing share and must be discarded with
         // it instead of being queued or navigated to under the new context.
-        discardIncomingShare(share);
+        discardIncomingShare(current);
         return;
       }
-      if (hasFiles && !copiedFiles.length) {
+      if (current.files?.length && !copiedFiles.length) {
         setError('Не удалось подготовить файлы: тип не поддерживается, файл пустой или недоступен.');
         return;
       }
-      queueIncomingShare(share, target, { copiedFiles, conversationId });
+      queueIncomingShare(current, target, { copiedFiles, conversationId });
+      shareRef.current = null;
       setShare(null);
       setStep('choose');
       destination();
     } catch {
       if (!stale()) setError('Не удалось подготовить файлы. Попробуйте ещё раз.');
     } finally {
-      if (!stale()) setBusy(false);
+      if (deliveryBusyRef.current === ticket) {
+        deliveryBusyRef.current = null;
+        if (mountedRef.current) setBusyTarget(null);
+      }
     }
-  }, [busy, hasFiles, share]);
+  }, [copyFilesOnce]);
+
+  // Mail never uses the volatile queue: the content is staged as a durable
+  // per-user/per-mailbox compose draft keyed by the share id, then the editor
+  // is opened with just the opaque share id.
+  const deliverMail = useCallback(async () => {
+    const current = shareRef.current;
+    if (!current || deliveryBusyRef.current) return;
+    const ticket = Symbol('mail');
+    deliveryBusyRef.current = ticket;
+    const owner = userIdRef.current;
+    const lease = getIncomingShareGeneration();
+    const stale = () =>
+      !mountedRef.current
+      || deliveryBusyRef.current !== ticket
+      || userIdRef.current !== owner
+      || lease !== getIncomingShareGeneration()
+      || shareRef.current?.id !== current.id
+      || !hasPermissionRef.current('mail.access');
+    setBusyTarget('mail');
+    setError('');
+    try {
+      let mailboxId = stagedRef.current?.shareId === current.id ? stagedRef.current.mailboxId : '';
+      if (!mailboxId) {
+        // First attempt only: resolve the mailbox, copy the files once and
+        // write the durable draft. A navigation retry skips straight to push.
+        const boxes = await resolveIncomingShareMailboxes(owner, offlineModeRef.current);
+        if (stale()) return;
+        mailboxId = pickIncomingShareMailbox(boxes);
+        if (!mailboxId) {
+          setError(offlineModeRef.current
+            ? 'Нет сохранённого ящика. Откройте почту при наличии сети и повторите.'
+            : 'Нет активного почтового ящика. Проверьте настройки почты.');
+          return;
+        }
+        const copiedFiles = await copyFilesOnce(current, ticket);
+        if (stale()) {
+          // Cleared or handed to another account while copying — the copies
+          // belong to the outgoing share and leave with it.
+          discardIncomingShare(current);
+          return;
+        }
+        const expectedFiles = current.files?.length ?? 0;
+        if (expectedFiles && !copiedFiles.length) {
+          setError('Не удалось подготовить файлы: тип не поддерживается, файл пустой или недоступен.');
+          return;
+        }
+        let uploadFiles;
+        try {
+          uploadFiles = validateMailUploadFiles(copiedFiles.map((file) => ({
+            name: file.name, uri: file.uri, mimeType: file.mimeType, size: file.size,
+          })));
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : 'Вложения не подходят для письма.');
+          return;
+        }
+        if (copiedFiles.length !== expectedFiles) {
+          setError('Не все файлы доступны. Выберите их заново в исходном приложении.');
+          return;
+        }
+        await stageIncomingShareMailDraft({
+          userId: owner,
+          mailboxId,
+          shareId: current.id,
+          subject: current.subject,
+          body: current.text,
+          files: uploadFiles,
+        });
+        if (stale()) return;
+        stagedRef.current = { shareId: current.id, mailboxId };
+      }
+      if (stale()) return;
+      try {
+        router.push({
+          pathname: '/(shell)/mail/compose',
+          params: { mode: 'new', mailboxId, shareId: current.id },
+        });
+      } catch {
+        setError('Не удалось открыть редактор письма. Попробуйте ещё раз.');
+        return;
+      }
+      // The durable copy exists inside the compose-draft store, so the
+      // originals staged by the source app can be released — mail only.
+      discardIncomingShare(current);
+      shareRef.current = null;
+      setShare(null);
+      setStep('choose');
+    } catch {
+      if (!stale()) setError('Не удалось подготовить письмо. Попробуйте ещё раз.');
+    } finally {
+      if (deliveryBusyRef.current === ticket) {
+        deliveryBusyRef.current = null;
+        if (mountedRef.current) setBusyTarget(null);
+      }
+    }
+  }, [copyFilesOnce]);
 
   const openChat = (conversation: ChatConversationSummary) => {
     void deliver('chat', () => router.push({
@@ -156,6 +336,39 @@ export function IncomingShareGate() {
       params: { conversationId: conversation.id },
     }), conversation.id);
   };
+
+  const choiceRow = (args: {
+    target: IncomingShareTarget | 'chatList';
+    icon: ComponentProps<typeof MaterialCommunityIcons>['name'];
+    label: string;
+    accent: string;
+    onPress: () => void;
+  }) => (
+    <Pressable
+      key={args.target}
+      accessibilityRole="button"
+      accessibilityLabel={args.label}
+      accessibilityState={{ disabled: busy, busy: busyTarget === args.target }}
+      disabled={busy}
+      onPress={args.onPress}
+      style={({ pressed }) => [
+        styles.choiceRow,
+        { backgroundColor: pressed && !busy ? tokens.actionHover : 'transparent' },
+      ]}
+    >
+      <View style={[styles.choiceIcon, { backgroundColor: tokens.accentSoft }]}>
+        <MaterialCommunityIcons name={args.icon} size={20} color={args.accent} />
+      </View>
+      <Text style={[styles.choiceLabel, { color: tokens.textPrimary }]}>{args.label}</Text>
+      {busyTarget === args.target ? (
+        <ActivityIndicator size="small" color={tokens.primary} />
+      ) : (
+        <MaterialCommunityIcons name="chevron-right" size={22} color={tokens.iconMuted} />
+      )}
+    </Pressable>
+  );
+
+  const primary = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
 
   return (
     <Modal
@@ -165,83 +378,101 @@ export function IncomingShareGate() {
       onRequestClose={() => { if (step === 'chat' && !busy) setStep('choose'); else if (!busy) cancel(); }}
     >
       <SafeAreaView style={styles.backdrop} accessibilityViewIsModal>
-        <View style={styles.card}>
-          <View style={styles.iconShell}>
-            <MaterialCommunityIcons
-              name={hasFiles ? 'file-send-outline' : 'share-variant'}
-              size={30}
-              color={officeTokens.brand}
-            />
-          </View>
-          <Text style={styles.title}>
-            {step === 'chat' ? 'В какой чат отправить?' : 'Поделиться в HUB-IT'}
-          </Text>
-
+        <View style={[styles.card, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
           {step === 'choose' ? (
             <>
-              <Text style={styles.description}>
-                {hasFiles
-                  ? 'Выберите, куда отправить. Ничего не уйдёт, пока вы не подтвердите отправку.'
-                  : 'Текст будет добавлен в черновик. Отправка произойдёт только после вашего подтверждения.'}
-              </Text>
-              {hasFiles ? (
-                <View style={styles.filesBox} testID="incoming-share-files">
-                  <Text style={styles.filesSummary}>{describeShareFiles(share as IncomingShare)}</Text>
-                  {files.slice(0, 3).map((file, index) => (
-                    <Text key={`${file.name}:${index}`} style={styles.fileName} numberOfLines={1}>{file.name}</Text>
-                  ))}
-                  {files.length > 3 ? <Text style={styles.fileName}>и ещё {files.length - 3}</Text> : null}
+              <ScrollView style={styles.choiceScroll} contentContainerStyle={styles.choiceContent} keyboardShouldPersistTaps="handled">
+                <View style={styles.headingRow}>
+                  <View style={[styles.headingIcon, { backgroundColor: tokens.accentSoft }]}>
+                    <MaterialCommunityIcons
+                      name={hasFiles ? 'file-send-outline' : 'share-variant'}
+                      size={24}
+                      color={primary}
+                    />
+                  </View>
+                  <Text style={[styles.title, { color: tokens.textPrimary }]}>Поделиться в HUB-IT</Text>
                 </View>
-              ) : null}
-              {share?.subject ? <Text style={styles.subject} numberOfLines={2}>{share.subject}</Text> : null}
-              {share?.text.trim() ? <Text style={styles.preview} numberOfLines={hasFiles ? 2 : 5}>{share.text}</Text> : null}
-              {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-              <View style={styles.actions}>
-                {canChat ? (
-                  <HubButton
-                    mode="contained"
-                    icon="message-text-outline"
-                    disabled={busy}
-                    onPress={() => setStep('chat')}
-                  >
-                    Отправить в чат
-                  </HubButton>
+                {hasFiles ? (
+                  <View style={[styles.filesBox, { backgroundColor: tokens.panelInset }]} testID="incoming-share-files">
+                    <Text style={[styles.filesSummary, { color: tokens.textPrimary }]}>{describeShareFiles(share as IncomingShare)}</Text>
+                    {files.slice(0, 3).map((file, index) => (
+                      <Text key={`${file.name}:${index}`} style={[styles.fileName, { color: tokens.textSecondary }]} numberOfLines={1} ellipsizeMode="middle">{file.name}</Text>
+                    ))}
+                    {files.length > 3 ? <Text style={[styles.fileName, { color: tokens.textSecondary }]}>и ещё {files.length - 3}</Text> : null}
+                  </View>
                 ) : null}
-                {canMail ? (
-                  <HubButton
-                    mode={canChat ? 'outlined' : 'contained'}
-                    icon="email-edit-outline"
-                    disabled={busy}
-                    onPress={() => { void deliver('mail', () => openPortalPath('/mail?compose=new')); }}
-                  >
-                    Создать письмо
-                  </HubButton>
+                {share?.subject ? <Text style={[styles.subject, { color: tokens.textPrimary }]} numberOfLines={2}>{share.subject}</Text> : null}
+                {share?.text.trim() ? (
+                  <View style={[styles.previewBox, { backgroundColor: tokens.panelInset }]}>
+                    <Text style={[styles.previewText, { color: tokens.textPrimary }]} numberOfLines={hasFiles ? 2 : 5}>{share.text}</Text>
+                  </View>
                 ) : null}
-                {canTask ? (
-                  <HubButton
-                    mode="outlined"
-                    icon="clipboard-text-outline"
-                    disabled={busy}
-                    onPress={() => { void deliver('task', () => openPortalPath('/tasks?create=1')); }}
-                  >
-                    Создать задачу
-                  </HubButton>
-                ) : null}
+                <Text style={[styles.hint, { color: tokens.textSecondary }]}>Отправка только после подтверждения.</Text>
+                {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
+                <View style={styles.actions}>
+                  {canChat ? choiceRow({
+                    target: 'chatList',
+                    icon: 'message-text-outline',
+                    label: 'Отправить в чат',
+                    accent: primary,
+                    onPress: () => setStep('chat'),
+                  }) : null}
+                  {canMail ? choiceRow({
+                    target: 'mail',
+                    icon: 'email-edit-outline',
+                    label: 'Создать письмо',
+                    accent: primary,
+                    onPress: () => { void deliverMail(); },
+                  }) : null}
+                  {canTask ? choiceRow({
+                    target: 'task',
+                    icon: 'clipboard-text-outline',
+                    label: 'Создать задачу',
+                    accent: primary,
+                    onPress: () => { void deliver('task', () => openPortalPath('/tasks?create=1')); },
+                  }) : null}
+                  {!canChat && !canMail && !canTask ? (
+                    <Text style={[styles.hint, { color: tokens.textSecondary }]}>Нет доступных разделов для этого содержимого. Проверьте права доступа.</Text>
+                  ) : null}
+                </View>
+              </ScrollView>
+              <View style={[styles.footer, { borderTopColor: tokens.borderSoft }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Отменить"
+                  accessibilityState={{ disabled: busy }}
+                  disabled={busy}
+                  onPress={cancel}
+                  style={({ pressed }) => [styles.footerButton, pressed && !busy && { backgroundColor: tokens.actionHover }]}
+                >
+                  <Text style={[styles.footerButtonText, { color: tokens.textPrimary }]}>Отменить</Text>
+                </Pressable>
               </View>
-              {busy ? <ActivityIndicator color={officeTokens.brand} /> : null}
-              <HubButton mode="text" disabled={busy} onPress={cancel}>
-                Отменить
-              </HubButton>
             </>
           ) : (
-            <>
-              {busy ? <ActivityIndicator color={officeTokens.brand} /> : null}
-              {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-              <ShareChatPicker userId={Number(user?.id || 0)} onPick={openChat} />
-              <HubButton mode="text" disabled={busy} onPress={() => setStep('choose')}>
-                Назад
-              </HubButton>
-            </>
+            <View style={styles.chatStep}>
+              <Text style={[styles.title, styles.chatTitle, { color: tokens.textPrimary }]}>В какой чат отправить?</Text>
+              {busy ? (
+                <View style={styles.busyRow}>
+                  <ActivityIndicator color={tokens.primary} />
+                  <Text style={[styles.hint, { color: tokens.textSecondary }]}>Подготавливаем файлы…</Text>
+                </View>
+              ) : null}
+              {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
+              <ShareChatPicker userId={Number(user?.id || 0)} onPick={openChat} disabled={busy} />
+              <View style={[styles.footer, { borderTopColor: tokens.borderSoft }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Назад"
+                  accessibilityState={{ disabled: busy }}
+                  disabled={busy}
+                  onPress={() => setStep('choose')}
+                  style={({ pressed }) => [styles.footerButton, pressed && !busy && { backgroundColor: tokens.actionHover }]}
+                >
+                  <Text style={[styles.footerButtonText, { color: tokens.textPrimary }]}>Назад</Text>
+                </Pressable>
+              </View>
+            </View>
           )}
         </View>
       </SafeAreaView>
@@ -253,47 +484,81 @@ const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
     justifyContent: 'center',
-    padding: 20,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
     backgroundColor: 'rgba(4, 18, 30, 0.56)',
   },
   card: {
     width: '100%',
-    maxWidth: 460,
+    maxWidth: 440,
+    maxHeight: '100%',
+    flexShrink: 1,
     alignSelf: 'center',
-    gap: 12,
-    padding: 20,
-    borderRadius: 20,
-    backgroundColor: officeTokens.panelBg,
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
   },
-  iconShell: {
-    width: 52,
-    height: 52,
-    alignSelf: 'center',
+  choiceScroll: { flexShrink: 1 },
+  choiceContent: { padding: 16, gap: 12 },
+  headingRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  headingIcon: {
+    width: 40,
+    height: 40,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 16,
-    backgroundColor: officeTokens.selectedBg,
+    borderRadius: 12,
   },
-  title: { color: officeTokens.textPrimary, fontSize: 21, lineHeight: 27, fontWeight: '900', textAlign: 'center' },
-  description: { color: officeTokens.textSecondary, fontSize: 14, lineHeight: 20, textAlign: 'center' },
+  title: { flex: 1, flexShrink: 1, fontSize: 19, lineHeight: 25, fontWeight: '800' },
+  chatTitle: { flex: 0, flexShrink: 0, paddingHorizontal: 16, paddingTop: 16 },
   filesBox: {
     gap: 3,
     padding: 12,
     borderRadius: 12,
-    backgroundColor: officeTokens.pageBg,
   },
-  filesSummary: { color: officeTokens.textPrimary, fontSize: 14, lineHeight: 20, fontWeight: '800' },
-  fileName: { color: officeTokens.textSecondary, fontSize: 13, lineHeight: 18 },
-  subject: { color: officeTokens.textPrimary, fontSize: 14, lineHeight: 20, fontWeight: '700' },
-  preview: {
-    minHeight: 40,
+  filesSummary: { fontSize: 14, lineHeight: 20, fontWeight: '800' },
+  fileName: { fontSize: 13, lineHeight: 18 },
+  subject: { fontSize: 14, lineHeight: 20, fontWeight: '700' },
+  previewBox: {
     padding: 12,
     borderRadius: 12,
-    color: officeTokens.textPrimary,
-    backgroundColor: officeTokens.pageBg,
+  },
+  previewText: {
     fontSize: 14,
     lineHeight: 20,
   },
-  error: { color: '#c0392b', fontSize: 13, lineHeight: 18, textAlign: 'center' },
-  actions: { gap: 8 },
+  hint: { fontSize: 13, lineHeight: 18 },
+  error: { fontSize: 13, lineHeight: 18, fontWeight: '700' },
+  actions: { gap: 4 },
+  choiceRow: {
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    borderRadius: 14,
+  },
+  choiceIcon: {
+    width: 36,
+    height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+  },
+  choiceLabel: { flex: 1, minWidth: 0, fontSize: 15, lineHeight: 20, fontWeight: '700' },
+  footer: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  footerButton: {
+    minHeight: 44,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  footerButtonText: { fontSize: 15, fontWeight: '700' },
+  chatStep: { flexShrink: 1, gap: 8 },
+  busyRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16 },
 });

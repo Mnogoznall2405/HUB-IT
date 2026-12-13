@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import { useChatAttachmentTransfer } from '../../chat/nativeChatAttachmentTransfers';
 import type { ChatAttachment } from '../../api/types';
@@ -81,6 +81,8 @@ export function ChatDocumentAttachment({
   onRetry?: () => void;
 }) {
   const { styles } = useChatStyles(createStyles);
+  const { fontScale } = useWindowDimensions();
+  const narrow = width / fontScale < 205;
   const reduceMotion = useReducedMotion();
   // Progress ticks reach this row through the external store; the React prop
   // only carries the coarser status transitions.
@@ -124,7 +126,7 @@ export function ChatDocumentAttachment({
         accessibilityHint={onOpen && !busy ? 'Скачивает файл и открывает его в приложении Android' : undefined}
         accessibilityState={{ disabled: !onOpen || busy, busy }}
       >
-        <View
+        {narrow && !busy && !failed ? null : <View
           style={[
             styles.extensionBadge,
             { backgroundColor: `${accent}26`, borderColor: `${accent}46` },
@@ -142,17 +144,17 @@ export function ChatDocumentAttachment({
             progress == null ? (
               <ActivityIndicator size="small" color={accent} />
             ) : (
-              <Text style={[styles.progressText, { color: accent }]}>{progress}%</Text>
+              <Text maxFontSizeMultiplier={1.12} style={[styles.progressText, { color: accent }]}>{progress}%</Text>
             )
           ) : failed ? (
             <MaterialCommunityIcons name="alert-circle-outline" size={22} color={accent} />
           ) : (
-            <Text style={[styles.extensionText, { color: accent }]}>{extension}</Text>
+            <Text maxFontSizeMultiplier={1.12} style={[styles.extensionText, { color: accent }]}>{extension}</Text>
           )}
-        </View>
+        </View>}
         <View style={styles.copy}>
-          <Text style={styles.fileName} numberOfLines={1} ellipsizeMode="middle">{fileName}</Text>
-          <Text style={styles.fileMeta} numberOfLines={1}>{subtitle}</Text>
+          <Text style={styles.fileName} numberOfLines={narrow ? 2 : 1} ellipsizeMode={narrow ? 'tail' : 'middle'}>{fileName}</Text>
+          <Text style={styles.fileMeta} numberOfLines={narrow ? 2 : 1}>{subtitle}</Text>
         </View>
       </Pressable>
       <Pressable
@@ -177,6 +179,11 @@ export function ChatDocumentAttachment({
           color={failed ? accent : styles.moreIcon.color}
         />
       </Pressable>
+      {busy && progress != null ? (
+        <View pointerEvents="none" style={styles.progressRail}>
+          <View style={[styles.progressFill, { width: `${progress}%`, backgroundColor: accent }]} />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -224,6 +231,15 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     justifyContent: 'center',
   },
   moreIcon: { color: chatTokens.textSecondary },
+  progressRail: {
+    position: 'absolute',
+    left: 0,
+    bottom: 0,
+    width: '100%',
+    height: 3,
+    backgroundColor: chatTokens.borderSoft,
+  },
+  progressFill: { height: 3 },
   pressed: { transform: [{ scale: 0.96 }], opacity: 0.86 },
   pressedReduced: { opacity: 0.78 },
 });

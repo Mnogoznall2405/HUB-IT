@@ -119,6 +119,50 @@ it('stops equipment pagination and does not write a catalog from the previous se
   expect(mockCoverageSuccess).not.toHaveBeenCalled();
   expect(mockCoverageFailure).not.toHaveBeenCalled();
 });
+it('stops chat pagination before requesting a cursor under another session', async () => {
+  const page = deferred<Awaited<ReturnType<typeof getConversationPage>>>();
+  mockConversationPage.mockReturnValueOnce(page.promise).mockResolvedValue({ items: [], has_more: false, next_cursor: null });
+  mockChatFolders.mockResolvedValue({ items: [], conversation_ids_by_folder: {}, folder_unread_counts: {} });
+  const result = refreshNativeReadCaches({ userId: 7, permissions: ['chat.read'] });
+  for (let step = 0; step < 5; step++) await Promise.resolve();
+  expect(mockConversationPage).toHaveBeenCalledTimes(1);
+  mockGeneration++;
+  page.resolve({ items: [{ id: 'old' }], has_more: true, next_cursor: 'next' });
+  expect(await result).toEqual({ refreshed: [], failed: [] });
+  expect(mockConversationPage).toHaveBeenCalledTimes(1);
+  expect(mockWriteChatInbox).not.toHaveBeenCalled();
+  expect(mockWriteSnapshot).not.toHaveBeenCalled();
+  expect(mockCoverageSuccess).not.toHaveBeenCalled();
+});
+
+it('discards a completed chat page after logout instead of recreating the inbox and folders', async () => {
+  mockChatFolders.mockResolvedValue({ items: [], conversation_ids_by_folder: {}, folder_unread_counts: {} });
+  mockConversationPage.mockImplementationOnce(async () => {
+    mockGeneration++;
+    return { items: [{ id: 'late' }], has_more: false, next_cursor: null };
+  });
+  await refreshNativeReadCaches({ userId: 7, permissions: ['chat.read'] });
+  expect(mockWriteChatInbox).not.toHaveBeenCalled();
+  expect(mockWriteSnapshot).not.toHaveBeenCalled();
+});
+
+it('restarts a cancelled download on reconnect without accepting the older response', async () => {
+  const controller = new AbortController();
+  const first = deferred<Awaited<ReturnType<typeof getCompleteAddressBook>>>();
+  const options = { userId: 7, permissions: ['address_book.read'] };
+  mockAddressBook.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ items: [], total: 0, updated_at: 'fresh' });
+  const old = refreshNativeReadCaches({ ...options, signal: controller.signal });
+  await Promise.resolve(); await Promise.resolve();
+  expect(mockAddressBook).toHaveBeenCalledTimes(1);
+  controller.abort();
+  const fresh = refreshNativeReadCaches({ ...options, signal: new AbortController().signal });
+  first.resolve({ items: [], total: 0, updated_at: 'old' });
+  await Promise.all([fresh, old]);
+  expect(mockWriteAddressBook).toHaveBeenCalledTimes(1);
+  expect(mockWriteAddressBook).toHaveBeenCalledWith(7, expect.objectContaining({ updated_at: 'fresh' }));
+  expect(mockCoverageFailure).not.toHaveBeenCalled();
+});
+
 it('does not write notifications or failure coverage after session switch', async () => {
   const response = deferred<Awaited<ReturnType<typeof pollHubNotifications>>>();
   mockHubNotifications.mockReturnValue(response.promise);

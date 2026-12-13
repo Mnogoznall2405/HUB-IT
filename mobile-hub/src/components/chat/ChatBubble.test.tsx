@@ -218,3 +218,64 @@ it('shows a playable video card when a poster has not been generated', async () 
   expect(view.getByLabelText('Воспроизвести видео clip.mp4')).toBeTruthy();
   expect(view.getByTestId('chat-video-preview')).toBeTruthy();
 });
+
+
+it('keeps reaction chips accessible, pressable and long-pressable with counts', async () => {
+  const onReactionPress = jest.fn();
+  const onReactionLongPress = jest.fn();
+  const view = await render(<ChatBubble
+    isOwn
+    onReactionPress={onReactionPress}
+    onReactionLongPress={onReactionLongPress}
+    message={{
+      id: 'reaction-message',
+      conversation_id: 'c1',
+      sender_user_id: 1,
+      body_text: 'Согласовано',
+      reactions: [{ emoji: '👍', count: 2, reacted_by_me: true, user_ids: [1, 7] }],
+    }}
+  />);
+
+  const chip = view.getByLabelText('Убрать реакцию 👍');
+  expect(chip.props.accessibilityState).toMatchObject({ selected: true, disabled: false });
+  expect(chip.props.accessibilityValue).toEqual({ text: 'Реакций: 2' });
+  await fireEvent.press(chip);
+  expect(onReactionPress).toHaveBeenCalledWith('👍');
+  fireEvent(chip, 'longPress');
+  expect(onReactionLongPress).toHaveBeenCalledWith('👍', [1, 7]);
+});
+
+it('opens the exact odd third album entry', async () => {
+  const message = {
+    id: 'album-message',
+    conversation_id: 'c1',
+    sender_user_id: 1,
+    body_text: 'Фото после ремонта',
+    created_at: '2026-09-14T12:30:00Z',
+    delivery_status: 'read' as const,
+    attachments: [1, 2, 3].map((index) => ({
+      id: `photo-${index}`,
+      kind: 'image' as const,
+      mime_type: 'image/jpeg',
+      file_name: `photo-${index}.jpg`,
+      original_url: `/api/v1/chat/photo-${index}.jpg`,
+    })),
+  };
+  const album = {
+    headId: 'album-message',
+    caption: message.body_text,
+    entries: message.attachments.map((attachment) => ({ message, attachment })),
+  };
+  const onAlbumAttachmentPress = jest.fn();
+  const view = await render(<ChatBubble
+    isOwn
+    message={message}
+    album={album}
+    onAlbumAttachmentPress={onAlbumAttachmentPress}
+  />);
+
+  expect(view.getAllByText(message.body_text)).toHaveLength(1);
+  expect(view.getAllByTestId('chat-delivery-status')).toHaveLength(1);
+  await fireEvent.press(view.getByLabelText('Открыть фото photo-3.jpg'));
+  expect(onAlbumAttachmentPress).toHaveBeenCalledWith(album.entries[2]);
+});

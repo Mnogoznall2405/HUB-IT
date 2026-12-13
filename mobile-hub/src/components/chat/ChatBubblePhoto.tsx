@@ -6,19 +6,25 @@ import {
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { ChatAuthenticatedImage } from './ChatAuthenticatedImage';
 
-export function ChatBubblePhoto({
-  uri,
-  maxWidth,
-  maxHeight,
-  radius,
-  children,
-}: {
+type PhotoProps = {
   uri: string;
   maxWidth: number;
   maxHeight: number;
   radius: number;
   children?: React.ReactNode;
-}) {
+};
+
+export function ChatBubblePhoto(props: PhotoProps) {
+  return <PhotoFrame key={props.uri} {...props} />;
+}
+
+function PhotoFrame({
+  uri,
+  maxWidth,
+  maxHeight,
+  radius,
+  children,
+}: PhotoProps) {
   const { styles } = useChatStyles(createStyles);
   // Reserve the same frame before loading and after confirmation of an upload.
   // Once the real pixel size arrives the frame refits to the source aspect, so

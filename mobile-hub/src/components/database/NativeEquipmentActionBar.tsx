@@ -1,7 +1,7 @@
 import { NativeModal as Modal } from '../ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useState, type ComponentProps } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { EquipmentWorkKind } from '../../api/databaseApi';
 import { equipmentWorkKindLabel } from '../../database/nativeDatabaseModel';
 import type { FluentTokens } from '../../theme/fluentTokens';
@@ -65,6 +65,8 @@ export function NativeEquipmentActionBar({
   onOpenAction: (kind: NativeEquipmentActionKind) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { width, fontScale } = useWindowDimensions();
+  const stacked = width / Math.max(fontScale, 1) < 330;
   const pick = (kind: NativeEquipmentActionKind) => {
     setOpen(false);
     onOpenAction(kind);
@@ -72,7 +74,7 @@ export function NativeEquipmentActionBar({
   return (
     <View>
       {offline ? <Text style={[styles.offlineNote, { color: tokens.textSecondary }]}>Недоступно без сети</Text> : null}
-      <View style={styles.bar}>
+      <View style={[styles.bar, stacked && styles.barStacked]}>
         <Pressable
           testID="native-equipment-edit"
           accessibilityRole="button"
@@ -80,10 +82,10 @@ export function NativeEquipmentActionBar({
           accessibilityState={{ disabled: offline }}
           disabled={offline}
           onPress={onEdit}
-          style={[styles.editButton, { backgroundColor: tokens.primary, opacity: offline ? 0.5 : 1 }]}
+          style={[styles.editButton, stacked && styles.editButtonStacked, { backgroundColor: tokens.primary, opacity: offline ? 0.5 : 1 }]}
         >
           <MaterialCommunityIcons name="pencil-outline" size={19} color="#fff" />
-          <Text style={styles.editButtonText}>Редактировать</Text>
+          <Text style={[styles.editButtonText, styles.buttonTextShrink]}>Редактировать</Text>
         </Pressable>
         <Pressable
           testID="native-equipment-actions-open"
@@ -92,9 +94,9 @@ export function NativeEquipmentActionBar({
           accessibilityState={{ disabled: offline }}
           disabled={offline}
           onPress={() => setOpen(true)}
-          style={[styles.actionsButton, { borderColor: tokens.border, opacity: offline ? 0.5 : 1 }]}
+          style={[styles.actionsButton, stacked && styles.actionsButtonStacked, { borderColor: tokens.border, opacity: offline ? 0.5 : 1 }]}
         >
-          <Text style={[styles.actionsButtonText, { color: tokens.textPrimary }]}>Действия</Text>
+          <Text style={[styles.actionsButtonText, styles.buttonTextShrink, { color: tokens.textPrimary }]}>Действия</Text>
           <MaterialCommunityIcons name="chevron-up" size={18} color={tokens.iconMuted} />
         </Pressable>
       </View>
@@ -128,9 +130,13 @@ export function NativeEquipmentActionBar({
 const styles = StyleSheet.create({
   offlineNote: { marginBottom: 7, fontSize: 12, lineHeight: 16, fontWeight: '700', textAlign: 'center' },
   bar: { flexDirection: 'row', gap: 9 },
-  editButton: { flex: 1, minHeight: 50, borderRadius: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  barStacked: { flexDirection: 'column' },
+  editButtonStacked: { flex: 0 },
+  actionsButtonStacked: { flex: 0 },
+  buttonTextShrink: { flexShrink: 1 },
+  editButton: { flex: 1, minHeight: 50, borderRadius: 13, paddingVertical: 8, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   editButtonText: { color: '#fff', fontSize: 14, fontWeight: '900' },
-  actionsButton: { minHeight: 50, borderWidth: 1, borderRadius: 13, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
+  actionsButton: { minHeight: 50, borderWidth: 1, borderRadius: 13, paddingHorizontal: 16, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
   actionsButtonText: { fontSize: 14, fontWeight: '900' },
   modalRoot: { flex: 1, justifyContent: 'flex-end' },
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.48)' },

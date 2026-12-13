@@ -11,6 +11,7 @@ import { AppState } from 'react-native';
 import * as settingsApi from '../api/settingsApi';
 import { useAuth } from '../auth/AuthContext';
 import { cachePreferences, readCachedPreferences, readPendingPreferences, writePendingPreferences } from './preferenceCache';
+import { useHomePins } from './useHomePins';
 import {
   DEFAULT_PREFERENCES,
   normalizeDashboardSections,
@@ -21,6 +22,7 @@ import {
 
 type PreferencesContextValue = {
   preferences: UserPreferences;
+  homePins: ReturnType<typeof useHomePins>;
   loading: boolean;
   refreshPreferences: () => Promise<void>;
   savePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences>;
@@ -31,6 +33,8 @@ const PreferencesContext = createContext<PreferencesContextValue | null>(null);
 export function PreferencesProvider({ children }: { children: React.ReactNode }) {
   const { user, offlineMode } = useAuth();
   const userId = Number(user?.id || 0);
+  const [owner, setOwner] = useState(userId);
+  const homePins = useHomePins(userId);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const [loading, setLoading] = useState(true);
   const preferencesRef = useRef(preferences);
@@ -80,6 +84,11 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
     networkQueue.current = sync;
     await sync;
   }, [apply, enqueue, userId]);
+
+  useEffect(() => {
+    apply(DEFAULT_PREFERENCES);
+    setOwner(userId);
+  }, [apply, userId]);
 
   useEffect(() => {
     const generation = ++epoch.current;
@@ -135,8 +144,14 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
   }, [apply, enqueue, refreshPreferences, userId]);
 
   const value = useMemo(
-    () => ({ preferences, loading, refreshPreferences, savePreferences }),
-    [loading, preferences, refreshPreferences, savePreferences],
+    () => ({
+      preferences: owner === userId ? preferences : DEFAULT_PREFERENCES,
+      homePins,
+      loading: owner !== userId || loading,
+      refreshPreferences,
+      savePreferences,
+    }),
+    [homePins, loading, owner, preferences, refreshPreferences, savePreferences, userId],
   );
 
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;

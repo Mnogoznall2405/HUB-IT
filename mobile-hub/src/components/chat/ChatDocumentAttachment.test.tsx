@@ -1,7 +1,13 @@
 import { fireEvent, render } from '@testing-library/react-native';
 import { ChatDocumentAttachment, formatChatFileSize, getChatFileExtension } from './ChatDocumentAttachment';
 
+let mockDimensions = { width: 360, height: 800, scale: 1, fontScale: 1 };
+jest.mock('react-native/Libraries/Utilities/useWindowDimensions', () => ({
+  __esModule: true, default: () => mockDimensions,
+}));
+
 describe('ChatDocumentAttachment', () => {
+  beforeEach(() => { mockDimensions = { width: 360, height: 800, scale: 1, fontScale: 1 }; });
   it('renders a Telegram-like file row and keeps open and more actions separate', async () => {
     const onOpen = jest.fn();
     const onMore = jest.fn();
@@ -109,6 +115,30 @@ describe('ChatDocumentAttachment', () => {
     expect(view.getByText('Отправка отменена')).toBeTruthy();
     await fireEvent.press(view.getByLabelText('Повторить: report.pdf'));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+
+  it('uses narrow two-line copy, hides only the decorative badge and keeps busy progress visible', async () => {
+    mockDimensions = { width: 320, height: 800, scale: 1, fontScale: 2 };
+    const attachment = { id: 'narrow-file', file_name: 'very-long-quarterly-report.pdf', file_size: 1024, mime_type: 'application/pdf' };
+    const view = await render(
+      <ChatDocumentAttachment attachment={attachment} width={170} onOpen={jest.fn()} />,
+    );
+
+    expect(view.queryByText('PDF')).toBeNull();
+    expect(view.getByText('very-long-quarterly-report.pdf').props.numberOfLines).toBe(2);
+    expect(view.getByText('PDF • 1.0 КБ').props.numberOfLines).toBe(2);
+
+    await view.rerender(
+      <ChatDocumentAttachment
+        attachment={attachment}
+        width={170}
+        transfer={{ action: 'open', progress: 0.42 }}
+        onOpen={jest.fn()}
+      />,
+    );
+    expect(view.getByRole('progressbar', { name: 'Загрузка 42%: very-long-quarterly-report.pdf' })).toBeTruthy();
+    expect(view.getByText('42%')).toBeTruthy();
   });
 
   it('formats extension and byte sizes without inventing missing metadata', () => {

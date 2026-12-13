@@ -3,7 +3,7 @@ import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 import type { FluentTokens } from '../../theme/fluentTokens';
 import { AccountSectionCard } from '../../screens/account/AccountChrome';
-import { copyIconHitSlop, copyNativeFieldValue } from './NativeCopyableField';
+import { copyNativeFieldValue } from './NativeCopyableField';
 
 export type NativeEquipmentSectionItem = {
   key: string;
@@ -122,7 +122,6 @@ export function NativeEquipmentDescriptionField({
           accessibilityLabel="Скопировать: Описание"
           onPress={copy}
           onLongPress={copy}
-          hitSlop={copyIconHitSlop}
           style={styles.copyButton}
         >
           <MaterialCommunityIcons name="content-copy" size={18} color={tokens.iconMuted} />
@@ -134,14 +133,14 @@ export function NativeEquipmentDescriptionField({
 
 const styles = StyleSheet.create({
   emptyToggle: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 },
-  emptyToggleText: { fontSize: 13, fontWeight: '800' },
+  emptyToggleText: { flexShrink: 1, fontSize: 13, fontWeight: '800' },
   row: { minHeight: 48, paddingVertical: 8, gap: 2, borderBottomWidth: StyleSheet.hairlineWidth },
   rowPressed: { opacity: 0.72 },
   label: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
   value: { fontSize: 14, lineHeight: 19, fontWeight: '600', textAlign: 'left' },
   measureCopy: { position: 'absolute', top: 0, left: 0, right: 0, opacity: 0 },
   actionsRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  moreButton: { alignSelf: 'flex-start', minHeight: 32, justifyContent: 'center' },
+  moreButton: { alignSelf: 'flex-start', minHeight: 44, minWidth: 44, justifyContent: 'center' },
   moreText: { fontSize: 13, fontWeight: '800' },
-  copyButton: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
+  copyButton: { width: 44, height: 44, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
 });

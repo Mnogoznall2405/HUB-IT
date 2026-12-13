@@ -1,4 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import { router } from 'expo-router';
 import type { ComponentProps, ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -8,6 +9,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -17,7 +19,7 @@ import * as hubApi from '../api/hubApi';
 import type { HubDashboard } from '../api/hubApi';
 import { formatApiError } from '../api/formatError';
 import { useAuth } from '../auth/AuthContext';
-import { readNativeSnapshot, writeNativeSnapshot } from '../cache/nativeSnapshotCache';
+import { formatNativeSnapshotSavedAt, readNativeSnapshot, writeNativeSnapshot } from '../cache/nativeSnapshotCache';
 import { NativeDocflowAbsencesSection } from '../components/docflow/NativeDocflowAbsencesSection';
 import { NATIVE_CHAT_ENABLED } from '../chat/nativeChatFeature';
 import { NATIVE_DATABASE_ENABLED } from '../database/nativeDatabaseFeature';
@@ -31,7 +33,10 @@ import {
 } from '../preferences/preferenceNormalizers';
 import { useFluentTokens, type FluentTokens } from '../theme/fluentTokens';
 import { hubRealtimeSocket } from '../realtime/hubRealtimeSocket';
+import { useFocusedRealtimeRefresh } from '../realtime/useFocusedRealtimeRefresh';
 import { DashboardCustomizeSheet, SECTION_META } from './DashboardCustomizeSheet';
+import { DashboardLocalSearch } from './DashboardLocalSearch';
+import { HomePins, HomePinsStatus } from './HomePins';
 import {
   absenceInitials,
   formatDueLabel,
@@ -71,7 +76,7 @@ export function DashboardScreen() {
 
 function DashboardContent() {
   const { user, hasPermission, offlineMode } = useAuth();
-  const { preferences, savePreferences } = usePreferences();
+  const { preferences, loading: preferencesLoading, savePreferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
   const bottomInset = useNativeBottomNavInset();
   const [payload, setPayload] = useState<HubDashboard>(EMPTY_DASHBOARD);
@@ -83,11 +88,14 @@ function DashboardContent() {
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState(0);
   const [error, setError] = useState('');
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [customizeSaving, setCustomizeSaving] = useState(false);
+  const [customizeError, setCustomizeError] = useState('');
   const hasSnapshotRef = useRef(false);
   const dashboardRequestRef = useRef(0);
+  const savedDashboardRequest = useRef<number | null>(null);
   const docflowRequestRef = useRef(0);
   const payloadRef = useRef<HubDashboard>(EMPTY_DASHBOARD);
   const communicationCountsRef = useRef({ chat: 0, mail: 0 });
@@ -141,57 +149,85 @@ function DashboardContent() {
 
   const loadDashboard = useCallback(async (mode: 'initial' | 'refresh' | 'background' = 'initial') => {
     const request = ++dashboardRequestRef.current;
+    const current = () => request === dashboardRequestRef.current;
     if (mode === 'refresh') setRefreshing(true);
-    else if (mode === 'initial') setLoading(true);
+    else if (mode === 'initial' && !hasSnapshotRef.current) setLoading(true);
     setError('');
+    const userId = Number(user?.id || 0);
+    let receivedChat = false;
+    let receivedMail = false;
+    // Race disk and network. Restore only fields that have not already
+    // arrived from this request, never an older dashboard over a live one.
+    const restore = userId && !hasSnapshotRef.current
+      ? readNativeSnapshot<DashboardSnapshot>('dashboard', userId).then(snapshot => {
+        if (!current() || !snapshot) return;
+        let restoredDetails = false;
+        if (!hasSnapshotRef.current) {
+          hasSnapshotRef.current = true;
+          setUpdatedAt(snapshot.savedAt);
+          payloadRef.current = snapshot.data.payload;
+          setPayload(snapshot.data.payload);
+          setLoading(false);
+        }
+        if ((!receivedChat || !receivedMail) && snapshot.data.communicationCounts) {
+          const saved = snapshot.data.communicationCounts;
+          const counts = {
+            chat: receivedChat ? communicationCountsRef.current.chat : saved.chat,
+            mail: receivedMail ? communicationCountsRef.current.mail : saved.mail,
+          };
+          communicationCountsRef.current = counts;
+          setCommunicationCounts(counts);
+          restoredDetails = true;
+        }
+        if (snapshot.data.docflowSummary && docflowSummaryRef.current.status === 'loading') {
+          docflowSummaryRef.current = snapshot.data.docflowSummary;
+          setDocflowSummary(snapshot.data.docflowSummary);
+          restoredDetails = true;
+        }
+        if (restoredDetails && savedDashboardRequest.current === request) persistDashboardSnapshot();
+      }).catch(() => undefined)
+      : null;
     if (offlineMode) {
-      if (!hasSnapshotRef.current) setError('Нет подключения и сохранённых данных главной.');
+      await restore;
+      if (!current()) return;
       setLoading(false);
       setRefreshing(false);
       return;
     }
-    const [dashboardResult, unreadResult] = await Promise.allSettled([
-      hubApi.getHubDashboard(),
-      getNativeUnreadSnapshot({
-        canReadChat,
-        canReadMail,
-        force: mode === 'refresh',
-      }),
-    ]);
-    if (request !== dashboardRequestRef.current) return;
-    if (dashboardResult.status === 'fulfilled') {
-      const nextPayload = dashboardResult.value || EMPTY_DASHBOARD;
+    void getNativeUnreadSnapshot({ canReadChat, canReadMail, force: mode === 'refresh' }).then(unread => {
+      if (!current() || !unread.successful_sources) return;
+      receivedChat = !unread.missing_chat;
+      receivedMail = !unread.missing_mail;
+      const counts = {
+        chat: receivedChat ? Number(unread.chat_messages_unread_total || 0) : communicationCountsRef.current.chat,
+        mail: receivedMail ? Number(unread.mail_unread || 0) : communicationCountsRef.current.mail,
+      };
+      communicationCountsRef.current = counts;
+      setCommunicationCounts(counts);
+      if (savedDashboardRequest.current === request) persistDashboardSnapshot();
+    }).catch(() => { /* Keep the saved counters. */ });
+    try {
+      const nextPayload = await hubApi.getHubDashboard() || EMPTY_DASHBOARD;
+      if (!current()) return;
+      setUpdatedAt(Date.now());
       payloadRef.current = nextPayload;
       setPayload(nextPayload);
-    } else {
-      if (!hasSnapshotRef.current) {
-        payloadRef.current = EMPTY_DASHBOARD;
-        setPayload(EMPTY_DASHBOARD);
-      }
+      hasSnapshotRef.current = true;
+      setLoading(false);
+      setRefreshing(false);
+      // Queue the live copy before a disconnect can invalidate this request.
+      savedDashboardRequest.current = request;
+      persistDashboardSnapshot();
+    } catch (cause) {
+      await restore;
+      if (!current()) return;
       setError(hasSnapshotRef.current
         ? 'Нет подключения. Показаны сохранённые данные.'
-        : formatApiError(dashboardResult.reason, 'Не удалось загрузить главную страницу.'));
+        : formatApiError(cause, 'Не удалось загрузить главную страницу.'));
+      setLoading(false);
+      setRefreshing(false);
     }
-    const unread = unreadResult.status === 'fulfilled' && unreadResult.value.successful_sources > 0
-      ? unreadResult.value
-      : null;
-    const nextCommunicationCounts = {
-      chat: unread
-        ? Number(unread.chat_messages_unread_total || 0)
-        : communicationCountsRef.current.chat,
-      mail: unread
-        ? Number(unread.mail_unread || 0)
-        : communicationCountsRef.current.mail,
-    };
-    communicationCountsRef.current = nextCommunicationCounts;
-    setCommunicationCounts(nextCommunicationCounts);
-    if (dashboardResult.status === 'fulfilled') {
-      hasSnapshotRef.current = true;
-      persistDashboardSnapshot();
-    }
-    setLoading(false);
-    setRefreshing(false);
-  }, [canReadChat, canReadMail, offlineMode, persistDashboardSnapshot]);
+  }, [canReadChat, canReadMail, offlineMode, persistDashboardSnapshot, user?.id]);
 
   const refreshDocflowSummary = useCallback(async () => {
     const request = ++docflowRequestRef.current;
@@ -201,7 +237,8 @@ function DashboardContent() {
       if (request !== docflowRequestRef.current) return;
       docflowSummaryRef.current = result;
       setDocflowSummary(result);
-      persistDashboardSnapshot(result);
+      // A partial response must not create a blank dashboard or re-date a stale copy.
+      if (savedDashboardRequest.current === dashboardRequestRef.current) persistDashboardSnapshot(result);
     } catch {
       if (request !== docflowRequestRef.current) return;
       const unavailable: DocflowInboxSummary = {
@@ -213,62 +250,30 @@ function DashboardContent() {
   }, [canReadDocflow, offlineMode, persistDashboardSnapshot]);
 
   useEffect(() => {
-    let active = true;
-    const generation = dashboardRequestRef.current;
-    void (async () => {
-      const userId = Number(user?.id || 0);
-      const snapshot = userId
-        ? await readNativeSnapshot<DashboardSnapshot>('dashboard', userId)
-        : null;
-      if (!active || generation !== dashboardRequestRef.current) return;
-      if (snapshot) {
-        hasSnapshotRef.current = true;
-        payloadRef.current = snapshot.data.payload;
-        communicationCountsRef.current = snapshot.data.communicationCounts;
-        setPayload(snapshot.data.payload);
-        setCommunicationCounts(snapshot.data.communicationCounts);
-        if (snapshot.data.docflowSummary) {
-          docflowSummaryRef.current = snapshot.data.docflowSummary;
-          setDocflowSummary(snapshot.data.docflowSummary);
-        }
-        setLoading(false);
-      }
-      void loadDashboard(snapshot ? 'background' : 'initial');
-    })();
+    void loadDashboard();
     return () => {
-      active = false;
       dashboardRequestRef.current += 1;
-      docflowRequestRef.current += 1;
     };
-  }, [loadDashboard, user?.id]);
+  }, [loadDashboard]);
 
-  useEffect(() => {
-    if (offlineMode) return undefined;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const refresh = () => {
-      if (timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        void loadDashboard('background');
-      }, 180);
-    };
-    const refreshWithDocflow = () => {
-      refresh();
-      void refreshDocflowSummary();
-    };
-    const releases = [
-      hubRealtimeSocket.on('hub.realtime.connected', refreshWithDocflow),
+  useFocusedRealtimeRefresh({
+    enabled: !offlineMode,
+    delayMs: 180,
+    refresh: () => { void loadDashboard('background'); },
+    subscribe: useCallback((refresh: () => void) => [
       hubRealtimeSocket.on('hub.notification.created', refresh),
       hubRealtimeSocket.onTaskChanged(refresh),
       hubRealtimeSocket.onMailChanged(refresh),
-      hubRealtimeSocket.onDocflowChanged(refreshWithDocflow),
+      hubRealtimeSocket.onDocflowChanged(refresh),
       hubRealtimeSocket.on('dashboard.invalidate', refresh),
-    ];
-    return () => {
-      if (timer) clearTimeout(timer);
-      releases.forEach((release) => release());
-    };
-  }, [loadDashboard, offlineMode, refreshDocflowSummary]);
+    ], []),
+  });
+  useFocusedRealtimeRefresh({
+    enabled: canReadDocflow && !offlineMode,
+    delayMs: 0,
+    refresh: refreshDocflowSummary,
+    subscribe: useCallback((refresh: () => void) => [hubRealtimeSocket.onDocflowChanged(refresh)], []),
+  });
 
   useEffect(() => {
     if (!canReadDocflow) return undefined;
@@ -278,9 +283,9 @@ function DashboardContent() {
       }
       return undefined;
     }
-    setDocflowSummary({ status: 'loading', count: null, truncated: false });
+    setDocflowSummary(docflowSummaryRef.current);
     void refreshDocflowSummary();
-    return undefined;
+    return () => { docflowRequestRef.current += 1; };
   }, [canReadDocflow, offlineMode, refreshDocflowSummary]);
 
   // A restored snapshot or a still-mounted screen must not leak section data
@@ -307,27 +312,30 @@ function DashboardContent() {
 
   const handleSaveSections = async (nextSections: DashboardSectionKey[]) => {
     setCustomizeSaving(true);
+    setCustomizeError('');
     try {
       await savePreferences({ dashboard_sections: nextSections });
       setCustomizeOpen(false);
-    } catch (saveError) {
-      setError(formatApiError(saveError, 'Не удалось сохранить настройку главной страницы.'));
+    } catch {
+      setCustomizeError('Не удалось сохранить настройки. Попробуйте ещё раз.');
     } finally {
       setCustomizeSaving(false);
     }
   };
 
   const tasksVisible = sections.includes('tasks');
+  const showSummary = loading || updatedAt > 0;
+  const showAttention = attentionItems.length > 0 || (!offlineMode && !error && showSummary);
   const secondaryKeys = sections.filter((key) => (
     key === 'absences' || key === 'communication' || key === 'news'
   ));
 
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: tokens.pageBg }]} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={[styles.safe, { backgroundColor: tokens.pageBg, paddingBottom: bottomInset }]} edges={['top', 'left', 'right']}>
       <ScrollView
         testID="native-dashboard-scroll"
-        contentContainerStyle={[styles.scroll, { paddingBottom: bottomInset + 12 }]}
-        refreshControl={(
+        contentContainerStyle={styles.scroll}
+        refreshControl={offlineMode ? undefined : (
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => { void loadDashboard('refresh'); }}
@@ -335,19 +343,26 @@ function DashboardContent() {
           />
         )}
       >
+        <DashboardLocalSearch tokens={tokens} />
         <TodayHeader
           tokens={tokens}
           greeting={`${getGreeting()}, ${getFirstName(user)}`}
           todayLabel={formatTodayLabel()}
           loading={loading}
-          canCreateTasks={canCreateTasks}
+          offline={offlineMode}
+          updatedAt={updatedAt}
+          showTasks={offlineMode ? canReadTasks : canCreateTasks}
           canReadChat={canReadChat}
           canReadMail={canReadMail}
           canScanQr={canScanInventoryQr}
           onScanQr={() => openPortalPath('/database?scan=1')}
           onRefresh={() => { void loadDashboard(); }}
-          onCustomize={() => setCustomizeOpen(true)}
+          customizeDisabled={preferencesLoading}
+          onCustomize={() => { setCustomizeError(''); setCustomizeOpen(true); }}
         />
+
+        <HomePinsStatus tokens={tokens} />
+        <HomePins tokens={tokens} />
 
         {error ? (
           <View style={[styles.errorBox, { backgroundColor: 'rgba(197, 15, 31, 0.08)' }]}>
@@ -355,13 +370,13 @@ function DashboardContent() {
           </View>
         ) : null}
 
-        <AttentionBlock
+        {showAttention ? <AttentionBlock
           tokens={tokens}
           loading={loading}
           items={attentionItems}
-        />
+        /> : null}
 
-        {tasksVisible ? (
+        {tasksVisible && showSummary ? (
           <TasksSection
             tokens={tokens}
             loading={loading}
@@ -373,6 +388,7 @@ function DashboardContent() {
 
         {secondaryKeys.map((key) => {
           if (key === 'absences') {
+            if (!showSummary) return <NativeDocflowAbsencesSection key={key} tokens={tokens} />;
             return (
               <AbsencesSection
                 key="absences"
@@ -383,6 +399,7 @@ function DashboardContent() {
               />
             );
           }
+          if (!showSummary) return null;
           if (key === 'communication') {
             return (
               <CommunicationSection
@@ -407,18 +424,66 @@ function DashboardContent() {
         })}
       </ScrollView>
 
-      <DashboardCustomizeSheet
-        open={customizeOpen}
-        sections={normalizeDashboardLayoutSections(
-          preferences.dashboard_sections,
-          preferences.dashboard_mobile_sections,
-        )}
-        saving={customizeSaving}
-        themeMode={preferences.theme_mode}
-        onClose={() => setCustomizeOpen(false)}
-        onSave={(next) => { void handleSaveSections(next); }}
-      />
+      {customizeOpen ? (
+        <DashboardCustomizeSheet
+          open={customizeOpen}
+          sections={normalizeDashboardLayoutSections(
+            preferences.dashboard_sections,
+            preferences.dashboard_mobile_sections,
+          )}
+          saving={customizeSaving}
+          error={customizeError}
+          themeMode={preferences.theme_mode}
+          onClose={() => { if (!customizeSaving) setCustomizeOpen(false); }}
+          onSave={(next) => { void handleSaveSections(next); }}
+        />
+      ) : null}
     </SafeAreaView>
+  );
+}
+
+function OfflineSummary({ tokens, updatedAt, loading }: { tokens: FluentTokens; updatedAt: number; loading: boolean }) {
+  const { checkServerNow, sessionNetworkRestricted } = useAuth();
+  const [checking, setChecking] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const inFlight = useRef(false);
+  async function retry() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setChecking(true);
+    try {
+      setFailed(!await checkServerNow());
+    } finally {
+      inFlight.current = false;
+      setChecking(false);
+    }
+  }
+  const title = sessionNetworkRestricted ? 'Доступ из этой сети запрещён'
+    : checking ? 'Проверяем связь…' : failed ? 'Сервер пока не отвечает' : 'Офлайн';
+  return (
+    <View style={[styles.offline, { backgroundColor: tokens.panelInset, borderColor: tokens.borderSoft }]}>
+      <View style={styles.headerTop}>
+        <MaterialCommunityIcons name="cloud-off-outline" size={22} color={tokens.textSecondary} />
+        <View style={styles.headerText} accessibilityLiveRegion="polite" accessible>
+          <Text style={[styles.offlineTitle, { color: tokens.textPrimary }]}>{title}</Text>
+          <Text style={[styles.offlineDetail, { color: tokens.textSecondary }]}>
+            {updatedAt ? `Сводка от ${formatNativeSnapshotSavedAt(updatedAt)}` : loading ? 'Открываем данные…' : 'Нет сохранённой сводки'}
+          </Text>
+        </View>
+        <RoundButton tokens={tokens} icon="refresh" label="Проверить связь с сервером" loading={checking} onPress={() => { void retry(); }} />
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Офлайн-данные и очередь отправки"
+        onPress={() => router.push({ pathname: '/(shell)/menu/settings/app', params: { section: 'offline' } } as never)}
+        style={({ pressed }) => [styles.offlineLink, pressed && { opacity: 0.7 }]}
+      >
+        <Text style={[styles.offlineLinkText, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>
+          Офлайн-данные и очередь
+        </Text>
+        <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} />
+      </Pressable>
+    </View>
   );
 }
 
@@ -427,26 +492,36 @@ function TodayHeader({
   greeting,
   todayLabel,
   loading,
-  canCreateTasks,
+  offline,
+  updatedAt,
+  showTasks,
   canReadChat,
   canReadMail,
   canScanQr,
   onScanQr,
   onRefresh,
+  customizeDisabled = false,
   onCustomize,
 }: {
   tokens: FluentTokens;
   greeting: string;
   todayLabel: string;
   loading: boolean;
-  canCreateTasks: boolean;
+  offline: boolean;
+  updatedAt: number;
+  showTasks: boolean;
   canReadChat: boolean;
   canReadMail: boolean;
   canScanQr?: boolean;
   onScanQr?: () => void;
   onRefresh: () => void;
+  customizeDisabled?: boolean;
   onCustomize: () => void;
 }) {
+  const { width, fontScale } = useWindowDimensions();
+  const singleColumn = (width - 50) / fontScale < 222;
+  const actionStyle = [styles.quickAction, singleColumn && styles.singleAction, { borderColor: tokens.actionBorder }];
+  const foreground = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   return (
     <View
       testID="dashboard-today-header"
@@ -459,54 +534,49 @@ function TodayHeader({
           <Text style={[styles.today, { color: tokens.textSecondary }]}>{todayLabel}</Text>
         </View>
         <View style={styles.headerActions}>
-          <RoundButton
+          {!offline ? <RoundButton
             tokens={tokens}
             icon={loading ? undefined : 'refresh'}
             label="Обновить главную"
             onPress={onRefresh}
             loading={loading}
-          />
-          <RoundButton tokens={tokens} icon="tune" label="Настроить главную" onPress={onCustomize} />
+          /> : null}
+          <RoundButton tokens={tokens} icon="tune" label="Настроить главную" loading={customizeDisabled} onPress={onCustomize} />
         </View>
       </View>
-      {canCreateTasks || canReadChat || canReadMail || canScanQr ? (
+      {offline ? <OfflineSummary tokens={tokens} updatedAt={updatedAt} loading={loading} /> : null}
+      {showTasks || canReadChat || canReadMail || canScanQr ? (
         <View style={styles.quickRow}>
-          {canCreateTasks ? (
+          {showTasks ? (
             <Pressable
               testID="dashboard-primary-action"
-              onPress={() => openPortalPath('/tasks?create=1')}
-              style={[styles.primaryAction, { backgroundColor: tokens.primary }]}
+              accessibilityRole="button"
+              accessibilityLabel={offline ? 'Открыть задачи' : 'Создать задачу'}
+              onPress={() => openPortalPath(offline ? '/tasks' : '/tasks?create=1')}
+              style={[actionStyle, { backgroundColor: tokens.primary, borderColor: tokens.primary }]}
             >
-              <MaterialCommunityIcons name="clipboard-plus-outline" size={18} color="#fff" />
-              <Text style={styles.primaryActionText}>Создать задачу</Text>
+              <MaterialCommunityIcons name={offline ? 'clipboard-list-outline' : 'clipboard-plus-outline'} size={19} color="#fff" />
+              <Text style={styles.primaryActionText}>{offline ? 'Задачи' : 'Создать задачу'}</Text>
             </Pressable>
           ) : null}
           {canReadChat ? (
-            <RoundButton
-              tokens={tokens}
-              icon="forum-outline"
-              label="Открыть чат"
-              bordered
-              onPress={() => openPortalPath('/chat')}
-            />
+            <Pressable accessibilityRole="button" accessibilityLabel="Открыть чат" onPress={() => openPortalPath('/chat')} style={actionStyle}>
+              <MaterialCommunityIcons name="forum-outline" size={19} color={foreground} />
+              <Text style={[styles.primaryActionText, { color: tokens.textPrimary }]}>Чат</Text>
+            </Pressable>
           ) : null}
           {canReadMail ? (
-            <RoundButton
-              tokens={tokens}
-              icon="send-outline"
-              label="Написать письмо"
-              bordered
-              onPress={() => openPortalPath('/mail?compose=new')}
-            />
+            <Pressable accessibilityRole="button" accessibilityLabel={offline ? 'Открыть почту' : 'Написать письмо'}
+              onPress={() => openPortalPath(offline ? '/mail' : '/mail?compose=new')} style={actionStyle}>
+              <MaterialCommunityIcons name={offline ? 'email-outline' : 'send-outline'} size={19} color={foreground} />
+              <Text style={[styles.primaryActionText, { color: tokens.textPrimary }]}>{offline ? 'Почта' : 'Написать письмо'}</Text>
+            </Pressable>
           ) : null}
           {canScanQr && onScanQr ? (
-            <RoundButton
-              tokens={tokens}
-              icon="qrcode-scan"
-              label="Сканировать QR"
-              bordered
-              onPress={onScanQr}
-            />
+            <Pressable accessibilityRole="button" accessibilityLabel="Сканировать QR" onPress={onScanQr} style={actionStyle}>
+              <MaterialCommunityIcons name="qrcode-scan" size={19} color={foreground} />
+              <Text style={[styles.primaryActionText, { color: tokens.textPrimary }]}>Сканер QR</Text>
+            </Pressable>
           ) : null}
         </View>
       ) : null}
@@ -612,11 +682,12 @@ function TasksSection({
   docflowSummary: DocflowInboxSummary;
   tasks: ReturnType<typeof nearestOpenTasks>;
 }) {
+  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   return (
     <Section tokens={tokens} sectionKey="tasks" emphasis actionLabel="Все задачи" onAction={() => openPortalPath('/tasks')}>
       {canReadDocflow ? (
         <Pressable onPress={() => openPortalPath('/docflow')} style={styles.docflowRow}>
-          <MaterialCommunityIcons name="clipboard-check-outline" size={22} color={tokens.primary} />
+          <MaterialCommunityIcons name="clipboard-check-outline" size={22} color={accent} />
           <View style={styles.rowText}>
             <Text style={[styles.rowTitle, { color: tokens.textPrimary }]}>Задания 1С</Text>
             <Text style={[styles.rowCaption, { color: tokens.textSecondary }]}>
@@ -636,7 +707,7 @@ function TasksSection({
               backgroundColor: docflowSummary.status === 'available' ? tokens.accentSoft : tokens.actionBg,
             }]}>
               <Text style={[styles.countChipText, {
-                color: docflowSummary.status === 'available' ? tokens.primary : tokens.textSecondary,
+                color: docflowSummary.status === 'available' ? accent : tokens.textSecondary,
               }]}
               >
                 {docflowSummary.status === 'available'
@@ -650,7 +721,7 @@ function TasksSection({
       {loading ? <SkeletonCard tokens={tokens} height={56} /> : tasks.length ? tasks.map((task) => {
         const overdue = Boolean(task.is_overdue);
         const inReview = String(task.status || '').toLowerCase() === 'review';
-        const dueColor = overdue ? tokens.error : inReview ? tokens.warning : task.due_at ? tokens.primary : tokens.iconMuted;
+        const dueColor = overdue ? tokens.error : inReview ? tokens.warning : task.due_at ? accent : tokens.iconMuted;
         return (
           <Pressable
             key={String(task.id)}
@@ -862,6 +933,7 @@ function Section({
   onAction?: () => void;
   children: ReactNode;
 }) {
+  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   return (
     <View testID={`dashboard-section-${sectionKey}`} style={styles.section}>
       {emphasis ? <View style={[styles.emphasisBar, { backgroundColor: tokens.primary }]} /> : null}
@@ -870,9 +942,9 @@ function Section({
           {SECTION_META[sectionKey].title}
         </Text>
         {actionLabel && onAction ? (
-          <Pressable onPress={onAction} style={[styles.rowCenter, styles.sectionAction]}>
-            <Text style={[styles.actionLink, { color: tokens.primary }]}>{actionLabel}</Text>
-            <MaterialCommunityIcons name="chevron-right" size={18} color={tokens.primary} />
+          <Pressable accessibilityRole="button" onPress={onAction} style={[styles.rowCenter, styles.sectionAction]}>
+            <Text style={[styles.actionLink, { color: accent }]}>{actionLabel}</Text>
+            <MaterialCommunityIcons name="chevron-right" size={18} color={accent} />
           </Pressable>
         ) : null}
       </View>
@@ -899,29 +971,27 @@ function RoundButton({
   icon,
   label,
   onPress,
-  bordered,
   loading,
 }: {
   tokens: FluentTokens;
   icon?: ComponentProps<typeof MaterialCommunityIcons>['name'];
   label: string;
   onPress: () => void;
-  bordered?: boolean;
   loading?: boolean;
 }) {
   return (
     <Pressable
       onPress={onPress}
       accessibilityLabel={label}
-      style={[
-        styles.roundButton,
-        bordered ? { borderWidth: 1, borderColor: tokens.actionBorder, backgroundColor: tokens.panelSolid } : null,
-      ]}
+      accessibilityRole="button"
+      disabled={loading}
+      accessibilityState={{ busy: loading, disabled: loading }}
+      style={({ pressed }) => [styles.roundButton, pressed && { backgroundColor: tokens.actionHover }]}
     >
       {loading ? (
         <ActivityIndicator size="small" color={tokens.primary} />
       ) : (
-        <MaterialCommunityIcons name={icon || 'refresh'} size={22} color={tokens.primary} />
+        <MaterialCommunityIcons name={icon || 'refresh'} size={22} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} />
       )}
     </Pressable>
   );
@@ -957,18 +1027,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  quickRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10 },
-  primaryAction: {
-    flex: 1,
+  offline: { marginTop: 10, borderRadius: 12, borderWidth: 1, paddingTop: 6, paddingHorizontal: 10 },
+  offlineTitle: { fontSize: 15, fontWeight: '800' },
+  offlineDetail: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  offlineLink: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 6, paddingVertical: 6 },
+  offlineLinkText: { fontSize: 14, flex: 1, fontWeight: '700' },
+  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+  singleAction: { flexBasis: '100%' },
+  quickAction: {
+    flexBasis: '47%',
+    flexGrow: 1,
+    borderWidth: 1,
+    minWidth: 0,
     minHeight: 48,
     borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingHorizontal: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
   },
-  primaryActionText: { color: '#fff', fontWeight: '800', fontSize: 14 },
+  primaryActionText: { flexShrink: 1, textAlign: 'center', color: '#fff', fontWeight: '800', fontSize: 14 },
   errorBox: { borderRadius: 12, padding: 10 },
   errorText: { fontWeight: '700' },
   calm: {

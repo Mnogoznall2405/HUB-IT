@@ -43,6 +43,7 @@ import { usePreferences } from '../../preferences/PreferencesContext';
 import { useFluentTokens } from '../../theme/fluentTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { hubRealtimeSocket } from '../../realtime/hubRealtimeSocket';
+import { useFocusedRealtimeRefresh } from '../../realtime/useFocusedRealtimeRefresh';
 import {
   AccountPrimaryButton,
   AccountScreenScaffold,
@@ -105,7 +106,6 @@ export function NativeDocflowInboxScreen() {
   const [credentialNotice, setCredentialNotice] = useState('');
   const profileRequestRef = useRef(0);
   const taskRequestRef = useRef(0);
-  const appStateRef = useRef(AppState.currentState);
   const snapshotSignature = useMemo(() => JSON.stringify({ scope, query }), [query, scope]);
   const offlineProfileSignature = offlineMode ? snapshotSignature : '';
 
@@ -244,40 +244,24 @@ export function NativeDocflowInboxScreen() {
   useEffect(() => {
     if (profile?.configured) void loadTasks(profile);
   }, [loadTasks, profile?.configured, profile?.login]);
+  useFocusedRealtimeRefresh({
+    enabled: canRead && !!profile?.configured && !offlineMode,
+    delayMs: 180,
+    refresh: () => { void loadTasks(profile, false, true); },
+    onResume: scope === 'inbox' ? () => { void loadTasks(profile, true); } : undefined,
+    subscribe: useCallback((refresh: () => void) => [hubRealtimeSocket.onDocflowChanged(refresh)], []),
+  });
   useEffect(() => {
-    if (!profile?.configured || offlineMode) return undefined;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const refresh = () => {
-      if (timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        void loadTasks(profile, false, true);
-      }, 180);
-    };
-    const releases = [
-      hubRealtimeSocket.onDocflowChanged(refresh),
-      hubRealtimeSocket.on('hub.realtime.connected', refresh),
-    ];
-    return () => {
-      if (timer) clearTimeout(timer);
-      releases.forEach((release) => release());
-    };
-  }, [loadTasks, offlineMode, profile]);
-  useEffect(() => {
+    if (AppState.isAvailable === false) return;
     const subscription = AppState.addEventListener('change', (nextState) => {
-      const becameActive = nextState === 'active' && appStateRef.current !== 'active';
-      appStateRef.current = nextState;
       if (nextState !== 'active') {
         setCredentialPassword('');
         setCredentialNotice('');
         if (!credentialBusy) setCredentialsOpen(false);
       }
-      if (becameActive && scope === 'inbox' && profile?.configured && !offlineMode) {
-        void loadTasks(profile, true);
-      }
     });
-    return () => subscription.remove();
-  }, [credentialBusy, loadTasks, offlineMode, profile, scope]);
+    return () => subscription?.remove();
+  }, [credentialBusy]);
 
   const status = useMemo(() => profileStatus(profile), [profile]);
 

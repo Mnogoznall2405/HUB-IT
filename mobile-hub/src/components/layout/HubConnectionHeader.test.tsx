@@ -84,7 +84,7 @@ describe('HubConnectionHeader', () => {
       hubStatus: 'connected',
       chatStatus: 'connected',
       chatEnabled: true,
-    })).toEqual(expect.objectContaining({ kind: 'offline', label: 'Нет сети · офлайн-данные доступны' }));
+    })).toEqual(expect.objectContaining({ kind: 'offline', label: 'Нет сети · офлайн-режим' }));
   });
 
   it('shows «Подключение…» while the cached session is checked against a reachable network', () => {

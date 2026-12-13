@@ -110,7 +110,7 @@ export function NativeWarehouse1CDismissedPanel({
           );
         }}
         refreshing={refreshing}
-        onRefresh={onRefresh}
+        onRefresh={offline ? undefined : onRefresh}
       />
     </View>
   );

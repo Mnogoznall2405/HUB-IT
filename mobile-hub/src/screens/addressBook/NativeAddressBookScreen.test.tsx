@@ -278,6 +278,136 @@ describe('NativeAddressBookScreen', () => {
     view.unmount();
   });
 
+  it.each(['missing', 'outdated'])('keeps the current search during an outage when the local snapshot is %s', async (kind) => {
+    setViewerAuth();
+    if (kind === 'outdated') {
+      jest.mocked(addressBookSnapshot.readNativeAddressBookSnapshot).mockResolvedValue({
+        savedAt: 1,
+        data: { items: [codedItem('old', 'Previous Employee')], total: 1, updated_at: '2025-01-01T12:00:00Z' },
+      });
+    }
+    jest.mocked(addressBookSnapshot.writeNativeAddressBookSnapshot).mockResolvedValue(false);
+    const view = await render(<NativeAddressBookScreen />);
+    await view.findByText('Ivanov Ivan Ivanovich');
+    await fireEvent.changeText(view.getByTestId('address-book-search-input'), 'Ivanov');
+    mockAuth.offlineMode = true;
+    await view.rerender(<NativeAddressBookScreen />);
+    expect(listData(view)).toEqual([sampleItem]);
+    expect(view.getByText(/Найдено 1 · Обновлено: .*2026/)).toBeTruthy();
+    await fireEvent.changeText(view.getByTestId('address-book-search-input'), 'Previous');
+    expect(listData(view)).toHaveLength(0);
+    await fireEvent.changeText(view.getByTestId('address-book-search-input'), '89312250556');
+    expect(listData(view)).toEqual([sampleItem]);
+    expect(addressBookApi.searchAddressBook).not.toHaveBeenCalled();
+    expect(addressBookApi.getCompleteAddressBook).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start a download after an obsolete version check fails offline', async () => {
+    setViewerAuth();
+    jest.mocked(addressBookSnapshot.readNativeAddressBookSnapshot).mockResolvedValue({
+      savedAt: 1, data: { items: [sampleItem], total: 1, updated_at: '2026-05-21T10:00:00+00:00' },
+    });
+    let rejectStatus!: (reason: Error) => void;
+    const pending = new Promise<never>((_, reject) => { rejectStatus = reject; });
+    jest.mocked(addressBookApi.getAddressBookStatus).mockReturnValue(pending);
+    const view = await render(<NativeAddressBookScreen />);
+    await view.findByText('Ivanov Ivan Ivanovich');
+    mockAuth.offlineMode = true;
+    await view.rerender(<NativeAddressBookScreen />);
+    await act(async () => { rejectStatus(new Error('Network unavailable')); });
+    expect(addressBookApi.getCompleteAddressBook).not.toHaveBeenCalled();
+    expect(addressBookApi.getAddressBookStatus).toHaveBeenCalledTimes(1);
+    expect(listData(view)).toEqual([sampleItem]);
+  });
+
+  it('retains only the last matching server result when the full download was interrupted', async () => {
+    setViewerAuth();
+    jest.mocked(addressBookApi.getCompleteAddressBook).mockReturnValue(new Promise(() => {}));
+    const view = await render(<NativeAddressBookScreen />);
+    await fireEvent.changeText(view.getByTestId('address-book-search-input'), 'Ivanov');
+    await view.findByText('Ivanov Ivan Ivanovich');
+    mockAuth.offlineMode = true;
+    await view.rerender(<NativeAddressBookScreen />);
+    expect(listData(view)).toEqual([sampleItem]);
+    expect(view.getByText(/Последние результаты/)).toBeTruthy();
+    mockAuth.offlineMode = false;
+    await view.rerender(<NativeAddressBookScreen />);
+    expect(listData(view)).toEqual([sampleItem]);
+    mockAuth.offlineMode = true;
+    await view.rerender(<NativeAddressBookScreen />);
+    await fireEvent.changeText(view.getByTestId('address-book-search-input'), 'Petrov');
+    expect(listData(view)).toHaveLength(0);
+    expect(view.queryByText(/Последние результаты/)).toBeNull();
+    expect(addressBookApi.searchAddressBook).toHaveBeenCalledTimes(1);
+    expect(addressBookSnapshot.writeNativeAddressBookSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('keeps partial results visible until the reconnect download finishes even after a long outage', async () => {
+    setViewerAuth();
+    jest.useFakeTimers();
+    try {
+      jest.mocked(addressBookApi.getCompleteAddressBook).mockReturnValue(new Promise(() => {}));
+      const view = await render(<NativeAddressBookScreen />);
+      await fireEvent.changeText(view.getByTestId('address-book-search-input'), 'Ivanov');
+      await act(async () => { await jest.advanceTimersByTimeAsync(120); });
+      await act(async () => { await jest.advanceTimersByTimeAsync(200); });
+      expect(listData(view)).toEqual([sampleItem]);
+      mockAuth.offlineMode = true;
+      await view.rerender(<NativeAddressBookScreen />);
+      await act(async () => { await jest.advanceTimersByTimeAsync(500); });
+      let finish!: (data: addressBookApi.AddressBookSearchResponse) => void;
+      jest.mocked(addressBookApi.getCompleteAddressBook).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+      mockAuth.offlineMode = false;
+      await view.rerender(<NativeAddressBookScreen />);
+      expect(listData(view)).toEqual([sampleItem]);
+      const current = codedItem('fresh', 'Ivanov New');
+      await act(async () => { finish({ items: [current], total: 1 }); });
+      expect(listData(view)).toEqual([current]);
+      expect(view.queryByText(/результаты сервера/)).toBeNull();
+      await view.unmount();
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('does not download the full directory again when pull-to-refresh confirms the saved version', async () => {
+    setViewerAuth();
+    jest.mocked(addressBookSnapshot.readNativeAddressBookSnapshot).mockResolvedValue({
+      savedAt: 1, data: { items: [sampleItem], total: 1, updated_at: '2026-05-21T10:00:00+00:00' },
+    });
+    const view = await render(<NativeAddressBookScreen />);
+    await act(async () => { view.getByTestId('address-book-entry-list').props.refreshControl.props.onRefresh(); });
+    expect(addressBookApi.getAddressBookStatus).toHaveBeenCalledTimes(2);
+    expect(addressBookApi.getCompleteAddressBook).not.toHaveBeenCalled();
+    expect(listData(view)).toEqual([sampleItem]);
+  });
+
+  it('publishes the new 1C directory despite a simultaneous pull-to-refresh', async () => {
+    setAdminAuth();
+    let finish!: (value: addressBookApi.AddressBookStatus) => void;
+    jest.mocked(addressBookApi.syncAddressBook).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const view = await render(<NativeAddressBookScreen />);
+    await fireEvent.press(view.getByTestId('address-book-sync'));
+    await act(async () => { view.getByTestId('address-book-entry-list').props.refreshControl.props.onRefresh(); });
+    const current = codedItem('fresh', 'New directory');
+    jest.mocked(addressBookApi.getCompleteAddressBook).mockResolvedValue({ items: [current], total: 1 });
+    await act(async () => { finish({ updated_at: '2027-01-01T12:00:00Z' }); });
+    expect(listData(view)).toEqual([current]);
+  });
+
+  it('ignores a late 1C sync after switching offline', async () => {
+    setAdminAuth();
+    let finish!: (value: addressBookApi.AddressBookStatus) => void;
+    jest.mocked(addressBookApi.syncAddressBook).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const view = await render(<NativeAddressBookScreen />);
+    await view.findByText('Ivanov Ivan Ivanovich');
+    await fireEvent.press(view.getByTestId('address-book-sync'));
+    mockAuth.offlineMode = true;
+    await view.rerender(<NativeAddressBookScreen />);
+    await act(async () => { finish({ updated_at: '2027-01-01T12:00:00Z' }); });
+    expect(addressBookApi.getCompleteAddressBook).toHaveBeenCalledTimes(1);
+    expect(view.queryByText('Адресная книга обновлена из 1С.')).toBeNull();
+    expect(listData(view)).toEqual([sampleItem]);
+  });
+
   it('keeps the live directory visible when refreshing the offline copy fails', async () => {
     setViewerAuth();
     (addressBookSnapshot.writeNativeAddressBookSnapshot as jest.Mock).mockResolvedValue(false);
@@ -289,6 +419,22 @@ describe('NativeAddressBookScreen', () => {
       () => expect(view.getByText('Адресная книга загружена, но offline-копию обновить не удалось.')).toBeTruthy(),
       { timeout: 3000 },
     );
+  });
+
+  it('repairs a failed offline save on reconnect without re-downloading an unchanged directory', async () => {
+    setViewerAuth();
+    jest.mocked(addressBookSnapshot.writeNativeAddressBookSnapshot).mockResolvedValueOnce(false);
+    const view = await render(<NativeAddressBookScreen />);
+    await view.findByText(/offline-копию обновить не удалось/, {}, { timeout: 3000 });
+    mockAuth.offlineMode = true;
+    await view.rerender(<NativeAddressBookScreen />);
+    expect(listData(view)).toEqual([sampleItem]);
+    mockAuth.offlineMode = false;
+    await view.rerender(<NativeAddressBookScreen />);
+    await waitFor(() => expect(addressBookSnapshot.writeNativeAddressBookSnapshot).toHaveBeenCalledTimes(2));
+    expect(addressBookSnapshot.writeNativeAddressBookSnapshot).toHaveBeenLastCalledWith(2, expect.objectContaining({ items: [sampleItem] }));
+    expect(view.queryByText(/offline-копию обновить не удалось/)).toBeNull();
+    expect(addressBookApi.getCompleteAddressBook).toHaveBeenCalledTimes(1);
   });
 
   it('shows the 1C sync action for an admin', async () => {

@@ -1,16 +1,21 @@
 import { createMailRichSnapshotRequest, type MailRichSnapshot } from '../../mail/mailRichSnapshotRequest';
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ComponentProps } from 'react';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { FluentTokens } from '../../theme/fluentTokens';
 import { getSafeNativeMailExternalUrl } from '../../mail/nativeMailHtml';
 import { MAIL_RICH_EDITOR_BRIDGE, richMailEditorDocument, type MailRichCommand } from '../../mail/nativeMailRichEditor';
 
-const commands: Array<[MailRichCommand, string, string]> = [
-  ['bold', 'Ж', 'Жирный'], ['italic', 'К', 'Курсив'],
-  ['insertUnorderedList', '• ≡', 'Маркированный список'], ['insertOrderedList', '1. ≡', 'Нумерованный список'],
-  ['createLink', 'Ссылка', 'Добавить ссылку'], ['removeFormat', 'Очистить', 'Убрать оформление'],
-  ['undo', '↶', 'Отменить изменение'], ['redo', '↷', 'Повторить изменение'],
+const commands: Array<[MailRichCommand, ComponentProps<typeof MaterialCommunityIcons>['name'], string]> = [
+  ['bold', 'format-bold', 'Жирный'],
+  ['italic', 'format-italic', 'Курсив'],
+  ['insertUnorderedList', 'format-list-bulleted', 'Маркированный список'],
+  ['insertOrderedList', 'format-list-numbered', 'Нумерованный список'],
+  ['createLink', 'link-variant', 'Добавить ссылку'],
+  ['removeFormat', 'format-clear', 'Убрать оформление'],
+  ['undo', 'undo', 'Отменить изменение'],
+  ['redo', 'redo', 'Повторить изменение'],
 ];
 
 function createEditorSource(html: string, dark: boolean) {
@@ -83,18 +88,21 @@ export const NativeMailRichEditor = forwardRef<NativeMailRichEditorHandle, {
   // Lock the DOM as soon as a save/send begins, including native keyboard input.
   useEffect(() => { if (ready) syncDisabled(); }, [disabled, capturing, ready]); // eslint-disable-line react-hooks/exhaustive-deps
   return <View>
-    <View style={styles.toolbar}>{commands.map(([command, label, accessibilityLabel]) => <Pressable key={command} disabled={disabled || capturing || !ready} accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled: disabled || capturing || !ready }} onPress={() => {
+    <View style={[styles.toolbar, { backgroundColor: tokens.panelInset }]}>{commands.map(([command, icon, accessibilityLabel]) => <Pressable key={command} disabled={disabled || capturing || !ready} accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled: disabled || capturing || !ready }} onPress={() => {
       if (command === 'createLink') { setLinkOpen(true); setLinkError(''); } else run(command);
-    }} style={[styles.button, { borderColor: tokens.borderSoft, opacity: disabled || capturing || !ready ? 0.5 : 1 }]}><Text style={{ color: tokens.textPrimary }}>{label}</Text></Pressable>)}</View>
-    {linkOpen ? <View>
-      <TextInput accessibilityLabel="Адрес ссылки" value={link} onChangeText={setLink} editable={!disabled && !capturing && ready} autoCapitalize="none" keyboardType="url" style={{ color: tokens.textPrimary }} />
+    }} style={[styles.button, { opacity: disabled || capturing || !ready ? 0.5 : 1 }]}><MaterialCommunityIcons name={icon} size={21} color={tokens.textPrimary} /></Pressable>)}</View>
+    {linkOpen ? <View style={styles.linkEditor}>
+      <Text style={{ color: tokens.textSecondary, fontSize: 13, lineHeight: 18 }}>Адрес ссылки</Text>
+      <TextInput accessibilityLabel="Адрес ссылки" value={link} onChangeText={setLink} editable={!disabled && !capturing && ready} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="https://" placeholderTextColor={tokens.textTertiary} style={[styles.linkInput, { borderBottomColor: tokens.borderSoft, color: tokens.textPrimary }]} />
       {linkError ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{linkError}</Text> : null}
-      <Pressable disabled={disabled || capturing || !ready} accessibilityRole="button" accessibilityLabel="Вставить ссылку" style={styles.button} onPress={() => {
-        const url = getSafeNativeMailExternalUrl(link);
-        if (!url || !/^(https?:|mailto:)/i.test(url)) { setLinkError('Введите ссылку https:// или адрес mailto:.'); return; }
-        run('createLink', url); setLinkOpen(false); setLink('');
-      }}><Text style={{ color: tokens.primary }}>Вставить</Text></Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Отменить вставку ссылки" style={styles.button} onPress={() => setLinkOpen(false)}><Text style={{ color: tokens.textPrimary }}>Отмена</Text></Pressable>
+      <View style={styles.linkActions}>
+        <Pressable disabled={disabled || capturing || !ready} accessibilityRole="button" accessibilityLabel="Вставить ссылку" style={styles.button} onPress={() => {
+          const url = getSafeNativeMailExternalUrl(link);
+          if (!url || !/^(https?:|mailto:)/i.test(url)) { setLinkError('Введите ссылку https:// или адрес mailto:.'); return; }
+          run('createLink', url); setLinkOpen(false); setLink(''); setLinkError('');
+        }}><Text style={{ color: tokens.primary }}>Вставить</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Отменить вставку ссылки" style={styles.button} onPress={() => { setLinkOpen(false); setLink(''); setLinkError(''); }}><Text style={{ color: tokens.textPrimary }}>Отмена</Text></Pressable>
+      </View>
     </View> : null}
     {!ready && !failed ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>Подготавливаем редактор…</Text> : null}
     {failed ? <View><Text accessibilityRole="alert" style={{ color: tokens.error }}>Редактор недоступен. Можно восстановить последнюю полученную версию текста. Непереданные изменения могли не сохраниться.</Text>
@@ -121,4 +129,11 @@ export const NativeMailRichEditor = forwardRef<NativeMailRichEditorHandle, {
       javaScriptCanOpenWindowsAutomatically={false} mixedContentMode="never" setSupportMultipleWindows={false} />}
   </View>;
 });
-const styles = StyleSheet.create({ toolbar: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 }, button: { minWidth: 44, minHeight: 44, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, borderRadius: 6 }, editor: { minHeight: 280, height: 320 } });
+const styles = StyleSheet.create({
+  toolbar: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, borderRadius: 12, padding: 4 },
+  button: { minWidth: 44, minHeight: 44, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
+  linkEditor: { gap: 5, paddingVertical: 7 },
+  linkInput: { minHeight: 48, borderBottomWidth: 1, fontSize: 16 },
+  linkActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  editor: { minHeight: 280, height: 320 },
+});

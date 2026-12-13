@@ -42,6 +42,7 @@ import { getPendingChatReplyCount } from '../notifications/pendingNotificationRe
 import { performPortalHaptic } from '../native/haptics';
 import { getNativeConnectivitySnapshot } from '../network/nativeConnectivity';
 import { drainOfflineCommandQueue, getOfflineCommandCount } from '../offline/offlineCommandQueue';
+import { createNativeOfflineReadOnlyError, isNativeOfflineReadOnly } from '../offline/nativeOfflinePolicy';
 import { readNativeOfflineCoverage } from '../offline/nativeOfflineCoverage';
 import {
   prepareNativeOfflineData,
@@ -117,8 +118,8 @@ async function getOfflineState(user: HubUser | null) {
   if (!user) throw new Error('Authenticated user is required');
   const requiredScopes = getRequiredNativeOfflineScopes(user.permissions);
   const [pendingReplies, pendingCommands, snapshots, coverage] = await Promise.all([
-    getPendingChatReplyCount(user.id),
-    getOfflineCommandCount(user.id),
+    getPendingChatReplyCount(user.id).catch(() => null),
+    getOfflineCommandCount(user.id, true).catch(() => null),
     getNativeSnapshotInventory(user.id, requiredScopes),
     readNativeOfflineCoverage(user.id),
   ]);
@@ -173,7 +174,7 @@ async function getDiagnosticsState(user: HubUser | null) {
     }),
     releaseHealth: {
       ...releaseHealth,
-      queueDepth: {
+      queueDepth: offline.pendingReplies == null || offline.pendingCommands == null ? null : {
         pendingReplies,
         pendingCommands,
         total: pendingReplies + pendingCommands,
@@ -254,13 +255,19 @@ export async function executeNativeCommand(
       }, executionOptions.onOfflinePreparationProgress);
       return { ...(await getOfflineState(user)), ...preparation };
     }
-    case 'offline.retryQueues':
+    case 'offline.retryQueues': {
       if (!user) throw new Error('Authenticated user is required');
-      await Promise.all([
+      if (isNativeOfflineReadOnly()) throw createNativeOfflineReadOnlyError();
+      const attempts = await Promise.allSettled([
         syncPendingNotificationReplies(user.id),
         drainOfflineCommandQueue(user.id),
       ]);
-      return getOfflineState(user);
+      const state = await getOfflineState(user);
+      if (attempts.some(attempt => attempt.status === 'rejected') || state.pendingReplies == null || state.pendingCommands == null) {
+        return { ...state, status: 'error', message: 'Не удалось проверить все очереди. Повторите проверку.' };
+      }
+      return state;
+    }
     case 'offline.clearFileCache':
       await clearNativeImageCache();
       clearAttachmentCache();

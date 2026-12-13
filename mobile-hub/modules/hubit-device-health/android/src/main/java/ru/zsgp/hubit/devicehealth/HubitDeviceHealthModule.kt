@@ -37,6 +37,14 @@ class HubitDeviceHealthModule : Module() {
       connectivitySnapshot()
     }
 
+    AsyncFunction("getUpdateWorkAsync") { version: String, sha256: String, bytes: Double ->
+      HubitUpdateWorker.inspect(requireNotNull(appContext.reactContext).applicationContext, version, sha256, bytes.toLong(), false)
+    }
+
+    AsyncFunction("startUpdateWorkAsync") { version: String, sha256: String, bytes: Double ->
+      HubitUpdateWorker.inspect(requireNotNull(appContext.reactContext).applicationContext, version, sha256, bytes.toLong(), true)
+    }
+
     // true — приложение исключено из экономии батареи и не усыпляется в фоне.
     AsyncFunction("isIgnoringBatteryOptimizationsAsync") {
       val context = appContext.reactContext ?: return@AsyncFunction false

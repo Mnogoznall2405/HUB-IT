@@ -242,6 +242,7 @@ export function ChatThreadOverlays({
       />
       <ChatAttachmentActionsSheet
         attachment={attachmentActionTarget?.attachment || null}
+        offline={attachments.offlineMode}
         onClose={() => setAttachmentActionTarget(null)}
         onOpen={() => {
           if (!attachmentActionTarget) return;
@@ -377,6 +378,7 @@ export function ChatThreadOverlays({
       <ChatMediaViewer
         item={mediaViewer}
         items={viewerMediaItems}
+        offline={attachments.offlineMode}
         onChange={setMediaViewer}
         onClose={closeMediaViewer}
         onRequestMore={() => void loadMoreMediaManifest()}

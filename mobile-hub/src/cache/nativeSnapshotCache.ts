@@ -40,6 +40,8 @@ export const NATIVE_SNAPSHOT_SCOPES = [
 ] as const;
 
 export type NativeSnapshotScope = typeof NATIVE_SNAPSHOT_SCOPES[number];
+// Picker data alone must never make a module appear ready for offline use.
+type StorageScope = NativeSnapshotScope | 'task-assignees';
 
 type NativeSnapshotEnvelope<T> = {
   version: 1;
@@ -132,7 +134,7 @@ function normalizedUserId(userId: number): number | null {
   return Number.isInteger(value) && value > 0 ? value : null;
 }
 
-function cacheKey(scope: NativeSnapshotScope, userId: number): string {
+function cacheKey(scope: StorageScope, userId: number): string {
   return `${CACHE_PREFIX}_${scope.replace(/-/g, '_')}_${userId}`;
 }
 
@@ -343,7 +345,7 @@ async function readCollectionManifestEntry<T>(
 }
 
 export async function readNativeSnapshot<T>(
-  scope: NativeSnapshotScope,
+  scope: StorageScope,
   userId: number,
   maxAgeMs = DEFAULT_MAX_AGE_MS,
 ): Promise<NativeSnapshot<T> | null> {
@@ -355,7 +357,9 @@ export async function readNativeSnapshot<T>(
   try {
     let raw = await readEncryptedNativeSnapshot(scope, owner);
     if (generation !== generations.get(owner)) return null;
-    if (!raw) {
+    // The picker was introduced after the encrypted file store and has
+    // no legacy SecureStore entry to migrate.
+    if (!raw && scope !== 'task-assignees') {
       raw = await SecureStore.getItemAsync(key);
       if (generation !== generations.get(owner)) return null;
       if (raw && await writeEncryptedNativeSnapshot(scope, owner, raw)) {
@@ -388,7 +392,7 @@ export async function readNativeSnapshot<T>(
 }
 
 export async function writeNativeSnapshot<T>(
-  scope: NativeSnapshotScope,
+  scope: StorageScope,
   userId: number,
   data: T,
 ): Promise<boolean> {
@@ -521,6 +525,15 @@ export async function readNativeCollectionSnapshots<T>(
   const snapshot = await readNativeSnapshot<
     NativeCollectionSnapshotManifest | NativeEntitySnapshotBundle<T> | (T & { signature?: string })
   >(scope, userId, maxAgeMs);
+  return readNativeCollectionEntries<T>(scope, userId, snapshot, maxAgeMs);
+}
+
+export async function readNativeCollectionEntries<T>(
+  scope: NativeCollectionSnapshotScope,
+  userId: number,
+  snapshot: NativeSnapshot<unknown> | null,
+  maxAgeMs = DEFAULT_MAX_AGE_MS,
+): Promise<NativeCollectionSnapshot<T>[]> {
   if (!snapshot) return [];
 
   if (isCollectionManifest(snapshot.data)) {

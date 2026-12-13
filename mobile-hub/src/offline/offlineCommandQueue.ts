@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { type AxiosError } from 'axios';
 import * as SecureStore from 'expo-secure-store';
 import * as chatApi from '../api/chatApi';
 import * as mailApi from '../api/mailApi';
@@ -73,12 +73,15 @@ function normalizeQueue(value: unknown, now = Date.now()): OfflineCommand[] {
 }
 
 async function loadQueue(): Promise<OfflineCommand[]> {
-  try {
-    const raw = await SecureStore.getItemAsync(STORAGE_KEY);
-    return normalizeQueue(raw ? JSON.parse(raw) : []);
-  } catch {
-    return [];
-  }
+  const raw = await SecureStore.getItemAsync(STORAGE_KEY);
+  const rows: unknown = raw ? JSON.parse(raw) : [];
+  if (!Array.isArray(rows)) throw new Error('Не удалось прочитать отметки прочтения.');
+  return normalizeQueue(rows);
+}
+
+// Background reads may fail softly, but an unavailable queue must never be saved as empty.
+function tryLoadQueue(): Promise<OfflineCommand[] | null> {
+  return loadQueue().catch(() => null);
 }
 
 function notify(count: number): void {
@@ -92,6 +95,11 @@ async function saveQueue(queue: OfflineCommand[]): Promise<void> {
   notify(normalized.length);
 }
 
+export function isCanceledRequest(error: unknown): boolean {
+  const request = error as AxiosError | null;
+  return request?.code === 'ERR_CANCELED' || request?.config?.signal?.aborted === true;
+}
+
 export function isRetryableOfflineError(error: unknown): boolean {
   if (
     error
@@ -100,14 +108,14 @@ export function isRetryableOfflineError(error: unknown): boolean {
     && (error as { code?: unknown }).code === 'HUBIT_OFFLINE_READ_ONLY'
   ) return true;
   if (!axios.isAxiosError(error)) return false;
-  if (error.code === 'ERR_CANCELED' || error.config?.signal?.aborted) return false;
+  if (isCanceledRequest(error)) return false;
   const status = Number(error.response?.status || 0);
   return !status || status === 408 || status === 429 || status >= 500;
 }
 
-export async function getOfflineCommandCount(userId?: number): Promise<number> {
+export async function getOfflineCommandCount(userId?: number, strict = false): Promise<number> {
   await storageMutation.catch(() => undefined);
-  const queue = await loadQueue();
+  const queue = strict ? await loadQueue() : await tryLoadQueue() ?? [];
   return userId ? queue.filter((item) => item.userId === userId).length : queue.length;
 }
 
@@ -225,7 +233,6 @@ function isConnectivityFailure(error: unknown): boolean {
     && (error as { code?: unknown }).code === 'HUBIT_OFFLINE_READ_ONLY'
   ) return true;
   if (!axios.isAxiosError(error)) return false;
-  if (error.code === 'ERR_CANCELED' || error.config?.signal?.aborted) return false;
   return !error.response;
 }
 
@@ -234,8 +241,8 @@ export async function drainOfflineCommandQueue(userId: number): Promise<number> 
   if (existing) return existing;
   const lease = generation;
   const pending = (async () => {
-    const queue = await mutate(loadQueue);
-    for (const command of queue) {
+    const queue = await mutate(tryLoadQueue);
+    for (const command of queue ?? []) {
       if (lease !== generation) return 0;
       if (command.userId !== userId) continue;
       let retry = false;
@@ -243,6 +250,7 @@ export async function drainOfflineCommandQueue(userId: number): Promise<number> 
       try {
         await dispatchOfflineCommand(command);
       } catch (error) {
+        if (isCanceledRequest(error)) break;
         retry = isRetryableOfflineError(error);
         consumeAttempt = !isConnectivityFailure(error);
         // Definitive 4xx means the command is obsolete or forbidden and must not poison the queue.
@@ -253,16 +261,18 @@ export async function drainOfflineCommandQueue(userId: number): Promise<number> 
         // failure instead of starving all commands queued after it.
         retry = false;
       }
-      await mutate(async () => {
-        if (lease !== generation) return;
-        const current = await loadQueue();
+      const saved = await mutate(async () => {
+        if (lease !== generation) return false;
+        const current = await tryLoadQueue();
+        if (!current) return false;
         await saveQueue(retry
           ? current.map(item => item.id === command.id
             ? { ...item, attempts: item.attempts + (consumeAttempt ? 1 : 0) }
             : item)
           : current.filter(item => item.id !== command.id));
+        return true;
       });
-      if (retry) break;
+      if (!saved || retry) break;
     }
     return getOfflineCommandCount(userId);
   })().finally(() => {

@@ -194,7 +194,7 @@ export function NativeWarehouse1CMovementsPanel({
             <Pressable
               testID="native-warehouse-1c-movements-more"
               accessibilityRole="button"
-              disabled={loadingMore || offline}
+              disabled={loading || loadingMore || offline}
               onPress={onLoadMore}
               style={({ pressed }) => [styles.moreAction, { borderColor: tokens.selectedBorder, backgroundColor: tokens.selected }, pressed && styles.pressed]}
             >
@@ -208,7 +208,7 @@ export function NativeWarehouse1CMovementsPanel({
           </FadeInRow>
         )}
         refreshing={refreshing}
-        onRefresh={searched ? onRefresh : undefined}
+        onRefresh={searched && !offline ? onRefresh : undefined}
       />
       <NativeWarehouse1CFilterSheet
         visible={filtersOpen}

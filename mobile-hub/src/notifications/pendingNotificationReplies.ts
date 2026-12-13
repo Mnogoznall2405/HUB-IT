@@ -1,7 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import * as chatApi from '../api/chatApi';
 import { getNativeChatDraft, setNativeChatDraft } from '../chat/chatDrafts';
-import { isRetryableOfflineError } from '../offline/offlineCommandQueue';
+import { isCanceledRequest, isRetryableOfflineError } from '../offline/offlineCommandQueue';
 
 const STORAGE_KEY = 'hubit_pending_notification_replies_v1';
 const MAX_QUEUE_SIZE = 10;
@@ -81,17 +81,15 @@ function normalizeQueue(value: unknown, now = Date.now()): PendingChatReply[] {
   return result.sort((a, b) => a.createdAt - b.createdAt).slice(-MAX_QUEUE_SIZE);
 }
 
-async function loadQueue(): Promise<PendingChatReply[]> {
+async function readStoredReplies(): Promise<unknown[]> {
   const raw = await SecureStore.getItemAsync(STORAGE_KEY);
-  if (!raw) return [];
-  try {
-    return normalizeQueue(JSON.parse(raw));
-  } catch {
-    // A corrupt SecureStore value must not wedge the reply queue until logout:
-    // quarantine it like other durable stores do.
-    await SecureStore.deleteItemAsync(STORAGE_KEY).catch(() => undefined);
-    return [];
-  }
+  const entries: unknown = raw ? JSON.parse(raw) : [];
+  if (!Array.isArray(entries)) throw new Error('Не удалось прочитать ответы из уведомлений.');
+  return entries;
+}
+
+async function loadQueue(): Promise<PendingChatReply[]> {
+  return normalizeQueue(await readStoredReplies());
 }
 
 // normalizeQueue silently drops entries older than MAX_QUEUE_AGE_MS — but a
@@ -99,19 +97,12 @@ async function loadQueue(): Promise<PendingChatReply[]> {
 // the expired tail too, salvage it into the conversation draft and then let
 // the next write drop the row for real.
 async function loadQueueWithExpired(): Promise<{ queue: PendingChatReply[]; expired: PendingChatReply[] }> {
-  const raw = await SecureStore.getItemAsync(STORAGE_KEY);
-  if (!raw) return { queue: [], expired: [] };
-  try {
-    const parsed = JSON.parse(raw);
-    const queue = normalizeQueue(parsed);
-    const activeIds = new Set(queue.map((item) => item.id));
-    // now=0 disables the age cutoff so only genuinely malformed rows are lost.
-    const expired = normalizeQueue(parsed, 0).filter((item) => !activeIds.has(item.id));
-    return { queue, expired };
-  } catch {
-    await SecureStore.deleteItemAsync(STORAGE_KEY).catch(() => undefined);
-    return { queue: [], expired: [] };
-  }
+  const parsed = await readStoredReplies();
+  const queue = normalizeQueue(parsed);
+  const activeIds = new Set(queue.map((item) => item.id));
+  // now=0 disables the age cutoff so only genuinely malformed rows are lost.
+  const expired = normalizeQueue(parsed, 0).filter((item) => !activeIds.has(item.id));
+  return { queue, expired };
 }
 
 // Expired replies are discarded, but the typed text must not vanish silently:
@@ -209,6 +200,9 @@ export function retryPendingChatReply(id: string, userId: number): Promise<Pendi
     try {
       await sendReply(item, () => lease === generation);
     } catch (error) {
+      if (isCanceledRequest(error)) {
+        return lease === generation ? { status: 'pending', item } : { status: 'discarded', item: null };
+      }
       status = isRetryableOfflineError(error) ? 'pending' : 'discarded';
     }
     await withStorage(async () => {

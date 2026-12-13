@@ -1,9 +1,17 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { Alert } from 'react-native';
+import { router } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
+import { CHAT_OUTBOX_STORAGE_KEY, resetNativeChatOutboxRowsCache } from '../../chat/nativeChatStorageQueue';
+import { createNativeChatOutbox } from '../../chat/nativeChatOutbox';
 import { NativeAppSettingsScreen, SETTINGS_STATE_TIMEOUT_MS } from './NativeAppSettingsScreen';
 
 jest.setTimeout(20_000);
 
 const mockExecute = jest.fn();
+let mockOfflineMode = false;
+let mockChatAccess = true;
+let mockDeniedPermissions: string[] = [];
 const mockNativeUpdaterState = {
   status: 'current',
   currentVersion: '1.1.20',
@@ -16,11 +24,14 @@ const mockNativeUpdaterState = {
   canOpenInstallerSettings: false,
 };
 
+const mockCheckServerNow = jest.fn(async () => true);
+
 jest.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({
     user: { id: 1, role: 'user' },
-    offlineMode: false,
-    hasPermission: () => true,
+    offlineMode: mockOfflineMode,
+    hasPermission: (permission: string) => !mockDeniedPermissions.includes(permission) && (permission !== 'chat.read' || mockChatAccess),
+    checkServerNow: mockCheckServerNow,
   }),
 }));
 
@@ -34,7 +45,12 @@ jest.mock('../../preferences/PreferencesContext', () => ({
 
 describe('NativeAppSettingsScreen', () => {
   beforeEach(() => {
+    mockOfflineMode = false;
+    mockChatAccess = true;
+    mockDeniedPermissions = [];
     mockExecute.mockReset();
+    mockCheckServerNow.mockReset();
+    mockCheckServerNow.mockResolvedValue(true);
     Object.assign(mockNativeUpdaterState, {
       status: 'current',
       currentVersion: '1.1.20',
@@ -54,7 +70,7 @@ describe('NativeAppSettingsScreen', () => {
           pendingCommands: 0,
           fileCacheBytes: 0,
           snapshotReady: true,
-          snapshotScopes: ['mail-inbox', 'mail-message-details', 'task-details'],
+          snapshotScopes: ['mail-inbox', 'mail-message-details', 'task-details', 'address-book'],
           snapshotLastSyncAt: Date.now(),
           offlineCoverage: [
             {
@@ -95,7 +111,7 @@ describe('NativeAppSettingsScreen', () => {
     await fireEvent.press(view.getByTestId('account-subpage-back'));
     await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
     expect(view.getByTestId('native-app-check-network').props.accessibilityState.disabled).toBe(false);
-    await fireEvent.press(view.getByText('Подготовить автономный режим'));
+    await fireEvent.press(view.getByText('Сохранить для офлайна'));
     expect(mockExecute).toHaveBeenCalledWith('offline.prepareNative', expect.any(Object), expect.any(Object));
     await act(async () => { finish({}); });
   });
@@ -130,22 +146,115 @@ describe('NativeAppSettingsScreen', () => {
     await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
     mockExecute.mockImplementation((command: string) => command === 'offline.prepareNative'
       ? Promise.resolve({ snapshotReady: true, snapshotScopes: ['dashboard'], preparedModules: ['Главная'], failedModules: [] }) : original(command));
-    await fireEvent.press(view.getByText('Подготовить автономный режим'));
+    await fireEvent.press(view.getByText('Сохранить для офлайна'));
     await act(async () => { finish({ snapshotReady: false, snapshotMissingScopes: ['mail-inbox'] }); });
+    await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
     expect(view.getByTestId('native-offline-readiness')).toHaveTextContent('Сохранено для офлайн-просмотра: главная.');
   });
 
+  it('shows only actionable own-account messages, keeps the queue intact and updates without scanning snapshots', async () => {
+    const row = (id: string, state: string, userId = 1) => ({
+      userId, message: { id: `pending:${id}`, client_message_id: id, conversation_id: 'a',
+        body_text: 'private-message', sender_user_id: userId },
+      delivery: { version: 1, state, attempts: 1, notBefore: 0 },
+    });
+    const blob = JSON.stringify([row('a', 'paused'), row('b', 'retry'), row('c', 'confirmed'),
+      row('d', 'cancelled'), row('e', 'queued', 2)]);
+    await SecureStore.setItemAsync(CHAT_OUTBOX_STORAGE_KEY, blob);
+    resetNativeChatOutboxRowsCache();
+    const view = await render(<NativeAppSettingsScreen initialSection="offline" />);
+    expect(await view.findByText('Сообщения чата: 2')).toBeTruthy();
+    expect(view.getByText('Ждут автоповтора: 1')).toBeTruthy();
+    expect(view.getByText('Требуют ручной проверки: 1')).toBeTruthy();
+    expect(view.queryByText(/private-message/)).toBeNull();
+    expect(await SecureStore.getItemAsync(CHAT_OUTBOX_STORAGE_KEY)).toBe(blob);
+    await act(async () => { await createNativeChatOutbox(1, 'a').cancelDelivery('b'); });
+    expect(await view.findByText('Сообщения чата: 1')).toBeTruthy();
+    expect(mockExecute.mock.calls.filter(([name]) => name === 'offline.getState')).toHaveLength(1);
+    await fireEvent.press(view.getByText('Открыть очередь чата'));
+    expect(router.push).toHaveBeenCalledWith('/(shell)/chat/outbox');
+    expect(view.queryByText('Синхронизация')).toBeNull();
+    await SecureStore.deleteItemAsync(CHAT_OUTBOX_STORAGE_KEY);
+    resetNativeChatOutboxRowsCache();
+  });
+
+  it('does not present unreadable queues as empty or expose a restricted chat', async () => {
+    mockChatAccess = false;
+    const key = 'hubit_offline_command_queue_v1';
+    await SecureStore.setItemAsync(key, 'unreadable');
+    const view = await render(<NativeAppSettingsScreen initialSection="offline" />);
+    expect(await view.findByText('Часть очередей недоступна.')).toBeTruthy();
+    expect(view.getByText('Отметки прочтения: —')).toBeTruthy();
+    expect(view.queryByText('Открыть очередь чата')).toBeNull();
+    expect(await SecureStore.getItemAsync(key)).toBe('unreadable');
+    await SecureStore.deleteItemAsync(key);
+  await fireEvent.press(view.getByText('Проверить очереди'));
+    expect(await view.findByText('Очередь пуста')).toBeTruthy();
+    expect(view.queryByText('Часть очередей недоступна.')).toBeNull();
+  });
+
+  it('opens offline readiness directly and prevents queue retries without a connection', async () => {
+    mockOfflineMode = true;
+    const view = await render(<NativeAppSettingsScreen initialSection="offline" />);
+    await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
+    expect(await view.findByTestId('native-offline-readiness')).toHaveTextContent(/список писем/);
+    const retry = view.getByRole('button', { name: 'Повторить отправку' });
+    expect(retry).toBeDisabled();
+    await fireEvent.press(retry);
+    expect(mockExecute.mock.calls.some(([name]) => name === 'offline.retryQueues')).toBe(false);
+    mockOfflineMode = false;
+    await view.rerender(<NativeAppSettingsScreen initialSection="offline" />);
+    expect(view.getByRole('button', { name: 'Повторить отправку' })).toBeEnabled();
+    mockExecute.mockResolvedValueOnce({ pendingReplies: 1, pendingCommands: 2 });
+    await fireEvent.press(view.getByRole('button', { name: 'Повторить отправку' }));
+    expect(mockExecute.mock.calls.filter(([name]) => name === 'offline.retryQueues')).toHaveLength(1);
+    expect(view.getByText('В очереди ответов и отметок осталось: 3.')).toBeTruthy();
+    expect(view.queryByText('Готово.')).toBeNull();
+  });
+
   it('shows the exact native sections available without a network', async () => {
+    const baseImplementation = mockExecute.getMockImplementation();
+    mockExecute.mockImplementation(async (command: string, payload?: unknown, executionOptions?: Record<string, unknown>) => {
+      const base = await baseImplementation?.(command, payload, executionOptions);
+      if (command === 'offline.getState') {
+        const state = base as { snapshotScopes: string[]; offlineCoverage: Array<Record<string, unknown>> };
+        return {
+          ...state,
+          snapshotScopes: [...state.snapshotScopes, 'database-bootstrap', 'database-inbox', 'database-catalog'],
+          offlineCoverage: [
+            ...state.offlineCoverage,
+            {
+              moduleId: 'database',
+              status: 'complete',
+              availableStatus: 'complete',
+              loaded: 3100,
+              total: 3100,
+              unit: 'записей',
+              revision: 1,
+              savedAt: '2026-09-04T06:00:00.000Z',
+              lastAttemptAt: '2026-09-04T06:00:00.000Z',
+              errorCode: null,
+              errorMessage: null,
+            },
+          ],
+        };
+      }
+      return base;
+    });
     const view = await render(<NativeAppSettingsScreen />);
     await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+    await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
 
     await waitFor(() => {
       expect(view.getByTestId('native-offline-readiness')).toHaveTextContent(
-        'Сохранено для офлайн-просмотра: список писем, письма, задачи.',
+        'Сохранено для офлайн-просмотра: список писем, письма, задачи, адресная книга, базы инвентаря, список инвентаря, полный каталог инвентаря.',
       );
     });
     expect(view.getByText(/Последняя синхронизация:/)).toBeTruthy();
-    expect(view.getByText(/Кнопка сохраняет стандартные списки/)).toBeTruthy();
+    expect(view.getByText(
+      'Кнопка сохраняет стандартные списки. В каталог оборудования входят только текстовые данные. Фотографии и вложения не скачиваются.',
+    )).toBeTruthy();
+    expect(view.getByText('Только текстовые данные, без фотографий.')).toBeTruthy();
     expect(view.getByText(/2692 из 2692 сотрудников/)).toBeTruthy();
   });
 
@@ -170,6 +279,7 @@ describe('NativeAppSettingsScreen', () => {
 
     const view = await render(<NativeAppSettingsScreen />);
     await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+    await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
 
     await waitFor(() => {
       expect(view.getByTestId('native-offline-readiness')).toHaveTextContent(
@@ -182,8 +292,8 @@ describe('NativeAppSettingsScreen', () => {
     const view = await render(<NativeAppSettingsScreen />);
     await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
 
-    await waitFor(() => expect(view.getByText('Подготовить автономный режим')).toBeTruthy());
-    await fireEvent.press(view.getByText('Подготовить автономный режим'));
+    await waitFor(() => expect(view.getByText('Сохранить для офлайна')).toBeTruthy());
+    await fireEvent.press(view.getByText('Сохранить для офлайна'));
 
     await waitFor(() => {
       expect(mockExecute).toHaveBeenCalledWith('offline.prepareNative', expect.objectContaining({
@@ -200,12 +310,13 @@ describe('NativeAppSettingsScreen', () => {
         onOfflinePreparationProgress: expect.any(Function),
       }));
     });
-    expect(view.getByText('Автономные данные подготовлены: Главная, Лента, Задачи, Почта.')).toBeTruthy();
+    expect(view.getByText('Списки обновлены.')).toBeTruthy();
   });
 
   it('shows progress only on the command being executed', async () => {
     const view = await render(<NativeAppSettingsScreen />);
     await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+    await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
     await waitFor(() => expect(view.getByTestId('native-offline-readiness')).toBeTruthy());
 
     let resolveNetwork: ((value: { connected: boolean; online: boolean }) => void) | undefined;
@@ -239,6 +350,7 @@ describe('NativeAppSettingsScreen', () => {
   it('shows live offline preparation progress and loaded item counts', async () => {
     const view = await render(<NativeAppSettingsScreen />);
     await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+    await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
     await waitFor(() => expect(view.getByTestId('native-offline-readiness')).toBeTruthy());
 
     let reportProgress: ((event: Record<string, unknown>) => void) | undefined;
@@ -253,7 +365,7 @@ describe('NativeAppSettingsScreen', () => {
     });
 
     await act(async () => {
-      fireEvent.press(view.getByText('Подготовить автономный режим'));
+      fireEvent.press(view.getByText('Сохранить для офлайна'));
     });
 
     await waitFor(() => {
@@ -280,6 +392,7 @@ describe('NativeAppSettingsScreen', () => {
   it('shows the concrete safe stage when address-book preparation fails', async () => {
     const view = await render(<NativeAppSettingsScreen />);
     await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+    await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
     await waitFor(() => expect(view.getByTestId('native-offline-readiness')).toBeTruthy());
 
     mockExecute.mockImplementation((command: string, _payload: unknown, executionOptions?: Record<string, unknown>) => {
@@ -303,7 +416,7 @@ describe('NativeAppSettingsScreen', () => {
     });
 
     await act(async () => {
-      fireEvent.press(view.getByText('Подготовить автономный режим'));
+      fireEvent.press(view.getByText('Сохранить для офлайна'));
     });
 
     await waitFor(() => expect(view.getByText('Не удалось записать защищённый кэш')).toBeTruthy());
@@ -324,11 +437,11 @@ describe('NativeAppSettingsScreen', () => {
     expect(view.getByTestId('native-app-update-progress')).toBeTruthy();
     expect(view.getByText('50% · 32.0 МБ из 64.0 МБ')).toBeTruthy();
   });
-});
 
 it('distinguishes attempted, partial and ready modules and retries only incomplete modules', async () => {
   const view = await render(<NativeAppSettingsScreen />);
   await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+  await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
   await waitFor(() => expect(view.getByTestId('native-offline-readiness')).toBeTruthy());
   mockExecute.mockImplementation((command: string, payload: Record<string, unknown>, options?: Record<string, unknown>) => {
     if (command !== 'offline.prepareNative') return Promise.resolve({});
@@ -343,7 +456,7 @@ it('distinguishes attempted, partial and ready modules and retries only incomple
     report({ key: 'addressBook', label: 'Адресная книга', status: 'completed', complete: true, loaded: 100, total: 100, completedModules: 2, totalModules: 2 });
     return Promise.resolve({ preparedModules: ['Почта', 'Адресная книга'], failedModules: [], snapshotReady: true });
   });
-  await fireEvent.press(view.getByText('Подготовить автономный режим'));
+  await fireEvent.press(view.getByText('Сохранить для офлайна'));
   await waitFor(() => expect(view.getByText('Проверено 3 из 3 разделов · Готово 1 из 3')).toBeTruthy());
   expect(view.getByText('Частично: 20 из 100')).toBeTruthy();
   expect(view.getByTestId('native-offline-preparation-progress').props.accessibilityValue.now).toBe(33);
@@ -357,6 +470,7 @@ it('distinguishes attempted, partial and ready modules and retries only incomple
 it('marks a written copy as failed when final inventory cannot read its scope', async () => {
   const view = await render(<NativeAppSettingsScreen />);
   await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+  await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
   await waitFor(() => expect(view.getByTestId('native-offline-readiness')).toBeTruthy());
   mockExecute.mockImplementation((command: string, _payload: unknown, options?: Record<string, unknown>) => {
     if (command !== 'offline.prepareNative') return Promise.resolve({});
@@ -364,9 +478,34 @@ it('marks a written copy as failed when final inventory cannot read its scope', 
     report({ key: 'addressBook', label: 'Адресная книга', status: 'completed', complete: true, loaded: 100, total: 100, completedModules: 1, totalModules: 1 });
     return Promise.resolve({ preparedModules: ['Адресная книга'], failedModules: [], snapshotReady: false, snapshotMissingScopes: ['address-book'] });
   });
-  await fireEvent.press(view.getByText('Подготовить автономный режим'));
+  await fireEvent.press(view.getByText('Сохранить для офлайна'));
   await waitFor(() => expect(view.getByText('Проверено 1 из 1 разделов · Готово 0 из 1')).toBeTruthy());
   expect(view.getByText('Копия не прошла итоговую проверку. Повторите подготовку.')).toBeTruthy();
+  expect(view.getByTestId('native-offline-retry-incomplete')).toBeTruthy();
+});
+
+it('never claims success for a partial module even when snapshotReady is true and hides retry while preparing', async () => {
+  const view = await render(<NativeAppSettingsScreen />);
+  await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+  await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
+  await waitFor(() => expect(view.getByTestId('native-offline-readiness')).toBeTruthy());
+  let resolvePreparation!: (value: unknown) => void;
+  mockExecute.mockImplementation((command: string, _payload: unknown, options?: Record<string, unknown>) => {
+    if (command !== 'offline.prepareNative') return Promise.resolve({});
+    const report = options?.onOfflinePreparationProgress as (event: Record<string, unknown>) => void;
+    report({ key: 'mail', label: 'Почта', status: 'completed', complete: false, loaded: 20, total: 100, completedModules: 1, totalModules: 1 });
+    return new Promise((resolve) => { resolvePreparation = resolve; });
+  });
+  await act(async () => {
+    fireEvent.press(view.getByText('Сохранить для офлайна'));
+  });
+  await waitFor(() => expect(view.getByText('Частично: 20 из 100')).toBeTruthy());
+  expect(view.queryByTestId('native-offline-retry-incomplete')).toBeNull();
+  await act(async () => {
+    resolvePreparation({ preparedModules: ['Почта'], failedModules: [], snapshotReady: true, snapshotMissingScopes: [] });
+  });
+  await waitFor(() => expect(view.getByText('Часть разделов не готова. Проверьте список ниже.')).toBeTruthy());
+  expect(view.queryByText('Списки обновлены.')).toBeNull();
   expect(view.getByTestId('native-offline-retry-incomplete')).toBeTruthy();
 });
 
@@ -423,4 +562,131 @@ it('renders the diagnostic summary sections and refreshes them on demand', async
 
   await fireEvent.press(view.getByRole('button', { name: 'Обновить сводку' }));
   await waitFor(() => expect(diagCalls()).toBe(2));
+});
+
+it('hides restricted module metrics when permission is revoked', async () => {
+  mockDeniedPermissions = ['address_book.read'];
+  const original = mockExecute.getMockImplementation()!;
+  mockExecute.mockImplementation(async (command: string, ...args: unknown[]) => {
+    if (command !== 'offline.getState') return original(command, ...args);
+    const base = await original(command, ...args) as Record<string, unknown>;
+    return { ...base, snapshotScopes: ['mail-inbox', 'mail-message-details', 'task-details', 'address-book'] };
+  });
+  const view = await render(<NativeAppSettingsScreen />);
+  await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+  await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
+  await waitFor(() => expect(view.getByTestId('native-offline-readiness')).toBeTruthy());
+  expect(view.queryByText(/2692 из 2692 сотрудников/)).toBeNull();
+  expect(view.queryByTestId('native-offline-coverage-addressBook')).toBeNull();
+  const readiness = view.getByTestId('native-offline-readiness');
+  expect(readiness).not.toHaveTextContent(/адресная книга/);
+  expect(readiness).toHaveTextContent(/список писем/);
+});
+
+it('does not treat stale complete inventory as ready when scopes are missing', async () => {
+  mockExecute.mockImplementation(async (command: string) => {
+    if (command === 'update.getState') return { ...mockNativeUpdaterState };
+    if (command === 'offline.getState') {
+      return {
+        pendingReplies: 0,
+        pendingCommands: 0,
+        fileCacheBytes: 0,
+        snapshotReady: true,
+        snapshotScopes: ['address-book'],
+        snapshotMissingScopes: ['mail-inbox'],
+        snapshotLastSyncAt: Date.now(),
+        offlineCoverage: [
+          {
+            moduleId: 'addressBook',
+            status: 'complete',
+            availableStatus: 'complete',
+            loaded: 100,
+            total: 100,
+            unit: 'сотрудников',
+            revision: 1,
+            savedAt: '2026-09-04T06:00:00.000Z',
+            lastAttemptAt: '2026-09-04T06:00:00.000Z',
+            errorCode: null,
+            errorMessage: null,
+          },
+        ],
+      };
+    }
+    if (command === 'diagnostics.getState') return { eventCount: 0 };
+    if (command === 'network.getState') return { connected: true, online: true };
+    return {};
+  });
+  const view = await render(<NativeAppSettingsScreen />);
+  await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+  await fireEvent.press(view.getByRole('button', { name: 'Что доступно без сети' }));
+  await waitFor(() => expect(view.getByTestId('native-offline-readiness')).toBeTruthy());
+  expect(view.queryByText('Списки сохранены')).toBeNull();
+  expect(view.getByTestId('native-offline-readiness')).toHaveTextContent(/Не хватает: список писем/);
+});
+
+it('reports an unreachable server honestly instead of fake success', async () => {
+  mockCheckServerNow.mockResolvedValue(false);
+  const view = await render(<NativeAppSettingsScreen />);
+  await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+  await fireEvent.press(view.getByTestId('native-app-check-network'));
+  expect(await view.findByText('Сервер пока недоступен.')).toBeTruthy();
+  expect(view.queryByText('Готово.')).toBeNull();
+  expect(view.queryByText('Связь с HUB-IT есть.')).toBeNull();
+  expect(mockCheckServerNow).toHaveBeenCalled();
+});
+
+it('reports a reachable server after a real probe', async () => {
+  const view = await render(<NativeAppSettingsScreen />);
+  await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+  await fireEvent.press(view.getByTestId('native-app-check-network'));
+  expect(await view.findByText('Связь с HUB-IT есть.')).toBeTruthy();
+});
+
+it('clears the file cache only after explicit destructive confirmation', async () => {
+  const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const view = await render(<NativeAppSettingsScreen />);
+  await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+  await waitFor(() => expect(view.getByTestId('native-offline-clear-cache')).toBeTruthy());
+  await fireEvent.press(view.getByTestId('native-offline-clear-cache'));
+  expect(alertSpy).toHaveBeenCalledTimes(1);
+  const [title, message, buttons] = alertSpy.mock.calls[0];
+  expect(title).toBe('Очистить кэш файлов?');
+  expect(String(message)).toMatch(/Без сети скачанные файлы могут стать недоступны/);
+  expect(mockExecute.mock.calls.some(([name]) => name === 'offline.clearFileCache')).toBe(false);
+  const cancel = (buttons as Array<{ text: string; style?: string; onPress?: () => void }>).find((button) => button.text === 'Отмена');
+  const confirm = (buttons as Array<{ text: string; style?: string; onPress?: () => void }>).find((button) => button.text === 'Очистить');
+  expect(cancel?.style).toBe('cancel');
+  expect(confirm?.style).toBe('destructive');
+  await act(async () => { cancel?.onPress?.(); });
+  expect(mockExecute.mock.calls.some(([name]) => name === 'offline.clearFileCache')).toBe(false);
+  const original = mockExecute.getMockImplementation()!;
+  mockExecute.mockImplementation((command: string, ...args: unknown[]) => command === 'offline.clearFileCache'
+    ? new Promise(() => {}) : original(command, ...args));
+  await act(async () => { confirm?.onPress?.(); });
+  expect(mockExecute.mock.calls.filter(([name]) => name === 'offline.clearFileCache')).toHaveLength(1);
+  await act(async () => { confirm?.onPress?.(); });
+  expect(mockExecute.mock.calls.filter(([name]) => name === 'offline.clearFileCache')).toHaveLength(1);
+  alertSpy.mockRestore();
+});
+
+it('ignores preparation progress arriving after the command finished', async () => {
+  const view = await render(<NativeAppSettingsScreen />);
+  await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+  let reportProgress: ((event: Record<string, unknown>) => void) | undefined;
+  mockExecute.mockImplementation((command: string, _payload: unknown, options?: Record<string, unknown>) => {
+    if (command !== 'offline.prepareNative') return Promise.resolve({});
+    reportProgress = options?.onOfflinePreparationProgress as typeof reportProgress;
+    reportProgress?.({ key: 'dashboard', label: 'Главная', status: 'completed', complete: true, loaded: 1, total: 1, completedModules: 1, totalModules: 1 });
+    return Promise.resolve({ preparedModules: ['Главная'], failedModules: [], snapshotReady: true, snapshotMissingScopes: [] });
+  });
+  await act(async () => {
+    fireEvent.press(view.getByText('Сохранить для офлайна'));
+  });
+  await waitFor(() => expect(view.getByText('Проверено 1 из 1 разделов · Готово 1 из 1')).toBeTruthy());
+  await act(async () => {
+    reportProgress?.({ key: 'mail', label: 'Почта', status: 'loading', completedModules: 1, totalModules: 3 });
+  });
+  expect(view.queryByText(/Проверено 1 из 3 разделов/)).toBeNull();
+  expect(view.getByText('Проверено 1 из 1 разделов · Готово 1 из 1')).toBeTruthy();
+});
 });

@@ -3,6 +3,7 @@ import { router, usePathname } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { Alert, AppState, Platform } from 'react-native';
 import { useAuth } from '../auth/AuthContext';
+import { getSessionGeneration } from '../auth/tokenStore';
 import { getActiveNativeChatConversationId } from '../chat/chatActiveConversation';
 import { chatSocket } from '../chat/chatSocket';
 import {
@@ -23,7 +24,7 @@ import {
 } from '../notifications/notificationNavigation';
 import { runPendingLogoutCleanup } from '../auth/pendingLogoutCleanup';
 import { runPendingBiometricRevocation } from '../auth/pendingBiometricRevocation';
-import { drainOfflineCommandQueue } from '../offline/offlineCommandQueue';
+import { watchReadQueue } from '../offline/watchReadQueue';
 import { refreshStaleNativeOfflineData } from '../offline/nativeOfflineBackgroundRefresh';
 import { refreshNativeReadCaches } from '../offline/nativeReadCacheRefresh';
 import { hubRealtimeSocket } from '../realtime/hubRealtimeSocket';
@@ -141,24 +142,53 @@ export function AppLifecycle() {
   const userRef = useRef(user);
   const offlineModeRef = useRef(offlineMode);
   const previousOfflineModeRef = useRef(offlineMode);
+  const activeRef = useRef(AppState.currentState === 'active');
+  const readQueueRef = useRef<ReturnType<typeof watchReadQueue> | null>(null);
   const pendingNotificationResponseRef = useRef<Notifications.NotificationResponse | null>(null);
   userRef.current = user;
   offlineModeRef.current = offlineMode;
 
+  useEffect(() => {
+    if (!user || offlineMode) return;
+    const queue = watchReadQueue(user.id, () =>
+      activeRef.current && !offlineModeRef.current && userRef.current?.id === user.id);
+    readQueueRef.current = queue;
+    return () => {
+      readQueueRef.current = null;
+      queue.dispose();
+    };
+  }, [offlineMode, user?.id]);
+
+  const cachePass = useRef<{ controller: AbortController; generation: number } | null>(null);
+  const permissionsKey = JSON.stringify([...(user?.permissions || [])].sort());
+  useEffect(() => () => {
+    cachePass.current?.controller.abort();
+    cachePass.current = null;
+  }, [offlineMode, user?.id, user?.role, permissionsKey]);
+
   const refreshReadCaches = () => {
     const currentUser = userRef.current;
     if (!currentUser || offlineModeRef.current) return;
+    const generation = getSessionGeneration();
+    if (cachePass.current?.generation === generation) return;
+    cachePass.current?.controller.abort();
+    const controller = new AbortController();
+    cachePass.current = { controller, generation };
+    const options = {
+      userId: currentUser.id,
+      permissions: currentUser.permissions || [],
+      signal: controller.signal,
+    };
     void (async () => {
-      await refreshNativeReadCaches({
-        userId: currentUser.id,
-        permissions: currentUser.permissions || [],
-      });
+      await refreshNativeReadCaches(options);
+      if (controller.signal.aborted || generation !== getSessionGeneration()) return;
       await refreshStaleNativeOfflineData({
-        userId: currentUser.id,
-        permissions: currentUser.permissions || [],
+        ...options,
         isAdmin: String(currentUser.role || '').trim().toLowerCase() === 'admin',
       });
-    })().catch(() => undefined);
+    })().catch(() => undefined).finally(() => {
+      if (cachePass.current?.controller === controller) cachePass.current = null;
+    });
   };
 
   useEffect(() => {
@@ -214,11 +244,12 @@ export function AppLifecycle() {
       void openNotificationResponse(pending, { navigate: false });
     }
 
+    const initialReadQueue = readQueueRef.current;
     return scheduleAfterInitialRender(() => {
       if (userRef.current?.id !== user.id) return;
       void ensureMobileBackgroundSyncRegistered();
       void syncNativePushToken({ requestPermission: false });
-      void drainOfflineCommandQueue(user.id);
+      void initialReadQueue?.drain();
       void syncPendingNotificationReplies(user.id);
       void runPendingBiometricRevocation(user.id);
       refreshReadCaches();
@@ -238,25 +269,13 @@ export function AppLifecycle() {
   }, [offlineMode, user?.id]);
 
   useEffect(() => {
-    if (Platform.OS === 'web') return undefined;
-    const reconcile = () => { void reconcileNativeBadge({ force: true }); };
-    const releases = [
-      hubRealtimeSocket.on('hub.realtime.connected', reconcile),
-      hubRealtimeSocket.on('hub.notification.created', reconcile),
-      hubRealtimeSocket.onTaskChanged(reconcile),
-      hubRealtimeSocket.onMailChanged(reconcile),
-    ];
-    return () => releases.forEach((release) => release());
-  }, []);
-
-  useEffect(() => {
     const wasOffline = previousOfflineModeRef.current;
     previousOfflineModeRef.current = offlineMode;
     // Connectivity is back: replay queued logouts even while another account
     // is signed in — the deferred record carries only its own refresh token.
     if (wasOffline && !offlineMode) void runPendingLogoutCleanup();
     if (!user || !wasOffline || offlineMode) return;
-    void drainOfflineCommandQueue(user.id);
+    void readQueueRef.current?.drain();
     void syncPendingNotificationReplies(user.id);
     void runPendingBiometricRevocation(user.id);
     refreshReadCaches();
@@ -281,6 +300,8 @@ export function AppLifecycle() {
       if (suspendTimer !== null) { clearTimeout(suspendTimer); suspendTimer = null; }
     };
     const subscription = AppState.addEventListener('change', (nextState) => {
+      activeRef.current = nextState === 'active';
+      if (!activeRef.current) readQueueRef.current?.cancel();
       const currentUser = userRef.current;
       if (!currentUser) return;
       if (nextState === 'active') {
@@ -288,7 +309,7 @@ export function AppLifecycle() {
         void runPendingLogoutCleanup();
         void syncNativePushToken({ requestPermission: false });
         void reconcileNativeBadge({ force: true });
-        void drainOfflineCommandQueue(currentUser.id);
+        void readQueueRef.current?.drain();
         void syncPendingNotificationReplies(currentUser.id);
         void runPendingBiometricRevocation(currentUser.id);
         refreshReadCaches();

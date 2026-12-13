@@ -200,6 +200,32 @@ it('keeps the previous draft when durable attachment copy fails asynchronously',
   }
 });
 
+it.each(['next draft', ''])('a slow attachment copy cannot undo a newer draft or clear: %s', async (latest) => {
+  await clearAllNativeChatDrafts();
+  const source = new File(Paths.cache, 'draft-late-copy');
+  source.write('attachment');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const copy = File.prototype.copy;
+  const delayed = jest.spyOn(File.prototype, 'copy').mockImplementationOnce(function (this: File, destination) {
+    return gate.then(() => copy.call(this, destination));
+  });
+  try {
+    const older = setNativeChatDraft(7, 'chat-a', 'Caption', {
+      files: [{ uri: source.uri, name: 'file.txt', mimeType: 'text/plain', size: source.size, source: 'document' }],
+    });
+    await setNativeChatDraft(7, 'chat-a', latest);
+    release();
+    await older;
+    expect(await getNativeChatDraft(7, 'chat-a')).toBe(latest);
+    expect((await getNativeChatDraftState(7, 'chat-a'))?.context?.files).toBeUndefined();
+  } finally {
+    release();
+    delayed.mockRestore();
+    await clearAllNativeChatDrafts();
+  }
+});
+
 it('does not block outbox writes behind a long draft attachment copy', async () => {
   const source = new File(Paths.cache, 'draft-slow-copy');
   source.write('Тяжёлое вложение');

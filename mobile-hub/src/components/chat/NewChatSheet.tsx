@@ -1,8 +1,9 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Button } from 'react-native-paper';
 import type { ChatUserSummary } from '../../api/types';
+import { useNewGroupDraft } from '../../chat/useNewGroupDraft';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { ScreenSheet } from './ScreenSheet';
 import { type SheetCloseReason, useSheetDeviceLog } from './sheetDeviceLog';
@@ -11,6 +12,8 @@ type AiBot = { id: string; name: string };
 
 export function NewChatSheet({
   visible,
+  ownerId,
+  offline = false,
   users,
   bots,
   variant = 'chats',
@@ -22,57 +25,61 @@ export function NewChatSheet({
   onGeneralAi,
 }: {
   visible: boolean;
+  ownerId: number;
+  offline?: boolean;
   users: ChatUserSummary[];
   bots: AiBot[];
   variant?: 'chats' | 'ai';
   onClose: () => void;
   onDirect: (userId: number) => void | Promise<void>;
   onSearchUsers?: (query: string) => Promise<ChatUserSummary[]>;
-  onGroup: (title: string, memberIds: number[]) => void | Promise<void>;
+  onGroup: (title: string, memberIds: number[], clearSubmitted: () => Promise<void>) => Promise<void>;
   onBot: (botId: string) => void | Promise<void>;
   onGeneralAi?: () => void | Promise<void>;
 }) {
   const { chatTokens, styles } = useChatStyles(createStyles);
   const [mode, setMode] = useState<'direct' | 'group'>('direct');
   const [query, setQuery] = useState('');
-  const [groupTitle, setGroupTitle] = useState('');
-  const [selected, setSelected] = useState<number[]>([]);
+  const restoreGroup = useCallback(() => setMode('group'), []);
+  const draft = useNewGroupDraft(visible && variant === 'chats' ? ownerId : 0, restoreGroup);
+  const { title: groupTitle, members } = draft.group;
+  const selected = useMemo(() => members.map(member => member.id), [members]);
+  const creating = useRef(false);
   const [busy, setBusy] = useState(false);
-  const [remoteUsers, setRemoteUsers] = useState<ChatUserSummary[] | null>(null);
+  const [remoteUsers, setRemoteUsers] = useState<{ query: string; items: ChatUserSummary[] } | null>(null);
   const [searchingUsers, setSearchingUsers] = useState(false);
   const [userSearchError, setUserSearchError] = useState('');
   const markClose = useSheetDeviceLog('new_chat', visible);
+  const wasVisible = useRef(false);
 
   useEffect(() => {
+    if (visible && !wasVisible.current && offline && variant === 'chats') setMode('group');
+    wasVisible.current = visible;
     if (visible) return;
     setMode('direct');
     setQuery('');
-    setGroupTitle('');
-    setSelected([]);
     setBusy(false);
     setRemoteUsers(null);
     setSearchingUsers(false);
     setUserSearchError('');
-  }, [visible]);
+  }, [visible, offline, variant]);
 
   useEffect(() => {
     const normalizedQuery = query.trim();
-    if (!visible || variant !== 'chats' || !normalizedQuery || !onSearchUsers) {
-      setRemoteUsers(null);
+    if (!visible || offline || variant !== 'chats' || !normalizedQuery || !onSearchUsers) {
       setSearchingUsers(false);
       setUserSearchError('');
       return;
     }
 
     let active = true;
-    setRemoteUsers(null);
     setSearchingUsers(true);
     setUserSearchError('');
     const timer = setTimeout(() => {
       void onSearchUsers(normalizedQuery)
         .then((items) => {
           if (!active) return;
-          setRemoteUsers(items);
+          setRemoteUsers({ query: normalizedQuery, items });
           setSearchingUsers(false);
         })
         .catch(() => {
@@ -86,31 +93,36 @@ export function NewChatSheet({
       active = false;
       clearTimeout(timer);
     };
-  }, [onSearchUsers, query, variant, visible]);
+  }, [offline, onSearchUsers, query, variant, visible]);
+
+  const candidates = useMemo(() => {
+    const known = new Map(users.map(user => [user.id, user]));
+    if (offline && remoteUsers) for (const user of remoteUsers.items) known.set(user.id, user);
+    if (mode === 'group') {
+      for (const member of members) if (!known.has(member.id)) known.set(member.id, member);
+    }
+    return [...known.values()];
+  }, [members, mode, offline, remoteUsers, users]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const source = q && remoteUsers !== null ? remoteUsers : users;
+    const source = !offline && remoteUsers?.query === query.trim() ? remoteUsers.items : candidates;
     if (!q) return source;
     return source.filter((u) => {
       const name = `${u.full_name || ''} ${u.username} ${u.corporate_email || ''}`.toLowerCase();
       return name.includes(q) || String(u.id).includes(q);
     });
-  }, [query, remoteUsers, users]);
+  }, [query, remoteUsers, candidates, offline]);
 
-  const toggle = (id: number) => {
-    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const toggle = ({ id, full_name, username }: ChatUserSummary) => {
+    draft.edit({
+      title: groupTitle,
+      members: selected.includes(id) ? members.filter(person => person.id !== id) : [...members, { id, full_name, username }],
+    });
   };
 
   const reset = () => {
     if (busy) return;
-    setMode('direct');
-    setQuery('');
-    setGroupTitle('');
-    setSelected([]);
-    setRemoteUsers(null);
-    setSearchingUsers(false);
-    setUserSearchError('');
     onClose();
   };
 
@@ -122,11 +134,13 @@ export function NewChatSheet({
   };
 
   const runCreate = async (action: () => void | Promise<void>) => {
-    if (busy) return;
+    if (creating.current || offline) return;
+    creating.current = true;
     setBusy(true);
     try {
       await action();
     } finally {
+      creating.current = false;
       setBusy(false);
     }
   };
@@ -141,6 +155,11 @@ export function NewChatSheet({
     >
         <View accessibilityViewIsModal>
           <Text style={styles.title}>{variant === 'ai' ? 'Новый AI-чат' : 'Новый диалог'}</Text>
+          {offline ? (
+            <Text accessibilityLiveRegion="polite" style={styles.busy}>
+              {variant === 'ai' ? 'Для создания чата нужна сеть.' : 'Без сети можно сохранить черновик группы. Для создания диалога нужна сеть.'}
+            </Text>
+          ) : null}
           {variant === 'ai' ? (
             <>
               <Text style={styles.aiHint}>
@@ -149,12 +168,12 @@ export function NewChatSheet({
               <ScrollView style={styles.list}>
                 {onGeneralAi ? (
                   <Pressable
-                    disabled={busy}
+                    disabled={busy || offline}
                     onPress={() => { void runCreate(onGeneralAi); }}
-                    style={[styles.userRow, busy && styles.disabled]}
+                    style={[styles.userRow, (busy || offline) && styles.disabled]}
                     accessibilityRole="button"
                     accessibilityLabel="Открыть HUB Ассистент"
-                    accessibilityState={{ disabled: busy }}
+                    accessibilityState={{ disabled: busy || offline }}
                   >
                     <Text style={styles.userName}>HUB Ассистент</Text>
                     <Text style={styles.userMeta}>Общение, база знаний, файлы и документы</Text>
@@ -163,12 +182,12 @@ export function NewChatSheet({
                 {bots.map((bot) => (
                   <Pressable
                     key={bot.id}
-                    disabled={busy}
+                    disabled={busy || offline}
                     onPress={() => { void runCreate(() => onBot(bot.id)); }}
-                    style={[styles.userRow, busy && styles.disabled]}
+                    style={[styles.userRow, (busy || offline) && styles.disabled]}
                     accessibilityRole="button"
                     accessibilityLabel={`Открыть диалог с ботом ${bot.name}`}
-                    accessibilityState={{ disabled: busy }}
+                    accessibilityState={{ disabled: busy || offline }}
                   >
                     <Text style={styles.userName}>{bot.name}</Text>
                     <Text style={styles.userMeta}>Корпоративный помощник HUB</Text>
@@ -216,12 +235,14 @@ export function NewChatSheet({
             <Text accessibilityLiveRegion="polite" style={styles.searchError}>{userSearchError}</Text>
           ) : null}
           <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
+            {draft.error ? <Text accessibilityRole="alert" style={styles.searchError}>{draft.error}</Text> : null}
+            {draft.error && !draft.ready ? <Button onPress={draft.retryRead}>Повторить чтение</Button> : null}
             {mode === 'group' ? (
               <TextInput
                 placeholder="Название группы"
                 value={groupTitle}
-                onChangeText={setGroupTitle}
-                editable={!busy}
+                onChangeText={title => draft.edit({ title, members })}
+                editable={!busy && draft.ready}
                 style={styles.search}
                 accessibilityLabel="Название группы"
                 placeholderTextColor={chatTokens.textSecondary}
@@ -230,15 +251,16 @@ export function NewChatSheet({
             {filtered.map((user) => {
               const label = user.full_name || user.username;
               const picked = selected.includes(user.id);
+              const disabled = busy || (mode === 'direct' ? offline : !draft.ready);
               return (
                 <Pressable
                   key={user.id}
-                  disabled={busy}
+                  disabled={disabled}
                   onPress={() => {
                     if (mode === 'direct') void runCreate(() => onDirect(user.id));
-                    else toggle(user.id);
+                    else toggle(user);
                   }}
-                  style={[styles.userRow, picked && styles.userRowSelected, busy && styles.disabled]}
+                  style={[styles.userRow, picked && styles.userRowSelected, disabled && styles.disabled]}
                   accessibilityRole="button"
                   accessibilityLabel={
                     mode === 'direct'
@@ -247,7 +269,7 @@ export function NewChatSheet({
                   }
                   accessibilityState={{
                     selected: mode === 'group' ? picked : undefined,
-                    disabled: busy,
+                    disabled,
                   }}
                 >
                   <Text style={styles.userName}>
@@ -265,10 +287,11 @@ export function NewChatSheet({
           {mode === 'group' ? (
             <Button
               mode="contained"
-              disabled={busy || !groupTitle.trim() || selected.length === 0}
+              disabled={busy || offline || !draft.ready || !groupTitle.trim() || selected.length === 0}
               onPress={() => {
-                if (groupTitle.trim() && selected.length) {
-                  void runCreate(() => onGroup(groupTitle.trim(), selected));
+                if (draft.ready && groupTitle.trim() && selected.length) {
+                  draft.flush();
+                  void runCreate(() => onGroup(groupTitle.trim(), selected, draft.clearSubmitted));
                 }
               }}
               style={styles.footerBtn}

@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { ChatAttachment } from '../../api/types';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { ChatBottomSheet } from './ChatBottomSheet';
@@ -13,6 +13,7 @@ type AttachmentAction = {
 
 export function ChatAttachmentActionsSheet({
   attachment,
+  offline = false,
   onClose,
   onOpen,
   onShare,
@@ -20,6 +21,7 @@ export function ChatAttachmentActionsSheet({
   onSave,
 }: {
   attachment: ChatAttachment | null;
+  offline?: boolean;
   onClose: () => void;
   onOpen: () => void;
   onShare: () => void;
@@ -27,15 +29,21 @@ export function ChatAttachmentActionsSheet({
   onSave: () => void;
 }) {
   const { styles } = useChatStyles(createStyles);
+  const { fontScale } = useWindowDimensions();
   const fileName = String(attachment?.file_name || 'Вложение').trim() || 'Вложение';
   const extension = getChatFileExtension(fileName, attachment?.mime_type);
   const size = formatChatFileSize(attachment?.file_size);
+  const badgeIcon = fontScale > 1.25 || extension.length > 5;
   const actions: AttachmentAction[] = [
     { icon: 'open-in-new', label: 'Открыть', onPress: onOpen },
     { icon: 'share-variant-outline', label: 'Поделиться', onPress: onShare },
-    { icon: 'forward', label: 'Переслать', onPress: onForward },
-    { icon: 'folder-download-outline', label: 'Сохранить в «Мои файлы»', onPress: onSave },
   ];
+  if (!offline) {
+    actions.push(
+      { icon: 'forward', label: 'Переслать', onPress: onForward },
+      { icon: 'folder-download-outline', label: 'Сохранить в «Мои файлы»', onPress: onSave },
+    );
+  }
 
   const run = (action: AttachmentAction) => {
     onClose();
@@ -52,15 +60,20 @@ export function ChatAttachmentActionsSheet({
     >
           <View style={styles.header}>
             <View style={styles.fileBadge}>
-              <Text style={styles.fileBadgeText}>{extension}</Text>
+              {badgeIcon
+                ? <MaterialCommunityIcons name="file-document-outline" size={26} color={styles.fileBadgeText.color} />
+                : <Text numberOfLines={1} style={styles.fileBadgeText}>{extension}</Text>}
             </View>
             <View style={styles.headerCopy}>
-              <Text style={styles.title} numberOfLines={1} ellipsizeMode="middle">{fileName}</Text>
-              <Text style={styles.subtitle} numberOfLines={1}>
+              <Text style={styles.title} numberOfLines={2} ellipsizeMode="middle">{fileName}</Text>
+              <Text style={styles.subtitle}>
                 {[extension, size].filter(Boolean).join(' • ')}
               </Text>
             </View>
           </View>
+          {offline ? (
+            <Text style={[styles.subtitle, styles.offlineNote]}>Без сети доступны только сохранённые файлы.</Text>
+          ) : null}
           <View style={styles.actions}>
             {actions.map((action) => (
               <Pressable
@@ -130,10 +143,12 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 16,
+    paddingVertical: 8,
   },
   actionPressed: { opacity: 0.72, backgroundColor: chatTokens.sidebarRowSoftActive },
   actionIcon: { color: chatTokens.accentText },
-  actionLabel: { marginLeft: 14, color: chatTokens.textPrimary, fontSize: 16, lineHeight: 21, fontWeight: '600' },
+  actionLabel: { flexShrink: 1, marginLeft: 14, color: chatTokens.textPrimary, fontSize: 16, lineHeight: 21, fontWeight: '600' },
+  offlineNote: { marginTop: 4, marginBottom: 8, paddingHorizontal: 8 },
   cancel: {
     minHeight: 50,
     alignItems: 'center',

@@ -31,6 +31,9 @@ export function createDeferredOfflineConnectivityController(options: {
   let pendingOffline: NativeConnectivitySnapshot | null = null;
   let active = true;
   let generation = 0;
+  // Snapshots carry the native change timestamp: a stale read or event must
+  // never undo a newer state that was already applied.
+  let lastAcceptedChangedAtMs = 0;
 
   const clearDeferred = () => {
     if (deferredTimer != null) {
@@ -42,6 +45,8 @@ export function createDeferredOfflineConnectivityController(options: {
 
   const apply = (snapshot: NativeConnectivitySnapshot) => {
     if (!active || !snapshot.available) return;
+    if (snapshot.changedAtMs < lastAcceptedChangedAtMs) return;
+    lastAcceptedChangedAtMs = snapshot.changedAtMs;
     generation += 1;
     const canReachNetwork = snapshot.connected || snapshot.online;
     options.setVpnActive(snapshot.transport === 'vpn');
@@ -66,6 +71,7 @@ export function createDeferredOfflineConnectivityController(options: {
     deferredTimer = schedule(() => {
       deferredTimer = null;
       if (!active || !pendingOffline) return;
+      const pendingChangedAtMs = pendingOffline.changedAtMs;
       pendingOffline = null;
       const lease = generation;
       void options.recheck().then((current) => {
@@ -75,10 +81,16 @@ export function createDeferredOfflineConnectivityController(options: {
           options.setKnownOnline(false);
           return;
         }
-        const recovered = current.connected || current.online;
+        // A recheck answer older than the drop itself cannot cancel the
+        // offline decision: it describes the world before the disconnect.
+        const stale = current.changedAtMs < pendingChangedAtMs;
+        const recovered = !stale && (current.connected || current.online);
+        if (!stale) {
+          lastAcceptedChangedAtMs = Math.max(lastAcceptedChangedAtMs, current.changedAtMs);
+          options.setVpnActive(current.transport === 'vpn');
+        }
         options.setOffline(!recovered);
         options.setKnownOnline(recovered);
-        options.setVpnActive(current.transport === 'vpn');
       }).catch(() => {
         if (!active || lease !== generation) return;
         options.setOffline(true);

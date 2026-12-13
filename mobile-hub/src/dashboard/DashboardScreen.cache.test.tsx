@@ -1,11 +1,14 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
+import { router } from 'expo-router';
 import * as chatApi from '../api/chatApi';
 import * as docflowApi from '../api/docflowApi';
 import * as hubApi from '../api/hubApi';
 import * as notificationApi from '../api/notificationApi';
+import * as snapshotCache from '../cache/nativeSnapshotCache';
 import {
   clearNativeSnapshots,
+  readNativeSnapshot,
   writeNativeCollectionSnapshot,
   writeNativeSnapshot,
 } from '../cache/nativeSnapshotCache';
@@ -14,6 +17,8 @@ import * as nativeUnreadSnapshot from '../notifications/nativeUnreadSnapshot';
 import { DashboardScreen } from './DashboardScreen';
 
 let mockOfflineMode = false;
+const mockProbe = jest.fn();
+const mockSavePreferences = jest.fn(async () => ({}));
 let mockDeniedPermissions: string[] = [];
 
 const docflowAbsences = {
@@ -56,6 +61,7 @@ jest.mock('../auth/AuthContext', () => ({
   useAuth: () => ({
     user: { id: 1, username: 'cached-user', full_name: 'Иван Иванов', role: 'user', permissions: [] },
     offlineMode: mockOfflineMode,
+    checkServerNow: mockProbe,
     hasPermission: (permission: string) => !mockDeniedPermissions.includes(permission),
   }),
 }));
@@ -66,7 +72,7 @@ jest.mock('../preferences/PreferencesContext', () => ({
       dashboard_sections: ['attention', 'tasks', 'absences', 'communication', 'news'],
       dashboard_mobile_sections: [],
     },
-    savePreferences: jest.fn(),
+    savePreferences: mockSavePreferences,
   }),
 }));
 jest.mock('../navigation/useNativeBottomNavInset', () => ({ useNativeBottomNavInset: () => 0 }));
@@ -80,6 +86,7 @@ describe('DashboardScreen cache', () => {
     mockOfflineMode = false;
     mockDeniedPermissions = [];
     jest.clearAllMocks();
+    mockSavePreferences.mockResolvedValue({} as never);
     await clearNativeSnapshots(1);
     jest.mocked(hubApi.getHubDashboard).mockReset();
     jest.mocked(docflowApi.getInboxSummary).mockReset().mockResolvedValue({ status: 'available', count: 0, truncated: false });
@@ -114,6 +121,77 @@ it('QR button navigates to the full inventory scanner route', async () => {
     expect(openPortalPath).toHaveBeenCalledWith('/database?scan=1');
   });
 
+
+  it('opens device search before offline dashboard data and returns to the visible dashboard', async () => {
+    mockOfflineMode = true;
+    const view = await render(<DashboardScreen />);
+    await act(async () => {});
+
+    await fireEvent.press(view.getByLabelText('Поиск на устройстве'));
+    expect(view.getByLabelText('Поиск по сохранённым данным')).toBeTruthy();
+
+    await fireEvent.press(view.getByTestId('account-subpage-back'));
+    expect(view.queryByLabelText('Поиск по сохранённым данным')).toBeNull();
+    expect(view.getByLabelText('Поиск на устройстве')).toBeTruthy();
+    expect(view.getByLabelText('Сканировать QR')).toBeTruthy();
+  });
+
+  it('keeps an open customize draft across a late dashboard rerender and saves it unchanged', async () => {
+    let resolveDashboard!: (value: ReturnType<typeof emptyDashboard>) => void;
+    jest.mocked(hubApi.getHubDashboard).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveDashboard = resolve;
+    }));
+    const view = await render(<DashboardScreen />);
+
+    await fireEvent.press(view.getByLabelText('Настроить главную'));
+    await fireEvent.press(view.getByLabelText('Скрыть Ближайшие задачи'));
+    expect(view.queryByLabelText('Скрыть Ближайшие задачи')).toBeNull();
+
+    await act(async () => resolveDashboard(emptyDashboard()));
+    await view.rerender(<DashboardScreen />);
+    expect(view.queryByLabelText('Скрыть Ближайшие задачи')).toBeNull();
+    await fireEvent.press(view.getByTestId('dashboard-customize-save'));
+
+    await waitFor(() => expect(mockSavePreferences).toHaveBeenCalledWith({
+      dashboard_sections: ['attention', 'absences', 'communication', 'news'],
+    }));
+  });
+
+  it('keeps a failed customize save inside the modal with the draft ready to retry', async () => {
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValueOnce(emptyDashboard());
+    const view = await render(<DashboardScreen />);
+
+    await fireEvent.press(view.getByLabelText('Настроить главную'));
+    await fireEvent.press(view.getByLabelText('Скрыть Ближайшие задачи'));
+    mockSavePreferences.mockRejectedValueOnce(new Error('network down'));
+    await fireEvent.press(view.getByTestId('dashboard-customize-save'));
+
+    expect(await view.findByText('Не удалось сохранить настройки. Попробуйте ещё раз.')).toBeTruthy();
+    expect(view.getByLabelText('Показать Ближайшие задачи')).toBeTruthy();
+    expect(view.queryByText('network down')).toBeNull();
+
+    await fireEvent.press(view.getByTestId('dashboard-customize-save'));
+    await waitFor(() => expect(mockSavePreferences).toHaveBeenCalledTimes(2));
+    expect(mockSavePreferences).toHaveBeenLastCalledWith({
+      dashboard_sections: ['attention', 'absences', 'communication', 'news'],
+    });
+  });
+
+  it('restores the current sections when customize is cancelled and reopened', async () => {
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValueOnce(emptyDashboard());
+    const view = await render(<DashboardScreen />);
+
+    await fireEvent.press(view.getByLabelText('Настроить главную'));
+    await fireEvent.press(view.getByLabelText('Скрыть Ближайшие задачи'));
+    expect(view.queryByLabelText('Скрыть Ближайшие задачи')).toBeNull();
+    await fireEvent.press(view.getByText('Отмена'));
+    expect(view.queryByText('Настроить главную')).toBeNull();
+
+    await fireEvent.press(view.getByLabelText('Настроить главную'));
+    expect(view.getByLabelText('Скрыть Ближайшие задачи')).toBeTruthy();
+    expect(mockSavePreferences).not.toHaveBeenCalled();
+  });
+
   it('keeps section titles bounded away from their actions', async () => {
     jest.mocked(hubApi.getHubDashboard).mockResolvedValueOnce(emptyDashboard());
 
@@ -131,10 +209,8 @@ it('QR button navigates to the full inventory scanner route', async () => {
     const view = await render(<DashboardScreen />);
     await act(async () => {});
     expect(hubApi.getHubDashboard).not.toHaveBeenCalled();
-    const {fireEvent}=require('@testing-library/react-native');
-    await fireEvent.press(view.getByLabelText('Обновить главную'));
-    await act(async () => { await view.getByTestId('native-dashboard-scroll').props.refreshControl.props.onRefresh(); });
-    expect(hubApi.getHubDashboard).not.toHaveBeenCalled();
+    expect(view.queryByLabelText('Обновить главную')).toBeNull();
+    expect(view.getByTestId('native-dashboard-scroll').props.refreshControl).toBeUndefined();
   });
   it('keeps the newer refresh when initial loading finishes last', async () => {
     let finish!: (value: hubApi.HubDashboard) => void;
@@ -151,6 +227,82 @@ it('QR button navigates to the full inventory scanner route', async () => {
     expect(view.queryByText('Old initial')).toBeNull();
     expect(view.getByText('New refresh')).toBeTruthy();
   });
+  it('shows and saves live tasks before slow counters finish and rejects their late result after disconnect', async () => {
+    let finish!: (value: nativeUnreadSnapshot.NativeUnreadSnapshot) => void;
+    jest.mocked(nativeUnreadSnapshot.getNativeUnreadSnapshot).mockReturnValueOnce(new Promise(done => { finish = done; }));
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValueOnce({
+      ...emptyDashboard(), my_tasks: { items: [{ id: 'one', title: 'Первая задача', status: 'open' }], total: 1 },
+    });
+    const view = await render(<DashboardScreen />);
+    await waitFor(() => expect(hubApi.getHubDashboard).toHaveBeenCalledTimes(1));
+    expect(view.getByText('Первая задача')).toBeTruthy();
+    mockOfflineMode = true;
+    await view.rerender(<DashboardScreen />);
+    await act(async () => finish({
+      tasks_open: 0, tasks_open_total: 0, chat_messages_unread_total: 88, mail_unread: 99, mail_state: 'ok',
+      notifications_unread_total: 0, announcements_unread: 0, successful_sources: 3,
+    }));
+    expect(view.getByText('Первая задача')).toBeTruthy();
+    const saved = await readNativeSnapshot<{ payload: hubApi.HubDashboard; communicationCounts: { mail: number } }>('dashboard', 1);
+    expect(saved?.data.payload.my_tasks?.items?.[0].title).toBe('Первая задача');
+    expect(saved?.data.communicationCounts.mail).not.toBe(99);
+  });
+
+  it('does not wait for a slow disk or let an older local task replace a live one', async () => {
+    const read = jest.spyOn(snapshotCache, 'readNativeSnapshot');
+    let finish!: (value: snapshotCache.NativeSnapshot<unknown>) => void;
+    read.mockReturnValueOnce(new Promise(done => { finish = done; }));
+    const task = (title: string) => ({ ...emptyDashboard(), my_tasks: { items: [{ id: 't', title, status: 'open' }], total: 1 } });
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValueOnce(task('Свежая задача'));
+    try {
+      const view = await render(<DashboardScreen />);
+      expect(view.getByText('Свежая задача')).toBeTruthy();
+      await act(async () => finish({ savedAt: 5, data: {
+        payload: task('Старая задача'), communicationCounts: { chat: 81, mail: 82 },
+      } }));
+      expect(view.queryByText('Старая задача')).toBeNull();
+      expect(view.getByText('Свежая задача')).toBeTruthy();
+      const saved = await readNativeSnapshot<{ communicationCounts: { chat: number } }>('dashboard', 1);
+      expect(saved?.data.communicationCounts.chat).toBe(3);
+    } finally { read.mockRestore(); }
+  });
+
+  it('keeps a live dashboard across an immediate disconnect and reopen during slow disk restore', async () => {
+    const read = jest.spyOn(snapshotCache, 'readNativeSnapshot');
+    let release!: (value: null) => void;
+    read.mockReturnValueOnce(new Promise(done => { release = done; }));
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValueOnce({
+      ...emptyDashboard(), my_tasks: { items: [{ id: 'two', title: 'Сводка до обрыва', status: 'open' }], total: 1 },
+    });
+    try {
+      const view = await render(<DashboardScreen />);
+      expect(view.getByText('Сводка до обрыва')).toBeTruthy();
+      mockOfflineMode = true;
+      await view.rerender(<DashboardScreen />);
+      await act(async () => release(null));
+      await view.unmount();
+      const reopened = await render(<DashboardScreen />);
+      expect(await reopened.findByText('Сводка до обрыва')).toBeTruthy();
+      expect(hubApi.getHubDashboard).toHaveBeenCalledTimes(1);
+    } finally { read.mockRestore(); }
+  });
+
+  it('keeps saved mail through a partial counter refresh and accepts a real zero from chat', async () => {
+    await writeNativeSnapshot('dashboard', 1, {
+      payload: emptyDashboard(), communicationCounts: { mail: 17, chat: 8 },
+    });
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValueOnce(emptyDashboard());
+    jest.mocked(nativeUnreadSnapshot.getNativeUnreadSnapshot).mockResolvedValueOnce({
+      tasks_open: 0, tasks_open_total: 0, chat_messages_unread_total: 0, mail_unread: 0, mail_state: 'unknown',
+      notifications_unread_total: 0, announcements_unread: 0, successful_sources: 2, badge_safe: false, missing_mail: true,
+    });
+    const view = await render(<DashboardScreen />);
+    expect(await view.findByText('Есть непрочитанные письма')).toBeTruthy();
+    expect(view.getByText('Новых сообщений нет')).toBeTruthy();
+    const saved = await readNativeSnapshot<{ communicationCounts: { chat: number; mail: number } }>('dashboard', 1);
+    expect(saved?.data.communicationCounts).toEqual({ mail: 17, chat: 0 });
+  });
+
   it('reuses the shared unread snapshot instead of loading Chat and Mail counters separately', async () => {
     jest.mocked(hubApi.getHubDashboard).mockResolvedValueOnce({
       announcements: { items: [], total: 0 },
@@ -219,6 +371,39 @@ it('QR button navigates to the full inventory scanner route', async () => {
     });
   });
 
+  it('does not save an empty dashboard when only the docflow summary succeeds before disconnect', async () => {
+    jest.mocked(hubApi.getHubDashboard).mockRejectedValueOnce(new Error('network down'));
+    const view = await render(<DashboardScreen />);
+    await waitFor(() => expect(docflowApi.getInboxSummary).toHaveBeenCalled());
+    await act(async () => {});
+    expect(await readNativeSnapshot('dashboard', 1)).toBeNull();
+    mockOfflineMode = true;
+    await view.rerender(<DashboardScreen />);
+    expect(await view.findByText('Нет сохранённой сводки')).toBeTruthy();
+  });
+
+  it('does not report an all-clear without a dashboard and offers a real connection check', async () => {
+    mockOfflineMode = true;
+    mockProbe.mockResolvedValueOnce(false);
+    const view = await render(<DashboardScreen />);
+    await act(async () => {});
+    expect(view.queryByText('Всё спокойно')).toBeNull();
+    expect(view.queryByText('Создать задачу')).toBeNull();
+    expect(view.getByText('Нет сохранённой сводки')).toBeTruthy();
+    await fireEvent.press(view.getByLabelText('Проверить связь с сервером'));
+    expect(mockProbe).toHaveBeenCalledTimes(1);
+    expect(await view.findByText('Сервер пока не отвечает')).toBeTruthy();
+    expect(hubApi.getHubDashboard).not.toHaveBeenCalled();
+    await fireEvent.press(view.getByLabelText('Офлайн-данные и очередь отправки'));
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/menu/settings/app', params: { section: 'offline' } });
+    mockOfflineMode = false;
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValueOnce(emptyDashboard());
+    await view.rerender(<DashboardScreen />);
+    expect(await view.findByText('Всё спокойно')).toBeTruthy();
+    expect(view.queryByText('Сервер пока не отвечает')).toBeNull();
+    expect(hubApi.getHubDashboard).toHaveBeenCalledTimes(1);
+  });
+
   it('renders the saved dashboard without protected network calls in offline mode', async () => {
     mockOfflineMode = true;
     await writeNativeSnapshot('dashboard', 1, {
@@ -239,6 +424,10 @@ it('QR button navigates to the full inventory scanner route', async () => {
     const view = await render(<DashboardScreen />);
 
     await waitFor(() => expect(view.getByText('Офлайн-задача')).toBeTruthy());
+    expect(view.getByText(/Сводка от /)).toBeTruthy();
+    expect(view.queryByText('Всё спокойно')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Открыть задачи'));
+    expect(openPortalPath).toHaveBeenCalledWith('/tasks');
     expect(hubApi.getHubDashboard).not.toHaveBeenCalled();
     expect(chatApi.getUnreadSummary).not.toHaveBeenCalled();
     expect(notificationApi.getMailUnreadSnapshot).not.toHaveBeenCalled();

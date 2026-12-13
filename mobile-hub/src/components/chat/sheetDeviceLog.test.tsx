@@ -13,6 +13,7 @@ const eventsOf = (name: string) => getChatDeviceLogSnapshot()
   .map((entry) => entry.f);
 
 const newChatProps = {
+  ownerId: 1,
   bots: [],
   onDirect: jest.fn(),
   onGroup: jest.fn(),

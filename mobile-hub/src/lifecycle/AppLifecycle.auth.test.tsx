@@ -2,6 +2,7 @@ import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
 import { act, render, waitFor } from '@testing-library/react-native';
 import React from 'react';
+import { AppState } from 'react-native';
 import type { HubUser } from '../api/types';
 import { clearPendingPortalPathForTests } from '../navigation/systemIntent';
 import { postAuthDestination } from '../navigation/postAuthDestination';
@@ -66,7 +67,9 @@ jest.mock('../notifications/notificationBackgroundTask', () => ({
 }));
 
 jest.mock('../offline/offlineCommandQueue', () => ({
-  drainOfflineCommandQueue: jest.fn(async () => undefined),
+  drainOfflineCommandQueue: jest.fn(async () => 0),
+  getOfflineCommandCount: jest.fn(async () => 0),
+  subscribeOfflineCommandQueue: jest.fn(() => jest.fn()),
 }));
 jest.mock('../offline/nativeReadCacheRefresh', () => ({
   refreshNativeReadCaches: jest.fn(async () => ({ refreshed: [], failed: [] })),
@@ -100,6 +103,7 @@ const notificationResponse = {
 
 describe('AppLifecycle notification authentication', () => {
   beforeEach(() => {
+    Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
     mockUser = null;
     mockOfflineMode = false;
     clearPendingPortalPathForTests();
@@ -163,10 +167,12 @@ describe('AppLifecycle notification authentication', () => {
     expect(refreshNativeReadCaches).toHaveBeenCalledWith({
       userId: 7,
       permissions: ['tasks.read'],
+      signal: expect.objectContaining({ aborted: false }),
     });
     await waitFor(() => expect(refreshStaleNativeOfflineData).toHaveBeenCalledWith({
       userId: 7,
       permissions: ['tasks.read'],
+      signal: expect.objectContaining({ aborted: false }),
       isAdmin: false,
     }));
   });
@@ -262,7 +268,7 @@ describe('AppLifecycle notification authentication', () => {
     mockOfflineMode = true;
     const view = await render(<AppLifecycle />);
     await waitFor(() => expect(ensureMobileBackgroundSyncRegistered).toHaveBeenCalled());
-    jest.mocked(drainOfflineCommandQueue).mockClear();
+    expect(drainOfflineCommandQueue).not.toHaveBeenCalled();
     jest.mocked(syncPendingNotificationReplies).mockClear();
 
     mockOfflineMode = false;
@@ -273,10 +279,12 @@ describe('AppLifecycle notification authentication', () => {
     expect(refreshNativeReadCaches).toHaveBeenCalledWith({
       userId: 7,
       permissions: ['tasks.read'],
+      signal: expect.objectContaining({ aborted: false }),
     });
     await waitFor(() => expect(refreshStaleNativeOfflineData).toHaveBeenCalledWith({
       userId: 7,
       permissions: ['tasks.read'],
+      signal: expect.objectContaining({ aborted: false }),
       isAdmin: false,
     }));
   });

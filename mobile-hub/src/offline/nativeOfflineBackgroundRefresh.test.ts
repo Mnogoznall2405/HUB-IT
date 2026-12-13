@@ -14,6 +14,8 @@ jest.mock('./nativeOfflineCoverage', () => ({
 
 const mockPrepare = jest.mocked(prepareNativeOfflineData);
 const mockReadCoverage = jest.mocked(readNativeOfflineCoverage);
+let mockGeneration = 1;
+jest.mock('../auth/tokenStore', () => ({ getSessionGeneration: () => mockGeneration }));
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -66,6 +68,19 @@ it('skips fresh complete modules and refreshes a stale one', async () => {
   await refreshStaleNativeOfflineData({ userId: 17, isAdmin: false, permissions: ['dashboard.read'] });
 
   expect(mockPrepare).toHaveBeenCalledWith(expect.objectContaining({ dashboard: false, feed: true }));
+});
+
+it('does not start preparation for an old owner after the coverage read crosses a login', async () => {
+  let finish!: (value: null) => void;
+  mockReadCoverage.mockReturnValueOnce(new Promise(done => { finish = done; }));
+  const options = { userId: 17, isAdmin: false, permissions: ['tasks.read'] };
+  const previous = refreshStaleNativeOfflineData(options);
+  mockGeneration++;
+  const current = refreshStaleNativeOfflineData({ ...options, permissions: ['dashboard.read'] });
+  finish(null);
+  await Promise.all([previous, current]);
+  expect(mockPrepare).toHaveBeenCalledTimes(1);
+  expect(mockPrepare).toHaveBeenCalledWith(expect.objectContaining({ dashboard: true, tasks: false }));
 });
 
 it('does nothing without due permitted modules', async () => {

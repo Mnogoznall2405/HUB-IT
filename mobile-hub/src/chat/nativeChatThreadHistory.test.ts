@@ -126,4 +126,25 @@ describe('nativeChatThreadHistory', () => {
     await waitForNativeChatThreadSnapshotWrites();
     expect(writeMock).not.toHaveBeenCalled();
   });
+
+  it('commits queued windows together without losing edits, gaps or the latest cursor', async () => {
+    const snapshot = {
+      conversation: null, title: 'A', messages: [message('1')], hasOlder: true,
+      olderCursor: '1', hasNewer: false, newerCursor: null, unreadBoundaryId: null,
+      focusAnchorId: null, pinnedMessageId: null,
+    };
+    const first = scheduleNativeChatThreadSnapshotWrite(7, 'c1', snapshot);
+    const second = scheduleNativeChatThreadSnapshotWrite(7, 'c1', {
+      ...snapshot, messages: [message('2')], hasOlder: false, olderCursor: null,
+    });
+    const last = scheduleNativeChatThreadSnapshotWrite(7, 'c1', {
+      ...snapshot, messages: [message('1', 'edited')], hasOlder: false, olderCursor: null,
+    });
+    expect(await Promise.all([first, second, last])).toEqual([true, true, true]);
+    expect(writeMock).toHaveBeenCalledTimes(1);
+    expect(writeMock.mock.calls[0][3]).toMatchObject({
+      messages: [{ id: '2' }, { id: '1', body_text: 'edited' }],
+      historyMayHaveGaps: true, hasOlder: false, olderCursor: null,
+    });
+  });
 });

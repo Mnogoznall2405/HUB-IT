@@ -25,21 +25,16 @@ import {
   writeNativeEntitySnapshot,
 } from '../../cache/nativeSnapshotCache';
 import { NativeMailMessageCard } from '../../components/mail/NativeMailMessageCard';
-import { hydrateNativeMailImages } from '../../mail/nativeMailFiles';
+import { downloadMailAttachment, hydrateNativeMailImages } from '../../mail/nativeMailFiles';
 import { NativeMailImageViewer } from '../../components/mail/NativeMailImageViewer';
 import { NativeMailQuickReplyBar } from '../../components/mail/NativeMailQuickReplyBar';
-import { openNativeFile, shareNativeFile } from '../../files/nativeAttachmentDownloads';
-import {
-  getNativeMailAttachmentKind,
-  resolveNativeMailAttachmentMimeType,
-} from '../../mail/nativeMailAttachmentVisual';
-import { saveNativeMailAttachmentsToDirectory } from '../../mail/nativeMailAttachmentSave';
+import { getNativeMailAttachmentKind } from '../../mail/nativeMailAttachmentVisual';
 import {
   buildNativeMailImageGallery,
   nativeMailAttachmentReference,
   withNativeMailAttachmentPreview,
 } from '../../mail/nativeMailAttachments';
-import { downloadMailAttachment, downloadMailAttachmentPreviewPdf } from '../../mail/nativeMailFiles';
+import { useMailAttachmentActions } from '../../mail/useMailAttachmentActions';
 import { nativeMailComposeDestination } from '../../mail/nativeMailFeature';
 import { buildNativeMailOutgoingHtml, composeVariantForMode, mailDateLabel, mailPreviewSender, mailSubject } from '../../mail/nativeMailModel';
 import { publishNativeMailUnreadDelta } from '../../mail/nativeMailUnreadEvents';
@@ -78,7 +73,6 @@ function NativeMailConversationContent() {
   const [loading, setLoading] = useState(true);
   const [cachedAt, setCachedAt] = useState(0);
   const [error, setError] = useState('');
-  const [busyAttachment, setBusyAttachment] = useState('');
   const [readStateBusy, setReadStateBusy] = useState(false);
   const { ready: quickReplyReady, retryRestore: retryQuickReplyRestore, text: quickReply, setText: setQuickReply, storageError: quickReplyStorageError, saved: quickReplySaved, pending: quickReplyPending, prepareSend: prepareQuickReply, completeSend: completeQuickReply, resolvePending: resolveQuickReply, canTransfer: canTransferQuickReply, takeLocal, acknowledgeTransfer } = useMailQuickReplyDraft({ userId: allowed ? user?.id || 0 : 0, mailboxId: mailboxId, kind: 'conversation', entityId: conversationId });
   const [quickReplyBusy, setQuickReplyBusy] = useState(false);
@@ -192,13 +186,18 @@ function NativeMailConversationContent() {
     : null;
 
   useEffect(() => {
-    if (offlineMode || !conversation || !imageViewerItem || imageViewerItem.uri) return undefined;
+    if (!allowed || !conversation || !imageViewerItem || imageViewerItem.uri) {
+      setImageViewerLoading(false);
+      return undefined;
+    }
+    const controller = new AbortController();
     let active = true;
     setImageViewerLoading(true);
     void downloadMailAttachment(
       imageViewerItem.messageId,
       imageViewerItem.mailboxId || mailboxId,
       imageViewerItem.attachment,
+      { signal: controller.signal, cacheOnly: offlineMode },
     ).then((file) => {
       if (!active) return;
       setImageViewerLoading(false);
@@ -209,17 +208,31 @@ function NativeMailConversationContent() {
           : item),
       } : current);
     }).catch((cause) => {
-      if (active) setError(formatApiError(cause, 'Не удалось загрузить изображение.'));
+      if (active && !controller.signal.aborted && !offlineMode) setError(formatApiError(cause, 'Не удалось загрузить изображение.'));
     }).finally(() => {
       if (active) setImageViewerLoading(false);
     });
-    return () => { active = false; };
-  }, [conversation, imageViewerItem?.key, imageViewerItem?.uri, mailboxId, offlineMode]);
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [allowed, conversation, imageViewerItem?.key, imageViewerItem?.uri, mailboxId, offlineMode]);
 
   const latest = conversation?.items?.[conversation.items.length - 1] || null;
   const visibleMessageId = allCollapsed ? '' : conversation?.items.some((item) => item.id === expandedId) ? expandedId : (latest?.id || '');
   const visibleMessageIdRef = useRef(visibleMessageId);
   visibleMessageIdRef.current = visibleMessageId;
+  const {
+    busyAttachment,
+    runAttachment,
+    saveAllAttachments,
+  } = useMailAttachmentActions({
+    allowed,
+    offlineMode,
+    mailboxId,
+    contextKey: JSON.stringify([visibleMessageId, imageViewerKey]),
+    setError,
+  });
 
   // CID images need a bounded data URL — hydrate the visible message the same
   // way the single-message screen does.
@@ -271,64 +284,18 @@ function NativeMailConversationContent() {
     }) as never);
   }, [latest, mailboxId]);
 
-  const useAttachment = useCallback(async (message: MailMessageDetail, attachment: MailAttachment, action: 'open' | 'share' | 'preview') => {
-    if (busyAttachment) return;
-    const ref = `${message.id}:${String(attachment.download_token || attachment.id || 'file')}`;
-    setBusyAttachment(ref);
-    setError('');
-    try {
-      const scopedMailboxId = String(message.mailbox_id || mailboxId);
-      if (action === 'preview') {
-        const preview = await downloadMailAttachmentPreviewPdf(message.id, scopedMailboxId, attachment);
-        await openNativeFile(preview, 'application/pdf');
-      } else {
-        const file = await downloadMailAttachment(message.id, scopedMailboxId, attachment);
-        const mimeType = resolveNativeMailAttachmentMimeType(attachment, file.type);
-        if (action === 'share') await shareNativeFile(file, attachment.name, mimeType);
-        else await openNativeFile(file, mimeType);
-      }
-    } catch (cause) {
-      setError(formatApiError(cause, action === 'share'
-        ? 'Не удалось поделиться вложением.'
-        : action === 'preview'
-          ? 'Не удалось открыть PDF-предпросмотр.'
-          : 'Не удалось открыть вложение.'));
-    } finally {
-      setBusyAttachment('');
-    }
-  }, [busyAttachment, mailboxId]);
-
-  const saveAllAttachments = useCallback(async (message: MailMessageDetail, attachments: MailAttachment[]) => {
-    if (busyAttachment || offlineMode) return;
-    setBusyAttachment(`${message.id}:__all__`);
-    setError('');
-    try {
-      const result = await saveNativeMailAttachmentsToDirectory(
-        message.id,
-        String(message.mailbox_id || mailboxId),
-        attachments,
-      );
-      if (result.cancelled) return;
-      if (result.failed.length) {
-        setError(`Сохранено ${result.saved.length} из ${attachments.length}. Не удалось: ${result.failed.map((item) => item.name).join(', ')}.`);
-      } else {
-        Alert.alert('Вложения сохранены', `Сохранено вложений: ${result.saved.length}. Папка: «${result.directoryName}».`);
-      }
-    } catch (cause) {
-      setError(formatApiError(cause, 'Не удалось сохранить вложения.'));
-    } finally {
-      setBusyAttachment('');
-    }
-  }, [busyAttachment, mailboxId, offlineMode]);
-
   const openAttachment = useCallback((message: MailMessageDetail, attachment: MailAttachment) => {
     if (getNativeMailAttachmentKind(attachment) === 'image') {
       const key = `${message.id}:${nativeMailAttachmentReference(attachment, '')}`;
-      if (imageViewerItems.some((item) => item.key === key)) setImageViewerKey(key);
+      const item = imageViewerItems.find((candidate) => candidate.key === key);
+      if (item) {
+        setImageViewerLoading(!item.uri);
+        setImageViewerKey(item.key);
+      }
       return;
     }
-    void useAttachment(message, attachment, 'open');
-  }, [imageViewerItems, useAttachment]);
+    void runAttachment(message, attachment, 'open');
+  }, [imageViewerItems, runAttachment]);
 
   const webPath = useCallback(() => {
     const query = new URLSearchParams({ conversation: conversationId, folder });
@@ -494,8 +461,6 @@ function NativeMailConversationContent() {
       ) : null}
         </>}
         renderItem={({ item: message }) => {
-              const attachmentPrefix = `${message.id}:`;
-              const cardBusy = busyAttachment.startsWith(attachmentPrefix) ? busyAttachment.slice(attachmentPrefix.length) : '';
               return (
                 <View>
                   <Pressable
@@ -535,10 +500,11 @@ function NativeMailConversationContent() {
                   message={message}
                   tokens={tokens}
                   compact
-                  busyAttachment={cardBusy}
+                  busyAttachment={busyAttachment}
+                  offline={offlineMode}
                   onOpenAttachment={(attachment) => openAttachment(message, attachment)}
-                  onShareAttachment={(attachment) => { void useAttachment(message, attachment, 'share'); }}
-                  onPreviewAttachment={(attachment) => { void useAttachment(message, attachment, 'preview'); }}
+                  onShareAttachment={(attachment) => { void runAttachment(message, attachment, 'share'); }}
+                  onPreviewAttachment={(attachment) => { void runAttachment(message, attachment, 'preview'); }}
                   onSaveAllAttachments={(attachments) => { void saveAllAttachments(message, attachments); }}
                 />
                   {!offlineMode ? <View style={styles.replyRow}>
@@ -610,15 +576,20 @@ function NativeMailConversationContent() {
       <NativeMailImageViewer
         items={imageViewerItems}
         currentKey={imageViewerKey}
-        loading={imageViewerLoading}
-        onChange={(key) => { setImageViewerLoading(false); setImageViewerKey(key); }}
+        loading={imageViewerLoading || Boolean(busyAttachment)}
+        offline={offlineMode}
+        onChange={(key) => {
+          const next = imageViewerItems.find((item) => item.key === key);
+          setImageViewerLoading(Boolean(next && !next.uri));
+          setImageViewerKey(key);
+        }}
         onClose={() => { setImageViewerLoading(false); setImageViewerKey(''); }}
-        onOpen={imageViewerItem && imageViewerMessage ? () => { void useAttachment(
+        onOpen={imageViewerItem && imageViewerMessage ? () => { void runAttachment(
           imageViewerMessage,
           imageViewerItem.attachment,
           'open',
         ); } : undefined}
-        onShare={imageViewerItem && imageViewerMessage ? () => { void useAttachment(
+        onShare={imageViewerItem && imageViewerMessage ? () => { void runAttachment(
           imageViewerMessage,
           imageViewerItem.attachment,
           'share',

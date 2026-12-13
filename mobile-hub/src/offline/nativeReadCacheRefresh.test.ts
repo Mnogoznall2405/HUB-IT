@@ -1,5 +1,5 @@
 import { getCompleteAddressBook } from '../api/addressBookApi';
-import { getCurrentDatabase, listAvailableDatabases, listEquipment } from '../api/databaseApi';
+import { getCurrentDatabase, listAvailableDatabases, listEquipment, listEquipmentPhotos } from '../api/databaseApi';
 import { getConversationPage, listChatFolders } from '../api/chatApi';
 import { getMailNotificationFeed, pollHubNotifications } from '../api/notificationApi';
 import {
@@ -23,6 +23,7 @@ jest.mock('../api/databaseApi', () => ({
   getCurrentDatabase: jest.fn(),
   listAvailableDatabases: jest.fn(),
   listEquipment: jest.fn(),
+  listEquipmentPhotos: jest.fn(async () => ({ photos: [] })),
 }));
 jest.mock('../api/chatApi', () => ({
   getConversationPage: jest.fn(),
@@ -58,6 +59,7 @@ const mockAddressBook = jest.mocked(getCompleteAddressBook);
 const mockCurrentDatabase = jest.mocked(getCurrentDatabase);
 const mockAvailableDatabases = jest.mocked(listAvailableDatabases);
 const mockEquipment = jest.mocked(listEquipment);
+const mockListPhotos = jest.mocked(listEquipmentPhotos);
 const mockConversationPage = jest.mocked(getConversationPage);
 const mockChatFolders = jest.mocked(listChatFolders);
 const mockHubNotifications = jest.mocked(pollHubNotifications);
@@ -241,7 +243,71 @@ it('refreshes chat folders and notifications in the background cache', async () 
   expect(mockConversationPage).toHaveBeenCalledWith({ limit: 200 });
   expect(mockHubNotifications).toHaveBeenCalledWith({ limit: 200, unreadOnly: false });
   expect(mockMailNotifications).toHaveBeenCalledWith(50);
-  expect(mockWriteChatInbox).toHaveBeenCalledWith(17, expect.any(Object));
+  expect(mockWriteChatInbox).toHaveBeenCalledWith(17, expect.any(Object), { isCurrent: expect.any(Function) });
   expect(mockWriteSnapshot).toHaveBeenCalledWith('chat-folders', 17, expect.any(Object));
   expect(mockWriteSnapshot).toHaveBeenCalledWith('notifications', 17, expect.any(Object));
+});
+
+it('stores only text fields offline: raw API payloads with photos are stripped everywhere', async () => {
+  const richRow = {
+    id: 42,
+    inv_no: 'INV-RAW-1',
+    serial_no: 'SN-RAW-1',
+    hub_db_id: 'ITINVENT',
+    model_name: 'Тестовая модель',
+    raw: {
+      photo: 'data:image/jpeg;base64,TEST',
+      thumbnail: 'data:image/jpeg;base64,THUMB',
+      unexpected: { nested: true },
+    },
+  };
+  const originalRaw = { ...richRow.raw };
+  mockEquipment.mockImplementation(async (page, _limit, databaseId) => {
+    if (databaseId === 'ITINVENT' && page === 1) {
+      return {
+        equipment: [richRow, { inv_no: 'INV-2' }] as never,
+        total: 3,
+        page: 1,
+        pages: 2,
+      };
+    }
+    if (databaseId === 'ITINVENT') {
+      return { equipment: [{ inv_no: 'INV-3' }] as never, total: 3, page: 2, pages: 2 };
+    }
+    return { equipment: [], total: 0, page: 1, pages: 1 };
+  });
+
+  const result = await refreshNativeReadCaches({
+    userId: 17,
+    permissions: ['database.read'],
+    force: true,
+  });
+
+  expect(result.failed).toEqual([]);
+  // Каталог: обе страницы выкачаны, raw очищен, поисковые поля сохранены.
+  const catalogWrite = mockWriteCatalog.mock.calls.find((call) => call[1] === 'ITINVENT');
+  expect(catalogWrite).toBeDefined();
+  const rows = catalogWrite![2] as Array<Record<string, unknown>>;
+  expect(rows).toHaveLength(3);
+  const stripped = rows.find((row) => row.inv_no === 'INV-RAW-1')!;
+  expect(stripped.raw).toEqual({});
+  expect(stripped.id).toBe(42);
+  expect(stripped.serial_no).toBe('SN-RAW-1');
+  expect(stripped.hub_db_id).toBe('ITINVENT');
+  expect(stripped.model_name).toBe('Тестовая модель');
+  // Исходный объект ответа не мутирован.
+  expect(richRow.raw).toEqual(originalRaw);
+
+  // Первый экран database-inbox хранит те же очищенные записи.
+  const inboxWrites = mockWriteCollection.mock.calls.filter((call) => call[0] === 'database-inbox');
+  expect(inboxWrites.length).toBeGreaterThan(0);
+  for (const call of inboxWrites) {
+    const snapshot = call[3] as { equipment?: Array<{ inv_no?: string; raw?: unknown }> };
+    for (const item of snapshot.equipment || []) {
+      expect(item.raw).toEqual({});
+    }
+  }
+
+  // Подготовка офлайна вообще не запрашивает фотографии.
+  expect(mockListPhotos).not.toHaveBeenCalled();
 });

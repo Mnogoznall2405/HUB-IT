@@ -1,4 +1,5 @@
 import * as motion from '../../accessibility/useReducedMotion';
+import { clearNativeFormDrafts, createNativeFormDraftSession } from '../../drafts/nativeFormDrafts';
 import { clearNativeChatOutbox, createNativeChatOutbox } from '../../chat/nativeChatOutbox';
 jest.mock('../../chat/nativeChatDraftFiles', () => ({
   persistNativeChatDraftFiles: async (_userId: number, files: unknown) => files,
@@ -12,8 +13,10 @@ import { Alert, AppState, FlatList, Image, Platform, StyleSheet } from 'react-na
 import * as chatApi from '../../api/chatApi';
 import { setActiveNativeChatConversationId } from '../../chat/chatActiveConversation';
 import { chatSocket } from '../../chat/chatSocket';
+import * as nativeAttachmentDownloads from '../../files/nativeAttachmentDownloads';
 import * as nativeFilePicker from '../../files/nativeFilePicker';
 import * as nativeSnapshotCache from '../../cache/nativeSnapshotCache';
+import * as snapshotStorage from '../../cache/nativeSnapshotStorage';
 import * as nativeChatInboxSnapshot from '../../chat/nativeChatInboxSnapshot';
 import { useState } from 'react';
 import { NativeChatInboxScreen } from './NativeChatInboxScreen';
@@ -607,6 +610,132 @@ describe('native Chat screens', () => {
     });
   });
 
+  it('keeps a remote employee searchable on disconnect but not after a change of account', async () => {
+    mockedChatApi.getChatUsers.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { id: 88, username: 'sidorov', full_name: 'Алексей Сидоров' },
+    ]);
+    const view = await render(<NativeChatInboxScreen />);
+    await fireEvent.press(await view.findByLabelText('Создать диалог'));
+    await fireEvent.changeText(await view.findByLabelText('Поиск пользователей'), 'Сидоров');
+    await view.findByLabelText('Открыть диалог с Алексей Сидоров');
+    mockOfflineMode = true;
+    await view.rerender(<NativeChatInboxScreen />);
+    await fireEvent.changeText(view.getByLabelText('Поиск пользователей'), 'sidorov');
+    expect(view.getByLabelText('Открыть диалог с Алексей Сидоров')).toBeDisabled();
+    mockChatUserId = 2;
+    await view.rerender(<NativeChatInboxScreen />);
+    expect(view.queryByLabelText('Открыть диалог с Алексей Сидоров')).toBeNull();
+    expect(view.queryByLabelText('Поиск пользователей')).toBeNull();
+    expect(mockedChatApi.getChatUsers).toHaveBeenCalledTimes(2);
+  });
+
+  it('reopens a group draft without network, isolates its owner and clears it only after success', async () => {
+    await clearNativeFormDrafts();
+    mockedChatApi.getChatUsers.mockResolvedValueOnce([{ id: 7, full_name: 'Иван Петров', username: 'petrov' }]);
+    const first = await render(<NativeChatInboxScreen />);
+    await fireEvent.press(await first.findByLabelText('Создать диалог'));
+    await fireEvent.press(await first.findByLabelText('Групповой диалог'));
+    await fireEvent.changeText(first.getByLabelText('Название группы'), 'Монтаж');
+    await fireEvent.press(first.getByLabelText('Добавить Иван Петров'));
+    await first.unmount();
+    mockOfflineMode = true;
+    mockedChatApi.getChatUsers.mockClear();
+    const view = await render(<NativeChatInboxScreen />);
+    await fireEvent.press(await view.findByLabelText('Черновик группы'));
+    expect(await view.findByDisplayValue('Монтаж')).toBeTruthy();
+    expect(view.getByLabelText('Убрать Иван Петров')).toBeTruthy();
+    expect(mockedChatApi.getChatUsers).not.toHaveBeenCalled();
+    expect(mockedChatApi.createGroupConversation).not.toHaveBeenCalled();
+    mockChatUserId = 2;
+    await view.rerender(<NativeChatInboxScreen />);
+    await fireEvent.press(await view.findByLabelText('Черновик группы'));
+    expect(view.queryByDisplayValue('Монтаж')).toBeNull();
+    expect(view.queryByLabelText('Убрать Иван Петров')).toBeNull();
+    await view.unmount();
+    mockChatUserId = 1;
+    mockOfflineMode = false;
+    const back = await render(<NativeChatInboxScreen />);
+    await fireEvent.press(await back.findByLabelText('Создать диалог'));
+    await back.findByDisplayValue('Монтаж');
+    mockedChatApi.createGroupConversation.mockRejectedValueOnce(new Error('network'));
+    await fireEvent.press(back.getByText('Создать группу (1)'));
+    expect(back.getByLabelText('Название группы')).toHaveDisplayValue('Монтаж');
+    expect(await createNativeFormDraftSession(1, 'chat-new-group').read()).toMatchObject({ title: 'Монтаж' });
+    await fireEvent.press(back.getByText('Создать группу (1)'));
+    await waitFor(() => expect(back.queryByLabelText('Название группы')).toBeNull());
+    expect(mockedChatApi.createGroupConversation).toHaveBeenLastCalledWith('Монтаж', [7]);
+    await back.unmount();
+    expect(await createNativeFormDraftSession(1, 'chat-new-group').read()).toBeNull();
+  });
+
+  it('keeps an offline group edit through permission loss and discards a deliberately emptied draft', async () => {
+    await clearNativeFormDrafts();
+    mockOfflineMode = true;
+    const view = await render(<NativeChatInboxScreen />);
+    await fireEvent.press(await view.findByLabelText('Черновик группы'));
+    await fireEvent.changeText(await view.findByLabelText('Название группы'), 'Проект');
+    mockChatWriteAllowed = false;
+    await view.rerender(<NativeChatInboxScreen />);
+    expect(view.queryByLabelText('Название группы')).toBeNull();
+    expect(view.getByLabelText('Черновик группы')).toBeDisabled();
+    mockChatWriteAllowed = true;
+    await view.rerender(<NativeChatInboxScreen />);
+    expect(view.queryByLabelText('Название группы')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Черновик группы'));
+    await fireEvent.changeText(await view.findByDisplayValue('Проект'), '');
+    await fireEvent.press(view.getByLabelText('Закрыть создание диалога'));
+    expect(await createNativeFormDraftSession(1, 'chat-new-group').read()).toBeNull();
+    expect(mockedChatApi.getChatUsers).not.toHaveBeenCalled();
+  });
+
+  it('retries an unavailable group draft in place without saving an empty form', async () => {
+    await clearNativeFormDrafts();
+    const saved = createNativeFormDraftSession(1, 'chat-new-group');
+    await saved.write({ title: 'Склад', members: [{ id: 22, username: 'anna' }] });
+    mockOfflineMode = true;
+    const view = await render(<NativeChatInboxScreen />);
+    const read = jest.spyOn(snapshotStorage, 'readEncryptedNativeSnapshot');
+    try {
+      read.mockRejectedValueOnce(new Error('bridge offline'));
+      await fireEvent.press(await view.findByLabelText('Черновик группы'));
+      await fireEvent.press(await view.findByText('Повторить чтение'));
+      await view.findByDisplayValue('Склад');
+      expect(view.getByLabelText('Убрать anna')).toBeTruthy();
+      expect(mockedChatApi.createGroupConversation).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+      await view.unmount();
+      await clearNativeFormDrafts();
+    }
+  });
+
+  it('preserves the group draft and filters loaded participants while disconnected', async () => {
+    mockedChatApi.getChatUsers.mockResolvedValueOnce([
+      { id: 7, full_name: 'Иван Петров', username: 'petrov' },
+      { id: 8, full_name: 'Алина Озерова', username: 'ozerova' },
+    ]);
+    const view = await render(<NativeChatInboxScreen />);
+    await fireEvent.press(await view.findByLabelText('Создать диалог'));
+    await fireEvent.press(await view.findByLabelText('Групповой диалог'));
+    await fireEvent.changeText(view.getByLabelText('Название группы'), 'Выезд');
+    await fireEvent.press(view.getByLabelText('Добавить Иван Петров'));
+    mockOfflineMode = true;
+    await view.rerender(<NativeChatInboxScreen />);
+    expect(view.getByLabelText('Название группы')).toHaveDisplayValue('Выезд');
+    await fireEvent.changeText(view.getByLabelText('Поиск пользователей'), 'ozer');
+    expect(view.queryByLabelText('Убрать Иван Петров')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Добавить Алина Озерова'));
+    await fireEvent.press(view.getByText('Создать группу (2)'));
+    expect(mockedChatApi.createGroupConversation).not.toHaveBeenCalled();
+    expect(mockedChatApi.getChatUsers).toHaveBeenCalledTimes(1);
+    mockOfflineMode = false;
+    await view.rerender(<NativeChatInboxScreen />);
+    expect(view.getByLabelText('Название группы')).toHaveDisplayValue('Выезд');
+    expect(mockedChatApi.createGroupConversation).not.toHaveBeenCalled();
+    await fireEvent.press(view.getByText('Создать группу (2)'));
+    expect(mockedChatApi.createGroupConversation).toHaveBeenCalledWith('Выезд', [7, 8]);
+  });
+
   it('creates a group chat once and opens the new conversation', async () => {
     mockedChatApi.getChatUsers.mockResolvedValueOnce([
       { id: 7, username: 'petrov', full_name: 'Иван Петров' },
@@ -663,6 +792,21 @@ describe('native Chat screens', () => {
     writer.mockRestore();
   });
 
+  it('does not autosave an empty editor after a transient chat draft read failure', async () => {
+    const drafts = require('../../chat/chatDrafts') as typeof import('../../chat/chatDrafts');
+    await drafts.setNativeChatDraft(1, 'conversation-1', 'Единственная копия');
+    const read = jest.spyOn(drafts, 'getNativeChatDraftState').mockRejectedValueOnce(new Error('Not ready'));
+    try {
+      const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await view.findByText(/Не удалось прочитать черновик/);
+      await view.unmount();
+      expect(await drafts.getNativeChatDraft(1, 'conversation-1')).toBe('Единственная копия');
+    } finally {
+      read.mockRestore();
+      await drafts.clearNativeChatDraft(1, 'conversation-1');
+    }
+  });
+
   it('persists the latest text on immediate unmount before the debounce fires', async () => {
     const drafts = require('../../chat/chatDrafts') as typeof import('../../chat/chatDrafts');
     const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
@@ -671,6 +815,105 @@ describe('native Chat screens', () => {
     await view.unmount();
     expect(await drafts.getNativeChatDraft(1, 'conversation-1')).toBe('Последние символы без ожидания');
     await drafts.clearNativeChatDraft(1, 'conversation-1');
+  });
+
+  describe('draft while the outbox is still preparing a send', () => {
+    const drafts = require('../../chat/chatDrafts') as typeof import('../../chat/chatDrafts');
+    const outbox = require('../../chat/nativeChatOutbox') as typeof import('../../chat/nativeChatOutbox');
+    const create = outbox.createNativeChatOutbox;
+    const files = [{ uri: 'file:///test.pdf', name: 'test.pdf', mimeType: 'application/pdf', size: 100, source: 'document' as const }];
+    const read = () => drafts.getNativeChatDraftState(1, 'conversation-1');
+    const debounce = () => act(async () => { jest.advanceTimersByTime(400); });
+    let finish: ((success: boolean) => void) | undefined;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      finish = undefined;
+      jest.spyOn(outbox, 'createNativeChatOutbox').mockImplementation((...args) => ({
+        ...create(...args),
+        queue: async (message, upload) => {
+          const success = await new Promise<boolean>((resolve) => { finish = resolve; });
+          if (!success) throw new Error('Storage unavailable');
+          return { message, upload };
+        },
+      }));
+    });
+
+    afterEach(async () => {
+      jest.mocked(outbox.createNativeChatOutbox).mockRestore();
+      jest.useRealTimers();
+      await drafts.clearNativeChatDraft(1, 'conversation-1');
+    });
+
+    async function open(withFiles = false) {
+      await drafts.setNativeChatDraft(1, 'conversation-1', 'Черновик', withFiles ? { files } : undefined);
+      const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+      const label = withFiles ? 'Подпись к вложениям' : 'Текст сообщения';
+      await waitFor(() => expect(view.getByLabelText(label).props.value).toBe('Черновик'));
+      return view;
+    }
+
+    it('keeps the draft past debounce and restores the composer on rejection', async () => {
+      const view = await open();
+      await fireEvent.press(view.getByLabelText('Отправить сообщение'));
+      expect(view.getByLabelText('Текст сообщения').props.value).toBe('');
+      await debounce();
+      expect(await read()).toMatchObject({ text: 'Черновик' });
+      await act(async () => { finish!(false); });
+      expect(view.getByLabelText('Текст сообщения').props.value).toBe('Черновик');
+      await view.unmount();
+    });
+
+    it('preserves the caption and files on unmount before queue rejection', async () => {
+      const view = await open(true);
+      await fireEvent.press(view.getByLabelText('Отправить вложения'));
+      expect(view.queryByLabelText('Подпись к вложениям')).toBeNull();
+      await view.unmount();
+      expect(await read()).toMatchObject({ text: 'Черновик', context: { files } });
+      await act(async () => { finish!(false); });
+      expect(await read()).toMatchObject({ text: 'Черновик', context: { files } });
+    });
+
+    it('does not flush the pre-send pending revision after queue success', async () => {
+      const view = await open();
+      await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Последняя правка');
+      await fireEvent.press(view.getByLabelText('Отправить сообщение'));
+      await act(async () => { finish!(true); });
+      expect(await read()).toBeNull();
+      await view.unmount();
+      expect(await read()).toBeNull();
+    });
+
+    it.each(['Следующий', ''])('autosaves the next edit or manual clear before queue resolves: %s', async (next) => {
+      const view = await open();
+      await fireEvent.press(view.getByLabelText('Отправить сообщение'));
+      await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Следующий');
+      if (!next) await fireEvent.changeText(view.getByLabelText('Текст сообщения'), '');
+      await debounce();
+      expect((await read())?.text ?? '').toBe(next);
+      await act(async () => { finish!(true); });
+      await view.unmount();
+      expect((await read())?.text ?? '').toBe(next);
+    });
+
+    it('clears only after queue success even with a late attachment draft copy', async () => {
+      const view = await open(true);
+      const storage = require('../../chat/nativeChatDraftFiles') as typeof import('../../chat/nativeChatDraftFiles');
+      let completeCopy!: () => void;
+      const copy = jest.spyOn(storage, 'persistNativeChatDraftFiles').mockImplementationOnce(
+        () => new Promise((resolve) => { completeCopy = () => resolve(files); }),
+      );
+      try {
+        await debounce();
+        await fireEvent.press(view.getByLabelText('Отправить вложения'));
+        await debounce();
+        expect(await read()).toMatchObject({ text: 'Черновик', context: { files } });
+        await act(async () => { finish!(true); });
+        await view.unmount();
+        await act(async () => { completeCopy(); });
+        expect(await read()).toBeNull();
+      } finally { copy.mockRestore(); }
+    });
   });
 
   it('asks before leaving while the latest draft write is still pending', async () => {
@@ -2346,6 +2589,74 @@ describe('native Chat screens', () => {
 
     await fireEvent.press(view.getByTestId('chat-attachment-actions-backdrop', { includeHiddenElements: true }));
     await waitFor(() => expect(view.queryByLabelText('Сохранить в «Мои файлы»')).toBeNull());
+  });
+
+  it('aborts a deferred document open on blur and retries exactly once after refocus', async () => {
+    mockedChatApi.getMessagesPage.mockResolvedValueOnce(buildDocumentThreadPage());
+    const pending: Array<{ resolve: (file: { uri: string }) => void; signal?: AbortSignal }> = [];
+    const downloadSpy = jest.spyOn(nativeAttachmentDownloads, 'downloadChatAttachment')
+      .mockImplementation(((_attachment: unknown, options?: { signal?: AbortSignal }) => new Promise((resolve) => {
+        pending.push({ resolve, signal: options?.signal });
+      })) as never);
+    const openSpy = jest.spyOn(nativeAttachmentDownloads, 'openNativeFile').mockResolvedValue(undefined);
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+
+    const file = await waitFor(() => view.getByLabelText(/Открыть файл report\.pdf/));
+    await fireEvent.press(file);
+    await fireEvent.press(view.getByLabelText('Открыть'));
+    await waitFor(() => expect(pending).toHaveLength(1));
+
+    const effects = [...mockFocusEffects];
+    await act(async () => { blurFocusEffects(effects); });
+    expect(pending[0].signal?.aborted).toBe(true);
+
+    await act(async () => { pending[0].resolve({ uri: 'file:///cache/report.pdf' }); });
+    expect(openSpy).not.toHaveBeenCalled();
+
+    await act(async () => { restoreFocusEffects(effects); });
+    await waitFor(() => expect(view.getByLabelText('Повторить: report.pdf')).toBeTruthy());
+    await fireEvent.press(view.getByLabelText('Повторить: report.pdf'));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    await act(async () => { pending[1].resolve({ uri: 'file:///cache/report.pdf' }); });
+
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    downloadSpy.mockRestore();
+    openSpy.mockRestore();
+  });
+
+  it('cancels a document open and retries immediately while the old transfer is still pending', async () => {
+    mockedChatApi.getMessagesPage.mockResolvedValueOnce(buildDocumentThreadPage());
+    const pending: Array<{ resolve: (file: { uri: string }) => void; signal?: AbortSignal }> = [];
+    const downloadSpy = jest.spyOn(nativeAttachmentDownloads, 'downloadChatAttachment')
+      .mockImplementation(((_attachment: unknown, options?: { signal?: AbortSignal }) => new Promise((resolve) => {
+        pending.push({ resolve, signal: options?.signal });
+      })) as never);
+    const openSpy = jest.spyOn(nativeAttachmentDownloads, 'openNativeFile').mockResolvedValue(undefined);
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+
+    const file = await waitFor(() => view.getByLabelText(/Открыть файл report\.pdf/));
+    await fireEvent.press(file);
+    await fireEvent.press(view.getByLabelText('Открыть'));
+    await waitFor(() => expect(pending).toHaveLength(1));
+
+    await fireEvent.press(view.getByLabelText('Отменить: report.pdf'));
+    expect(pending[0].signal?.aborted).toBe(true);
+    // The cancelled row is already retriable before the old transfer settles.
+    await waitFor(() => expect(view.getByLabelText('Повторить: report.pdf')).toBeTruthy());
+
+    await fireEvent.press(view.getByLabelText('Повторить: report.pdf'));
+    await waitFor(() => expect(pending).toHaveLength(2));
+
+    // A late fulfillment of the first transfer must not open or disturb the retry.
+    await act(async () => { pending[0].resolve({ uri: 'file:///cache/report-old.pdf' }); });
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(view.getByLabelText('Отменить: report.pdf')).toBeTruthy();
+
+    await act(async () => { pending[1].resolve({ uri: 'file:///cache/report-new.pdf' }); });
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    expect(openSpy.mock.calls[0][0]).toMatchObject({ uri: 'file:///cache/report-new.pdf' });
+    downloadSpy.mockRestore();
+    openSpy.mockRestore();
   });
 
   // Factory, not a constant: the inline literal stays contextually typed by

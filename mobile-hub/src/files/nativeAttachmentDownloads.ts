@@ -4,6 +4,7 @@ import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
 import type { ChatAttachment } from '../api/types';
 import { getSessionGeneration, getSessionUserId } from '../auth/tokenStore';
+import { isNativeOfflineReadOnly } from '../offline/nativeOfflinePolicy';
 import { downloadAuthenticatedFile } from './authenticatedFileDownload';
 import {
   resolveTrustedAttachmentUrl,
@@ -106,6 +107,13 @@ function chatMediaAbortError(): Error {
   return Object.assign(new Error('Загрузка медиа отменена'), { name: 'AbortError' });
 }
 
+function chatCacheMiss(): Error {
+  return Object.assign(
+    new Error('Файл не сохранён на устройстве. Подключитесь к сети.'),
+    { code: 'CHAT_CACHE_MISS' },
+  );
+}
+
 function drainChatMediaDownloadQueue(): void {
   while (
     activeChatMediaDownloads < CHAT_MEDIA_MAX_PARALLEL_DOWNLOADS
@@ -178,6 +186,7 @@ export async function downloadChatAttachment(
   attachment: ChatAttachment,
   options: {
     signal?: AbortSignal;
+    cacheOnly?: boolean;
     onProgress?: (progress: NativeTransferProgress) => void;
   } = {},
 ): Promise<File> {
@@ -204,9 +213,13 @@ export async function downloadChatAttachment(
     maintainAttachmentCache(destination.uri);
     return destination;
   }
+  if (options.cacheOnly || isNativeOfflineReadOnly()) {
+    throw chatCacheMiss();
+  }
   if (destination.exists) destination.delete();
   maintainAttachmentCache();
   let responseTotalBytes: number | null = null;
+  let published = false;
   try {
     const downloaded = await downloadAuthenticatedFile(sourceUrl, destination, {
       idempotent: true,
@@ -222,6 +235,7 @@ export async function downloadChatAttachment(
         });
       },
     });
+    published = true;
     assertCurrent();
     if (!isDownloadedAttachmentSizeValid(downloaded.size, responseTotalBytes)) {
       if (downloaded.exists) downloaded.delete();
@@ -230,7 +244,12 @@ export async function downloadChatAttachment(
     maintainAttachmentCache(downloaded.uri, downloaded.size);
     return downloaded;
   } catch (error) {
-    if (destination.exists) destination.delete();
+    // The staged download cleans up its own partial files; a fulfilled competing
+    // transfer may own the destination now, so only remove bytes this call
+    // published when the session/cache was invalidated underneath it (logout).
+    if (published && (cacheGeneration !== attachmentCacheGeneration || sessionGeneration !== getSessionGeneration()) && destination.exists) {
+      destination.delete();
+    }
     throw error;
   }
 }
@@ -302,7 +321,16 @@ export async function downloadTrustedChatMedia(
   const sessionGeneration = getSessionGeneration();
   const sourceUrl = resolveTrustedChatMediaUrl(url);
   const destination = await attachmentCacheFile(sanitizeNativeFileName(cacheName));
-  if (options.signal?.aborted) throw chatMediaAbortError();
+  if (options.signal?.aborted || cacheGeneration !== attachmentCacheGeneration || sessionGeneration !== getSessionGeneration()) {
+    throw chatMediaAbortError();
+  }
+  if (isNativeOfflineReadOnly()) {
+    if (!options.forceDownload && destination.exists && destination.size > 0) {
+      maintainAttachmentCache(destination.uri);
+      return destination;
+    }
+    throw chatCacheMiss();
+  }
   // A decode-triggered refresh owns this URI until completion, even while its
   // previous cached file still exists. Share it before considering a cache hit.
   const pending = chatMediaDownloads.get(destination.uri);
@@ -321,6 +349,10 @@ export async function downloadTrustedChatMedia(
   assertCurrent();
   const download = withChatMediaDownloadSlot(async () => {
     assertCurrent();
+    // The device may have gone offline while this transfer waited in the queue.
+    if (isNativeOfflineReadOnly()) {
+      throw chatCacheMiss();
+    }
     const hadExisting = destination.exists && destination.size > 0;
     if (!hadExisting) {
       if (destination.exists) destination.delete();
@@ -343,6 +375,9 @@ export async function downloadTrustedChatMedia(
     // Refresh without deleting the working original until the replacement is verified.
     const staging = await attachmentCacheFile(`pending-${sanitizeNativeFileName(cacheName)}`);
     assertCurrent();
+    if (isNativeOfflineReadOnly()) {
+      throw chatCacheMiss();
+    }
     if (staging.exists) staging.delete();
     try {
       const downloaded = await downloadAuthenticatedFile(sourceUrl, staging, {
@@ -400,8 +435,11 @@ export async function shareNativeFile(
   file: File,
   fileName: string,
   mimeType?: string | null,
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) return;
   if (!(await Sharing.isAvailableAsync())) throw new Error('Системное меню «Поделиться» недоступно');
+  if (signal?.aborted) return;
   await Sharing.shareAsync(file.uri, {
     dialogTitle: `Поделиться: ${sanitizeNativeFileName(fileName)}`,
     mimeType: String(mimeType || file.type || 'application/octet-stream'),

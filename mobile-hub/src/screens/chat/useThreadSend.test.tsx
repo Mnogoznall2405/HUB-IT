@@ -1,8 +1,11 @@
 import { act, renderHook } from '@testing-library/react-native';
 import React from 'react';
+import { Alert } from 'react-native';
 import { useThreadComposerState } from './useThreadComposerState';
 import { useThreadSend } from './useThreadSend';
-import type { HubUser } from '../../api/types';
+import type { ChatMessage, HubUser } from '../../api/types';
+import { mergeMessages } from '../../chat/chatState';
+import { clearNativeChatDraft, getNativeChatDraft, setNativeChatDraft } from '../../chat/chatDrafts';
 import type { NativePickedFile } from '../../files/nativeFilePicker';
 
 jest.mock('../../chat/chatSocket', () => ({
@@ -15,13 +18,14 @@ type FakeOutbox = { queue: jest.Mock };
 
 function useHarness(outbox: FakeOutbox) {
   const sendScope = React.useMemo(() => Symbol('send-scope'), []);
+  const [messages, setMessages] = React.useState<ChatMessage[]>([]);
   const composer = useThreadComposerState({
     conversationId: 'chat-a',
     userId: 7,
     canWrite: true,
     offlineMode: false,
     sendScope,
-    messages: [],
+    messages,
   });
   const mountedRef = React.useRef(true);
   const messageEnterMotionsRef = React.useRef(new Map());
@@ -37,7 +41,7 @@ function useHarness(outbox: FakeOutbox) {
     mountedRef,
     outbox: outbox as never,
     requestBottomAnchor: () => {},
-    setMessages: () => {},
+    setMessages,
     messageEnterMotionsRef,
     knownMessageIdsRef,
     pendingAttachmentUploadsRef: pendingAttachmentUploadsRef as never,
@@ -45,7 +49,7 @@ function useHarness(outbox: FakeOutbox) {
     setAttachmentTransfers: () => {},
     composer,
   });
-  return { composer, send };
+  return { composer, send, messages };
 }
 
 const photo: NativePickedFile = {
@@ -56,7 +60,99 @@ const photo: NativePickedFile = {
   source: 'gallery',
 };
 
+describe('text queue rejection', () => {
+  const quoted: ChatMessage = { id: 'quoted', conversation_id: 'chat-a', sender_user_id: 8, body_text: 'Вопрос' };
+
+  it('retries from the alert without replacing the next draft or leaving a failed bubble after ACK', async () => {
+    let rejectQueue!: (error: Error) => void;
+    const queue = jest.fn(async (message: ChatMessage) => ({ message }));
+    queue.mockImplementationOnce(() => new Promise<never>((_, reject) => { rejectQueue = reject; }));
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const view = await renderHook(() => useHarness({ queue }));
+    try {
+      await act(async () => {
+        view.result.current.composer.startReply(quoted);
+        view.result.current.composer.setText('Ответ');
+      });
+      let sending!: Promise<void>;
+      await act(async () => { sending = view.result.current.send.sendMessage(); });
+      expect(view.result.current.composer.text).toBe('');
+      await act(async () => { view.result.current.composer.setText('Следующий черновик'); });
+      await act(async () => {
+        rejectQueue(new Error('Storage down'));
+        await sending;
+      });
+      expect(view.result.current.messages).toMatchObject([{ local_status: 'failed' }]);
+
+      const retry = alert.mock.calls[0]?.[2]?.find((button) => button.text === 'Повторить');
+      await act(async () => { retry?.onPress?.(); });
+      expect(queue).toHaveBeenCalledTimes(2);
+      const original = queue.mock.calls[0][0];
+      const retried = queue.mock.calls[1][0];
+      expect(retried.client_message_id).toBe(original.client_message_id);
+      expect(view.result.current.composer.text).toBe('Следующий черновик');
+      expect(view.result.current.messages).toMatchObject([{
+        id: original.id, local_status: 'sending', body_text: 'Ответ', reply_preview: { id: quoted.id },
+      }]);
+      const ack = { ...retried, id: 'server-id', local_status: undefined };
+      expect(mergeMessages(view.result.current.messages, ack, user.id)).toEqual([ack]);
+    } finally {
+      alert.mockRestore();
+      await view.unmount();
+    }
+  });
+
+  it.each(['unchanged', 'retyped', 'reply removed'])('resends a restored draft: %s', async (change) => {
+    const queue = jest.fn(async (message: ChatMessage) => ({ message }));
+    queue.mockRejectedValueOnce(new Error('Storage down'));
+    const view = await renderHook(() => useHarness({ queue }));
+    try {
+      await act(async () => {
+        view.result.current.composer.startReply(quoted);
+        view.result.current.composer.setText('Ответ');
+      });
+      await act(async () => { await view.result.current.send.sendMessage(); });
+      expect(view.result.current.composer.text).toBe('Ответ');
+      expect(view.result.current.composer.composerMode?.message.id).toBe(quoted.id);
+      await act(async () => {
+        if (change === 'retyped') {
+          view.result.current.composer.setText('');
+          view.result.current.composer.setText('Ответ');
+        }
+        if (change === 'reply removed') view.result.current.composer.cancelComposerMode();
+      });
+      await act(async () => { await view.result.current.send.sendMessage(); });
+      expect(queue).toHaveBeenCalledTimes(2);
+      const original = queue.mock.calls[0][0];
+      const next = queue.mock.calls[1][0];
+      if (change === 'unchanged') {
+        expect(next.client_message_id).toBe(original.client_message_id);
+        expect(view.result.current.messages).toMatchObject([{ id: original.id, local_status: 'sending' }]);
+      } else {
+        expect(next.client_message_id).not.toBe(original.client_message_id);
+        expect(view.result.current.messages).toHaveLength(2);
+      }
+    } finally {
+      await view.unmount();
+    }
+  });
+});
+
 // AUD-9: a double tap on a non-text send must not create a duplicate message.
+it('retries a poll after a queue failure without sending its JSON as a plain message', async () => {
+  const queue = jest.fn(async (message: ChatMessage) => ({ message })).mockRejectedValueOnce(new Error('Storage unavailable'));
+  const view = await renderHook(() => useHarness({ queue }));
+  await act(async () => { await view.result.current.send.sendPoll('Вопрос', ['Да', 'Нет']); });
+  const [failed] = view.result.current.messages;
+  expect(failed).toMatchObject({ kind: 'poll', local_status: 'failed' });
+  await act(async () => { view.result.current.send.retryPendingMessage(failed); });
+  expect(queue).toHaveBeenCalledTimes(2);
+  expect(queue.mock.calls[1][0]).toMatchObject({
+    kind: 'poll', client_message_id: failed.client_message_id, body_text: failed.body_text,
+  });
+  expect(view.result.current.messages).toHaveLength(1);
+});
+
 it('ignores a second poll send while the first is in flight', async () => {
   let release!: (value: unknown) => void;
   const queue = jest.fn((_message: { client_message_id?: string }) => (
@@ -74,6 +170,27 @@ it('ignores a second poll send while the first is in flight', async () => {
     expect(queue.mock.calls[0]?.[0]?.client_message_id).toBeTruthy();
   } finally {
     await view.unmount();
+  }
+});
+
+it('keeps a newer saved draft after an earlier attachment finishes queuing', async () => {
+  let release!: () => void;
+  const queue = jest.fn(async (message: ChatMessage, upload: unknown) => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return { message, upload };
+  });
+  const view = await renderHook(() => useHarness({ queue }));
+  try {
+    await act(async () => { view.result.current.composer.setAttachmentDraftFiles([photo]); });
+    let sending!: Promise<boolean>;
+    await act(async () => { sending = view.result.current.send.sendAttachmentDraft(); });
+    await act(async () => { view.result.current.composer.setText('Следующее сообщение'); });
+    await setNativeChatDraft(7, 'chat-a', view.result.current.composer.text);
+    await act(async () => { release(); await sending; });
+    await view.unmount();
+    expect(await getNativeChatDraft(7, 'chat-a')).toBe('Следующее сообщение');
+  } finally {
+    await clearNativeChatDraft(7, 'chat-a');
   }
 });
 

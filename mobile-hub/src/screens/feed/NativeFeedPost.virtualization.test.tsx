@@ -1,6 +1,6 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Alert, Share } from 'react-native';
+import { FlatList } from 'react-native';
 import { NativeFeedPostScreen } from './NativeFeedPostScreen';
 import * as feedApi from '../../api/feedApi';
 import * as feedFiles from '../../feed/nativeFeedFiles';
@@ -118,4 +118,93 @@ it.each([100, 500])('keeps a %i-reply thread virtualized and supports collapse',
   await act(async () => { fireEvent.press(view.getByTestId('feed-comment-replies-root')); });
   expect(view.queryAllByText(/^Audit reply /)).toHaveLength(0);
   expect(view.getByText('Audit root')).toBeTruthy();
+});
+
+describe('notification comment target', () => {
+  const root = { id: 'root', body: 'Thread', reply_count: 1 };
+  const reply = { id: 'reply', body: 'Target reply', root_comment_id: root.id };
+  const target = (commentId: string) => mockedUseLocalSearchParams.mockReturnValue({ postId: samplePost.id, commentId });
+  const advance = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    target(reply.id);
+    (feedApi.listFeedComments as jest.Mock).mockImplementation(async (_id, options) => ({
+      items: options.rootCommentId ? [reply] : [root], total: 1, next_offset: null,
+    }));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
+
+  it('scrolls once per destination, allows collapse and reuses loaded replies', async () => {
+    const scroll = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => undefined);
+    const view = await render(<NativeFeedPostScreen />);
+    await advance(100);
+    await advance(500);
+    expect(view.getByText(reply.body)).toBeTruthy();
+    expect(scroll.mock.calls.map(([args]) => args.index)).toEqual([1]);
+    await fireEvent.press(view.getByTestId('feed-comment-replies-root'));
+    await advance(500);
+    expect(view.queryByText(reply.body)).toBeNull();
+
+    target(root.id);
+    await view.rerender(<NativeFeedPostScreen />);
+    await advance(100);
+    await advance(500);
+    target(reply.id);
+    await view.rerender(<NativeFeedPostScreen />);
+    await advance(100);
+    expect(scroll.mock.calls.map(([args]) => args.index)).toEqual([1, 0, 1]);
+    expect(feedApi.listFeedComments).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops searching after the tenth branch contains the target', async () => {
+    const scroll = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => undefined);
+    const roots = Array.from({ length: 10 }, (_, index) => ({ ...root, id: `r${index}` }));
+    (feedApi.listFeedComments as jest.Mock).mockImplementation(async (_id, { rootCommentId }) => ({
+      items: !rootCommentId ? roots : rootCommentId === 'r9' ? [{ ...reply, root_comment_id: 'r9' }] : [],
+      next_offset: null,
+    }));
+    await render(<NativeFeedPostScreen />);
+    for (let tick = 0; tick < 10; tick++) await advance(100);
+    expect(scroll.mock.calls.map(([args]) => args.index)).toEqual([10]);
+    expect((feedApi.listFeedComments as jest.Mock).mock.calls.filter(([, opts]) => opts.rootCommentId)).toHaveLength(10);
+  });
+
+  it('uses a cached reply as a hint but displays its current text at the refreshed index', async () => {
+    const scroll = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => undefined);
+    (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValueOnce({
+      data: { post: samplePost, comments: [root], replies: { root: [{ ...reply, body: 'Old text' }] } },
+    });
+    let finish!: (post: typeof samplePost) => void;
+    (feedApi.getFeedPost as jest.Mock).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    (feedApi.listFeedComments as jest.Mock).mockResolvedValueOnce({
+      items: [{ id: 'other', body: 'New thread', reply_count: 1 }, root], total: 2,
+    });
+    const view = await render(<NativeFeedPostScreen />);
+    await advance(500);
+    await act(async () => { finish(samplePost); });
+    await advance(100);
+    await advance(500);
+    expect(view.getByText(reply.body)).toBeTruthy();
+    expect(scroll.mock.calls.map(([args]) => args.index)).toEqual([2]);
+    expect(feedApi.listFeedComments).toHaveBeenCalledTimes(2);
+    expect(feedApi.listFeedComments).toHaveBeenLastCalledWith(samplePost.id, expect.objectContaining({ rootCommentId: root.id }));
+  });
+
+  it('cancels a stale retry and retries the active unmeasured row only once', async () => {
+    const scroll = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(function (this: FlatList, { index }) {
+      this.props.onScrollToIndexFailed?.({ index, averageItemLength: 96, highestMeasuredFrameIndex: 0 });
+    });
+    jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => undefined);
+    const view = await render(<NativeFeedPostScreen />);
+    await advance(100);
+    target(root.id);
+    await view.rerender(<NativeFeedPostScreen />);
+    await advance(1000);
+    expect(scroll.mock.calls.map(([args]) => args.index)).toEqual([1, 0, 0]);
+  });
 });

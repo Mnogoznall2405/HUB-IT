@@ -7,6 +7,7 @@ import {
   listEquipment,
   type EquipmentRecord,
 } from '../api/databaseApi';
+import { offlineEquipmentRecord } from '../database/offlineEquipmentRecord';
 import { getConversationPage, listChatFolders } from '../api/chatApi';
 import { getMailNotificationFeed, pollHubNotifications } from '../api/notificationApi';
 import {
@@ -38,6 +39,7 @@ type RefreshNativeReadCachesOptions = {
   userId: number;
   permissions: readonly string[];
   force?: boolean;
+  signal?: AbortSignal;
 };
 
 export type NativeReadCacheRefreshResult = {
@@ -53,7 +55,7 @@ type RefreshMetric = {
   savedAt?: string;
 };
 
-const refreshRequests = new Map<string, Promise<NativeReadCacheRefreshResult>>();
+const refreshRequests = new Map<string, { signal?: AbortSignal; request: Promise<NativeReadCacheRefreshResult> }>();
 
 function isFresh(savedAt: number): boolean {
   return Number.isFinite(savedAt)
@@ -100,11 +102,12 @@ async function refreshAddressBook(userId: number, force: boolean, assertCurrent:
   };
 }
 
-async function refreshChat(userId: number, force: boolean): Promise<RefreshMetric> {
+async function refreshChat(userId: number, force: boolean, isCurrent: () => boolean): Promise<RefreshMetric> {
   const [inbox, folders] = await Promise.all([
     readNativeChatInboxSnapshot(userId),
     readNativeSnapshot('chat-folders', userId),
   ]);
+  if (!isCurrent()) throw new Error('Chat refresh cancelled');
   // Freshness only applies to a complete catalog; a recently stored first page
   // must not postpone the remaining pages for the entire refresh interval.
   if (!force && inbox && folders && inbox.data.has_more === false
@@ -121,21 +124,27 @@ async function refreshChat(userId: number, force: boolean): Promise<RefreshMetri
     getConversationPage({ limit: CHAT_PAGE_SIZE }),
     listChatFolders(),
   ]);
+  if (!isCurrent()) throw new Error('Chat refresh cancelled');
   let page = firstPage;
   const seenCursors = new Set<string>();
+  const byId = new Map(page.items.map(item => [String(item.id), item]));
   while (page.has_more && page.next_cursor) {
+    if (!isCurrent()) throw new Error('Chat refresh cancelled');
     const cursor = String(page.next_cursor);
     if (seenCursors.has(cursor)) break;
     seenCursors.add(cursor);
     const nextPage = await getConversationPage({ cursor, limit: CHAT_PAGE_SIZE });
-    const byId = new Map(page.items.map((item) => [String(item.id), item]));
+    if (!isCurrent()) throw new Error('Chat refresh cancelled');
+    const previousSize = byId.size;
     nextPage.items.forEach((item) => byId.set(String(item.id), item));
-    if (byId.size <= page.items.length) break;
-    page = { ...nextPage, items: [...byId.values()] };
+    if (byId.size <= previousSize) break;
+    page = nextPage;
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }
+  if (!isCurrent()) throw new Error('Chat refresh cancelled');
+  if (page !== firstPage) page = { ...page, items: [...byId.values()] };
   const [inboxStored, foldersStored] = await Promise.all([
-    writeNativeChatInboxSnapshot(userId, page),
+    writeNativeChatInboxSnapshot(userId, page, { isCurrent }),
     writeNativeSnapshot('chat-folders', userId, folderList),
   ]);
   if (!inboxStored || !foldersStored) throw new Error('Не удалось сохранить список чатов');
@@ -185,14 +194,14 @@ async function loadCompleteEquipmentCatalog(databaseId: string, assertCurrent: (
   const firstPage = await listEquipment(1, EQUIPMENT_CATALOG_PAGE_SIZE, databaseId);
   assertCurrent();
   const pages = Math.max(1, Number(firstPage.pages || 1));
-  const collected = [...firstPage.equipment];
+  const collected = firstPage.equipment.map(offlineEquipmentRecord);
   let expectedTotal = Math.max(Number(firstPage.total || 0), collected.length);
 
   for (let page = 2; page <= pages; page += 1) {
     assertCurrent();
     const nextPage = await listEquipment(page, EQUIPMENT_CATALOG_PAGE_SIZE, databaseId);
     assertCurrent();
-    collected.push(...nextPage.equipment);
+    collected.push(...nextPage.equipment.map(offlineEquipmentRecord));
     expectedTotal = Math.max(expectedTotal, Number(nextPage.total || 0));
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }
@@ -289,12 +298,12 @@ async function refreshEquipment(userId: number, force: boolean, assertCurrent: (
 }
 
 async function runRefresh(options: RefreshNativeReadCachesOptions, generation: number): Promise<NativeReadCacheRefreshResult> {
-  const isCurrent = () => getSessionGeneration() === generation;
+  const isCurrent = () => !options.signal?.aborted && getSessionGeneration() === generation;
   const assertCurrent = () => { if (!isCurrent()) throw new Error('Read cache refresh session changed'); };
   const allowed = new Set(options.permissions.map((permission) => String(permission || '').trim()));
   const requested: Array<readonly [string, string, () => Promise<RefreshMetric>]> = [];
   if (allowed.has('chat.read')) {
-    requested.push(['chat', 'Chat', () => refreshChat(options.userId, options.force === true)]);
+    requested.push(['chat', 'Chat', () => refreshChat(options.userId, options.force === true, isCurrent)]);
   }
   if (['dashboard.read', 'tasks.read', 'chat.read', 'mail.access'].some((permission) => allowed.has(permission))) {
     requested.push(['notifications', 'Уведомления', () => refreshNotifications(
@@ -351,13 +360,14 @@ export async function refreshNativeReadCaches(
     throw new Error('Authenticated user is required');
   }
   const generation = getSessionGeneration();
+  if (options.signal?.aborted) return { refreshed: [], failed: [] };
   const permissions = [...new Set(options.permissions.map(permission => String(permission || '').trim()))].sort();
   const key = JSON.stringify([userId, generation, permissions, options.force === true]);
   const pending = refreshRequests.get(key);
-  if (pending) return pending;
+  if (pending && !pending.signal?.aborted) return pending.request;
   const request = runRefresh({ ...options, userId, permissions }, generation).finally(() => {
-    if (refreshRequests.get(key) === request) refreshRequests.delete(key);
+    if (refreshRequests.get(key)?.request === request) refreshRequests.delete(key);
   });
-  refreshRequests.set(key, request);
+  refreshRequests.set(key, { signal: options.signal, request });
   return request;
 }

@@ -1,6 +1,7 @@
 import {
   addressBookEntryIndicesByCode,
   buildAddressBookSearchIndex,
+  normalizeAddressBookSearch,
   searchAddressBookIndex,
   SEARCH_INDEX_CHUNK_SIZE,
 } from './addressBookSearchIndex';
@@ -76,6 +77,22 @@ const percentile = (samples: number[], p: number) => {
 };
 
 describe('addressBookSearchIndex', () => {
+  it('normalizes mixed-language contacts exactly like the directory search', () => {
+    for (const value of ['Ёлкин ПЁТР', 'Иванов И.И. · IT-отдел', 'İpek İzmir', 'Почта+Работа@ДОМЕН.РФ',
+      '  +7 (900) 000-00-00 #123 ', 'Σίγμα Straße', 'Е\u0308жиков', 'Москва\u00a0Каб. 315', null]) {
+      expect(normalizeAddressBookSearch(value)).toBe(normalizeDirectorySearch(value));
+    }
+  });
+
+  it('preserves matches across narrowing, deletion, replacements and filtered list modes', async () => {
+    const index = await buildAddressBookSearchIndex(ITEMS);
+    const subset = [32, 2, 0, 8];
+    for (const query of ['и', 'ив', 'иван', 'иванов и', 'иванов имя32', 'иванов имя32999', 'иванов', 'е', 'ёж', 'ежиков', '', 'рм-1', 'рм 12']) {
+      expect(searchAddressBookIndex(index, query)).toEqual(filterAddressBookEntries(ITEMS, query));
+      expect(searchAddressBookIndex(index, query, subset)).toEqual(filterAddressBookEntries(subset.map(i => ITEMS[i]), query));
+    }
+  });
+
   it('returns results identical to the previous filter on 35+ queries', async () => {
     const index = await buildAddressBookSearchIndex(ITEMS);
     for (const query of QUERIES) {

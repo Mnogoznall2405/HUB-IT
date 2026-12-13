@@ -141,4 +141,83 @@ describe('uploadPhotoResumable', () => {
     expect(server.sentChunks).toEqual([]);
     expect(server.completedCount()).toBe(1);
   });
+
+  it('keyed queue upload: a 409 on create is a permanent conflict and never mints a new client id', async () => {
+    const server = fakeServer();
+    const clientIds: string[] = [];
+    const deps = {
+      ...server.deps,
+      makeClientId: async () => 'stable-client-id',
+      create: jest.fn(async (_item: number, payload: { clientId: string }) => {
+        clientIds.push(payload.clientId);
+        throw httpError(409);
+      }),
+    };
+
+    await expect(
+      uploadPhotoResumable(7, { ...photo(), uploadKey: 'ph-9' }, 'main', {}, deps),
+    ).rejects.toMatchObject({ permanent: true });
+    // Ровно одна попытка: второй client_id превратил бы повтор в дубль фото.
+    expect(clientIds).toEqual(['stable-client-id']);
+  });
+
+  it('unkeyed upload keeps the revision fallback on 409', async () => {
+    const server = fakeServer();
+    const clientIds: string[] = [];
+    let attempts = 0;
+    const deps = {
+      ...server.deps,
+      create: jest.fn(async (_item: number, payload: { clientId: string }) => {
+        clientIds.push(payload.clientId);
+        attempts += 1;
+        if (attempts < 2) throw httpError(409);
+        return {
+          upload_id: 'u-rev', status: 'uploading' as const, item_id: 7, size: SIZE,
+          chunk_size: CHUNK, total_chunks: 3, received: [], file_no: null,
+        };
+      }),
+    };
+
+    await expect(uploadPhotoResumable(7, photo(), 'main', {}, deps)).resolves.toBe(555);
+    expect(clientIds.length).toBeGreaterThan(1);
+    expect(new Set(clientIds).size).toBe(clientIds.length);
+  });
+
+  it('keyed upload refuses a session bound to another item', async () => {
+    const server = fakeServer();
+    const deps = {
+      ...server.deps,
+      create: async () => ({
+        upload_id: 'u1', status: 'uploading' as const, item_id: 999, size: SIZE,
+        chunk_size: CHUNK, total_chunks: 3, received: [], file_no: null,
+      }),
+    };
+
+    await expect(
+      uploadPhotoResumable(7, { ...photo(), uploadKey: 'ph-9' }, 'main', {}, deps),
+    ).rejects.toMatchObject({ permanent: true });
+    expect(server.sentChunks).toEqual([]);
+  });
+
+  it('keyed upload refuses an ack bound to another item', async () => {
+    const server = fakeServer();
+    const deps = {
+      ...server.deps,
+      complete: async () => ({ file_no: 555, item_id: 999, file_name: 'a.jpg' }),
+    };
+
+    await expect(
+      uploadPhotoResumable(7, { ...photo(), uploadKey: 'ph-9' }, 'main', {}, deps),
+    ).rejects.toMatchObject({ permanent: true });
+  });
+
+  it('unkeyed upload accepts the ack regardless of the echoed item', async () => {
+    const server = fakeServer();
+    const deps = {
+      ...server.deps,
+      complete: async () => ({ file_no: 555, item_id: 999, file_name: 'a.jpg' }),
+    };
+
+    await expect(uploadPhotoResumable(7, photo(), 'main', {}, deps)).resolves.toBe(555);
+  });
 });

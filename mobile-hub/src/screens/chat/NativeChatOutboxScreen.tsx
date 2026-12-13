@@ -5,7 +5,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { IconButton } from 'react-native-paper';
 import { useAuth } from '../../auth/AuthContext';
 import { createNativeChatOutbox, readNativeChatOutbox, subscribeNativeChatOutbox, type NativeChatOutboxEntry } from '../../chat/nativeChatOutbox';
-import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { useChatTokens } from '../../theme/chatTokens';
 import { ChatConfirmHost, confirmChatAction } from '../../components/chat/ChatConfirmDialog';
 import { inspectNativeChatDraftFiles } from '../../chat/nativeChatDraftFiles';
@@ -28,7 +27,6 @@ export function NativeChatOutboxScreen() {
   const access = useRef({ userId, allowed, canSend });
   access.current = { userId, allowed, canSend };
   const tokens = useChatTokens();
-  const bottom = useNativeBottomNavInset();
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -140,7 +138,7 @@ export function NativeChatOutboxScreen() {
       if (confirmed && scope.current === confirmationScope) void run(row, true);
     });
   };
-  return <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, { backgroundColor: tokens.threadBg }]}>
+  return <SafeAreaView style={[styles.screen, { backgroundColor: tokens.threadBg }]}>
     <View style={[styles.header, { backgroundColor: tokens.threadTopbarBg }]}>
       <IconButton icon="arrow-left" accessibilityLabel="Назад к чатам" onPress={() => router.canGoBack() ? router.back() : router.replace('/(shell)/chat')} />
       <Text accessibilityRole="header" style={[styles.title, { color: tokens.textPrimary }]}>Очередь отправки</Text>
@@ -149,7 +147,7 @@ export function NativeChatOutboxScreen() {
     {!allowed ? <Text style={[styles.notice, { color: tokens.textPrimary }]}>Нет доступа к чату</Text> : <>
       <Pressable accessibilityRole="button" accessibilityLabel="Проверить сохранённые файлы" accessibilityState={{ disabled: inspecting, busy: inspecting }}
         disabled={inspecting} onPress={() => { void inspectFiles(); }} style={styles.action}>
-        <Text style={{ color: tokens.composerActionBg }}>{inspecting ? 'Проверка файлов…' : 'Проверить сохранённые файлы'}</Text>
+        <Text style={{ color: tokens.accentText }}>{inspecting ? 'Проверка файлов…' : 'Проверить сохранённые файлы'}</Text>
       </Pressable>
       {inspection ? <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: tokens.textPrimary }]}>{inspection}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.textPrimary }]}>{error}</Text> : null}
@@ -160,7 +158,7 @@ export function NativeChatOutboxScreen() {
         maxToRenderPerBatch={10}
         windowSize={7}
         data={rows.filter((row) => row.userId === userId)} keyExtractor={(row) => `${row.message.conversation_id}:${row.message.client_message_id}`}
-        contentContainerStyle={{ padding: 12, paddingBottom: bottom + 16 }}
+        contentContainerStyle={{ padding: 12, paddingBottom: 16 }}
         ListEmptyComponent={!error ? <Text style={[styles.notice, { color: tokens.textPrimary }]}>Нет сообщений, ожидающих отправки</Text> : null}
         renderItem={({ item }) => <View style={[styles.card, { backgroundColor: tokens.panelBg }]}>
           <Pressable accessibilityRole="button" accessibilityLabel={`Открыть диалог: ${item.title || 'Диалог'}`} style={styles.open} onPress={() => { noteThreadOpenTap('other'); router.push({ pathname: '/(shell)/chat/[conversationId]', params: { conversationId: item.message.conversation_id } }); }}>
@@ -174,8 +172,8 @@ export function NativeChatOutboxScreen() {
               onPress={() => cancel(item)}><Text style={{ color: tokens.textSecondary }}>Отменить</Text></Pressable> : null}
             {item.delivery?.replyMissing ? <Pressable accessibilityRole="button" accessibilityLabel="Отправить без цитаты"
               disabled={!canSend || item.busy || Boolean(busyId)} style={styles.action}
-              onPress={() => withoutQuote(item)}><Text style={{ color: tokens.composerActionBg }}>Без цитаты</Text></Pressable> : null}
-            <Pressable accessibilityRole="button" accessibilityLabel="Повторить отправку" disabled={!canSend || item.busy || Boolean(busyId) || Boolean(item.delivery?.confirmed) || ['queued', 'retry'].includes(item.delivery?.state || '')} style={styles.action} onPress={() => { void run(item); }}><Text style={{ color: !canSend || item.busy || busyId ? tokens.textSecondary : tokens.composerActionBg }}>Повторить</Text></Pressable>
+              onPress={() => withoutQuote(item)}><Text style={{ color: tokens.accentText }}>Без цитаты</Text></Pressable> : null}
+            <Pressable accessibilityRole="button" accessibilityLabel="Повторить отправку" disabled={!canSend || item.busy || Boolean(busyId) || Boolean(item.delivery?.confirmed) || ['queued', 'retry'].includes(item.delivery?.state || '')} style={styles.action} onPress={() => { void run(item); }}><Text style={{ color: !canSend || item.busy || busyId ? tokens.textSecondary : tokens.accentText }}>Повторить</Text></Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel="Убрать сообщение из очереди" disabled={item.busy || Boolean(busyId) || Boolean(item.delivery?.confirmed)} style={styles.action} onPress={() => discard(item)}><Text style={{ color: tokens.textSecondary }}>Убрать</Text></Pressable>
           </View>
         </View>}

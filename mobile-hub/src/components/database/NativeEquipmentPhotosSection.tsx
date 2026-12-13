@@ -1,6 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { Image } from 'expo-image';
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -18,11 +18,11 @@ import {
   rotateEquipmentPhoto,
   unverifyEquipmentPhoto,
   updateEquipmentPhotoRejectReason,
-  uploadEquipmentPhoto,
   verifyEquipmentPhoto,
   type EquipmentPhoto,
 } from '../../api/databaseApi';
-import { isPermanentFailure } from '../../database/resumablePhotoUpload';
+import { equipmentPhotoTargetKey, useEquipmentPhotoQueue } from '../../database/EquipmentPhotoQueue';
+import type { ScanPhotoTarget } from '../../database/useNativeScanPhotoSession';
 import { formatApiError } from '../../api/formatError';
 import { downloadEquipmentPhoto, invalidateEquipmentPhotoCache } from '../../database/nativeDatabaseFiles';
 import { asJpegName, rotateLocalPhoto } from '../../database/photoRotate';
@@ -303,6 +303,9 @@ const PhotoVerifyBar = memo(function PhotoVerifyBar({
 
 export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosSection({
   itemId,
+  invNo = '',
+  serialNo = '',
+  resolveOnReconnect = false,
   databaseId,
   canWrite = false,
   offline = false,
@@ -310,6 +313,11 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
   reloadKey = 0,
 }: {
   itemId: number;
+  /** Инвентарный номер — ключ очереди фото и отложенное связывание. */
+  invNo?: string;
+  serialNo?: string;
+  /** Строка офлайн-каталога без id: itemId выяснит очередь при первой сети. */
+  resolveOnReconnect?: boolean;
   databaseId?: string;
   canWrite?: boolean;
   offline?: boolean;
@@ -319,9 +327,6 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
   const [photos, setPhotos] = useState<EquipmentPhoto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [uploading, setUploading] = useState(false);
-  // Снимки, которые не ушли из-за связи: повтор продолжает загрузку с места обрыва.
-  const [retryImages, setRetryImages] = useState<NativePickedFile[]>([]);
   const [deletingNo, setDeletingNo] = useState<number | null>(null);
   const [verifyingNo, setVerifyingNo] = useState<number | null>(null);
   const [preview, setPreview] = useState<EquipmentPhoto | null>(null);
@@ -334,52 +339,95 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
   const [captured, setCaptured] = useState<NativePickedFile | null>(null);
   const [capturedBusy, setCapturedBusy] = useState(false);
   const [addSheetOpen, setAddSheetOpen] = useState(false);
-  const { width } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
+  const narrowHeader = width / (fontScale || 1) < 340;
   const columns = width >= 560 ? 4 : 3;
   // Поворачивать могут и те, кто загружает, и проверяющие (право database.photo_verify).
   const canRotate = !offline && photos.length > 0 && (canWrite || photos.some((entry) => Boolean(entry.verify_permitted)));
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const loadSeqRef = useRef(0);
+
+  const offlineRef = useRef(offline);
+  offlineRef.current = offline;
+
   const load = useCallback(async (silent = false) => {
+    // Офлайн серверный список не нужен: поздние перезагрузки/удаления не запускаем.
+    if (offlineRef.current || !(itemId > 0) || !mountedRef.current) return;
+    const seq = ++loadSeqRef.current;
     if (!silent) setLoading(true);
     if (!silent) setError('');
     try {
-      setPhotos(await listEquipmentPhotos(itemId, databaseId));
+      const next = await listEquipmentPhotos(itemId, databaseId);
+      // Поздний ответ не должен перезаписать более свежий список или чужую карточку.
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      setPhotos(next);
     } catch (cause) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setError(formatApiError(cause, 'Не удалось загрузить фотографии.'));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }, [itemId, databaseId]);
 
   useEffect(() => {
-    if (offline) { setLoading(false); return; }
+    // Без настоящего id серверный список не запрашиваем никогда: itemId 0 — это
+    // отложенное связывание, а не адрес техники. На уходе в офлайн закрываем
+    // серверный просмотр и обесцениваем летящие ответы; локальные снимки и очередь не трогаем.
+    if (offline || !(itemId > 0)) {
+      loadSeqRef.current += 1;
+      setPreview(null);
+      setLoading(false);
+      return;
+    }
     void load();
-  }, [load, offline, reloadKey]);
+  }, [load, offline, reloadKey, itemId]);
+
+  // Отправка — только через корневую очередь: снимок сперва пишется на устройство,
+  // затем уходит фоном (офлайн — при первой сети), переживая закрытие карточки и перезапуск.
+  const queue = useEquipmentPhotoQueue();
+  const photoTarget = useMemo<ScanPhotoTarget>(() => ({
+    invNo,
+    databaseId: String(databaseId || '').trim(),
+    itemId,
+    title: invNo,
+    serialNo: serialNo || undefined,
+    resolveOnReconnect: resolveOnReconnect || undefined,
+  }), [invNo, databaseId, itemId, serialNo, resolveOnReconnect]);
+  const targetKey = equipmentPhotoTargetKey(photoTarget.databaseId, photoTarget.invNo);
+  const queueJobs = useMemo(() => (queue?.jobs || []).filter(
+    (job) => equipmentPhotoTargetKey(job.databaseId, job.invNo) === targetKey,
+  ), [queue?.jobs, targetKey]);
+  const queuePending = queueJobs.filter((job) => job.status !== 'failed').length;
+  const queueFailed = queueJobs.filter((job) => job.status === 'failed').length;
+  const queueError = queueJobs.find((job) => job.status === 'failed')?.error || '';
+  const uploadedCount = queue?.doneByTarget[targetKey] || 0;
+
+  // Ушедшие снимки появляются в списке: перечитываем его при росте счётчика загруженных.
+  const seenUploadedRef = useRef(uploadedCount);
+  useEffect(() => {
+    if (uploadedCount === seenUploadedRef.current) return;
+    seenUploadedRef.current = uploadedCount;
+    if (!offline && itemId > 0) void load(true);
+  }, [uploadedCount, offline, itemId, load]);
 
   const sendImages = useCallback(async (images: NativePickedFile[]) => {
-    setUploading(true);
     setError('');
-    setRetryImages([]);
-    let index = 0;
-    try {
-      for (; index < images.length; index += 1) {
-        await uploadEquipmentPhoto(itemId, images[index], databaseId);
-      }
-      await load(true);
-    } catch (cause) {
-      const rest = images.slice(index);
-      // Отказ сервера (не тот файл, нет прав) повтором не лечится; обрыв связи — лечится.
-      if (rest.length && !isPermanentFailure(cause)) {
-        setRetryImages(rest);
-        setError(`Связь прервалась: не загружено фото — ${rest.length}. Уже отправленное сохранено, повтор продолжит с места обрыва.`);
-      } else {
-        setError(formatApiError(cause, 'Не удалось загрузить фотографию.'));
-      }
-      if (index > 0) await load(true).catch(() => undefined);
-    } finally {
-      setUploading(false);
+    // Без очереди офлайн-снимок сохранить некуда — честно отказываем, а не теряем молча.
+    if (!queue || !queue.enqueue) {
+      setError('Очередь фото недоступна. Перезапустите приложение и повторите.');
+      return;
     }
-  }, [itemId, databaseId, load]);
+    let queued = 0;
+    images.forEach((image) => {
+      if (queue.enqueue({ uri: image.uri, name: image.name, mimeType: image.mimeType || 'image/jpeg' }, photoTarget)) queued += 1;
+    });
+    if (!queued) setError('Не удалось поставить фото в очередь. Проверьте карточку и повторите.');
+  }, [queue, photoTarget]);
 
   const uploadFiles = useCallback(async (source: 'camera' | 'gallery') => {
     let picked: NativePickedFile[];
@@ -396,6 +444,8 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
       }
       return;
     }
+    // Пока системный пикер/камера были открыты, карточку могли закрыть или сменить технику.
+    if (!mountedRef.current) return;
     const images = picked.filter((file) => PHOTO_EXT.test(file.name) || String(file.mimeType || '').startsWith('image/'));
     if (!images.length) return;
     const oversized = images.find((file) => Number(file.size || 0) > MAX_PHOTO_BYTES);
@@ -412,9 +462,8 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
   }, [sendImages]);
 
   const requestAdd = useCallback(() => {
-    if (uploading || offline) return;
     setAddSheetOpen(true);
-  }, [uploading, offline]);
+  }, []);
 
   const pickSource = useCallback((source: 'camera' | 'gallery') => {
     setAddSheetOpen(false);
@@ -513,9 +562,12 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
     }
   }, [captured, capturedBusy]);
 
+  // Двойное «принять» не должно ставить один кадр дважды.
+  const confirmedCapturedRef = useRef<NativePickedFile | null>(null);
   const confirmCaptured = useCallback(() => {
     const file = captured;
-    if (!file || capturedBusy) return;
+    if (!file || capturedBusy || file === confirmedCapturedRef.current) return;
+    confirmedCapturedRef.current = file;
     setCaptured(null);
     void sendImages([file]);
   }, [captured, capturedBusy, sendImages]);
@@ -559,8 +611,8 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
 
   return (
     <View style={styles.root}>
-      <View style={styles.header}>
-        <Text style={[styles.headerText, { color: tokens.textSecondary }]}>
+      <View style={[styles.header, narrowHeader ? styles.headerNarrow : null]}>
+        <Text style={[styles.headerText, narrowHeader ? styles.headerTextNarrow : null, { color: tokens.textSecondary }]}>
           {photos.length ? `Фотографий: ${photos.length}` : 'Фотографии оборудования. Видны и в десктопном IT-Инвент.'}
         </Text>
         {canWrite ? (
@@ -568,15 +620,12 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
             testID="native-equipment-photos-add"
             accessibilityRole="button"
             accessibilityLabel="Добавить фото оборудования"
-            accessibilityState={{ disabled: uploading || offline }}
-            disabled={uploading || offline}
+            accessibilityState={{ disabled: false }}
             onPress={requestAdd}
-            style={({ pressed }) => [styles.addButton, { backgroundColor: tokens.primary, opacity: (uploading || offline) ? 0.5 : pressed ? 0.85 : 1 }]}
+            style={({ pressed }) => [styles.addButton, { backgroundColor: tokens.primary, opacity: pressed ? 0.85 : 1 }]}
           >
-            {uploading
-              ? <ActivityIndicator size="small" color="#fff" />
-              : <MaterialCommunityIcons name="camera-plus-outline" size={18} color="#fff" />}
-            <Text style={styles.addButtonText}>{uploading ? 'Загрузка…' : 'Добавить'}</Text>
+            <MaterialCommunityIcons name="camera-plus-outline" size={18} color="#fff" />
+            <Text style={styles.addButtonText}>Добавить</Text>
           </Pressable>
         ) : null}
       </View>
@@ -586,18 +635,45 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
         </Text>
       ) : null}
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
-      {retryImages.length > 0 && !uploading ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Повторить загрузку фото"
-          onPress={() => { void sendImages(retryImages); }}
-          style={({ pressed }) => [styles.addButton, { alignSelf: 'flex-start', backgroundColor: tokens.primary, opacity: pressed ? 0.85 : 1 }]}
-        >
-          <Text style={styles.addButtonText}>{`Повторить загрузку (${retryImages.length})`}</Text>
-        </Pressable>
+      {queuePending > 0 ? (
+        <Text testID="native-equipment-photos-queue-pending" accessibilityLiveRegion="polite" style={[styles.hint, { color: tokens.textSecondary }]}>
+          {queueJobs.some((job) => job.status === 'saving') ? 'Сохраняем на устройство…' : offline ? `Ждут сети: ${queuePending}` : `Отправляется: ${queuePending}`}
+        </Text>
+      ) : null}
+      {queueFailed > 0 ? (
+        <View style={styles.queueFailedRow}>
+          <Text testID="native-equipment-photos-queue-failed" accessibilityRole="alert" style={[styles.error, styles.queueFailedText, { color: tokens.error }]}>
+            {queueError || `Не загружено фото: ${queueFailed}`}
+          </Text>
+          <Pressable
+            testID="native-equipment-photos-queue-retry"
+            accessibilityRole="button"
+            accessibilityLabel="Повторить загрузку фото"
+            onPress={() => queue?.retryFailed(photoTarget)}
+            style={styles.queueAction}
+          >
+            <Text style={[styles.queueLink, { color: tokens.primary }]}>Повторить</Text>
+          </Pressable>
+          <Pressable
+            testID="native-equipment-photos-queue-discard"
+            accessibilityRole="button"
+            accessibilityLabel="Отбросить незагруженные фото"
+            onPress={() => {
+              Alert.alert(`Отбросить незагруженные фото: ${queueFailed}?`, undefined, [
+                { text: 'Отмена', style: 'cancel' },
+                { text: 'Отбросить', style: 'destructive', onPress: () => queue?.discardFailed(photoTarget) },
+              ]);
+            }}
+            style={styles.queueAction}
+          >
+            <Text style={[styles.queueLink, { color: tokens.textSecondary }]}>Отбросить</Text>
+          </Pressable>
+        </View>
       ) : null}
       {offline ? (
-        <Text style={[styles.hint, { color: tokens.textSecondary }]}>Фотографии доступны только при подключении к сети.</Text>
+        <Text style={[styles.hint, { color: tokens.textSecondary }]}>
+          {canWrite ? 'После подключения HUB отправит снимки автоматически. Ранее загруженные фото доступны только онлайн.' : 'Фотографии доступны только при подключении к сети.'}
+        </Text>
       ) : loading ? (
         <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View>
       ) : photos.length === 0 ? (
@@ -638,7 +714,7 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
 
       <EquipmentPhotoPreview
         itemId={itemId}
-        photo={preview ? (photos.find((entry) => entry.file_no === preview.file_no) || preview) : null}
+        photo={!offline && preview ? (photos.find((entry) => entry.file_no === preview.file_no) || preview) : null}
         databaseId={databaseId}
         tokens={tokens}
         online={!offline}
@@ -658,6 +734,7 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
         uri={captured?.uri || null}
         busy={capturedBusy}
         tokens={tokens}
+        offline={offline}
         onRotate={(degrees) => { void rotateCaptured(degrees); }}
         onCancel={() => setCaptured(null)}
         onConfirm={confirmCaptured}
@@ -781,7 +858,7 @@ function EquipmentPhotoPreview({
   const { uri, failed } = usePhotoUri(itemId, photo, {
     thumb: false,
     databaseId,
-    enabled: Boolean(photo),
+    enabled: online && Boolean(photo),
     rev,
   });
   return (
@@ -864,10 +941,12 @@ function EquipmentPhotoPreview({
 const styles = StyleSheet.create({
   root: { gap: 8 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  headerNarrow: { flexDirection: 'column', alignItems: 'stretch' },
   headerText: { flex: 1, fontSize: 12, lineHeight: 17, fontWeight: '600' },
+  headerTextNarrow: { flex: 0 },
   hint: { fontSize: 11, lineHeight: 15, fontWeight: '600' },
   error: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
-  addButton: { minHeight: 40, borderRadius: 11, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  addButton: { minHeight: 44, borderRadius: 11, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 6 },
   addButtonText: { color: '#fff', fontSize: 13, fontWeight: '800' },
   loading: { minHeight: 120, alignItems: 'center', justifyContent: 'center' },
   empty: { borderWidth: 1, borderRadius: 14, padding: 22, alignItems: 'center', gap: 8 },
@@ -924,6 +1003,10 @@ const styles = StyleSheet.create({
   verifyBarLarge: { minHeight: 46, borderRadius: 12, paddingHorizontal: 14, justifyContent: 'center' },
   verifyTextLarge: { fontSize: 15 },
   ownHint: { marginTop: 4, fontSize: 10, lineHeight: 13, fontWeight: '600', textAlign: 'center' },
+  queueFailedRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12 },
+  queueFailedText: { flexShrink: 1, minWidth: 0 },
+  queueLink: { fontSize: 12, fontWeight: '800', textDecorationLine: 'underline' },
+  queueAction: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
   previewCaption: { color: '#ddd', fontSize: 12, textAlign: 'center', paddingHorizontal: 16, paddingBottom: 18 },
   sheetRoot: { flex: 1, justifyContent: 'flex-end' },
   sheetScrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.48)' },

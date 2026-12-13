@@ -75,4 +75,53 @@ describe('nativeConnectivityGrace', () => {
     expect(setKnownOnline).toHaveBeenLastCalledWith(false);
     controller.dispose();
   });
+  it('ignores an offline snapshot older than the last accepted reconnection', () => {
+    const setOffline = jest.fn();
+    const controller = createDeferredOfflineConnectivityController({
+      getLastApiSuccessAt: () => 0,
+      getNow: () => 100_000,
+      setOffline,
+      setKnownOnline: jest.fn(),
+      setVpnActive: jest.fn(),
+      recheck: jest.fn(async () => snapshot({})),
+    });
+    controller.apply(snapshot({ connected: true, online: true, transport: 'wifi', changedAtMs: 1000 }));
+    expect(setOffline).toHaveBeenLastCalledWith(false);
+    setOffline.mockClear();
+
+    controller.apply(snapshot({ connected: false, online: false, transport: 'none', changedAtMs: 500 }));
+    expect(setOffline).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it('keeps the offline decision when the deferred recheck answers a stale snapshot', async () => {
+    const setOffline = jest.fn();
+    const setKnownOnline = jest.fn();
+    const recheck = jest.fn(async () => snapshot({
+      connected: true,
+      online: true,
+      transport: 'wifi',
+      changedAtMs: 4_000,
+    }));
+    const controller = createDeferredOfflineConnectivityController({
+      getLastApiSuccessAt: () => 1_000,
+      getNow: () => 2_000,
+      setOffline,
+      setKnownOnline,
+      setVpnActive: jest.fn(),
+      recheck,
+    });
+
+    controller.apply(snapshot({ connected: false, online: false, transport: 'none', changedAtMs: 5_000 }));
+    jest.advanceTimersByTime(RECENT_API_SUCCESS_GRACE_MS);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // The recheck answered with a world older than the drop itself: the
+    // offline decision must survive instead of being cancelled by stale data.
+    expect(setOffline).toHaveBeenLastCalledWith(true);
+    expect(setKnownOnline).toHaveBeenLastCalledWith(false);
+    controller.dispose();
+  });
+
 });

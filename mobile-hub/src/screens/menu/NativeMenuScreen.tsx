@@ -1,6 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
+import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { HUB_WEB_ORIGIN } from '../../api/config';
 import { useAuth } from '../../auth/AuthContext';
@@ -10,6 +11,7 @@ import {
   getAccountInitials,
   getAccountSubtitle,
 } from '../../dashboard/dashboardFormat';
+import { HomePinsStatus } from '../../dashboard/HomePins';
 import {
   canAccessAdminArea,
   getVisibleNavigationItems,
@@ -37,6 +39,7 @@ type MenuRowProps = {
   tokens: FluentTokens;
   onPress: () => void;
   danger?: boolean;
+  hasTrailingAction?: boolean;
 };
 
 const MENU_ICON_TONES = [
@@ -63,24 +66,35 @@ function toneForPath(path: string) {
 }
 
 export function NativeMenuScreen() {
-  const { user, hasPermission, logout } = useAuth();
-  const { preferences } = usePreferences();
+  const { user, hasPermission, logout, offlineMode } = useAuth();
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLocaleLowerCase('ru');
+  const { preferences, homePins } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
   const bottomInset = useNativeBottomNavInset();
   const updater = useMobileUpdater();
-  const visibleItems = getVisibleNavigationItems({ user, hasPermission });
+  const visibleItems = getVisibleNavigationItems({ user, hasPermission }).filter(item =>
+    !query || `${item.label} ${item.shortLabel}`.toLocaleLowerCase('ru').includes(query));
   const workItems = visibleItems.filter((item) => item.group === 'main');
   const toolItems = visibleItems
     .filter((item) => item.group === 'tools')
     .sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+  const { width: menuWidth, fontScale: menuFontScale } = useWindowDimensions();
+  const offlineCompact = menuWidth / Math.max(menuFontScale, 1) < 260;
   const showAdminArea = canAccessAdminArea({ user, hasPermission });
   const avatarUrl = resolveAvatarUrl(user?.avatar_url);
+  const showOffline = !query || 'офлайн-данные автономная работа очередь отправки без сети синхронизация кэш'.includes(query);
+  const showSettings = !query || 'настройки'.includes(query);
+  const showAdmin = showAdminArea && (!query || 'администрирование'.includes(query));
+  const noResults = !showOffline && !showSettings && !showAdmin && !workItems.length && !toolItems.length;
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: tokens.pageBg }]} edges={['top', 'left', 'right']}>
       <ScrollView
         contentContainerStyle={[styles.scroll, { paddingBottom: bottomInset + 18 }]}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
         <Pressable
           testID="mobile-menu-profile-card"
@@ -95,7 +109,7 @@ export function NativeMenuScreen() {
               <Image source={{ uri: avatarUrl }} style={styles.avatarImage} />
             ) : (
               <View style={[styles.avatar, { backgroundColor: tokens.primary }]}>
-                <Text style={styles.avatarText}>{getAccountInitials(user)}</Text>
+                <Text allowFontScaling={false} accessible={false} style={styles.avatarText}>{getAccountInitials(user)}</Text>
               </View>
             )}
             <View style={[styles.cameraBadge, { backgroundColor: tokens.primary, borderColor: tokens.pageBg }]}>
@@ -116,6 +130,51 @@ export function NativeMenuScreen() {
           </View>
         </Pressable>
 
+        <View style={styles.find}>
+          <View style={[styles.search, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
+            <MaterialCommunityIcons name="magnify" size={22} color={tokens.iconMuted} />
+            <TextInput
+              value={search}
+              onChangeText={setSearch}
+              placeholder="Поиск по меню"
+              placeholderTextColor={tokens.textSecondary}
+              accessibilityLabel="Поиск по меню"
+              autoCorrect={false}
+              autoCapitalize="none"
+              returnKeyType="search"
+              style={[styles.searchInput, { color: tokens.textPrimary }]}
+            />
+            {search ? (
+              <Pressable accessibilityRole="button" accessibilityLabel="Очистить поиск" onPress={() => setSearch('')} style={styles.clear}>
+                <MaterialCommunityIcons name="close-circle" size={21} color={tokens.iconMuted} />
+              </Pressable>
+            ) : null}
+          </View>
+          <HomePinsStatus tokens={tokens} />
+          {showOffline ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Офлайн-данные и очередь отправки"
+              onPress={() => router.push({ pathname: '/(shell)/menu/settings/app', params: { section: 'offline' } } as never)}
+              style={({ pressed }) => [styles.offline, { backgroundColor: tokens.panelSolid, borderColor: tokens.selectedBorder }, pressed && styles.pressed]}
+            >
+              <View style={[styles.offlineTile, { backgroundColor: tokens.accentSoft }]}>
+                <MaterialCommunityIcons name={offlineMode ? 'cloud-off-outline' : 'cloud-download-outline'} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} size={22} />
+              </View>
+              <View style={styles.profileDetails}>
+                <Text style={[styles.offlineTitle, { color: tokens.textPrimary }]}>Офлайн-данные</Text>
+                <Text style={[styles.profileSub, { color: tokens.textSecondary }]}>
+                  {offlineMode ? 'Сохранённые разделы и очередь' : 'Подготовить для работы без сети'}
+                </Text>
+              </View>
+              {!offlineCompact ? <MaterialCommunityIcons name="chevron-right" size={21} color={tokens.iconMuted} /> : null}
+            </Pressable>
+          ) : null}
+          {!query && homePins && hasPermission('dashboard.read') && visibleItems.some((item) => item.path !== '/dashboard') ? (
+            <Text style={[styles.pinHint, { color: tokens.textSecondary }]}>Звезда закрепляет раздел на главной.</Text>
+          ) : null}
+          {noResults ? <Text accessibilityLiveRegion="polite" style={[styles.profileSub, { color: tokens.textSecondary }]}>Раздел не найден. Попробуйте другое название.</Text> : null}
+        </View>
         {workItems.length ? (
           <MenuSection title="Работа" tokens={tokens}>
             {workItems.map((item) => <ModuleRow key={item.path} item={item} tokens={tokens} />)}
@@ -128,8 +187,8 @@ export function NativeMenuScreen() {
           </MenuSection>
         ) : null}
 
-        <MenuSection title="Аккаунт" tokens={tokens}>
-          <MenuRow
+        {showSettings || showAdmin ? <MenuSection title="Аккаунт" tokens={tokens}>
+          {showSettings ? <MenuRow
             testID="mobile-menu-action-settings"
             label="Настройки"
             accessibilityLabel="Открыть настройки"
@@ -138,8 +197,8 @@ export function NativeMenuScreen() {
             iconBackground="rgba(255, 159, 26, 0.18)"
             tokens={tokens}
             onPress={() => router.push('/(shell)/menu/settings' as never)}
-          />
-          {showAdminArea ? (
+          /> : null}
+          {showAdmin ? (
             <MenuRow
               testID="mobile-menu-action-admin"
               label="Администрирование"
@@ -151,9 +210,9 @@ export function NativeMenuScreen() {
               onPress={() => router.push('/(shell)/menu/admin' as never)}
             />
           ) : null}
-        </MenuSection>
+        </MenuSection> : null}
 
-        <MenuSection title="Система" tokens={tokens}>
+        {!query ? <MenuSection title="Система" tokens={tokens}>
           <MobileUpdateMenuRow updater={updater} tokens={tokens} />
           <MenuRow
             testID="mobile-menu-action-logout"
@@ -168,13 +227,13 @@ export function NativeMenuScreen() {
               void logout().finally(() => router.replace('/(auth)/login'));
             }}
           />
-        </MenuSection>
+        </MenuSection> : null}
       </ScrollView>
     </SafeAreaView>
   );
 }
 
-function MobileUpdateMenuRow({
+export function MobileUpdateMenuRow({
   updater,
   tokens,
 }: {
@@ -182,6 +241,8 @@ function MobileUpdateMenuRow({
   tokens: FluentTokens;
 }) {
   const { state } = updater;
+  const { width, fontScale } = useWindowDimensions();
+  const narrow = width / Math.max(1, fontScale) < 340;
   const visible = hasPendingMobileUpdate(state) && [
     'available',
     'downloading',
@@ -216,28 +277,36 @@ function MobileUpdateMenuRow({
         else if (state.status === 'error') void updater.checkForUpdate();
         else void updater.installUpdate();
       }}
-      style={({ pressed }) => [styles.updateRow, pressed && { backgroundColor: tokens.actionHover }]}
+      style={({ pressed }) => [
+        styles.updateRow,
+        narrow && styles.updateRowNarrow,
+        pressed && { backgroundColor: tokens.actionHover },
+      ]}
     >
-      <View style={[styles.rowIcon, { backgroundColor: tokens.accentSoft }]}>
-        <MaterialCommunityIcons name="cellphone-arrow-down" size={23} color={tokens.primary} />
-      </View>
-      <View style={styles.updateBody}>
-        <Text numberOfLines={1} style={[styles.updateTitle, { color: tokens.textPrimary }]}>Обновление HUB-IT</Text>
-        <Text numberOfLines={2} style={[styles.updateSubtitle, { color: tokens.textSecondary }]}>{subtitle}</Text>
-        {showProgress ? (
-          <View
-            testID="mobile-menu-update-progress"
-            accessible
-            accessibilityRole="progressbar"
-            accessibilityValue={{ min: 0, max: 100, now: Math.round(state.progress * 100) }}
-            style={[styles.updateTrack, { backgroundColor: tokens.actionBg }]}
-          >
-            <View style={[styles.updateValue, { backgroundColor: tokens.primary, width: `${Math.round(state.progress * 100)}%` }]} />
-          </View>
-        ) : null}
+      <View style={[styles.updateMain, !narrow && styles.updateMainFill]}>
+        <View style={[styles.rowIcon, { backgroundColor: tokens.accentSoft }]}>
+          <MaterialCommunityIcons name="cellphone-arrow-down" size={23} color={tokens.primary} />
+        </View>
+        <View style={styles.updateBody}>
+          <Text style={[styles.updateTitle, { color: tokens.textPrimary }]}>Обновление HUB-IT</Text>
+          <Text style={[styles.updateSubtitle, { color: tokens.textSecondary }]}>{subtitle}</Text>
+          {showProgress ? (
+            <View
+              testID="mobile-menu-update-progress"
+              accessible
+              accessibilityRole="progressbar"
+              accessibilityValue={{ min: 0, max: 100, now: Math.round(state.progress * 100) }}
+              style={[styles.updateTrack, { backgroundColor: tokens.actionBg }]}
+            >
+              <View style={[styles.updateValue, { backgroundColor: tokens.primary, width: `${Math.round(state.progress * 100)}%` }]} />
+            </View>
+          ) : null}
+        </View>
       </View>
       {busy ? (
-        <ActivityIndicator testID="mobile-menu-update-spinner" size="small" color={tokens.primary} />
+        <View style={styles.updateBusySlot}>
+          <ActivityIndicator testID="mobile-menu-update-spinner" size="small" color={tokens.primary} />
+        </View>
       ) : (
         <View style={[styles.updateAction, { backgroundColor: tokens.accentSoft }]}>
           <Text style={[styles.updateActionText, { color: tokens.primary }]}>{action}</Text>
@@ -252,7 +321,10 @@ function updateMenuSubtitle(state: MobileUpdaterState): string {
   if (state.status === 'downloading' || state.status === 'paused') {
     const written = formatMobileUpdateSize(state.bytesWritten) || '0 МБ';
     const total = formatMobileUpdateSize(state.totalBytes || state.feed.sizeBytes);
-    return `${Math.round(state.progress * 100)}% · ${written} из ${total}`;
+    const base = `${Math.round(state.progress * 100)}% · ${written} из ${total}`;
+    if (state.backgroundState === 'queued') return `В очереди Android · ${base}`;
+    if (state.backgroundState === 'running') return `Фоновая загрузка · ${base}`;
+    return base;
   }
   if (state.status === 'verifying') return 'Проверяем APK перед установкой';
   if (state.status === 'installing') return 'Открываем системный установщик Android';
@@ -263,7 +335,10 @@ function updateMenuSubtitle(state: MobileUpdaterState): string {
 
 function ModuleRow({ item, tokens }: { item: MobileNavItem; tokens: FluentTokens }) {
   const tone = toneForPath(item.path);
-  return (
+  const { hasPermission } = useAuth();
+  const { homePins: pins } = usePreferences();
+  const pinnable = item.path !== '/dashboard' && Boolean(pins) && hasPermission('dashboard.read');
+  const row = (
     <MenuRow
       testID={`mobile-menu-item-${item.path.replace(/^\//, '')}`}
       label={item.label}
@@ -273,7 +348,30 @@ function ModuleRow({ item, tokens }: { item: MobileNavItem; tokens: FluentTokens
       iconBackground={tone.background}
       tokens={tokens}
       onPress={() => openPortalPath(item.path)}
+      hasTrailingAction={pinnable}
     />
+  );
+  if (!pinnable || !pins) return row;
+  const checked = pins.paths.includes(item.path);
+  const disabled = pins.status !== 'ready';
+  return (
+    <View style={styles.moduleRow}>
+      {row}
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityLabel={`На главной: ${item.label}`}
+        accessibilityState={{ checked, disabled, busy: pins.status === 'saving' }}
+        disabled={disabled}
+        onPress={() => pins.save(checked ? pins.paths.filter((path) => path !== item.path) : [...pins.paths, item.path])}
+        style={({ pressed }) => [styles.pinButton, { opacity: disabled ? 0.38 : 1 }, pressed && styles.pressed]}
+      >
+        <MaterialCommunityIcons
+          name={checked ? 'star' : 'star-outline'}
+          size={23}
+          color={checked ? (tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary) : tokens.iconMuted}
+        />
+      </Pressable>
+    </View>
   );
 }
 
@@ -306,6 +404,7 @@ function MenuRow({
   tokens,
   onPress,
   danger = false,
+  hasTrailingAction = false,
 }: MenuRowProps) {
   return (
     <Pressable
@@ -315,16 +414,17 @@ function MenuRow({
       onPress={onPress}
       style={({ pressed }) => [
         styles.row,
+        hasTrailingAction && styles.rowFill,
         pressed && { backgroundColor: tokens.actionHover },
       ]}
     >
       <View style={[styles.rowIcon, { backgroundColor: iconBackground }]}>
         <MaterialCommunityIcons name={icon} size={23} color={iconColor} />
       </View>
-      <Text numberOfLines={2} style={[styles.rowLabel, { color: danger ? tokens.error : tokens.textPrimary }]}>
+      <Text style={[styles.rowLabel, { color: danger ? tokens.error : tokens.textPrimary }]}>
         {label}
       </Text>
-      {!danger ? <MaterialCommunityIcons name="chevron-right" size={21} color={tokens.iconMuted} /> : null}
+      {!danger && !hasTrailingAction ? <MaterialCommunityIcons name="chevron-right" size={21} color={tokens.iconMuted} /> : null}
     </Pressable>
   );
 }
@@ -333,6 +433,13 @@ const styles = StyleSheet.create({
   safe: { flex: 1 },
   scroll: { paddingHorizontal: 14, paddingTop: 12, gap: 22 },
   pressed: { opacity: 0.82 },
+  find: { gap: 10 },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 12, minHeight: 48, borderWidth: 1, borderRadius: 14 },
+  searchInput: { flex: 1, minWidth: 0, minHeight: 46, paddingVertical: 8, fontSize: 16 },
+  clear: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  offline: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 18, borderWidth: 1 },
+  offlineTile: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  offlineTitle: { fontSize: 16, lineHeight: 21, fontWeight: '800' },
   profileHero: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 8, paddingVertical: 8 },
   profileDetails: { flex: 1, minWidth: 0 },
   avatarShell: {
@@ -345,14 +452,14 @@ const styles = StyleSheet.create({
   },
   avatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
   avatarImage: { width: 52, height: 52, borderRadius: 26 },
-  avatarText: { color: '#fff', fontWeight: '900', fontSize: 25 },
+  avatarText: { color: '#fff', fontWeight: '900', fontSize: 19, marginBottom: 5 },
   cameraBadge: {
     position: 'absolute',
-    right: -1,
-    bottom: 1,
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    right: -4,
+    bottom: -4,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     borderWidth: 3,
     alignItems: 'center',
     justifyContent: 'center',
@@ -381,6 +488,10 @@ const styles = StyleSheet.create({
   },
   rowIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   rowLabel: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 21, fontWeight: '700' },
+  rowFill: { flex: 1, minWidth: 0 },
+  moduleRow: { flexDirection: 'row', alignItems: 'center' },
+  pinButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: 6 },
+  pinHint: { paddingHorizontal: 8, fontSize: 12, lineHeight: 16 },
   updateRow: {
     minHeight: 68,
     paddingHorizontal: 14,
@@ -389,12 +500,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 13,
   },
+  updateRowNarrow: { flexDirection: 'column', alignItems: 'stretch' },
+  updateMain: { flexDirection: 'row', alignItems: 'center', gap: 13, minWidth: 0 },
+  updateMainFill: { flex: 1 },
+  updateBusySlot: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   updatePressed: { transform: [{ scale: 0.96 }] },
   updateBody: { flex: 1, minWidth: 0, gap: 2 },
   updateTitle: { fontSize: 15, lineHeight: 20, fontWeight: '800' },
   updateSubtitle: { fontSize: 12, lineHeight: 16 },
   updateTrack: { height: 4, marginTop: 5, borderRadius: 2, overflow: 'hidden' },
   updateValue: { height: 4, borderRadius: 2 },
-  updateAction: { minHeight: 32, borderRadius: 10, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' },
+  updateAction: { minHeight: 44, borderRadius: 10, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   updateActionText: { fontSize: 12, fontWeight: '800' },
 });

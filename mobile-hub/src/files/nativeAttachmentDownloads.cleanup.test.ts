@@ -7,6 +7,7 @@ import {
   downloadTrustedChatMedia,
 } from './nativeAttachmentDownloads';
 import { getSessionGeneration } from '../auth/tokenStore';
+import { setNativeOfflineReadOnly } from '../offline/nativeOfflinePolicy';
 
 const mockFiles = new Map<string, { size: number; modifiedAt: number }>();
 const mockDirectoryList = jest.fn();
@@ -88,6 +89,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setNativeOfflineReadOnly(false);
   jest.restoreAllMocks();
 });
 
@@ -325,4 +327,97 @@ it('removes a plain attachment that finishes downloading after the cache was cle
 
   await expect(pending).rejects.toBeDefined();
   expect([...mockFiles.keys()].filter((uri) => uri.includes('secret.pdf'))).toEqual([]);
+});
+
+it('serves cached attachments offline but rejects misses and refreshes without network', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(7_000_000_000_000);
+  const docUri = 'file:///document/hubit-attachments-v2/7-a-doc-policy.pdf';
+  const mediaUri = 'file:///document/hubit-attachments-v2/7-photo-offline.img';
+  mockFiles.set(docUri, { size: 512, modifiedAt: Date.now() });
+  mockFiles.set(mediaUri, { size: 512, modifiedAt: Date.now() });
+  const attachment = {
+    id: 'a-doc',
+    kind: 'file',
+    file_name: 'policy.pdf',
+    mime_type: 'application/pdf',
+    download_url: '/api/v1/chat/messages/m-1/attachments/a-doc/file',
+  } as never;
+
+  const onlineHit = await downloadChatAttachment(attachment);
+  expect(onlineHit.uri).toBe(docUri);
+
+  setNativeOfflineReadOnly(true);
+
+  const offlineHit = await downloadChatAttachment(attachment);
+  expect(offlineHit.uri).toBe(docUri);
+  const mediaHit = await downloadTrustedChatMedia(
+    '/api/v1/chat/messages/m-1/attachments/a-1/file',
+    'photo-offline.img',
+  );
+  expect(mediaHit.uri).toBe(mediaUri);
+
+  await expect(downloadChatAttachment({
+    id: 'a-missing',
+    kind: 'file',
+    file_name: 'missing.pdf',
+    download_url: '/api/v1/chat/messages/m-1/attachments/a-missing/file',
+  } as never)).rejects.toThrow('Файл не сохранён на устройстве. Подключитесь к сети.');
+  await expect(downloadTrustedChatMedia(
+    '/api/v1/chat/messages/m-1/attachments/a-2/file',
+    'missing-media.img',
+  )).rejects.toThrow('Файл не сохранён на устройстве. Подключитесь к сети.');
+  await expect(downloadTrustedChatMedia(
+    '/api/v1/chat/messages/m-1/attachments/a-1/file',
+    'photo-offline.img',
+    { forceDownload: true },
+  )).rejects.toThrow('Файл не сохранён на устройстве. Подключитесь к сети.');
+
+  expect(mockedDownload).not.toHaveBeenCalled();
+});
+
+it('rejects an explicit cacheOnly miss even while the offline policy is off', async () => {
+  setNativeOfflineReadOnly(false);
+
+  await expect(downloadChatAttachment({
+    id: 'a-cache-only',
+    kind: 'file',
+    file_name: 'cache-only.pdf',
+    download_url: '/api/v1/chat/messages/m-1/attachments/a-cache-only/file',
+  } as never, { cacheOnly: true })).rejects.toThrow('Файл не сохранён на устройстве. Подключитесь к сети.');
+
+  expect(mockedDownload).not.toHaveBeenCalled();
+});
+
+it('keeps newer attachment bytes when an older competing transfer rejects afterwards', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(8_000_000_000_000);
+  const attachment = {
+    id: 'a-race',
+    kind: 'file',
+    file_name: 'race.pdf',
+    mime_type: 'application/pdf',
+    download_url: '/api/v1/chat/messages/m-1/attachments/a-race/file',
+  } as never;
+  let rejectOlder!: (error: Error) => void;
+  mockedDownload.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+    rejectOlder = reject;
+  }));
+
+  const olderPromise = downloadChatAttachment(attachment);
+  for (let index = 0; index < 5; index += 1) await Promise.resolve();
+  expect(mockedDownload).toHaveBeenCalledTimes(1);
+
+  mockedDownload.mockImplementationOnce(async (_url, destination) => {
+    mockFiles.set(destination.uri, { size: 2048, modifiedAt: Date.now() });
+    return destination;
+  });
+  const newer = await downloadChatAttachment(attachment);
+  expect(newer.size).toBe(2048);
+
+  rejectOlder(new Error('older transfer failed'));
+  await expect(olderPromise).rejects.toThrow('older transfer failed');
+
+  const reread = await downloadChatAttachment(attachment, { cacheOnly: true });
+  expect(reread.uri).toBe(newer.uri);
+  expect(mockFiles.get(newer.uri)?.size).toBe(2048);
+  expect(mockedDownload).toHaveBeenCalledTimes(2);
 });

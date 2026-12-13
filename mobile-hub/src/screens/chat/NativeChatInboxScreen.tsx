@@ -6,12 +6,14 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import type { ListRenderItemInfo } from 'react-native';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { IconButton } from 'react-native-paper';
 import * as chatApi from '../../api/chatApi';
@@ -39,7 +41,6 @@ import {
   getChatActiveWorkspace,
   setChatActiveWorkspace,
 } from '../../chat/chatActiveWorkspace';
-import { filterConversationsByLocalQuery } from '../../chat/nativeChatLocalSearch';
 import { ChatRenameSheet } from '../../components/chat/ChatGroupEditSheets';
 import { AiConversationActionsSheet } from '../../components/chat/AiConversationActionsSheet';
 import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
@@ -76,7 +77,8 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
   useRenderTiming('inbox');
   const chatTokens = useChatTokens();
   const styles = useMemo(() => createStyles(chatTokens), [chatTokens]);
-  const { user, offlineMode } = useAuth();
+  const { user, offlineMode, hasPermission } = useAuth();
+  const canCreateChat = Boolean(user?.id && hasPermission?.('chat.write'));
   const ownerId = Number(user?.id || 0);
   const ownerRef = useRef(ownerId);
   ownerRef.current = ownerId;
@@ -134,7 +136,6 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
     refreshing,
     loadingMore,
     error,
-    setError,
     load,
     loadMore,
     remoteSearchItemsRef,
@@ -152,7 +153,6 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
     itemsRef,
     remoteSearchItemsRef,
     setItems,
-    setError,
     load,
     loadMore,
     loadFolders,
@@ -163,6 +163,7 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
     searchItems,
     searchMessages,
     searching,
+    searchError,
     aiArchiveOpen,
     setAiArchiveOpen,
     newChatOpen,
@@ -192,6 +193,10 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
     openNewChat,
     searchNewChatUsers,
   } = actions;
+
+  useEffect(() => {
+    if (!canCreateChat && newChatOpen) setNewChatOpen(false);
+  }, [canCreateChat, newChatOpen, setNewChatOpen]);
 
   const applyWorkspace = useCallback((nextWorkspace: ChatWorkspaceKey) => {
     setWorkspace(nextWorkspace);
@@ -252,9 +257,7 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
       return filterAiConversations(items, { archived: aiArchiveOpen, query: search });
     }
     const query = search.trim();
-    const source = query
-      ? (searchItems ?? filterConversationsByLocalQuery(items, query))
-      : items;
+    const source = searchItems ?? items;
     const scoped = query
       ? source
       : filterConversationsByFolder(source, activeFolderKey, conversationIdsByFolder);
@@ -412,9 +415,10 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
         <IconButton icon="tray-arrow-up" accessibilityLabel="Очередь отправки" onPress={() => router.push('/(shell)/chat/outbox')} />
         <IconButton
           icon="message-plus-outline"
+          disabled={!canCreateChat || (offlineMode && workspace === 'ai')}
           iconColor={chatTokens.composerActionBg}
-          onPress={() => void openNewChat()}
-          accessibilityLabel={workspace === 'ai' ? 'Новый AI-чат' : 'Создать диалог'}
+          onPress={() => offlineMode ? setNewChatOpen(true) : void openNewChat()}
+          accessibilityLabel={workspace === 'ai' ? 'Новый AI-чат' : offlineMode ? 'Черновик группы' : 'Создать диалог'}
         />
       </View>
 
@@ -425,15 +429,30 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
       />
 
       <View style={styles.searchWrap}>
-        <TextInput
-          value={search}
-          onChangeText={setSearch}
-          placeholder={workspace === 'ai' ? 'Поиск по AI-диалогам' : 'Поиск диалогов и сообщений'}
-          placeholderTextColor={chatTokens.textSecondary}
-          style={styles.search}
-          accessibilityLabel={workspace === 'ai' ? 'Поиск по AI-диалогам' : 'Поиск чатов'}
-          returnKeyType="search"
-        />
+        <View style={styles.searchField}>
+          <MaterialCommunityIcons name="magnify" size={21} color={chatTokens.textSecondary} />
+          <TextInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder={workspace === 'ai' ? 'Поиск по AI-диалогам' : 'Поиск диалогов и сообщений'}
+            placeholderTextColor={chatTokens.textSecondary}
+            autoCorrect={false}
+            autoCapitalize="none"
+            style={styles.search}
+            accessibilityLabel={workspace === 'ai' ? 'Поиск по AI-диалогам' : 'Поиск чатов'}
+            returnKeyType="search"
+          />
+          {search ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Очистить поиск"
+              onPress={() => setSearch('')}
+              style={styles.clearSearch}
+            >
+              <MaterialCommunityIcons name="close-circle" size={20} color={chatTokens.textSecondary} />
+            </Pressable>
+          ) : null}
+        </View>
         {workspace === 'ai' ? (
           <Pressable
             onPress={() => setAiArchiveOpen((current) => !current)}
@@ -462,17 +481,23 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
           <ChatConversationSkeleton />
         </View>
       ) : error && items.length === 0 ? (
-        <View style={[styles.center, { paddingBottom: bottomInset }]} accessibilityLiveRegion="assertive">
-          <Text style={styles.errorTitle}>Не удалось открыть чат</Text>
-          <Text style={styles.stateText}>{error}</Text>
-          <Pressable
-            onPress={() => void load('initial')}
-            style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}
-            accessibilityRole="button"
-          >
-            <Text style={styles.retryText}>Повторить</Text>
-          </Pressable>
-        </View>
+        <ScrollView
+          style={styles.errorScroll}
+          contentContainerStyle={[styles.errorContent, { paddingBottom: bottomInset + 16 }]}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.errorCenter} accessibilityLiveRegion="assertive">
+            <Text style={styles.errorTitle}>Не удалось открыть чат</Text>
+            <Text style={styles.stateText}>{error}</Text>
+            <Pressable
+              onPress={() => void load('initial')}
+              style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}
+              accessibilityRole="button"
+            >
+              <Text style={styles.retryText}>Повторить</Text>
+            </Pressable>
+          </View>
+        </ScrollView>
       ) : (
         <FolderSwipeHost
           enabled={workspace === 'chats' && !search.trim()}
@@ -504,7 +529,15 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
           maxToRenderPerBatch={10}
           windowSize={7}
           keyboardShouldPersistTaps="handled"
-          ListEmptyComponent={(
+          ListHeaderComponent={searchError || (items.length > 0 && (error || offlineMode)) ? (
+            <View style={styles.notice} accessibilityLiveRegion="polite">
+              <MaterialCommunityIcons name="cloud-off-outline" size={18} color={chatTokens.warningText} />
+              <Text style={styles.noticeText}>
+                {searchError || error || (search.trim() ? 'Поиск по сохранённым диалогам' : 'Нет сети. Показаны сохранённые диалоги.')}
+              </Text>
+            </View>
+          ) : null}
+          ListEmptyComponent={searchError ? null : (
             <Text style={styles.empty}>
               {searching ? 'Ищем диалоги и сообщения…' : emptyLabel}
             </Text>
@@ -583,7 +616,10 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
         onSave={(nextTitle) => void renameAiConversation(nextTitle)}
       />
       <NewChatSheet
-        visible={newChatOpen}
+        key={ownerId}
+        ownerId={ownerId}
+        visible={canCreateChat && newChatOpen}
+        offline={offlineMode}
         users={users}
         bots={bots}
         variant={workspace === 'ai' ? 'ai' : 'chats'}
@@ -607,13 +643,16 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
           }
         }}
         onSearchUsers={searchNewChatUsers}
-        onGroup={async (title, memberIds) => {
+        onGroup={async (title, memberIds, clearSubmitted) => {
           try {
             const conversation = await chatApi.createGroupConversation(title, memberIds);
+            const cleared = await clearSubmitted().then(() => true, () => false);
+            if (!mountedRef.current || ownerRef.current !== ownerId) return;
+            if (!cleared) Alert.alert('Группа создана', 'Не удалось удалить черновик. Не отправляйте его повторно.');
             setNewChatOpen(false);
             goConversation(conversation.id, undefined, 'create');
           } catch (cause) {
-            Alert.alert('Не удалось создать группу', formatApiError(cause));
+            if (mountedRef.current && ownerRef.current === ownerId) Alert.alert('Не удалось создать группу', formatApiError(cause));
           }
         }}
         onBot={async (botId) => {
@@ -647,15 +686,36 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   headerTitleBlock: { flex: 1, minWidth: 0, justifyContent: 'center' },
   headerTitle: { fontSize: 20, lineHeight: 24, fontWeight: '700', color: chatTokens.textPrimary },
   searchWrap: { paddingHorizontal: 12, paddingTop: 10, paddingBottom: 2, gap: 8 },
-  search: {
-    minHeight: 44,
-    backgroundColor: chatTokens.sidebarSearchBg,
+  searchField: {
+    minHeight: 46,
     borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    backgroundColor: chatTokens.sidebarSearchBg,
+    paddingLeft: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  search: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 44,
+    paddingVertical: 8,
+    paddingHorizontal: 0,
     fontSize: 16,
     color: chatTokens.textPrimary,
   },
+  clearSearch: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  notice: {
+    marginHorizontal: 12,
+    marginVertical: 6,
+    padding: 10,
+    gap: 8,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: chatTokens.warningBg,
+  },
+  noticeText: { flex: 1, fontSize: 13, lineHeight: 18, color: chatTokens.warningText },
   unreadToggle: {
     alignSelf: 'flex-start',
     minHeight: 44,
@@ -668,6 +728,9 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   unreadToggleText: { color: chatTokens.textSecondary, fontSize: 13, fontWeight: '600' },
   unreadToggleTextActive: { color: '#fff' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
+  errorScroll: { flex: 1 },
+  errorContent: { flexGrow: 1 },
+  errorCenter: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   errorTitle: { color: chatTokens.textPrimary, fontSize: 18, fontWeight: '700', textAlign: 'center' },
   stateText: { color: chatTokens.textSecondary, fontSize: 14, lineHeight: 20, textAlign: 'center' },
   retryButton: {

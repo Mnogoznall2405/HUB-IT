@@ -28,6 +28,18 @@ export function NativeSettingsHubScreen() {
         if (!sections.length) return null;
         return (
           <AccountNavGroup key={group.title} title={group.title} tokens={tokens}>
+            {group.title === 'Приложение' ? (
+              <AccountNavRow
+                tokens={tokens}
+                icon="cloud-download-outline"
+                iconColor={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary}
+                iconBackground={tokens.accentSoft}
+                label="Офлайн-данные"
+                subtitle={access.offlineMode ? 'Что можно открыть без сети' : 'Подготовка к работе без сети'}
+                testID="native-settings-section-offline"
+                onPress={() => router.push({ pathname: '/(shell)/menu/settings/app', params: { section: 'offline' } } as never)}
+              />
+            ) : null}
             {sections.map((section) => {
               const tone = accountNavTone(section.key);
               return (

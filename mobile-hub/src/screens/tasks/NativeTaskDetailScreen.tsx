@@ -6,17 +6,18 @@ import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
+  Platform,
   Pressable,
   FlatList,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { formatApiError } from '../../api/formatError';
 import { listDepartments, type DepartmentRecord } from '../../api/departmentsApi';
 import {
-  addTaskComment,
   completeTask,
   deleteTask,
   getTask,
@@ -50,6 +51,7 @@ import { HUB_WEB_ORIGIN } from '../../api/config';
 import { useAuth } from '../../auth/AuthContext';
 import { chatKeyboardAvoidingProps } from '../../chat/chatKeyboard';
 import { hubRealtimeSocket } from '../../realtime/hubRealtimeSocket';
+import { useFocusedRealtimeRefresh } from '../../realtime/useFocusedRealtimeRefresh';
 import {
   formatNativeSnapshotSavedAt,
   readNativeEntitySnapshot,
@@ -85,6 +87,7 @@ import {
   AccountSectionCard,
 } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
+import { NativeTaskCommentComposer } from './NativeTaskCommentComposer';
 
 function actionSuccessMessage(key: TaskActionKey): string {
   return {
@@ -138,12 +141,15 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
+  const { width, fontScale } = useWindowDimensions();
+  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   const bottomInset = useNativeBottomNavInset(true);
   const allowed = hasPermission('tasks.read');
   const canReadDepartments = hasPermission('settings.read') || hasPermission('departments.manage');
   const loadGeneration = useRef(0);
   const loadInProgress = useRef(false);
-  const lastMutationAtRef = useRef(0);
+  // The screen is keyed by account, read access and task id. Its live data wins over disk.
+  const hasContent = useRef(false);
   useLayoutEffect(() => {
     loadGeneration.current += 1;
     return () => { loadGeneration.current += 1; };
@@ -157,8 +163,6 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   const [cachedAt, setCachedAt] = useState(0);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [commentText, setCommentText] = useState('');
-  const [commentSending, setCommentSending] = useState(false);
   const [pendingAction, setPendingAction] = useState<TaskAction | null>(null);
   const [actionComment, setActionComment] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
@@ -207,11 +211,16 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
     else goBackOrReplace('/(shell)/tasks');
   }, []);
 
+  const cancelAction = useCallback(() => {
+    if (actionBusy) return;
+    setPendingAction(null);
+    setActionComment('');
+    setActionFile(null);
+  }, [actionBusy]);
+
   useAndroidBackHandler(() => {
     if (pendingAction) {
-      setPendingAction(null);
-      setActionComment('');
-      setActionFile(null);
+      cancelAction();
       return true;
     }
     if (editOpen) {
@@ -230,7 +239,6 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   // payload so the card doesn't drop into read-only mode.
   const applyUpdatedTask = useCallback((updated: typeof task) => {
     if (!updated) return;
-    lastMutationAtRef.current = Date.now();
     setTask((current) => (current
       ? { ...updated, capabilities: updated.capabilities ?? current.capabilities }
       : updated));
@@ -242,9 +250,9 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
     const isCurrent = () => request === loadGeneration.current;
     loadInProgress.current = true;
     if (mode === 'refresh') setRefreshing(true);
-    else if (mode === 'initial') setLoading(true);
+    else if (mode === 'initial' && !hasContent.current) setLoading(true);
     setError('');
-    let cached = user?.id
+    const cached = !hasContent.current && user?.id
       ? await readNativeEntitySnapshot<NativeTaskDetailSnapshot>(
         'task-details',
         user.id,
@@ -253,11 +261,8 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
       )
       : null;
     if (!isCurrent()) return;
-    if (cached && cached.data.task.id !== taskId) cached = null;
-    // After a local mutation the snapshot still holds the pre-action state —
-    // a refresh must not roll the UI back to it.
-    if (cached && mode !== 'initial' && Date.now() - lastMutationAtRef.current < 60_000) cached = null;
-    if (cached) {
+    if (cached && cached.data.task.id === taskId) {
+      hasContent.current = true;
       setTask(cached.data.task);
       setComments(cached.data.comments || []);
       setStatusLog(cached.data.statusLog || []);
@@ -266,11 +271,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
       if (mode === 'initial') setLoading(false);
     }
     if (offlineMode) {
-      if (!cached) {
-        setTask(null);
-        setComments([]);
-        setStatusLog([]);
-        setCachedAt(0);
+      if (!hasContent.current) {
         setError('Нет подключения и сохранённой копии задачи. Откройте её один раз при наличии сети.');
       }
       setLoading(false);
@@ -281,6 +282,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
     try {
       const nextTask = await getTask(taskId);
       if (!isCurrent()) return;
+      hasContent.current = true;
       setTask(nextTask);
       setCachedAt(0);
       setStatusLogError('');
@@ -315,12 +317,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
       await Promise.all([loadStatus(), loadComments()]);
     } catch (cause) {
       if (!isCurrent()) return;
-      if (!cached) {
-        setTask(null);
-        setComments([]);
-        setStatusLog([]);
-      }
-      setError(formatApiError(cause, cached
+      setError(formatApiError(cause, hasContent.current
         ? 'Показана сохранённая копия. Не удалось обновить задачу.'
         : 'Не удалось открыть задачу.'));
     } finally {
@@ -336,31 +333,21 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
     if (allowed && taskId) void loadTask();
   }, [allowed, loadTask, taskId]);
 
-  useEffect(() => {
-    if (!allowed || offlineMode || !taskId) return undefined;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const refresh = (event?: unknown) => {
-      const envelope = event && typeof event === 'object' ? event as { payload?: unknown } : {};
-      const payload = envelope.payload && typeof envelope.payload === 'object'
-        ? envelope.payload as Record<string, unknown>
-        : {};
-      const changedTaskId = String(payload.task_id || '').trim();
-      if (changedTaskId && changedTaskId !== String(taskId)) return;
-      if (timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        void loadTask('silent');
-      }, 100);
-    };
-    const releases = [
-      hubRealtimeSocket.onTaskChanged(refresh),
-      hubRealtimeSocket.on('hub.realtime.connected', refresh),
-    ];
-    return () => {
-      if (timer) clearTimeout(timer);
-      releases.forEach((release) => release());
-    };
-  }, [allowed, loadTask, offlineMode, taskId]);
+  useFocusedRealtimeRefresh({
+    enabled: allowed && !offlineMode && !!taskId,
+    refresh: () => { void loadTask('silent'); },
+    subscribe: useCallback((refresh: () => void) => [
+      hubRealtimeSocket.onTaskChanged((event) => {
+        const envelope = event && typeof event === 'object' ? event as { payload?: unknown } : {};
+        const payload = envelope.payload && typeof envelope.payload === 'object'
+          ? envelope.payload as Record<string, unknown>
+          : {};
+        const changedTaskId = String(payload.task_id || '').trim();
+        if (changedTaskId && changedTaskId !== String(taskId)) return;
+        refresh();
+      }),
+    ], [taskId]),
+  });
 
   useEffect(() => {
     if (!allowed || offlineMode || !taskId) {
@@ -715,7 +702,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   }, [saveChecklist, task]);
 
   const chooseActionFile = useCallback(async () => {
-    if (fileBusy || offlineMode) return;
+    if (actionBusy || fileBusy || offlineMode) return;
     setFileBusy(true);
     setError('');
     try {
@@ -727,7 +714,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
     } finally {
       setFileBusy(false);
     }
-  }, [fileBusy, offlineMode]);
+  }, [actionBusy, fileBusy, offlineMode]);
 
   const uploadAttachment = useCallback(async () => {
     if (!task || fileBusy || offlineMode) return;
@@ -786,30 +773,14 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
     }
   }, [fileBusy, offlineMode, task]);
 
-  const sendComment = useCallback(async () => {
-    const body = commentText.trim();
-    if (!task || !body || commentSending || offlineMode) return;
-    setCommentSending(true);
-    setError('');
-    // Clear now so a send-in-flight field accepts new text; on failure the
-    // sent body is restored only while the composer stayed untouched.
-    const sentDraft = commentText;
-    setCommentText('');
-    try {
-      const created = await addTaskComment(task.id, body);
-      setComments((current) => [...current, created]);
-      setTask((current) => current ? {
-        ...current,
-        comments_count: Number(current.comments_count || 0) + 1,
-      } : current);
-      setMessage('Комментарий добавлен.');
-    } catch (cause) {
-      setCommentText((current) => (current === '' ? sentDraft : current));
-      setError(formatApiError(cause, 'Не удалось добавить комментарий.'));
-    } finally {
-      setCommentSending(false);
-    }
-  }, [commentSending, commentText, offlineMode, task]);
+  const onCommentSent = (created: TaskComment) => {
+    setComments((current) => [...current, created]);
+    setTask((current) => current ? {
+      ...current,
+      comments_count: Number(current.comments_count || 0) + 1,
+    } : current);
+    setMessage('Комментарий добавлен.');
+  };
 
   const openDiscussion = useCallback(async () => {
     if (!task || discussionBusy || offlineMode) return;
@@ -860,6 +831,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
     );
   }
 
+  const showComments = detailTab === 'discussion' && !task?.capabilities?.can_open_discussion;
   return (
     <AccountScreenScaffold
       title="Задача"
@@ -878,7 +850,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
               accessibilityState={{ disabled: offlineMode }}
               style={styles.headerAction}
             >
-              <MaterialCommunityIcons name="pencil-outline" size={21} color={tokens.primary} />
+              <MaterialCommunityIcons name="pencil-outline" size={21} color={accent} />
             </Pressable>
           ) : null}
           {task ? (
@@ -900,6 +872,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
         style={styles.flex}
         {...chatKeyboardAvoidingProps()}
       >
+      <View testID={task ? 'native-task-detail-body' : undefined} style={[styles.flex, { paddingBottom: bottomInset }]}>
       {loading && !task ? (
         <AccountLoading tokens={tokens} />
       ) : !task ? (
@@ -916,10 +889,10 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
           </Pressable>
         </View>
       ) : (
-        <View testID="native-task-detail-body" style={[styles.flex, { paddingBottom: bottomInset }]}>
+        <>
           <FlatList
             testID="native-task-content-list"
-            data={detailTab === 'discussion' && !task.capabilities?.can_open_discussion ? comments : []}
+            data={showComments ? comments : []}
             keyExtractor={(comment) => String(comment.id)}
             initialNumToRender={10}
             maxToRenderPerBatch={10}
@@ -952,12 +925,10 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
               {task.parent ? (
                 <NativeTaskParentLink parent={task.parent} tokens={tokens} onOpen={openRelatedTask} />
               ) : null}
-              <Text accessibilityRole="header" style={[styles.title, { color: tokens.textPrimary }]}>
-                {task.title || 'Задача'}
-              </Text>
+              <TaskTitle key={`${width}:${fontScale}:${task.title}`} title={task.title || 'Задача'} tokens={tokens} />
               <Text style={{ color: tokens.textSecondary }}>{taskPerson(task, 'assignee')} · {formatTaskDate(task.due_at)}</Text>
               <View style={styles.badgeRow}>
-                <TaskBadge label={taskStatusLabel(task.status)} color={tokens.primary} tokens={tokens} />
+                <TaskBadge label={taskStatusLabel(task.status)} color={accent} tokens={tokens} />
                 <TaskBadge label={taskPriorityLabel(task.priority)} color={task.priority === 'urgent' ? tokens.error : tokens.warning} tokens={tokens} />
                 {task.is_overdue ? <TaskBadge label="Просрочена" color={tokens.error} tokens={tokens} /> : null}
               </View>
@@ -988,7 +959,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                     onPress={() => setDetailTab(key)}
                     style={[styles.tab, { backgroundColor: active ? tokens.selected : tokens.panelSolid, borderColor: active ? tokens.selectedBorder : tokens.borderSoft }]}
                   >
-                    <Text numberOfLines={1} style={[styles.tabLabel, { color: active ? tokens.primary : tokens.textSecondary }]}>{label}</Text>
+                    <Text style={[styles.tabLabel, { color: active ? accent : tokens.textSecondary }]}>{label}</Text>
                   </Pressable>
                 );
               })}
@@ -1233,41 +1204,18 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
               {getTaskActions(task.capabilities).length > 1 ? <Pressable testID="native-task-actions-more" accessibilityRole="button" onPress={() => setActionsOpen(true)} style={[styles.actionButton, { borderColor: tokens.border }]}><Text style={{ color: tokens.textPrimary }}>Ещё действия</Text></Pressable> : null}
             </View>
           ) : null}
-
-
-          {detailTab === 'discussion' && !task.capabilities?.can_open_discussion ? (
-            <View style={[styles.composer, { backgroundColor: tokens.navBg, borderTopColor: tokens.borderSoft }]}>
-              <TextInput
-                testID="native-task-comment-input"
-                value={commentText}
-                onChangeText={setCommentText}
-                placeholder="Комментарий"
-                placeholderTextColor={tokens.textTertiary}
-                accessibilityLabel="Новый комментарий"
-                multiline
-                editable={!offlineMode}
-                style={[styles.composerInput, { color: tokens.textPrimary, borderColor: tokens.border }]}
-              />
-              <Pressable
-                testID="native-task-comment-send"
-                onPress={() => { void sendComment(); }}
-                disabled={commentSending || offlineMode || !commentText.trim()}
-                accessibilityRole="button"
-                accessibilityLabel="Отправить комментарий"
-                accessibilityState={{ disabled: commentSending || offlineMode || !commentText.trim() }}
-                style={[
-                  styles.sendButton,
-                  { backgroundColor: tokens.primary, opacity: commentSending || offlineMode || !commentText.trim() ? 0.5 : 1 },
-                ]}
-              >
-                {commentSending ? <ActivityIndicator size="small" color="#fff" /> : (
-                  <MaterialCommunityIcons name="send" size={19} color="#fff" />
-                )}
-              </Pressable>
-            </View>
-          ) : null}
-        </View>
+        </>
       )}
+      {task && !task.capabilities?.can_open_discussion ? <NativeTaskCommentComposer
+        taskId={taskId}
+        userId={Number(user?.id)}
+        visible={showComments}
+        offlineMode={offlineMode}
+        tokens={tokens}
+        onSent={onCommentSent}
+        onError={setError}
+      /> : null}
+      </View>
             {task && editOpen ? (<AccountSubpage visible title="Редактировать задачу" tokens={tokens} onClose={() => { if (!editBusy) setEditOpen(false); }}>
 {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
               <AccountSectionCard tokens={tokens} title="Редактирование" description="Изменения сохраняются в общей задаче HUB-IT.">
@@ -1542,8 +1490,8 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
               </AccountSectionCard>
             </AccountSubpage>) : null}
 
-            {pendingAction ? (<AccountSubpage visible title={pendingAction.label} tokens={tokens} onClose={() => { if (!actionBusy) { setPendingAction(null); setActionFile(null); } }}>
-{error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
+            {pendingAction ? (<AccountSubpage visible title={pendingAction.label} tokens={tokens} onClose={cancelAction}>
+              {error ? <Text testID="native-task-action-error" accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
               <AccountSectionCard
                 tokens={tokens}
                 title={pendingAction.label}
@@ -1558,6 +1506,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                   <TextInput
                     testID="native-task-action-comment"
                     value={actionComment}
+                    editable={!actionBusy}
                     onChangeText={setActionComment}
                     placeholder={pendingAction.commentRequired ? 'Комментарий обязателен' : 'Комментарий (необязательно)'}
                     placeholderTextColor={tokens.textTertiary}
@@ -1571,9 +1520,9 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                     <Pressable
                       testID="native-task-submit-file"
                       onPress={() => { void chooseActionFile(); }}
-                      disabled={fileBusy || offlineMode}
+                      disabled={actionBusy || fileBusy || offlineMode}
                       accessibilityRole="button"
-                      accessibilityState={{ busy: fileBusy, disabled: fileBusy || offlineMode }}
+                      accessibilityState={{ busy: fileBusy, disabled: actionBusy || fileBusy || offlineMode }}
                       style={[styles.uploadButton, { borderColor: tokens.primary }]}
                     >
                       <MaterialCommunityIcons name="file-upload-outline" size={20} color={tokens.primary} />
@@ -1582,7 +1531,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                     {actionFile ? (
                       <View style={styles.selectedFileRow}>
                         <Text numberOfLines={2} style={[styles.fileName, { color: tokens.textPrimary }]}>{actionFile.name} · {taskFileSize(actionFile.size)}</Text>
-                        <Pressable onPress={() => setActionFile(null)} accessibilityRole="button" accessibilityLabel="Убрать файл отчёта" style={styles.inlineIconButton}>
+                        <Pressable onPress={() => setActionFile(null)} disabled={actionBusy} accessibilityRole="button" accessibilityLabel="Убрать файл отчёта" style={styles.inlineIconButton}>
                           <MaterialCommunityIcons name="close" size={20} color={tokens.error} />
                         </Pressable>
                       </View>
@@ -1591,13 +1540,10 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                 ) : null}
                 <View style={styles.confirmActions}>
                   <Pressable
-                    onPress={() => {
-                      setPendingAction(null);
-                      setActionComment('');
-                      setActionFile(null);
-                    }}
+                    onPress={cancelAction}
+                    disabled={actionBusy}
                     accessibilityRole="button"
-                    style={[styles.confirmButton, { borderColor: tokens.border }]}
+                    style={[styles.confirmButton, { borderColor: tokens.border, opacity: actionBusy ? 0.6 : 1 }]}
                   >
                     <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>Отмена</Text>
                   </Pressable>
@@ -1618,6 +1564,44 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
 
       </KeyboardAvoidingView>
     </AccountScreenScaffold>
+  );
+}
+
+const TITLE_LINES = 3;
+const TITLE_LINE_HEIGHT = 26;
+
+function TaskTitle({ title, tokens }: { title: string; tokens: FluentTokens }) {
+  // Measure unclamped text first: Android can report only the visible lines after truncation.
+  const [expanded, setExpanded] = useState<boolean | null>(null);
+
+  return (
+    <View>
+      <Text
+        accessibilityRole="header"
+        numberOfLines={expanded === false ? TITLE_LINES : undefined}
+        onTextLayout={expanded !== null || Platform.OS === 'web' ? undefined : ({ nativeEvent }) => {
+          if (nativeEvent.lines.length > TITLE_LINES) setExpanded(false);
+        }}
+        onLayout={expanded !== null || Platform.OS !== 'web' ? undefined : ({ nativeEvent }) => {
+          if (nativeEvent.layout.height > TITLE_LINES * TITLE_LINE_HEIGHT + 1) setExpanded(false);
+        }}
+        style={[styles.title, { color: tokens.textPrimary }]}
+      >
+        {title}
+      </Text>
+      {expanded !== null ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          onPress={() => setExpanded((value) => !value)}
+          style={styles.titleToggle}
+        >
+          <Text style={[styles.titleToggleText, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>
+            {expanded ? 'Свернуть название' : 'Показать название целиком'}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
@@ -1693,7 +1677,9 @@ const styles = StyleSheet.create({
   offlineText: { fontSize: 13, fontWeight: '700' },
   retryButton: { minHeight: 44, minWidth: 120, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   hero: { gap: 8 },
-  title: { fontSize: 24, lineHeight: 30, fontWeight: '900' },
+  title: { fontSize: 20, lineHeight: TITLE_LINE_HEIGHT, fontWeight: '800' },
+  titleToggle: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' },
+  titleToggleText: { fontSize: 13, fontWeight: '700' },
   badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   badge: { minHeight: 30, borderRadius: 15, borderWidth: 1, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' },
   presence: { fontSize: 13, lineHeight: 18, fontWeight: '700' },
@@ -1726,9 +1712,9 @@ const styles = StyleSheet.create({
   reportFileBlock: { marginTop: 2 },
   selectedFileRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
   actions: { gap: 10 },
-  tabBar: { flexDirection: 'row', gap: 8 },
-  tab: { flex: 1, minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
-  tabLabel: { fontSize: 14, fontWeight: '800' },
+  tabBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  tab: { flexGrow: 1, maxWidth: '100%', minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
+  tabLabel: { fontSize: 14, fontWeight: '800', textAlign: 'center' },
   actionButton: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
   textArea: { minHeight: 88, maxHeight: 160, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15, textAlignVertical: 'top' },
   confirmActions: { flexDirection: 'row', gap: 12, marginTop: 12 },
@@ -1740,7 +1726,4 @@ const styles = StyleSheet.create({
   commentAuthor: { fontSize: 13, fontWeight: '800' },
   commentDate: { marginTop: 2, fontSize: 12 },
   commentBody: { marginTop: 6, fontSize: 14, lineHeight: 20 },
-  composer: { borderTopWidth: 1, paddingTop: 8, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
-  composerInput: { flex: 1, minHeight: 44, maxHeight: 120, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
-  sendButton: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
 });

@@ -59,7 +59,16 @@ export function ChatVoiceWaveform({
       accessibilityValue={{
         min: 0,
         max: Math.max(0, Math.round(duration)),
-        now: Math.max(0, Math.round(currentTime)),
+        now: Math.min(Math.max(0, Math.round(duration)), Math.max(0, Math.round(currentTime))),
+      }}
+      accessibilityActions={duration > 0 && onSeek ? [
+        { name: 'increment', label: 'Вперёд на 5 секунд' },
+        { name: 'decrement', label: 'Назад на 5 секунд' },
+      ] : undefined}
+      onAccessibilityAction={({ nativeEvent: { actionName } }) => {
+        if (duration > 0 && (actionName === 'increment' || actionName === 'decrement')) {
+          onSeek?.(Math.min(1, Math.max(0, (currentTime + (actionName === 'increment' ? 5 : -5)) / duration)));
+        }
       }}
       style={styles.track}
     >
@@ -85,10 +94,11 @@ export function ChatVoiceWaveform({
 
 const styles = StyleSheet.create({
   track: {
-    height: 24,
+    height: 44,
+    paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'flex-end',
-    gap: 2,
+    gap: 1,
   },
   bar: {
     flex: 1,

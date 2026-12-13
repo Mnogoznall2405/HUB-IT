@@ -26,10 +26,16 @@ export async function readNativeChatInboxSnapshot(userId: number) {
   return legacy && isConversationPage(legacy.data) ? legacy : null;
 }
 
+type InboxWriteOptions = {
+  removedConversationIds?: string[];
+  isCurrent?: () => boolean;
+  onMergeWithComplete?: () => void;
+};
+
 export function writeNativeChatInboxSnapshot(
   userId: number,
   page: ChatConversationPage,
-  options: { removedConversationIds?: string[]; isCurrent?: () => boolean } = {},
+  options: InboxWriteOptions = {},
 ): Promise<boolean> {
   const previous = pendingWrites.get(userId) || Promise.resolve(true);
   const operation = previous.catch(() => false).then(() => persistInboxSnapshot(userId, page, options));
@@ -43,7 +49,7 @@ export function writeNativeChatInboxSnapshot(
 async function persistInboxSnapshot(
   userId: number,
   page: ChatConversationPage,
-  options: { removedConversationIds?: string[]; isCurrent?: () => boolean },
+  options: InboxWriteOptions,
 ): Promise<boolean> {
   if (!isConversationPage(page) || options.isCurrent?.() === false) return false;
   const removedIds = new Set(options.removedConversationIds || []);
@@ -53,6 +59,7 @@ async function persistInboxSnapshot(
   const existing = page.has_more ? await readNativeChatInboxSnapshot(userId) : null;
   if (options.isCurrent?.() === false) return false;
   if (page.has_more && existing?.data.has_more === false) {
+    options.onMergeWithComplete?.();
     const byId = new Map<string, ChatConversationPage['items'][number]>();
     [...(existing.data.items || []), ...(page.items || [])].forEach((item) => {
       const id = String(item?.id || '').trim();

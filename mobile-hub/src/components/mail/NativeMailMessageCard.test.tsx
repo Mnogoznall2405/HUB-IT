@@ -27,3 +27,55 @@ it('keeps external image permission for the current message only', async () => {
   await view.rerender(<NativeMailMessageCard message={{ ...message, mailbox_id: 'box-b' }} tokens={tokens} />);
   expect(view.getByText('Внешние изображения скрыты для защиты приватности.')).toBeTruthy();
 });
+
+
+it('resets expanded recipient details when the mailbox changes for the same message id', async () => {
+  const tokens = getFluentTokens('light');
+  const message = { id: 'same-id', mailbox_id: 'box-a', sender_display: 'Отправитель', sender_email: 'sender@example.invalid', body_text: 'Текст', to: ['recipient@example.invalid'] };
+  const view = await render(<NativeMailMessageCard reader tokens={tokens} message={message} />);
+  await fireEvent.press(view.getByTestId('native-mail-recipient-details'));
+  expect(view.getByText('sender@example.invalid')).toBeTruthy();
+
+  await view.rerender(<NativeMailMessageCard reader tokens={tokens} message={{ ...message, mailbox_id: 'box-b' }} />);
+
+  expect(view.queryByText('sender@example.invalid')).toBeNull();
+});
+
+it('locks attachment actions during work and saves only the available subset', async () => {
+  const tokens = getFluentTokens('light');
+  const available = { id: 'available', name: 'available.pdf', content_type: 'application/pdf', size: 100 };
+  const unavailable = { id: 'unavailable', name: 'missing.pdf', content_type: 'application/pdf', size: 100, downloadable: false };
+  const message = { id: 'message-files', mailbox_id: 'box-a', body_text: 'Текст', attachments: [available, unavailable] };
+  const onOpenAttachment = jest.fn();
+  const onShareAttachment = jest.fn();
+  const onSaveAllAttachments = jest.fn();
+  const view = await render(<NativeMailMessageCard
+    tokens={tokens}
+    message={message}
+    busyAttachment="available"
+    onOpenAttachment={onOpenAttachment}
+    onShareAttachment={onShareAttachment}
+    onSaveAllAttachments={onSaveAllAttachments}
+  />);
+
+  fireEvent.press(view.getByLabelText('Сохранить все вложения'));
+  fireEvent.press(view.getByLabelText('Поделиться missing.pdf'));
+  expect(onSaveAllAttachments).not.toHaveBeenCalled();
+  expect(onShareAttachment).not.toHaveBeenCalled();
+
+  await view.rerender(<NativeMailMessageCard
+    tokens={tokens}
+    message={message}
+    onOpenAttachment={onOpenAttachment}
+    onShareAttachment={onShareAttachment}
+    onSaveAllAttachments={onSaveAllAttachments}
+  />);
+  fireEvent.press(view.getByLabelText('Поделиться missing.pdf'));
+  expect(view.getByText('Недоступно для скачивания')).toBeTruthy();
+  expect(onOpenAttachment).not.toHaveBeenCalled();
+  fireEvent.press(view.getByLabelText('Открыть pdf available.pdf'));
+  expect(onOpenAttachment).toHaveBeenCalledTimes(1);
+  fireEvent.press(view.getByLabelText('Сохранить все вложения'));
+  expect(onSaveAllAttachments).toHaveBeenCalledTimes(1);
+  expect(onSaveAllAttachments).toHaveBeenCalledWith([available]);
+});

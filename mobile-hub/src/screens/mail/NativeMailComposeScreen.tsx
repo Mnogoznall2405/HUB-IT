@@ -11,17 +11,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import {
   deleteMailDraft,
   getMailMessage,
   saveMailDraft,
-  searchMailContacts,
   sendMailMessage,
   type MailAttachment,
   type MailContact,
@@ -32,10 +33,10 @@ import { listMailboxes, type MailMailbox } from '../../api/mailMailboxesApi';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
 import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
-import { pickMailAttachments, validateMailUploadFiles } from '../../mail/nativeMailFiles';
+import { pickMailAttachments } from '../../mail/nativeMailFiles';
 import type { NativeMailComposeMode } from '../../mail/nativeMailFeature';
+import { useMailContactSuggestions } from '../../mail/useMailContactSuggestions';
 import {
-  buildNativeMailContactSuggestions,
   buildNativeMailOutgoingHtml,
   composeVariantForMode,
   draftRecipients,
@@ -47,7 +48,6 @@ import {
   splitMailRecipients,
 } from '../../mail/nativeMailModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { consumeIncomingShare } from '../../share/incomingShare';
 import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
@@ -78,12 +78,21 @@ function createSendIdempotencyKey(): string {
 }
 
 export function NativeMailComposeScreen() {
+  const { shareId } = useLocalSearchParams<{ shareId?: string | string[] }>();
+  const { user } = useAuth();
+  // A different share must never reuse a mounted editor with the previous
+  // content: the opaque id is part of the editor identity.
+  return <MailEditor key={JSON.stringify([user?.id, first(shareId)])} />;
+}
+
+function MailEditor() {
   const params = useLocalSearchParams<{
     transferId?: string | string[];
     mode?: string | string[];
     mailboxId?: string | string[];
     sourceMessageId?: string | string[];
     draftId?: string | string[];
+    shareId?: string | string[];
     to?: string | string[];
     subject?: string | string[];
   }>();
@@ -96,9 +105,14 @@ export function NativeMailComposeScreen() {
   const sourceMessageId = first(params.sourceMessageId);
   const initialDraftId = first(params.draftId);
   const initialTransferId = first(params.transferId);
+  const initialShareId = requestedMode === 'new' && !sourceMessageId && !initialDraftId && !initialTransferId
+    ? first(params.shareId)
+    : '';
+  const localSourceId = initialShareId ? `share:${initialShareId}` : sourceMessageId || initialDraftId;
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
+  const { width, fontScale } = useWindowDimensions();
   const allowed = hasPermission('mail.access');
   const currentAccessRef = useRef({ userId: user?.id, allowed, offlineMode });
   currentAccessRef.current = { userId: user?.id, allowed, offlineMode };
@@ -141,7 +155,6 @@ export function NativeMailComposeScreen() {
   const [error, setError] = useState('');
   const [draftStatus, setDraftStatus] = useState('');
   const [activeRecipient, setActiveRecipient] = useState<RecipientField>('to');
-  const [contacts, setContacts] = useState<MailContact[]>([]);
   const [initialized, setInitialized] = useState(false);
   const [richDraftRequiresWeb, setRichDraftRequiresWeb] = useState(false);
   const lastSavedFingerprintRef = useRef('');
@@ -153,9 +166,8 @@ export function NativeMailComposeScreen() {
   const [sendPending, setSendPending] = useState(false);
   const sendPendingRef = useRef(false);
   sendPendingRef.current = sendPending;
-  const incomingShareAppliedRef = useRef(false);
   const localSessionRef = useRef<ReturnType<typeof createMailComposeDraftSession> | null>(null);
-  const localPendingRef = useRef<MailComposeLocalDraft | null>(null);
+  const localPendingRef = useRef<(() => void) | null>(null);
   const preparationScopeRef = useRef<string | null>(null);
   const [localDraftStatus, setLocalDraftStatus] = useState('');
   const [offlineDrafts, setOfflineDrafts] = useState<Awaited<ReturnType<typeof listLocalMailComposeDrafts>>>([]);
@@ -164,7 +176,7 @@ export function NativeMailComposeScreen() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false; saveRequestRef.current += 1;
-      if (localSessionRef.current && localPendingRef.current) void localSessionRef.current.write(localPendingRef.current).catch(() => undefined);
+      localPendingRef.current?.();
     };
   }, []);
 
@@ -220,13 +232,16 @@ export function NativeMailComposeScreen() {
   useEffect(() => {
     const session = localSessionRef.current;
     if (!initialized || !session) return;
-    localPendingRef.current = localState;
     setLocalDraftStatus('Сохраняем на устройстве…');
     let active = true;
-    const timer = setTimeout(() => {
+    const isCurrent = () => active && mountedRef.current && localSessionRef.current === session;
+    const flush = () => {
+      if (localPendingRef.current !== flush || localSessionRef.current !== session) return;
+      // Claim the snapshot before enqueueing: inactive, background and unmount can race.
+      localPendingRef.current = null;
+      clearTimeout(timer);
       void session.write(localState).then((saved) => {
-        if (!active || !mountedRef.current) return;
-        if (localPendingRef.current === localState) localPendingRef.current = null;
+        if (!isCurrent()) return;
         // Use the durable copy for subsequent uploads, not the picker cache URI.
         // Do not change the send fingerprint underneath an active request.
         if (!saveInFlightRef.current && !sendInFlightRef.current
@@ -235,11 +250,24 @@ export function NativeMailComposeScreen() {
         }
         setLocalDraftStatus('Сохранено на устройстве');
       }).catch(() => {
-        if (active && mountedRef.current) setLocalDraftStatus('Не удалось сохранить на устройстве. Не закрывайте письмо.');
+        if (!isCurrent()) return;
+        localPendingRef.current = flush;
+        setLocalDraftStatus('Не удалось сохранить на устройстве. Не закрывайте письмо.');
       });
-    }, 350);
+    };
+    const timer = setTimeout(flush, 350);
+    localPendingRef.current = flush;
     return () => { active = false; clearTimeout(timer); };
   }, [initialized, localState, saving, sending]);
+  useEffect(() => {
+    if (!initialized || !allowed) return;
+    let active = true;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (!active || !mountedRef.current || currentAccessRef.current.userId !== user?.id || !currentAccessRef.current.allowed) return;
+      if (state === 'inactive' || state === 'background') localPendingRef.current?.();
+    });
+    return () => { active = false; subscription.remove(); };
+  }, [allowed, initialized, initialTransferId, mailboxId, user?.id]);
   const hasUnsavedText = initialized && fingerprint !== lastSavedFingerprintRef.current;
   const currentFingerprintRef = useRef(fingerprint);
   currentFingerprintRef.current = fingerprint;
@@ -289,39 +317,32 @@ export function NativeMailComposeScreen() {
   }, [bcc, cc, mailboxId, mailboxes, to]);
   const selectedMailbox = mailboxes.find((item) => String(item.id) === mailboxId);
 
-  useEffect(() => {
-    if (incomingShareAppliedRef.current || mode !== 'new') return;
-    const share = consumeIncomingShare('mail');
-    if (!share) return;
-    incomingShareAppliedRef.current = true;
-    setSubject(share.subject.slice(0, 500));
-    setBody(share.text);
-    if (share.copiedFiles?.length) {
-      try {
-        // Same limits as the attachment picker (10 files, 15 MB each, 25 MB total).
-        setFiles(validateMailUploadFiles(share.copiedFiles.map((file) => ({
-          uri: file.uri, name: file.name, mimeType: file.mimeType, size: file.size,
-        }))));
-      } catch (cause) {
-        Alert.alert('Вложения не добавлены', cause instanceof Error ? cause.message : 'Не удалось добавить файлы к письму.');
-      }
-    }
-  }, [mode]);
 
+  const preparationScope = JSON.stringify([user?.id, initialMailboxId, sourceMessageId, initialDraftId, mode, initialTransferId]);
+  const hasOpenEditor = initialized && preparationScopeRef.current === preparationScope && Boolean(localSessionRef.current);
   useEffect(() => {
     if (!allowed) {
       setLoading(false);
       return;
     }
     let cancelled = false;
+    // Connectivity is not an editor identity. Do not reload an older draft over live edits.
+    if (hasOpenEditor) {
+      localPendingRef.current?.();
+      if (!offlineMode) {
+        void listMailboxes(false).then(items => {
+          if (!cancelled) setMailboxes(items.filter(item => item.is_active !== false));
+        }).catch(() => { /* Keep the existing sender and draft while reconnecting. */ });
+      }
+      return () => { cancelled = true; };
+    }
     setInitialized(false);
-    if (localSessionRef.current && localPendingRef.current) void localSessionRef.current.write(localPendingRef.current).catch(() => undefined);
+    localPendingRef.current?.();
     localPendingRef.current = null; localSessionRef.current = null;
     if (previousTransferIdRef.current !== initialTransferId) {
       if (initialTransferId) ignoreInitialTransferRef.current = false;
       previousTransferIdRef.current = initialTransferId;
     }
-    const preparationScope = JSON.stringify([user?.id, initialMailboxId, sourceMessageId, initialDraftId, mode, initialTransferId]);
     if (preparationScopeRef.current !== null && preparationScopeRef.current !== preparationScope) {
       setTo(mode === 'new' ? recipientInputValue(splitMailRecipients(first(params.to))) : '');
       setSubject(mode === 'new' ? first(params.subject) : '');
@@ -329,14 +350,14 @@ export function NativeMailComposeScreen() {
       setQuoteHtml(''); setQuotePreview(''); setQuoteExpanded(false);
       setFiles([]); setRetainedAttachments([]); setDraftId('');
       setReplyToMessageId(''); setForwardMessageId(''); setRichDraftRequiresWeb(false);
-      setShowCopies(false); setContacts([]); setDraftStatus(''); setSendPending(false);
+      setShowCopies(false); setActiveRecipient('to'); setDraftStatus(''); setSendPending(false);
       lastSavedFingerprintRef.current = '';
       transferredTextRef.current = null;
     }
     preparationScopeRef.current = preparationScope;
     const restoreLocal = async (selectedMailbox: string, serverDraftLoaded = false) => {
       if (user?.id && selectedMailbox) {
-          const session = createMailComposeDraftSession({ userId: user.id, mailboxId: selectedMailbox, sourceId: sourceMessageId || initialDraftId, mode });
+          const session = createMailComposeDraftSession({ userId: user.id, mailboxId: selectedMailbox, sourceId: localSourceId, mode });
           const restored = await session.read();
           if (cancelled) return false;
           localSessionRef.current = session;
@@ -345,13 +366,13 @@ export function NativeMailComposeScreen() {
           setSendPending(pendingSend);
           // Локальная копия уступает: входящему share (свежее намерение) и
           // серверному черновику (авторитетный между устройствами, MB-12).
-          if (restored && !first(params.transferId) && !incomingShareAppliedRef.current && serverDraftLoaded) {
+          if (restored && !first(params.transferId) && serverDraftLoaded) {
             // Only files that were picked but never reached the server are
             // still worth restoring from the local copy.
             if (restored.files.length) setFiles(restored.files);
             return false;
           }
-          if (restored && !first(params.transferId) && !incomingShareAppliedRef.current && !serverDraftLoaded) {
+          if (restored && !first(params.transferId) && !serverDraftLoaded) {
             // Reply/forward drafts linked to a server draftId defer to it:
             // the local copy may predate edits made on another device.
             const linkedDraftId = mode !== 'draft' && !offlineMode ? String(restored.draftId || '').trim() : '';
@@ -400,6 +421,9 @@ export function NativeMailComposeScreen() {
           const restored = await restoreLocal(initialMailboxId);
           if (!cancelled) {
             if (restored) { setInitialized(true); setLocalDraftStatus('Открыт локальный черновик'); }
+            else if (initialShareId) {
+              setError('Переданные данные письма не найдены на устройстве. Повторите «Поделиться» в исходном приложении.');
+            }
             else if (mode === 'new' && !sourceMessageId && !initialDraftId) {
               setInitialized(true); setLocalDraftStatus('Новое письмо будет сохранено на устройстве');
             }
@@ -416,6 +440,11 @@ export function NativeMailComposeScreen() {
         if (cancelled) return;
         const activeMailboxes = mailboxItems.filter((item) => item.is_active !== false);
         setMailboxes(activeMailboxes);
+        if (initialShareId && initialMailboxId
+          && !activeMailboxes.some((item) => String(item.id) === initialMailboxId)) {
+          if (!cancelled) setError('Ящик, с которого подготовлено письмо, недоступен. Проверьте настройки почты.');
+          return;
+        }
         const selectedMailbox = initialMailboxId
           || String(source?.mailbox_id || '')
           || String(activeMailboxes.find((item) => item.is_primary)?.id || activeMailboxes[0]?.id || '');
@@ -430,8 +459,12 @@ export function NativeMailComposeScreen() {
           if (transferred === null) throw new Error('Не удалось перенести быстрый ответ. Вернитесь к письму и повторите.');
           if (transferred !== null) { transferredTextRef.current = { userId: user.id, transferId: first(params.transferId), text: transferred }; setBody(transferred); }
         }
-        await restoreLocal(selectedMailbox, mode === 'draft' && Boolean(source));
+        const restoredLocal = await restoreLocal(selectedMailbox, mode === 'draft' && Boolean(source));
         if (cancelled) return;
+        if (initialShareId && !restoredLocal) {
+          setError('Переданные данные письма не найдены на устройстве. Повторите «Поделиться» в исходном приложении.');
+          return;
+        }
         queueMicrotask(() => {
           if (cancelled) return;
           setInitialized(true);
@@ -450,7 +483,7 @@ export function NativeMailComposeScreen() {
       }
     })();
     return () => { cancelled = true; };
-  }, [allowed, initialDraftId, initialMailboxId, initialTransferId, sourceMessageId, mode, user?.id, offlineMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [allowed, initialDraftId, initialMailboxId, initialTransferId, initialShareId, sourceMessageId, mode, user?.id, offlineMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const applyServerDraftSource = useCallback((source: MailMessageDetail) => {
     setRichDraftRequiresWeb(mailDraftNeedsRichEditor(source.body_html));
@@ -628,24 +661,10 @@ export function NativeMailComposeScreen() {
     return () => clearTimeout(timer);
   }, [files.length, hasUnsavedChanges, initialized, offlineMode, richDraftRequiresWeb, richEditing, richReady, saveDraft, saving, sendPending, sendFingerprint, sending]);
 
-  useEffect(() => {
-    const current = activeRecipient === 'to' ? to : activeRecipient === 'cc' ? cc : bcc;
-    const term = current.split(/[;,\n]/).pop()?.trim() || '';
-    if (term.length < 2) {
-      setContacts([]);
-      return;
-    }
-    setContacts(buildNativeMailContactSuggestions(term));
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      void searchMailContacts(term, mailboxId).then((items) => {
-        if (!cancelled) setContacts(buildNativeMailContactSuggestions(term, items));
-      }).catch(() => {
-        if (!cancelled) setContacts(buildNativeMailContactSuggestions(term));
-      });
-    }, 280);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [activeRecipient, bcc, cc, mailboxId, to]);
+  const contacts = useMailContactSuggestions(
+    activeRecipient === 'to' ? to : !showCopies ? '' : activeRecipient === 'cc' ? cc : bcc,
+    mailboxId, allowed && hasOpenEditor ? Number(user?.id || 0) : 0, offlineMode, hasPermission('address_book.read'),
+  );
 
   const addContact = useCallback((contact: MailContact) => {
     const email = String(contact.email || contact.value || '').trim();
@@ -658,7 +677,6 @@ export function NativeMailComposeScreen() {
     if (activeRecipient === 'to') setTo(update);
     else if (activeRecipient === 'cc') setCc(update);
     else setBcc(update);
-    setContacts([]);
   }, [activeRecipient]);
 
   const discardLocalDraftAndClose = useCallback(async () => {
@@ -691,7 +709,8 @@ export function NativeMailComposeScreen() {
     // cross-mailbox update or a rejection.
     if (draftId) setDraftId('');
     if (!user?.id || !nextMailboxId) return;
-    const next = createMailComposeDraftSession({ userId: user.id, mailboxId: nextMailboxId, sourceId: sourceMessageId || initialDraftId, mode });
+    const next = createMailComposeDraftSession({ userId: user.id, mailboxId: nextMailboxId, sourceId: localSourceId, mode });
+    localPendingRef.current = null;
     localSessionRef.current = next;
     // The local draft is keyed by mailbox — re-save the current editor state
     // under the new mailbox and drop the stale record so reopening this
@@ -705,7 +724,7 @@ export function NativeMailComposeScreen() {
         if (localSessionRef.current === next) localSessionRef.current = previous;
         if (mountedRef.current) setError('Локальный черновик не перенесён на новый ящик. Проверьте список черновиков.');
       });
-  }, [draftId, initialDraftId, localState, mailboxId, mode, sourceMessageId, user?.id]);
+  }, [draftId, localSourceId, localState, mailboxId, mode, user?.id]);
 
   const saveLocalAndClose = useCallback(async () => {
     if (!checkCurrentEditor() || saveInFlightRef.current || sendInFlightRef.current || !initialized) return;
@@ -870,6 +889,7 @@ export function NativeMailComposeScreen() {
           setUploadProgress(total > 0 ? Math.min(1, Number(event.loaded || 0) / total) : null);
         },
       });
+      if (localSessionRef.current === localSession) localPendingRef.current = null;
       await localSession.completeSend(sendKey).catch(() => undefined);
       if (user?.id) void acknowledgeMailComposeTransfer(first(params.transferId), user.id).catch(() => undefined);
       await localSession?.clear().catch(() => undefined);
@@ -917,7 +937,7 @@ export function NativeMailComposeScreen() {
     return <AccountScreenScaffold title="Письмо" tokens={tokens} onBack={() => goBackOrReplace('/(shell)/mail')}><AccountSectionCard tokens={tokens} title="Нет доступа" description="Для почты нужно право mail.access.">{null}</AccountSectionCard></AccountScreenScaffold>;
   }
 
-  if (offlineMode && !initialMailboxId) {
+  if (offlineMode && !initialMailboxId && !hasOpenEditor) {
     return <AccountScreenScaffold title="Локальные черновики" tokens={tokens} onBack={attemptClose}>
       {loading ? <ActivityIndicator color={tokens.primary} /> : <AccountSectionCard tokens={tokens}
         title="Сохранено на устройстве" description="Выберите письмо, чтобы продолжить редактирование без подключения.">
@@ -925,9 +945,13 @@ export function NativeMailComposeScreen() {
         {!error && offlineDrafts.length === 0 ? <Text style={{ color: tokens.textSecondary }}>Локальных черновиков пока нет.</Text> : null}
         {offlineDrafts.map((draft) => <Pressable key={JSON.stringify([draft.mailboxId, draft.sourceId, draft.mode])}
           accessibilityRole="button" style={{ padding: 12, minHeight: 56 }}
-          onPress={() => router.setParams({ mailboxId: draft.mailboxId, mode: draft.mode,
-            sourceMessageId: draft.mode === 'draft' ? undefined : draft.sourceId,
-            draftId: draft.mode === 'draft' ? draft.sourceId : undefined, transferId: undefined })}>
+          onPress={() => {
+            const shareDraft = draft.mode === 'new' && draft.sourceId.startsWith('share:');
+            router.setParams({ mailboxId: draft.mailboxId, mode: draft.mode,
+              sourceMessageId: shareDraft || draft.mode === 'draft' ? undefined : draft.sourceId,
+              draftId: draft.mode === 'draft' ? draft.sourceId : undefined, transferId: undefined,
+              shareId: shareDraft ? draft.sourceId.slice(6) : undefined });
+          }}>
           <Text style={{ color: tokens.textPrimary, fontSize: 16 }}>{draft.subject || 'Без темы'}</Text>
           <Text style={{ color: tokens.textSecondary }}>{composeTitle(draft.mode as NativeMailComposeMode)}</Text>
         </Pressable>)}
@@ -954,11 +978,42 @@ export function NativeMailComposeScreen() {
           title="Форматированный черновик защищён"
           description="Этот черновик содержит HTML и встроенное оформление. Редактирование временно недоступно, чтобы приложение не повредило содержимое."
         >{null}</AccountSectionCard>
-        {localDraftStatus ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>{localDraftStatus}</Text> : null}
+        {localDraftStatus ? <Text accessibilityLiveRegion="polite" style={{ color: localDraftStatus.includes('Не удалось') ? tokens.error : tokens.textSecondary }}>{localDraftStatus}</Text> : null}
         {bodyHtml ? <NativeMailHtmlBody bodyHtml={bodyHtml} plainText={body} attachments={retainedAttachments} tokens={tokens} /> : null}
       </AccountScreenScaffold>
     );
   }
+
+  const ccCount = splitMailRecipients(cc).length;
+  const bccCount = splitMailRecipients(bcc).length;
+  const copySummary = [ccCount ? `Копия: ${ccCount}` : '', bccCount ? `Скрытая копия: ${bccCount}` : ''].filter(Boolean).join(' · ');
+  const copyVisibleLabel = showCopies
+    ? 'Скрыть копии'
+    : !copySummary
+      ? 'Копия и скрытая копия'
+      : width / fontScale < 260
+        ? copySummary.replace(' · ', '\n').replace(/: /g, ':\u00a0')
+        : copySummary;
+  const suggestions = contacts.length ? (
+    <View style={[styles.suggestions, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
+      {contacts.map((contact, index) => {
+        const email = String(contact.email || contact.value || '');
+        const label = String(contact.display || contact.name || email);
+        return <Pressable key={`${email}:${index}`} disabled={sending || saving} testID={`native-mail-contact-suggestion-${index}`} accessibilityRole="button" accessibilityLabel={label.includes(email) ? label : `${label}, ${email}`} onPress={() => addContact(contact)} style={styles.suggestion}><MaterialCommunityIcons name="account-outline" size={19} color={tokens.iconMuted} /><View style={styles.suggestionText}><Text numberOfLines={1} style={[styles.suggestionName, { color: tokens.textPrimary }]}>{label}</Text>{label !== email ? <Text numberOfLines={2} style={[styles.suggestionEmail, { color: tokens.textSecondary }]}>{email}</Text> : null}</View></Pressable>;
+      })}
+    </View>
+  ) : null;
+  const visibleDraftStatus = sending
+    ? (uploadProgress === null ? 'Отправляем…' : `Загрузка ${Math.round(uploadProgress * 100)}%`)
+    : saving
+      ? 'Сохраняем…'
+      : files.length && draftStatus === 'Черновик сохранён'
+        ? 'Текст сохранён. Новые вложения ещё не сохранены.'
+        : files.length && !hasUnsavedText && !draftStatus
+          ? 'Новые вложения ещё не сохранены.'
+          : offlineMode
+            ? (draftStatus.includes('Не удалось') ? draftStatus : '')
+            : draftStatus || 'Черновик сохраняется автоматически';
 
   return (
     <AccountScreenScaffold
@@ -967,7 +1022,7 @@ export function NativeMailComposeScreen() {
       onBack={attemptClose}
       rightAction={(
         <View style={styles.headerActions}>
-          <Pressable testID="native-mail-add-files" disabled={loading || sending || saving || offlineMode} onPress={() => { void pickFiles(); }} accessibilityRole="button" accessibilityLabel="Добавить вложения" style={styles.headerAction}><MaterialCommunityIcons name="paperclip-plus" size={22} color={tokens.primary} /></Pressable>
+          <Pressable testID="native-mail-add-files" disabled={loading || sending || saving || offlineMode} onPress={() => { void pickFiles(); }} accessibilityRole="button" accessibilityLabel="Добавить вложения" accessibilityState={{ disabled: loading || sending || saving || offlineMode }} style={[styles.headerAction, { opacity: loading || sending || saving || offlineMode ? 0.45 : 1 }]}><MaterialCommunityIcons name="paperclip-plus" size={22} color={tokens.primary} /></Pressable>
           <Pressable testID="native-mail-compose-more" accessibilityRole="button" accessibilityLabel="Действия с черновиком" accessibilityState={{ expanded: moreOpen }} onPress={() => setMoreOpen(!moreOpen)} style={styles.headerAction}><MaterialCommunityIcons name="dots-horizontal" size={23} color={tokens.iconMuted} /></Pressable>
           <Pressable testID="native-mail-send" onPress={() => { void send(); }} disabled={sending || saving || offlineMode || loading || (richEditing && !richReady)} accessibilityRole="button" accessibilityLabel="Отправить письмо" accessibilityState={{ disabled: sending || saving || offlineMode || loading || (richEditing && !richReady), busy: sending }} style={[styles.headerAction, { opacity: sending || saving || offlineMode || loading || (richEditing && !richReady) ? 0.5 : 1 }]}>
             {sending ? <ActivityIndicator size="small" color={tokens.primary} /> : <MaterialCommunityIcons name="send" size={23} color={tokens.primary} />}
@@ -994,8 +1049,8 @@ export function NativeMailComposeScreen() {
             }}><Text style={{ color: tokens.primary }}>Сохранить как черновик</Text></Pressable>
           </View> : null}
           {hasExternalRecipients ? <Text accessibilityLiveRegion="polite" style={[styles.externalNotice, { color: tokens.primary }]}>В письме есть внешние получатели. Проверьте адреса перед отправкой.</Text> : null}
-          <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>{localDraftStatus}</Text>
-          <Text accessibilityLiveRegion="polite" style={[styles.draftStatus, { color: draftStatus.includes('Не удалось') ? tokens.error : tokens.textSecondary }]}>{sending ? (uploadProgress === null ? 'Отправляем…' : `Загрузка ${Math.round(uploadProgress * 100)}%`) : saving ? 'Сохраняем…' : files.length && draftStatus === 'Черновик сохранён' ? 'Текст сохранён. Новые вложения ещё не сохранены.' : files.length && !hasUnsavedText && !draftStatus ? 'Новые вложения ещё не сохранены.' : draftStatus || 'Черновик сохраняется автоматически'}</Text>
+          {localDraftStatus ? <Text accessibilityLiveRegion="polite" style={{ color: localDraftStatus.includes('Не удалось') ? tokens.error : tokens.textSecondary }}>{localDraftStatus}</Text> : null}
+          {visibleDraftStatus ? <Text accessibilityLiveRegion="polite" style={[styles.draftStatus, { color: visibleDraftStatus.includes('Не удалось') ? tokens.error : tokens.textSecondary }]}>{visibleDraftStatus}</Text> : null}
           {moreOpen ? <View style={styles.footerActions}>
             <Pressable testID="native-mail-save-draft" disabled={saving || sending || sendPending || offlineMode || loading || (richEditing && !richReady)} accessibilityRole="button" onPress={() => { void saveDraft({ includeFiles: true }); }} style={[styles.secondaryButton, { borderColor: tokens.border, opacity: saving || sending || sendPending || offlineMode || loading || (richEditing && !richReady) ? 0.5 : 1 }]}><MaterialCommunityIcons name="content-save-outline" size={20} color={tokens.primary} /><Text style={[styles.secondaryText, { color: tokens.primary }]}>Сохранить</Text></Pressable>
           </View> : null}
@@ -1029,23 +1084,17 @@ export function NativeMailComposeScreen() {
               ) : null}
             </View>
           ) : null}
-          <RecipientInput disabled={sending || saving} label="Кому" value={to} tokens={tokens} testID="native-mail-to" onFocus={() => setActiveRecipient('to')} onChangeText={setTo} rightAction={<Pressable accessibilityRole="button" accessibilityLabel={showCopies ? 'Скрыть копии' : 'Добавить копию'} accessibilityState={{ expanded: showCopies }} onPress={() => setShowCopies((value) => !value)} style={styles.inlineAction}><MaterialCommunityIcons name={showCopies ? 'chevron-up' : 'chevron-down'} size={22} color={tokens.primary} /></Pressable>} />
+          <RecipientInput disabled={sending || saving} label="Кому" value={to} tokens={tokens} testID="native-mail-to" onFocus={() => setActiveRecipient('to')} onChangeText={setTo} rightAction={<Pressable accessibilityRole="button" accessibilityLabel={showCopies ? 'Скрыть копии' : copySummary ? `Показать копии. ${copySummary}` : 'Добавить копию'} accessibilityState={{ expanded: showCopies }} onPress={() => setShowCopies((value) => !value)} style={styles.copyToggle}><Text style={[styles.copyLabel, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>{copyVisibleLabel}</Text><MaterialCommunityIcons name={showCopies ? 'chevron-up' : 'chevron-down'} size={22} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} /></Pressable>} />
+          {activeRecipient === 'to' ? suggestions : null}
           {showCopies ? (
             <>
               <RecipientInput disabled={sending || saving} label="Копия" value={cc} tokens={tokens} onFocus={() => setActiveRecipient('cc')} onChangeText={setCc} />
+              {activeRecipient === 'cc' ? suggestions : null}
               <RecipientInput disabled={sending || saving} label="Скрытая копия" value={bcc} tokens={tokens} onFocus={() => setActiveRecipient('bcc')} onChangeText={setBcc} />
+              {activeRecipient === 'bcc' ? suggestions : null}
             </>
           ) : null}
-          {contacts.length ? (
-            <View style={[styles.suggestions, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-              {contacts.map((contact, index) => {
-                const email = String(contact.email || contact.value || '');
-                const label = String(contact.display || contact.name || email);
-                return <Pressable key={`${email}:${index}`} disabled={sending || saving} testID={`native-mail-contact-suggestion-${index}`} accessibilityRole="button" accessibilityLabel={label} onPress={() => addContact(contact)} style={styles.suggestion}><MaterialCommunityIcons name="account-outline" size={19} color={tokens.iconMuted} /><View style={styles.suggestionText}><Text numberOfLines={1} style={[styles.suggestionName, { color: tokens.textPrimary }]}>{label}</Text><Text numberOfLines={1} style={[styles.suggestionEmail, { color: tokens.textSecondary }]}>{email}</Text></View></Pressable>;
-              })}
-            </View>
-          ) : null}
-          <ComposeField disabled={sending || saving || loading || offlineMode} label="Тема" value={subject} tokens={tokens} testID="native-mail-subject" onChangeText={setSubject} rightAction={<Pressable accessibilityRole="button" accessibilityLabel="Добавить вложения" disabled={sending || saving || loading || offlineMode} onPress={() => { void pickFiles(); }} style={styles.inlineAction}><MaterialCommunityIcons name="paperclip" size={21} color={tokens.iconMuted} /></Pressable>} />
+          <ComposeField disabled={sending || saving || loading} label="Тема" value={subject} tokens={tokens} testID="native-mail-subject" onChangeText={setSubject} />
           <View style={styles.fieldBlock}>
             <View style={styles.labelRow}>
               <Text style={[styles.label, { color: tokens.textSecondary }]}>{quoteHtml ? 'Текст ответа' : 'Текст письма'}</Text>
@@ -1129,9 +1178,9 @@ export function NativeMailComposeScreen() {
   );
 }
 
-function ComposeField({ disabled = false, label, value, tokens, testID, rightAction, onChangeText }: { disabled?: boolean; label: string; value: string; tokens: FluentTokens; testID?: string; rightAction?: React.ReactNode; onChangeText: (value: string) => void }) {
+function ComposeField({ disabled = false, label, value, tokens, testID, onChangeText }: { disabled?: boolean; label: string; value: string; tokens: FluentTokens; testID?: string; onChangeText: (value: string) => void }) {
   return <View style={styles.fieldBlock}>
-    <View style={styles.labelRow}><Text style={[styles.label, { color: tokens.textSecondary }]}>{label}</Text>{rightAction}</View>
+    <View style={styles.labelRow}><Text style={[styles.label, { color: tokens.textSecondary, flexShrink: 1 }]}>{label}</Text></View>
     <TextInput editable={!disabled} testID={testID} value={value} onChangeText={onChangeText} accessibilityLabel={label} style={[styles.input, { borderBottomColor: tokens.borderSoft, color: tokens.textPrimary }]} />
   </View>;
 }
@@ -1152,12 +1201,14 @@ const styles = StyleSheet.create({
   fieldBlock: { marginBottom: 4 },
   labelRow: { minHeight: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   label: { marginBottom: 5, fontSize: 12, fontWeight: '800' },
-  inlineAction: { minHeight: 44, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center' },
+  inlineAction: { minWidth: 44, minHeight: 44, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center' },
+  copyToggle: { minHeight: 44, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexShrink: 1 },
+  copyLabel: { flexShrink: 1, fontSize: 13, lineHeight: 18, fontWeight: '600' },
   inlineActionText: { fontSize: 12, fontWeight: '800' },
   // Поля письма — как в Яндекс Почте: плоская строка с нижней волосной
   // линией вместо карточки с рамкой; тело вообще без обводки.
-  input: { minHeight: 46, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 2, fontSize: 15 },
-  bodyInput: { minHeight: 220, paddingHorizontal: 2, paddingVertical: 8, fontSize: 15, lineHeight: 22 },
+  input: { minHeight: 46, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 2, fontSize: 16 },
+  bodyInput: { minHeight: 220, paddingHorizontal: 2, paddingVertical: 8, fontSize: 16, lineHeight: 22 },
   fieldLine: { minHeight: 50, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 2, flexDirection: 'row', alignItems: 'center', gap: 8 },
   fieldLineText: { flex: 1, minWidth: 0 },
   fieldLineTitle: { fontSize: 15, fontWeight: '700' },
@@ -1173,11 +1224,11 @@ const styles = StyleSheet.create({
   quoteTitle: { fontSize: 13, lineHeight: 18, fontWeight: '800' },
   quoteHint: { marginTop: 1, fontSize: 12, lineHeight: 18 },
   quotePreview: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13, lineHeight: 20 },
-  suggestions: { marginTop: -8, marginBottom: 12, borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
+  suggestions: { marginTop: 4, marginBottom: 12, borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
   suggestion: { minHeight: 52, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 9 },
   suggestionText: { flex: 1, minWidth: 0 },
-  suggestionName: { fontSize: 13, fontWeight: '800' },
-  suggestionEmail: { marginTop: 1, fontSize: 11 },
+  suggestionName: { fontSize: 14, lineHeight: 19, fontWeight: '800' },
+  suggestionEmail: { marginTop: 1, fontSize: 13, lineHeight: 18 },
   attachmentPanel: { borderWidth: 1, borderRadius: 14, padding: 12 },
   attachmentHeader: { minHeight: 46, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   attachmentTitle: { fontSize: 14, fontWeight: '900' },

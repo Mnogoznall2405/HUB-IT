@@ -1,7 +1,16 @@
 import { useReducedMotion } from '../../../src/accessibility/useReducedMotion';
+import { useAppFluentTokens } from '../../../src/theme/fluentTokens';
 import { Stack } from 'expo-router';
 
 export default function TasksLayout() {
   const reduceMotion = useReducedMotion();
-  return <Stack screenOptions={{ animation: reduceMotion ? 'none' : 'slide_from_right', headerShown: false }} />;
+  const tokens = useAppFluentTokens();
+  return (
+    <Stack screenOptions={{
+      animation: reduceMotion ? 'none' : 'slide_from_right',
+      headerShown: false,
+      statusBarStyle: tokens.scheme === 'dark' ? 'light' : 'dark',
+      contentStyle: { backgroundColor: tokens.pageBg },
+    }} />
+  );
 }

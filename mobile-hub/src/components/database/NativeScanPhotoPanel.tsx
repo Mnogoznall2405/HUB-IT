@@ -1,7 +1,14 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { Image } from 'expo-image';
 import { memo, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import type { FluentTokens } from '../../theme/fluentTokens';
 
 const SHUTTER_GREEN = '#2e7d32';
@@ -38,6 +45,9 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
   uploaded,
   pending,
   failed,
+  saving = 0,
+  lastError = '',
+  offline = false,
   capturing,
   onCapture,
   onRetry,
@@ -62,6 +72,11 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
   uploaded: number;
   pending: number;
   failed: number;
+  /** Снимки пишутся на устройство: ещё не в очереди отправки. */
+  saving?: number;
+  /** Текст последней ошибки по этой технике (диск или сервер). */
+  lastError?: string;
+  offline?: boolean;
   capturing: boolean;
   onCapture: () => void;
   onRetry: () => void;
@@ -83,6 +98,8 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
   onSendDiagnostics?: () => void;
   onBatterySettings?: () => void;
 }) {
+  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const narrow = windowWidth / (fontScale || 1) < 340;
   const hasTarget = Boolean(invNo);
   // Возраст проверки обновляется сам, пока панель на экране.
   const [now, setNow] = useState(() => Date.now());
@@ -139,12 +156,12 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
           <Pressable
             testID="native-scan-photo-accept"
             accessibilityRole="button"
-            accessibilityLabel="Отправить кадр"
+            accessibilityLabel={offline ? 'Сохранить кадр на устройство' : 'Отправить кадр'}
             disabled={preview.busy}
             onPress={onPreviewAccept}
             style={[styles.accept, { opacity: preview.busy ? 0.6 : 1 }]}
           >
-            <Text style={styles.acceptText}>Отправить</Text>
+            <Text style={styles.acceptText}>{offline ? 'Сохранить' : 'Отправить'}</Text>
           </Pressable>
         </View>
       </View>
@@ -155,12 +172,12 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
       testID="native-scan-photo-panel"
       style={[styles.root, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderStrong }]}
     >
-      <View style={styles.header}>
-        <View style={styles.titleBlock}>
+      <View style={[styles.header, narrow ? styles.headerNarrow : null]}>
+        <View style={[styles.titleBlock, narrow ? styles.titleBlockNarrow : null]}>
           <Text numberOfLines={1} style={[styles.title, { color: tokens.textPrimary }]}>
             {hasTarget ? title : 'Быстрые фото'}
           </Text>
-          <Text numberOfLines={1} style={[styles.subtitle, { color: tokens.textSecondary }]}>
+          <Text style={[styles.subtitle, { color: tokens.textSecondary }]}>
             {hasTarget ? `Инв. № ${invNo}` : 'Наведите камеру на QR техники, затем снимайте'}
           </Text>
         </View>
@@ -178,13 +195,20 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
       <View style={styles.body}>
         <View style={styles.counters}>
           <Text testID="native-scan-photo-uploaded" style={[styles.counter, { color: tokens.textPrimary }]}>
-            {`Загружено: ${uploaded}`}
+            {`Отправлено: ${uploaded}`}
           </Text>
-          {pending > 0 ? (
+          {saving > 0 ? (
             <View style={styles.pendingRow}>
               <ActivityIndicator size="small" color={tokens.primary} />
-              <Text testID="native-scan-photo-pending" style={[styles.counterSmall, { color: tokens.textSecondary }]}>
-                {`Отправляется: ${pending}`}
+              <Text testID="native-scan-photo-saving" style={[styles.counterSmall, { color: tokens.textSecondary }]}>
+                Сохраняем…
+              </Text>
+            </View>
+          ) : pending > 0 ? (
+            <View style={styles.pendingRow}>
+              {offline ? null : <ActivityIndicator size="small" color={tokens.primary} />}
+              <Text testID="native-scan-photo-pending" accessibilityLiveRegion="polite" style={[styles.counterSmall, styles.pendingText, { color: tokens.textSecondary }]}>
+                {offline ? `Ждут сети: ${pending}` : `Отправляется: ${pending}`}
               </Text>
             </View>
           ) : null}
@@ -198,7 +222,7 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
                 accessibilityRole="button"
                 accessibilityLabel="Повторить отправку фото"
                 onPress={onRetry}
-                hitSlop={8}
+                style={styles.linkAction}
               >
                 <Text style={[styles.link, { color: tokens.primary }]}>Повторить</Text>
               </Pressable>
@@ -207,11 +231,16 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
                 accessibilityRole="button"
                 accessibilityLabel="Отбросить неотправленные фото"
                 onPress={onDiscardFailed}
-                hitSlop={8}
+                style={styles.linkAction}
               >
                 <Text style={[styles.link, { color: tokens.textSecondary }]}>Отбросить</Text>
               </Pressable>
             </View>
+          ) : null}
+          {failed > 0 && lastError ? (
+            <Text testID="native-scan-photo-error" style={[styles.counterSmall, { color: tokens.error }]}>
+              {lastError}
+            </Text>
           ) : null}
         </View>
 
@@ -231,12 +260,11 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
         </Pressable>
       </View>
       {link && linkText ? (
-        <View style={styles.linkRow} testID="native-scan-photo-link">
+        <View style={[styles.linkRow, narrow ? styles.linkRowNarrow : null]} testID="native-scan-photo-link">
           <View style={[styles.linkDot, { backgroundColor: linkText.bad ? tokens.error : SHUTTER_GREEN }]} />
           <Text
             testID="native-scan-photo-link-text"
-            numberOfLines={1}
-            style={[styles.counterSmall, styles.linkText, { color: linkText.bad ? tokens.error : tokens.textSecondary }]}
+            style={[styles.counterSmall, narrow ? styles.titleBlockNarrow : styles.linkText, { color: linkText.bad ? tokens.error : tokens.textSecondary }]}
           >
             {linkText.text}
           </Text>
@@ -247,7 +275,7 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
               accessibilityLabel="Проверить связь с сервером"
               disabled={link.checking}
               onPress={onCheckLink}
-              hitSlop={8}
+              style={styles.linkAction}
             >
               <Text style={[styles.link, { color: tokens.primary }]}>{link.checking ? 'Проверяем…' : 'Проверить связь'}</Text>
             </Pressable>
@@ -260,7 +288,7 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
           accessibilityRole="button"
           accessibilityLabel="Разрешить приложению работать в фоне"
           onPress={onBatterySettings}
-          hitSlop={8}
+          style={styles.linkAction}
         >
           <Text style={[styles.link, { color: tokens.primary }]}>
             Связь пропадает в фоне — разрешить HUB-IT работать без ограничений батареи
@@ -273,7 +301,7 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
           accessibilityRole="button"
           accessibilityLabel="Отправить диагностику"
           onPress={onSendDiagnostics}
-          hitSlop={8}
+          style={styles.linkAction}
         >
           <Text style={[styles.link, { color: tokens.textSecondary }]}>Отправить диагностику</Text>
         </Pressable>
@@ -285,7 +313,7 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
           accessibilityLabel="Снимать обычной камерой телефона"
           accessibilityState={{ checked: captureMode === 'system' }}
           onPress={onToggleCaptureMode}
-          hitSlop={8}
+          style={styles.linkAction}
         >
           <Text style={[styles.link, { color: tokens.textSecondary }]}>
             {captureMode === 'system' ? 'Снимок: обычная камера телефона' : 'Снимок: камера сканера QR'}
@@ -299,10 +327,12 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
           accessibilityLabel="Показывать кадр перед отправкой"
           accessibilityState={{ checked: previewEnabled }}
           onPress={onTogglePreview}
-          hitSlop={8}
+          style={styles.linkAction}
         >
           <Text style={[styles.link, { color: tokens.textSecondary }]}>
-            {previewEnabled ? 'Кадр перед отправкой: показывать' : 'Кадр перед отправкой: сразу отправлять'}
+            {offline
+              ? (previewEnabled ? 'Проверять кадр перед сохранением: да' : 'Сразу сохранять на устройстве')
+              : (previewEnabled ? 'Кадр перед отправкой: показывать' : 'Кадр перед отправкой: сразу отправлять')}
           </Text>
         </Pressable>
       ) : null}
@@ -313,24 +343,29 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
 const styles = StyleSheet.create({
   root: { marginHorizontal: 12, marginBottom: 12, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, padding: 12, gap: 10 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  headerNarrow: { flexDirection: 'column', alignItems: 'stretch' },
   titleBlock: { flex: 1, minWidth: 0 },
+  titleBlockNarrow: { flex: 0, flexGrow: 0 },
   title: { fontSize: 15, fontWeight: '900' },
   subtitle: { fontSize: 12, lineHeight: 17, fontWeight: '600' },
-  exit: { minHeight: 40, borderRadius: 12, borderWidth: 1, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
+  exit: { minHeight: 44, borderRadius: 12, borderWidth: 1, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
   exitText: { fontSize: 13, fontWeight: '800' },
   body: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   counters: { flex: 1, gap: 4 },
   counter: { fontSize: 17, fontWeight: '900' },
   counterSmall: { fontSize: 12, fontWeight: '700' },
+  pendingText: { flexShrink: 1, minWidth: 0 },
   pendingRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   failedRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
   link: { fontSize: 12, fontWeight: '800', textDecorationLine: 'underline' },
+  linkAction: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
   linkRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  linkRowNarrow: { flexDirection: 'column', alignItems: 'stretch' },
   linkDot: { width: 8, height: 8, borderRadius: 4 },
   linkText: { flex: 1, minWidth: 0 },
   previewFrame: { height: 180, borderRadius: 12, overflow: 'hidden', backgroundColor: '#000' },
   previewImage: { width: '100%', height: '100%' },
-  previewActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  previewActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
   previewSpacer: { flex: 1 },
   roundButton: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   accept: { minHeight: 44, borderRadius: 12, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: SHUTTER_GREEN },

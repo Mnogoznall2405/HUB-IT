@@ -1,13 +1,15 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   FlatList,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
+import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import type {
   Warehouse1CBalance,
   Warehouse1CCatalogItem,
@@ -15,7 +17,6 @@ import type {
 } from '../../api/warehouse1cApi';
 import { isWarehouse1CListIncomplete } from '../../api/warehouse1cApi';
 import type { FluentTokens } from '../../theme/fluentTokens';
-import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { NativeWarehouse1CBalanceCard } from './NativeWarehouse1CCards';
 import { NativeWarehouse1CActiveChip } from './NativeWarehouse1CFilterRow';
 import { NativeWarehouse1CFilterSheet } from './NativeWarehouse1CFilterSheet';
@@ -88,12 +89,26 @@ export function NativeWarehouse1CBalancesPanel({
   onOpenMovements: (item: Warehouse1CBalance) => void;
 }) {
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const navInset = useNativeBottomNavInset();
+  const { width, fontScale } = useWindowDimensions();
+  const listRef = useRef<FlatList<Warehouse1CBalance>>(null);
+  const panelRef = useRef<View>(null);
+  const scrollOffset = useRef(0);
+  const reduceMotion = useReducedMotion();
   const filterCount = Number(Boolean(nomenclature)) + Number(Boolean(warehouse));
+  const compactSearch = width < 360 || fontScale > 1.1;
+
+  function revealDetails(rowBottom: number) {
+    panelRef.current?.measureInWindow((_x, y, _width, height) => {
+      const overlap = rowBottom - (y + height);
+      if (overlap > 0) {
+        listRef.current?.scrollToOffset({ offset: scrollOffset.current + overlap, animated: !reduceMotion });
+      }
+    });
+  }
 
   return (
-    <View style={styles.root}>
-      <View style={styles.fixedHeader}>
+    <View ref={panelRef} collapsable={false} style={styles.root}>
+      <View style={styles.header}>
         {offline ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Требуется сеть: остатки 1С не сохраняются на устройстве.</Text> : null}
         {error ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{error}</Text> : null}
         <View style={styles.toolbar}>
@@ -104,9 +119,10 @@ export function NativeWarehouse1CBalancesPanel({
               value={queryDraft}
               onChangeText={onQueryDraft}
               editable={!offline}
-              placeholder="Артикул или название"
+              placeholder={compactSearch ? 'Поиск' : 'Артикул или название'}
               placeholderTextColor={tokens.textTertiary}
               accessibilityLabel="Текстовый поиск по остаткам 1С"
+              accessibilityHint="Введите артикул или название"
               returnKeyType="search"
               onSubmitEditing={onSearch}
               style={[styles.searchInput, { color: tokens.textPrimary }]}
@@ -128,7 +144,7 @@ export function NativeWarehouse1CBalancesPanel({
               pressed && styles.pressed,
             ]}
           >
-            <MaterialCommunityIcons name="filter-variant" size={22} color={tokens.primary} />
+            <MaterialCommunityIcons name="filter-variant" size={22} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} />
             {filterCount ? (
               <View style={[styles.filterBadge, { backgroundColor: tokens.primary }]}>
                 <Text style={styles.filterBadgeText}>{filterCount}</Text>
@@ -150,43 +166,10 @@ export function NativeWarehouse1CBalancesPanel({
             <MaterialCommunityIcons name="arrow-right" size={20} color="#fff" />
           </Pressable>
         </View>
-        {nomenclature || warehouse ? (
-          <View style={styles.chips}>
-            {nomenclature ? (
-              <NativeWarehouse1CActiveChip
-                testID="native-warehouse-1c-balance-chip-nomenclature"
-                label="Позиция"
-                value={nomenclature.name || nomenclature.ref}
-                tokens={tokens}
-                onClear={onClearNomenclature}
-              />
-            ) : null}
-            {warehouse ? (
-              <NativeWarehouse1CActiveChip
-                testID="native-warehouse-1c-balance-chip-warehouse"
-                label="Склад"
-                value={warehouse.name || warehouse.ref}
-                tokens={tokens}
-                onClear={onClearWarehouse}
-              />
-            ) : null}
-          </View>
-        ) : null}
         <Warehouse1cMetaNotice meta={meta} entityLabel="Остатки" tokens={tokens} />
-        {searched && !loading ? <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>Найдено: {items.length}{meta?.total != null ? ` из ${meta.total}` : ''}</Text> : null}
-        {loading && items.length === 0 ? (
-          <View style={styles.loading}>
-            <SkeletonCards tokens={tokens} count={3} />
-            <Text style={[styles.hint, { color: tokens.textSecondary }]}>Запрашиваем остатки в 1С…</Text>
-          </View>
-        ) : null}
-        {!loading && error && items.length === 0 && searched ? (
-          <Pressable testID="native-warehouse-1c-balances-retry" disabled={offline} onPress={onRefresh} accessibilityRole="button" style={[styles.primaryAction, { backgroundColor: tokens.primary, opacity: offline ? 0.5 : 1 }]}>
-            <Text style={styles.primaryActionText}>Повторить</Text>
-          </Pressable>
-        ) : null}
       </View>
       <FlatList
+        ref={listRef}
         initialNumToRender={12}
         maxToRenderPerBatch={10}
         windowSize={7}
@@ -194,7 +177,46 @@ export function NativeWarehouse1CBalancesPanel({
         data={items}
         keyExtractor={(item, index) => `${item.nomenclatureRef || item.nomenclatureCode}|${item.seriesRef}|${item.warehouseRef}|${index}`}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={items.length ? [styles.list, { paddingBottom: navInset }] : [styles.emptyList, { paddingBottom: navInset }]}
+        onScroll={({ nativeEvent }) => { scrollOffset.current = nativeEvent.contentOffset.y; }}
+        contentContainerStyle={items.length ? styles.list : styles.emptyList}
+        ListHeaderComponent={(
+          <View style={styles.header}>
+            {nomenclature || warehouse ? (
+              <View style={styles.chips}>
+                {nomenclature ? (
+                  <NativeWarehouse1CActiveChip
+                    testID="native-warehouse-1c-balance-chip-nomenclature"
+                    label="Позиция"
+                    value={nomenclature.name || nomenclature.ref}
+                    tokens={tokens}
+                    onClear={onClearNomenclature}
+                  />
+                ) : null}
+                {warehouse ? (
+                  <NativeWarehouse1CActiveChip
+                    testID="native-warehouse-1c-balance-chip-warehouse"
+                    label="Склад"
+                    value={warehouse.name || warehouse.ref}
+                    tokens={tokens}
+                    onClear={onClearWarehouse}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+            {searched && !loading ? <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>Найдено: {items.length}{meta?.total != null ? ` из ${meta.total}` : ''}</Text> : null}
+            {loading && items.length === 0 ? (
+              <View style={styles.loading}>
+                <SkeletonCards tokens={tokens} count={3} />
+                <Text style={[styles.hint, { color: tokens.textSecondary }]}>Запрашиваем остатки в 1С…</Text>
+              </View>
+            ) : null}
+            {!loading && error && items.length === 0 && searched ? (
+              <Pressable testID="native-warehouse-1c-balances-retry" disabled={offline} onPress={onRefresh} accessibilityRole="button" style={[styles.primaryAction, { backgroundColor: tokens.primary, opacity: offline ? 0.5 : 1 }]}>
+                <Text style={styles.primaryActionText}>Повторить</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
         ListEmptyComponent={
           !loading && !error && !offline ? (
             <Text style={[styles.empty, { color: tokens.textSecondary }]}>
@@ -204,7 +226,7 @@ export function NativeWarehouse1CBalancesPanel({
         }
         renderItem={({ item, index }) => (
           <FadeInRow index={index}>
-            <NativeWarehouse1CBalanceCard item={item} tokens={tokens} onMovements={onOpenMovements} />
+            <NativeWarehouse1CBalanceCard item={item} tokens={tokens} onMovements={onOpenMovements} onExpand={revealDetails} />
           </FadeInRow>
         )}
         refreshing={refreshing}
@@ -236,11 +258,11 @@ export function NativeWarehouse1CBalancesPanel({
 const styles = StyleSheet.create({
   pressed: { opacity: 0.82 },
   root: { flex: 1 },
-  fixedHeader: { gap: 8, paddingBottom: 8 },
+  header: { gap: 8, paddingBottom: 8 },
   notice: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
   toolbar: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  search: { flex: 1, minHeight: 44, borderWidth: 1, borderRadius: 13, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  searchInput: { flex: 1, minHeight: 42, fontSize: 15 },
+  search: { flex: 1, minWidth: 0, minHeight: 44, borderWidth: 1, borderRadius: 13, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  searchInput: { flex: 1, minWidth: 0, minHeight: 42, fontSize: 15 },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   filterButton: {
     width: 46,

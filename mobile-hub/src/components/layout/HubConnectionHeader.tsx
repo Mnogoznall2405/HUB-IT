@@ -52,7 +52,7 @@ export function resolveHubConnectionPresentation(input: {
     // ("Подключение…").
     if (input.networkRestricted) return { kind: 'degraded', label: 'Доступ из этой сети запрещён' };
     return input.connectivityOffline
-      ? { kind: 'offline', label: 'Нет сети · офлайн-данные доступны' }
+      ? { kind: 'offline', label: 'Нет сети · офлайн-режим' }
       : { kind: 'connecting', label: 'Подключение…' };
   }
   if (hubStatus === 'connected') {

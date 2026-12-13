@@ -54,6 +54,7 @@ export function useThreadSend({
   pendingAttachmentUploadsRef,
   uploadControllersRef,
   setAttachmentTransfers,
+  holdDraftForSend,
   composer,
 }: {
   conversationId: string;
@@ -70,6 +71,7 @@ export function useThreadSend({
   pendingAttachmentUploadsRef: MutableRefObject<Map<string, PendingAttachmentUpload>>;
   uploadControllersRef: MutableRefObject<Map<string, AbortController>>;
   setAttachmentTransfers: Dispatch<SetStateAction<Record<string, ChatAttachmentTransfer>>>;
+  holdDraftForSend?: (revision: number) => () => void;
   composer: Composer;
 }) {
   const {
@@ -91,6 +93,11 @@ export function useThreadSend({
     stopOutgoingTyping,
   } = composer;
   const attachmentDraftClientMessageIdRef = useRef('');
+  const restoredTextSendRef = useRef<{
+    clientMessageId: string;
+    revision: number;
+    isCurrentSendScope: () => boolean;
+  } | null>(null);
   const pendingReactionsRef = useRef(new Set<string>());
 
   const sendBody = useCallback(async (
@@ -161,8 +168,11 @@ export function useThreadSend({
       if (onQueueFailed) {
         onQueueFailed(cause);
       } else {
-        showNativeToast('Не удалось сохранить сообщение',
-          formatApiError(cause, 'Текст остался в поле ввода. Сообщение не поставлено в очередь.'));
+        Alert.alert('Не удалось сохранить сообщение',
+          'Сообщение не попало в очередь. Повторите отправку до выхода из чата.', [
+            { text: 'Повторить', onPress: () => { void sendBody(trimmed, clientMessageId, replyPreview, false, undefined, undefined, messageKind); } },
+            { text: 'Отмена', style: 'cancel' },
+          ]);
       }
     }
   }, [isCurrentSendScope, conversationId, outbox, requestBottomAnchor, stopOutgoingTyping, user]);
@@ -230,6 +240,7 @@ export function useThreadSend({
       if (!confirmed || !mountedRef.current || uploadControllersRef.current.has(id)) return;
       void outbox.discard(id).then(() => {
         if (!mountedRef.current) return;
+        if (restoredTextSendRef.current?.clientMessageId === id) restoredTextSendRef.current = null;
         pendingAttachmentUploadsRef.current.delete(id);
         setMessages((current) => current.filter((item) => !(item.client_message_id === id && item.local_status)));
       }).catch(() => {
@@ -272,6 +283,12 @@ export function useThreadSend({
 
     const replyMessage = composerMode?.type === 'reply' ? composerMode.message : null;
     if (pendingComposerSendRef.current) return;
+    // Only the untouched restored draft is a retry, even if a new message has identical text.
+    const restored = restoredTextSendRef.current;
+    const clientMessageId = restored && restored.revision === textRevisionRef.current && restored.isCurrentSendScope()
+      ? restored.clientMessageId
+      : createClientMessageId();
+    restoredTextSendRef.current = null;
     const submission = Symbol('composer-send');
     pendingComposerSendRef.current = submission;
     const replyPreview = replyMessage ? {
@@ -286,12 +303,14 @@ export function useThreadSend({
     setText('');
     setComposerMode(null);
     const postClearRevision = textRevisionRef.current;
-    const sending = sendBody(body, undefined, replyPreview, true, () => {
+    const retireDraft = holdDraftForSend?.(postClearRevision);
+    const sending = sendBody(body, clientMessageId, replyPreview, true, () => {
       if (pendingComposerSendRef.current === submission) pendingComposerSendRef.current = null;
       if (!mountedRef.current) return;
       // The clear must only remove the draft revision that was actually sent:
       // text typed after the send is a newer draft and survives the ACK.
       if (user?.id && textRevisionRef.current === postClearRevision) {
+        retireDraft?.();
         void clearNativeChatDraft(user.id, conversationId).catch(() => undefined);
       }
     }, (cause) => {
@@ -300,6 +319,7 @@ export function useThreadSend({
         // Composer untouched since send — give the text back quietly.
         setText(body);
         if (replyModeSnapshot) setComposerMode(replyModeSnapshot);
+        restoredTextSendRef.current = { clientMessageId, revision: textRevisionRef.current, isCurrentSendScope };
         showNativeToast('Не удалось сохранить сообщение',
           formatApiError(cause, 'Текст возвращён в поле ввода. Сообщение не поставлено в очередь.'));
         return;
@@ -309,14 +329,14 @@ export function useThreadSend({
           { text: 'Скопировать текст', onPress: () => { void Clipboard.setStringAsync(body).catch(() => undefined); } },
           {
             text: 'Повторить',
-            onPress: () => { void sendBody(body, undefined, replyPreview, false); },
+            onPress: () => { void sendBody(body, clientMessageId, replyPreview, false); },
           },
           { text: 'Отмена', style: 'cancel' },
         ]);
     });
     try { await sending; }
     finally { if (pendingComposerSendRef.current === submission) pendingComposerSendRef.current = null; }
-  }, [isCurrentSendScope, composerMode, conversationId, mountedRef, offlineMode, sendBody,
+  }, [isCurrentSendScope, composerMode, conversationId, holdDraftForSend, mountedRef, offlineMode, sendBody,
     setComposerMode, setText, text, user?.id]);
 
   const setAttachmentTransfersForIds = useCallback((
@@ -407,6 +427,7 @@ export function useThreadSend({
     const captionSnapshot = upload.body;
     const draftFilesSnapshot = extra.draftFiles ?? attachmentDraftFiles;
     let postClearRevision = -1;
+    let retireDraft: (() => void) | undefined;
     if (!previousUpload) {
       // S2: composer (caption + reply + draft files) clears immediately;
       // the upload scope already holds the full payload.
@@ -414,6 +435,7 @@ export function useThreadSend({
       setComposerMode(null);
       setAttachmentDraftFiles([]);
       postClearRevision = textRevisionRef.current;
+      retireDraft = holdDraftForSend?.(postClearRevision);
       messageEnterMotionsRef.current.set(chatMessageMotionKey(pending), 'outgoing');
     }
     knownMessageIdsRef.current.add(pending.id);
@@ -432,7 +454,9 @@ export function useThreadSend({
       pendingAttachmentUploadsRef.current.set(clientMessageId, durableUpload);
       setMessages((current) => mergeMessages(current, queued.message, user?.id));
       clearAttachmentTransfersForIds(attachmentIds);
-      if (getNativeChatQueueState(queued.message) !== 'cancelled' && !previousUpload) {
+      if (getNativeChatQueueState(queued.message) !== 'cancelled' && !previousUpload
+        && textRevisionRef.current === postClearRevision) {
+        retireDraft?.();
         if (user?.id) void clearNativeChatDraft(user.id, conversationId).catch(() => undefined);
       }
       return getNativeChatQueueState(queued.message) !== 'cancelled';
@@ -467,7 +491,7 @@ export function useThreadSend({
       }
     }
   }, [attachmentDraftFiles, isCurrentSendScope, clearAttachmentTransfersForIds, composerMode,
-    conversationId, outbox, requestBottomAnchor, setAttachmentDraftFiles,
+    conversationId, holdDraftForSend, outbox, requestBottomAnchor, setAttachmentDraftFiles,
     setAttachmentTransfersForIds, setComposerMode, setText, stopOutgoingTyping, text, user]);
 
   const sendPickedFile = useCallback(async (
@@ -550,6 +574,9 @@ export function useThreadSend({
       message.client_message_id || undefined,
       message.reply_preview || undefined,
       false,
+      undefined,
+      undefined,
+      message.kind === 'poll' || message.kind === 'contact' || message.kind === 'location' ? message.kind : 'text',
     );
   }, [isCurrentSendScope, outbox, requestBottomAnchor, retryPendingAttachmentUpload, sendBody,
     setMessages, user?.id]);

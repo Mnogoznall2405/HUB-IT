@@ -62,6 +62,25 @@ it('uses the active session owner and runs only safe background synchronization'
   expect(drainNativeChatOutboxInBackground).not.toHaveBeenCalled();
 });
 
+it('stops the background wake when the account changes during the first cache pass', async () => {
+  jest.clearAllMocks();
+  let generation = 10;
+  const session = jest.spyOn(tokenStore, 'getSessionGeneration').mockImplementation(() => generation);
+  jest.spyOn(tokenStore, 'getSessionUserId').mockResolvedValueOnce(7);
+  jest.spyOn(tokenStore, 'getCachedSessionUser').mockResolvedValueOnce({
+    id: 7, username: 'mobile-test', role: 'user', permissions: ['tasks.read'],
+  });
+  jest.mocked(refreshNativeReadCaches).mockImplementationOnce(async () => {
+    generation++;
+    return { refreshed: [], failed: [] };
+  });
+  try {
+    await runMobileBackgroundSync();
+    expect(refreshNativeReadCaches).toHaveBeenCalledTimes(1);
+    expect(refreshStaleNativeOfflineData).not.toHaveBeenCalled();
+  } finally { session.mockRestore(); }
+});
+
 it('drains the native chat outbox only when the session user may write chat', async () => {
   jest.spyOn(tokenStore, 'getSessionUserId').mockResolvedValueOnce(7);
   jest.spyOn(tokenStore, 'getCachedSessionUser').mockResolvedValueOnce({

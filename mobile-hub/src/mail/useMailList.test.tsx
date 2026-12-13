@@ -59,6 +59,7 @@ function Harness() {
       <Pressable testID="more" onPress={() => { void list.load({ reset: false }); }} />
       <Text testID="error">{list.error}</Text>
       <Text testID="count">{list.items.length}</Text>
+      <Text testID="keys">{list.items.map((item) => item.key).join(',')}</Text>
     </>
   );
 }
@@ -92,6 +93,19 @@ it('asks for the next page at the server-provided next_offset', async () => {
   await act(async () => { fireEvent.press(view.getByTestId('reset')); });
   await act(async () => { fireEvent.press(view.getByTestId('more')); });
   expect(mockedMessages).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 5 }));
+});
+
+it('appends only new messages in page order without moving the server cursor backwards', async () => {
+  mockedMessages
+    .mockResolvedValueOnce(page({ items: [{ id: 'a' }, { id: 'b' }], total: 5, has_more: true }))
+    .mockResolvedValueOnce(page({ items: [{ id: 'b' }, { id: 'c' }], total: 5, has_more: true, next_offset: 4 }))
+    .mockResolvedValueOnce(page({ items: [{ id: 'd' }], total: 5 }));
+  const view = await render(<Harness />);
+  await act(async () => { fireEvent.press(view.getByTestId('reset')); });
+  await act(async () => { fireEvent.press(view.getByTestId('more')); });
+  await act(async () => { fireEvent.press(view.getByTestId('more')); });
+  expect(mockedMessages).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 4 }));
+  expect(view.getByTestId('keys').props.children).toBe('m:a,m:b,m:c,m:d');
 });
 
 it('falls back to the local cursor when the server omits next_offset', async () => {

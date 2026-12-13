@@ -53,8 +53,6 @@ type AuthContextValue = {
   offlineMode: boolean;
   /** Android reports no usable network at the physical layer. */
   connectivityOffline: boolean;
-  /** Last HUB-IT reachability probe (/auth/me): when, whether it answered and how fast. */
-  serverCheck: ServerCheck | null;
   /** Manual «Проверить связь»: probes HUB-IT now; resolves true when it answered. */
   checkServerNow: () => Promise<boolean>;
   /** HUB-IT answered JSON 403: the session is valid but this network is not allowed. */
@@ -80,6 +78,7 @@ type AuthContextValue = {
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const ServerCheckContext = createContext<ServerCheck | null>(null);
 const SESSION_RESTORE_RETRY_DELAY_MS = 400;
 const SESSION_RESTORE_TIMEOUT_MS = 5_000;
 const SESSION_RESTORE_ATTEMPT_TIMEOUT_MS = 4_000;
@@ -185,6 +184,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => setNativeOfflineReadOnly(false);
   }, [offlineMode]);
 
+  // Wi-Fi returning must never flip the app back online while the server is
+  // still unreachable: a confirmed physical disconnect latches the session
+  // offline flag, and only a validated session (markApiOnline) clears it.
+  useEffect(() => {
+    if (userId && connectivityOffline) setSessionOfflineMode(true);
+  }, [userId, connectivityOffline]);
+
   const refreshUser = useCallback(async () => {
     const generation = authGenerationRef.current;
     const me = await authApi.fetchMe();
@@ -275,8 +281,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       lastLoggedKey = key;
       controller.apply(snapshot);
     };
-    void getNativeConnectivitySnapshot().then(applyLogged('start')).catch(() => undefined);
-    const subscription = subscribeNativeConnectivity(applyLogged('event'));
+    // A snapshot read is slow IPC: its answer can describe a world older than
+    // a connectivity event that arrived meanwhile. Epoch tickets make sure only
+    // the newest read is applied — a late «online» reply must never undo a
+    // newer offline event.
+    let readEpoch = 0;
+    const refreshPhysical = (source: string) => {
+      const ticket = ++readEpoch;
+      void getNativeConnectivitySnapshot().then((snapshot) => {
+        if (ticket === readEpoch) applyLogged(source)(snapshot);
+      }).catch(() => undefined);
+    };
+    refreshPhysical('start');
+    const subscription = subscribeNativeConnectivity((snapshot) => {
+      if (snapshot.available) ++readEpoch;
+      applyLogged('event')(snapshot);
+    });
     // Native events are not delivered reliably while the screen is locked or the
     // app is in the background: the «offline» flag could survive the return to
     // the app and keep every write blocked. Re-read the real state on resume.
@@ -284,9 +304,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logChatDevice('app_state', { state: nextState });
       if (nextState !== 'active') return;
       warmApiConnection();
-      void getNativeConnectivitySnapshot().then(applyLogged('foreground')).catch(() => undefined);
+      refreshPhysical('foreground');
     });
     return () => {
+      ++readEpoch;
       controller.dispose();
       subscription.remove();
       appStateSubscription.remove();
@@ -360,13 +381,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
         setBiometricEnabled(effectiveBiometrics);
+        // Physical connectivity is owned by the subscription + epoch-read
+        // effect above: duplicating it here would bypass the staleness
+        // protection. The bootstrap value only gates session restore logic.
         const canReachNetwork = !initialConnectivity.available
           || initialConnectivity.connected || initialConnectivity.online;
-        if (initialConnectivity.available) {
-          setConnectivityOffline(!canReachNetwork);
-          setConnectivityKnownOnline(canReachNetwork);
-          setVpnActive(initialConnectivity.transport === 'vpn');
-        }
         const cachedIdentityValid = Boolean(
           hasSession
           && cachedUser
@@ -453,7 +472,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     // connectivityOffline alone must also recover: a missed native «network is
     // back» event would otherwise keep the app read-only until Wi-Fi is toggled.
-    if (!user || !(sessionOfflineMode || connectivityOffline) || logoutPromise.current) return undefined;
+    if (!user || !offlineMode || logoutPromise.current) return undefined;
     let disposed = false;
     const generation = authGenerationRef.current;
     const expectedUserId = userId;
@@ -468,7 +487,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
     let immediateRequested = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let appActive = AppState.currentState === 'active';
+    // RN can report null/unknown before the first state event; only an
+    // explicit background/inactive report may suspend recovery probing,
+    // otherwise a cold start without a delivered state would never revalidate.
+    let appActive = AppState.currentState !== 'background' && AppState.currentState !== 'inactive';
 
     function clearRetryTimer() {
       if (retryTimer) clearTimeout(retryTimer);
@@ -531,6 +553,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // A terminal transition (expire/wipe) is already tearing the session
       // down; no probe may start or be abandoned while it is in flight.
       if (terminalTransitionPending) return;
+      // Connectivity events and stray timers must never probe the network
+      // while the app is backgrounded; returning to the foreground starts a
+      // fresh attempt on its own.
+      if (!appActive) return;
+      // A fresh run supersedes any pending backoff timer: letting it fire
+      // mid-attempt would only queue a redundant immediate retry.
+      clearRetryTimer();
       if (inFlight) { immediateRequested = true; return; }
       if (!isCurrent()) return;
       inFlight = true;
@@ -644,7 +673,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       connectivitySubscription.remove();
       appStateSubscription.remove();
     };
-  }, [connectivityOffline, markApiOnline, sessionOfflineMode, userId, wipeDeactivatedSession]);
+  }, [offlineMode, markApiOnline, userId, wipeDeactivatedSession]);
 
   const beginAuthentication = useCallback(() => {
     if (logoutPromise.current) throw new Error('Выход ещё выполняется. Дождитесь завершения и повторите вход.');
@@ -979,7 +1008,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       biometricEnrollmentAvailable: Boolean(biometricEnrollmentCode),
       offlineMode,
       connectivityOffline,
-      serverCheck,
       checkServerNow,
       sessionNetworkRestricted,
       vpnActive,
@@ -1010,7 +1038,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       biometricEnrollmentCode,
       offlineMode,
       connectivityOffline,
-      serverCheck,
       checkServerNow,
       sessionNetworkRestricted,
       vpnActive,
@@ -1032,7 +1059,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     ],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      <ServerCheckContext.Provider value={serverCheck}>{children}</ServerCheckContext.Provider>
+    </AuthContext.Provider>
+  );
+}
+
+/** Last HUB-IT reachability probe (/auth/me): when, whether it answered and how fast. */
+export function useServerCheck(): ServerCheck | null {
+  return useContext(ServerCheckContext);
 }
 
 export function useAuth() {

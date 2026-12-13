@@ -37,26 +37,32 @@ export function findLatestIncomingMessage(
   )) || null;
 }
 
-function canGroupMessages(left?: ChatMessage, right?: ChatMessage): boolean {
+function canGroupMessages(left?: ChatMessage, right?: ChatMessage, leftTime?: number, rightTime?: number): boolean {
   if (!left || !right || left.is_deleted || right.is_deleted) return false;
   if (left.kind === 'system' || right.kind === 'system') return false;
   if (left.sender_user_id !== right.sender_user_id) return false;
-  return Math.abs(timestamp(left.created_at) - timestamp(right.created_at)) <= 5 * 60 * 1000;
+  return Math.abs((leftTime ?? timestamp(left.created_at)) - (rightTime ?? timestamp(right.created_at))) <= 5 * 60 * 1000;
+}
+
+function groupPosition(connectsToNewer: boolean, connectsToOlder: boolean): 'single' | 'first' | 'middle' | 'last' {
+  if (connectsToOlder && connectsToNewer) return 'middle';
+  if (connectsToNewer) return 'first';
+  if (connectsToOlder) return 'last';
+  return 'single';
 }
 
 export function getMessageGroupPosition(
   messages: ChatMessage[],
   index: number,
-): 'single' | 'first' | 'middle' | 'last' {
+): ReturnType<typeof groupPosition> {
   const message = messages[index];
   if (!message) return 'single';
   // The native thread array is newest-first because FlatList is inverted.
-  const connectsToNewer = canGroupMessages(message, messages[index - 1]);
-  const connectsToOlder = canGroupMessages(message, messages[index + 1]);
-  if (connectsToOlder && connectsToNewer) return 'middle';
-  if (!connectsToOlder && connectsToNewer) return 'first';
-  if (connectsToOlder && !connectsToNewer) return 'last';
-  return 'single';
+  const connectsToNewer = canGroupMessages(message, messages[index - 1])
+    && !shouldShowMessageDateSeparator(messages, index - 1);
+  const connectsToOlder = canGroupMessages(message, messages[index + 1])
+    && !shouldShowMessageDateSeparator(messages, index);
+  return groupPosition(connectsToNewer, connectsToOlder);
 }
 
 export function shouldShowMessageDateSeparator(messages: ChatMessage[], index: number): boolean {
@@ -68,8 +74,10 @@ export function shouldShowMessageDateSeparator(messages: ChatMessage[], index: n
 }
 
 export function formatChatThreadDate(value?: string | null): string {
-  const date = new Date(value || 0);
-  const today = new Date();
+  return formatThreadDay(new Date(value || 0), new Date());
+}
+
+function formatThreadDay(date: Date, today: Date): string {
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
   if (date.toDateString() === today.toDateString()) return 'Сегодня';
@@ -84,26 +92,74 @@ export type ChatThreadRowDecoration = {
   unreadBoundary: boolean;
 };
 
+type CachedThreadRow = {
+  createdAt: ChatMessage['created_at'];
+  today: string;
+  time: number;
+  day: string;
+  dateLabel: string;
+  row?: ChatThreadRowDecoration;
+};
+
+// One cache per screen. No neighbour references: removed messages can be collected.
+export type ChatThreadRowCache = WeakMap<ChatMessage, CachedThreadRow>;
+
+export function chatThreadDayKey(now = new Date()): string {
+  return `${now.toDateString()}:${now.getTimezoneOffset()}`;
+}
+
 export function buildChatThreadRowDecorations(
   messages: ChatMessage[],
   unreadBoundaryId?: string | null,
+  cache?: ChatThreadRowCache,
 ): ChatThreadRowDecoration[] {
+  if (!messages.length) return [];
   const boundaryId = String(unreadBoundaryId || '').trim();
+  const now = new Date();
+  const today = chatThreadDayKey(now);
   const labelsByDay = new Map<string, string>();
-  return messages.map((item, index) => {
-    const day = new Date(item.created_at || 0).toDateString();
+  function readDate(item: ChatMessage): CachedThreadRow {
+    const cached = cache?.get(item);
+    if (cached && cached.createdAt === item.created_at && cached.today === today) return cached;
+    const date = new Date(item.created_at || 0);
+    const day = date.toDateString();
     let dateLabel = labelsByDay.get(day);
     if (dateLabel === undefined) {
-      dateLabel = formatChatThreadDate(item.created_at);
+      dateLabel = formatThreadDay(date, now);
       labelsByDay.set(day, dateLabel);
     }
-    return {
-      showDate: shouldShowMessageDateSeparator(messages, index),
-      dateLabel,
-      groupPosition: getMessageGroupPosition(messages, index),
-      unreadBoundary: Boolean(boundaryId && item.id === boundaryId),
-    };
-  });
+    const entry = { createdAt: item.created_at, today, time: date.getTime() || 0, day, dateLabel };
+    cache?.set(item, entry);
+    return entry;
+  }
+
+  // Grouping is symmetric: each adjacent pair needs only one comparison.
+  const rows = new Array<ChatThreadRowDecoration>(messages.length);
+  let current = readDate(messages[0]);
+  let connectsToNewer = false;
+  for (let index = 0; index < messages.length; index += 1) {
+    const item = messages[index];
+    const older = messages[index + 1];
+    const next = older && readDate(older);
+    const unreadBoundary = Boolean(boundaryId && item.id === boundaryId);
+    const connectsToOlder = Boolean(
+      next
+      && !unreadBoundary
+      && current.day === next.day
+      && canGroupMessages(item, older, current.time, next.time),
+    );
+    const position = groupPosition(connectsToNewer, connectsToOlder);
+    const showDate = Boolean(item.created_at && (!older?.created_at || current.day !== next?.day));
+    let row = current.row;
+    if (!row || row.showDate !== showDate || row.groupPosition !== position || row.unreadBoundary !== unreadBoundary) {
+      row = { showDate, dateLabel: current.dateLabel, groupPosition: position, unreadBoundary };
+      current.row = row;
+    }
+    rows[index] = row;
+    connectsToNewer = connectsToOlder;
+    current = next;
+  }
+  return rows;
 }
 
 export function getUnreadBoundaryMessageId(
@@ -332,7 +388,8 @@ export function applyConversationEnvelope(
   currentUserId?: number | string | null,
   activeConversationId?: string | null,
 ): { items: ChatConversationSummary[]; handled: boolean } {
-  const payload = (envelope as { payload?: Record<string, unknown> })?.payload || {};
+  const event = envelope as { type?: string; payload?: Record<string, unknown> } | null;
+  const payload = event?.payload || {};
   const conversation = normalizeChatConversation(payload.conversation || payload.item);
   const message = normalizeChatMessage(payload.message || payload);
   const conversationId = String(
@@ -357,26 +414,47 @@ export function applyConversationEnvelope(
     const advancesConversation = incomingSeq > 0
       ? incomingSeq > previousSeq
       : incomingTime > previousTime;
-    const updatesCurrentPreview = advancesConversation || (incomingSeq > 0 && incomingSeq === previousSeq);
+    // A replayed create must not undo a subsequent edit or deletion at the same sequence.
+    const updatesCurrentPreview = advancesConversation || (incomingSeq > 0 && incomingSeq === previousSeq
+      && (event?.type !== 'chat.message.created' || !previous.last_message_preview));
     if (updatesCurrentPreview) {
-      next.last_message_preview = message.body_text
-        || (message.attachments?.length ? 'Вложение' : 'Новое сообщение');
+      next.last_message_preview = message.is_deleted
+        ? 'Сообщение удалено'
+        : message.body_text || (message.attachments?.length ? 'Вложение' : 'Новое сообщение');
       next.last_message_at = message.created_at || next.last_message_at;
       next.last_message_seq = Math.max(previousSeq, incomingSeq);
     }
     const isOwn = resolveChatMessageIsOwn(message, currentUserId) === true;
     if (isActiveConversation) {
       next.unread_count = 0;
-    } else if (advancesConversation && !isOwn) {
+    } else if (advancesConversation && !isOwn && !message.is_deleted) {
       next.unread_count = Number(previous.unread_count || 0) + 1;
     }
   } else if (isActiveConversation) {
     next.unread_count = 0;
   }
 
-  const items = index >= 0
-    ? current.map((item, itemIndex) => (itemIndex === index ? next : item))
-    : [next, ...current];
-  items.sort((a, b) => timestamp(b.last_message_at) - timestamp(a.last_message_at));
+  const items = current.slice();
+  const nextTime = timestamp(next.last_message_at);
+  let previousTime = Infinity;
+  let insertAt = 0;
+  for (let i = 0; i < current.length; i += 1) {
+    const time = timestamp(current[i].last_message_at);
+    if (time > previousTime) {
+      // Search results and pinned conversations may not be in time order.
+      if (index < 0) items.unshift(next);
+      else items[index] = next;
+      items.sort((a, b) => timestamp(b.last_message_at) - timestamp(a.last_message_at));
+      return { items, handled: true };
+    }
+    previousTime = time;
+    // Stable ties: an update keeps its original rank, a new chat starts before all peers.
+    if (i !== index && (time > nextTime || (time === nextTime && i < index))) insertAt += 1;
+  }
+  if (index === insertAt) items[index] = next;
+  else {
+    if (index >= 0) items.splice(index, 1);
+    items.splice(insertAt, 0, next);
+  }
   return { items, handled: true };
 }

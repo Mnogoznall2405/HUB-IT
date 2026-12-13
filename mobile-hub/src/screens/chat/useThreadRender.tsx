@@ -5,7 +5,9 @@ import type { ChatAttachment, ChatConversationSummary, ChatMessage, ChatUserSumm
 import { canSelectChatMessage } from '../../chat/chatMessageSelection';
 import {
   buildChatThreadRowDecorations,
+  chatThreadDayKey,
   resolveChatMessageIsOwn,
+  type ChatThreadRowCache,
   type ChatThreadRowDecoration,
 } from '../../chat/chatState';
 import { getNativeChatQueueState } from '../../chat/nativeChatOutbox';
@@ -112,6 +114,7 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
   album,
   decoration,
   canCompose,
+  offlineMode,
   showSenderAvatars,
   actionsRef,
   rowStore,
@@ -126,6 +129,7 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
   item: ChatMessage;
   decoration?: ChatThreadRowDecoration;
   canCompose: boolean;
+  offlineMode: boolean;
   /** Prop rather than actions-bag field: the memoized row must rerender when
    * the group conversation arrives after its messages (T2). */
   showSenderAvatars: boolean;
@@ -271,7 +275,7 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
         actions.openAttachment(entry.message, entry.attachment);
       }}
       awaitingConnection={['queued', 'retry'].includes(getNativeChatQueueState(item) || '')}
-      offline={actions.offlineMode}
+      offline={offlineMode}
     />
   );
   return (
@@ -380,57 +384,34 @@ export function useThreadRender({
   styles: ThreadStyles;
 }) {
   const showSenderAvatars = shouldShowSenderAvatarsForKind(conversation?.kind);
-  const rowDecorations = useMemo(
-    () => buildChatThreadRowDecorations(messages, unreadBoundaryId),
-    [messages, unreadBoundaryId],
-  );
-  // Decorations keyed by message id with identity preservation: rows compare
-  // them shallowly via memo, so only rows whose decoration actually changed
-  // (date/boundary/group neighbours of a new message) rerender.
+  const decorationCache = useMemo<ChatThreadRowCache>(() => new WeakMap(), []);
+  const dayKey = chatThreadDayKey();
   const decorationsById = useMemo(() => {
+    const rows = buildChatThreadRowDecorations(messages, unreadBoundaryId, decorationCache);
     const next = new Map<string, ChatThreadRowDecoration>();
-    messages.forEach((message, index) => {
-      const decoration = rowDecorations[index];
-      if (decoration) next.set(message.id, decoration);
-    });
+    messages.forEach((message, index) => next.set(message.id, rows[index]));
     return next;
-  }, [messages, rowDecorations]);
+  }, [messages, unreadBoundaryId, decorationCache, dayKey]);
   const decorationsByIdRef = useRef(decorationsById);
-  const previousDecorations = decorationsByIdRef.current;
-  const mergedDecorations = new Map<string, ChatThreadRowDecoration>();
-  decorationsById.forEach((decoration, id) => {
-    const previous = previousDecorations.get(id);
-    mergedDecorations.set(id, previous
-      && previous.showDate === decoration.showDate
-      && previous.dateLabel === decoration.dateLabel
-      && previous.groupPosition === decoration.groupPosition
-      && previous.unreadBoundary === decoration.unreadBoundary
-      ? previous
-      : decoration);
-  });
-  decorationsByIdRef.current = mergedDecorations;
+  decorationsByIdRef.current = decorationsById;
 
-  // DEV-MEDIA-1: consecutive photo-only messages of one sender share one
-  // album grid rendered by the chronologically first row.
-  const albumByMessageId = useMemo(() => buildChatMediaAlbumMap(messages), [messages]);
   // T12: the builder returns fresh album objects on every `messages` change,
   // which would invalidate memoized album rows on unrelated edits. Keep the
   // previous object while its render-relevant content key did not change.
-  const albumCacheRef = useRef(new Map<string, { key: string; album: ChatMediaAlbum }>());
-  const albumByHeadId = new Map<string, ChatMediaAlbum>();
-  albumByMessageId.forEach((album) => {
-    if (!albumByHeadId.has(album.headId)) albumByHeadId.set(album.headId, album);
-  });
-  const stableAlbumByMessageId = new Map<string, ChatMediaAlbum>();
-  const nextAlbumCache = new Map<string, { key: string; album: ChatMediaAlbum }>();
-  albumByHeadId.forEach((album, headId) => {
-    const key = chatMediaAlbumRenderKey(album);
-    const cached = albumCacheRef.current.get(headId);
-    const stable = cached && cached.key === key ? cached.album : album;
-    nextAlbumCache.set(headId, { key, album: stable });
-    album.entries.forEach((entry) => stableAlbumByMessageId.set(entry.message.id, stable));
-  });
-  albumCacheRef.current = nextAlbumCache;
+  const albumCacheRef = useRef<Map<string, { key: string; album: ChatMediaAlbum }> | null>(null);
+  const stableAlbumByMessageId = useMemo(() => {
+    const byId = buildChatMediaAlbumMap(messages);
+    const nextAlbumCache = new Map<string, { key: string; album: ChatMediaAlbum }>();
+    byId.forEach((album, id) => {
+      const key = chatMediaAlbumRenderKey(album);
+      const cached = albumCacheRef.current?.get(album.headId);
+      const stable = cached && cached.key === key ? cached.album : album;
+      nextAlbumCache.set(album.headId, { key, album: stable });
+      byId.set(id, stable);
+    });
+    albumCacheRef.current = nextAlbumCache;
+    return byId;
+  }, [messages]);
   const albumByMessageIdRef = useRef(stableAlbumByMessageId);
   albumByMessageIdRef.current = stableAlbumByMessageId;
 
@@ -515,6 +496,7 @@ export function useThreadRender({
       album={albumByMessageIdRef.current.get(item.id)}
       decoration={decorationsByIdRef.current.get(item.id)}
       canCompose={canCompose}
+      offlineMode={offlineMode}
       showSenderAvatars={showSenderAvatars}
       actionsRef={messageActionsRef}
       rowStore={rowStore}
@@ -527,7 +509,7 @@ export function useThreadRender({
       styles={styles}
     />
   ), [attachmentTransfersRef, canCompose, finishMessageEnterMotion, messageEnterMotionsRef,
-    reduceMotion, rowStore, setActionAnchor, setActionMessage, showSenderAvatars, styles]);
+    dayKey, offlineMode, reduceMotion, rowStore, setActionAnchor, setActionMessage, showSenderAvatars, styles]);
 
   /** Static clone of a bubble, rendered by the actions menu over the dimmed
    * backdrop at the measured anchor — Telegram's "bubble lifts in place". */

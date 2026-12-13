@@ -11,6 +11,7 @@ it('keeps an uncertain reply locked until the user explicitly resolves it', asyn
   const onSend = jest.fn();
   const view = await render(<NativeMailQuickReplyBar testID="bar" inputTestID="input" sendTestID="send" value="Ответ" busy={false} disabled={false} pending placeholder="Ответ" tokens={getFluentTokens('dark')} onChangeText={jest.fn()} onExpand={onExpand} onSend={onSend} onReview={onReview} onResolve={onResolve} />);
   expect(view.getByTestId('input').props.editable).toBe(false);
+  expect(view.getByLabelText('Повторить отправку после проверки')).toBeTruthy();
   await fireEvent.press(view.getByLabelText('Открыть полный редактор ответа'));
   expect(onExpand).not.toHaveBeenCalled();
   await fireEvent.press(view.getByText('Проверить отправленные'));

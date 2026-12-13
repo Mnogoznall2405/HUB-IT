@@ -1,4 +1,5 @@
 import type { EquipmentRecord } from '../api/databaseApi';
+import { offlineEquipmentRecord } from '../database/offlineEquipmentRecord';
 import { getSessionGeneration } from '../auth/tokenStore';
 import {
   addNativeSnapshotClearListener,
@@ -201,6 +202,9 @@ type CatalogReadContext = {
   useMemory: boolean;
   populateMemory: boolean;
   dropStaleResults: boolean;
+  // Internal verification of a fresh rewrite must not fold the superseded patch
+  // overlay into the result or the memory slot — it is deleted right after.
+  skipPatches?: boolean;
 };
 
 function evictMatchingSlot(userId: number, databaseId: string): void {
@@ -283,7 +287,7 @@ async function readCatalogFromDisk(
     return null;
   }
 
-  const patches = (await readNativeSnapshot<EquipmentCatalogPatchMap>(
+  const patches = context.skipPatches ? undefined : (await readNativeSnapshot<EquipmentCatalogPatchMap>(
     patchScope(normalizedId) as NativeSnapshotScope,
     userId,
   ))?.data;
@@ -343,7 +347,7 @@ export function readNativeEquipmentCatalogSnapshot(
   userId: number,
   databaseId: string,
   maxAgeMs = Number.MAX_SAFE_INTEGER,
-  options: { bypassMemory?: boolean } = {},
+  options: { bypassMemory?: boolean; skipPatches?: boolean } = {},
 ): Promise<NativeSnapshot<NativeEquipmentCatalogSnapshot> | null> {
   const normalizedId = normalizedDatabaseId(databaseId);
   if (!normalizedId) return Promise.resolve(null);
@@ -363,6 +367,7 @@ export function readNativeEquipmentCatalogSnapshot(
     useMemory: !options.bypassMemory,
     populateMemory: true,
     dropStaleResults: !options.bypassMemory,
+    skipPatches: Boolean(options.bypassMemory && options.skipPatches),
   };
   if (options.bypassMemory) {
     return readCatalogFromDisk(userId, normalizedId, maxAgeMs, context);
@@ -401,11 +406,13 @@ export async function findNativeEquipmentCatalogItem(
 export async function patchNativeEquipmentCatalogItem(
   userId: number,
   databaseId: string,
-  record: EquipmentRecord,
+  source: EquipmentRecord,
 ): Promise<boolean> {
   const normalizedId = normalizedDatabaseId(databaseId);
-  const key = normalizedInventoryNumber(record?.inv_no);
+  const key = normalizedInventoryNumber(source?.inv_no);
   if (!normalizedId || !key || !Number.isInteger(userId) || userId <= 0) return false;
+  // The overlay and warm index stay compact: the untyped API payload is dropped.
+  const record = offlineEquipmentRecord(source);
   const scope = patchScope(normalizedId) as NativeSnapshotScope;
   const existing = (await readNativeSnapshot<EquipmentCatalogPatchMap>(scope, userId))?.data;
   const map: EquipmentCatalogPatchMap = { ...(existing || {}) };
@@ -505,7 +512,7 @@ export async function writeNativeEquipmentCatalogSnapshot(
     userId,
     normalizedId,
     Number.MAX_SAFE_INTEGER,
-    { bypassMemory: true },
+    { bypassMemory: true, skipPatches: true },
   ).catch(() => null);
   if (
     !verified

@@ -1,6 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 
 const mockSnapshotFiles = new Map<string, string>();
+const mockSnapshotReads: string[] = [];
 let mockMoveFailure: Error | null = null;
 let mockMoveFailureAtAttempt: number | null = null;
 let mockMoveAttempts = 0;
@@ -36,7 +37,7 @@ jest.mock('expo-file-system', () => {
     get exists() { return mockSnapshotFiles.has(this.uri); }
     get size() { return mockSnapshotFiles.get(this.uri)?.length || 0; }
     write(value: string) { mockSnapshotFiles.set(this.uri, value); }
-    async text() { return mockSnapshotFiles.get(this.uri) || ''; }
+    async text() { mockSnapshotReads.push(this.name); return mockSnapshotFiles.get(this.uri) || ''; }
     delete() { mockSnapshotFiles.delete(this.uri); }
     async copy(destination: MockFile, options?: { overwrite?: boolean }) {
       if (destination.exists && !options?.overwrite) throw new Error('Destination exists');
@@ -119,6 +120,23 @@ describe('native snapshot cache', () => {
       'chat-folders',
       'notifications',
     ]);
+  });
+
+  it('checks each encrypted collection root once while still verifying individual shards', async () => {
+    const collections = ['chat-inbox', 'tasks-inbox', 'feed-inbox', 'mail-inbox', 'docflow-inbox', 'database-inbox'] as const;
+    for (const scope of collections) {
+      await writeNativeSnapshot(scope, 7, { items: [], has_more: false });
+    }
+    await writeNativeCollectionSnapshot('chat-inbox', 7, 'default', { items: [{ id: 'saved' }], has_more: false });
+    mockSnapshotReads.length = 0;
+    const status = await getNativeSnapshotInventory(7, ['chat-inbox']);
+    expect(status.ready).toBe(true);
+    const counts = collections.map(scope => mockSnapshotReads.filter(name => name === `snapshot-7-${scope}.aes`).length);
+    expect(counts).toEqual([1, 1, 1, 1, 1, 1]);
+    const shard = [...mockSnapshotFiles.keys()].find(key => key.includes('chat-inbox-collection-'));
+    expect(shard).toBeDefined();
+    mockSnapshotFiles.delete(shard!);
+    expect((await getNativeSnapshotInventory(7, ['chat-inbox'])).missingScopes).toContain('chat-inbox');
   });
 
   it('does not report a truncated chat list as fully prepared', async () => {

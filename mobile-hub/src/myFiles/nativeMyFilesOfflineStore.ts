@@ -213,12 +213,8 @@ function entryFileIsValid(userId: number, entry: OfflineFileEntry): boolean {
 export async function listNativeMyFilesOffline(userId: number): Promise<MyFileRecord[]> {
   const owner = normalizedUserId(userId);
   if (!owner || Platform.OS === 'web') return [];
-  const manifest = await readManifest(owner).catch(() => null);
-  if (!manifest) return [];
-  return manifest.entries.filter(entry => {
-    const expires = fileExpiryMs(entry.expiresAt);
-    return (!entry.expiresAt || expires > Date.now()) && entryFileIsValid(owner, entry);
-  }).map(entry => ({
+  const entries = await checkedOfflineEntries(owner);
+  return entries.map(entry => ({
     id: entry.fileId,
     original_file_name: String(entry.record?.original_file_name || entry.fileName),
     download_file_name: entry.fileName,
@@ -261,31 +257,39 @@ export async function getNativeMyFilesOfflineIds(
   items: readonly MyFileRecord[],
 ): Promise<Set<string>> {
   const owner = normalizedUserId(userId);
-  if (!owner || Platform.OS === 'web') return new Set();
+  if (!owner || Platform.OS === 'web' || !items.length) return new Set();
+  const entries = await checkedOfflineEntries(owner, new Map(items.map(item => [item.id, item])));
+  return new Set(entries.map(entry => entry.fileId));
+}
+
+async function checkedOfflineEntries(
+  owner: number,
+  visible?: ReadonlyMap<string, MyFileRecord>,
+): Promise<OfflineFileEntry[]> {
   return withWriteLock(owner, async () => {
-    const byId = new Map(items.map((item) => [item.id, item]));
     const manifest = await readManifest(owner).catch(() => null);
-    if (!manifest) return new Set<string>();
+    if (!manifest) return [];
     const valid: OfflineFileEntry[] = [];
-    const visibleIds = new Set<string>();
+    const removed = new Set<string>();
     for (const entry of manifest.entries) {
-      const item = byId.get(entry.fileId);
-      const isValid = item
-        ? entryMatchesItem(entry, item) && entryFileIsValid(owner, entry)
-        : (!fileExpiryMs(entry.expiresAt) || fileExpiryMs(entry.expiresAt) > Date.now())
-          && entryFileIsValid(owner, entry);
-      if (isValid) {
+      const item = visible?.get(entry.fileId);
+      // Only the full offline list needs filesystem probes across all folders.
+      if (visible && !item) continue;
+      const current = item
+        ? entryMatchesItem(entry, item)
+        : !entry.expiresAt || fileExpiryMs(entry.expiresAt) > Date.now();
+      if (current && entryFileIsValid(owner, entry)) {
         valid.push(entry);
-        if (item) visibleIds.add(entry.fileId);
       } else {
+        removed.add(entry.fileId);
         const file = offlineFile(owner, entry.localName);
         if (file.exists) file.delete();
       }
     }
-    if (valid.length !== manifest.entries.length) {
-      await writeManifest({ ...manifest, entries: valid });
+    if (removed.size) {
+      await writeManifest({ ...manifest, entries: manifest.entries.filter(entry => !removed.has(entry.fileId)) });
     }
-    return visibleIds;
+    return valid;
   });
 }
 

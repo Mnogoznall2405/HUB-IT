@@ -1,4 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { router } from 'expo-router';
 import { NativeAdminHubScreen } from './NativeAdminHubScreen';
 import { NativeAppearanceSettingsScreen } from './NativeAppearanceSettingsScreen';
 import { NativeSettingsHubScreen } from './NativeSettingsHubScreen';
@@ -52,6 +53,16 @@ describe('native account hubs', () => {
     expect(view.getByTestId('native-settings-section-security')).toBeTruthy();
     expect(view.getByTestId('native-settings-section-app')).toBeTruthy();
     expect(view.getByTestId('native-settings-section-about')).toBeTruthy();
+  });
+
+
+  it('opens the offline center directly from the settings hub', async () => {
+    setAdminAuth();
+    const view = await render(<NativeSettingsHubScreen />);
+    const row = view.getByTestId('native-settings-section-offline');
+    expect(row).toBeTruthy();
+    await fireEvent.press(row);
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/menu/settings/app', params: { section: 'offline' } });
   });
 
   it('shows only native admin sections to an admin', async () => {
