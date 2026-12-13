@@ -7,25 +7,32 @@ import mimetypes
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from fastapi import UploadFile
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, DisconnectionError, IntegrityError, TimeoutError as DatabaseTimeoutError
 
 from backend.ai_chat.artifact_generator import GeneratedFileError, build_generated_uploads, normalize_generated_file_specs
+from backend.ai_chat.helpdesk import ROUTE_CHANGED, helpdesk_route
+from backend.ai_chat.mail_forward import forward_identity
+from backend.ai_chat.mail_reply import reply_source
 from backend.appdb.db import app_session
-from backend.appdb.models import AppAiPendingAction, AppMailSendIdempotency
+from backend.appdb.models import AppAiPendingAction, AppMailSendIdempotency, AppUser
 from backend.database import queries
 from backend.database.equipment_db import invalidate_equipment_cache
+from backend.json_db.works import WorkJournalWriteError
 from backend.services.authorization_service import (
+    PERM_CHAT_AI_SANDBOX,
     PERM_CHAT_AI_USE,
+    PERM_CHAT_READ,
     PERM_CHAT_WRITE,
     PERM_AD_USERS_MANAGE,
     PERM_NETWORKS_WRITE,
     PERM_DATABASE_WRITE,
     PERM_MAIL_ACCESS,
+    PERM_MY_FILES_READ,
     PERM_TASKS_CREATE,
     PERM_TASKS_READ,
     PERM_TASKS_WRITE,
@@ -35,9 +42,12 @@ from backend.services.equipment_transfer_execution_service import (
     execute_equipment_location_transfer,
     execute_equipment_status_change,
     execute_equipment_transfer,
+    reviewed_transfer_location,
+    transfer_controller,
 )
 from backend.services.hub_service import hub_service
 from backend.services.mail_service import mail_service
+from backend.services.my_files_service import my_files_service
 from backend.services.transfer_service import get_act_record
 
 logger = logging.getLogger(__name__)
@@ -58,13 +68,18 @@ LEGACY_ACTION_STATUS_CHANGE = "itinvent.action.status_change_draft"
 LEGACY_ACTION_LOCATION_CHANGE = "itinvent.action.location_change_draft"
 ACTION_STATUS_CHANGE_TYPES = {ACTION_STATUS_CHANGE, LEGACY_ACTION_STATUS_CHANGE}
 ACTION_LOCATION_CHANGE_TYPES = {ACTION_LOCATION_CHANGE, LEGACY_ACTION_LOCATION_CHANGE}
+EQUIPMENT_CHANGE_TYPES = ACTION_STATUS_CHANGE_TYPES | ACTION_LOCATION_CHANGE_TYPES | {ACTION_TRANSFER}
 ACTION_CONSUMABLE_CONSUME = "itinvent.consumable.consume"
 ACTION_CONSUMABLE_QTY = "itinvent.consumable.qty"
 ACTION_OFFICE_MAIL_SEND = "office.mail.send"
 ACTION_OFFICE_MAIL_REPLY = "office.mail.reply"
+ACTION_OFFICE_MAIL_FORWARD = "office.mail.forward"
+OFFICE_MAIL_ACTIONS = (ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD)
+DESKTOP_MAIL_RUN_PREFIX = "desktopmail-"
 ACTION_OFFICE_TASK_CREATE = "office.task.create"
 ACTION_OFFICE_TASK_COMMENT = "office.task.comment"
 ACTION_OFFICE_TASK_STATUS = "office.task.status"
+ACTION_OFFICE_TASK_UPDATE = "office.task.update"
 ACTION_REPORT_FORMAT_CHOICE = "ai.report.format_choice"
 ACTION_AI_CHOICE = "ai.choice.reply"
 AI_CHOICE_MAX_OPTIONS = 8
@@ -86,6 +101,7 @@ ACTION_WORKS_TYPES = frozenset(
         ACTION_WORKS_PC_CLEANING,
     }
 )
+INVENTORY_ACTION_TYPES = frozenset({ACTION_TRANSFER, ACTION_CONSUMABLE_CONSUME, ACTION_CONSUMABLE_QTY}) | ACTION_WORKS_TYPES | ACTION_STATUS_CHANGE_TYPES | ACTION_LOCATION_CHANGE_TYPES
 
 DRAFT_EXPIRES_IN = timedelta(hours=1)
 REPORT_FORMAT_CHOICES = ("xlsx", "pdf", "docx", "csv", "txt", "md", "json")
@@ -218,6 +234,17 @@ def _transition_pending(session, row: AppAiPendingAction, **values: Any) -> AppA
 
 
 def _action_to_card(row: AppAiPendingAction) -> dict[str, Any]:
+    preview = _json_loads(row.preview_json, {}) or {}
+    # Older pending cards stored shortened previews. Review the exact frozen
+    # text without returning the rest of the execution payload.
+    if row.status == ACTION_STATUS_PENDING:
+        if row.action_type == ACTION_CHAT_MESSAGE_SEND:
+            payload = _json_loads(row.payload_json, {}) or {}
+            preview["text_preview"] = _normalize_text(payload.get("text"))
+        elif row.action_type in {ACTION_OFFICE_TASK_CREATE, ACTION_OFFICE_TASK_COMMENT, ACTION_OFFICE_TASK_UPDATE}:
+            preview = _build_office_task_preview(
+                action_type=row.action_type, payload=_json_loads(row.payload_json, {}) or {},
+            )
     return {
         "id": row.id,
         "action_type": row.action_type,
@@ -225,7 +252,7 @@ def _action_to_card(row: AppAiPendingAction) -> dict[str, Any]:
         "conversation_id": row.conversation_id,
         "message_id": row.message_id,
         "database_id": row.database_id,
-        "preview": _json_loads(row.preview_json, {}) or {},
+        "preview": preview,
         "result": _json_loads(row.result_json, {}) or {},
         "error_text": _normalize_text(row.error_text) or None,
         "expires_at": _action_timestamp(row.expires_at),
@@ -243,7 +270,7 @@ def _mark_abandoned_executing_actions(session, rows: list[AppAiPendingAction]) -
     """
     now = _utc_now()
     for row in rows:
-        if row.status != ACTION_STATUS_EXECUTING or row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}:
+        if row.status != ACTION_STATUS_EXECUTING or row.action_type in OFFICE_MAIL_ACTIONS:
             continue
         touched = row.updated_at
         if touched is None:
@@ -268,7 +295,7 @@ def _mark_abandoned_executing_actions(session, rows: list[AppAiPendingAction]) -
 def _reconcile_mail_action_results(session, rows: list[AppAiPendingAction]) -> None:
     """Recover only ledger-proven outcomes; never call Exchange or resend here."""
     _mark_abandoned_executing_actions(session, rows)
-    candidates = [row for row in rows if row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}
+    candidates = [row for row in rows if row.action_type in OFFICE_MAIL_ACTIONS
                   and (row.status == ACTION_STATUS_EXECUTING or (
                       row.status == ACTION_STATUS_FAILED and (_json_loads(row.result_json, {}) or {}).get("send_outcome") == "unknown"))]
     if not candidates:
@@ -314,21 +341,16 @@ def _build_transfer_preview(*, payload: dict[str, Any], database_id: str, items:
         "title": "Передача оборудования",
         "summary": f"Передать {len(items)} поз. сотруднику {target_name}",
         "database_id": database_id,
-        "effects": ["перемещение оборудования", "запись в историю", "генерация акта"],
-        "items": [
-            {
-                "inv_no": _normalize_text(item.get("INV_NO") or item.get("inv_no")),
-                "name": _normalize_text(item.get("ITEM_NAME") or item.get("MODEL_NAME") or item.get("model_name")),
-                "owner": _normalize_text(item.get("FIO") or item.get("employee_name") or item.get("OWNER_DISPLAY_NAME")),
-            }
-            for item in items
-        ],
+        "effects": ["смена владельца", "запись в историю", "PDF акта в этой беседе"],
+        "controller": payload["expected_controller"],
+        "items": [_equipment_item_brief(item) for item in items],
         "target": {
             "owner_no": _to_int(payload.get("new_employee_no")),
             "name": target_name,
             "department": _normalize_text(target_owner.get("OWNER_DEPT") or target_owner.get("employee_dept") or payload.get("new_employee_dept")) or None,
             "branch_no": payload.get("branch_no"),
             "loc_no": payload.get("loc_no"),
+            **payload["expected_location"],
         },
         "comment": _normalize_text(payload.get("comment")) or None,
     }
@@ -336,7 +358,7 @@ def _build_transfer_preview(*, payload: dict[str, Any], database_id: str, items:
 
 def _build_consumable_preview(*, action_type: str, payload: dict[str, Any], database_id: str, item: dict[str, Any]) -> dict[str, Any]:
     qty = _to_int(payload.get("qty")) or 0
-    current_qty = _to_int(item.get("QTY") or item.get("qty"))
+    current_qty = _to_int(item.get("QTY") if item.get("QTY") is not None else item.get("qty"))
     title = "Списание расходника" if action_type == ACTION_CONSUMABLE_CONSUME else "Изменение остатка расходника"
     if action_type == ACTION_CONSUMABLE_CONSUME:
         summary = f"Списать {qty} шт. расходника"
@@ -350,7 +372,8 @@ def _build_consumable_preview(*, action_type: str, payload: dict[str, Any], data
         "database_id": database_id,
         "item": {
             "item_id": _to_int(item.get("ID") or item.get("id")),
-            "inv_no": _normalize_text(item.get("INV_NO") or item.get("inv_no")) or None,
+            "inv_no": payload["inv_no"],
+            "part_no": _normalize_text(_row_get(item, "part_no")) or None,
             "type": _normalize_text(item.get("TYPE_NAME") or item.get("type_name")) or None,
             "model": _normalize_text(item.get("MODEL_NAME") or item.get("model_name")) or None,
             "branch": _normalize_text(item.get("BRANCH_NAME") or item.get("branch_name")) or None,
@@ -418,11 +441,19 @@ def _build_office_mail_preview_v2(*, action_type: str, payload: dict[str, Any]) 
     body = _normalize_text(payload.get("body"))
     attachments = _normalize_mail_attachment_refs(payload.get("attachment_refs"))
     generated_files = _mail_generated_file_previews(payload.get("generated_file_specs"))
-    attachment_count = len(attachments) + len(generated_files)
+    saved_document = payload.get("saved_document") if isinstance(payload.get("saved_document"), dict) else None
+    has_saved_document = bool(saved_document) and bool(_normalize_text((saved_document or {}).get("file_id")))
+    attachment_count = len(attachments) + len(generated_files) + (1 if has_saved_document else 0)
+    forward = payload.get("forward_source") or {}
+    forwarded_files = [
+        {key: file[key] for key in ("file_name", "size_bytes", "sha256")}
+        for file in forward.get("attachments", [])
+    ]
+    attachment_count += len(forwarded_files)
     warnings: list[str] = []
     if not subject:
         warnings.append("Письмо без темы.")
-    if re.search(r"\b(влож|файл|прикреп|attachment|attach)\b", body, flags=re.IGNORECASE) and not attachments:
+    if re.search(r"\b(влож|файл|прикреп|attachment|attach)\b", body, flags=re.IGNORECASE) and not attachment_count:
         warnings.append("В тексте упоминается вложение, но файлы не выбраны.")
     recipient_domains = {
         item.rsplit("@", 1)[1].lower()
@@ -430,10 +461,13 @@ def _build_office_mail_preview_v2(*, action_type: str, payload: dict[str, Any]) 
         if "@" in item and item.rsplit("@", 1)[1]
     }
     title = "Ответ на письмо" if action_type == ACTION_OFFICE_MAIL_REPLY else "Отправка письма"
+    if action_type == ACTION_OFFICE_MAIL_FORWARD:
+        title = "Пересылка письма"
+    source = payload.get("reply_source") or {}
     return {
         "title": title,
         "summary": f"{subject or 'Без темы'} -> {', '.join(to[:3])}{' +' + str(len(to) - 3) if len(to) > 3 else ''}",
-        "effects": ["отправка письма из mailbox текущего пользователя", "подпись будет добавлена автоматически при отправке"],
+        "effects": ["Отправка с вашей почты. Подпись добавится автоматически."],
         "warnings": warnings,
         "mail": {
             "to": to,
@@ -443,11 +477,25 @@ def _build_office_mail_preview_v2(*, action_type: str, payload: dict[str, Any]) 
             "subject": subject,
             "body": body,
             "body_preview": body[:500],
+            "delivery_pinned": bool(payload.get("pin_delivery")),
             "mailbox_id": _normalize_text(payload.get("mailbox_id")) or None,
             "reply_to_message_id": _normalize_text(payload.get("reply_to_message_id")) or None,
+            "reply_source": {key: source.get(key) for key in ("subject", "sender", "mailbox_email")} if source else None,
+            **({"forward_source": {
+                **{key: forward.get(key) for key in ("subject", "sender", "mailbox_email", "quote")},
+                "attachments": forwarded_files,
+            }} if forward else {}),
             "attachment_refs": attachments,
             "generated_files": generated_files,
             "attachment_count": attachment_count,
+            "saved_document": (
+                {
+                    "file_name": _normalize_text(saved_document.get("file_name")) or None,
+                    "size": int(saved_document.get("size") or 0),
+                    "sha256": _normalize_text(saved_document.get("sha256")) or None,
+                }
+                if has_saved_document else None
+            ),
             "chat_attachment_count": len(attachments),
             "generated_file_count": len(generated_files),
             "recipient_domains": sorted(recipient_domains),
@@ -487,7 +535,7 @@ def _build_office_task_preview(*, action_type: str, payload: dict[str, Any]) -> 
             "effects": ["создание Hub-задачи", "уведомление участников"],
             "task": {
                 "title": summary,
-                "description_preview": _normalize_text(payload.get("description"))[:500],
+                "description_preview": _normalize_text(payload.get("description")),
                 "assignee_user_id": _to_int(payload.get("assignee_user_id")),
                 "assignee_name": _normalize_text(payload.get("assignee_name")) or None,
                 "controller_user_id": _to_int(payload.get("controller_user_id")),
@@ -495,6 +543,8 @@ def _build_office_task_preview(*, action_type: str, payload: dict[str, Any]) -> 
                 "due_at": _normalize_text(payload.get("due_at")) or None,
                 "project_id": _normalize_text(payload.get("project_id")) or None,
                 "project_name": _normalize_text(payload.get("project_name")) or None,
+                "object_id": _normalize_text(payload.get("object_id")) or None,
+                "protocol_date": _normalize_text(payload.get("protocol_date")) or None,
                 "priority": _normalize_text(payload.get("priority"), "normal"),
             },
         }
@@ -505,7 +555,24 @@ def _build_office_task_preview(*, action_type: str, payload: dict[str, Any]) -> 
             "effects": ["добавление комментария к Hub-задаче"],
             "task": {
                 "task_id": _normalize_text(payload.get("task_id")),
-                "body_preview": _normalize_text(payload.get("body"))[:500],
+                "body_preview": _normalize_text(payload.get("body")),
+            },
+        }
+    if action_type == ACTION_OFFICE_TASK_UPDATE:
+        changes = []
+        for key, label in (("title", "название"), ("description", "описание"), ("due_at", "срок"), ("priority", "приоритет")):
+            if _normalize_text(payload.get(key)):
+                changes.append(label)
+        return {
+            "title": "Изменение задачи",
+            "summary": f"{_normalize_text(payload.get('task_title')) or _normalize_text(payload.get('task_id'))}: {', '.join(changes) or 'обновление'}",
+            "effects": ["изменение параметров Hub-задачи"],
+            "task": {
+                "task_id": _normalize_text(payload.get("task_id")),
+                "title": _normalize_text(payload.get("title")) or None,
+                "description_preview": _normalize_text(payload.get("description")) or None,
+                "due_at": _normalize_text(payload.get("due_at")) or None,
+                "priority": _normalize_text(payload.get("priority")) or None,
             },
         }
     operation = _normalize_text(payload.get("operation"))
@@ -1102,7 +1169,7 @@ def create_pending_action(
                     AppAiPendingAction.id == replace_action_id,
                     AppAiPendingAction.conversation_id == conversation_id,
                     AppAiPendingAction.requester_user_id == requester_user_id,
-                    AppAiPendingAction.action_type.in_([ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY, ACTION_CHAT_MESSAGE_SEND]),
+                    AppAiPendingAction.action_type.in_((*OFFICE_MAIL_ACTIONS, ACTION_CHAT_MESSAGE_SEND)),
                     AppAiPendingAction.status == ACTION_STATUS_PENDING,
                     AppAiPendingAction.expires_at > now,
                 ).values(
@@ -1181,26 +1248,46 @@ def create_pending_action(
         return _action_to_card(row)
 
 
-def attach_run_actions_to_message(*, run_id: str, message_id: str) -> list[dict[str, Any]]:
+def attach_run_actions_to_message(
+    *, run_id: str, message_id: str, sibling_message: Callable[[str], str] | None = None,
+) -> list[dict[str, Any]]:
     normalized_run_id = _normalize_text(run_id)
     normalized_message_id = _normalize_text(message_id)
     if not normalized_run_id or not normalized_message_id:
         return []
     now = _utc_now()
     with app_session() as session:
-        rows = list(
-            session.execute(
-                select(AppAiPendingAction)
-                .where(AppAiPendingAction.run_id == normalized_run_id)
-                .where(AppAiPendingAction.message_id.is_(None))
-                .order_by(AppAiPendingAction.created_at.asc())
-            ).scalars()
-        )
-        for row in rows:
-            row.message_id = normalized_message_id
-            row.updated_at = now
-        session.flush()
-        return [_action_to_card(row) for row in rows]
+        query = select(AppAiPendingAction).where(AppAiPendingAction.run_id == normalized_run_id)
+        if sibling_message is None:
+            query = query.where(AppAiPendingAction.message_id.is_(None))
+        rows = list(session.scalars(query.order_by(AppAiPendingAction.created_at, AppAiPendingAction.id)))
+        if len(rows) <= 1 or sibling_message is None:
+            attached = []
+            for row in rows:
+                if not row.message_id:
+                    row.message_id = normalized_message_id
+                    row.updated_at = now
+                    attached.append(_action_to_card(row))
+            return attached
+        action_ids = [row.id for row in rows]
+
+    # Chat commits separately. Create all sibling messages outside the APP
+    # transaction, then publish the links together. A retry uses the same IDs.
+    targets = {action_ids[0]: normalized_message_id}
+    for action_id in action_ids[1:]:
+        targets[action_id] = sibling_message(action_id)
+    if not all(targets.values()) or len(set(targets.values())) != len(targets):
+        raise ValueError("Missing or duplicate action message")
+    with app_session() as session:
+        attached = []
+        for action_id, target in targets.items():
+            changed = session.execute(update(AppAiPendingAction).where(
+                AppAiPendingAction.id == action_id, AppAiPendingAction.run_id == normalized_run_id,
+                AppAiPendingAction.message_id.is_(None),
+            ).values(message_id=target, updated_at=now))
+            if changed.rowcount == 1:
+                attached.append(_action_to_card(session.get(AppAiPendingAction, action_id)))
+        return attached
 
 
 def get_action_card_for_message(message_id: str) -> dict[str, Any] | None:
@@ -1250,6 +1337,7 @@ def get_action_cards_for_messages(message_ids: list[str]) -> dict[str, dict[str,
                 .order_by(
                     AppAiPendingAction.message_id.asc(),
                     AppAiPendingAction.created_at.desc(),
+                    AppAiPendingAction.id.desc(),
                 )
             ).scalars()
         )
@@ -1265,6 +1353,9 @@ def get_action_cards_for_messages(message_ids: list[str]) -> dict[str, dict[str,
         return cards_by_message_id
 
 
+InventoryMatches = dict[tuple[str, int], dict[str, Any]]
+
+
 def build_transfer_draft(
     *,
     conversation_id: str,
@@ -1272,47 +1363,44 @@ def build_transfer_draft(
     requester_user_id: int,
     database_id: str,
     payload: dict[str, Any],
+    equipment_matches: InventoryMatches | None = None,
 ) -> dict[str, Any]:
-    inv_nos = []
-    for raw in list(payload.get("inv_nos") or []):
-        inv_no = _normalize_text(raw)
-        if inv_no and inv_no not in inv_nos:
-            inv_nos.append(inv_no)
-    if not inv_nos:
-        raise ValueError("inv_nos is required")
-
-    items: list[dict[str, Any]] = []
-    missing: list[str] = []
-    for inv_no in inv_nos:
-        item = queries.get_equipment_by_inv(inv_no, database_id)
-        if isinstance(item, dict):
-            items.append(item)
-        else:
-            missing.append(inv_no)
-    if missing:
-        raise ValueError(f"Equipment not found: {', '.join(missing)}")
+    inv_nos = _normalized_inv_nos_or_raise(payload)
+    items = _load_equipment_items_or_raise(inv_nos, database_id, equipment_matches)
+    if any(_row_get(item, "qty") not in (None, 1) for item in items):
+        raise ValueError("Для передачи по акту у каждой записи должна быть одна единица оборудования.")
+    expected = {inv: queries.equipment_change_snapshot(item) for inv, item in zip(inv_nos, items)}
 
     target_employee_name = _normalize_text(payload.get("new_employee"))
     target_employee_no = _to_int(payload.get("new_employee_no"))
     if target_employee_no is None and target_employee_name:
-        target_employee_no = queries.get_owner_no_by_name(target_employee_name, strict=True, db_id=database_id)
+        target_employee_no = queries.get_unique_owner_no_by_name(target_employee_name, database_id)
     if target_employee_no is None:
         raise ValueError("Target employee is not resolved exactly. Ask the user to choose an existing employee.")
     target_owner = queries.get_owner_by_no(int(target_employee_no), database_id)
     if not target_owner:
         raise ValueError("Target employee was not found")
+    owner = queries.transfer_owner_snapshot(target_owner)
+    department = _normalize_text(payload.get("new_employee_dept"))
+    if not owner["owner_display_name"] or owner["owner_display_name"].casefold() != target_employee_name.casefold():
+        raise ValueError("ФИО и номер получателя не совпадают. Уточните сотрудника.")
+    if department and department.casefold() != owner["owner_dept"].casefold():
+        raise ValueError("Подразделение получателя не совпадает. Уточните сотрудника.")
+    branch_no, loc_no = (_to_int(payload.get(key)) for key in ("branch_no", "loc_no"))
+    if any(_normalize_text(payload.get(key)) and _to_int(payload[key]) is None for key in ("branch_no", "loc_no")):
+        raise ValueError("Укажите номер филиала и помещения из справочника.")
 
     normalized_payload = {
         "inv_nos": inv_nos,
-        "new_employee": (
-            _normalize_text(target_owner.get("OWNER_DISPLAY_NAME"))
-            or _normalize_text(target_owner.get("owner_display_name"))
-            or target_employee_name
-        ),
+        "expected_items": expected,
+        "expected_owner": owner,
+        "expected_controller": transfer_controller(),
+        "expected_location": reviewed_transfer_location(branch_no, loc_no, expected, database_id),
+        "new_employee": owner["owner_display_name"],
         "new_employee_no": int(target_employee_no),
-        "new_employee_dept": _normalize_text(payload.get("new_employee_dept")) or None,
-        "branch_no": payload.get("branch_no"),
-        "loc_no": payload.get("loc_no"),
+        "new_employee_dept": owner["owner_dept"] or None,
+        "branch_no": branch_no,
+        "loc_no": loc_no,
         "comment": _normalize_text(payload.get("comment")) or None,
     }
     preview = _build_transfer_preview(
@@ -1344,7 +1432,7 @@ def _row_get(row: dict[str, Any], *keys: str) -> Any:
 
 def _resolve_named_reference(
     *,
-    rows: list[dict[str, Any]],
+    rows_loader,
     raw_no: Any,
     raw_name: Any,
     no_keys: tuple[str, ...],
@@ -1354,19 +1442,23 @@ def _resolve_named_reference(
 ) -> tuple[int, str]:
     """Resolve a directory entry either by number or by exact (case-insensitive) name."""
     resolved_no = _to_int(raw_no)
+    wanted = _normalize_text(raw_name).casefold()
+    if _normalize_text(raw_no) and resolved_no is None:
+        raise ValueError(f"{label} number is invalid")
     if resolved_no is not None:
         row = by_no_loader(resolved_no)
         if not row:
             raise ValueError(f"{label} with number {resolved_no} was not found")
         name = _normalize_text(_row_get(row, *name_keys))
+        if wanted and name.casefold() != wanted:
+            raise ValueError(f"{label} name and number do not match. Check the directory before retrying.")
         return int(resolved_no), name or str(resolved_no)
 
-    wanted = _normalize_text(raw_name).lower()
     if not wanted:
         raise ValueError(f"{label} is required")
     matches = [
-        row for row in rows
-        if _normalize_text(_row_get(row, *name_keys)).lower() == wanted
+        row for row in rows_loader() or []
+        if _normalize_text(_row_get(row, *name_keys)).casefold() == wanted
     ]
     if len(matches) != 1:
         raise ValueError(
@@ -1380,12 +1472,22 @@ def _resolve_named_reference(
     return int(number), _normalize_text(_row_get(row, *name_keys))
 
 
-def _load_equipment_items_or_raise(inv_nos: list[str], database_id: str) -> list[dict[str, Any]]:
+def _require_equipment_match(database_id: str, expected: dict[str, Any], matches: InventoryMatches | None) -> None:
+    if matches is not None and matches.get((database_id, expected["id"])) != expected:
+        raise ValueError("Оборудование не совпадает с результатом поиска. Уточните инвентарный номер.")
+
+
+def _load_equipment_items_or_raise(
+    inv_nos: list[str], database_id: str, matches: InventoryMatches | None,
+) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     missing: list[str] = []
     for inv_no in inv_nos:
         item = queries.get_equipment_by_inv(inv_no, database_id)
         if isinstance(item, dict):
+            if not _to_int(_row_get(item, "id")) or _normalize_inventory_number_text(_row_get(item, "inv_no")) != inv_no:
+                raise ValueError(f"Cannot verify equipment identity: {inv_no}")
+            _require_equipment_match(database_id, queries.work_equipment_snapshot(item), matches)
             items.append(item)
         else:
             missing.append(inv_no)
@@ -1397,7 +1499,7 @@ def _load_equipment_items_or_raise(inv_nos: list[str], database_id: str) -> list
 def _normalized_inv_nos_or_raise(payload: dict[str, Any]) -> list[str]:
     inv_nos: list[str] = []
     for raw in list(payload.get("inv_nos") or []):
-        inv_no = _normalize_text(raw)
+        inv_no = _normalize_inventory_number_text(raw)
         if inv_no and inv_no not in inv_nos:
             inv_nos.append(inv_no)
     if not inv_nos:
@@ -1410,6 +1512,10 @@ def _equipment_item_brief(item: dict[str, Any]) -> dict[str, Any]:
         "inv_no": _normalize_inventory_number_text(item.get("INV_NO") or item.get("inv_no")),
         "name": _normalize_text(item.get("ITEM_NAME") or item.get("MODEL_NAME") or item.get("model_name")),
         "owner": _normalize_text(item.get("FIO") or item.get("employee_name") or item.get("OWNER_DISPLAY_NAME")),
+        "serial_no": _normalize_text(_row_get(item, "serial_no")),
+        "status": _normalize_text(_row_get(item, "status", "status_name")),
+        "branch": _normalize_text(_row_get(item, "branch_name")),
+        "location": _normalize_text(_row_get(item, "location", "location_name")),
     }
 
 
@@ -1420,13 +1526,13 @@ def build_status_change_draft(
     requester_user_id: int,
     database_id: str,
     payload: dict[str, Any],
+    equipment_matches: InventoryMatches | None = None,
 ) -> dict[str, Any]:
     inv_nos = _normalized_inv_nos_or_raise(payload)
-    items = _load_equipment_items_or_raise(inv_nos, database_id)
+    items = _load_equipment_items_or_raise(inv_nos, database_id, equipment_matches)
 
-    status_rows = list(queries.get_all_statuses(database_id) or [])
     status_no, status_name = _resolve_named_reference(
-        rows=status_rows,
+        rows_loader=lambda: queries.get_all_statuses(database_id),
         raw_no=payload.get("new_status_no"),
         raw_name=payload.get("new_status"),
         no_keys=("status_no", "id"),
@@ -1437,6 +1543,7 @@ def build_status_change_draft(
 
     normalized_payload = {
         "inv_nos": inv_nos,
+        "expected_items": {inv: queries.equipment_change_snapshot(item) for inv, item in zip(inv_nos, items)},
         "new_status": status_name,
         "new_status_no": int(status_no),
         "comment": _normalize_text(payload.get("comment")) or None,
@@ -1471,13 +1578,13 @@ def build_location_change_draft(
     requester_user_id: int,
     database_id: str,
     payload: dict[str, Any],
+    equipment_matches: InventoryMatches | None = None,
 ) -> dict[str, Any]:
     inv_nos = _normalized_inv_nos_or_raise(payload)
-    items = _load_equipment_items_or_raise(inv_nos, database_id)
+    items = _load_equipment_items_or_raise(inv_nos, database_id, equipment_matches)
 
-    branch_rows = list(queries.get_all_branches(database_id) or [])
     branch_no, branch_name = _resolve_named_reference(
-        rows=branch_rows,
+        rows_loader=lambda: queries.get_all_branches(database_id),
         raw_no=payload.get("new_branch_no"),
         raw_name=payload.get("new_branch"),
         no_keys=("branch_no", "branch_id", "id"),
@@ -1486,9 +1593,8 @@ def build_location_change_draft(
         label="Branch",
     )
 
-    location_rows = list(queries.get_all_locations(database_id) or [])
     location_no, location_name = _resolve_named_reference(
-        rows=location_rows,
+        rows_loader=lambda: queries.get_all_locations(database_id, branch_no=branch_no),
         raw_no=payload.get("new_location_no"),
         raw_name=payload.get("new_location"),
         no_keys=("loc_no", "location_no", "location_id", "id"),
@@ -1501,6 +1607,7 @@ def build_location_change_draft(
 
     normalized_payload = {
         "inv_nos": inv_nos,
+        "expected_items": {inv: queries.equipment_change_snapshot(item) for inv, item in zip(inv_nos, items)},
         "new_branch": branch_name,
         "new_branch_no": int(branch_no),
         "new_location": location_name,
@@ -1551,14 +1658,26 @@ def _normalize_inventory_number_text(value: Any) -> str:
 def _resolve_consumable_item(*, database_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     item_id = _to_int(payload.get("item_id"))
     inv_no = _normalize_inventory_number_text(payload.get("inv_no"))
-    rows = list(queries.get_consumables_lookup(db_id=database_id, limit=1000) or [])
-    for row in rows:
+    if item_id is None and not inv_no:
+        raise ValueError("item_id or inv_no is required")
+    rows = queries.get_consumables_lookup(
+        db_id=database_id, item_id=item_id, inv_no=inv_no, only_positive_qty=False, limit=2,
+    )
+    matches = []
+    for row in rows or []:
         row_item_id = _to_int(row.get("ID") or row.get("id"))
         row_inv_no = _normalize_inventory_number_text(row.get("INV_NO") or row.get("inv_no"))
-        if item_id is not None and row_item_id == item_id:
-            return row
-        if inv_no and row_inv_no == inv_no:
-            return row
+        # Every selector the caller supplied must match the same row; conflicting
+        # identifiers must never silently pick one of the candidates.
+        if item_id is not None and row_item_id != item_id:
+            continue
+        if inv_no and row_inv_no != inv_no:
+            continue
+        matches.append(row)
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError("Ambiguous consumable item; specify a single item id or inventory number")
     raise ValueError("Consumable item was not found")
 
 
@@ -1570,19 +1689,21 @@ def build_consumable_draft(
     requester_user_id: int,
     database_id: str,
     payload: dict[str, Any],
+    stock_matches: InventoryMatches | None = None,
 ) -> dict[str, Any]:
     qty = _to_int(payload.get("qty"))
     if qty is None or qty < 0 or (action_type == ACTION_CONSUMABLE_CONSUME and qty <= 0):
         raise ValueError("Invalid qty")
     item = _resolve_consumable_item(database_id=database_id, payload=payload)
-    current_qty = _to_int(item.get("QTY") or item.get("qty"))
-    if action_type == ACTION_CONSUMABLE_CONSUME and current_qty is not None and current_qty < qty:
+    expected = queries.consumable_snapshot(item)
+    if stock_matches is not None and stock_matches.get((database_id, expected["id"])) != expected:
+        raise ValueError("Уточните расходник: запись или остаток не совпадают с результатом поиска.")
+    if action_type == ACTION_CONSUMABLE_CONSUME and expected["qty"] < qty:
         raise ValueError("Insufficient consumable quantity")
-    item_id = _to_int(item.get("ID") or item.get("id"))
-    inv_no = _normalize_text(item.get("INV_NO") or item.get("inv_no"))
     normalized_payload = {
-        "item_id": item_id,
-        "inv_no": inv_no or None,
+        "item_id": expected["id"],
+        "inv_no": expected["inv_no"],
+        "expected_item": expected,
         "qty": qty,
         "reason": _normalize_text(payload.get("reason")) or None,
     }
@@ -1602,6 +1723,93 @@ def build_consumable_draft(
     )
 
 
+SAVED_DOCUMENT_MAX_BYTES = 8 * 1024 * 1024
+
+
+class SavedDocumentUnavailableError(Exception):
+    """The pinned saved document is not ready, was replaced or is no longer readable.
+
+    Raised both at draft creation (the portal maps it to a fixed 409 without
+    internals) and at confirm time, where the generic failure path fails the card
+    closed — mail with a missing or substituted attachment must never leave.
+    """
+
+
+def _load_checked_saved_document(*, current_user: Any, ref: Any) -> tuple[str, bytes, dict[str, Any]]:
+    """Read the owner-pinned file server-side and verify it against the pinned reference.
+
+    Returns (trusted_name, checked_bytes, full_ref). The trusted name always comes
+    from the server-side download payload, never from the client. File IO and the
+    hash run outside any app DB transaction (get_download opens and closes its own
+    short session; read_bounded_download is pure storage IO).
+    """
+    if not isinstance(ref, dict):
+        raise SavedDocumentUnavailableError("saved document reference is invalid")
+    file_id = _normalize_text(ref.get("file_id"))
+    expected_sha = _normalize_text(ref.get("sha256")).lower()
+    if not file_id or len(expected_sha) != 64:
+        raise SavedDocumentUnavailableError("saved document reference is incomplete")
+    user_id = int(_user_attr(current_user, "id", 0) or 0)
+
+    def saved_document_snapshot():
+        try:
+            return my_files_service.get_download(file_id=file_id, user_id=user_id, owner_only=True)
+        except Exception as exc:
+            raise SavedDocumentUnavailableError("saved document is unavailable") from exc
+
+    payload = saved_document_snapshot()
+    if not _normalize_text(payload.blob_id) or not _normalize_text(payload.file_id):
+        raise SavedDocumentUnavailableError("saved document storage revision is missing")
+    try:
+        checked = my_files_service.read_bounded_download(payload, limit=SAVED_DOCUMENT_MAX_BYTES)
+    except Exception as exc:
+        raise SavedDocumentUnavailableError("saved document could not be read") from exc
+    digest = hashlib.sha256(checked).hexdigest()
+    if digest != expected_sha:
+        raise SavedDocumentUnavailableError("saved document content changed")
+    strict_fields = (
+        ("blob_id", _normalize_text(payload.blob_id)),
+        ("file_name", _normalize_text(payload.file_name)),
+        ("file_id", _normalize_text(payload.file_id)),
+    )
+    for field, actual in strict_fields:
+        expected = _normalize_text(ref.get(field))
+        if expected and expected != actual:
+            raise SavedDocumentUnavailableError("saved document was replaced")
+    expected_size = int(ref.get("size") or 0)
+    if expected_size and expected_size != len(checked):
+        raise SavedDocumentUnavailableError("saved document size changed")
+    # Trash and version history retain readable blobs. Recheck the owner-scoped
+    # snapshot after storage I/O and hashing, without rereading the bytes.
+    if saved_document_snapshot() != payload:
+        raise SavedDocumentUnavailableError("saved document was replaced")
+    trusted_name = _normalize_text(payload.file_name) or "document.bin"
+    full_ref = {
+        "file_id": _normalize_text(payload.file_id),
+        "blob_id": _normalize_text(payload.blob_id),
+        "file_name": trusted_name,
+        "size": len(checked),
+        "sha256": digest,
+    }
+    return trusted_name, checked, full_ref
+
+
+def _normalize_saved_document_pin(saved_document: Any) -> dict[str, Any]:
+    """Validate the immutable five-field server-owned pin shared by mail/chat drafts."""
+    if not isinstance(saved_document, dict):
+        raise ValueError("saved_document must be a server-built reference dict")
+    pinned_ref = {
+        "file_id": _normalize_text(saved_document.get("file_id")),
+        "blob_id": _normalize_text(saved_document.get("blob_id")),
+        "file_name": _normalize_text(saved_document.get("file_name")),
+        "size": int(saved_document.get("size") or 0),
+        "sha256": _normalize_text(saved_document.get("sha256")).lower(),
+    }
+    if not pinned_ref["file_id"] or not pinned_ref["blob_id"] or len(pinned_ref["sha256"]) != 64 or pinned_ref["size"] <= 0:
+        raise ValueError("saved_document reference is incomplete")
+    return pinned_ref
+
+
 def build_office_mail_draft(
     *,
     action_type: str,
@@ -1609,8 +1817,13 @@ def build_office_mail_draft(
     run_id: str,
     requester_user_id: int,
     payload: dict[str, Any],
+    saved_document: dict[str, Any] | None = None,
+    pin_delivery: bool = False,
+    helpdesk_mail: bool = False,
+    reply_source_pin: dict[str, Any] | None = None,
+    forward_source_pin: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    if action_type not in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}:
+    if action_type not in OFFICE_MAIL_ACTIONS:
         raise ValueError(f"Unsupported office mail action_type: {action_type}")
     to = [_normalize_text(item) for item in list(payload.get("to") or []) if _normalize_text(item)]
     if not to:
@@ -1619,8 +1832,16 @@ def build_office_mail_draft(
     body = _normalize_text(payload.get("body"))
     if not subject:
         raise ValueError("subject is required")
-    if not body:
+    if not body and action_type != ACTION_OFFICE_MAIL_FORWARD:
         raise ValueError("body is required")
+    if "saved_document" in (payload or {}):
+        # The pin is server-owned: it must never arrive through tool arguments or the
+        # generic payload channel, only through the dedicated builder keyword.
+        raise ValueError("saved_document is server-owned and cannot be supplied in payload")
+    if "pin_delivery" in (payload or {}):
+        # Same server-owned rule for the delivery pin: only the dedicated builder
+        # keyword may set it, never model/portal arguments.
+        raise ValueError("pin_delivery is server-owned and cannot be supplied in payload")
     normalized_payload = {
         "mailbox_id": _normalize_text(payload.get("mailbox_id")) or None,
         "to": to,
@@ -1633,8 +1854,38 @@ def build_office_mail_draft(
         "attachment_refs": _normalize_mail_attachment_refs(payload.get("attachment_refs")),
         "generated_file_specs": _normalize_mail_generated_file_specs(payload.get("generated_file_specs")),
     }
+    if helpdesk_mail:
+        if (action_type != ACTION_OFFICE_MAIL_SEND or to != [helpdesk_route().get("email")]
+                or normalized_payload["cc"] or normalized_payload["bcc"]):
+            raise ValueError(ROUTE_CHANGED)
+        normalized_payload["helpdesk_mail"] = True
+    if pin_delivery or helpdesk_mail:
+        # Delivery-pinned card (private mail intent): recipient/channel fields are
+        # immutable at confirm time; the pin also separates dedupe from ordinary cards.
+        normalized_payload["pin_delivery"] = True
     if action_type == ACTION_OFFICE_MAIL_REPLY and not normalized_payload["reply_to_message_id"]:
         raise ValueError("reply_to_message_id is required")
+    if reply_source_pin is not None:
+        if action_type != ACTION_OFFICE_MAIL_REPLY or not pin_delivery:
+            raise ValueError("A reply source requires a pinned reply")
+        normalized_payload["reply_source"] = reply_source_pin
+    if action_type == ACTION_OFFICE_MAIL_FORWARD:
+        anchor = _normalize_text(payload.get("forward_message_id"))
+        if (not pin_delivery or not forward_source_pin or not anchor or not forward_source_pin.get("quote")
+                or not normalized_payload["mailbox_id"] or normalized_payload["mailbox_id"] != forward_source_pin["mailbox_id"]
+                or anchor != forward_source_pin["id"] or normalized_payload["reply_to_message_id"]
+                or normalized_payload["attachment_refs"] or normalized_payload["generated_file_specs"]
+                or saved_document or normalized_payload["is_html"] or len(to) != 1
+                or normalized_payload["cc"] or normalized_payload["bcc"]):
+            raise ValueError("Для пересылки нужны проверенные исходное письмо, ящик и адресат.")
+        normalized_payload.update(forward_message_id=anchor, forward_source=forward_source_pin)
+    if saved_document is not None:
+        pinned_ref = _normalize_saved_document_pin(saved_document)
+        # A pinned card carries exactly this attachment: no mixing with chat refs or
+        # generated files, so there is nothing to substitute at confirm time.
+        normalized_payload["saved_document"] = pinned_ref
+        normalized_payload["attachment_refs"] = []
+        normalized_payload["generated_file_specs"] = []
     return create_pending_action(
         action_type=action_type,
         conversation_id=conversation_id,
@@ -1655,7 +1906,7 @@ def build_office_task_draft(
     requester_user_id: int,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    if action_type not in {ACTION_OFFICE_TASK_CREATE, ACTION_OFFICE_TASK_COMMENT, ACTION_OFFICE_TASK_STATUS}:
+    if action_type not in {ACTION_OFFICE_TASK_CREATE, ACTION_OFFICE_TASK_COMMENT, ACTION_OFFICE_TASK_STATUS, ACTION_OFFICE_TASK_UPDATE}:
         raise ValueError(f"Unsupported office task action_type: {action_type}")
     normalized_payload = dict(payload or {})
     return create_pending_action(
@@ -1671,13 +1922,15 @@ def build_office_task_draft(
 
 def _build_helpdesk_request_preview(payload: dict[str, Any]) -> dict[str, Any]:
     priority = _normalize_text(payload.get("priority"), "normal")
+    route = payload["helpdesk_route"]
     return {
         "title": "Обращение в IT",
-        "summary": _normalize_text(payload.get("title")),
-        "effects": ["создание задачи в IT-проекте", "уведомление IT-отдела"],
+        "summary": payload["title"],
+        "effects": ["создание задачи для службы ИТ"],
         "task": {
-            "title": _normalize_text(payload.get("title")),
-            "description_preview": _normalize_text(payload.get("description"))[:500],
+            **route,
+            "title": payload["title"],
+            "description_preview": payload["description"],
             "category": _normalize_text(payload.get("category_label")) or None,
             "priority": priority,
             "urgent": priority == "high",
@@ -1693,7 +1946,31 @@ def build_helpdesk_request_draft(
     requester_user_id: int,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    normalized_payload = dict(payload or {})
+    route = helpdesk_route()
+    if not route.get("project_id"):
+        raise ValueError(ROUTE_CHANGED)
+    normalized_payload = {
+        "helpdesk_route": route,
+        "title": f"[IT] {_normalize_text(payload.get('title'))}"[:300],
+        "description": _helpdesk_task_description(payload),
+        "priority": "high" if payload.get("priority") == "high" else "normal",
+        "category_label": payload.get("category_label"),
+        "computers": list(payload.get("computers") or [])[:5],
+    }
+    preview = _build_helpdesk_request_preview(normalized_payload)
+    project = next((p for p in hub_service.list_task_projects(include_inactive=False)
+                    if p["id"] == route["project_id"]), None)
+    if not project:
+        raise ValueError("Проект службы ИТ недоступен.")
+    preview["task"]["project_name"] = project["name"]
+    with app_session() as db:
+        for role in ("assignee", "controller"):
+            user_id = route[f"{role}_user_id"]
+            if user_id:
+                user = db.get(AppUser, user_id)
+                if not user or not user.is_active:
+                    raise ValueError("Участник проекта службы ИТ недоступен.")
+                preview["task"][f"{role}_name"] = user.full_name or user.username
     return create_pending_action(
         action_type=ACTION_HELPDESK_REQUEST_CREATE,
         conversation_id=conversation_id,
@@ -1701,7 +1978,7 @@ def build_helpdesk_request_draft(
         requester_user_id=requester_user_id,
         database_id=None,
         payload=normalized_payload,
-        preview=_build_helpdesk_request_preview(normalized_payload),
+        preview=preview,
     )
 
 
@@ -1724,14 +2001,12 @@ def _execute_helpdesk_request_create(*, payload: dict[str, Any], current_user: A
     # Self-service: any employee who may use the assistant can file a request to IT;
     # the IT project and the dispatcher come from server settings, not from the model.
     _require_permission(current_user, PERM_CHAT_AI_USE)
-    from backend.ai_chat.tools.self_service import helpdesk_settings
-
-    settings = helpdesk_settings()
-    if not settings.get("project_id") or not settings.get("assignee_user_id"):
-        raise ValueError("Приём обращений в IT через ассистента не настроен")
+    settings = helpdesk_route()
+    if not settings.get("project_id") or payload.get("helpdesk_route") != settings:
+        raise ValueError(ROUTE_CHANGED)
     task = hub_service.create_task(
-        title=f"[IT] {_normalize_text(payload.get('title'))}"[:300],
-        description=_helpdesk_task_description(payload),
+        title=payload["title"],
+        description=payload["description"],
         assignee_user_id=int(settings["assignee_user_id"]),
         controller_user_id=int(settings.get("controller_user_id") or 0),
         due_at=None,
@@ -1762,24 +2037,28 @@ def _equip_field(item: dict[str, Any], *keys: str) -> str:
 
 
 def _resolve_works_equipment(*, database_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    inv_no = _normalize_text(payload.get("inv_no"))
+    inv_no = _normalize_inventory_number_text(payload.get("inv_no"))
     serial = _normalize_text(payload.get("serial_number") or payload.get("serial_no"))
+    if not inv_no and not serial:
+        raise ValueError("inv_no or serial_number is required")
+    rows = queries.get_work_equipment_candidates(inv_no=inv_no, serial=serial, db_id=database_id)
     if inv_no:
-        item = queries.get_equipment_by_inv(inv_no, database_id)
-        if isinstance(item, dict):
+        if len(rows) > 1:
+            raise ValueError("Ambiguous equipment inventory number")
+        if rows:
+            item = rows[0]
+            if _normalize_inventory_number_text(_row_get(item, "inv_no")) != inv_no:
+                raise ValueError("Equipment identifiers do not match")
+            if serial and _equip_field(item, "SERIAL_NO", "serial_no", "serial_number").casefold() != serial.casefold():
+                raise ValueError("Equipment identifiers do not match")
             return item
         raise ValueError(f"Equipment not found by inventory number: {inv_no}")
-    if serial:
-        rows = list(queries.search_equipment_by_serial(serial, database_id) or [])
-        normalized_serial = serial.casefold()
-        for row in rows:
-            row_serial = _equip_field(row, "SERIAL_NO", "serial_no", "serial_number").casefold()
-            if row_serial == normalized_serial:
-                return row
-        if rows:
-            return rows[0]
-        raise ValueError(f"Equipment not found by serial number: {serial}")
-    raise ValueError("inv_no or serial_number is required")
+    matches = [row for row in rows if _equip_field(row, "SERIAL_NO", "serial_no", "serial_number").casefold() == serial.casefold()]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError("Ambiguous equipment serial number; specify inventory number")
+    raise ValueError("Equipment not found by exact serial number")
 
 
 def _build_works_preview(*, action_type: str, payload: dict[str, Any], database_id: str, item: dict[str, Any]) -> dict[str, Any]:
@@ -1827,21 +2106,26 @@ def build_works_draft(
     requester_user_id: int,
     database_id: str,
     payload: dict[str, Any],
+    equipment_matches: InventoryMatches | None = None,
 ) -> dict[str, Any]:
     if action_type not in ACTION_WORKS_TYPES:
         raise ValueError(f"Unsupported works action_type: {action_type}")
     item = _resolve_works_equipment(database_id=database_id, payload=payload)
+    expected = queries.work_equipment_snapshot(item)
+    if not expected["id"]:
+        raise ValueError("Не удалось определить запись оборудования.")
+    _require_equipment_match(database_id, expected, equipment_matches)
     normalized_payload = {
+        "expected_item": expected,
         "inv_no": _equip_field(item, "INV_NO", "inv_no") or _normalize_text(payload.get("inv_no")),
         "serial_number": _equip_field(item, "SERIAL_NO", "serial_no", "serial_number") or _normalize_text(payload.get("serial_number")),
         "model_name": _equip_field(item, "MODEL_NAME", "model_name", "ITEM_NAME", "item_name"),
         "manufacturer": _equip_field(item, "MANUFACTURER", "manufacturer", "VENDOR_NAME", "vendor_name"),
         "hw_serial_no": _equip_field(item, "HW_SERIAL_NO", "hw_serial_no"),
-        "equipment_id": _to_int(item.get("ID") or item.get("id") or item.get("EQUIPMENT_ID") or item.get("equipment_id")),
-        "current_description": _equip_field(item, "DESCRIPTION", "description", "DESCR", "descr"),
+        "equipment_id": expected["id"],
         "branch": _equip_field(item, "BRANCH_NAME", "branch_name", "branch"),
         "location": _equip_field(item, "LOCATION_NAME", "location_name", "location"),
-        "employee": _equip_field(item, "OWNER_DISPLAY_NAME", "FIO", "employee_name", "owner_display_name") or _normalize_text(payload.get("employee")),
+        "employee": _equip_field(item, "OWNER_DISPLAY_NAME", "FIO", "employee_name", "owner_display_name"),
         "db_name": _normalize_text(database_id),
         "comment": _normalize_text(payload.get("comment")) or None,
     }
@@ -1862,6 +2146,10 @@ def build_works_draft(
                 "component_name": _normalize_text(payload.get("component_name")) or None,
             }
         )
+    # Battery/component/cleaning executors mandate a resolved serial: reject the draft
+    # now instead of letting an unconfirmable card reach the portal surface.
+    if action_type in {ACTION_WORKS_BATTERY, ACTION_WORKS_COMPONENT, ACTION_WORKS_PC_CLEANING} and not _normalize_text(normalized_payload.get("serial_number")):
+        raise ValueError("serial_number could not be resolved for this equipment")
     return create_pending_action(
         action_type=action_type,
         conversation_id=conversation_id,
@@ -1878,21 +2166,44 @@ def build_works_draft(
     )
 
 
-def _execute_works_action(*, action_type: str, payload: dict[str, Any], current_user: Any) -> dict[str, Any]:
+def _execute_works_action(*, action_type: str, payload: dict[str, Any], current_user: Any,
+                          database_id: str, operation_id: str) -> dict[str, Any]:
     _require_permission(current_user, PERM_DATABASE_WRITE)
     from backend.json_db.works import WorksManager
 
-    manager = WorksManager()
+    stale = "Данные оборудования изменились. Проверьте запись и подготовьте новую карточку."
+    expected = payload.get("expected_item")
+    if not expected or payload.get("db_name") != database_id or expected.get("id") != payload.get("equipment_id"):
+        raise ValueError(stale)
+    try:
+        item = _resolve_works_equipment(database_id=database_id, payload=payload)
+    except ValueError as exc:
+        raise ValueError(stale) from exc
+    if queries.work_equipment_snapshot(item) != expected:
+        raise ValueError(stale)
+
+    note_status = "not_updated"
+
+    def write_note(merge):
+        nonlocal note_status
+        try:
+            updated = queries.update_reviewed_work_note(db_id=database_id, expected=expected, merge=merge)
+        except Exception:
+            logger.exception("Could not verify work note for operation %s", operation_id)
+            note_status = "unknown"
+            return
+        note_status = "updated" if updated else "stale"
+
+    manager = WorksManager(note_writer=write_note)
     serial = _normalize_text(payload.get("serial_number"))
     inv_no = _normalize_text(payload.get("inv_no"))
     common = {
         "inv_no": inv_no or None,
-        "db_name": _normalize_text(payload.get("db_name")) or None,
+        "db_name": database_id,
         "branch": _normalize_text(payload.get("branch")),
         "location": _normalize_text(payload.get("location")),
-        "additional_data": {"comment": _normalize_text(payload.get("comment"))} if _normalize_text(payload.get("comment")) else None,
+        "additional_data": {"comment": payload.get("comment"), "equipment_id": expected["id"], "operation_id": operation_id},
         "equipment_id": _to_int(payload.get("equipment_id")),
-        "current_description": _normalize_text(payload.get("current_description")) or None,
         "hw_serial_no": _normalize_text(payload.get("hw_serial_no")) or None,
         "model_name": _normalize_text(payload.get("model_name")) or None,
         "manufacturer": _normalize_text(payload.get("manufacturer")) or None,
@@ -1938,7 +2249,17 @@ def _execute_works_action(*, action_type: str, payload: dict[str, Any], current_
         )
     else:
         raise ValueError(f"Unsupported works action_type: {action_type}")
-    return {"success": True, "record": record}
+    result = {"success": note_status == "updated", "record": record, "work_recorded": True,
+              "note_status": note_status, "operation_id": operation_id}
+    if result["success"]:
+        try:
+            invalidate_equipment_cache(database_id)
+        except Exception:
+            logger.exception("Cache invalidation failed after work note %s", operation_id)
+    else:
+        result["message"] = ("Работа сохранена в журнале. Проверьте отметку в ITinvent. "
+                             "Не повторяйте регистрацию работы.")
+    return result
 
 
 def build_chat_message_draft(
@@ -1947,7 +2268,13 @@ def build_chat_message_draft(
     run_id: str,
     requester_user_id: int,
     payload: dict[str, Any],
+    saved_document: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if "saved_document" in (payload or {}):
+        # The pin is server-owned: it must never arrive through tool arguments or the
+        # generic payload channel, only through the dedicated builder keyword.
+        raise ValueError("saved_document is server-owned and cannot be supplied in payload")
+    pinned_ref = _normalize_saved_document_pin(saved_document) if saved_document is not None else None
     text = _normalize_text(payload.get("text"))[:4000]
     if not text:
         raise ValueError("text is required")
@@ -1955,6 +2282,13 @@ def build_chat_message_draft(
     target_conversation_id = _normalize_text(payload.get("conversation_id"))
     peer_name = _normalize_text(payload.get("peer_name"))
     conversation_title = _normalize_text(payload.get("conversation_title"))
+    if pinned_ref is not None:
+        # The portal pinned flow targets one exact server-validated conversation:
+        # legacy peer/name/fuzzy selectors are not part of it.
+        if peer_user_id or peer_name or conversation_title:
+            raise ValueError("Pinned chat drafts require the exact conversation id only")
+        if not target_conversation_id:
+            raise ValueError("Pinned chat drafts require the exact conversation id")
 
     from backend.services.user_service import user_service
 
@@ -1985,30 +2319,40 @@ def build_chat_message_draft(
                 q=conversation_title,
                 limit=10,
             )
-            items = (
-                result.get("items") or result.get("conversations") or []
-                if isinstance(result, dict)
-                else []
-            )
-            conversations = [item for item in items if isinstance(item, dict)]
-            if not conversations:
-                raise ValueError(f"Conversation not found: {conversation_title}")
-            exact = next(
-                (
-                    item
-                    for item in conversations
-                    if _normalize_text(item.get("title") or item.get("name")).casefold() == conversation_title.casefold()
-                ),
-                conversations[0],
-            )
-            target_conversation_id = _normalize_text(exact.get("id") or exact.get("conversation_id"))
+            if not isinstance(result, dict) or result.get("has_more") or result.get("next_cursor"):
+                raise ValueError("Уточните чат: выберите его по идентификатору.")
+            items = result.get("items") or []
+            matches = [
+                item
+                for item in items
+                if isinstance(item, dict)
+                and _normalize_text(item.get("kind")) == "group"
+                and _normalize_text(item.get("title") or item.get("name")).strip().casefold()
+                == conversation_title.casefold()
+            ]
+            if not matches:
+                raise ValueError(f"Чат не найден: '{conversation_title}'. Уточните чат: выберите его по идентификатору.")
+            if len(matches) > 1:
+                raise ValueError(
+                    f"Найдено несколько чатов с названием '{conversation_title}'. "
+                    "Уточните чат: выберите его по идентификатору."
+                )
+            matched = matches[0]
+            target_conversation_id = _normalize_text(matched.get("id") or matched.get("conversation_id"))
             if not target_conversation_id:
                 raise ValueError("Conversation is not resolved")
+            conversation_title = (
+                _normalize_text(matched.get("title") or matched.get("name")).strip() or conversation_title
+            )
         else:
             raise ValueError("peer_user_id, peer_name, conversation_id or conversation_title is required")
 
     target_label = ""
-    if peer_user_id:
+    if pinned_ref is not None:
+        # The endpoint passes the server-resolved conversation title; the client
+        # never supplies it.
+        target_label = _normalize_text(payload.get("target_label")) or target_conversation_id
+    elif peer_user_id:
         user = user_service.get_by_id(int(peer_user_id)) or {}
         target_label = (
             _normalize_text(user.get("display_name") or user.get("full_name"))
@@ -2024,6 +2368,8 @@ def build_chat_message_draft(
         "conversation_id": target_conversation_id or None,
         "target_label": target_label,
     }
+    if pinned_ref is not None:
+        normalized_payload["saved_document"] = pinned_ref
     preview = {
         "title": "Отправка сообщения",
         "summary": f"{target_label}: {text[:200]}",
@@ -2033,8 +2379,15 @@ def build_chat_message_draft(
             "peer_user_id": peer_user_id,
             "conversation_id": target_conversation_id or None,
         },
-        "text_preview": text[:500],
+        "text_preview": text,
     }
+    if pinned_ref is not None:
+        preview["saved_document"] = {
+            "file_name": pinned_ref["file_name"],
+            "size": pinned_ref["size"],
+            "sha256": pinned_ref["sha256"],
+        }
+        preview["effects"] = ["отправка файла с сообщением в Hub-чат"]
     return create_pending_action(
         action_type=ACTION_CHAT_MESSAGE_SEND,
         conversation_id=conversation_id,
@@ -2047,8 +2400,88 @@ def build_chat_message_draft(
     )
 
 
-def _execute_chat_message_send(*, payload: dict[str, Any], current_user: Any) -> dict[str, Any]:
+def _execute_pinned_chat_message_send(*, payload: dict[str, Any], current_user: Any, action_id: Any) -> dict[str, Any]:
+    """Deliver a pinned saved-document copy as a native chat file message.
+
+    Fail closed: the live membership/posting/file ACL is re-enforced, the pinned
+    bytes are re-read and re-verified under the owner (including the storage
+    revision), and the deterministic ``ai-action:<id>`` client_message_id makes a
+    repeated confirmation a replay of the same message rather than a duplicate.
+    """
+    if not _normalize_text(action_id):
+        raise ValueError("Pinned chat delivery requires the action id")
+    conversation_id = _normalize_text(payload.get("conversation_id"))
+    if not conversation_id:
+        raise ValueError("Pinned chat delivery requires the exact conversation id")
+    _require_permission(current_user, PERM_CHAT_READ)
+    _require_permission(current_user, PERM_MY_FILES_READ)
+    from backend.chat.service import chat_service
+
+    current_user_id = int(_user_attr(current_user, "id", 0) or 0)
+    text = _normalize_text(payload.get("text"))
+    if not text:
+        raise ValueError("text is required")
+    # Live recheck before any byte moves: membership, group posting policy and the
+    # files-allowed ACL are re-evaluated now, not at draft creation time.
+    chat_service.enforce_file_posting_allowed(
+        current_user_id=current_user_id,
+        conversation_id=conversation_id,
+    )
+    trusted_name, checked, _full_ref = _load_checked_saved_document(
+        current_user=current_user,
+        ref=payload.get("saved_document"),
+    )
+    upload = _build_upload_file(
+        file_name=trusted_name,
+        content_type=mimetypes.guess_type(trusted_name)[0] or "application/octet-stream",
+        payload=checked,
+    )
+    try:
+        message = chat_service.send_files(
+            current_user_id=current_user_id,
+            conversation_id=conversation_id,
+            body=text,
+            uploads=[upload],
+            client_message_id=f"ai-action:{action_id}",
+            defer_push_notifications=True,
+        )
+    finally:
+        upload.file.close()
+    result = {
+        "success": True,
+        "message": {
+            "id": _normalize_text(message.get("id")) or None,
+            "conversation_id": conversation_id,
+        },
+        "conversation_id": conversation_id,
+    }
+    # The message is already persisted: enqueue the same postcommit realtime/inbox
+    # effects the native send route schedules, exactly once per execution (the CAS
+    # claim and the deterministic client_message_id keep replays out of this path).
+    # A queue failure must never reclassify the confirmed delivery as failed — the
+    # outbox repair sweep republishes from the durable rows.
+    try:
+        from backend.ai_chat.service import ai_chat_service
+
+        ai_chat_service._enqueue_message_side_effects_after_send(
+            conversation_id=conversation_id,
+            message_id=_normalize_text(message.get("id")),
+            message=message,
+        )
+    except Exception as exc:  # noqa: BLE001 - deliberately swallowed after persistence
+        logger.error(
+            "pinned_chat_side_effects_enqueue_failed conversation_id=%s error=%s",
+            conversation_id,
+            type(exc).__name__,
+        )
+        result["delivery_warning"] = "realtime publication is delayed"
+    return result
+
+
+def _execute_chat_message_send(*, payload: dict[str, Any], current_user: Any, action_id: Any = None) -> dict[str, Any]:
     _require_permission(current_user, PERM_CHAT_WRITE)
+    if payload.get("saved_document") is not None:
+        return _execute_pinned_chat_message_send(payload=payload, current_user=current_user, action_id=action_id)
     from backend.chat.service import chat_service
 
     current_user_id = int(_user_attr(current_user, "id", 0) or 0)
@@ -2085,27 +2518,31 @@ def _execute_chat_message_send(*, payload: dict[str, Any], current_user: Any) ->
 
 
 def _execute_transfer(*, payload: dict[str, Any], database_id: str, current_user: Any) -> dict[str, Any]:
-    return execute_equipment_transfer(
+    result = execute_equipment_transfer(
         payload=payload,
         db_id=database_id,
         current_user=current_user,
         allow_create_owner=False,
     )
+    return _equipment_change_result(result)
+
+
+def _equipment_change_result(result: dict[str, Any]) -> dict[str, Any]:
+    success_count = int(result.get("success_count") or 0)
+    failed_count = int(result.get("failed_count") or 0)
+    result["success"] = result.get("success", True) and success_count > 0 and failed_count == 0
+    if failed_count:
+        messages = [entry.get("error") or entry.get("message") for entry in result.get("failed", [])]
+        result["message"] = "; ".join(dict.fromkeys(filter(None, messages))) or "Проверьте состояние оборудования в ITinvent."
+    return result
 
 
 def _execute_status_change(*, payload: dict[str, Any], database_id: str, current_user: Any) -> dict[str, Any]:
-    result = execute_equipment_status_change(
+    return _equipment_change_result(execute_equipment_status_change(
         payload=payload,
         db_id=database_id,
         current_user=current_user,
-    )
-    success_count = int(result.get("success_count") or 0)
-    failed_count = int(result.get("failed_count") or 0)
-    result["success"] = success_count > 0 and failed_count == 0
-    if failed_count:
-        messages = [str(entry.get("message") or "") for entry in list(result.get("failed") or []) if isinstance(entry, dict)]
-        result["message"] = "; ".join(message for message in messages if message) or "Status change failed"
-    return result
+    ))
 
 
 def _execute_location_change(*, payload: dict[str, Any], database_id: str, current_user: Any) -> dict[str, Any]:
@@ -2120,13 +2557,7 @@ def _execute_location_change(*, payload: dict[str, Any], database_id: str, curre
         current_user=current_user,
         operation_id=None,
     )
-    success_count = int(result.get("success_count") or 0)
-    failed_count = int(result.get("failed_count") or 0)
-    result["success"] = success_count > 0 and failed_count == 0
-    if failed_count:
-        messages = [str(entry.get("message") or "") for entry in list(result.get("failed") or []) if isinstance(entry, dict)]
-        result["message"] = "; ".join(message for message in messages if message) or "Location change failed"
-    return result
+    return _equipment_change_result(result)
 
 
 def _resolve_action_message_sender(row: AppAiPendingAction, *, fallback_user_id: int) -> int:
@@ -2428,31 +2859,56 @@ def _execute_report_format_choice(
 
 def _execute_consumable(*, action_type: str, payload: dict[str, Any], database_id: str, current_user: Any) -> dict[str, Any]:
     changed_by = _normalize_text(_user_attr(current_user, "username")) or "IT-WEB"
-    if action_type == ACTION_CONSUMABLE_CONSUME:
-        result = queries.consume_consumable_stock(
-            db_id=database_id,
-            item_id=_to_int(payload.get("item_id")),
-            inv_no=_normalize_text(payload.get("inv_no")) or None,
-            qty=_to_int(payload.get("qty")) or 0,
-            changed_by=changed_by,
+    expected = payload.get("expected_item")
+    if not expected or expected.get("id") != payload.get("item_id") or expected.get("inv_no") != payload.get("inv_no"):
+        raise ValueError("Данные расходника не зафиксированы. Подготовьте новую карточку.")
+    write = queries.consume_consumable_stock if action_type == ACTION_CONSUMABLE_CONSUME else queries.set_consumable_stock_qty
+    try:
+        result = write(
+            db_id=database_id, item_id=payload["item_id"], inv_no=payload["inv_no"],
+            qty=payload["qty"], changed_by=changed_by, expected_item=expected,
         )
-    else:
-        result = queries.set_consumable_stock_qty(
-            db_id=database_id,
-            item_id=_to_int(payload.get("item_id")),
-            inv_no=_normalize_text(payload.get("inv_no")) or None,
-            qty=_to_int(payload.get("qty")) or 0,
-            changed_by=changed_by,
-        )
-    if result.get("success"):
-        invalidate_equipment_cache(database_id)
+    except Exception:
+        logger.exception("Could not verify consumable write item=%s", payload["item_id"])
+        result = {
+            "success": False, "outcome": "unknown",
+            "message": "Не удалось подтвердить изменение. Проверьте остаток в ITinvent, прежде чем повторять действие.",
+        }
+    if result.get("success") or result.get("outcome") == "unknown":
+        try:
+            invalidate_equipment_cache(database_id)
+        except Exception:
+            logger.exception("Consumable cache invalidation failed after inventory write")
     return result
 
 
 def _apply_office_mail_overrides(payload: dict[str, Any], overrides: dict[str, Any] | None) -> dict[str, Any]:
+    if isinstance(overrides, dict) and "saved_document" in overrides:
+        # The pin is immutable and server-owned: a forged key must never create,
+        # replace or drop it — for pinned and for ordinary cards alike.
+        raise ValueError("saved_document cannot be overridden")
+    if isinstance(overrides, dict) and "pin_delivery" in overrides:
+        # Same immutable server-owned rule for the delivery pin.
+        raise ValueError("pin_delivery cannot be overridden")
     if not isinstance(overrides, dict) or not overrides:
         return dict(payload or {})
     next_payload = dict(payload or {})
+    if payload.get("forward_message_id"):
+        if set(overrides) - {"subject", "body"} or not all(isinstance(v, str) for v in overrides.values()):
+            raise ValueError("В пересылке можно изменить только тему и комментарий.")
+        next_payload.update({key: _normalize_text(value) for key, value in overrides.items()})
+        if not 0 < len(next_payload["subject"]) <= 500 or len(next_payload["body"]) > 12000:
+            raise ValueError("Проверьте тему и длину комментария к письму.")
+        return next_payload
+    pinned = isinstance(next_payload.get("saved_document"), dict) and bool(_normalize_text((next_payload.get("saved_document") or {}).get("file_id")))
+    if pinned:
+        # A pinned card keeps exactly its verified document: attachment overrides are
+        # rejected when they would substitute or mix content. The edit dialog sends
+        # empty lists, which are a no-op rather than an attack surface.
+        if _normalize_mail_attachment_refs(overrides.get("attachment_refs")) if "attachment_refs" in overrides else []:
+            raise ValueError("attachments cannot be overridden for a pinned saved-document card")
+        if _normalize_mail_generated_file_specs(overrides.get("generated_file_specs")) if "generated_file_specs" in overrides else []:
+            raise ValueError("attachments cannot be overridden for a pinned saved-document card")
     for key in ("mailbox_id", "subject", "body", "reply_to_message_id"):
         if key in overrides:
             next_payload[key] = _normalize_text(overrides.get(key))
@@ -2465,14 +2921,44 @@ def _apply_office_mail_overrides(payload: dict[str, Any], overrides: dict[str, A
         next_payload["attachment_refs"] = _normalize_mail_attachment_refs(overrides.get("attachment_refs"))
     if "generated_file_specs" in overrides:
         next_payload["generated_file_specs"] = _normalize_mail_generated_file_specs(overrides.get("generated_file_specs"))
+    if pinned:
+        next_payload["attachment_refs"] = []
+        next_payload["generated_file_specs"] = []
     if not next_payload.get("to"):
         raise ValueError("At least one recipient is required")
     if not _normalize_text(next_payload.get("body")):
         raise ValueError("body is required")
+    if payload.get("pin_delivery"):
+        # Delivery-pinned card: nothing that decides where or how the mail goes may
+        # change at confirm time — subject/body-only edits stay allowed. Compared
+        # after the same normalization both sides went through; a missing and an
+        # empty mailbox/reply anchor are the same value.
+        for key in ("to", "cc", "bcc"):
+            if [str(item) for item in list(next_payload.get(key) or [])] != [str(item) for item in list(payload.get(key) or [])]:
+                raise ValueError("Pinned delivery recipients cannot be overridden")
+        if _normalize_text(next_payload.get("mailbox_id")) != _normalize_text(payload.get("mailbox_id")):
+            raise ValueError("Pinned delivery mailbox cannot be overridden")
+        if _normalize_text(next_payload.get("reply_to_message_id")) != _normalize_text(payload.get("reply_to_message_id")):
+            raise ValueError("Pinned delivery reply anchor cannot be overridden")
+        if bool(next_payload.get("is_html", True)) != bool(payload.get("is_html", True)):
+            raise ValueError("Pinned delivery format cannot be overridden")
+        if _normalize_mail_attachment_refs(next_payload.get("attachment_refs")) != _normalize_mail_attachment_refs(payload.get("attachment_refs")):
+            raise ValueError("Pinned delivery attachments cannot be overridden")
+        if _normalize_mail_generated_file_specs(next_payload.get("generated_file_specs")) != _normalize_mail_generated_file_specs(payload.get("generated_file_specs")):
+            raise ValueError("Pinned delivery attachments cannot be overridden")
     return next_payload
 
 
 def _resolve_office_mail_attachments(*, row: AppAiPendingAction, payload: dict[str, Any], current_user: Any) -> list[tuple[str, bytes]]:
+    saved_ref = payload.get("saved_document") if isinstance(payload, dict) else None
+    if isinstance(saved_ref, dict) and _normalize_text(saved_ref.get("file_id")):
+        # Pinned saved document: re-verify everything at confirm time — RBAC, owner
+        # scope, immutable storage revision and exact content bytes. Fail closed: any
+        # mismatch or unreadable file means no attachment and therefore no mail.
+        _require_permission(current_user, PERM_MY_FILES_READ)
+        _require_permission(current_user, PERM_MAIL_ACCESS)
+        trusted_name, checked_bytes, _verified = _load_checked_saved_document(current_user=current_user, ref=saved_ref)
+        return [(trusted_name, checked_bytes)]
     refs = _normalize_mail_attachment_refs(payload.get("attachment_refs"))
     from backend.chat.db import chat_session
     from backend.chat.models import ChatMessageAttachment
@@ -2520,7 +3006,54 @@ def _resolve_office_mail_attachments(*, row: AppAiPendingAction, payload: dict[s
 
 def _execute_office_mail(*, action_type: str, payload: dict[str, Any], current_user: Any, row: AppAiPendingAction | None = None) -> dict[str, Any]:
     _require_permission(current_user, PERM_MAIL_ACCESS)
-    attachments = _resolve_office_mail_attachments(row=row, payload=payload, current_user=current_user) if row is not None else []
+    if action_type == ACTION_OFFICE_MAIL_REPLY:
+        # Recheck after claiming the card, outside the DB transaction. Failure here
+        # is a definite non-send, not an ambiguous Exchange delivery timeout.
+        expected = payload.get("reply_source")
+        if not expected or not payload.get("pin_delivery"):
+            raise ValueError("Ответ не отправлен. Откройте исходное письмо и подготовьте новый черновик.")
+        try:
+            original = mail_service.get_message(
+                user_id=int(_user_attr(current_user, "id", 0) or 0),
+                mailbox_id=payload.get("mailbox_id"), message_id=payload["reply_to_message_id"], fresh=True,
+            )
+            actual = reply_source(original)
+        except Exception as exc:
+            raise ValueError("Ответ не отправлен. Не удалось проверить исходное письмо.") from exc
+        if expected != actual:
+            raise ValueError("Ответ не отправлен. Исходное письмо изменилось. Откройте его заново.")
+    if payload.get("helpdesk_mail"):
+        _require_permission(current_user, PERM_CHAT_AI_USE)
+        if payload.get("to") != [helpdesk_route().get("email")]:
+            raise ValueError(ROUTE_CHANGED)
+    forward_args = {}
+    body = _normalize_text(payload.get("body"))
+    if action_type == ACTION_OFFICE_MAIL_FORWARD:
+        expected = payload.get("forward_source")
+        if not expected or not payload.get("pin_delivery") or payload.get("is_html", True):
+            raise ValueError("Письмо не отправлено. Создайте черновик пересылки заново.")
+        lookup = dict(user_id=int(_user_attr(current_user, "id", 0) or 0),
+                      mailbox_id=payload["mailbox_id"], message_id=payload["forward_message_id"])
+        try:
+            message = mail_service.get_message(**lookup, fresh=True)
+            actual = forward_identity(message)
+            attachments = []
+            pins = []
+            if not expected.get("without_files"):
+                pins, attachments = mail_service.forward_attachments(**lookup, message=message)
+            else:
+                actual["without_files"] = True
+            actual["attachments"] = pins
+        except Exception as exc:
+            raise ValueError("Письмо не отправлено. Не удалось проверить оригинал и вложения.") from exc
+        if (actual != expected or actual["id"] != lookup["message_id"]
+                or actual["mailbox_id"] != lookup["mailbox_id"]):
+            raise ValueError("Письмо не отправлено. Оригинал или вложения изменились.")
+        body = "\n\n".join(filter(None, (body, expected["quote"])))
+        # Only the bytes verified above may leave the mailbox, never a second automatic selection.
+        forward_args = {"forward_message_id": lookup["message_id"], "forward_attachment_refs": []}
+    else:
+        attachments = _resolve_office_mail_attachments(row=row, payload=payload, current_user=current_user) if row is not None else []
     result = mail_service.send_message(
         user_id=int(_user_attr(current_user, "id", 0) or 0),
         mailbox_id=_normalize_text(payload.get("mailbox_id")) or None,
@@ -2528,14 +3061,25 @@ def _execute_office_mail(*, action_type: str, payload: dict[str, Any], current_u
         cc=[_normalize_text(item) for item in list(payload.get("cc") or []) if _normalize_text(item)],
         bcc=[_normalize_text(item) for item in list(payload.get("bcc") or []) if _normalize_text(item)],
         subject=_normalize_text(payload.get("subject")),
-        body=_normalize_text(payload.get("body")),
+        body=body,
         is_html=bool(payload.get("is_html", True)),
         attachments=attachments,
+        **forward_args,
         reply_to_message_id=_normalize_text(payload.get("reply_to_message_id")) if action_type == ACTION_OFFICE_MAIL_REPLY else "",
         idempotency_key=f"ai-action:{row.id}" if row is not None else "",
         require_idempotency=row is not None,
     )
     return {"success": result.get("ok") is True, "attachment_count": len(attachments), **result}
+
+
+def _task_acknowledgement_lost(exc: Exception) -> bool:
+    if isinstance(exc, DBAPIError):
+        # PostgreSQL connection exceptions and query cancellation (including statement timeout).
+        state = str(getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None) or "")
+        if exc.connection_invalidated or state.startswith("08") or state == "57014":
+            return True
+        exc = exc.orig
+    return isinstance(exc, (TimeoutError, ConnectionError, DatabaseTimeoutError, DisconnectionError))
 
 
 def _execute_office_task_create(*, payload: dict[str, Any], current_user: Any) -> dict[str, Any]:
@@ -2611,6 +3155,26 @@ def _execute_office_task_status(*, payload: dict[str, Any], current_user: Any) -
     return {"success": bool(task), "task": task, "task_id": task_id, "operation": operation}
 
 
+def _execute_office_task_update(*, payload: dict[str, Any], current_user: Any) -> dict[str, Any]:
+    _require_permission(current_user, PERM_TASKS_WRITE)
+    task_id = _normalize_text(payload.get("task_id"))
+    update_payload: dict[str, Any] = {}
+    for key in ("title", "description", "due_at", "priority"):
+        if _normalize_text(payload.get(key)):
+            update_payload[key] = _normalize_text(payload.get(key))
+    if not update_payload:
+        raise ValueError("No task changes to apply")
+    task = hub_service.update_task(
+        task_id,
+        update_payload,
+        actor_user_id=int(_user_attr(current_user, "id", 0) or 0),
+        is_admin=_is_admin_user(current_user),
+    )
+    if not task:
+        raise LookupError("Task not found or not editable")
+    return {"success": True, "task": task, "task_id": task_id, "updated_fields": sorted(update_payload)}
+
+
 def _execute_ad_unlock(*, payload: dict[str, Any], current_user: Any) -> dict[str, Any]:
     _require_permission(current_user, PERM_AD_USERS_MANAGE)
     from backend.services.ad_users_service import unlock_ad_user_account
@@ -2633,6 +3197,31 @@ def _execute_network_wol(*, payload: dict[str, Any], current_user: Any) -> dict[
             "broadcast_ip": args.broadcast_ip, "message": "WOL-пакет отправлен"}
 
 
+def _require_action_database(user: Any, database_id: str, *, mcp_card: bool) -> None:
+    """Re-resolve the action's frozen database against the confirmer's current assignment.
+
+    The draft pinned ``database_id`` at creation time; if the employee's effective
+    database no longer resolves to that exact value (reassignment, revoked pinned or
+    dangling assignment), the confirmation must not run in a database the user can no
+    longer reach, and must never silently switch targets.
+    """
+    from backend.ai_chat.tools.context import resolve_effective_database_id
+
+    user_dict = _user_dict(user) | {
+        "telegram_id": _user_attr(user, "telegram_id"),
+        "assigned_database": _user_attr(user, "assigned_database"),
+    }
+    # Legacy admin portal multi-db: an admin may act across configured databases, so
+    # the frozen id counts as an explicit valid selection. MCP cards have a single
+    # database scope: the resolver decides from assignment alone.
+    explicit_database_id = database_id if _is_admin_user(user) and not mcp_card else None
+    resolved = _normalize_text(
+        resolve_effective_database_id(user_payload=user_dict, explicit_database_id=explicit_database_id)
+    )
+    if resolved != _normalize_text(database_id):
+        raise ValueError("The database of this action is no longer available to this employee")
+
+
 def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     normalized_action_id = _normalize_text(action_id)
     current_user_id = int(_user_attr(current_user, "id", 0) or 0)
@@ -2642,23 +3231,53 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
             raise LookupError("Action was not found")
         if int(row.requester_user_id or 0) != current_user_id:
             raise PermissionError("Only the action initiator can confirm it")
+        desktop_mail = row.action_type in OFFICE_MAIL_ACTIONS and _normalize_text(row.run_id).startswith(DESKTOP_MAIL_RUN_PREFIX)
+        if desktop_mail:
+            # mail_intent imports the action builders. Recheck before returning even a replayed preview.
+            from backend.assistant_gateway.mail_intent import mail_intent_enabled
+
+            for permission in (PERM_CHAT_AI_USE, PERM_CHAT_READ, PERM_CHAT_AI_SANDBOX, PERM_MAIL_ACCESS):
+                _require_permission(current_user, permission)
+            if not mail_intent_enabled():
+                raise PermissionError("Подготовка писем в Desktop отключена.")
         from backend.ai_chat.access import require_conversation_access
-        require_conversation_access(row.conversation_id, current_user_id, db=session, lock=True)
+        require_conversation_access(row.conversation_id, current_user_id, db=session, lock=True, require_mapping=desktop_mail)
         _reconcile_mail_action_results(session, [row])
         if _set_expired_if_needed(row):
             session.flush()
             return _action_to_card(row)
         if row.status != ACTION_STATUS_PENDING:
             return _action_to_card(row)
+        if row.action_type == ACTION_HELPDESK_REQUEST_CREATE and payload_overrides:
+            raise ValueError("Параметры заявки нельзя изменять при подтверждении.")
+        if row.action_type == ACTION_OFFICE_TASK_CREATE and payload_overrides:
+            raise ValueError("Параметры задачи нельзя изменять при подтверждении.")
+        if row.action_type in INVENTORY_ACTION_TYPES and payload_overrides:
+            raise ValueError("Параметры ITinvent нельзя изменять при подтверждении.")
+        if row.action_type == ACTION_CHAT_MESSAGE_SEND and payload_overrides:
+            stored_payload = _json_loads(row.payload_json, {}) or {}
+            if stored_payload.get("saved_document") is not None:
+                # A pinned card is immutable end to end: any nonempty override is a
+                # forgery attempt. Rejecting here, before the CAS claim, keeps the
+                # card pending so a legitimate confirmation can still execute it.
+                raise ValueError("Pinned chat actions do not accept payload overrides")
         claim_values = {
             "status": ACTION_STATUS_EXECUTING,
             "executed_by_user_id": current_user_id or None,
             "updated_at": _utc_now(),
         }
-        if row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}:
+        if row.action_type in OFFICE_MAIL_ACTIONS:
             # Freeze the exact confirmed content before contacting Exchange. A
             # restart must never reconcile edited mail against the old draft body.
+            if desktop_mail and payload_overrides:
+                if (set(payload_overrides) - {"subject", "body"}
+                        or not all(isinstance(value, str) for value in payload_overrides.values())):
+                    raise ValueError("Можно изменить только тему и текст письма.")
             confirmed_payload = _apply_office_mail_overrides(_json_loads(row.payload_json, {}) or {}, payload_overrides)
+            if desktop_mail:
+                subject = confirmed_payload["subject"]
+                if not 0 < len(subject) <= 500 or "\r" in subject or "\n" in subject or len(confirmed_payload["body"]) > 12000:
+                    raise ValueError("Проверьте тему и длину текста письма.")
             claim_values.update(
                 payload_json=_json_dumps(confirmed_payload),
                 preview_json=_json_dumps(_build_office_mail_preview_v2(action_type=row.action_type, payload=confirmed_payload)),
@@ -2696,12 +3315,7 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
         # the authoritative scope.
         payload = dict(payload)
         payload["operation_id"] = f"ac-{_normalize_text(row.id)}"
-    if (
-        row.action_type in {ACTION_TRANSFER, ACTION_CONSUMABLE_CONSUME, ACTION_CONSUMABLE_QTY}
-        or row.action_type in ACTION_WORKS_TYPES
-        or row.action_type in ACTION_STATUS_CHANGE_TYPES
-        or row.action_type in ACTION_LOCATION_CHANGE_TYPES
-    ) and not database_id:
+    if row.action_type in INVENTORY_ACTION_TYPES and not database_id:
         error = ValueError("Action database is not resolved")
         result = {"success": False, "message": str(error)}
     else:
@@ -2713,16 +3327,32 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
         _sql_timeout_token = ai_sql_query_timeout.set(ai_sql_mutation_timeout_sec())
         try:
             require_conversation_access(row.conversation_id, current_user_id)
-            if row.action_type == ACTION_TRANSFER:
+            if row.action_type in INVENTORY_ACTION_TYPES:
+                # A frozen-database mismatch is permanent for this card: the raised
+                # ValueError lands in the generic failure path (failed state), while
+                # transient permission lookups keep the PermissionError/pending path.
+                _require_action_database(
+                    current_user,
+                    database_id,
+                    mcp_card=_normalize_text(row.run_id).startswith("mcpact-"),
+                )
+            if row.action_type in EQUIPMENT_CHANGE_TYPES:
                 _require_permission(current_user, PERM_DATABASE_WRITE)
+                expected = payload.get("expected_items")
+                if not expected or set(expected) != set(payload["inv_nos"]) or not all(
+                    isinstance(item, dict) and item.get("id") for item in expected.values()
+                ):
+                    raise ValueError("В карточке не зафиксированы записи ITinvent. Подготовьте новую карточку.")
+            if row.action_type == ACTION_TRANSFER:
                 result = _execute_transfer(payload=payload, database_id=database_id, current_user=current_user)
                 try:
                     result["chat_act_delivery"] = _send_transfer_acts_to_chat(row=row, result=result, current_user=current_user)
-                except Exception as exc:
+                except Exception:
+                    logger.exception("Transfer act chat delivery failed for action %s", row.id)
                     result["chat_act_delivery"] = {
                         "sent_count": 0,
                         "messages": [],
-                        "warning": f"Акт создан, но не отправлен в чат: {_normalize_text(exc) or 'unknown error'}",
+                        "warning": "Акт создан. Не удалось подтвердить доставку в беседу. Проверьте вложения.",
                     }
             elif row.action_type in {ACTION_CONSUMABLE_CONSUME, ACTION_CONSUMABLE_QTY}:
                 _require_permission(current_user, PERM_DATABASE_WRITE)
@@ -2732,13 +3362,10 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
                     database_id=database_id,
                     current_user=current_user,
                 )
-            elif row.action_type in ACTION_STATUS_CHANGE_TYPES:
-                _require_permission(current_user, PERM_DATABASE_WRITE)
-                result = _execute_status_change(payload=payload, database_id=database_id, current_user=current_user)
-            elif row.action_type in ACTION_LOCATION_CHANGE_TYPES:
-                _require_permission(current_user, PERM_DATABASE_WRITE)
-                result = _execute_location_change(payload=payload, database_id=database_id, current_user=current_user)
-            elif row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}:
+            elif row.action_type in ACTION_STATUS_CHANGE_TYPES | ACTION_LOCATION_CHANGE_TYPES:
+                execute = _execute_status_change if row.action_type in ACTION_STATUS_CHANGE_TYPES else _execute_location_change
+                result = execute(payload=payload, database_id=database_id, current_user=current_user)
+            elif row.action_type in OFFICE_MAIL_ACTIONS:
                 payload = _apply_office_mail_overrides(payload, payload_overrides)
                 row.payload_json = _json_dumps(payload)
                 row.preview_json = _json_dumps(_build_office_mail_preview_v2(action_type=row.action_type, payload=payload))
@@ -2759,14 +3386,20 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
                 result = _execute_office_task_comment(payload=payload, current_user=current_user)
             elif row.action_type == ACTION_OFFICE_TASK_STATUS:
                 result = _execute_office_task_status(payload=payload, current_user=current_user)
+            elif row.action_type == ACTION_OFFICE_TASK_UPDATE:
+                result = _execute_office_task_update(payload=payload, current_user=current_user)
             elif row.action_type in ACTION_WORKS_TYPES:
                 result = _execute_works_action(
                     action_type=row.action_type,
                     payload=payload,
                     current_user=current_user,
+                    database_id=database_id,
+                    operation_id=f"ac-{row.id}",
                 )
             elif row.action_type == ACTION_CHAT_MESSAGE_SEND:
-                result = _execute_chat_message_send(payload=payload, current_user=current_user)
+                # Nonempty overrides on pinned cards are rejected before the CAS
+                # claim in confirm_action; nothing pinned reaches this dispatch.
+                result = _execute_chat_message_send(payload=payload, current_user=current_user, action_id=row.id)
             elif row.action_type == ACTION_HELPDESK_REQUEST_CREATE:
                 result = _execute_helpdesk_request_create(payload=payload, current_user=current_user)
             elif row.action_type == ACTION_AD_UNLOCK:
@@ -2795,6 +3428,12 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
                 }
             else:
                 raise ValueError(f"Unsupported action_type: {row.action_type}")
+        except WorkJournalWriteError:
+            logger.exception("Work journal acknowledgement failed for action %s", row.id)
+            result = {
+                "success": False, "outcome": "unknown", "operation_id": f"ac-{row.id}",
+                "message": "Не удалось подтвердить запись. Проверьте журнал работ. Не повторяйте регистрацию до проверки.",
+            }
         except PermissionError:
             with app_session() as session:
                 session.execute(
@@ -2808,7 +3447,16 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
             raise
         except Exception as exc:
             result = {"success": False, "message": _normalize_text(exc) or "Action failed"}
-            if row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}:
+            if (
+                row.action_type in {ACTION_OFFICE_TASK_CREATE, ACTION_HELPDESK_REQUEST_CREATE}
+                and _task_acknowledgement_lost(exc)
+            ):
+                # Hub commits before notifications and stores no action ID for exact reconciliation.
+                result.update(
+                    outcome="unknown",
+                    message="Задача могла быть создана. Проверьте список задач. Не повторяйте создание до проверки.",
+                )
+            if row.action_type in OFFICE_MAIL_ACTIONS:
                 code = _normalize_text(getattr(exc, "code", ""))
                 if code in {"MAIL_SEND_TIMEOUT", "MAIL_SEND_UNKNOWN", "MAIL_SEND_IN_FLIGHT", "MAIL_SEND_FAILED"} or isinstance(exc, (TimeoutError, ConnectionError)):
                     result.update(

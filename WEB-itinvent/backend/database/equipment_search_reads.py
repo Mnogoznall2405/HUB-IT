@@ -6,26 +6,29 @@ from typing import Any, Callable, List, Optional, Sequence
 from backend.database.connection import get_db as _default_get_db
 
 
+SERIAL_SEARCH_LIMIT = 200
+
 QUERY_SEARCH_BY_SERIAL = """
     SELECT TOP {limit}
+        i.ID as id,
         i.INV_NO,
         i.SERIAL_NO,
         i.HW_SERIAL_NO,
         i.PART_NO,
         t.TYPE_NO as type_no,
         t.TYPE_NAME as type_name,
-        m.MODEL_NO as model_no,
+        i.MODEL_NO as model_no,
         m.MODEL_NAME as model_name,
         v.VENDOR_NO as vendor_no,
         v.VENDOR_NAME as vendor_name,
-        s.STATUS_NO as status_no,
+        i.STATUS_NO as status_no,
         s.DESCR as status_name,
-        o.OWNER_NO as empl_no,
+        i.EMPL_NO as empl_no,
         o.OWNER_DISPLAY_NAME as employee_name,
         o.OWNER_DEPT as employee_dept,
-        b.BRANCH_NO as branch_no,
+        i.BRANCH_NO as branch_no,
         b.BRANCH_NAME as branch_name,
-        l.LOC_NO as loc_no,
+        i.LOC_NO as loc_no,
         l.DESCR as location_name
     FROM ITEMS i
     LEFT JOIN CI_TYPES t ON i.CI_TYPE = t.CI_TYPE AND i.TYPE_NO = t.TYPE_NO
@@ -341,7 +344,7 @@ def search_equipment_by_serial(
     search_term: str,
     db_id: Optional[str] = None,
     *,
-    limit: int = 200,
+    limit: int = SERIAL_SEARCH_LIMIT,
     branch_nos: Optional[Sequence[int]] = None,
     get_db_fn: Optional[Callable[[Optional[str]], Any]] = None,
 ) -> List[dict]:

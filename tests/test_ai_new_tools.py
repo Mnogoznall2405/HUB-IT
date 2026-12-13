@@ -314,6 +314,111 @@ def test_build_chat_message_draft_resolves_peer(monkeypatch):
     assert card["payload"]["peer_user_id"] == 9
 
 
+
+def _group_title_spy(monkeypatch, list_result):
+    """Stub chat_service.list_conversations and capture create_pending_action calls."""
+    import backend.chat.service as chat_service_module
+
+    monkeypatch.setattr(
+        chat_service_module.chat_service,
+        "list_conversations",
+        lambda **kwargs: list_result,
+    )
+    calls = []
+
+    def _spy(**kwargs):
+        calls.append(kwargs)
+        return {"id": "a1", "action_type": kwargs["action_type"], "payload": kwargs["payload"], "preview": kwargs["preview"]}
+
+    monkeypatch.setattr(action_cards, "create_pending_action", _spy)
+    return calls
+
+
+def _run_group_title_draft(title):
+    tool = chat_module.ChatMessageSendDraftTool()
+    return tool.execute(
+        context=_ctx(),
+        args=chat_module.ChatMessageSendDraftArgs(text="hi", conversation_title=title),
+    )
+
+
+def _group_item(conv_id, title, kind="group"):
+    return {"id": conv_id, "kind": kind, "title": title}
+
+
+def test_chat_draft_group_title_wrong_prefix_rejected(monkeypatch):
+    calls = _group_title_spy(
+        monkeypatch,
+        {"items": [_group_item("g1", "Team Alpha Extended")], "has_more": False, "next_cursor": None},
+    )
+    result = _run_group_title_draft("Team Alpha")
+    assert result.ok is False
+    assert calls == []
+
+
+def test_chat_draft_group_title_duplicate_groups_rejected(monkeypatch):
+    calls = _group_title_spy(
+        monkeypatch,
+        {
+            "items": [_group_item("g1", "Team Alpha"), _group_item("g2", "team alpha")],
+            "has_more": False,
+            "next_cursor": None,
+        },
+    )
+    result = _run_group_title_draft("Team Alpha")
+    assert result.ok is False
+    assert calls == []
+
+
+def test_chat_draft_group_title_hidden_later_page_rejected(monkeypatch):
+    calls = _group_title_spy(
+        monkeypatch,
+        {"items": [_group_item("g1", "Team Alpha")], "has_more": True, "next_cursor": "cur-1"},
+    )
+    result = _run_group_title_draft("Team Alpha")
+    assert result.ok is False
+    assert "идентификатору" in (result.error or "")
+    assert calls == []
+
+
+def test_chat_draft_group_title_non_group_only_rejected(monkeypatch):
+    calls = _group_title_spy(
+        monkeypatch,
+        {
+            "items": [
+                _group_item("ai-1", "Team Alpha", kind="ai"),
+                _group_item("d-1", "Team Alpha", kind="direct"),
+            ],
+            "has_more": False,
+            "next_cursor": None,
+        },
+    )
+    result = _run_group_title_draft("Team Alpha")
+    assert result.ok is False
+    assert calls == []
+
+
+def test_chat_draft_group_title_single_group_resolved(monkeypatch):
+    calls = _group_title_spy(
+        monkeypatch,
+        {
+            "items": [
+                _group_item("g-noise", "Team Alpha Extended"),
+                _group_item("g-1", "team alpha"),
+            ],
+            "has_more": False,
+            "next_cursor": None,
+        },
+    )
+    result = _run_group_title_draft("Team Alpha")
+    assert result.ok is True
+    assert len(calls) == 1
+    payload = calls[0]["payload"]
+    assert payload["conversation_id"] == "g-1"
+    assert payload["target_label"] == "team alpha"
+    assert calls[0]["preview"]["target"]["conversation_id"] == "g-1"
+
+
 # ---------- works draft tools ----------
 
 
@@ -397,8 +502,8 @@ def test_works_draft_rejects_database_user_cannot_use(monkeypatch):
 def test_build_works_draft_normalizes_equipment(monkeypatch):
     monkeypatch.setattr(
         action_cards.queries,
-        "get_equipment_by_inv",
-        lambda inv_no, db_id=None: {
+        "get_work_equipment_candidates",
+        lambda **kwargs: [{
             "INV_NO": "INV-9",
             "SERIAL_NO": "SN-77",
             "MODEL_NAME": "HP 402",
@@ -406,7 +511,7 @@ def test_build_works_draft_normalizes_equipment(monkeypatch):
             "LOCATION_NAME": "Каб. 12",
             "OWNER_DISPLAY_NAME": "Иванов",
             "ID": 55,
-        },
+        }],
     )
     monkeypatch.setattr(
         action_cards,
@@ -428,7 +533,7 @@ def test_build_works_draft_normalizes_equipment(monkeypatch):
 
 
 def test_build_works_draft_unknown_equipment(monkeypatch):
-    monkeypatch.setattr(action_cards.queries, "get_equipment_by_inv", lambda *a, **k: None)
+    monkeypatch.setattr(action_cards.queries, "get_work_equipment_candidates", lambda **kwargs: [])
     with pytest.raises(ValueError, match="not found"):
         action_cards.build_works_draft(
             action_type=action_cards.ACTION_WORKS_PC_CLEANING,

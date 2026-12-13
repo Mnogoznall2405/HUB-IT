@@ -16,6 +16,9 @@ public sealed record OpenCodeAssistantWebProfile(
     int PerUserHourlyLimit,
     IReadOnlyList<string> BlockedHostSuffixes)
 {
+    /// <summary>Server-advertised host-only one-input mail intent capability; absent/off by default.</summary>
+    public bool MailDraftIntent { get; init; }
+
     public static OpenCodeAssistantWebProfile Disabled { get; } = new(
         false,
         false,
@@ -68,7 +71,11 @@ internal static class OpenCodeAssistantProfileClient
                 return OpenCodeAssistantWebProfile.Disabled;
             }
 
-            return Parse(web);
+            return Parse(web) with
+            {
+                MailDraftIntent = document.RootElement.TryGetProperty("mail_draft_intent", out var mailDraftIntent)
+                    && mailDraftIntent.ValueKind == JsonValueKind.True,
+            };
         }
         catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException or FormatException)
         {

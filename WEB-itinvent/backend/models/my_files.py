@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, Field, model_validator, StrictInt
+from pydantic import BaseModel, Field, model_validator, StrictBool, StrictInt
 
 
 class MyFileResponse(BaseModel):
@@ -156,6 +156,7 @@ class MyFileQuotaResponse(BaseModel):
 
 
 class MyFileUploadSessionCreateRequest(BaseModel):
+    exclusive: StrictBool = False
     file_name: str = Field(min_length=1, max_length=512)
     file_size: int = Field(gt=0)
     retention_days: StrictInt
@@ -165,6 +166,7 @@ class MyFileUploadSessionCreateRequest(BaseModel):
 
 
 class MyFileUploadSessionResponse(BaseModel):
+    exclusive: bool = False
     file_id: str
     chunk_size_bytes: int
     uploaded_bytes: int

@@ -30,7 +30,7 @@ export const chatThreadMessagesAPI = {
     return response.data;
   },
 
-  hydrateThreadMessages: async (conversationId, messageIds = []) => {
+  hydrateThreadMessages: async (conversationId, messageIds = [], options = {}) => {
     const normalizedIds = Array.isArray(messageIds)
       ? messageIds.map((item) => String(item || '').trim()).filter(Boolean)
       : [];
@@ -40,6 +40,7 @@ export const chatThreadMessagesAPI = {
         params: {
           message_ids: normalizedIds.join(','),
         },
+        signal: options.signal,
       },
     );
     return response.data;

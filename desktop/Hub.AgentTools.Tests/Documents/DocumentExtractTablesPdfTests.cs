@@ -1,4 +1,7 @@
 using Hub.AgentTools.Documents;
+using PdfSharp;
+using PdfSharp.Drawing;
+using PdfSharp.Pdf;
 using Xunit;
 
 namespace Hub.AgentTools.Tests.Documents;
@@ -8,18 +11,17 @@ namespace Hub.AgentTools.Tests.Documents;
 /// the feature flag stays OFF in those tests, so a passing result also proves no worker is
 /// launched for electronic content. The scanned chain is env-gated to the real worker layout
 /// (same contract as DocumentOcrServiceMergeTests).
-/// PdfSharpCore fixtures mirror the research-side pattern: XGraphics is top-left origin.
+/// Fixtures use the shipped PDFsharp and embedded font, with XGraphics' top-left origin.
 /// </summary>
 public sealed class DocumentExtractTablesPdfTests
 {
-    private static byte[] BuildPdf(Action<PdfSharpCore.Drawing.XGraphics, PdfSharpCore.Drawing.XFont> draw)
+    private static byte[] BuildPdf(Action<XGraphics, XFont> draw)
     {
-        using var doc = new PdfSharpCore.Pdf.PdfDocument();
+        using var doc = new PdfDocument();
         var page = doc.AddPage();
-        page.Size = PdfSharpCore.PageSize.A4;
-        using var g = PdfSharpCore.Drawing.XGraphics.FromPdfPage(page);
-        var font = new PdfSharpCore.Drawing.XFont("Arial", 10);
-        draw(g, font);
+        page.Size = PageSize.A4;
+        using (var g = XGraphics.FromPdfPage(page))
+            draw(g, DocumentToolService.CreatePdfFont(10));
         using var ms = new MemoryStream();
         doc.Save(ms);
         return ms.ToArray();
@@ -29,14 +31,14 @@ public sealed class DocumentExtractTablesPdfTests
     {
         return BuildPdf((g, font) =>
         {
-            var pen = new PdfSharpCore.Drawing.XPen(PdfSharpCore.Drawing.XColors.Black, 1.0);
+            var pen = new XPen(XColors.Black, 1.0);
             double x0 = 100, y0 = 100, colW = 120, rowH = 24;
             int cols = 2, rows = 3;
             for (var r = 0; r <= rows; r++)
                 g.DrawLine(pen, x0, y0 + r * rowH, x0 + cols * colW, y0 + r * rowH);
             for (var c = 0; c <= cols; c++)
                 g.DrawLine(pen, x0 + c * colW, y0, x0 + c * colW, y0 + rows * rowH);
-            var brush = PdfSharpCore.Drawing.XBrushes.Black;
+            var brush = XBrushes.Black;
             string[,] values = { { "Name", "Qty" }, { "Widget", "3" }, { "Gadget", "7" } };
             for (var r = 0; r < rows; r++)
                 for (var c = 0; c < cols; c++)
@@ -48,7 +50,7 @@ public sealed class DocumentExtractTablesPdfTests
     {
         return BuildPdf((g, font) =>
         {
-            var brush = PdfSharpCore.Drawing.XBrushes.Black;
+            var brush = XBrushes.Black;
             string[,] values = { { "Item", "Price", "Count" }, { "Bolt", "10", "100" }, { "Nut", "5", "200" }, { "Screw", "2", "300" } };
             double x0 = 100, y0 = 120, rowH = 20;
             double[] colX = { x0, x0 + 140, x0 + 240 };
@@ -102,7 +104,7 @@ public sealed class DocumentExtractTablesPdfTests
     {
         var prose = BuildPdf((g, font) =>
         {
-            g.DrawString("This document contains no tabular data at all.", font, PdfSharpCore.Drawing.XBrushes.Black, 100, 200);
+            g.DrawString("This document contains no tabular data at all.", font, XBrushes.Black, 100, 200);
         });
         using var fixture = new TestWorkspace();
         fixture.WriteFile("input/prose.pdf", prose);
@@ -171,28 +173,28 @@ public sealed class DocumentExtractTablesPdfTests
 
     private static byte[] MixedPdfWithElectronicTableAndScanPage()
     {
-        using var doc = new PdfSharpCore.Pdf.PdfDocument();
+        using var doc = new PdfDocument();
         // page 1: electronic ruled table, same geometry as RuledTablePdf
         var page1 = doc.AddPage();
-        page1.Size = PdfSharpCore.PageSize.A4;
-        using (var g = PdfSharpCore.Drawing.XGraphics.FromPdfPage(page1))
+        page1.Size = PageSize.A4;
+        using (var g = XGraphics.FromPdfPage(page1))
         {
-            var font = new PdfSharpCore.Drawing.XFont("Arial", 10);
-            var pen = new PdfSharpCore.Drawing.XPen(PdfSharpCore.Drawing.XColors.Black, 1);
+            var font = DocumentToolService.CreatePdfFont(10);
+            var pen = new XPen(XColors.Black, 1);
             // 2 cols x 2 rows grid
             for (var r = 0; r <= 2; r++) g.DrawLine(pen, 60, 100 + r * 30, 260, 100 + r * 30);
             for (var c = 0; c <= 2; c++) g.DrawLine(pen, 60 + c * 100, 100, 60 + c * 100, 160);
-            g.DrawString("Name", font, PdfSharpCore.Drawing.XBrushes.Black, 70, 115);
-            g.DrawString("Qty", font, PdfSharpCore.Drawing.XBrushes.Black, 170, 115);
-            g.DrawString("Widget", font, PdfSharpCore.Drawing.XBrushes.Black, 70, 145);
-            g.DrawString("3", font, PdfSharpCore.Drawing.XBrushes.Black, 170, 145);
+            g.DrawString("Name", font, XBrushes.Black, 70, 115);
+            g.DrawString("Qty", font, XBrushes.Black, 170, 115);
+            g.DrawString("Widget", font, XBrushes.Black, 70, 145);
+            g.DrawString("3", font, XBrushes.Black, 170, 145);
         }
         // page 2: scan-like — a filled rectangle and NO text layer at all
         var page2 = doc.AddPage();
-        page2.Size = PdfSharpCore.PageSize.A4;
-        using (var g = PdfSharpCore.Drawing.XGraphics.FromPdfPage(page2))
+        page2.Size = PageSize.A4;
+        using (var g = XGraphics.FromPdfPage(page2))
         {
-            g.DrawRectangle(PdfSharpCore.Drawing.XBrushes.Gray, 100, 100, 200, 100);
+            g.DrawRectangle(XBrushes.Gray, 100, 100, 200, 100);
         }
         using var ms = new MemoryStream();
         doc.Save(ms);

@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Hub.Desktop.Downloads;
@@ -28,6 +28,8 @@ public sealed class DesktopBridgeHost : IDisposable
             or DesktopInboundMessageType.OpenCodeApiRequest
             or DesktopInboundMessageType.OpenCodeCancel
             or DesktopInboundMessageType.OpenCodeGrant
+            or DesktopInboundMessageType.OpenCodeInstallOcr
+            or DesktopInboundMessageType.OpenCodeReadSaved
             or DesktopInboundMessageType.OpenCodePermissionReply;
 
     private readonly CoreWebView2 _core;
@@ -94,7 +96,8 @@ public sealed class DesktopBridgeHost : IDisposable
                 openCodeBrokerHost,
                 openCodeValidation ?? new OpenCodeApiPolicyOptions(),
                 PostOpenCodeMessage,
-                trustedBaseUri);
+                trustedBaseUri,
+                PostSavedCopy);
         _sharedFiles = new DesktopSharedFileRegistry(trustedBaseUri);
         _microphone = new DesktopMicrophoneBridge(navigationPolicy);
         // This WebView2 event is top-level only. Do not attach the bridge to Frame.WebMessageReceived.
@@ -405,6 +408,22 @@ public sealed class DesktopBridgeHost : IDisposable
         }
 
         PostOpenCodeMessage(DesktopBridgeProtocol.CreateOpenCodeErrorMessage(requestId, code, message));
+    }
+
+    private void PostSavedCopy(OpenCodeReadSavedCommand command, byte[]? bytes, Func<bool> current)
+    {
+        _openCodePostGate.Post(() =>
+        {
+            if (_disposed || !current() || !IsTrustedDocument(_core.Source)) return;
+            try
+            {
+                OpenCodeSavedCopy.PostResult(_core, command, bytes);
+            }
+            catch (Exception exception)
+            {
+                DesktopLog.Warning($"Saved document transfer unavailable; error={exception.GetType().Name}");
+            }
+        });
     }
 
     private void PostOpenCodeMessage(string json, Func<bool>? currencyProbe = null)
@@ -985,8 +1004,13 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     private readonly CancellationTokenSource _disposeCancellation = new();
     private readonly Dictionary<OpenCodeRequestKey, ActiveOpenCodeRequest> _requests = new();
     private readonly Dictionary<string, OpenCodeRequestKey> _webPermissionSnapshots = new(StringComparer.Ordinal);
+    private readonly Queue<OpenCodeSavedCopy> _savedCopies = new();
+    private readonly Action<OpenCodeReadSavedCommand, byte[]?, Func<bool>>? _postSavedCopy;
+    private int _readingCopy;
     private Task _tail = Task.CompletedTask;
     private string? _activeInstanceId;
+    private OpenCodeRequestKey? _installingRequest;
+    private Action? _cancelInstallation;
     private OpenCodeUserBinding? _activeBinding;
     private OpenCodeAssistantRuntime? _activeAssistantRuntime;
     private long _stateVersion;
@@ -996,11 +1020,13 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         IOpenCodeBrokerHost host,
         OpenCodeApiPolicyOptions validation,
         Action<string, Func<bool>?> postMessage,
-        Uri? trustedBaseUri = null)
+        Uri? trustedBaseUri = null,
+        Action<OpenCodeReadSavedCommand, byte[]?, Func<bool>>? postSavedCopy = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _validation = validation ?? throw new ArgumentNullException(nameof(validation));
         _postMessage = postMessage ?? throw new ArgumentNullException(nameof(postMessage));
+        _postSavedCopy = postSavedCopy;
         _trustedBaseUri = trustedBaseUri;
     }
 
@@ -1040,7 +1066,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         IReadOnlyList<ActiveOpenCodeRequest> captured;
         lock (_sync)
         {
-            if (_disposed || (_activeInstanceId is null && _host.Binding is null))
+            if (_disposed || (_activeInstanceId is null && _installingRequest is null && _host.Binding is null))
             {
                 return;
             }
@@ -1130,9 +1156,21 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             return;
         }
 
+        if (message.Type == DesktopInboundMessageType.OpenCodeInstallOcr && message.OpenCodeGrant is { } ocr)
+        {
+            await ExecuteOcrInstallAsync(ocr).ConfigureAwait(false);
+            return;
+        }
+
         if (message.Type == DesktopInboundMessageType.OpenCodeGrant && message.OpenCodeGrant is { } grantUpdate)
         {
             await ExecuteGrantUpdateAsync(grantUpdate).ConfigureAwait(false);
+            return;
+        }
+
+        if (message.Type == DesktopInboundMessageType.OpenCodeReadSaved && message.OpenCodeReadSaved is { } read)
+        {
+            StartSavedCopyRead(read);
             return;
         }
 
@@ -1147,6 +1185,47 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                     [new("content-type", "application/json")], JsonSerializer.SerializeToUtf8Bytes(new { decision = reply.Decision })),
                 new(reply.SessionId, reply.PermissionRequestId, reply.Action, reply.Target)).ConfigureAwait(false);
         }
+    }
+
+    private void RegisterSavedCopy(OpenCodeRequestKey key, OpenCodeSavedCopy copy)
+    {
+        lock (_sync)
+        {
+            if (_disposed || _activeInstanceId != key.InstanceId || !_requests.ContainsKey(key)) return;
+            if (_savedCopies.Count >= 16) _savedCopies.Dequeue();
+            _savedCopies.Enqueue(copy);
+        }
+    }
+
+    private void StartSavedCopyRead(OpenCodeReadSavedCommand command)
+    {
+        if (_postSavedCopy is null) return;
+        OpenCodeSavedCopy? copy;
+        long version;
+        lock (_sync)
+        {
+            if (_disposed || _activeInstanceId != command.InstanceId) return;
+            version = _stateVersion;
+            copy = _savedCopies.FirstOrDefault(item => item.Id == command.ReceiptId);
+        }
+        bool Current() => IsStateCurrent(version);
+        if (copy is null || Interlocked.CompareExchange(ref _readingCopy, 1, 0) != 0)
+        {
+            _postSavedCopy(command, null, Current);
+            return;
+        }
+        // Documents can be redirected to a network share. Never block revoke or close on disk I/O.
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (Current()) _postSavedCopy(command, copy.ReadVerified(), Current);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _readingCopy, 0);
+            }
+        });
     }
 
     private async Task ExecuteOpenAsync(OpenCodeBindCommand command, DesktopInboundMessageType messageType)
@@ -1201,7 +1280,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             return;
         }
 
-        await CompleteOpenAsync(command, messageType, binding, null, assistantRuntime).ConfigureAwait(false);
+        await CompleteOpenAsync(command, messageType, binding, assistantRuntime).ConfigureAwait(false);
     }
 
     private Task<OpenCodeBrokerBindResult> BindWithOptionalAssistantAsync(
@@ -1214,11 +1293,27 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             : _host.BindAsync(binding, _disposeCancellation.Token);
     }
 
+    internal static async Task<(bool AgentInstalled, bool OcrInstalled, OpenCodeBrokerBindResult? BindResult)> ResolvePackageStatusAsync(
+        OpenCodeAgentDownload agent, OpenCodeAgentDownload? ocr, string? installPackage,
+        Func<Task<OpenCodeBrokerBindResult>> bind)
+    {
+        // Binding validates the downloaded tree and the sealed session copy. A directory
+        // is only a hint to try binding, never evidence that the package is intact.
+        OpenCodeBrokerBindResult? result = null;
+        if (installPackage is null && Directory.Exists(agent.RuntimeRoot))
+        {
+            result = await bind().ConfigureAwait(false);
+            if (result.IsSuccess) return (true, result.SeparateOcrInstalled, result);
+        }
+
+        // Setup, first use and failed binds still need component-specific repair choices.
+        return (agent.IsInstalled(), ocr?.IsInstalled() == true, result);
+    }
+
     private async Task CompleteOpenAsync(
         OpenCodeBindCommand command,
         DesktopInboundMessageType messageType,
         OpenCodeUserBinding binding,
-        OpenCodeBrokerBindResult? precomputedResult,
         OpenCodeAssistantRuntime? assistantRuntime)
     {
         IReadOnlyList<ActiveOpenCodeRequest> staleRequests;
@@ -1237,6 +1332,58 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         }
 
         CancelRequests(staleRequests);
+        OpenCodeBrokerBindResult? precomputedResult = null;
+        if (assistantRuntime is not null && _host is OpenCodeBrokerHost broker)
+        {
+            try
+            {
+                if (broker.AgentPackage is { } agent)
+                {
+                    var ocr = broker.OcrPackage;
+                    var status = await ResolvePackageStatusAsync(agent, ocr, command.InstallPackage,
+                        () => broker.BindAsync(binding, assistantRuntime, _disposeCancellation.Token)).ConfigureAwait(false);
+                    precomputedResult = status.BindResult;
+                    var agentInstalled = status.AgentInstalled;
+                    PostMessageIfAlive(JsonSerializer.Serialize(new
+                    {
+                        type = "opencode.packageStatus", version = DesktopBridgeProtocol.CurrentVersion,
+                        requestId = command.RequestId, agentInstalled,
+                        ocrInstalled = status.OcrInstalled,
+                        agentBytes = agent.SizeBytes, ocrBytes = ocr?.SizeBytes ?? 0,
+                    }), () => IsStateCurrent(version));
+                    if (command.InstallPackage == "ocr" && ocr is null)
+                    {
+                        PostOpenCodeError(command.RequestId, "agent-package-failed", "OCR is unavailable in this installation.");
+                        return;
+                    }
+                    if (command.InstallPackage is not null || !agentInstalled)
+                    {
+                        if (_host.Binding is not null)
+                        {
+                            await _host.RevokeAsync(_disposeCancellation.Token).ConfigureAwait(false);
+                        }
+
+                        if (command.InstallPackage is not { } component)
+                        {
+                            PostOpenCodeError(command.RequestId, "agent-package-required", "The assistant is not installed.");
+                            return;
+                        }
+
+                        // Don't hold up the lifecycle queue for a large transfer or retain the grant.
+                        _ = InstallAgentAsync((component == "ocr" ? ocr! : agent).InstallAsync,
+                            component, command.InstanceId, command.RequestId, version);
+                        return;
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                DesktopLog.Warning($"Agent package setup failed; error={exception.GetType().Name}");
+                PostOpenCodeError(command.RequestId, "agent-package-failed", "Cannot prepare the assistant package.");
+                return;
+            }
+        }
+
         var result = precomputedResult ?? (assistantRuntime is not null
             ? await ((IOpenCodeAssistantBrokerHost)_host).BindAsync(binding, assistantRuntime, _disposeCancellation.Token).ConfigureAwait(false)
             : await _host.BindAsync(binding, _disposeCancellation.Token).ConfigureAwait(false));
@@ -1275,6 +1422,85 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         }
     }
 
+    internal async Task InstallAgentAsync(
+        Func<Action<string, long, long>, CancellationToken, Task> install,
+        string component, string instanceId, string requestId, long version, bool inChat = false)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_disposeCancellation.Token);
+        var cancellation = Task.CompletedTask;
+        lock (_sync)
+        {
+            if (_disposed || version != _stateVersion || (inChat
+                    ? component != "ocr" || _activeInstanceId != instanceId || _activeBinding is null || _host.Binding != _activeBinding
+                    : _activeInstanceId is not null)) return;
+            if (_installingRequest is not null)
+            {
+                if (inChat) PostOpenCodeError(requestId, "agent-package-failed", "Another installation is in progress.");
+                return;
+            }
+
+            _installingRequest = new(instanceId, requestId);
+            // CancelAsync marks the token immediately but runs callbacks off the lifecycle queue.
+            _cancelInstallation = () => cancellation = lifetime.CancelAsync();
+        }
+
+        bool Current() => !lifetime.IsCancellationRequested && IsStateCurrent(version);
+        void Progress(string stage, long receivedBytes, long totalBytes)
+        {
+            if (Current())
+            {
+                PostMessageIfAlive(JsonSerializer.Serialize(new
+                {
+                    type = "opencode.packageProgress", version = DesktopBridgeProtocol.CurrentVersion,
+                    requestId, component, stage, receivedBytes, totalBytes,
+                }), Current);
+            }
+        }
+
+        string result;
+        try
+        {
+            await Task.Run(() => install(Progress, lifetime.Token), lifetime.Token).ConfigureAwait(false);
+            // A first download may outlive the grant. Only a fresh verified open can start the broker.
+            result = DesktopBridgeProtocol.CreateOpenCodeErrorMessage(requestId, "agent-package-ready", "Reopen with a fresh grant.");
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception exception)
+        {
+            DesktopLog.Warning($"Agent package installation failed; error={exception.GetType().Name}");
+            result = DesktopBridgeProtocol.CreateOpenCodeErrorMessage(requestId, "agent-package-failed", "Cannot install the assistant package.");
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                // Keep the frame identity for queued UI posts, but never detach a newer install.
+                if (version == _stateVersion && _installingRequest == new OpenCodeRequestKey(instanceId, requestId) && !lifetime.IsCancellationRequested)
+                {
+                    _cancelInstallation = null;
+                    if (inChat) _installingRequest = null;
+                }
+            }
+
+            try
+            {
+                await cancellation.ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                DesktopLog.Warning($"Agent package cancellation failed; error={exception.GetType().Name}");
+            }
+        }
+
+        if (Current())
+        {
+            PostMessageIfAlive(result, Current);
+        }
+    }
+
     private async Task ExecuteLifecycleEndAsync(OpenCodeLifecycleCommand command, bool revoke)
     {
         var resultType = revoke ? "opencode.revokeResult" : "opencode.closeResult";
@@ -1287,7 +1513,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                 return;
             }
 
-            if (_activeInstanceId != command.InstanceId)
+            if (_activeInstanceId != command.InstanceId && _installingRequest?.InstanceId != command.InstanceId)
             {
                 // A close/revoke emitted by an older controller is explicitly acknowledged as a
                 // no-op and, most importantly, never reaches the currently bound runtime.
@@ -1321,6 +1547,30 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         }
     }
 
+    private async Task ExecuteOcrInstallAsync(OpenCodeGrantCommand command)
+    {
+        OpenCodeUserBinding? binding;
+        long version;
+        lock (_sync)
+        {
+            if (_disposed || _activeInstanceId != command.InstanceId) return;
+            binding = _activeAssistantRuntime is null ? null : _activeBinding;
+            version = _stateVersion;
+        }
+
+        // Recheck the current login without rotating the running agent's grant or clearing pending prompts.
+        if (_trustedBaseUri is null || binding is null || _host.Binding != binding
+            || _host is not OpenCodeBrokerHost broker || broker.OcrPackage is not { } package
+            || !await OpenCodeGrantBindingVerifier.VerifyAsync(
+                _trustedBaseUri, binding, command.Grant, _disposeCancellation.Token).ConfigureAwait(false))
+        {
+            PostOpenCodeError(command.RequestId, "agent-package-failed", "Cannot install OCR in this session.");
+            return;
+        }
+
+        _ = InstallAgentAsync(package.InstallAsync, "ocr", command.InstanceId, command.RequestId, version, inChat: true);
+    }
+
     private async Task ExecuteGrantUpdateAsync(OpenCodeGrantCommand command)
     {
         OpenCodeUserBinding? binding;
@@ -1348,6 +1598,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             if (!_disposed && _activeInstanceId == command.InstanceId && ReferenceEquals(_activeAssistantRuntime, runtime))
             {
                 runtime.HeaderSource.UpdateGrant(command.Grant);
+                runtime.MailIntents?.Clear();
             }
         }
     }
@@ -1355,12 +1606,29 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     private void ExecuteCancel(OpenCodeCancelCommand command)
     {
         ActiveOpenCodeRequest? target = null;
+        var cancelledInstallation = false;
         bool currentInstance;
         lock (_sync)
         {
-            currentInstance = !_disposed && _activeInstanceId == command.InstanceId;
-            if (currentInstance
-                && _requests.TryGetValue(new OpenCodeRequestKey(command.InstanceId, command.TargetRequestId), out target))
+            currentInstance = !_disposed
+                && (_activeInstanceId == command.InstanceId || _installingRequest?.InstanceId == command.InstanceId);
+            var key = new OpenCodeRequestKey(command.InstanceId, command.TargetRequestId);
+            if (currentInstance && _installingRequest == key && _cancelInstallation is not null)
+            {
+                if (_activeInstanceId is null)
+                {
+                    InvalidateActiveInstanceLocked();
+                }
+                else
+                {
+                    // Stopping optional OCR leaves the live chat and its API streams untouched.
+                    _cancelInstallation.Invoke();
+                    _cancelInstallation = null;
+                    _installingRequest = null;
+                }
+                cancelledInstallation = true;
+            }
+            else if (currentInstance && _requests.TryGetValue(key, out target))
             {
                 target.Cancelled = true;
             }
@@ -1372,13 +1640,16 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             return;
         }
 
-        if (target is null)
+        if (target is not null)
+        {
+            CancelRequests(new[] { target });
+        }
+        else if (!cancelledInstallation)
         {
             PostOpenCodeError(command.RequestId, "request-not-found", "The target OpenCode relay request is not active.");
             return;
         }
 
-        CancelRequests(new[] { target });
         PostMessageIfAlive(DesktopBridgeProtocol.CreateOpenCodeResultMessage(
             "opencode.cancelResult",
             command.RequestId,
@@ -1463,27 +1734,95 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         if (displayed is not null)
             validated = validated! with { DisplayedWebPermission = displayed };
 
+        var mailIntents = assistantRuntime?.MailIntents;
+        var approvedMailPrompt = false;
+        if (api.MailDraftOnce && (mailIntents is null || validated!.Kind != OpenCodeValidatedEndpointKind.Prompt))
+        {
+            PostOpenCodeError(api.RequestId, "mail-intent-unavailable", "The approved mail prompt is unavailable.");
+            return;
+        }
+
+        // A direct interrupt clears the session's approved prompts synchronously: the SSE
+        // terminal event may be delayed or never arrive, while the user's escape is final.
+        string? interruptSession = null;
+        if (mailIntents is not null
+            && string.Equals(validated!.Request.Method, "POST", StringComparison.Ordinal)
+            && validated.SessionId is { } interruptCandidate
+            && string.Equals(
+                validated.Request.Path.Split('?', 2)[0],
+                "/api/session/" + interruptCandidate + "/interrupt",
+                StringComparison.Ordinal))
+        {
+            interruptSession = interruptCandidate;
+        }
+
+        if (mailIntents is not null
+            && (validated!.Kind == OpenCodeValidatedEndpointKind.Prompt || interruptSession is not null))
+        {
+            bool observed;
+            // Pure in-memory registration under the state lock: no HTTP or other blocking work.
+            lock (_sync)
+            {
+                var currentInstance = !_disposed
+                    && version == _stateVersion
+                    && _activeInstanceId == api.InstanceId
+                    && ReferenceEquals(_activeAssistantRuntime, assistantRuntime)
+                    && _activeBinding is not null
+                    && _host.Binding == _activeBinding;
+                if (currentInstance && interruptSession is not null)
+                {
+                    mailIntents.CancelSession(interruptSession);
+                }
+
+                observed = currentInstance
+                    && (validated.Kind != OpenCodeValidatedEndpointKind.Prompt
+                        || mailIntents.ObservePrompt(validated, api.MailDraftOnce));
+            }
+
+            if (!observed)
+            {
+                PostOpenCodeError(api.RequestId, "mail-intent-unavailable", "The approved mail prompt is unavailable.");
+                return;
+            }
+
+            approvedMailPrompt = api.MailDraftOnce && validated.Kind == OpenCodeValidatedEndpointKind.Prompt;
+        }
+
         OpenCodeApiStream? stream;
         string? errorCode;
         string? errorMessage;
         bool accepted;
+        var startAccepted = false;
         try
         {
-            using var timeout = new CancellationTokenSource(ApiStartTimeout);
-            using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-                timeout.Token,
-                _disposeCancellation.Token);
-            accepted = _host.TryStartApiRequest(
-                api.InstanceId,
-                validated!,
-                linkedCancellation.Token,
-                out stream,
-                out errorCode,
-                out errorMessage);
+            try
+            {
+                using var timeout = new CancellationTokenSource(ApiStartTimeout);
+                using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                    timeout.Token,
+                    _disposeCancellation.Token);
+                accepted = _host.TryStartApiRequest(
+                    api.InstanceId,
+                    validated!,
+                    linkedCancellation.Token,
+                    out stream,
+                    out errorCode,
+                    out errorMessage);
+                startAccepted = accepted;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
         }
-        catch (ObjectDisposedException)
+        finally
         {
-            return;
+            // A failed or faulted synchronous start never keeps the approved registration;
+            // the later duplicate-request path deliberately does not clear it.
+            if (!startAccepted && approvedMailPrompt)
+            {
+                mailIntents!.Forget(validated!);
+            }
         }
 
         if (!accepted || stream is null)
@@ -1534,15 +1873,30 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             return;
         }
 
-        _ = PumpOpenCodeResponseAsync(key, validated!, stream);
+        _ = PumpOpenCodeResponseAsync(key, validated!, stream, approvedMailPrompt ? mailIntents : null);
     }
 
     private async Task PumpOpenCodeResponseAsync(
         OpenCodeRequestKey key,
         OpenCodeValidatedApiRequest validated,
-        OpenCodeApiStream stream)
+        OpenCodeApiStream stream,
+        OpenCodeMailIntents? approvedMailIntents = null)
     {
+        var mailToClear = approvedMailIntents;
+        void ClearApprovedMail()
+        {
+            if (mailToClear is not null)
+            {
+                // Clearing is keyed by the exact prompt session/input pair inside the class.
+                mailToClear.Forget(validated);
+                mailToClear = null;
+            }
+        }
+
         string? permissionSession = null;
+        string? documentSaveSession = null;
+        string? documentSaveMessageId = null;
+        string? documentSaveToolId = null;
         try
         {
             if (validated.Request.Method == "GET" && OpenCodeApiPolicy.IsPermissionListPath(validated.Request.Path, out permissionSession))
@@ -1553,7 +1907,26 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                         _webPermissionSnapshots[permissionSession!] = key;
                 }
             }
+            // Trusted save receipt: only the exact session-bound hub-document save action is
+            // mirrored; the frame still receives the plain response, while the host separately
+            // validates the receipt metadata before emitting the portal event.
+            if (validated.Kind == OpenCodeValidatedEndpointKind.SessionBound
+                && validated.Request.Method == "POST"
+                && validated.SessionId is { Length: > 0 } documentSessionId
+                && string.Equals(validated.Request.Path.Split('?', 2)[0], $"/api/session/{documentSessionId}/hub-document", StringComparison.Ordinal)
+                && OpenCodeDocumentAction.TryParse(validated.Request.Body, out var documentSaveAction)
+                && documentSaveAction.Action == "save")
+            {
+                documentSaveSession = documentSessionId;
+                documentSaveMessageId = documentSaveAction.MessageId;
+                documentSaveToolId = documentSaveAction.ToolId;
+            }
             var responseStart = await stream.ResponseStart.ConfigureAwait(false);
+            if (responseStart.Status is < 200 or >= 300)
+            {
+                ClearApprovedMail();
+            }
+
             if (!IsRequestCurrent(key))
             {
                 return;
@@ -1568,6 +1941,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                 const int maxPermissionSnapshotBytes = 128 * 1024;
                 var isEventStream = validated.Request is { Method: "GET", Path: "/api/event" };
                 using var permissions = responseStart.Status == 200 && permissionSession is not null ? new MemoryStream() : null;
+                using var savedDocument = responseStart.Status == 200 && documentSaveSession is not null ? new MemoryStream() : null;
                 PostMessageForRequest(key, DesktopBridgeProtocol.CreateOpenCodeResponseStartMessage(
                     key.RequestId,
                     responseStart.Status,
@@ -1603,6 +1977,13 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                             else
                                 permissions.SetLength(maxPermissionSnapshotBytes + 1);
                         }
+                        if (savedDocument is not null && savedDocument.Length <= OpenCodeDocumentSavedEvent.MaxBodyBytes)
+                        {
+                            if (savedDocument.Length + chunk.Length <= OpenCodeDocumentSavedEvent.MaxBodyBytes)
+                                savedDocument.Write(chunk);
+                            else
+                                savedDocument.SetLength(OpenCodeDocumentSavedEvent.MaxBodyBytes + 1);
+                        }
                         coalescer.Append(
                             chunk,
                             (array, offset, length) => PostMessageForRequest(
@@ -1620,6 +2001,18 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                     await stream.Completion.ConfigureAwait(false);
                     PostWebPermissionSnapshot(key, permissionSession!, permissions.ToArray());
                 }
+
+                if (savedDocument is not null && savedDocument.Length is > 0 and <= OpenCodeDocumentSavedEvent.MaxBodyBytes)
+                {
+                    await stream.Completion.ConfigureAwait(false);
+                    if (IsRequestCurrent(key)
+                        && OpenCodeDocumentSavedEvent.TryCreate(
+                            savedDocument.ToArray(), key.InstanceId, documentSaveSession!, documentSaveMessageId!, documentSaveToolId!,
+                            out var documentSavedJson, _postSavedCopy is null ? null : copy => RegisterSavedCopy(key, copy)))
+                    {
+                        PostMessageForRequest(key, documentSavedJson!);
+                    }
+                }
             }
 
             await stream.Completion.ConfigureAwait(false);
@@ -1630,6 +2023,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         }
         catch (OperationCanceledException)
         {
+            ClearApprovedMail();
             if (IsRequestCurrent(key))
             {
                 PostOpenCodeError(key.RequestId, "request-cancelled", "The OpenCode relay request was cancelled.");
@@ -1637,6 +2031,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         }
         catch (Exception exception)
         {
+            ClearApprovedMail();
             DesktopLog.Error("OpenCode relay response failed", exception);
             if (IsRequestCurrent(key))
             {
@@ -1695,6 +2090,11 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             {
                 if (!IsRequestCurrent(key))
                     return;
+                if (eventType is "session.execution.interrupted" or "session.execution.failed" or "session.deleted")
+                {
+                    _activeAssistantRuntime?.MailIntents?.CancelSession(sessionId!);
+                }
+
                 _webPermissionSnapshots.Remove(sessionId!);
                 PostWebPermission(key, sessionId!, pending?.RequestId ?? resolved, pending);
             }
@@ -1847,7 +2247,12 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
     private List<ActiveOpenCodeRequest> InvalidateActiveInstanceLocked()
     {
+        _activeAssistantRuntime?.MailIntents?.Invalidate();
+        _savedCopies.Clear();
         _activeInstanceId = null;
+        _installingRequest = null;
+        _cancelInstallation?.Invoke();
+        _cancelInstallation = null;
         _activeBinding = null;
         _activeAssistantRuntime = null;
         _stateVersion++;

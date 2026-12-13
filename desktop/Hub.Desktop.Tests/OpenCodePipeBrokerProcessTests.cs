@@ -1211,7 +1211,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         {
             update = "disable",
             share = "disabled",
-            automations = false,
+            automations = true,
             snapshots = false,
             plugins = Array.Empty<string>(),
             websearch = false,
@@ -1404,7 +1404,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         }
     }
 
-    private sealed class MockOpenAiServer : IDisposable
+    internal sealed class MockOpenAiServer : IDisposable
     {
         private readonly TcpListener _listener;
         private readonly Task _acceptLoop;

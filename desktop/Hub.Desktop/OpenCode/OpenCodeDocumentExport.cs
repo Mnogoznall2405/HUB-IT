@@ -143,14 +143,14 @@ internal sealed class OpenCodeDocumentExport(
         }
     }
 
-    private enum ExportedCopyState
+    internal enum ExportedCopyState
     {
         Valid,
         Missing,
         Invalid,
     }
 
-    internal async Task<(int Status, string? Path)> RunAction(OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
+    internal async Task<(int Status, OpenCodeSavedDocument? Document)> RunAction(OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
     {
         // Manual actions are explicit user gestures. The owner-policy gate is intentionally
         // limited to unattended automatic export; manual save/open still revalidates the exact
@@ -204,15 +204,15 @@ internal sealed class OpenCodeDocumentExport(
         }
     }
 
-    private async Task<(int Status, string? Path)> RunSaveActionAsync(OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
+    private async Task<(int Status, OpenCodeSavedDocument? Document)> RunSaveActionAsync(OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
     {
         if (!broker.IsFamilySession(sessionId))
             return (404, null);
 
         var state = TryVerifyExportedCopy(sessionId, action.MessageId, action.ToolId,
-            out var existingPath, out _, out _, out var receiptFileName);
-        if (state == ExportedCopyState.Valid)
-            return (200, existingPath);
+            out var existingPath, out var existingSize, out var existingSha256, out var receiptFileName);
+        if (state == ExportedCopyState.Valid && existingPath is not null)
+            return (200, new OpenCodeSavedDocument(existingPath, existingSize, existingSha256!));
         if (state == ExportedCopyState.Invalid)
             return (409, null);
 
@@ -226,11 +226,13 @@ internal sealed class OpenCodeDocumentExport(
         // The receipt now exists; re-read it so the answer carries the exact committed path,
         // including any dedupe suffix chosen during publication.
         state = TryVerifyExportedCopy(sessionId, action.MessageId, action.ToolId,
-            out var committedPath, out _, out _, out _);
-        return state == ExportedCopyState.Valid && committedPath is not null ? (200, committedPath) : (409, null);
+            out var committedPath, out var committedSize, out var committedSha256, out _);
+        return state == ExportedCopyState.Valid && committedPath is not null
+            ? (200, new OpenCodeSavedDocument(committedPath, committedSize, committedSha256!))
+            : (409, null);
     }
 
-    private ExportedCopyState TryVerifyExportedCopy(string sessionId, string messageId, string toolId,
+    internal ExportedCopyState TryVerifyExportedCopy(string sessionId, string messageId, string toolId,
         out string? path, out long size, out string? sha256, out string? fileName)
     {
         path = null;

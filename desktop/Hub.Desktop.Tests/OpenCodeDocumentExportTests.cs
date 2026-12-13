@@ -3,8 +3,11 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Channels;
 using Hub.AgentIsolation;
+using Hub.Desktop.Downloads;
+using Hub.Desktop.Interop;
 using Hub.Desktop.OpenCode;
 using Xunit;
 
@@ -638,6 +641,230 @@ public sealed class OpenCodeDocumentExportTests
         using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
         writer.Write(content);
     }
+
+
+    // ---------- Trusted save receipt: verified-copy metadata and portal-event shape ----------
+
+    private static (OpenCodeDocumentExport Export, string DocumentsRoot, string DataRoot) CreateExportFixture(string root)
+    {
+        var documents = Path.Combine(root, "Documents");
+        var data = Path.Combine(root, "data");
+        Directory.CreateDirectory(Path.Combine(documents, "HUB Assistant"));
+        Directory.CreateDirectory(data);
+        var export = new OpenCodeDocumentExport(
+            7,
+            data,
+            () => documents,
+            static () => false,
+            static () => false,
+            new DesktopFileLauncher());
+        return (export, documents, data);
+    }
+
+    private static string ReceiptKey(string sessionId, string messageId, string toolId) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{sessionId}\n{messageId}\n{toolId}")));
+
+    private static void WriteReceiptCopy(string documents, string data, string fileName, byte[] bytes)
+    {
+        File.WriteAllBytes(Path.Combine(documents, "HUB Assistant", fileName), bytes);
+        var receipts = Path.Combine(data, "opencode-receipts-u7");
+        Directory.CreateDirectory(receipts);
+        var sha = Convert.ToHexString(SHA256.HashData(bytes));
+        File.WriteAllText(
+            Path.Combine(receipts, ReceiptKey("ses-1", "msg-1", "tool-1")),
+            $"{bytes.Length}\n{sha}\n{fileName}",
+            Encoding.ASCII);
+    }
+
+    [Fact]
+    public void VerifyExportedCopyReturnsExactReceiptMetadataForUntouchedSave()
+    {
+        var fixture = Directory.CreateTempSubdirectory("hub-verify-meta-");
+        try
+        {
+            var (export, documents, data) = CreateExportFixture(fixture.FullName);
+            var bytes = Encoding.ASCII.GetBytes("verified content");
+            WriteReceiptCopy(documents, data, "report (2).docx", bytes);
+
+            var state = export.TryVerifyExportedCopy("ses-1", "msg-1", "tool-1",
+                out var path, out var size, out var sha256, out var fileName);
+
+            Assert.Equal(OpenCodeDocumentExport.ExportedCopyState.Valid, state);
+            Assert.Equal(bytes.Length, size);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)), sha256);
+            Assert.Equal("report (2).docx", fileName);
+            Assert.Equal(Path.Combine(documents, "HUB Assistant", "report (2).docx"), path);
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void VerifyExportedCopyRejectsTamperedSaveSoNoTrustedMetadataIsProduced()
+    {
+        var fixture = Directory.CreateTempSubdirectory("hub-verify-tamper-");
+        try
+        {
+            var (export, documents, data) = CreateExportFixture(fixture.FullName);
+            var bytes = Encoding.ASCII.GetBytes("verified content");
+            WriteReceiptCopy(documents, data, "report.docx", bytes);
+            File.WriteAllBytes(Path.Combine(documents, "HUB Assistant", "report.docx"), Encoding.ASCII.GetBytes("tampered!"));
+
+            var state = export.TryVerifyExportedCopy("ses-1", "msg-1", "tool-1",
+                out var path, out _, out _, out _);
+
+            Assert.Equal(OpenCodeDocumentExport.ExportedCopyState.Invalid, state);
+            Assert.Null(path);
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    private static async Task<byte[]> ReadBodyAsync(OpenCodeApiStream stream)
+    {
+        using var body = new MemoryStream();
+        await foreach (var chunk in stream.Body.ReadAllAsync())
+            body.Write(chunk);
+        await stream.Completion;
+        return body.ToArray();
+    }
+
+    [Fact]
+    public async Task DocumentActionResponseCarriesReceiptMetadataForSuccessfulSave()
+    {
+        var document = new OpenCodeSavedDocument(@"C:\Users\o\Documents\HUB Assistant\report.docx", 123, new string('a', 64));
+        await using var stream = OpenCodePipeBroker.CreateDocumentActionResponse(
+            Task.FromResult((200, (OpenCodeSavedDocument?)document)), static () => { });
+
+        var metadata = await stream.ResponseStart;
+        Assert.Equal(200, metadata.Status);
+        var body = await ReadBodyAsync(stream);
+        using var json = JsonDocument.Parse(body);
+        var root = json.RootElement;
+        Assert.Equal(document.Path, root.GetProperty("path").GetString());
+        Assert.Equal(123, root.GetProperty("size").GetInt64());
+        Assert.Equal(new string('a', 64), root.GetProperty("sha256").GetString());
+        // Metadata only: the frame receives the display path, never host-supplied document bytes.
+        Assert.Equal(3, root.EnumerateObject().Count());
+    }
+
+    [Fact]
+    public async Task DocumentActionResponseOmitsMetadataWhenSaveDidNotCommit()
+    {
+        await using var stream = OpenCodePipeBroker.CreateDocumentActionResponse(
+            Task.FromResult((409, (OpenCodeSavedDocument?)null)), static () => { });
+
+        var metadata = await stream.ResponseStart;
+        Assert.Equal(409, metadata.Status);
+        Assert.Empty(await ReadBodyAsync(stream));
+    }
+
+    private static byte[] SaveBody(string path, long size, string sha256, string? extra = null)
+    {
+        var json = $"{{\"path\":{JsonSerializer.Serialize(path)},\"size\":{size},\"sha256\":\"{sha256}\"{extra ?? ""}}}";
+        return Encoding.UTF8.GetBytes(json);
+    }
+
+    private static readonly string ValidSha = new string('a', 64);
+    private static readonly string ValidPath = @"C:\Users\o\Documents\HUB Assistant\report (2).docx";
+
+    [Fact]
+    public void SavedCopyReadUsesOnlyNativeReceiptAndRejectsChangedBytes()
+    {
+        var fixture = Directory.CreateTempSubdirectory("hub-read-saved-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "report.txt");
+            var bytes = "saved"u8.ToArray();
+            File.WriteAllBytes(path, bytes);
+            var instance = Guid.NewGuid().ToString("N");
+            OpenCodeSavedCopy? registered = null;
+            Assert.True(OpenCodeDocumentSavedEvent.TryCreate(
+                SaveBody(path, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes))),
+                instance, "ses-1", "msg-1", "tool-1", out var json, copy => registered = copy));
+            Assert.NotNull(registered);
+            using var doc = JsonDocument.Parse(json!);
+            Assert.False(doc.RootElement.TryGetProperty("path", out _));
+            var id = doc.RootElement.GetProperty("receiptId").GetString();
+            var request = JsonSerializer.Serialize(new
+            {
+                version = 1, type = "opencode.readSaved", requestId = "req_1", instanceId = instance, receiptId = id,
+            });
+            Assert.True(DesktopBridgeProtocol.TryParseInbound(request, out var parsed));
+            Assert.Equal(registered.Id, parsed.OpenCodeReadSaved!.ReceiptId);
+            Assert.False(DesktopBridgeProtocol.TryParseInbound(request[..^1] + ",\"path\":\"other.txt\"}", out _));
+            Assert.Equal(bytes, registered.ReadVerified());
+            File.WriteAllBytes(path, "other"u8.ToArray());
+            Assert.Null(registered.ReadVerified());
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OpenCodeSavedDocumentEventAcceptsExactReceiptMetadata()
+    {
+        var body = SaveBody(ValidPath, 4096, ValidSha);
+
+        Assert.True(OpenCodeDocumentSavedEvent.TryCreate(body, "inst-1", "ses-1", "msg-1", "tool-1", out var json));
+
+        using var parsed = JsonDocument.Parse(json!);
+        var root = parsed.RootElement;
+        Assert.Equal(1, root.GetProperty("version").GetInt32());
+        Assert.Equal("opencode.documentSaved", root.GetProperty("type").GetString());
+        Assert.Equal("inst-1", root.GetProperty("instanceId").GetString());
+        Assert.Equal("ses-1", root.GetProperty("sessionId").GetString());
+        Assert.Equal("msg-1", root.GetProperty("messageId").GetString());
+        Assert.Equal("tool-1", root.GetProperty("toolId").GetString());
+        Assert.Equal("report (2).docx", root.GetProperty("fileName").GetString());
+        Assert.Equal(4096, root.GetProperty("size").GetInt64());
+        Assert.Equal(ValidSha, root.GetProperty("sha256").GetString());
+        // Never the raw path and never any extra field.
+        Assert.False(root.TryGetProperty("path", out _));
+        Assert.Equal(9, root.EnumerateObject().Count());
+    }
+
+    [Theory]
+    [InlineData("report.docx", 1, ValidShaConst, true)]   // plain receipt basename
+    [InlineData("report (12).docx", 1, ValidShaConst, true)] // optional dedupe suffix
+    [InlineData("report (0).docx", 1, ValidShaConst, false)] // suffix numbering starts at 1
+    [InlineData("report (2).docx.bak", 1, ValidShaConst, false)]
+    [InlineData("report.exe", 1, ValidShaConst, false)]
+    [InlineData("report.docx", 0, ValidShaConst, false)]  // empty file cannot be a committed receipt
+    [InlineData("report.docx", 8388609, ValidShaConst, false)] // over the 8 MiB cap
+    [InlineData("report.docx", 8388608, ValidShaConst, true)]  // exactly at the cap
+    public void OpenCodeSavedDocumentEventValidatesFileNameAndSize(string fileName, long size, string sha256, bool expected)
+    {
+        var body = SaveBody("C:\\Users\\o\\Documents\\HUB Assistant\\" + fileName, size, sha256);
+        Assert.Equal(expected, OpenCodeDocumentSavedEvent.TryCreate(body, "inst-1", "ses-1", "msg-1", "tool-1", out _));
+    }
+
+    [Fact]
+    public void OpenCodeSavedDocumentEventRejectsMalformedMetadataMatrix()
+    {
+        // Relative and rootless paths are never absolute Windows targets.
+        Assert.False(OpenCodeDocumentSavedEvent.TryCreate(SaveBody("report.docx", 1, ValidSha), "i", "s", "m", "t", out _));
+        Assert.False(OpenCodeDocumentSavedEvent.TryCreate(SaveBody("Documents\\report.docx", 1, ValidSha), "i", "s", "m", "t", out _));
+        // Non-hex or truncated digests are not receipt hashes.
+        Assert.False(OpenCodeDocumentSavedEvent.TryCreate(SaveBody(ValidPath, 1, new string('a', 63)), "i", "s", "m", "t", out _));
+        Assert.False(OpenCodeDocumentSavedEvent.TryCreate(SaveBody(ValidPath, 1, new string('z', 64)), "i", "s", "m", "t", out _));
+        // Extra fields, missing fields and non-object bodies are not the trusted broker shape.
+        Assert.False(OpenCodeDocumentSavedEvent.TryCreate(SaveBody(ValidPath, 1, ValidSha, ",\"bytes\":\"aaaa\""), "i", "s", "m", "t", out _));
+        Assert.False(OpenCodeDocumentSavedEvent.TryCreate(Encoding.UTF8.GetBytes("{\"path\":\"x\"}"), "i", "s", "m", "t", out _));
+        Assert.False(OpenCodeDocumentSavedEvent.TryCreate(Encoding.UTF8.GetBytes("[1,2,3]"), "i", "s", "m", "t", out _));
+        Assert.False(OpenCodeDocumentSavedEvent.TryCreate(Encoding.UTF8.GetBytes("not json"), "i", "s", "m", "t", out _));
+        // Oversized frames are dropped before parsing.
+        Assert.False(OpenCodeDocumentSavedEvent.TryCreate(new byte[4097], "i", "s", "m", "t", out _));
+        Assert.False(OpenCodeDocumentSavedEvent.TryCreate(Array.Empty<byte>(), "i", "s", "m", "t", out _));
+    }
+
+    private const string ValidShaConst = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);

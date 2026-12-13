@@ -3,6 +3,8 @@
 import { createHubPlatformStorage, hubCanonicalStorageReady, isHubCanonicalOrigin, readHubUserKey } from "./hub-storage"
 import "@/runtime/polyfills"
 import { Title } from "@solidjs/meta"
+import { useLocation } from "@solidjs/router"
+import { createEffect } from "solid-js"
 import { render } from "solid-js/web"
 import { AppBaseProviders, AppInterface } from "@/app"
 import { loadInitialLocale } from "@/runtime/i18n/language"
@@ -51,6 +53,25 @@ const hubQuery = new URLSearchParams(window.location.search)
 const hubBridgeToken = hubQuery.get("hubBridgeToken") ?? ""
 const hubUserKey = readHubUserKey(window.location.search)
 const canonicalOrigin = isHubCanonicalOrigin(window.origin)
+
+// Display hint only: confirmations and their contents remain owned by the HUB host.
+function reportSession(sessionId: string | null) {
+  if (!canonicalOrigin || !hubUserKey || window.parent === window || !/^[a-f0-9]{32}$/.test(hubBridgeToken)) return
+  window.parent.postMessage({ version: 1, type: "opencode.activeSession", token: hubBridgeToken, sessionId }, "*")
+}
+
+function HubSessionRoute() {
+  const location = useLocation()
+  createEffect(() => {
+    const match = /^\/server\/[^/]+\/session\/(ses_[A-Za-z0-9]{26})\/?$/.exec(location.pathname)
+    reportSession(match?.[1] ?? null)
+  })
+  return null
+}
+
+// Mark a scoped frame before its handshake, even while routing is still loading.
+if (root instanceof HTMLElement && root.dataset.opencodeMounted === undefined) reportSession(null)
+
 const bridgeFetch = createHubBridgeFetch({ token: hubBridgeToken })
 
 if (canonicalOrigin && hubUserKey) {
@@ -122,6 +143,7 @@ if (root instanceof HTMLElement && root.dataset.opencodeMounted === undefined) {
           <AppBaseProviders locale={locale}>
             <Title>HUB Assistant</Title>
             <AppInterface canonicalLocalServer={ServerConnection.key(server)} servers={[server]}>
+              <HubSessionRoute />
               <KeyboardInsets />
             </AppInterface>
           </AppBaseProviders>

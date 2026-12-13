@@ -10,9 +10,11 @@ import ChatEmojiDock from '../../components/chat/ChatEmojiDock';
 import { ChatEmojiUiContext } from '../../components/chat/ChatEmojiUiContext';
 import useChatComposerTextBridge from '../../components/chat/useChatComposerTextBridge';
 import ChatPageRightPanelContent from './ChatPageRightPanelContent';
+import ChatActionInbox from './ChatActionInbox';
+import { isAiConversation } from '../../components/chat/chatFolderUtils';
 import buildChatPagePanesBags from './buildChatPagePanesBags';
 
-export default function useChatThreadSection(ctx) {
+export default function useChatThreadSection(ctx, assistantConversationId, requestedMessageId) {
   const { shell, thread, rightPanel } = buildChatPagePanesBags(ctx);
   const { theme, ui, isMobile, isPhone } = shell;
   // Keep-alive дока эмодзи: после первого открытия панель остаётся
@@ -527,6 +529,18 @@ export default function useChatThreadSection(ctx) {
     ],
   );
 
+  // Only the conversation resolved by /ai-agent can mount a composer. Ordinary
+  // chat links, including links to older assistant sessions, show cards only.
+  if (assistantConversationId && (activeConversationId !== assistantConversationId
+    || (activeConversation && (activeConversation.id !== assistantConversationId || !isAiConversation(activeConversation))))) {
+    return { threadPane: <Box role="alert">Не удалось открыть беседу ассистента.</Box>, desktopRightPanelContent: null };
+  }
+  if (!assistantConversationId && isAiConversation(activeConversation)) {
+    return {
+      threadPane: <ChatActionInbox key={activeConversationId} shell={shell} thread={thread} requestedMessageId={requestedMessageId} />,
+      desktopRightPanelContent: null,
+    };
+  }
   return {
     threadPane,
     desktopRightPanelContent,

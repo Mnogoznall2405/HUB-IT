@@ -4,7 +4,7 @@ vi.mock('../../lib/chatFeature', () => ({
   CHAT_FEATURE_ENABLED: true,
 }));
 
-import { getMailNavigationBadgeMeta, navigationItems, resolveMobileNavigationItems } from './navigationConfig';
+import { canAccessNavigationItem, getMailNavigationBadgeMeta, navigationItems, resolveMobileNavigationItems } from './navigationConfig';
 
 it('does not expose the removed absences page in navigation', () => {
   expect(navigationItems.some((item) => item.path === '/absences')).toBe(false);
@@ -16,15 +16,30 @@ it('exposes the company feed as a primary navigation destination', () => {
   ]));
 });
 
-it('exposes HUB Assistant only through the AI sandbox permission', () => {
-  expect(navigationItems).toEqual(expect.arrayContaining([
-    expect.objectContaining({
-      path: '/ai-agent',
-      label: 'HUB Assistant',
-      permission: 'chat.ai.sandbox',
-      group: 'main',
-    }),
-  ]));
+it('offers a single assistant for Desktop access or both web permissions', () => {
+  const entries = navigationItems.filter((item) => item.path === '/ai-agent');
+  expect(entries).toHaveLength(1);
+  const visible = (...permissions) => canAccessNavigationItem(entries[0], {
+    hasPermission: (name) => permissions.includes(name),
+  });
+  const mobilePaths = (...permissions) => resolveMobileNavigationItems({
+    selectedPaths: ['/ai-agent'], hasPermission: (name) => permissions.includes(name),
+  }).map((item) => item.path);
+  expect(visible('chat.ai.sandbox')).toBe(false);
+  expect(mobilePaths('chat.ai.sandbox')).not.toContain('/ai-agent');
+  expect(mobilePaths('chat.read', 'chat.ai.use')).toContain('/ai-agent');
+  try {
+    vi.stubGlobal('chrome', { webview: { postMessage: vi.fn() } });
+    expect(visible('chat.ai.sandbox')).toBe(true);
+    expect(visible('chat.read', 'chat.ai.use')).toBe(true);
+    expect(visible()).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(visible('chat.read', 'chat.ai.use')).toBe(true);
+  expect(visible('chat.read')).toBe(false);
+  expect(visible('chat.ai.use')).toBe(false);
+  expect(visible()).toBe(false);
 });
 
 it('exposes IT purchase requests only through their dedicated permission group', () => {

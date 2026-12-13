@@ -1,16 +1,23 @@
-"""Evidence and channel checks for model-requested communication drafts."""
+"""Per-run evidence and channel checks for model-requested drafts."""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from backend.ai_chat.mail_forward import forward_identity
+from backend.ai_chat.mail_reply import (
+    check_forward_selection, check_reply_selection, first_page_hits,
+    forward_name, forward_name_matches, forward_recipient, forward_requested, forward_topic,
+    reply_requested, reply_source, reply_targets, requested_copies,
+)
 from backend.ai_chat.tools.base import AiToolValidationError
 
 MAIL_DRAFT = "office.action.mail_send_draft"
 MAIL_REPLY_DRAFT = "office.action.mail_reply_draft"
+MAIL_FORWARD_DRAFT = "office.action.mail_forward_draft"
 CHAT_DRAFT = "chat.action.message_send_draft"
-COMMUNICATION_DRAFTS = {MAIL_DRAFT, MAIL_REPLY_DRAFT, CHAT_DRAFT}
+COMMUNICATION_DRAFTS = {MAIL_DRAFT, MAIL_REPLY_DRAFT, MAIL_FORWARD_DRAFT, CHAT_DRAFT}
 _EMAIL = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+\.[a-zA-Z]{2,}")
 _AD = re.compile(r"\bAD\b|Active\s+Directory", re.IGNORECASE)
 _FOLLOWUP = re.compile(r"исправ|поправ|обнов|добав|пропуст|опечат|неверн|черновик|вместо|букв", re.IGNORECASE)
@@ -50,6 +57,39 @@ _SEND_TARGET = re.compile(
     re.IGNORECASE,
 )
 _WORD = re.compile(r"[А-ЯЁA-Zа-яёa-z\-]{4,}")
+
+# Strict pin mailbox: ASCII dot-atom local part and legal DNS labels — lenient
+# _EMAIL extraction elsewhere must never promote a malformed address.
+_STRICT_ATOM = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
+_STRICT_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_ADDRESSED_MAIL_HEADER = re.compile(
+    r"(?:пожалуйста, )?"
+    r"(?:подготовь|напиши|составь|отправь)"
+    r" письмо(?: на(?: адрес)?| для)? "
+    r"(" + _STRICT_ATOM + r"(?:\." + _STRICT_ATOM + r")*@"
+    r"(?:" + _STRICT_LABEL + r"\.)+[A-Za-z]{2,63})"
+    r"(?:\n[\s\S]*|:\s[\s\S]*|\.)?",
+    re.IGNORECASE,
+)
+
+
+def explicit_mail_recipient(text: str) -> str | None:
+    """Lowercased mailbox of an unambiguous addressed header, else None.
+
+    Сам по себе распознаватель полномочием не является.
+    """
+    if not text:
+        return None
+    match = _ADDRESSED_MAIL_HEADER.fullmatch(text.strip())
+    if match is None:
+        return None
+    mailbox = match.group(1)
+    if not mailbox.isascii():
+        return None
+    address = mailbox.lower()
+    if len(address) > 254 or len(address.partition("@")[0]) > 64:
+        return None
+    return address
 
 
 def _send_intent(text: str) -> bool:
@@ -108,8 +148,12 @@ class AiDraftPolicy:
     # Server-observed anchors gathered from tool results of THIS run. A recipient or
     # target is "grounded" only when it came from the user's own text or was resolved
     # by a server tool call in this run — never from document/KB/tool-result text.
-    observed_mail_message_ids: set[str] = field(default_factory=set)
-    observed_mail_senders: dict[str, str] = field(default_factory=dict)
+    observed_mail: dict[str, dict[str, Any] | None] = field(default_factory=dict)
+    opened_forwards: dict[str, dict[str, Any] | None] = field(default_factory=dict)
+    forward_search_partial: bool = False
+    resolved_forward_address: str = ""
+    mail_search_hits: dict[str, tuple[str, float]] = field(default_factory=dict)
+    dictated_only: set[str] = field(default_factory=set)
     observed_peer_user_ids: set[int] = field(default_factory=set)
     observed_conversation_ids: set[str] = field(default_factory=set)
     # id -> name/title tokens: binds a numeric target to the person or
@@ -117,10 +161,17 @@ class AiDraftPolicy:
     # cannot ground a foreign id.
     observed_peer_names: dict[int, list[str]] = field(default_factory=dict)
     observed_conversation_titles: dict[str, list[str]] = field(default_factory=dict)
+    # None means no exact-number search was requested; an empty mapping means
+    # the search produced no single, verifiable match.
+    equipment_matches: dict[tuple[str, int], dict[str, Any]] | None = None
+    stock_matches: dict[tuple[str, int], dict[str, Any]] | None = None
 
     def __post_init__(self) -> None:
-        for text in [self.trigger_text, *self.user_messages]:
-            self.verified_addresses.update(address.lower() for address in _EMAIL.findall(text))
+        # Recipient evidence comes from the current prompt plus this run's tool calls
+        # only: an address typed by the user in an OLDER turn must not ground a new
+        # destination. History stays usable solely as content evidence inside
+        # validate_employee_email (the address being recorded, not the recipient).
+        self.verified_addresses.update(address.lower() for address in _EMAIL.findall(self.trigger_text))
 
     @property
     def requires_ad(self) -> bool:
@@ -142,12 +193,21 @@ class AiDraftPolicy:
             self.rejection = "В письме отсутствует электронный адрес сотрудника, который нужно внести. Уточните этот адрес."
             raise AiToolValidationError(self.rejection)
         # Redisplaying an unchanged persisted draft introduces no new addresses.
-        if not existing_draft and not addresses.issubset(self.verified_addresses):
+        # Provenance split: the recipient gate above uses only current-turn evidence,
+        # while the address being RECORDED in the body may legitimately come from an
+        # earlier user message (the user dictated it before), so here — and only here —
+        # history emails count as content evidence too.
+        body_addresses = self.verified_addresses.union(
+            address.lower() for text in self.user_messages for address in _EMAIL.findall(text)
+        )
+        if not existing_draft and not addresses.issubset(body_addresses):
             self.rejection = "Электронный адрес сотрудника в тексте письма не подтверждён. Найдите его в справочнике или уточните у пользователя."
             raise AiToolValidationError(self.rejection)
 
     def prepare(self, tool_id: str, args: dict[str, Any], enabled_tools: list[str]) -> tuple[str, dict[str, Any]]:
         args = dict(args)
+        if tool_id in self.dictated_only:
+            raise AiToolValidationError("Это поручение адресату внутри сообщения, а не действие для ассистента.")
         if self.requires_ad and tool_id == "directory.people.search":
             if "ad.user.password_status" not in enabled_tools:
                 raise AiToolValidationError("Данные AD не проверены: инструмент поиска в Active Directory недоступен.")
@@ -156,17 +216,22 @@ class AiDraftPolicy:
             args = {"query": args.get("query") or args.get("q"), "limit": args.get("limit", 5)}
         if tool_id not in COMMUNICATION_DRAFTS:
             return tool_id, args
+        if re.search(r"\bкак\s+(?:мне\s+)?(?:лучше\s+)?ответить\b", self.trigger_text.partition(":")[0], re.I):
+            self.rejection = "Вы спросили, как ответить. Для подготовки письма попросите создать черновик."
+            raise AiToolValidationError(self.rejection)
         if self.ambiguous_previous and not args.get("replace_action_id"):
             raise AiToolValidationError(self.rejection)
         selected_channel = explicit_channel(self.trigger_text)
         if self.previous_action and draft_followup(self.trigger_text):
             previous_channel = (
-                MAIL_DRAFT if self.previous_action["action_type"] in ("office.mail.send", "office.mail.reply") else CHAT_DRAFT
+                MAIL_DRAFT if self.previous_action["action_type"] in ("office.mail.send", "office.mail.reply", "office.mail.forward") else CHAT_DRAFT
             )
             selected_channel = selected_channel or previous_channel
             # A change of channel replaces the same pending intent too.
             args["replace_action_id"] = self.previous_action["id"]
-        mail_drafts = {MAIL_DRAFT, MAIL_REPLY_DRAFT}
+        mail_drafts = {MAIL_DRAFT, MAIL_REPLY_DRAFT, MAIL_FORWARD_DRAFT}
+        if forward_topic(self.trigger_text) and tool_id != MAIL_FORWARD_DRAFT:
+            raise AiToolValidationError("Для пересылки нужно исходное письмо, а не новый черновик или ответ.")
         if selected_channel == MAIL_DRAFT and tool_id not in mail_drafts:
             self.rejection = "Сохраните выбранный канал: обновите черновик письма."
             raise AiToolValidationError(self.rejection)
@@ -184,14 +249,46 @@ class AiDraftPolicy:
             else:
                 self.rejection = "Указанный черновик не является активным в этом запросе. Создайте действие заново или уточните, какой черновик нужен."
                 raise AiToolValidationError(self.rejection)
+        if stored and stored.get("forward_message_id"):
+            raise AiToolValidationError("Измените тему или комментарий прямо в карточке пересылки.")
+        if stored and stored.get("reply_to_message_id"):
+            if tool_id == MAIL_DRAFT:
+                raise AiToolValidationError("Исправьте ответ в исходной переписке, не создавая новое письмо.")
+            if tool_id == MAIL_REPLY_DRAFT:
+                args.setdefault("reply_to_message_id", stored["reply_to_message_id"])
+                if not args.get("mailbox_id"):
+                    args["mailbox_id"] = stored.get("mailbox_id")
+                if any(_norm(args.get(key)) != _norm(stored.get(key)) for key in ("mailbox_id", "reply_to_message_id")):
+                    raise AiToolValidationError("Исходное письмо или ящик изменились. Уточните, на какое письмо ответить.")
         destination_unchanged = stored is not None and self._same_destination(tool_id, args, stored)
         if not destination_unchanged:
             # (1) Intent: the user must have asked for a send/reply/message action.
             self._enforce_intent(tool_id, args, is_replace=stored is not None)
+        explicit_to = explicit_mail_recipient(self.trigger_text)
+        if explicit_to is not None and tool_id != MAIL_DRAFT:
+            # «Подготовь письмо на …» — поручение нового письма этому адресату,
+            # а не ответа на другое письмо или сообщения в чате.
+            self.rejection = (
+                "Поручение — новое письмо указанному адресату, а не ответ или сообщение в чате. "
+                "Создайте черновик письма с указанным адресом."
+            )
+            raise AiToolValidationError(self.rejection)
         if tool_id == MAIL_DRAFT:
-            if not destination_unchanged:
-                from backend.ai_chat.tools.office import coerce_mail_recipients
+            from backend.ai_chat.tools.office import coerce_mail_recipients
 
+            if reply_requested(self.trigger_text):
+                self.rejection = "Нужен ответ в исходной переписке. Найдите письмо и подготовьте ответ, а не новое письмо."
+                raise AiToolValidationError(self.rejection)
+            if explicit_to is not None:
+                # Однозначное адресное поручение фиксирует ровно один ящик в to.
+                pinned_to = [address.lower() for address in coerce_mail_recipients(args.get("to"))]
+                if pinned_to != [explicit_to] or coerce_mail_recipients(args.get("cc")) or coerce_mail_recipients(args.get("bcc")):
+                    self.rejection = (
+                        "Адресат черновика не совпадает с поручением. "
+                        "Используйте указанный адрес без дополнительных получателей."
+                    )
+                    raise AiToolValidationError(self.rejection)
+            if not destination_unchanged:
                 recipients = [address for key in ("to", "cc", "bcc") for address in coerce_mail_recipients(args.get(key))]
                 if any(address.lower() not in self.verified_addresses for address in recipients):
                     self.rejection = (
@@ -200,28 +297,54 @@ class AiDraftPolicy:
                     )
                     raise AiToolValidationError(self.rejection)
             self.validate_employee_email(str(args.get("body") or ""))
+        elif tool_id == MAIL_FORWARD_DRAFT:
+            from backend.ai_chat.tools.office import coerce_mail_recipients
+
+            if stored or not forward_requested(self.trigger_text):
+                raise AiToolValidationError("Уточните, какое письмо и кому нужно переслать.")
+            address = forward_recipient(self.trigger_text) or self.resolved_forward_address
+            recipients = [a.lower() for a in coerce_mail_recipients(args.get("to"))]
+            if not address or recipients != [address] or args.get("cc") or args.get("bcc"):
+                raise AiToolValidationError("Укажите один адрес пересылки или уточните имя получателя.")
+            anchor = _norm(args.get("forward_message_id"))
+            source = self.observed_mail.get(anchor)
+            if not source or not source["mailbox_id"] or (anchor in self.opened_forwards and not self.opened_forwards[anchor]):
+                raise AiToolValidationError("Сначала найдите и откройте исходное письмо.")
+            rejection = check_forward_selection(
+                self.trigger_text, anchor, self.observed_mail, self.mail_search_hits, self.forward_search_partial,
+            )
+            if rejection:
+                raise AiToolValidationError(rejection)
+            if args.get("mailbox_id") and _norm(args["mailbox_id"]) != source["mailbox_id"]:
+                raise AiToolValidationError("Ящик не совпадает с исходным письмом.")
+            args["mailbox_id"] = source["mailbox_id"]
         elif tool_id == MAIL_REPLY_DRAFT:
             if not destination_unchanged:
                 from backend.ai_chat.tools.office import coerce_mail_recipients
 
                 anchor = _norm(args.get("reply_to_message_id"))
-                if anchor not in self.observed_mail_message_ids:
+                source = self.observed_mail.get(anchor)
+                if not source:
                     self.rejection = (
                         "Черновик ответа отклонён: исходное письмо не было получено инструментом "
                         "office.mail.get_message/office.mail.search в этом запросе. Сначала найдите и откройте письмо."
                     )
                     raise AiToolValidationError(self.rejection)
-                recipients = [address for key in ("to", "cc", "bcc") for address in coerce_mail_recipients(args.get(key))]
-                allowed = set(self.verified_addresses)
-                original_sender = self.observed_mail_senders.get(anchor)
-                if original_sender:
-                    allowed.add(original_sender)
-                if any(address.lower() not in allowed for address in recipients):
-                    self.rejection = (
-                        "Адрес получателя в ответе не подтверждён: используйте отправителя исходного письма "
-                        "или адрес, явно указанный пользователем."
-                    )
+                self.rejection = check_reply_selection(self.trigger_text, anchor, source, self.mail_search_hits)
+                if self.rejection:
                     raise AiToolValidationError(self.rejection)
+                if args.get("mailbox_id") and _norm(args["mailbox_id"]) != source["mailbox_id"]:
+                    raise AiToolValidationError("Ящик не совпадает с исходным письмом. Уточните письмо.")
+                args["mailbox_id"] = source["mailbox_id"] or None
+                to = {address.lower() for address in coerce_mail_recipients(args.get("to"))}
+                if not to or to != set(reply_targets(source)):
+                    self.rejection = "Адрес получателя в ответе не подтверждён. Проверьте адрес ответа исходного письма."
+                    raise AiToolValidationError(self.rejection)
+                for role in ("cc", "bcc"):
+                    supplied = {address.lower() for address in coerce_mail_recipients(args.get(role))}
+                    if supplied != requested_copies(self.trigger_text, blind=role == "bcc"):
+                        self.rejection = "Уточните, кому нужна копия или скрытая копия ответа."
+                        raise AiToolValidationError(self.rejection)
             self.validate_employee_email(str(args.get("body") or ""))
         elif tool_id == CHAT_DRAFT:
             if not destination_unchanged and not self._chat_target_grounded(args):
@@ -235,7 +358,9 @@ class AiDraftPolicy:
         return tool_id, args
 
     def _trusted_text(self) -> str:
-        return " ".join([self.trigger_text, *self.user_messages]).lower()
+        # Only the current request may ground a chat target: older turns naming some
+        # other person or conversation are not evidence for this send.
+        return self.trigger_text.lower()
 
     def _chat_target_grounded(self, args: dict[str, Any]) -> bool:
         # The destination must be grounded in this run's server tool results or
@@ -363,11 +488,42 @@ class AiDraftPolicy:
             )
             raise AiToolValidationError(self.rejection)
 
-    def observe(self, result: dict[str, Any]) -> None:
-        if not result.get("ok"):
-            return
+    def observe(self, result: dict[str, Any], *, args: dict[str, Any] | None = None,
+                inventory_match: dict[str, Any] | None = None) -> None:
         tool_id = result.get("tool_id")
         data = result.get("data") or {}
+        if tool_id in {"itinvent.equipment.search", "itinvent.consumables.search", "itinvent.entity.resolve"}:
+            # Error results may have no data at all. A failed lookup is not permission
+            # to fall back to an arbitrary ID supplied in the following tool call.
+            lookup = args or data
+            query = _norm(lookup.get("query")).casefold()
+            if query and re.search(rf"(?<![\w-]){re.escape(query)}(?![\w-])", self.trigger_text.casefold()):
+                entity = lookup.get("entity", "equipment") if tool_id == "itinvent.entity.resolve" else (
+                    "consumable" if tool_id == "itinvent.consumables.search" else "equipment"
+                )
+                if entity == "equipment":
+                    if self.equipment_matches is None:
+                        self.equipment_matches = {}
+                    matches = self.equipment_matches
+                elif entity == "consumable":
+                    if self.stock_matches is None:
+                        self.stock_matches = {}
+                    matches = self.stock_matches
+                else:
+                    return
+                if result.get("ok") and inventory_match:
+                    matches[(result["database_id"], inventory_match["id"])] = inventory_match
+            return
+        if tool_id == "office.mail.search":
+            self.mail_search_hits = first_page_hits(data) if result.get("ok") and isinstance(data, dict) else {}
+            if forward_requested(self.trigger_text):
+                self.forward_search_partial = not self.mail_search_hits or bool(data.get("truncated"))
+        if tool_id == "office.mail.get_message" and not result.get("ok"):
+            self.opened_forwards[_norm((args or {}).get("message_id"))] = None
+        if tool_id == "office.mail.contacts.resolve":
+            self.resolved_forward_address = ""
+        if not result.get("ok"):
+            return
         if not isinstance(data, dict):
             return
         if str(tool_id).startswith("ad."):
@@ -375,6 +531,12 @@ class AiDraftPolicy:
         contacts: list[dict[str, Any]] = []
         if tool_id == "office.mail.contacts.resolve":
             contacts = data.get("items") or []
+            name = forward_name(self.trigger_text)
+            if name and len(contacts) == 1 and not data.get("truncated") and data.get("total", 1) == 1:
+                contact = contacts[0]
+                display = _norm(contact.get("display_name") or contact.get("name"))
+                if forward_name_matches(name, display):
+                    self.resolved_forward_address = _norm(contact.get("email")).lower()
         elif tool_id in ("office.mail.search", "office.mail.get_message"):
             items = data.get("items") if isinstance(data.get("items"), list) else [data]
             for item in items:
@@ -383,10 +545,19 @@ class AiDraftPolicy:
                 message_id = _norm(item.get("id") or item.get("message_id"))
                 if not message_id:
                     continue
-                self.observed_mail_message_ids.add(message_id)
-                sender = next(iter(_EMAIL.findall(str(item.get("sender") or ""))), "")
-                if sender:
-                    self.observed_mail_senders[message_id] = sender.lower()
+                source = reply_source(item)
+                if tool_id == "office.mail.get_message" and forward_requested(self.trigger_text):
+                    try:
+                        opened = forward_identity(item)
+                    except ValueError:
+                        opened = None
+                    prior = self.opened_forwards.get(message_id, opened)
+                    self.opened_forwards[message_id] = opened if prior == opened else None
+                previous = self.observed_mail.get(message_id, {})
+                if previous is None or any(previous[key] != source[key] for key in previous.keys() & source.keys()):
+                    self.observed_mail[message_id] = None
+                else:
+                    self.observed_mail[message_id] = {**previous, **source}
         elif tool_id == "chat.users.search":
             for item in data.get("items") or []:
                 if isinstance(item, dict):
@@ -426,13 +597,22 @@ class AiDraftPolicy:
     def answer(self, model_answer: str, *, budget_exhausted: bool = False) -> str:
         if self.successful_drafts:
             channels = {card.get("action_type") for card in self.successful_drafts}
-            noun = "письма" if channels == {"office.mail.send"} else "сообщения в чате" if channels == {"chat.message.send"} else "сообщений"
+            noun = {
+                "office.mail.send": "письма",
+                "office.mail.reply": "ответа на письмо",
+                "office.mail.forward": "пересылки письма",
+                "chat.message.send": "сообщения в чате",
+            }.get(next(iter(channels)), "сообщений") if len(channels) == 1 else "сообщений"
             verb = "Обновил" if self.previous_action and draft_followup(self.trigger_text) else "Подготовил"
             return f"{verb} черновик {noun}. Проверьте получателя и текст в карточке и подтвердите отправку."
         if budget_exhausted:
             return "Не удалось завершить запрос: достигнут лимит обработки агента. Повторите запрос или уточните его."
         if self.rejection:
             return "Черновик не создан. " + self.rejection
+        if forward_requested(self.trigger_text):
+            return "Черновик пересылки не создан. Письмо не отправлено. Уточните исходное письмо и получателя."
+        if reply_requested(self.trigger_text):
+            return "Черновик ответа не создан. Письмо не отправлено. Уточните тему или отправителя исходного письма."
         if self.requires_ad and not self.ad_checked:
             return "Данные Active Directory не проверены: поиск в AD не выполнен успешно. Не могу подтвердить наличие или отсутствие адреса в AD."
         return model_answer

@@ -495,6 +495,11 @@ public sealed partial class OpenCodePipeBroker
                 permit = permit with { InjectedHeaders = headers };
             }
 
+            if (_options.BindMailIntentAsync is { } bindMail && permit.InjectedHeaders.ContainsKey("x-hub-mail-client"))
+            {
+                permit = await bindMail(metadata, permit, streamState.FinalBody, streamState.Cancellation.Token).ConfigureAwait(false);
+            }
+
             var execution = new OpenCodeEgressExecutionRequest(metadata, permit, streamState.FinalBody, webOperationId);
             await _egressExecutor.ExecuteAsync(
                 streamState.StreamId,

@@ -894,7 +894,8 @@ async def create_my_file_upload_session(
             folder_id=payload.folder_id,
             library_id=payload.library_id,
             meta=_request_meta(request),
-            reuse_existing=True,
+            reuse_existing=not payload.exclusive,
+            exclusive=payload.exclusive,
         )
         return await run_in_threadpool(
             my_files_service.get_upload_session,

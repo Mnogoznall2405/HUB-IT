@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Box, Button, LinearProgress, Paper, Stack, Typography } from '@mui/material';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { Alert, Box, LinearProgress, Stack, Typography } from '@mui/material';
+import MailOutlineRounded from '@mui/icons-material/MailOutlineRounded';
 import { useTheme } from '@mui/material/styles';
 import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../api/http';
+import { chatDirectoryAPI } from '../api/chatDirectory';
+import { mailComposeAPI } from '../api/mailCompose';
 import {
   createOpencodeFrameBridgeController,
   createOpencodeUserBinding,
@@ -16,10 +20,23 @@ import {
   resetAssistantStartupDraft,
   useAssistantStartupDraft,
 } from '../lib/assistantStartupDraft';
-import AssistantStartupSurface, { STARTUP_FADE_MS } from '../components/aiAgent/AssistantStartupSurface';
+import AssistantStartupSurface, { PackageDownloadButton, STARTUP_FADE_MS } from '../components/aiAgent/AssistantStartupSurface';
+import SavedDocumentTransfer from '../components/aiAgent/SavedDocumentTransfer';
+import { AssistantButton as Button, AssistantPanel } from '../components/aiAgent/AssistantControls';
+import { captureBrowserAccountSession } from '../lib/browserAccountSession';
+import { invalidateSWRCacheByPrefix, setSWRCache } from '../lib/swrCache';
+import { buildChatAiBotsCacheKeyParts } from './chat/chatCacheKeys';
+import { canUseWebAssistant } from '../lib/assistantAccess';
+import { getMailSendErrorMessage, withMailSendTimeout } from '../components/mail/mailSendOutcome';
 
-const OPENCODE_GUI_URL = '/opencode-gui/';
 const OPENCODE_GUI_CANONICAL_URL = 'https://hub-opencode.local/opencode-gui/';
+const DesktopActions = lazy(() => import('../components/aiAgent/DesktopActions'));
+const DesktopMailSource = lazy(() => import('../components/aiAgent/DesktopMailSource'));
+const DesktopTemplateSource = lazy(() => import('../components/aiAgent/DesktopTemplateSource'));
+const loadAssistantConversation = () => import('./chat/ChatPageContent');
+const AssistantConversation = lazy(() => loadAssistantConversation().then(({ ChatPageContent }) => ({
+  default: ChatPageContent,
+})));
 
 const userIdentityKey = (user) => {
   const id = user?.id;
@@ -28,9 +45,9 @@ const userIdentityKey = (user) => {
   return username !== undefined && username !== null && String(username).trim() ? String(username) : '';
 };
 
-const createFrameSession = (instance, colorScheme) => {
+const createFrameSession = (instance, colorScheme, installPackage = null) => {
   try {
-    return { instance, token: generateOpencodeFrameToken(), colorScheme };
+    return { instance, token: generateOpencodeFrameToken(), colorScheme, installPackage };
   } catch {
     return { instance, token: null, colorScheme };
   }
@@ -38,6 +55,7 @@ const createFrameSession = (instance, colorScheme) => {
 
 const createStartupState = () => ({
   frameLoaded: false, booting: false, shell: false, composer: false, reveal: 'covered',
+  packageStatus: null, packageProgress: null, ocrInstall: null,
 });
 
 const postOpenCodeHostMessage = (message) => {
@@ -56,12 +74,12 @@ function AiAgentShell({ presentation, children, permission, onRetry }) {
     <Box
       component="main"
       sx={{
-        // MainLayout lays /ai-agent out as a fixed-height route below the header spacer; a 100dvh shell
-        // overflowed the viewport by the header height and hid the composer's send button.
+        // Fill the space left by MainLayout, including when a connection banner is visible.
         flex: '1 1 auto',
         minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
+        position: 'relative',
         bgcolor: '#fafafa',
         color: '#f4f7fb',
         overflow: 'hidden',
@@ -94,7 +112,17 @@ function AiAgentShell({ presentation, children, permission, onRetry }) {
       <Box sx={{ flex: 1, minHeight: 0, bgcolor: '#fafafa' }}>
         {children}
       </Box>
-      {permission}
+      {permission && (
+        <Box sx={{
+          position: 'absolute', zIndex: 2, insetInline: 0, mx: 'auto', width: 'min(724px, calc(100% - 20px))',
+          bottom: 'min(122px, 32%)', maxHeight: 'min(54%, 480px)', overflowY: 'auto',
+          overscrollBehavior: 'contain', borderRadius: '14px', pointerEvents: 'none',
+          '& > *': { pointerEvents: 'auto' },
+          '& > * + *:not(:empty)': { mt: 1 },
+        }}>
+          {permission}
+        </Box>
+      )}
     </Box>
   );
 }
@@ -111,15 +139,25 @@ const markStartup = (name) => {
 // The GUI reveals as soon as its first composer is painted. These bounds only cover a frame that
 // cannot report it: an older embedded GUI without the startup channel, or one stuck after the
 // runtime is ready (upstream OpenCode Desktop shows the app anyway after its hydration timeout).
-const LEGACY_REVEAL_MS = 4000;
+// Older GUI kits never report "shell". Once both the frame and the broker are
+// ready, allow one short grace period for a late startup message, not a second boot.
+const LEGACY_REVEAL_MS = 350;
 const HYDRATION_REVEAL_MS = 30_000;
 const HANDOFF_ACK_MS = 3000;
 
-const DRAFT_HINT_TYPING = 'Можно начинать печатать: текст перейдёт в чат, когда он откроется. Отправка станет доступна после подключения.';
+const DRAFT_HINT_TYPING = 'Можно начинать печатать. Текст сохранится, а отправка станет доступна после подключения.';
 
-const runtimeStep = (bridgeStatus, detail) => {
+const packageStepLabel = ({ stage, component }) => {
+  const name = component === 'ocr' ? 'OCR' : 'ассистента';
+  if (stage === 'waiting') return `Ожидаем установки ${name}`;
+  if (stage === 'extract') return `Распаковываем файлы ${name}`;
+  return `Загружаем файлы ${name}`;
+};
+
+const runtimeStep = (bridgeStatus, detail, packageProgress) => {
   if (bridgeStatus === 'ready') return { id: 'runtime', state: 'done', label: 'Защищённая среда готова' };
   if (bridgeStatus === 'unavailable') return { id: 'runtime', state: 'error', label: 'Защищённая среда недоступна' };
+  if (packageProgress) return { id: 'runtime', state: 'active', label: packageStepLabel(packageProgress) };
   if (detail === 'runtime') return { id: 'runtime', state: 'active', label: 'Запускаем защищённую среду' };
   return { id: 'runtime', state: 'active', label: 'Проверяем доступ ассистента' };
 };
@@ -191,9 +229,9 @@ function AiAgentMessage({ presentation, title, detail }) {
   );
 }
 
-// The only state surfaced as persistent chrome is a hard bridge failure. Connecting/ready states
-// are transient and stay invisible so the embedded GUI owns the whole viewport.
+// Legacy Desktop reports the bundled installer as a single package.
 const BRIDGE_FAILURE_DESCRIPTIONS = {
+  'agent-package-failed': 'Не удалось загрузить или установить ассистента и модуль распознавания текста (OCR). Проверьте подключение к сети и свободное место на диске, затем повторите попытку.',
   'artifact-kit-mismatch': 'Комплект агента несовместим с этой сборкой HUB Desktop. Обновите установку целиком — частичное обновление не поддерживается.',
   'relay-unavailable': 'Встроенный runtime агента отсутствует или повреждён. Переустановите HUB Desktop или обратитесь к администратору.',
   'relay-start-failed': 'Не удалось запустить встроенный runtime агента. Перезапустите HUB Desktop или обратитесь к администратору.',
@@ -202,12 +240,14 @@ const BRIDGE_FAILURE_DESCRIPTIONS = {
   'assistant-grant-invalid': 'Грант доступа ассистента отклонён. Обновите страницу или войдите заново.',
   'bind-rejected': 'Привязка агента отклонена. Перезапустите HUB Desktop и попробуйте снова.',
 };
-const RETRYABLE_BRIDGE_FAILURES = new Set(['handshake-timeout', 'assistant-grant-failed', 'relay-start-failed']);
+const RETRYABLE_BRIDGE_FAILURES = new Set(['handshake-timeout', 'assistant-grant-failed', 'relay-start-failed', 'agent-package-failed']);
 
 const isWebPermissionId = (value) => typeof value === 'string' && /^per_[A-Za-z0-9]{26}$/.test(value);
 const isPendingWebPermission = (item) => isWebPermissionId(item?.permissionRequestId)
   && ['websearch', 'webfetch'].includes(item.action)
   && typeof item.target === 'string' && item.target.length > 0 && item.target.length <= 2048;
+const sameWebPermission = (item, other) => item.sessionId === other.sessionId
+  && item.permissionRequestId === other.permissionRequestId;
 const emptyPermissionState = () => ({ pending: [], reply: null, notice: '', overflow: false });
 
 const bridgeErrorPresentation = (bridgeStatus, tokenAvailable, statusDetail, hostAvailable) => {
@@ -236,6 +276,16 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   const approvalTargetRef = useRef(null);
   const approvalOwnedFocus = useRef(false);
   const approvalId = useId();
+  const [heldMailPrompt, setHeldMailPrompt] = useState(null);
+  const [inlineFrame, setInlineFrame] = useState(null);
+  const [sourceRequest, setSourceRequest] = useState(null);
+  const [templateRequest, setTemplateRequest] = useState(null);
+  const [preparedMail, setPreparedMail] = useState(null);
+  const [heldMailNotice, setHeldMailNotice] = useState(null);
+  const sendingRef = useRef(false);
+  const mailPanelRef = useRef(null);
+  const mailOwnedFocus = useRef(false);
+  const mailTitleId = useId();
   const frameLoadCountsRef = useRef(new Map());
   const hostAvailable = useMemo(() => isWebView2OpenCodeHostAvailable(), []);
   // The portal palette mode is already the resolved one: a `system` preference follows the OS
@@ -250,17 +300,20 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   // Startup presentation for the current frame instance only: every reload starts covered again.
   // reveal: covered -> handoff (draft frozen, sent to the stock composer) -> leaving (fade) -> revealed.
   const [startup, setStartup] = useState(createStartupState);
+  // Display hint only: undefined is a legacy GUI, null is a draft with no active session.
+  const { activeSessionId } = startup;
+  const visibleInTab = (item) => activeSessionId === undefined || (activeSessionId !== null && item?.sessionId === activeSessionId);
+  const mailPrompt = visibleInTab(heldMailPrompt) ? heldMailPrompt : null;
+  const mailNotice = visibleInTab(heldMailNotice) ? heldMailNotice : null;
+  const preparedMailId = visibleInTab(preparedMail) ? preparedMail?.id ?? null : null;
   const [cancelled, setCancelled] = useState(false);
   const [orphanDraft, setOrphanDraft] = useState('');
   const controllerRef = useRef(null);
+  const packageRestarted = useRef(false);
+  const consumedInstallToken = useRef(null);
   const handoffRef = useRef(null);
   const draftRef = useRef(null);
   const [composing, setComposing] = useState(false);
-  const handleBridgeStatusChange = useCallback((value, detail) => {
-    if (value === 'ready') markStartup('runtime-ready');
-    setBridgeStatus(value);
-    setBridgeStatusDetail(typeof detail === 'string' ? detail : null);
-  }, []);
   const handleFrameStartup = useCallback((message) => {
     if (message.type === 'opencode.startup') {
       setStartup((current) => {
@@ -277,7 +330,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
     setStartup((current) => (current.reveal === 'handoff' ? { ...current, reveal: 'leaving' } : current));
   }, [userId]);
 
-  const reloadFrame = useCallback((nextColorScheme) => {
+  const reloadFrame = useCallback((nextColorScheme, installPackage = null) => {
     frameLoadCountsRef.current.clear();
     handoffRef.current = null;
     setBridgeStatus(hostAvailable ? 'connecting' : 'unavailable');
@@ -286,8 +339,20 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
     setStartup(createStartupState());
     // Click handlers pass their event instead of a scheme: only an explicit dark/light overrides.
     const scheme = nextColorScheme === 'dark' || nextColorScheme === 'light' ? nextColorScheme : undefined;
-    setFrameSession((current) => createFrameSession(current.instance + 1, scheme ?? current.colorScheme));
+    setFrameSession((current) => createFrameSession(current.instance + 1, scheme ?? current.colorScheme, installPackage));
   }, [hostAvailable]);
+
+  const handlePackageProgress = useCallback((packageProgress) => {
+    // A fast GUI can report shell (or even acknowledge a draft) before Desktop reports
+    // installation. That frame will be replaced, so keep the editable draft in the portal.
+    const handoff = handoffRef.current;
+    if (handoff) {
+      handoffRef.current = null;
+      if (handoff.text && !readAssistantStartupDraft(userId)) setDraft(handoff.text);
+      setOrphanDraft('');
+    }
+    setStartup((current) => ({ ...current, reveal: 'covered', packageProgress }));
+  }, [userId, setDraft]);
 
   // A portal theme switch cannot reach the cross-origin isolated frame: scoped storage is sealed
   // inside it and the frame bridge carries no live theme channel. The embedded GUI follows the
@@ -295,35 +360,98 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   // canonical scoped storage, but a running turn's live view restarts. The frame session captures
   // the scheme at creation, so the in-place iframe never navigates before this reload replaces it.
   useEffect(() => {
-    if (frameSession.colorScheme === colorScheme) return;
+    if (frameSession.installPackage || startup.packageStatus?.agentInstalled === false || frameSession.colorScheme === colorScheme) return;
     reloadFrame(colorScheme);
-  }, [colorScheme, frameSession.colorScheme, reloadFrame]);
-
-  useEffect(() => {
-    // The browser fallback embeds the GUI from the portal origin, so the frame shares this storage
-    // once its sandbox allows same-origin access; the canonical WebView2 origin never reads it.
-    if (hostAvailable) return;
-    try {
-      localStorage.setItem('opencode-color-scheme', colorScheme);
-    } catch {
-      // Storage can be blocked; the frame query parameter still carries the scheme.
-    }
-  }, [colorScheme, hostAvailable]);
+  }, [colorScheme, frameSession.colorScheme, frameSession.installPackage, startup.packageStatus, reloadFrame]);
 
   useEffect(() => {
     if (!frameSession.token || cancelled) return undefined;
+    // A trusted click authorizes only one controller. Replayed effects, reconnects
+    // and frame reloads must never retry a download.
+    if (frameSession.installPackage) {
+      if (consumedInstallToken.current === frameSession.token) {
+        reloadFrame();
+        return undefined;
+      }
+      consumedInstallToken.current = frameSession.token;
+    }
 
     const grantRequest = new AbortController();
+    // Presentation-only flag latch: the backend grant profile is the single source, the
+    // bridge re-checks this closure at decision time, and a grant rotation clears any held
+    // prompt before the new grant crosses the bridge.
+    let mailDraftEnabled = false;
+    let sourceEnabled = false;
+    let mailSendEnabled = false;
     const controller = createOpencodeFrameBridgeController({
       token: frameSession.token,
       userBinding,
       getFrameWindow: () => iframeRef.current?.contentWindow ?? null,
       postToHost: postOpenCodeHostMessage,
-      onBridgeStatusChange: handleBridgeStatusChange,
+      installPackage: frameSession.installPackage,
+      onPackageStatus: (packageStatus) => {
+        if (!packageStatus.agentInstalled) handlePackageProgress(null);
+        setStartup((current) => ({ ...current, packageStatus }));
+      },
+      onPackageProgress: handlePackageProgress,
+      onOcrInstall: (ocrInstall) => setStartup((current) => ({ ...current, ocrInstall })),
+      onBridgeStatusChange: (value, detail) => {
+        if (grantRequest.signal.aborted) return;
+        if (value === 'ready') markStartup('runtime-ready');
+        if (value === 'unavailable' && (detail === 'agent-package-ready' || detail === 'agent-package-failed')) {
+          // Setup can fail even before the first progress report.
+          handlePackageProgress(null);
+          if (detail === 'agent-package-ready' && !packageRestarted.current) {
+            packageRestarted.current = true;
+            reloadFrame();
+            return;
+          }
+          // A second installation result must not create an automatic open loop.
+          setBridgeStatus('unavailable');
+          setBridgeStatusDetail('agent-package-failed');
+          return;
+        }
+        setBridgeStatus(value);
+        setBridgeStatusDetail(typeof detail === 'string' ? detail : null);
+      },
       onFrameStartup: handleFrameStartup,
+      onActiveSession: (activeSessionId) => {
+        if (!grantRequest.signal.aborted) {
+          setStartup((current) => current.activeSessionId === activeSessionId ? current : { ...current, activeSessionId });
+        }
+      },
+      onTemplateRequest: setTemplateRequest,
+      isMailDraftEnabled: () => mailDraftEnabled,
+      isMailSendEnabled: () => mailSendEnabled,
+      onMailSourceRequest: (request) => {
+        if (grantRequest.signal.aborted) return;
+        setSourceRequest(sourceEnabled && request ? request : null);
+      },
+      searchMailContacts: (name) => mailComposeAPI.searchContacts(name),
+      onMailPromptChange: (info) => {
+        setHeldMailPrompt(info);
+        if (info && !sendingRef.current) setHeldMailNotice(null);
+      },
+      onMailRequestFailed: (issue, sessionId) => setHeldMailNotice({
+        sessionId,
+        severity: 'warning',
+        text: issue === 'content-conflict'
+          ? 'Письмо не отправлено. В ответе есть расхождения с поручением. Повторите запрос с точным текстом письма.'
+          : 'Не удалось подготовить письмо. Проверьте адрес и текст в чате.',
+      }),
       getAssistantGrant: async () => {
         try {
           const { data } = await apiClient.post('/assistant/grant', { binding_id: bindingId }, { signal: grantRequest.signal });
+          if (!grantRequest.signal.aborted) {
+            mailDraftEnabled = data.mail_draft_intent === true;
+            mailSendEnabled = mailDraftEnabled && data.mail_send_preview === true;
+            sourceEnabled = mailSendEnabled && data.inline_actions === true;
+            if (!sourceEnabled) {
+              setSourceRequest(null);
+              setPreparedMail(null);
+            }
+            setInlineFrame(data.inline_actions === true ? frameSession.token : null);
+          }
           return {
             grant: data.grant,
             expiresAt: data.expiresAt ?? data.expires_at,
@@ -359,12 +487,13 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
                 const updated = incoming.get(item.permissionRequestId);
                 return updated ? [updated] : [];
               });
-              const present = new Set(pending.map((item) => item.permissionRequestId));
+              const present = new Set(pending.filter((item) => item.sessionId === data.sessionId).map((item) => item.permissionRequestId));
               pending.push(...[...incoming.values()].filter((item) => !present.has(item.permissionRequestId)));
               return {
                 ...current,
                 pending: pending.slice(0, 32),
                 overflow: data.overflow === true || pending.length > 32,
+                overflowSessionId: data.sessionId,
                 notice: pending.length ? '' : current.notice,
               };
             });
@@ -373,13 +502,12 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
             const isPending = isPendingWebPermission(data);
             setPermissionState((current) => {
               if (isPending) {
-                if (current.pending.some((item) => item.permissionRequestId === data.permissionRequestId)) return current;
-                if (current.pending.length >= 32) return { ...current, overflow: true };
+                if (current.pending.some((item) => sameWebPermission(item, data))) return current;
+                if (current.pending.length >= 32) return { ...current, overflow: true, overflowSessionId: data.sessionId };
                 return { ...current, pending: [...current.pending, data], notice: '' };
               }
               if (!validId) return current;
-              const pending = current.pending.filter((item) => item.sessionId !== data.sessionId
-                || item.permissionRequestId !== data.permissionRequestId);
+              const pending = current.pending.filter((item) => !sameWebPermission(item, data));
               return pending.length === current.pending.length ? current : { ...current, pending };
             });
           }
@@ -389,10 +517,11 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
             if (!current.reply || current.reply.requestId !== data.requestId) return current;
             if (data.status !== 204 && data.status !== 404)
               return { ...current, reply: { ...current.reply, failed: true } };
-            const remaining = current.pending.filter((item) => item.permissionRequestId !== current.reply.permissionRequestId);
+            const remaining = current.pending.filter((item) => !sameWebPermission(item, current.reply));
             return {
               pending: remaining,
               reply: null,
+              noticeSessionId: current.reply.sessionId,
               notice: remaining.length ? ''
                 : data.status === 404 ? 'Веб-запрос больше не ожидает решения.'
                   : current.reply.decision === 'once' ? 'Веб-запрос разрешён. Результат появится в диалоге.' : '',
@@ -419,8 +548,14 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       // this revoke idempotent, including React StrictMode cleanup/setup pairs.
       controller.dispose();
       if (controllerRef.current === controller) controllerRef.current = null;
+      setHeldMailPrompt(null);
+      setSourceRequest(null);
+      setTemplateRequest(null);
+      setPreparedMail(null);
+      setHeldMailNotice(null);
+      sendingRef.current = false;
     };
-  }, [frameSession.token, cancelled, userBinding, bindingId, onBindingInvalidated, handleBridgeStatusChange, handleFrameStartup]);
+  }, [frameSession.token, frameSession.installPackage, cancelled, userBinding, bindingId, onBindingInvalidated, handleFrameStartup, handlePackageProgress, reloadFrame]);
 
   const handleFrameLoad = useCallback(() => {
     const counts = frameLoadCountsRef.current;
@@ -440,24 +575,24 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   }, [frameSession.instance, reloadFrame]);
 
   const frameSrc = useMemo(() => {
-    if (!frameSession.token) return null;
+    if (!hostAvailable || !frameSession.token) return null;
     const params = new URLSearchParams();
     params.set('hubBridgeToken', frameSession.token);
     // The GUI pins its boot color scheme to this parameter (upstream patch 0017); it is the only
     // channel that reaches the cross-origin canonical frame, so it rides in every frame URL.
     params.set('color-scheme', frameSession.colorScheme);
-    // In the WebView2 host the GUI runs on its canonical isolated origin so stock client
-    // persistence works without exposing portal storage; the portal path is the browser fallback.
-    const base = hostAvailable ? OPENCODE_GUI_CANONICAL_URL : OPENCODE_GUI_URL;
-    if (hostAvailable && Number.isSafeInteger(userBinding?.hubUserId) && userBinding.hubUserId > 0) {
+    if (Number.isSafeInteger(userBinding?.hubUserId) && userBinding.hubUserId > 0) {
       // Client persistence is scoped only by the stable HUB user id. Session generation intentionally
       // stays out of this key so drafts/tabs survive a normal re-login of the same user.
       params.set('hubUserKey', `u${userBinding.hubUserId}`);
     }
-    return `${base}?${params.toString()}`;
+    return `${OPENCODE_GUI_CANONICAL_URL}?${params.toString()}`;
   }, [frameSession.token, frameSession.colorScheme, hostAvailable, userBinding]);
 
   const effectiveBridgeStatus = hostAvailable ? bridgeStatus : 'unavailable';
+  const { packageStatus } = startup;
+  const agentMissing = packageStatus?.agentInstalled === false;
+  const packageProgress = !cancelled && effectiveBridgeStatus === 'connecting' ? startup.packageProgress : null;
   const presentation = bridgeErrorPresentation(effectiveBridgeStatus, Boolean(frameSession.token), bridgeStatusDetail, hostAvailable);
   // The startup surface exists only where a real runtime can start: inside HUB Desktop with a frame token.
   const covering = hostAvailable && Boolean(frameSession.token) && startup.reveal !== 'revealed';
@@ -472,7 +607,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   // Handoff: once the stock composer is painted, freeze the startup draft (after any IME composition)
   // and hand it over exactly once; the draft is cleared only on the frame's acknowledgement.
   useEffect(() => {
-    if (!covering || reveal !== 'covered' || !startup.shell || cancelled || composing
+    if (!covering || reveal !== 'covered' || !startup.shell || agentMissing || packageProgress || cancelled || composing
       || effectiveBridgeStatus === 'unavailable') return undefined;
     const text = readAssistantStartupDraft(userId);
     const active = document.activeElement;
@@ -485,7 +620,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       leaveWithOrphan(text);
     }
     return undefined;
-  }, [covering, reveal, startup.shell, cancelled, composing, effectiveBridgeStatus, userId, leaveWithOrphan]);
+  }, [covering, reveal, startup.shell, agentMissing, packageProgress, cancelled, composing, effectiveBridgeStatus, userId, leaveWithOrphan]);
 
   useEffect(() => {
     if (reveal !== 'handoff') return undefined;
@@ -500,11 +635,11 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
 
   // A frame that never reports its shell still gets revealed, keeping any startup draft visible to copy.
   useEffect(() => {
-    if (!covering || reveal !== 'covered' || cancelled || effectiveBridgeStatus !== 'ready') return undefined;
+    if (!covering || reveal !== 'covered' || cancelled || composing || effectiveBridgeStatus !== 'ready') return undefined;
     const delay = !startup.booting && startup.frameLoaded ? LEGACY_REVEAL_MS : HYDRATION_REVEAL_MS;
     const timer = window.setTimeout(() => leaveWithOrphan(readAssistantStartupDraft(userId)), delay);
     return () => window.clearTimeout(timer);
-  }, [covering, reveal, cancelled, effectiveBridgeStatus, startup.booting, startup.frameLoaded, userId, leaveWithOrphan]);
+  }, [covering, reveal, cancelled, composing, effectiveBridgeStatus, startup.booting, startup.frameLoaded, userId, leaveWithOrphan]);
 
   const finishReveal = useCallback(() => {
     setStartup((current) => {
@@ -533,6 +668,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   }, []);
 
   const restartStartup = useCallback(() => {
+    packageRestarted.current = false;
     setCancelled(false);
     reloadFrame();
   }, [reloadFrame]);
@@ -552,8 +688,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
     setOrphanDraft('');
   }, [orphanDraft, userId]);
 
-  const pending = effectiveBridgeStatus === 'ready' ? permissionState.pending[0] : null;
+  const visiblePermissions = permissionState.pending.filter(visibleInTab);
+  const pending = effectiveBridgeStatus === 'ready' ? visiblePermissions[0] : null;
   const pendingId = pending?.permissionRequestId;
+  const pendingSessionId = pending?.sessionId;
   useEffect(() => {
     const active = document.activeElement;
     if (pendingId && (active === document.body || active === iframeRef.current || approvalPanelRef.current?.contains(active))) {
@@ -563,10 +701,66 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       approvalOwnedFocus.current = false;
       if (active === document.body) iframeRef.current?.focus();
     }
-  }, [pendingId]);
-  const response = permissionState.reply?.permissionRequestId === pending?.permissionRequestId ? permissionState.reply : null;
-  const replyRequestId = response?.requestId;
-  const replyFailed = response?.failed === true;
+  }, [pendingId, pendingSessionId]);
+  useEffect(() => {
+    const active = document.activeElement;
+    // Focus moves into the panel only when it would otherwise strand in the frame or on the
+    // body; it never steals focus from the web permission panel or in-progress editing.
+    if (mailPrompt && (active === document.body || active === iframeRef.current || mailPanelRef.current?.contains(active))) {
+      mailOwnedFocus.current = true;
+      mailPanelRef.current?.focus();
+    } else if (!mailPrompt && mailOwnedFocus.current) {
+      mailOwnedFocus.current = false;
+      if (active === document.body && !pendingId) iframeRef.current?.focus();
+    }
+  }, [mailPrompt, pendingId]);
+
+  const approveMailPrompt = async (event) => {
+    // Only a genuine user activation may mint authority. Synthetic clicks, script-triggered
+    // activation inside the untrusted frame and stale closures all fail this check.
+    if (!event.nativeEvent.isTrusted || !mailPrompt || sendingRef.current) return;
+    const controller = controllerRef.current;
+    if (!mailPrompt.preview) {
+      controller?.decideMailPrompt(mailPrompt, true);
+      return;
+    }
+    const account = captureBrowserAccountSession();
+    if (account.userKey !== String(userId) || !account.isCurrent()) {
+      controller?.decideMailPrompt(mailPrompt, false);
+      onBindingInvalidated();
+      return;
+    }
+    if (!controller?.decideMailPrompt(mailPrompt, true)) return;
+    sendingRef.current = true;
+    setHeldMailNotice({ sessionId: mailPrompt.sessionId, severity: 'info', text: 'Отправляем письмо…' });
+    let notice;
+    try {
+      const { data } = await apiClient.post('/mail/messages/assistant-confirm', {
+        binding_id: bindingId, session_id: mailPrompt.sessionId, input_id: mailPrompt.inputId,
+        recipient: mailPrompt.recipient, subject: mailPrompt.preview.subject, body: mailPrompt.preview.body,
+      }, withMailSendTimeout());
+      notice = data?.ok === true
+        ? { severity: 'success', text: `Письмо отправлено: ${mailPrompt.recipient}` }
+        : { severity: 'warning', text: 'Отправка не подтверждена. Проверьте папку «Отправленные».' };
+    } catch (error) {
+      notice = { severity: 'warning', text: getMailSendErrorMessage(error) };
+    }
+    if (controllerRef.current === controller && account.isCurrent()) {
+      sendingRef.current = false;
+      setHeldMailNotice({ ...notice, sessionId: mailPrompt.sessionId });
+    }
+  };
+
+  const cancelMailPromptDecision = () => {
+    if (!mailPrompt) return;
+    controllerRef.current?.decideMailPrompt(mailPrompt, false);
+  };
+
+  const response = pending && permissionState.reply && sameWebPermission(pending, permissionState.reply) ? permissionState.reply : null;
+  // A hidden reply still owns the single native reply slot and its timeout.
+  const inFlightReply = permissionState.reply && !permissionState.reply.failed;
+  const replyRequestId = permissionState.reply?.requestId;
+  const replyFailed = permissionState.reply?.failed === true;
   useEffect(() => {
     if (!replyRequestId || replyFailed) return undefined;
     const timeout = window.setTimeout(() => {
@@ -581,8 +775,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
 
   const decide = (event, decision) => {
     // The button is in the trusted top-level HUB document, not in the OpenCode frame.
-    if (!event.nativeEvent.isTrusted || !pending || pending.instanceId !== frameSession.token
-      || (response && !response.failed)) return;
+    if (!event.nativeEvent.isTrusted || !pending || pending.instanceId !== frameSession.token || inFlightReply) return;
     const requestId = `permission_${generateOpencodeFrameToken()}`;
     const { instanceId, sessionId, permissionRequestId, action, target } = pending;
     const sent = postOpenCodeHostMessage({
@@ -590,13 +783,12 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       sessionId, permissionRequestId, action, target, decision,
     });
     setPermissionState((current) => ({
-      ...current, reply: { requestId, permissionRequestId, decision, failed: !sent }, notice: '',
+      ...current, reply: { requestId, sessionId, permissionRequestId, decision, failed: !sent }, notice: '',
     }));
   };
 
   const permission = pending ? (
-    <Paper ref={approvalPanelRef} component="section" aria-label="Подтверждение веб-запроса" elevation={0}
-      sx={{ flexShrink: 0, minWidth: 0, borderTop: 1, borderColor: 'divider', px: 2, py: 1.5 }}>
+    <AssistantPanel key={`${pendingSessionId}:${pendingId}`} ref={approvalPanelRef} component="section" aria-label="Подтверждение веб-запроса" elevation={0}>
       <Typography id={approvalId} variant="subtitle2">
         {pending.action === 'websearch' ? 'Поисковый запрос для Exa' : 'Адрес веб-страницы'}
       </Typography>
@@ -604,51 +796,179 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
         m: 0, mt: 0.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '20vh', overflow: 'auto',
       }}>{pending.target}</Box>
       <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" justifyContent="flex-end" sx={{ mt: 1 }}>
-        <Button disabled={Boolean(response && !response.failed)} onClick={(event) => decide(event, 'reject')}>Отклонить</Button>
-        <Button variant="contained" disabled={Boolean(response && !response.failed)} onClick={(event) => decide(event, 'once')}>
+        <Button disabled={Boolean(inFlightReply)} onClick={(event) => decide(event, 'reject')}>Отклонить</Button>
+        <Button variant="contained" disabled={Boolean(inFlightReply)} onClick={(event) => decide(event, 'once')}>
           Разрешить один раз
         </Button>
       </Stack>
       {response && !response.failed ? (
         <LinearProgress aria-label="Отправляем решение" sx={{ mt: 1 }} />
       ) : null}
-    </Paper>
+    </AssistantPanel>
   ) : null;
+  const mailPanel = mailPrompt && mailPrompt.instanceId === frameSession.token
+    && effectiveBridgeStatus === 'ready' && !covering ? (
+      <AssistantPanel ref={mailPanelRef} component="section" aria-labelledby={mailTitleId} elevation={0} tabIndex={-1}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            cancelMailPromptDecision();
+          }
+        }}>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <MailOutlineRounded sx={{ fontSize: 18 }} />
+          <Typography id={mailTitleId} variant="subtitle2">
+            {mailPrompt.preview ? 'Отправить письмо?' : 'Подготовить черновик письма?'}
+          </Typography>
+        </Stack>
+        <Box sx={{ bgcolor: 'action.hover', borderRadius: '9px', mt: 1, p: 1.25 }}>
+          <Typography variant="body2">
+            <Box component="span" sx={{ color: 'text.secondary' }}>Кому: </Box>
+            {mailPrompt.contactName && <><bdi>{mailPrompt.contactName}</bdi>{' · '}</>}
+            <Box component="bdi" dir="ltr">{mailPrompt.recipient}</Box>
+          </Typography>
+          {mailPrompt.preview && <Typography variant="subtitle2" sx={{ mt: 0.5 }}>{mailPrompt.preview.subject}</Typography>}
+          <Box component="pre" tabIndex={0} aria-label={mailPrompt.preview ? 'Текст письма' : 'Текст поручения'} sx={{
+            m: 0, mt: 0.5, fontFamily: 'inherit', fontSize: 13, lineHeight: 1.5, whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere', maxHeight: '18vh', overflow: 'auto',
+          }}>{mailPrompt.preview?.body ?? mailPrompt.text.replace(/^[^\n:]+@[^\s:]+(?::\s+|\n)(?=\S)/, '')}</Box>
+        </Box>
+        <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" justifyContent="flex-end" sx={{ mt: 1 }}>
+          <Typography variant="caption" color="text.secondary" sx={{ flex: '1 1 auto' }}>
+            {mailPrompt.preview ? 'Без копий и вложений' : 'Письмо отправится только после подтверждения карточки в HUB.'}
+          </Typography>
+          <Stack direction="row" spacing={1} sx={{ ml: 'auto', maxWidth: '100%' }}>
+            <Button type="button" onClick={cancelMailPromptDecision}>Отмена</Button>
+            <Button type="button" variant="contained" disabled={sendingRef.current} onClick={approveMailPrompt}>
+              {mailPrompt.preview ? 'Отправить' : 'Создать черновик'}
+            </Button>
+          </Stack>
+        </Stack>
+      </AssistantPanel>
+    ) : null;
+
+  const permissionNotice = visibleInTab({ sessionId: permissionState.noticeSessionId }) ? permissionState.notice : '';
+  const overflowNotice = permissionState.overflow && visibleInTab({ sessionId: permissionState.overflowSessionId })
+    ? 'Показаны не все запросы. Список обновится автоматически; если задача зависла, прервите её.' : '';
   const status = effectiveBridgeStatus === 'ready' ? (
     response?.failed ? 'Не удалось отправить решение. Повторите попытку или прервите задание.'
       : response ? 'Отправляем решение…'
         : pending ? [
           'Требуется подтверждение веб-запроса.',
-          permissionState.overflow ? 'Показаны не все запросы. Список обновится автоматически; если задача зависла, прервите её.' : '',
-          permissionState.pending.length > 1 ? `Ожидают подтверждения: ${permissionState.pending.length}` : '',
+          overflowNotice,
+          visiblePermissions.length > 1 ? `Ожидают подтверждения: ${visiblePermissions.length}` : '',
         ].filter(Boolean).join(' ')
-          : permissionState.notice || (permissionState.overflow ? 'Показаны не все запросы. Список обновится автоматически; если задача зависла, прервите её.' : '')
+          : permissionNotice || overflowNotice
   ) : '';
 
   const retryable = presentation && RETRYABLE_BRIDGE_FAILURES.has(bridgeStatusDetail);
-  const startupError = cancelled
+  const choosePackages = agentMissing && bridgeStatusDetail === 'agent-package-required';
+  const installFailed = packageStatus && frameSession.installPackage && bridgeStatusDetail === 'agent-package-failed';
+  const canInstallOcr = packageStatus?.ocrInstalled === false && packageStatus.ocrBytes > 0;
+  const offerOcr = !covering && effectiveBridgeStatus === 'ready' && canInstallOcr;
+  const { ocrInstall } = startup;
+  const ocrBusy = Boolean(ocrInstall?.component);
+  const ocrStatus = ocrBusy ? packageStepLabel(ocrInstall)
+    : ocrInstall?.stage === 'ready' ? 'OCR установлен. Распознавание заработает при следующем открытии ассистента.'
+      : ocrInstall?.stage === 'unsupported' ? 'Для установки OCR без закрытия чата обновите HUB Desktop.'
+        : ocrInstall?.stage === 'failed' ? 'Не удалось установить OCR. Проверьте подключение и свободное место.'
+          : 'Для сканов';
+  const requestInstall = (event, component) => {
+    const canInstall = (component === 'agent' && agentMissing) || (component === 'ocr' && canInstallOcr);
+    if (event.nativeEvent.isTrusted !== true || !canInstall) return;
+    if (component === 'ocr' && offerOcr) {
+      void controllerRef.current?.installOcr();
+      return;
+    }
+    packageRestarted.current = false;
+    reloadFrame(undefined, component);
+  };
+  const ocrButton = canInstallOcr && (
+    <PackageDownloadButton component="ocr" bytes={packageStatus.ocrBytes} onInstall={requestInstall} />
+  );
+  let startupNotice = cancelled
     ? { tone: 'info', title: 'Запуск остановлен', description: 'Изолированная среда ассистента не запущена. Текст сообщения сохранён.' }
     : effectiveBridgeStatus === 'unavailable' && presentation
       ? { title: presentation.chip, description: presentation.description }
       : null;
-  const startupSteps = [
+  let startupSteps = [
     { id: 'account', state: 'done', label: 'Учётная запись подтверждена' },
-    cancelled ? { id: 'runtime', state: 'pending', label: 'Защищённая среда не запущена' } : runtimeStep(effectiveBridgeStatus, bridgeStatusDetail),
+    cancelled ? { id: 'runtime', state: 'pending', label: 'Защищённая среда не запущена' } : runtimeStep(effectiveBridgeStatus, bridgeStatusDetail, packageProgress),
     cancelled ? { id: 'interface', state: 'pending', label: 'Интерфейс не загружен' } : interfaceStep(startup.frameLoaded, startup.booting, startup.shell),
   ];
-  const startupActions = cancelled
+  let startupActions = cancelled
     ? <Button variant="contained" size="small" onClick={restartStartup}>Запустить снова</Button>
-    : startupError
-      ? (retryable ? <Button variant="contained" size="small" onClick={reloadFrame}>Повторить подключение</Button> : null)
+    : startupNotice
+      ? (retryable ? <Button variant="contained" size="small" onClick={restartStartup}>Повторить подключение</Button> : null)
       : <Button size="small" color="inherit" onClick={cancelStartup}>Остановить запуск</Button>;
+
+  if (choosePackages || installFailed) {
+    startupSteps = [];
+    startupNotice = installFailed ? {
+      title: frameSession.installPackage === 'ocr' ? 'Не удалось установить OCR' : 'Не удалось установить ассистента',
+      description: 'Проверьте подключение к сети и свободное место на диске. Для чата OCR не требуется.',
+    } : {
+      tone: 'info',
+      title: 'Для чата скачайте ассистента',
+      description: packageStatus.ocrInstalled
+        ? 'OCR для распознавания текста на сканах уже установлен.'
+        : canInstallOcr
+          ? 'OCR распознаёт текст на сканах. Для чата он необязателен, его можно скачать позже.'
+          : 'OCR недоступен. Чат работает без него.',
+    };
+    startupActions = (
+      <>
+        {agentMissing
+          ? <PackageDownloadButton component="agent" bytes={packageStatus.agentBytes} onInstall={requestInstall} />
+          : <Button type="button" variant="contained" onClick={restartStartup}>Продолжить без OCR</Button>}
+        {ocrButton}
+      </>
+    );
+  } else if (frameSession.installPackage && !startupNotice) {
+    const label = packageStepLabel(packageProgress ?? { component: frameSession.installPackage, stage: 'waiting' });
+    startupSteps = [{ id: 'runtime', state: 'active', label }];
+  }
 
   return (
     <AiAgentShell
       presentation={covering ? null : presentation}
-      onRetry={retryable ? reloadFrame : undefined}
+      onRetry={retryable ? restartStartup : undefined}
       permission={(
         <>
           {permission}
+          {mailPanel}
+          {mailNotice && (
+            <Alert severity={mailNotice.severity} onClose={sendingRef.current ? undefined : () => setHeldMailNotice(null)}>
+              {mailNotice.text}
+            </Alert>
+          )}
+          {effectiveBridgeStatus === 'ready' && frameSession.token ? (
+            <Box sx={{ display: mailPanel || permission ? 'none' : 'contents' }}>
+              {!covering && visibleInTab(templateRequest) && templateRequest?.instanceId === frameSession.token && controllerRef.current && (
+                <Suspense fallback={null}>
+                  <DesktopTemplateSource key={templateRequest.requestId} request={templateRequest}
+                    controller={controllerRef.current} userId={userId} bindingId={bindingId} />
+                </Suspense>
+              )}
+              {!covering && inlineFrame === frameSession.token && activeSessionId !== null && (
+                <Suspense fallback={null}>
+                  <DesktopActions key={JSON.stringify([frameSession.token, activeSessionId])} userId={userId} bindingId={bindingId}
+                    activeSessionId={activeSessionId} preferredId={preparedMailId} />
+                  {sourceRequest && visibleInTab(sourceRequest) && !mailPanel && !permission && (
+                    <DesktopMailSource key={`${sourceRequest.sessionId}:${sourceRequest.inputId}`}
+                      request={sourceRequest} userId={userId} bindingId={bindingId} activeSessionId={activeSessionId}
+                      onClose={() => setSourceRequest(null)}
+                      onPrepared={(link) => {
+                        setSourceRequest(null);
+                        setPreparedMail({ id: link.id, sessionId: sourceRequest.sessionId });
+                      }} />
+                  )}
+                </Suspense>
+              )}
+              <SavedDocumentTransfer key={frameSession.token} instanceId={frameSession.token} userId={userId}
+                activeSessionId={activeSessionId} readDocumentMail={controllerRef.current?.readDocumentMail} />
+            </Box>
+          ) : null}
           <Typography component="div" role="status" variant="caption"
             sx={{ px: 2, py: status ? 0.75 : 0, bgcolor: 'background.paper', color: 'text.primary' }}>
             {status}
@@ -658,6 +978,27 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
     >
       {frameSrc ? (
         <Box sx={{ position: 'relative', height: '100%', display: 'flex', flexDirection: 'column' }}>
+          {offerOcr && (
+            <Box sx={{
+              flexShrink: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end',
+              gap: 1, px: 1, py: 0.5, bgcolor: 'background.paper', color: 'text.secondary', borderBottom: 1, borderColor: 'divider',
+            }}>
+              <Box sx={{ flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>
+                <Typography component="div" role={ocrInstall?.stage === 'failed' ? 'alert' : 'status'} variant="caption">
+                  {ocrStatus}
+                </Typography>
+                {ocrInstall?.stage === 'download' && (
+                  <LinearProgress aria-label="Загрузка OCR" variant="determinate"
+                    value={Math.floor(100 * ocrInstall.receivedBytes / ocrInstall.totalBytes)} />
+                )}
+              </Box>
+              {ocrBusy ? (
+                <Button type="button" size="small" color="inherit" onClick={() => controllerRef.current?.cancelOcr()}>
+                  Отменить загрузку OCR
+                </Button>
+              ) : !['ready', 'unsupported'].includes(ocrInstall?.stage) && ocrButton}
+            </Box>
+          )}
           {orphanDraft && !covering ? (
             <Box role="status" data-testid="assistant-startup-orphan"
               sx={{ flex: '0 0 auto', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, px: 2, py: 0.75, borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper', color: 'text.primary' }}>
@@ -673,7 +1014,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
             </Box>
           ) : null}
           <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>
-            {cancelled ? null : (
+            {cancelled || agentMissing || frameSession.installPackage ? null : (
               <iframe
                 key={frameSession.instance}
                 ref={iframeRef}
@@ -691,18 +1032,20 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
             {covering ? (
               <AssistantStartupSurface
                 steps={startupSteps}
-                statusText={statusSentence(startupSteps, startupError)}
+                packageProgress={packageProgress}
+                statusText={statusSentence(startupSteps, startupNotice)}
                 draft={draft}
                 onDraftChange={setDraft}
                 draftReadOnly={reveal !== 'covered'}
                 draftRef={draftRef}
                 onCompositionChange={setComposing}
                 draftHint={reveal === 'covered'
-                  ? (startupError ? 'Текст сохранится до повторного подключения.' : DRAFT_HINT_TYPING)
+                  ? (startupNotice && !choosePackages ? 'Текст сохранится до повторного подключения.' : DRAFT_HINT_TYPING)
                   : 'Переносим текст в чат…'}
-                error={startupError}
+                error={startupNotice}
                 actions={reveal === 'covered' ? startupActions : null}
                 leaving={reveal === 'leaving'}
+                skipFade={!startup.shell && !startup.booting}
                 onLeft={finishReveal}
               />
             ) : null}
@@ -864,8 +1207,116 @@ function AiAgentCheckingSession({ userId = null }) {
   );
 }
 
+function WebAssistant({ userId, allowed }) {
+  const navigate = useNavigate();
+  const { search, key: navigationKey } = useLocation();
+  const [failedNavigation, setFailedNavigation] = useState(null);
+  const handleUnavailableReply = useCallback(() => setFailedNavigation(navigationKey), [navigationKey]);
+  const params = new URLSearchParams(search);
+  const replyConversation = params.get('replyConversation') || '';
+  const replyMessage = params.get('replyMessage') || '';
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState(null);
+  const [conversationId, setConversationId] = useState('');
+  // StrictMode replays the mount effect while the first catalog request is still
+  // in flight. The replay joins this ref instead of firing a second request.
+  const catalogRequestRef = useRef(null);
+  useEffect(() => {
+    if (!allowed) return undefined;
+    let active = true;
+    const account = captureBrowserAccountSession();
+    const current = () => {
+      if (!active) return false;
+      if (account.userKey === String(userId) && account.isCurrent()) return true;
+      setError('access');
+      return false;
+    };
+    const open = async () => {
+      try {
+        if (!current()) return;
+        // Load the thread UI in parallel, but only the server can select the conversation.
+        void loadAssistantConversation().catch(() => {});
+        const catalogKey = buildChatAiBotsCacheKeyParts(userId);
+        if (!catalogRequestRef.current) {
+          catalogRequestRef.current = chatDirectoryAPI.listAiBots()
+            .finally(() => { catalogRequestRef.current = null; });
+        }
+        const catalog = await catalogRequestRef.current;
+        const { items } = catalog;
+        if (!current()) return;
+        const bot = items?.find((item) => item.slug === 'corp-assistant' && item.is_enabled !== false && item.placement !== 'hidden');
+        if (!bot?.id) {
+          setError('unavailable');
+          return;
+        }
+        // Open rechecks access and skips archived conversations; never create a new
+        // general chat just because the current list has no conversation id.
+        const conversation = await chatDirectoryAPI.openAiBotConversation(bot.id);
+        if (!current()) return;
+        if (conversation?.kind !== 'ai' || !conversation.id) throw new Error('Missing assistant conversation');
+        // Opening can create a replacement for an archived chat. In that case the embedded
+        // thread needs a new catalog, not the one that preceded the open request.
+        invalidateSWRCacheByPrefix(...catalogKey);
+        if (bot.conversation_id === conversation.id
+          || (Array.isArray(bot.conversation_ids) && bot.conversation_ids.includes(conversation.id))) {
+          setSWRCache(catalogKey, catalog);
+        }
+        setConversationId(conversation.id);
+      } catch (cause) {
+        if (current()) setError([401, 403].includes(cause?.response?.status) ? 'access' : 'network');
+      }
+    };
+    void open();
+    return () => { active = false; };
+  }, [allowed, attempt, userId]);
+
+  const denied = !allowed || error === 'access';
+  if (!denied && conversationId) {
+    // A notification may focus one message, never choose a conversation or prefill the composer.
+    const hasReplyLink = params.has('replyConversation') || params.has('replyMessage');
+    const mismatch = replyConversation !== conversationId;
+    if (hasReplyLink && (mismatch || !/^[A-Za-z0-9_-]{1,128}$/.test(replyMessage) || failedNavigation === navigationKey)) {
+      return (
+        <Stack alignItems="center" justifyContent="center" spacing={1.5} sx={{ flex: 1, p: 3, textAlign: 'center' }}>
+          <Typography role="alert">
+            {mismatch ? 'Этот ответ не относится к текущей беседе ассистента.' : 'Не удалось открыть ответ по ссылке.'}
+          </Typography>
+          <Button onClick={() => navigate('/ai-agent', { replace: true })}>Открыть текущую беседу</Button>
+        </Stack>
+      );
+    }
+    return (
+      <Suspense fallback={<LinearProgress aria-label="Загрузка беседы" />}>
+        <AssistantConversation
+          embedded
+          embeddedAssistant
+          embeddedConversationId={conversationId}
+          embeddedMessageId={replyMessage}
+          onEmbeddedMessageUnavailable={handleUnavailableReply}
+          embeddedBackLabel="К чатам"
+          onEmbeddedBack={() => navigate('/chat')}
+        />
+      </Suspense>
+    );
+  }
+  return (
+    <Stack component="main" alignItems="center" justifyContent="center" spacing={1.5} sx={{ flex: 1, p: 3, textAlign: 'center' }}>
+      <Typography variant="h6" component="h1">HUB Ассистент</Typography>
+      <Typography role={denied || error ? 'alert' : 'status'} color="text.secondary">
+        {!allowed ? 'Веб-ассистент недоступен. Откройте раздел «HUB Assistant» в приложении HUB Desktop.'
+          : denied ? 'Нет доступа к веб-ассистенту. Обратитесь к администратору HUB.'
+            : error === 'unavailable' ? 'HUB Ассистент недоступен в каталоге. Повторите попытку или обратитесь к администратору.'
+              : error ? 'Не удалось открыть беседу. Проверьте подключение.' : 'Открываем беседу…'}
+      </Typography>
+      {!denied && error && (
+        <Button onClick={() => { setError(null); setAttempt((value) => value + 1); }}>Повторить</Button>
+      )}
+    </Stack>
+  );
+}
+
 export default function AiAgent() {
-  const { user, loading } = useAuth();
+  const { user, loading, hasPermission } = useAuth();
   const userKey = userIdentityKey(user);
   const userId = Number(user?.id);
   const [authEpoch, setAuthEpoch] = useState(0);
@@ -903,6 +1354,17 @@ export default function AiAgent() {
         }}
         title="HUB Assistant недоступен"
         detail="Войдите повторно. Если проблема сохранится, обратитесь в поддержку."
+      />
+    );
+  }
+
+  if (!isWebView2OpenCodeHostAvailable() || !hasPermission('chat.ai.sandbox')) {
+    const allowed = canUseWebAssistant(hasPermission);
+    return (
+      <WebAssistant
+        key={`${userId}:${authEpoch}:${allowed}`}
+        userId={userId}
+        allowed={allowed}
       />
     );
   }

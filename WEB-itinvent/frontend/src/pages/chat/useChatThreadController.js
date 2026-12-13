@@ -41,8 +41,15 @@ const CHAT_SWR_STALE_TIME_MS = 30_000;
 export const CHAT_THREAD_LOAD_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 const CHAT_THREAD_LOAD_RETRY_JITTER = 0.2;
 
+function linkedActionCard(data, conversationId, messageId) {
+  const card = data?.items?.find((item) => item.message_id === messageId)?.action_card;
+  return card?.id && card.conversation_id === conversationId && card.message_id === messageId ? card : null;
+}
+
 export default function useChatThreadController({
   activeConversationId,
+  linkedCardId,
+  resolvingLink,
   activeConversationIdRef,
   autoScrollMetaRef,
   autoScrollRef,
@@ -83,7 +90,9 @@ export default function useChatThreadController({
   if (!historyInFlightRef.current) {
     historyInFlightRef.current = createKeyedInFlightController();
   }
-  const historyInFlightConversationRef = useRef('');
+  const bootstrapKeyRef = useRef('');
+  const historyPausedRef = useRef(false);
+  historyPausedRef.current = Boolean(linkedCardId || resolvingLink);
 
   const [messages, setMessages] = useState(() => (
     Array.isArray(initialThreadCache?.data?.items) ? initialThreadCache.data.items : []
@@ -102,6 +111,7 @@ export default function useChatThreadController({
   const [viewerLastReadMessageId, setViewerLastReadMessageId] = useState(() => String(initialThreadCache?.data?.viewer_last_read_message_id || '').trim());
   const [viewerLastReadAt, setViewerLastReadAt] = useState(() => String(initialThreadCache?.data?.viewer_last_read_at || '').trim());
   const [threadLoadError, setThreadLoadError] = useState(null);
+  const [linkedReply, setLinkedReply] = useState(null);
   const threadLoadRetryRef = useRef({ conversationId: '', attempt: 0, timerId: 0 });
   const loadThreadBootstrapRef = useRef(null);
 
@@ -190,11 +200,15 @@ export default function useChatThreadController({
     const id = String(conversationId || '').trim();
     const ids = (Array.isArray(messageItems) ? messageItems : [])
       .map((item) => String(item?.id || '').trim())
-      .filter(Boolean).slice(-50);
+      .filter((messageId) => messageId && (!linkedCardId || messageId === linkedCardId)).slice(-50);
     if (!id || !ids.length || typeof chatAPI.hydrateThreadMessages !== 'function') return;
     return chatAPI.hydrateThreadMessages(id, ids)
       .then((data) => {
         if (requestSeq !== messagesRequestSeqRef.current || activeConversationIdRef.current !== id) return;
+        if (linkedCardId && !linkedActionCard(data, id, linkedCardId)) {
+          setMessages([]);
+          return;
+        }
         const hydrateItems = Array.isArray(data?.items) ? data.items : [];
         if (!hydrateItems.length) return;
         const hydrateMap = new Map(
@@ -213,8 +227,13 @@ export default function useChatThreadController({
           };
         }));
       })
-      .catch(() => {});
-  }, [activeConversationIdRef]);
+      .catch((error) => {
+        if (linkedCardId && [403, 404].includes(error?.response?.status)
+          && requestSeq === messagesRequestSeqRef.current && activeConversationIdRef.current === id) {
+          setMessages([]);
+        }
+      });
+  }, [activeConversationIdRef, linkedCardId]);
 
   const activeActionKey = messages
     .filter((message) => ['pending', 'executing'].includes(message.action_card?.status))
@@ -422,18 +441,20 @@ export default function useChatThreadController({
 
     const inFlightKey = buildHistoryInFlightKey({
       conversationId: id,
-      cursor: '',
-      direction: 'latest',
+      cursor: linkedCardId || '',
+      direction: linkedCardId ? 'card' : 'latest',
       limit: CHAT_THREAD_BOOTSTRAP_LIMIT,
     });
-    // Abort only when switching conversations; same-key callers share in-flight.
-    if (historyInFlightConversationRef.current && historyInFlightConversationRef.current !== id) {
+    // Two links in the same conversation can target different actions.
+    if (bootstrapKeyRef.current && bootstrapKeyRef.current !== inFlightKey) {
       abortActiveThreadLoad();
       clearThreadLoadRetry();
     }
-    historyInFlightConversationRef.current = id;
+    bootstrapKeyRef.current = inFlightKey;
 
     return historyInFlightRef.current.run(inFlightKey, async ({ isTrailing = false } = {}) => {
+      if (bootstrapKeyRef.current !== inFlightKey) return [];
+      setLinkedReply(null);
       const effectiveForce = Boolean(force || isTrailing);
       const effectiveSilent = Boolean(silent || isTrailing);
       if (!effectiveSilent) {
@@ -457,6 +478,28 @@ export default function useChatThreadController({
 
       let threadLoadRetryScheduled = false;
       try {
+        if (linkedCardId) {
+          // The approval surface needs only this message's live card, never a
+          // cached history window or another actionable message as a fallback.
+          const controller = new AbortController();
+          threadLoadAbortRef.current = controller;
+          const data = await chatAPI.hydrateThreadMessages(id, [linkedCardId], { signal: controller.signal });
+          if (threadLoadAbortRef.current === controller) threadLoadAbortRef.current = null;
+          if (controller.signal.aborted || requestSeq !== messagesRequestSeqRef.current || activeConversationIdRef.current !== id) return [];
+          const card = linkedActionCard(data, id, linkedCardId);
+          // A null card alone also occurs on deleted messages and the viewer's own prompts.
+          const target = data?.items?.find((item) => item.message_id === linkedCardId);
+          if (target?.is_ai_run_reply === true && target.action_card === null) {
+            setLinkedReply({ conversationId: id, messageId: linkedCardId, userCacheId });
+          }
+          const items = card ? [{ id: linkedCardId, conversation_id: id, action_card: card }] : [];
+          // A single card is not a history window: don't merge neighbours or
+          // mark the conversation as having no older messages.
+          hydratedThreadConversationIdRef.current = id;
+          setThreadLoadError(null);
+          setMessages(items);
+          return items;
+        }
         const cacheKeyParts = buildChatThreadCacheKeyParts(userCacheId, id);
         const cachedEntry = !effectiveSilent && !effectiveForce
           ? peekSWRCache(cacheKeyParts, { staleTimeMs: CHAT_SWR_STALE_TIME_MS })
@@ -517,7 +560,7 @@ export default function useChatThreadController({
         return Array.isArray(data?.items) ? data.items : [];
       } catch (error) {
         const requestCanceled = String(error?.code || '') === 'ERR_CANCELED' || String(error?.name || '') === 'CanceledError';
-        if (!requestCanceled) {
+        if (!requestCanceled && requestSeq === messagesRequestSeqRef.current && activeConversationIdRef.current === id) {
           logChatDebug('loadThreadBootstrap:error', {
             conversationId: id,
             reason,
@@ -525,12 +568,7 @@ export default function useChatThreadController({
             error: String(error?.message || error),
           });
           if (!effectiveSilent) notifyApiError(error, 'Не удалось открыть чат.');
-          if (
-            requestSeq === messagesRequestSeqRef.current
-            && String(activeConversationIdRef.current || '').trim() === id
-          ) {
-            threadLoadRetryScheduled = scheduleThreadLoadRetry(id, error) === true;
-          }
+          threadLoadRetryScheduled = scheduleThreadLoadRetry(id, error) === true;
         }
         return [];
       } finally {
@@ -540,7 +578,7 @@ export default function useChatThreadController({
         }
       }
     });
-  }, [abortActiveThreadLoad, activeConversationIdRef, applyLatestThreadPayload, clearThreadLoadRetry, hydratedThreadConversationIdRef, logChatDebug, notifyApiError, resolvePendingInitialAnchorFromPayload, scheduleThreadHydrate, scheduleThreadLoadRetry, threadLoadAbortRef, userCacheId]);
+  }, [abortActiveThreadLoad, activeConversationIdRef, applyLatestThreadPayload, clearThreadLoadRetry, hydratedThreadConversationIdRef, linkedCardId, logChatDebug, notifyApiError, resolvePendingInitialAnchorFromPayload, scheduleThreadHydrate, scheduleThreadLoadRetry, threadLoadAbortRef, userCacheId]);
   loadThreadBootstrapRef.current = loadThreadBootstrap;
 
   const retryThreadLoad = useCallback(() => {
@@ -558,6 +596,8 @@ export default function useChatThreadController({
     reason = 'unspecified',
     force = false,
   } = {}) => {
+    // Linked approvals have their own status refresh via scheduleThreadHydrate.
+    if (historyPausedRef.current) return [];
     const id = String(conversationId || '').trim();
     const beforeId = String(beforeMessageId || '').trim();
     const afterId = String(afterMessageId || '').trim();
@@ -662,7 +702,7 @@ export default function useChatThreadController({
             },
           )).data;
 
-      if (activeConversationIdRef.current !== id) {
+      if (historyPausedRef.current || activeConversationIdRef.current !== id) {
         logChatDebug('loadMessages:stale', {
           conversationId: id,
           reason,
@@ -986,6 +1026,7 @@ export default function useChatThreadController({
     loadOlderMessages,
     retryThreadLoad,
     threadLoadError,
+    linkedReply,
     queueAutoScroll,
     abortActiveThreadLoad,
   };

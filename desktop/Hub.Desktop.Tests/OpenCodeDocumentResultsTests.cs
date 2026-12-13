@@ -102,6 +102,20 @@ public sealed class OpenCodeDocumentResultsTests
     }
 
     [Fact]
+    public void UserFacingResultsDoNotReturnADraftWhoseNameIsPartOfAnotherFilename()
+    {
+        OpenCodeDocumentResult[] files =
+        [
+            new("msg_1", "one", "report.docx", 123, Digest),
+            new("msg_2", "two", "final-report.docx", 124, Digest) { SourcePaths = ["output/report.docx"] },
+            new("msg_3", "three", "notes.txt", 125, Digest),
+        ];
+        var answer = "Файлы: [отчёт](output/FINAL-report.docx), «notes.txt». Архив report.docx.zip.";
+        var visible = OpenCodeDocumentResults.UserFacingResults(files, answer);
+        Assert.Equal(["final-report.docx", "notes.txt"], visible.Select(file => file.Name).ToArray());
+    }
+
+    [Fact]
     public void UserFacingResultsKeepConsumedArtifactWhenAgentReturnsItExplicitly()
     {
         var created = ArtifactJson("draft.xlsx", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");

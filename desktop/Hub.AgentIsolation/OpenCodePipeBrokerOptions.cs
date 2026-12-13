@@ -52,6 +52,8 @@ public sealed record OpenCodePipeBrokerOptions
     internal Uri? WebSearchEndpoint { get; init; }
     internal bool EnableWebfetch { get; init; }
     public OpenCodeEgressAuditCallback? EgressAuditCallback { get; init; }
+    /// <summary>Host-only mail intent binder invoked at broker egress for the marked MCP transport.</summary>
+    internal Func<OpenCodeEgressRequestMetadata, OpenCodeEgressPermit, byte[]?, CancellationToken, Task<OpenCodeEgressPermit>>? BindMailIntentAsync { get; init; }
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan ControlWriteTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public int MaxQueuedWriteFrames { get; init; } = 256;

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Hub.AgentIsolation;
 
 namespace Hub.Desktop.OpenCode;
@@ -223,9 +224,11 @@ internal static class OpenCodeDocumentResults
     {
         if (!string.IsNullOrEmpty(finalAssistantText))
         {
-            var mentioned = results
-                .Where(result => finalAssistantText.Contains(result.Name, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
+            // Match whole filenames like the OpenCode cards, not a suffix of final-report.docx.
+            var names = Regex.Matches(finalAssistantText,
+                @"(?<![\p{L}\p{N}_.-])[A-Za-z0-9][A-Za-z0-9_-]{0,94}\.[A-Za-z]{3,4}(?!\.?[\p{L}\p{N}_-])")
+                .Select(match => match.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var mentioned = results.Where(result => names.Contains(result.Name)).ToArray();
             if (mentioned.Length != 0)
                 return mentioned;
         }

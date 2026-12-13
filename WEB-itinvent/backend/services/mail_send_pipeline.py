@@ -242,7 +242,7 @@ class MailSendPipeline:
                 collect_forwarded_attachments(
                     item=forward_item,
                     account=account,
-                    body_html=send_plan.body,
+                    body_html=send_plan.body if send_plan.is_html else "",
                     retain_attachment_ids=forward_retain_attachment_ids,
                     reserved_content_ids=_attachment_content_ids(outgoing_attachments),
                 )

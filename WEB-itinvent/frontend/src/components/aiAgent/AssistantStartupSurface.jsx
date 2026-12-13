@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Box, CircularProgress, Skeleton, Stack, Typography } from '@mui/material';
+import { Box, CircularProgress, LinearProgress, Skeleton, Stack, Typography } from '@mui/material';
 import { alpha, useTheme } from '@mui/material/styles';
 import { keyframes } from '@mui/system';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
 import ErrorOutlineRoundedIcon from '@mui/icons-material/ErrorOutlineRounded';
 import { buildOfficeUiTokens } from '../../theme/officeUiTokens';
+import { AssistantButton } from './AssistantControls';
 
 // Same pulse treatment as the product route loader (BrandedRouteLoader): the real HUB logo on a
 // white circular chip, gently breathing while the assistant starts. The startup surface never shows
@@ -72,6 +73,52 @@ function StepIcon({ state, animate }) {
   );
 }
 
+const sizeNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
+const packageSize = (bytes) => {
+  if (bytes >= 1024 ** 2) return `${sizeNumber.format(bytes / 1024 ** 2)} МБ`;
+  if (bytes >= 1024) return `${sizeNumber.format(bytes / 1024)} КБ`;
+  return `${bytes} Б`;
+};
+
+export function PackageDownloadButton({ component, bytes, onInstall }) {
+  const agent = component === 'agent';
+  return (
+    <AssistantButton
+      type="button"
+      variant={agent ? 'contained' : 'outlined'}
+      size="small"
+      onClick={(event) => onInstall(event, component)}
+      sx={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+    >
+      {agent ? 'Скачать ассистента' : 'Скачать OCR'} · {packageSize(bytes)}
+    </AssistantButton>
+  );
+}
+
+function PackageProgress({ progress, animate }) {
+  const { receivedBytes, totalBytes, component } = progress;
+  const percent = Math.floor((receivedBytes * 100) / totalBytes);
+  const size = `${packageSize(receivedBytes)} из ${packageSize(totalBytes)}`;
+  const label = component === 'ocr' ? 'Загрузка OCR' : component === 'agent' ? 'Загрузка ассистента' : 'Загрузка ассистента и OCR';
+  return (
+    <Stack spacing={1} sx={{ textAlign: 'center' }}>
+      {!component && (
+        <Typography variant="body2">
+          Ассистент и модуль распознавания текста (OCR) загружаются один раз, при первом запуске.
+        </Typography>
+      )}
+      <LinearProgress
+        variant="determinate"
+        aria-label={label}
+        aria-valuetext={`${percent}%, ${size}`}
+        value={percent}
+        sx={{ borderRadius: 1, ...(!animate && { '& .MuiLinearProgress-bar': { transition: 'none' } }) }}
+      />
+      <Typography variant="caption" sx={{ fontVariantNumeric: 'tabular-nums' }}>{percent}% · {size}</Typography>
+    </Stack>
+  );
+}
+
 function HistorySkeleton({ ui, animate }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -112,6 +159,7 @@ function HistorySkeleton({ ui, animate }) {
 export default function AssistantStartupSurface({
   steps,
   statusText,
+  packageProgress = null,
   draft,
   onDraftChange,
   draftReadOnly = false,
@@ -121,11 +169,13 @@ export default function AssistantStartupSurface({
   error = null,
   actions = null,
   leaving = false,
+  skipFade = false,
   onLeft,
 }) {
   const theme = useTheme();
   const ui = buildOfficeUiTokens(theme);
-  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const reducedMotion = prefersReducedMotion || (leaving && skipFade);
   const animate = !reducedMotion && !error;
   const draftId = useId();
   const hintId = useId();
@@ -151,22 +201,35 @@ export default function AssistantStartupSurface({
     if (leaving && reducedMotion) onLeft?.();
   }, [leaving, reducedMotion, onLeft]);
 
-  // Cancelling replaces the trigger button with the restart action. Keyboard focus must not fall
-  // back to the document body: hand it to the replacement primary action.
+  // When a trigger disappears (cancel, install, retry), keep keyboard focus on the
+  // replacement action without interrupting someone typing a draft.
   const actionsRef = useRef(null);
-  const errorTone = error?.tone;
+  const noticeTitle = error?.title;
+  const packageChoice = Boolean(error && !steps.length);
   useEffect(() => {
-    if (errorTone !== 'info' || document.activeElement !== document.body) return;
+    if (!noticeTitle || document.activeElement !== document.body) return;
     actionsRef.current?.querySelector('button')?.focus();
-  }, [errorTone]);
+  }, [noticeTitle]);
+
+  const notice = (
+    <>
+      {error ? (
+        <Box role={error.tone === 'info' ? undefined : 'alert'} data-tone={error.tone || 'error'} sx={{ borderRadius: '12px', border: '1px solid', borderColor: error.tone === 'info' ? ui.border : alpha(theme.palette.error.main, 0.35), bgcolor: error.tone === 'info' ? ui.panelBg : alpha(theme.palette.error.main, ui.isDark ? 0.12 : 0.06), px: 2, py: 1.5 }}>
+          <Typography sx={{ fontWeight: 650, fontSize: 14 }}>{error.title}</Typography>
+          <Typography sx={{ fontSize: 13, color: ui.mutedText, mt: 0.5 }}>{error.description}</Typography>
+        </Box>
+      ) : null}
+      {actions ? <Stack ref={actionsRef} direction="row" spacing={1} justifyContent="center" flexWrap="wrap" useFlexGap>{actions}</Stack> : null}
+    </>
+  );
 
   return (
     <Box
       data-testid="assistant-startup"
-      data-state={error ? 'error' : leaving ? 'leaving' : 'starting'}
+      data-state={error ? error.tone || 'error' : leaving ? 'leaving' : 'starting'}
       role="region"
       aria-label="Запуск HUB Assistant"
-      aria-busy={!error}
+      aria-busy={!error && !packageProgress}
       onTransitionEnd={(event) => {
         if (leaving && event.target === event.currentTarget && event.propertyName === 'opacity') onLeft?.();
       }}
@@ -184,13 +247,13 @@ export default function AssistantStartupSurface({
         transition: reducedMotion ? 'none' : `opacity ${STARTUP_FADE_MS}ms ease-out`,
       }}
     >
-      <Stack aria-hidden="true" direction="row" spacing={1} alignItems="center" sx={{ px: 1.5, py: 1, flexShrink: 0 }}>
+      <Stack aria-hidden="true" direction="row" spacing={1} alignItems="center" sx={{ display: packageChoice ? 'none' : 'flex', px: 1.5, py: 1, flexShrink: 0 }}>
         <Skeleton animation={false} variant="circular" width={22} height={22} sx={{ bgcolor: ui.panelInset }} />
         <Skeleton animation={false} variant="circular" width={22} height={22} sx={{ bgcolor: ui.panelInset }} />
         <Skeleton animation={false} variant="rounded" width={140} height={22} sx={{ bgcolor: ui.panelInset, borderRadius: '8px' }} />
       </Stack>
-      <Box sx={{ flex: 1, minHeight: 0, display: 'flex', justifyContent: 'center', px: { xs: 2, md: 3 }, pt: { xs: 4, md: '14vh' }, pb: 3 }}>
-        <Stack spacing={2.5} sx={{ width: '100%', maxWidth: 880, minWidth: 0 }}>
+      <Box sx={{ flex: '1 0 auto', display: 'flex', justifyContent: 'center', px: { xs: 2, md: 3 }, pt: { xs: 2, md: '14vh' }, pb: 3 }}>
+        <Stack spacing={packageChoice ? 1.5 : 2.5} sx={{ width: '100%', maxWidth: packageChoice ? 560 : 880, minWidth: 0 }}>
           <Stack direction="row" spacing={1.5} alignItems="center" justifyContent="center">
             <HubAiMark animate={animate} />
             <Typography component="h1" sx={{ fontSize: 'clamp(24px, 4vw, 32px)', fontWeight: 650, letterSpacing: '-0.02em', lineHeight: 1.2 }}>
@@ -198,6 +261,7 @@ export default function AssistantStartupSurface({
             </Typography>
           </Stack>
 
+          {packageChoice ? notice : null}
           <Box
             sx={{
               borderRadius: '16px',
@@ -247,26 +311,21 @@ export default function AssistantStartupSurface({
             </Typography>
           </Box>
 
-          <Box component="ul" aria-label="Состояние запуска" sx={{ listStyle: 'none', m: 0, p: 0, display: 'flex', flexWrap: 'wrap', gap: { xs: 1, md: 2.5 }, justifyContent: 'center' }}>
+          <Box component="ul" aria-label="Состояние запуска" sx={{ listStyle: 'none', m: 0, p: 0, display: 'flex', flexWrap: 'wrap', gap: { xs: 1, md: 2.5 }, justifyContent: 'center', '&:empty': { display: 'none' } }}>
             {steps.map((step) => (
               <Box component="li" key={step.id} data-step={step.id} data-state={step.state}
-                sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontSize: 13, color: step.state === 'pending' ? ui.subtleText : ui.mutedText }}>
+                sx={{ display: 'flex', minWidth: 0, overflowWrap: 'anywhere', alignItems: 'center', gap: 0.75, fontSize: 13, color: step.state === 'pending' ? ui.subtleText : ui.mutedText }}>
                 <StepIcon state={step.state} animate={animate} />
                 <span>{step.label}</span>
               </Box>
             ))}
           </Box>
 
-          {error ? (
-            <Box role={error.tone === 'info' ? undefined : 'alert'} data-tone={error.tone || 'error'} sx={{ borderRadius: '12px', border: '1px solid', borderColor: error.tone === 'info' ? ui.border : alpha(theme.palette.error.main, 0.35), bgcolor: error.tone === 'info' ? ui.panelBg : alpha(theme.palette.error.main, ui.isDark ? 0.12 : 0.06), px: 2, py: 1.5 }}>
-              <Typography sx={{ fontWeight: 650, fontSize: 14 }}>{error.title}</Typography>
-              <Typography sx={{ fontSize: 13, color: ui.mutedText, mt: 0.5 }}>{error.description}</Typography>
-            </Box>
-          ) : null}
+          {packageProgress ? <PackageProgress progress={packageProgress} animate={animate} /> : null}
 
-          {actions ? <Stack ref={actionsRef} direction="row" spacing={1} justifyContent="center" flexWrap="wrap" useFlexGap>{actions}</Stack> : null}
+          {!packageChoice ? notice : null}
 
-          {!error ? <HistorySkeleton ui={ui} animate={animate} /> : null}
+          {!error && !packageProgress ? <HistorySkeleton ui={ui} animate={animate} /> : null}
         </Stack>
       </Box>
       <Box role="status" aria-live="polite" sx={visuallyHidden}>{statusText}</Box>

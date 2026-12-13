@@ -135,9 +135,8 @@ export default function useChatNavigationController({
       },
     }));
     openConversation(normalizedConversationId);
-    focusComposer();
     return conversation;
-  }, [focusComposer, openConversation, setAiBots, setAiStatusByConversation, upsertConversation]);
+  }, [openConversation, setAiBots, setAiStatusByConversation, upsertConversation]);
 
   const handleOpenAiBot = useCallback(async (bot) => {
     // Sidebar rows carry `bot_id` (spread bot object keeps `id` empty when the
@@ -150,7 +149,7 @@ export default function useChatNavigationController({
       const conversation = await chatAPI.openAiBotConversation(botId);
       return registerAiConversation(conversation, bot);
     } catch (error) {
-      notifyApiError(error, 'Не удалось открыть AI-чат.');
+      notifyApiError(error, 'Не удалось открыть подтверждения HUB.');
       return null;
     } finally {
       setOpeningAiBotId('');

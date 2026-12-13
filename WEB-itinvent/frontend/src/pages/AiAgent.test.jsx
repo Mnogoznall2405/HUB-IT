@@ -44,9 +44,21 @@ const bindingState = vi.hoisted(() => ({
 const assistantApi = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
+  listAiBots: vi.fn(),
+  openAiBotConversation: vi.fn(),
+  hasPermission: vi.fn(() => true),
 }));
 
+vi.mock('../api/chatDirectory', () => ({ chatDirectoryAPI: assistantApi }));
+vi.mock('../lib/chatFeature', () => ({ CHAT_FEATURE_ENABLED: true }));
+vi.mock('./chat/ChatPageContent', () => ({
+  ChatPageContent: ({ embeddedAssistant, embeddedConversationId }) => (
+    embeddedAssistant ? <div role="log">{embeddedConversationId}</div> : null
+  ),
+}));
 vi.mock('../api/http', () => ({
+  default: assistantApi,
+  API_V1_BASE: '/api/v1',
   apiClient: assistantApi,
 }));
 
@@ -60,6 +72,7 @@ vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({
     user: authState.user,
     loading: authState.loading,
+    hasPermission: assistantApi.hasPermission,
   }),
 }));
 
@@ -90,6 +103,10 @@ async function renderSettledPage(entry = '/ai-agent') {
 function frameUrl(frame) {
   return new URL(frame.getAttribute('src'), 'https://hub.test');
 }
+
+const sessionA = 'ses_0123456789abcdefghijklmnop';
+const sessionB = 'ses_1123456789abcdefghijklmnop';
+const activeSession = (token, sessionId) => ({ version: 1, type: 'opencode.activeSession', token, sessionId });
 
 // The stock GUI reports its painted composer; the host hands over the (empty) startup draft and
 // fades its startup surface out. Returns the handoff the frame received.
@@ -152,12 +169,16 @@ describe('HUB Assistant host', () => {
       },
     }));
     assistantApi.post.mockReset();
+    assistantApi.hasPermission.mockReset().mockReturnValue(true);
+    assistantApi.listAiBots.mockReset();
+    assistantApi.openAiBotConversation.mockReset();
     assistantApi.post.mockResolvedValue({ data: assistantGrant });
     delete window.chrome;
     resetAssistantStartupDraft();
   });
 
   it('embeds the GUI in a sandboxed iframe with a fresh 128-bit bridge token', async () => {
+    installWebViewHost();
     await renderSettledPage();
 
     const frame = screen.getByTitle('HUB Assistant');
@@ -167,7 +188,7 @@ describe('HUB Assistant host', () => {
     // from the wire entirely rather than being pinned to a constant.
     expect(url.searchParams.has('hubTransport')).toBe(false);
     expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
-    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin');
     expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer');
   });
 
@@ -185,19 +206,7 @@ describe('HUB Assistant host', () => {
     expect(url.searchParams.has('sessionGeneration')).toBe(false);
   });
 
-  it('passes the light portal theme as the GUI boot color scheme in both embedding modes', async () => {
-    localStorage.removeItem('opencode-color-scheme');
-    const view = render(themedPage('light'));
-    await flushAssistantGrant();
-
-    const url = frameUrl(screen.getByTitle('HUB Assistant'));
-    expect(url.origin).toBe('https://hub.test');
-    expect(url.searchParams.get('color-scheme')).toBe('light');
-    // Same-origin browser embedding shares portal storage with the frame, so the scheme is
-    // written there as defense-in-depth for the query parameter.
-    expect(localStorage.getItem('opencode-color-scheme')).toBe('light');
-    view.unmount();
-
+  it('passes the light portal theme without exposing the GUI to portal storage', async () => {
     localStorage.removeItem('opencode-color-scheme');
     installWebViewHost();
     const canonical = render(themedPage('light'));
@@ -222,13 +231,6 @@ describe('HUB Assistant host', () => {
     expect(url.searchParams.get('color-scheme')).toBe('dark');
     view.unmount();
 
-    delete window.chrome;
-    const browser = render(themedPage('dark'));
-    await flushAssistantGrant();
-    expect(frameUrl(screen.getByTitle('HUB Assistant')).searchParams.get('color-scheme')).toBe('dark');
-    expect(localStorage.getItem('opencode-color-scheme')).toBe('dark');
-    browser.unmount();
-    localStorage.removeItem('opencode-color-scheme');
   });
 
   it('keeps the color scheme when a connection retry reloads the frame', async () => {
@@ -278,16 +280,51 @@ describe('HUB Assistant host', () => {
     ]);
   });
 
-  it('reports bridge unavailability in a plain browser without any mock fallback or mock copy', async () => {
-    await renderSettledPage();
+  it('opens only the corporate assistant on the web without requesting a desktop grant or loading OpenCode', async () => {
+    localStorage.setItem('user', JSON.stringify(authState.user));
+    assistantApi.hasPermission.mockImplementation((permission) => permission !== 'chat.ai.sandbox');
+    assistantApi.listAiBots.mockResolvedValue({ items: [
+      { id: 'legacy', slug: 'general-ai' }, { id: 'one', slug: 'corp-assistant' },
+    ] });
+    assistantApi.openAiBotConversation.mockResolvedValue({ kind: 'ai', id: 'server-selected' });
+    renderPage('/ai-agent?conversation=stale');
+    expect(await screen.findByRole('log')).toHaveTextContent('server-selected');
+    expect(assistantApi.openAiBotConversation).toHaveBeenCalledExactlyOnceWith('one');
+    expect(assistantApi.get).not.toHaveBeenCalled();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+    expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+    localStorage.removeItem('user');
+  });
 
-    expect(screen.getByText(/Откройте раздел «HUB Assistant» в приложении HUB Desktop/i)).toBeInTheDocument();
-    expect(screen.getByText('Только в HUB Desktop')).toBeInTheDocument();
-    expect(screen.queryByText('MOCK')).not.toBeInTheDocument();
-    expect(screen.queryByText(/mock/i)).not.toBeInTheDocument();
+  it('does not fall back to a legacy bot or follow a stale account after retry', async () => {
+    localStorage.setItem('user', JSON.stringify(authState.user));
+    let resolve;
+    assistantApi.listAiBots.mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    await renderSettledPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }));
+    localStorage.setItem('user', JSON.stringify({ id: 8 }));
+    await act(async () => resolve({ items: [{ id: 'one', slug: 'corp-assistant' }] }));
+    expect(assistantApi.openAiBotConversation).not.toHaveBeenCalled();
+    localStorage.removeItem('user');
+  });
+
+  it('never picks the first available legacy bot when the corporate assistant is absent', async () => {
+    localStorage.setItem('user', JSON.stringify(authState.user));
+    assistantApi.listAiBots.mockResolvedValue({ items: [{ id: 'legacy', slug: 'it-helper' }] });
+    await renderSettledPage();
+    expect(screen.getByRole('alert')).toHaveTextContent('недоступен в каталоге');
+    assistantApi.listAiBots.mockRejectedValueOnce({ response: { status: 403 } });
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    await flushAssistantGrant();
+    expect(screen.getByRole('alert')).toHaveTextContent('Нет доступа');
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
+    expect(assistantApi.openAiBotConversation).not.toHaveBeenCalled();
+    localStorage.removeItem('user');
   });
 
   it('ignores the removed hubTransport=mock query parameter completely', async () => {
+    installWebViewHost();
     await renderSettledPage('/ai-agent?hubTransport=mock');
 
     const frame = screen.getByTitle('HUB Assistant');
@@ -341,11 +378,121 @@ describe('HUB Assistant host', () => {
   });
 
   it('does not render persistent checkpoint chrome around the embedded GUI', async () => {
+    installWebViewHost();
     await renderSettledPage();
+    const frame = screen.getByTitle('HUB Assistant');
+    await revealStockGui(frame, frameUrl(frame).searchParams.get('hubBridgeToken'));
 
     expect(screen.queryByRole('button', { name: /Обновить/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'HUB Assistant' })).not.toBeInTheDocument();
   });
+
+  it('shows verified Desktop drafts beside OpenCode without accepting decisions from the frame', async () => {
+    const host = installWebViewHost();
+    localStorage.setItem('user', JSON.stringify(authState.user));
+    assistantApi.post.mockResolvedValueOnce({ data: { ...assistantGrant, inline_actions: true } });
+    const view = await renderSettledPage();
+    const frame = screen.getByTitle('HUB Assistant');
+    const token = frameUrl(frame).searchParams.get('hubBridgeToken');
+    const fromFrame = (data) => act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data })));
+    fromFrame({ version: 1, type: 'opencode.hello', token, transport: 'bridge' });
+    await flushAssistantGrant();
+    const [open] = host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.open');
+    const link = { id: 'a', conversation_id: 'corp', message_id: 'm', action_type: 'itinvent.consumable.consume' };
+    const card = { ...link, status: 'pending', expires_at: '2099-01-01T00:00:00Z', preview: { title: 'Картридж TN-54', qty: 1 } };
+    let pending = false;
+    const get = assistantApi.get.getMockImplementation();
+    assistantApi.get.mockImplementation((url, options) => {
+      if (url === '/chat/ai/actions/desktop') {
+        expect(options.params.binding_id).toBe('u7:g4');
+        return { data: { items: pending ? [link] : [] } };
+      }
+      if (url === '/chat/conversations/corp/messages/hydrate') {
+        return { data: { items: [{ message_id: 'm', action_card: card }] } };
+      }
+      return get(url, options);
+    });
+    act(() => host.listeners.forEach((handler) => handler({ data: {
+      version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null,
+    } })));
+    await revealStockGui(frame, token);
+    pending = true;
+    window.dispatchEvent(new CustomEvent('chat-ws-snapshot'));
+    window.dispatchEvent(new CustomEvent('chat-ws-message-created', { detail: { payload: { action_card: { id: 'fake' } } } }));
+    const button = await screen.findByRole('button', { name: 'Списать 1 шт.' }, { timeout: 10000 });
+    expect(screen.getByText('Картридж TN-54')).toBeVisible();
+    assistantApi.post.mockClear();
+    fromFrame({ version: 1, type: 'opencode.confirm', token, actionId: 'a' });
+    fireEvent.click(button);
+    expect(assistantApi.post).not.toHaveBeenCalled();
+    assistantApi.post.mockImplementationOnce(() => {
+      pending = false;
+      return { data: { ...card, status: 'confirmed', result: { qty_new: 3 } } };
+    });
+    trustedClick(button);
+    await flushAssistantGrant();
+    expect(assistantApi.post).toHaveBeenCalledTimes(1);
+    expect(assistantApi.post).toHaveBeenCalledWith('/chat/ai/actions/a/confirm', {});
+    expect(screen.queryByRole('button', { name: 'Списать 1 шт.' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Выполнено/)).toBeVisible();
+    expect(frame).toBeInTheDocument();
+    view.unmount();
+    localStorage.removeItem('user');
+  }, 15000);
+
+  it('scopes verified Desktop drafts to the reported tab and refuses an unscoped response', async () => {
+    const host = installWebViewHost();
+    localStorage.setItem('user', JSON.stringify(authState.user));
+    assistantApi.post.mockResolvedValueOnce({ data: { ...assistantGrant, inline_actions: true } });
+    const view = await renderSettledPage();
+    try {
+      const frame = screen.getByTitle('HUB Assistant');
+      const token = frameUrl(frame).searchParams.get('hubBridgeToken');
+      const fromFrame = (data) => act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data })));
+      fromFrame(activeSession(token, null));
+      fromFrame({ version: 1, type: 'opencode.hello', token, transport: 'bridge' });
+      await flushAssistantGrant();
+      const [open] = host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.open');
+      const link = { id: 'a', conversation_id: 'corp', message_id: 'm', action_type: 'itinvent.consumable.consume' };
+      const card = { ...link, status: 'pending', expires_at: '2099-01-01T00:00:00Z', preview: { title: 'Картридж TN-54', qty: 1 } };
+      const scopes = [];
+      const get = assistantApi.get.getMockImplementation();
+      assistantApi.get.mockImplementation((url, options) => {
+        if (url === '/chat/ai/actions/desktop') {
+          const scope = options.params.opencode_session_id;
+          scopes.push(scope);
+          // A legacy backend still returns all drafts, even when asked for session B.
+          const headers = scope === sessionA ? { 'x-hub-action-scope': 'opencode' } : {};
+          return { data: { items: [link] }, headers };
+        }
+        if (url === '/chat/conversations/corp/messages/hydrate') {
+          return { data: { items: [{ message_id: 'm', action_card: card }] } };
+        }
+        return get(url, options);
+      });
+      act(() => host.listeners.forEach((handler) => handler({ data: {
+        version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null,
+      } })));
+      await revealStockGui(frame, token);
+      expect(scopes).toEqual([]);
+      fromFrame(activeSession(token, sessionA));
+      expect(await screen.findByText('Картридж TN-54', {}, { timeout: 10000 })).toBeVisible();
+      expect(scopes).toEqual([sessionA]);
+      fromFrame(activeSession(token, null));
+      expect(screen.queryByText('Картридж TN-54')).not.toBeInTheDocument();
+      expect(scopes).toEqual([sessionA]);
+      fromFrame(activeSession(token, sessionB));
+      expect(await screen.findByText('Не удалось обновить карточки.')).toBeVisible();
+      expect(screen.queryByText('Картридж TN-54')).not.toBeInTheDocument();
+      expect(scopes).toEqual([sessionA, sessionB]);
+      fromFrame(activeSession(token, sessionA));
+      expect(await screen.findByText('Картридж TN-54')).toBeVisible();
+      expect(scopes).toEqual([sessionA, sessionB, sessionA]);
+    } finally {
+      view.unmount();
+      localStorage.removeItem('user');
+    }
+  }, 15000);
 
   it('takes web targets only from the current native instance and never replies to synthetic clicks', async () => {
     const host = installWebViewHost();
@@ -399,7 +546,89 @@ describe('HUB Assistant host', () => {
     await flushAssistantGrant();
   });
 
+  it('isolates web targets while switching tabs without replacing a pending native reply', async () => {
+    const host = installWebViewHost();
+    const view = await renderSettledPage();
+    const frame = screen.getByTitle('HUB Assistant');
+    const instanceId = frameUrl(frame).searchParams.get('hubBridgeToken');
+    const native = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
+    const fromFrame = (data, source = frame.contentWindow) => act(() => window.dispatchEvent(new MessageEvent('message', { source, data })));
+    const show = (id) => fromFrame(activeSession(instanceId, id));
+    show(null);
+    fromFrame({ version: 1, type: 'opencode.hello', token: instanceId, transport: 'bridge' });
+    await flushAssistantGrant();
+    const [open] = host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.open');
+    native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+    await revealStockGui(frame, instanceId);
+    const first = {
+      version: 1, type: 'opencode.webPermission', instanceId, sessionId: sessionA,
+      permissionRequestId: 'per_0123456789abcdefghijklmnop', action: 'websearch', target: 'first public query',
+    };
+    const second = {
+      ...first, sessionId: sessionB, permissionRequestId: 'per_1123456789abcdefghijklmnop', target: 'second public query',
+    };
+    const replies = () => host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.permissionReply');
+    const allow = () => screen.getByRole('button', { name: 'Разрешить один раз' });
+    native(first);
+    native(second);
+    expect(screen.queryByRole('region', { name: 'Подтверждение веб-запроса' })).not.toBeInTheDocument();
+    show(sessionA);
+    expect(screen.getByText(first.target)).toHaveFocus();
+    expect(screen.queryByText(second.target)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Ожидают подтверждения/)).not.toBeInTheDocument();
+    fromFrame(activeSession('0'.repeat(32), sessionB));
+    fromFrame({ ...activeSession(instanceId, sessionB), extra: true });
+    show('ses_invalid');
+    fromFrame(activeSession(instanceId, sessionB), window);
+    expect(screen.getByText(first.target)).toHaveFocus();
+    fireEvent.click(allow());
+    show(sessionB);
+    expect(screen.getByText(second.target)).toHaveFocus();
+    expect(screen.queryByText(first.target)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Отклонить' }));
+    show(sessionA);
+    expect(screen.getByText(first.target)).toHaveFocus();
+    expect(replies()).toHaveLength(0);
+
+    vi.useFakeTimers();
+    try {
+      trustedClick(allow());
+      show(sessionB);
+      expect(allow()).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Отклонить' })).toBeDisabled();
+      expect(screen.queryByText(/Отправляем решение/)).not.toBeInTheDocument();
+      expect(replies()).toEqual([expect.objectContaining({ sessionId: sessionA, permissionRequestId: first.permissionRequestId })]);
+      act(() => vi.advanceTimersByTime(20000));
+      expect(allow()).toBeEnabled();
+      expect(screen.queryByText(/Не удалось отправить решение/)).not.toBeInTheDocument();
+      show(sessionA);
+      expect(screen.getByRole('status')).toHaveTextContent('Не удалось отправить решение');
+      trustedClick(allow());
+      expect(replies()).toHaveLength(2);
+      native({ version: 1, type: 'opencode.responseStart', requestId: replies()[1].requestId, status: 204, statusText: 'No Content', headers: {} });
+      show(sessionB);
+      expect(screen.getByText(second.target)).toBeInTheDocument();
+      expect(screen.queryByText(/Веб-запрос разрешён/)).not.toBeInTheDocument();
+      trustedClick(allow());
+      show(sessionA);
+      native({ version: 1, type: 'opencode.responseStart', requestId: replies()[2].requestId, status: 204, statusText: 'No Content', headers: {} });
+      expect(screen.queryByText(/Веб-запрос разрешён/)).not.toBeInTheDocument();
+      show(sessionB);
+      expect(screen.getByRole('status')).toHaveTextContent('Веб-запрос разрешён');
+    } finally {
+      vi.useRealTimers();
+    }
+    native(second);
+    expect(screen.getByText(second.target)).toBeInTheDocument();
+    authState.user = { id: 8, username: 'another-employee' };
+    view.rerender(<MemoryRouter initialEntries={['/ai-agent']}><AiAgent /></MemoryRouter>);
+    await flushAssistantGrant();
+    native(second);
+    expect(screen.queryByText(second.target)).not.toBeInTheDocument();
+  });
+
   it('rotates the frame token after a same-document iframe reload', async () => {
+    installWebViewHost();
     await renderSettledPage();
 
     const firstFrame = screen.getByTitle('HUB Assistant');
@@ -614,6 +843,7 @@ describe('HUB Assistant host', () => {
   });
 
   it('recreates the assistant after automatic recovery from a transient binding failure', async () => {
+    installWebViewHost();
     vi.useFakeTimers();
     try {
       assistantApi.get.mockRejectedValueOnce(Object.assign(new Error('network down'), { response: undefined }));
@@ -621,7 +851,7 @@ describe('HUB Assistant host', () => {
       await act(async () => {
         for (let index = 0; index < 6; index += 1) await Promise.resolve();
       });
-      expect(screen.getByText('Восстанавливаем сессию')).toBeInTheDocument();
+      expect(screen.getByText('Соединение с сервером прервано')).toBeInTheDocument();
       expect(screen.queryByTitle('HUB Assistant')).not.toBeInTheDocument();
 
       await act(async () => {
@@ -629,13 +859,14 @@ describe('HUB Assistant host', () => {
         for (let index = 0; index < 6; index += 1) await Promise.resolve();
       });
       expect(screen.getByTitle('HUB Assistant')).toBeInTheDocument();
-      expect(screen.queryByText('Восстанавливаем сессию')).not.toBeInTheDocument();
+      expect(screen.queryByText('Соединение с сервером прервано')).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
   });
 
   it('does not mount when the server omits an authoritative generation', async () => {
+    installWebViewHost();
     bindingState.sessionGeneration = null;
     await renderSettledPage();
 
@@ -672,6 +903,317 @@ describe('HUB Assistant host', () => {
       return { frame, token, fromFrame, native, open };
     };
     const framePosts = (spy, type) => spy.mock.calls.map(([message]) => message).filter((message) => message.type === type);
+    const progress = (open, overrides = {}) => ({
+      version: 1, type: 'opencode.packageProgress', requestId: open.requestId,
+      stage: 'download', receivedBytes: 64 * 1024 ** 2, totalBytes: 256 * 1024 ** 2, ...overrides,
+    });
+    const packageResult = (open, code = 'agent-package-ready') => ({
+      version: 1, type: 'opencode.error', requestId: open.requestId, code, message: 'Desktop only',
+    });
+    const packageStatus = (open, overrides = {}) => ({
+      version: 1, type: 'opencode.packageStatus', requestId: open.requestId,
+      agentInstalled: false, ocrInstalled: false, agentBytes: 128 * 1024 ** 2, ocrBytes: 256 * 1024 ** 2, ...overrides,
+    });
+    const opens = (host) => framePosts(host.postMessage, 'opencode.open');
+
+    it('installs the assistant first, then OCR from the open chat without another install', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const { open, native } = await startFrame(host);
+      native(packageStatus(open));
+      native(packageResult(open, 'agent-package-required'));
+      trustedClick(screen.getByRole('button', { name: /Скачать ассистента/ }));
+      await flushAssistantGrant();
+      const agent = opens(host)[1];
+      native(packageStatus(agent));
+      native(packageResult(agent));
+      await flushAssistantGrant();
+      const chat = await startFrame(host);
+      native(packageStatus(chat.open, { agentInstalled: true }));
+      native({ version: 1, type: 'opencode.openResult', requestId: chat.open.requestId, status: 'bound', workingDirectory: null });
+      await revealStockGui(chat.frame, chat.token);
+      trustedClick(screen.getByRole('button', { name: /Скачать OCR/ }));
+      await flushAssistantGrant();
+      const [ocr] = framePosts(host.postMessage, 'opencode.installOcr');
+      expect(ocr).toMatchObject({ instanceId: chat.token, grant: expect.any(String) });
+      native(progress(ocr, { component: 'ocr' }));
+      expect(screen.getByRole('progressbar', { name: 'Загрузка OCR' })).toHaveAttribute('aria-valuenow', '25');
+      native(packageResult(ocr));
+      expect(screen.getByTitle('HUB Assistant')).toBe(chat.frame);
+      expect(screen.getByText(/OCR установлен/)).toBeVisible();
+      expect(screen.queryByRole('button', { name: /Скачать OCR/ })).toBeNull();
+      expect(opens(host).map((message) => message.installPackage)).toEqual([undefined, 'agent', undefined]);
+    });
+
+    it('waits for trusted choices, installs OCR first and then the assistant, preserving the editable draft', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const { open, native, fromFrame } = await startFrame(host);
+      expect(open).not.toHaveProperty('installPackage');
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'текст до установки' } });
+      native(packageStatus(open));
+      fromFrame({ type: 'opencode.startup', phase: 'shell' });
+      native(packageResult(open, 'agent-package-required'));
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByTestId('assistant-startup')).toHaveTextContent(/OCR.*скан.*необязателен/);
+      const agent = screen.getByRole('button', { name: /Скачать ассистента.*128 МБ/ });
+      const ocr = screen.getByRole('button', { name: /Скачать OCR.*256 МБ/ });
+      fireEvent.click(agent);
+      fireEvent.click(ocr);
+      fromFrame({ type: 'opencode.hello', transport: 'bridge', installPackage: 'ocr' });
+      await flushAssistantGrant();
+      expect(assistantApi.post).toHaveBeenCalledOnce();
+      assistantApi.post.mockResolvedValueOnce({ data: { ...assistantGrant, grant: 'hubag1.nextclaims.nextsignature' } });
+      trustedClick(ocr);
+      await flushAssistantGrant();
+      const installOcr = opens(host)[1];
+      expect(installOcr).toMatchObject({ installPackage: 'ocr', assistantGrant: { grant: 'hubag1.nextclaims.nextsignature' } });
+      expect(installOcr.requestId).not.toBe(open.requestId);
+      native(packageStatus(installOcr));
+      native(progress(installOcr, { component: 'ocr' }));
+      expect(screen.getByRole('progressbar', { name: 'Загрузка OCR' })).toHaveAttribute('aria-valuenow', '25');
+      expect(screen.getByRole('textbox')).toHaveValue('текст до установки');
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'новый текст' } });
+      native(packageResult(installOcr));
+      await flushAssistantGrant();
+      const check = opens(host)[2];
+      expect(check).not.toHaveProperty('installPackage');
+      native(packageStatus(check, { ocrInstalled: true }));
+      native(packageResult(check, 'agent-package-required'));
+      expect(screen.queryByRole('button', { name: /Скачать OCR/ })).toBeNull();
+      trustedClick(screen.getByRole('button', { name: /Скачать ассистента/ }));
+      await flushAssistantGrant();
+      const installAgent = opens(host)[3];
+      native(packageStatus(installAgent, { ocrInstalled: true }));
+      native(packageResult(installAgent));
+      await flushAssistantGrant();
+      expect(opens(host).map((message) => message.installPackage)).toEqual([undefined, 'ocr', undefined, 'agent', undefined]);
+      const ready = await startFrame(host);
+      native(packageStatus(ready.open, { agentInstalled: true, ocrInstalled: true }));
+      native({ version: 1, type: 'opencode.openResult', requestId: ready.open.requestId, status: 'bound', workingDirectory: null });
+      await revealStockGui(ready.frame, ready.token, { text: 'новый текст' });
+      expect(screen.queryByRole('button', { name: /Скачать OCR/ })).toBeNull();
+    });
+
+    it('installs the assistant and opens chat without offering unavailable OCR', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const { open, native } = await startFrame(host);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'черновик' } });
+      native(packageStatus(open, { ocrBytes: 0 }));
+      native(packageResult(open, 'agent-package-required'));
+      expect(screen.getByTestId('assistant-startup')).toHaveTextContent('OCR недоступен');
+      expect(screen.queryByRole('button', { name: /Скачать OCR/ })).toBeNull();
+
+      trustedClick(screen.getByRole('button', { name: /Скачать ассистента/ }));
+      await flushAssistantGrant();
+      const install = opens(host)[1];
+      expect(install.installPackage).toBe('agent');
+      native(packageStatus(install, { ocrBytes: 0 }));
+      native(packageResult(install));
+      await flushAssistantGrant();
+
+      const ready = await startFrame(host);
+      native(packageStatus(ready.open, { agentInstalled: true, ocrBytes: 0 }));
+      native({ version: 1, type: 'opencode.openResult', requestId: ready.open.requestId, status: 'bound', workingDirectory: null });
+      await revealStockGui(ready.frame, ready.token, { text: 'черновик' });
+      expect(ready.frame).not.toHaveAttribute('inert');
+      expect(screen.queryByTestId('assistant-startup')).toBeNull();
+      expect(screen.queryByText('Для сканов')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Скачать OCR/ })).toBeNull();
+    });
+
+    it('keeps the active composer across OCR failure, cancellation, late completion and unsupported hosts', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const { native, frame, token, open } = await startFrame(host);
+      native(packageStatus(open, { agentInstalled: true }));
+      native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+      await revealStockGui(frame, token);
+      expect(screen.queryByTestId('assistant-startup')).toBeNull();
+      const ocr = screen.getByRole('button', { name: /Скачать OCR.*256 МБ/ });
+      act(() => ocr.focus());
+      expect(ocr).toHaveFocus();
+      fireEvent.click(ocr);
+      await flushAssistantGrant();
+      expect(opens(host)).toHaveLength(1);
+      trustedClick(ocr);
+      await flushAssistantGrant();
+      const installs = () => framePosts(host.postMessage, 'opencode.installOcr');
+      expect(installs()).toHaveLength(1);
+      const [install] = installs();
+      native(packageResult(install, 'agent-package-failed'));
+      native(packageResult(install));
+      expect(screen.getByRole('alert')).toHaveTextContent('Не удалось установить OCR');
+      trustedClick(screen.getByRole('button', { name: /Скачать OCR/ }));
+      await flushAssistantGrant();
+      const retry = installs()[1];
+      expect(retry.requestId).not.toBe(install.requestId);
+      native(progress(install, { component: 'ocr' }));
+      expect(screen.queryByRole('progressbar')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Отменить загрузку OCR' }));
+      expect(framePosts(host.postMessage, 'opencode.cancel').at(-1)).toMatchObject({ targetRequestId: retry.requestId });
+      native(packageResult(retry));
+      trustedClick(screen.getByRole('button', { name: /Скачать OCR/ }));
+      await flushAssistantGrant();
+      native(packageResult(installs()[2], 'bridge-message-invalid'));
+      expect(screen.getByText(/обновите HUB Desktop/)).toBeVisible();
+      expect(screen.getByTitle('HUB Assistant')).toBe(frame);
+      expect(opens(host)).toHaveLength(1);
+      expect(framePosts(host.postMessage, 'opencode.revoke')).toHaveLength(0);
+    });
+
+    it('spends the agent choice even when installation is cancelled and the host reports success late', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const { native, open } = await startFrame(host);
+      native(packageStatus(open));
+      native(packageResult(open, 'agent-package-required'));
+      trustedClick(screen.getByRole('button', { name: /Скачать ассистента/ }));
+      await flushAssistantGrant();
+      const install = opens(host)[1];
+      native(packageStatus(install));
+      native(progress(install, { component: 'agent', totalBytes: 128 * 1024 ** 2 }));
+      expect(screen.getByRole('progressbar', { name: 'Загрузка ассистента' })).toHaveAttribute('aria-valuenow', '50');
+      fireEvent.click(screen.getByRole('button', { name: 'Остановить запуск' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Запустить снова' }));
+      await flushAssistantGrant();
+      native(packageResult(install));
+      await flushAssistantGrant();
+      expect(opens(host).map((message) => message.installPackage)).toEqual([undefined, 'agent', undefined]);
+      expect(screen.queryByRole('progressbar')).toBeNull();
+    });
+
+    it('shows native package progress in place and hands the draft only to a freshly authorized replacement', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const first = await startFrame(host);
+      const surface = screen.getByTestId('assistant-startup');
+      const draft = within(surface).getByRole('textbox');
+      first.fromFrame(progress(first.open));
+      first.fromFrame(packageResult(first.open));
+      expect(within(surface).queryByRole('progressbar')).toBeNull();
+      expect(screen.getByTitle('HUB Assistant')).toBe(first.frame);
+
+      const sent = vi.spyOn(first.frame.contentWindow, 'postMessage');
+      first.native(progress(first.open, { stage: 'waiting', receivedBytes: 0 }));
+      expect(surface).toHaveTextContent(/Ожидаем/);
+      first.native(progress(first.open));
+      expect(within(surface).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25');
+      expect(surface).toHaveTextContent(/ассистент.*OCR.*один раз/i);
+      expect(surface).toHaveTextContent('64 МБ из 256 МБ');
+      fireEvent.change(draft, { target: { value: 'распознать документ' } });
+      first.fromFrame({ type: 'opencode.startup', phase: 'shell' });
+      expect(first.frame).toHaveAttribute('inert');
+      expect(draft).not.toHaveAttribute('readonly');
+      first.native(progress(first.open, { stage: 'extract', receivedBytes: 256 * 1024 ** 2 }));
+      expect(surface).toHaveTextContent(/Распаковываем/);
+      const nextGrant = { ...assistantGrant, grant: 'hubag1.nextclaims.nextsignature' };
+      assistantApi.post.mockResolvedValueOnce({ data: nextGrant });
+      first.native(packageResult(first.open));
+      await flushAssistantGrant();
+      expect(sent).not.toHaveBeenCalled();
+      sent.mockRestore();
+
+      const second = await startFrame(host);
+      expect(second.token).not.toBe(first.token);
+      expect(second.open.requestId).not.toBe(first.open.requestId);
+      expect(second.open.assistantGrant.grant).toBe(nextGrant.grant);
+      expect(assistantApi.post).toHaveBeenLastCalledWith('/assistant/grant', { binding_id: 'u7:g4' }, expect.anything());
+      expect(screen.getByTestId('assistant-startup')).toBe(surface);
+      expect(within(surface).queryByRole('progressbar')).toBeNull();
+      expect(screen.getByRole('textbox')).toHaveValue('распознать документ');
+      second.native(packageResult(first.open));
+      second.native({ version: 1, type: 'opencode.openResult', requestId: second.open.requestId, status: 'bound', workingDirectory: null });
+      await revealStockGui(second.frame, second.token, { text: 'распознать документ' });
+      expect(assistantApi.post).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops after one automatic package restart and still allows a normal manual retry', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const first = await startFrame(host);
+      first.native(progress(first.open));
+      first.native(packageResult(first.open));
+      await flushAssistantGrant();
+      const second = await startFrame(host);
+      second.native(progress(second.open));
+      second.native(packageResult(second.open));
+      await flushAssistantGrant();
+      expect(assistantApi.post).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('alert')).toHaveTextContent(/Не удалось загрузить или установить/);
+      expect(screen.queryByRole('progressbar')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить подключение' }));
+      await flushAssistantGrant();
+      const third = await startFrame(host);
+      expect(third.open.requestId).not.toBe(second.open.requestId);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('recovers a draft acknowledged by an early shell even if package setup fails before progress', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const first = await startFrame(host);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'отчёт' } });
+      await revealStockGui(first.frame, first.token, { text: 'отчёт' });
+      first.native(packageResult(first.open, 'agent-package-failed'));
+      first.native(packageResult(first.open));
+      await flushAssistantGrant();
+      expect(assistantApi.post).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toHaveTextContent(/Проверьте подключение/);
+      expect(screen.getByRole('textbox')).toHaveValue('отчёт');
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить подключение' }));
+      await flushAssistantGrant();
+      expect(assistantApi.post).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('textbox')).toHaveValue('отчёт');
+    });
+
+    it('ignores package events for a previous session generation and a cancelled attempt', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const first = await startFrame(host);
+      first.native(progress(first.open));
+      bindingState.sessionGeneration = 5;
+      act(() => window.dispatchEvent(new Event('focus')));
+      await flushAssistantGrant();
+      const second = await startFrame(host);
+      expect(second.open.user.sessionGeneration).toBe(5);
+      second.native(progress(first.open));
+      second.native(packageResult(first.open));
+      await flushAssistantGrant();
+      expect(screen.queryByRole('progressbar')).toBeNull();
+      second.native(progress(second.open));
+      expect(screen.getByRole('progressbar')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Остановить запуск' }));
+      second.native(packageResult(second.open));
+      await flushAssistantGrant();
+      expect(screen.queryByRole('progressbar')).toBeNull();
+      expect(screen.getByText('Запуск остановлен')).toBeInTheDocument();
+      expect(assistantApi.post).toHaveBeenCalledTimes(2);
+    });
+
+    it('uncovers an older GUI promptly only after both load and broker readiness, keeping the draft', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const { frame, fromFrame, native, open } = await startFrame(host);
+      fireEvent.change(screen.getByLabelText('Сообщение для HUB Assistant'), { target: { value: 'Не отправлять автоматически' } });
+      fireEvent.load(frame);
+      fromFrame({ type: 'opencode.hello', transport: 'bridge' });
+      vi.useFakeTimers();
+      try {
+        act(() => vi.advanceTimersByTime(1000));
+        expect(frame).toHaveAttribute('inert');
+        native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+        act(() => vi.advanceTimersByTime(500));
+        act(() => vi.advanceTimersByTime(400));
+        expect(frame).not.toHaveAttribute('inert');
+        expect(screen.queryByTestId('assistant-startup')).toBeNull();
+        expect(readAssistantStartupDraft(7)).toBe('Не отправлять автоматически');
+        expect(screen.getByTestId('assistant-startup-orphan')).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it('lets the user type while the assistant starts and hands the draft to the stock composer exactly once', async () => {
       const host = installWebViewHost();
@@ -797,5 +1339,204 @@ describe('HUB Assistant host', () => {
       await renderSettledPage();
       expect(screen.getByLabelText('Сообщение для HUB Assistant')).toHaveValue('');
     });
+  });
+});
+
+describe('HUB Assistant mail draft prompt', () => {
+  // The trusted-click seam is unit-tested here because a real browser cannot synthesize an
+  // untrusted nativeEvent.isTrusted flip, and the approval races (held request lifecycle)
+  // never surface in a normal E2E drive.
+  const MAIL_SESSION = `ses_${'m'.repeat(26)}`;
+  const MAIL_PATH = `/api/session/${MAIL_SESSION}/prompt`;
+  const MAIL_TEXT = 'Подготовь письмо на ivanov@example.org:\nСообщите Иванову о переносе сроков.';
+  const utf8b64 = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+
+  beforeEach(() => {
+    authState.user = { id: 7, username: 'admin' };
+    authState.loading = false;
+    bindingState.sessionGeneration = 4;
+    assistantApi.get.mockReset();
+    assistantApi.get.mockImplementation(() => Promise.resolve({
+      data: {
+        hubUserId: Number(authState.user?.id),
+        hubUsername: authState.user?.username,
+        sessionGeneration: bindingState.sessionGeneration,
+        bindingId: `u${Number(authState.user?.id)}:g${bindingState.sessionGeneration}`,
+      },
+    }));
+    assistantApi.post.mockReset();
+    assistantApi.post.mockResolvedValue({ data: { ...assistantGrant, mail_draft_intent: true } });
+    delete window.chrome;
+    resetAssistantStartupDraft();
+  });
+
+  const setupReadySession = async () => {
+    const host = installWebViewHost();
+    await renderSettledPage();
+    const frame = screen.getByTitle('HUB Assistant');
+    const instanceId = frameUrl(frame).searchParams.get('hubBridgeToken');
+    const fromFrame = (data) => act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data })));
+    const native = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
+    fromFrame({ version: 1, type: 'opencode.hello', token: instanceId, transport: 'bridge' });
+    await flushAssistantGrant();
+    const [open] = host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.open');
+    native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+    await revealStockGui(frame, instanceId);
+    return { host, frame, instanceId, fromFrame, native };
+  };
+
+  const submitMailPrompt = (fromFrame, instanceId, requestId = `req_${'c'.repeat(32)}`, text = MAIL_TEXT) => {
+    const body = { id: `msg_${'x'.repeat(26)}`, text };
+    fromFrame({
+      version: 1, type: 'opencode.request', token: instanceId,
+      requestId, method: 'POST',
+      url: `https://hub-opencode.local${MAIL_PATH}`, path: MAIL_PATH,
+      headers: { 'content-type': 'application/json' },
+      bodyBase64: utf8b64(JSON.stringify(body)),
+    });
+  };
+
+  const apiRequests = (host) => host.postMessage.mock.calls
+    .map(([message]) => message)
+    .filter((message) => message.type === 'opencode.apiRequest');
+
+  it.each([
+    ['Переносим на 14:00.', true],
+    ['Переносим на 15:00.', false],
+    ['Переносим на 14:00. Отправку подтвердите, пожалуйста, в чате HUB.', false],
+  ])('sends only the reviewed plain message once, never on model output, synthetic click or replay: %s', async (body, valid) => {
+    assistantApi.post.mockResolvedValue({ data: { ...assistantGrant, mail_draft_intent: true, mail_send_preview: true } });
+    localStorage.setItem('user', JSON.stringify({ id: 7 }));
+    const { host, fromFrame, native, instanceId } = await setupReadySession();
+    const requestId = `req_${'e'.repeat(32)}`;
+    fromFrame({
+      version: 1, type: 'opencode.request', token: instanceId, requestId, method: 'GET',
+      path: '/api/event', url: 'https://hub-opencode.local/api/event', headers: {}, bodyBase64: null,
+    });
+    native({ version: 1, type: 'opencode.responseStart', requestId, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' } });
+    submitMailPrompt(fromFrame, instanceId, undefined, 'Отправь письмо на ivanov@example.org: перенеси встречу на 14:00');
+    const event = (type, data) => `data: ${JSON.stringify({ type, data: { sessionID: MAIL_SESSION, ...data } })}\n\n`;
+    const events = event('session.inbox.delivered', { inboxID: `msg_${'x'.repeat(26)}` })
+      + event('session.text.ended', { text: `Кому: ivanov@example.org\nТема: Встреча\n\n${body}` })
+      + event('session.execution.succeeded', {});
+    const reply = () => native({ version: 1, type: 'opencode.responseData', requestId, dataBase64: utf8b64(events) });
+    reply();
+    const sends = () => assistantApi.post.mock.calls.filter(([path]) => path === '/mail/messages/assistant-confirm');
+    if (!valid) {
+      await screen.findByText(/Письмо не отправлено.*расхождения/);
+      expect(screen.queryByRole('region', { name: 'Отправить письмо?' })).toBeNull();
+      expect(sends()).toHaveLength(0);
+      localStorage.removeItem('user');
+      return;
+    }
+    const panel = await screen.findByRole('region', { name: 'Отправить письмо?' });
+    expect(within(panel).getByLabelText('Текст письма')).toHaveTextContent('Переносим на 14:00.');
+    const send = within(panel).getByRole('button', { name: 'Отправить' });
+    fireEvent.click(send);
+    expect(sends()).toHaveLength(0);
+    assistantApi.post.mockResolvedValueOnce({ data: { ok: true } });
+    trustedClick(send);
+    reply();
+    await screen.findByText(/Письмо отправлено:/);
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0][1]).toEqual({
+      binding_id: 'u7:g4', session_id: MAIL_SESSION, input_id: `msg_${'x'.repeat(26)}`,
+      recipient: 'ivanov@example.org', subject: 'Встреча', body: 'Переносим на 14:00.',
+    });
+    expect(apiRequests(host).some((item) => item.mailDraftOnce)).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Отправить' })).toBeNull();
+    localStorage.removeItem('user');
+  });
+
+  it('holds the prompt, shows recipient and text, and requires a trusted click to approve once', async () => {
+    const { host, fromFrame, instanceId } = await setupReadySession();
+
+    submitMailPrompt(fromFrame, instanceId);
+
+    const panel = await screen.findByRole('region', { name: 'Подготовить черновик письма?' });
+    expect(within(panel).getByText('ivanov@example.org')).toBeInTheDocument();
+    expect(within(panel).getByLabelText('Текст поручения')).toHaveTextContent('Сообщите Иванову о переносе сроков.');
+    expect(within(panel).getByText('Письмо отправится только после подтверждения карточки в HUB.')).toBeInTheDocument();
+    // Held, not relayed: the native side must not see the submission before approval.
+    expect(apiRequests(host)).toHaveLength(0);
+
+    // A synthetic click can never mint authority.
+    fireEvent.click(within(panel).getByRole('button', { name: 'Создать черновик' }));
+    expect(apiRequests(host)).toHaveLength(0);
+    expect(screen.getByRole('region', { name: 'Подготовить черновик письма?' })).toBeInTheDocument();
+
+    trustedClick(within(panel).getByRole('button', { name: 'Создать черновик' }));
+
+    const sent = apiRequests(host);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].mailDraftOnce).toBe(true);
+    expect(sent[0].path).toBe(MAIL_PATH);
+    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
+  });
+
+  it('restores the held direct mail prompt only in its original tab before a single trusted approval', async () => {
+    const { host, fromFrame, instanceId } = await setupReadySession();
+    fromFrame(activeSession(instanceId, MAIL_SESSION));
+    submitMailPrompt(fromFrame, instanceId);
+    const panel = await screen.findByRole('region', { name: 'Подготовить черновик письма?' });
+    expect(panel).toHaveFocus();
+    fromFrame(activeSession(instanceId, sessionB));
+    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
+    expect(apiRequests(host)).toHaveLength(0);
+    fromFrame(activeSession(instanceId, MAIL_SESSION));
+    const restored = screen.getByRole('region', { name: 'Подготовить черновик письма?' });
+    expect(restored).toHaveFocus();
+    expect(within(restored).getByText('ivanov@example.org')).toBeVisible();
+    trustedClick(within(restored).getByRole('button', { name: 'Создать черновик' }));
+    fromFrame(activeSession(instanceId, sessionB));
+    fromFrame(activeSession(instanceId, MAIL_SESSION));
+    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
+    expect(apiRequests(host)).toEqual([expect.objectContaining({ path: MAIL_PATH, mailDraftOnce: true })]);
+  });
+
+  it('cancel drops the held request without relaying it', async () => {
+    const { host, fromFrame, instanceId } = await setupReadySession();
+
+    submitMailPrompt(fromFrame, instanceId);
+    const panel = await screen.findByRole('region', { name: 'Подготовить черновик письма?' });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Отмена' }));
+
+    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
+    expect(apiRequests(host)).toHaveLength(0);
+  });
+
+  it('Escape while the panel is focused cancels the held request', async () => {
+    const { host, fromFrame, instanceId } = await setupReadySession();
+
+    submitMailPrompt(fromFrame, instanceId);
+    const panel = await screen.findByRole('region', { name: 'Подготовить черновик письма?' });
+    fireEvent.keyDown(panel, { key: 'Escape' });
+
+    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
+    expect(apiRequests(host)).toHaveLength(0);
+  });
+
+  it('moves focus into the panel on open and returns it to the frame after approval', async () => {
+    const { host, frame, fromFrame, instanceId } = await setupReadySession();
+
+    submitMailPrompt(fromFrame, instanceId);
+    const panel = await screen.findByRole('region', { name: 'Подготовить черновик письма?' });
+    expect(panel).toHaveFocus();
+
+    trustedClick(within(panel).getByRole('button', { name: 'Создать черновик' }));
+    expect(apiRequests(host)).toHaveLength(1);
+    expect(frame).toHaveFocus();
+  });
+
+  it('never holds a prompt when the grant profile lacks the mail draft flag', async () => {
+    assistantApi.post.mockResolvedValue({ data: assistantGrant });
+    const { host, fromFrame, instanceId } = await setupReadySession();
+
+    submitMailPrompt(fromFrame, instanceId);
+
+    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
+    const sent = apiRequests(host);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].mailDraftOnce).toBeUndefined();
   });
 });

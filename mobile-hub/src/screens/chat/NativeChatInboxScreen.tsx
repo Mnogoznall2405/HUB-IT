@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -25,30 +25,17 @@ import {
   DEFAULT_CHAT_FOLDER_KEY,
   buildFolderUnreadCounts,
   filterConversationsByFolder,
+  isRegularSidebarConversation,
   resolveFolderSwipeTarget,
 } from '../../chat/chatFolders';
-import {
-  countAiUnread,
-  filterAiConversations,
-  groupAiSidebarRowsByDate,
-  isAiConversation,
-  normalizeChatWorkspaceKey,
-  type ChatWorkspaceKey,
-} from '../../chat/chatAiWorkspace';
-import {
-  getChatActiveWorkspace,
-  setChatActiveWorkspace,
-} from '../../chat/chatActiveWorkspace';
+import { isAiConversation, type ChatWorkspaceKey } from '../../chat/chatAiWorkspace';
 import { filterConversationsByLocalQuery } from '../../chat/nativeChatLocalSearch';
-import { ChatRenameSheet } from '../../components/chat/ChatGroupEditSheets';
-import { AiConversationActionsSheet } from '../../components/chat/AiConversationActionsSheet';
 import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
 import { ChatConversationActionsSheet } from '../../components/chat/ChatConversationActionsSheet';
 import { SwipeableConversationRow } from '../../components/chat/SwipeableConversationRow';
 import { ChatFolderAssignSheet } from '../../components/chat/ChatFolderAssignSheet';
 import { ChatFolderManagerSheet } from '../../components/chat/ChatFolderManagerSheet';
 import { ChatFolderTabs } from '../../components/chat/ChatFolderTabs';
-import { ChatWorkspaceTabs } from '../../components/chat/ChatWorkspaceTabs';
 import { ChatConversationSkeleton } from '../../components/chat/ChatListSkeleton';
 import { FolderSwipeHost } from '../../components/chat/FolderSwipeHost';
 import { ChatConversationRow } from '../../components/chat/ChatConversationRow';
@@ -72,7 +59,8 @@ type InboxListRow =
 const FOLDER_PREVIEW_ROWS = 12;
 const noop = () => undefined;
 
-export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspace?: ChatWorkspaceKey } = {}) {
+// Legacy workspace=ai links return to chats too. Only an explicit tap opens the assistant.
+export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspaceKey } = {}) {
   useRenderTiming('inbox');
   const chatTokens = useChatTokens();
   const styles = useMemo(() => createStyles(chatTokens), [chatTokens]);
@@ -82,14 +70,13 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
   ownerRef.current = ownerId;
   const bottomInset = useNativeBottomNavInset();
   const mountedRef = useRef(true);
-  const [workspace, setWorkspace] = useState<ChatWorkspaceKey>(() => normalizeChatWorkspaceKey(requestedWorkspace));
 
   const folders = useInboxFolders({
     userId: ownerId,
     offlineMode,
     mountedRef,
     ownerRef,
-    workspace,
+    workspace: 'chats',
   });
   const {
     activeFolderKey,
@@ -147,7 +134,6 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
     offlineMode,
     mountedRef,
     ownerRef,
-    workspace,
     items,
     itemsRef,
     remoteSearchItemsRef,
@@ -163,22 +149,13 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
     searchItems,
     searchMessages,
     searching,
-    aiArchiveOpen,
-    setAiArchiveOpen,
     newChatOpen,
     setNewChatOpen,
     users,
-    bots,
-    aiActionConversation,
-    setAiActionConversation,
+    assistantStatus,
+    openAssistant,
     actionConversation,
     setActionConversation,
-    aiRenameConversation,
-    setAiRenameConversation,
-    aiBusy,
-    resetAiContext,
-    deleteAiConversation,
-    renameAiConversation,
     applyConversationSettings,
     goConversation,
     openConversation,
@@ -192,33 +169,6 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
     openNewChat,
     searchNewChatUsers,
   } = actions;
-
-  const applyWorkspace = useCallback((nextWorkspace: ChatWorkspaceKey) => {
-    setWorkspace(nextWorkspace);
-    if (nextWorkspace === 'ai') setAiArchiveOpen(false);
-    setFolderSwipeActive(false);
-  }, [setAiArchiveOpen, setFolderSwipeActive]);
-
-  const changeWorkspace = useCallback((nextWorkspace: ChatWorkspaceKey) => {
-    applyWorkspace(nextWorkspace);
-    void setChatActiveWorkspace(ownerRef.current, nextWorkspace).catch(() => undefined);
-  }, [applyWorkspace, ownerRef]);
-
-  // AI-4: стартовый раздел — requestedWorkspace (push/ссылка) > сохранённый per-user > 'chats'.
-  useEffect(() => {
-    if (requestedWorkspace) {
-      const requested = normalizeChatWorkspaceKey(requestedWorkspace);
-      applyWorkspace(requested);
-      void setChatActiveWorkspace(ownerId, requested).catch(() => undefined);
-      return undefined;
-    }
-    let cancelled = false;
-    void getChatActiveWorkspace(ownerId).then((saved) => {
-      if (cancelled || !mountedRef.current || ownerRef.current !== ownerId) return;
-      applyWorkspace(saved);
-    }).catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [applyWorkspace, mountedRef, ownerId, ownerRef, requestedWorkspace]);
 
   const leaveInbox = useCallback(() => {
     if (assignConversation) {
@@ -245,20 +195,12 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
     [conversationIdsByFolder, customFolders, items, systemUnreadCounts],
   );
 
-  const aiUnreadCount = useMemo(() => countAiUnread(items), [items]);
-
   const filtered = useMemo(() => {
-    if (workspace === 'ai') {
-      return filterAiConversations(items, { archived: aiArchiveOpen, query: search });
-    }
     const query = search.trim();
-    const source = query
-      ? (searchItems ?? filterConversationsByLocalQuery(items, query))
-      : items;
     const scoped = query
-      ? source
-      : filterConversationsByFolder(source, activeFolderKey, conversationIdsByFolder);
-    return [...scoped].sort((left, right) => {
+      ? (searchItems ?? filterConversationsByLocalQuery(items, query)).filter(isRegularSidebarConversation)
+      : filterConversationsByFolder(items, activeFolderKey, conversationIdsByFolder);
+    return scoped.sort((left, right) => {
       const leftPinned = left.is_pinned ? 1 : 0;
       const rightPinned = right.is_pinned ? 1 : 0;
       if (leftPinned !== rightPinned) return rightPinned - leftPinned;
@@ -268,21 +210,13 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
     });
   }, [
     activeFolderKey,
-    aiArchiveOpen,
     conversationIdsByFolder,
     items,
     search,
     searchItems,
-    workspace,
   ]);
 
   const listRows = useMemo<InboxListRow[]>(() => {
-    if (workspace === 'ai') {
-      return groupAiSidebarRowsByDate(filtered).flatMap((group) => ([
-        { key: `h-${group.key}`, type: 'header' as const, title: group.label },
-        ...group.items.map((item) => ({ key: `c-${item.id}`, type: 'conversation' as const, item })),
-      ]));
-    }
     if (!search.trim()) {
       return filtered.map((item) => ({ key: `c-${item.id}`, type: 'conversation', item }));
     }
@@ -292,8 +226,11 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
       filtered.forEach((item) => rows.push({ key: `c-${item.id}`, type: 'conversation', item }));
     }
     if (searchMessages.length) {
-      rows.push({ key: 'h-messages', type: 'header', title: 'Сообщения' });
-      searchMessages.forEach((item) => {
+      // Older search responses can omit conversation_kind.
+      const aiIds = new Set([...items, ...(searchItems ?? [])].filter(isAiConversation).map((item) => item.id));
+      const hits = searchMessages.filter((hit) => hit.conversation_kind !== 'ai' && !aiIds.has(hit.conversation_id));
+      if (hits.length) rows.push({ key: 'h-messages', type: 'header', title: 'Сообщения' });
+      hits.forEach((item) => {
         rows.push({
           key: `m-${item.conversation_id}-${item.message_id}`,
           type: 'message',
@@ -302,7 +239,7 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
       });
     }
     return rows;
-  }, [filtered, search, searchMessages, workspace]);
+  }, [filtered, items, search, searchItems, searchMessages]);
 
   const listContentStyle = useMemo(() => ({ paddingBottom: bottomInset }), [bottomInset]);
 
@@ -383,15 +320,15 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
     typingByConversation,
   ]);
 
-  const emptyLabel = workspace === 'ai'
-    ? (search.trim()
-      ? 'По вашему запросу AI-диалоги не найдены.'
-      : (aiArchiveOpen
-        ? 'В архиве пока нет AI-диалогов.'
-        : 'Нажмите «Новый AI-чат» и выберите помощника.'))
-    : (search.trim() || activeFolderKey !== DEFAULT_CHAT_FOLDER_KEY
-      ? 'По заданным условиям диалогов нет'
-      : 'Диалогов пока нет');
+  const assistantOpening = assistantStatus === 'opening';
+  const assistantMessage = offlineMode
+    ? 'Для открытия HUB Ассистента подключитесь к сети.'
+    : assistantStatus === 'denied' ? 'Нет доступа к HUB Ассистенту.'
+    : assistantStatus === 'error' ? 'Не удалось открыть HUB Ассистент. Повторите попытку.'
+    : '';
+  const emptyLabel = search.trim() || activeFolderKey !== DEFAULT_CHAT_FOLDER_KEY
+    ? 'По заданным условиям диалогов нет'
+    : 'Диалогов пока нет';
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
@@ -402,10 +339,8 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
           onPress={() => router.replace('/(shell)/dashboard')}
           accessibilityLabel="Вернуться в HUB-IT"
         />
-        <Pressable style={styles.headerTitleBlock} disabled={workspace !== 'chats'} accessibilityRole="button" accessibilityLabel={workspace === 'chats' ? 'Управление папками' : 'ИИ'} onPress={() => setFolderManagerOpen(true)}>
-          <Text style={styles.headerTitle} accessibilityRole="header">
-            {workspace === 'ai' ? (aiArchiveOpen ? 'ИИ · Архив' : 'ИИ') : 'Чат ▾'}
-          </Text>
+        <Pressable style={styles.headerTitleBlock} accessibilityRole="button" accessibilityLabel="Управление папками" onPress={() => setFolderManagerOpen(true)}>
+          <Text style={styles.headerTitle} accessibilityRole="header">Чат ▾</Text>
           <HubConnectionInline showHub />
         </Pressable>
 
@@ -414,48 +349,38 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
           icon="message-plus-outline"
           iconColor={chatTokens.composerActionBg}
           onPress={() => void openNewChat()}
-          accessibilityLabel={workspace === 'ai' ? 'Новый AI-чат' : 'Создать диалог'}
+          accessibilityLabel="Создать диалог"
         />
       </View>
 
-      <ChatWorkspaceTabs
-        workspace={workspace}
-        aiUnreadCount={aiUnreadCount}
-        onChange={changeWorkspace}
-      />
-
       <View style={styles.searchWrap}>
+        <Pressable
+          onPress={() => void openAssistant()}
+          disabled={offlineMode || assistantOpening}
+          style={({ pressed }) => [styles.retryButton, pressed && styles.pressed, offlineMode && styles.disabled]}
+          accessibilityRole="button"
+          accessibilityLabel="Открыть HUB Ассистент"
+          accessibilityState={{ disabled: offlineMode || assistantOpening, busy: assistantOpening }}
+        >
+          <Text style={styles.retryText}>{assistantOpening ? 'Открываем…' : 'HUB Ассистент'}</Text>
+        </Pressable>
+        {assistantMessage ? <Text accessibilityLiveRegion="polite" style={styles.stateText}>{assistantMessage}</Text> : null}
         <TextInput
           value={search}
           onChangeText={setSearch}
-          placeholder={workspace === 'ai' ? 'Поиск по AI-диалогам' : 'Поиск диалогов и сообщений'}
+          placeholder="Поиск диалогов и сообщений"
           placeholderTextColor={chatTokens.textSecondary}
           style={styles.search}
-          accessibilityLabel={workspace === 'ai' ? 'Поиск по AI-диалогам' : 'Поиск чатов'}
+          accessibilityLabel="Поиск чатов"
           returnKeyType="search"
         />
-        {workspace === 'ai' ? (
-          <Pressable
-            onPress={() => setAiArchiveOpen((current) => !current)}
-            style={[styles.unreadToggle, aiArchiveOpen && styles.unreadToggleActive]}
-            accessibilityRole="button"
-            accessibilityState={{ selected: aiArchiveOpen }}
-            accessibilityLabel="Архив ИИ"
-          >
-            <Text style={[styles.unreadToggleText, aiArchiveOpen && styles.unreadToggleTextActive]}>
-              Архив
-            </Text>
-          </Pressable>
-        ) : null}
       </View>
-      {workspace === 'chats' ? (
-          <ChatFolderTabs
-            activeFolderKey={activeFolderKey}
-            customFolders={customFolders}
-            unreadCounts={unreadCounts}
-            onFolderChange={changeFolder}
-          />
-      ) : null}
+      <ChatFolderTabs
+        activeFolderKey={activeFolderKey}
+        customFolders={customFolders}
+        unreadCounts={unreadCounts}
+        onFolderChange={changeFolder}
+      />
 
       {loading ? (
         <View style={[styles.center, { paddingBottom: bottomInset }]} accessibilityLiveRegion="polite">
@@ -475,7 +400,7 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
         </View>
       ) : (
         <FolderSwipeHost
-          enabled={workspace === 'chats' && !search.trim()}
+          enabled={!search.trim()}
           capture
           folderKey={activeFolderKey}
           hasPrev={Boolean(prevFolderKey)}
@@ -557,46 +482,10 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
           openFolderAssign(item);
         }}
       />
-      <AiConversationActionsSheet
-        conversation={aiActionConversation}
-        onClose={() => setAiActionConversation(null)}
-        onRename={(item) => {
-          setAiActionConversation(null);
-          setAiRenameConversation(item);
-        }}
-        onResetContext={(item) => {
-          setAiActionConversation(null);
-          resetAiContext(item);
-        }}
-        onDelete={(item) => {
-          setAiActionConversation(null);
-          deleteAiConversation(item);
-        }}
-      />
-      <ChatRenameSheet
-        visible={Boolean(aiRenameConversation)}
-        initialTitle={aiRenameConversation?.title || ''}
-        busy={aiBusy}
-        heading="Название диалога"
-        inputLabel="Новое название диалога"
-        onClose={() => setAiRenameConversation(null)}
-        onSave={(nextTitle) => void renameAiConversation(nextTitle)}
-      />
       <NewChatSheet
         visible={newChatOpen}
         users={users}
-        bots={bots}
-        variant={workspace === 'ai' ? 'ai' : 'chats'}
         onClose={() => setNewChatOpen(false)}
-        onGeneralAi={async () => {
-          try {
-            const conversation = await chatApi.createAiConversation();
-            setNewChatOpen(false);
-            goConversation(conversation.id, undefined, 'create');
-          } catch (cause) {
-            Alert.alert('Не удалось открыть AI-диалог', formatApiError(cause));
-          }
-        }}
         onDirect={async (userId) => {
           try {
             const conversation = await chatApi.createDirectConversation(userId);
@@ -614,15 +503,6 @@ export function NativeChatInboxScreen({ requestedWorkspace }: { requestedWorkspa
             goConversation(conversation.id, undefined, 'create');
           } catch (cause) {
             Alert.alert('Не удалось создать группу', formatApiError(cause));
-          }
-        }}
-        onBot={async (botId) => {
-          try {
-            const conversation = await chatApi.openAiBot(botId);
-            setNewChatOpen(false);
-            goConversation(conversation.id, undefined, 'create');
-          } catch (cause) {
-            Alert.alert('Не удалось открыть AI-диалог', formatApiError(cause));
           }
         }}
       />
@@ -656,17 +536,7 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     fontSize: 16,
     color: chatTokens.textPrimary,
   },
-  unreadToggle: {
-    alignSelf: 'flex-start',
-    minHeight: 44,
-    justifyContent: 'center',
-    paddingHorizontal: 10,
-    borderRadius: 12,
-    backgroundColor: chatTokens.sidebarSearchBg,
-  },
-  unreadToggleActive: { backgroundColor: chatTokens.composerActionBg },
-  unreadToggleText: { color: chatTokens.textSecondary, fontSize: 13, fontWeight: '600' },
-  unreadToggleTextActive: { color: '#fff' },
+  disabled: { opacity: 0.55 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   errorTitle: { color: chatTokens.textPrimary, fontSize: 18, fontWeight: '700', textAlign: 'center' },
   stateText: { color: chatTokens.textSecondary, fontSize: 14, lineHeight: 20, textAlign: 'center' },

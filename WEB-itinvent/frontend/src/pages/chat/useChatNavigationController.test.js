@@ -113,7 +113,7 @@ describe('useChatNavigationController', () => {
       { promote: true },
     );
     expect(setActiveConversationId).toHaveBeenCalledWith('conv-ai-2');
-    expect(focusComposer).toHaveBeenCalled();
+    expect(focusComposer).not.toHaveBeenCalled();
   });
 
   it('creates a separate bot conversation only from the explicit create action', async () => {

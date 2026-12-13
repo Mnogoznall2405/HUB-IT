@@ -645,6 +645,90 @@ describe('ChatBubble', () => {
     expect(onOpenMessageMenu).not.toHaveBeenCalled();
   });
 
+  it('renders the pinned saved document name, size and digest prefix in a mail card', () => {
+    const sha = 'ab12cd34ef56' + '0'.repeat(52);
+    renderWithTheme(
+      <ChatBubble
+        conversationKind="ai"
+        compactMobile
+        message={{
+          id: 'msg-action-mail-pinned',
+          kind: 'text',
+          body: 'Mail draft',
+          is_own: false,
+          action_card: {
+            id: 'action-mail-pinned',
+            action_type: 'office.mail.send',
+            status: 'pending',
+            preview: {
+              title: 'Отправка письма',
+              mail: {
+                to: ['ivanov@example.com'],
+                subject: 'Subject',
+                body_preview: 'Body preview',
+                attachment_count: 1,
+                saved_document: { file_name: 'report.docx', size: 1536, sha256: sha },
+              },
+            },
+          },
+        }}
+        navigate={vi.fn()}
+        theme={theme}
+        ui={ui}
+        onOpenReads={vi.fn()}
+        onOpenAttachmentPreview={vi.fn()}
+        onReplyMessage={vi.fn()}
+        onConfirmAction={vi.fn()}
+        onCancelAction={vi.fn()}
+      />,
+    );
+
+    const pinned = screen.getByLabelText('Закреплённый документ');
+    expect(pinned.textContent).toContain('report.docx');
+    expect(pinned.textContent).toContain('1.5 КБ');
+    expect(pinned.textContent).toContain('SHA-256: ab12cd34ef56');
+  });
+
+  it('renders target and pinned document for a pinned chat message card', () => {
+    const sha = 'ff00aa11bb22' + '0'.repeat(52);
+    renderWithTheme(
+      <ChatBubble
+        conversationKind="ai"
+        compactMobile
+        message={{
+          id: 'msg-action-chat-pinned',
+          kind: 'text',
+          body: 'Chat draft',
+          is_own: false,
+          action_card: {
+            id: 'action-chat-pinned',
+            action_type: 'chat.message.send',
+            status: 'pending',
+            preview: {
+              title: 'Отправка сообщения',
+              target: { label: 'Identical Group', conversation_id: 'conv-target-1' },
+              text_preview: 'Документ по запросу.',
+              saved_document: { file_name: 'report.docx', size: 1536, sha256: sha },
+            },
+          },
+        }}
+        navigate={vi.fn()}
+        theme={theme}
+        ui={ui}
+        onOpenReads={vi.fn()}
+        onOpenAttachmentPreview={vi.fn()}
+        onReplyMessage={vi.fn()}
+        onConfirmAction={vi.fn()}
+        onCancelAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Куда: Identical Group')).toBeInTheDocument();
+    const pinned = screen.getByLabelText('Закреплённый документ');
+    expect(pinned.textContent).toContain('report.docx');
+    expect(pinned.textContent).toContain('SHA-256: ff00aa11bb22');
+  });
+
   it('offers all supported document formats in a report format choice card', () => {
     renderWithTheme(
       <ChatBubble

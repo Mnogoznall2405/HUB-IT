@@ -174,14 +174,20 @@ def test_me_files_search_uses_own_user_id(monkeypatch):
 
 
 def test_me_files_attach_checks_owner_and_size(monkeypatch):
-    def fake_download(*, file_id, user_id):
+    captured = {}
+
+    def fake_download(*, file_id, user_id, owner_only=False):
+        captured["owner_only"] = owner_only
         if file_id != "f1" or user_id != 7:
             raise my_files_module.MyFilesNotFoundError("File not found")
-        return SimpleNamespace(file_name="Отчёт.xlsx", download_size_bytes=2048, media_type="application/x", path=None, mode="stored")
+        return SimpleNamespace(file_id="f1", blob_id="blob-1", file_name="Отчёт.xlsx", download_size_bytes=2048, media_type="application/x", path=None, mode="stored")
 
     monkeypatch.setattr(my_files_module.my_files_service, "get_download", fake_download)
     ok = self_service.MyFilesAttachTool().execute(context=_ctx(), args=self_service.MyFilesAttachArgs(file_id="f1"))
     assert ok.ok is True and ok.data["delivery"] == "attached_after_answer"
+    assert captured["owner_only"] is True
+    assert ok.data["blob_id"] == "blob-1"
+    assert ok.data["file_id"] == "f1"
     foreign = self_service.MyFilesAttachTool().execute(context=_ctx(user_id=8), args=self_service.MyFilesAttachArgs(file_id="f1"))
     assert foreign.ok is False
     monkeypatch.setattr(self_service, "MY_FILES_ATTACH_MAX_BYTES", 1024)
@@ -190,13 +196,117 @@ def test_me_files_attach_checks_owner_and_size(monkeypatch):
 
 
 def test_extract_my_file_deliveries():
+    rev_a = {"file_id": "a", "blob_id": "blob-a", "file_name": "a.xlsx"}
+    rev_a2 = {"file_id": "a", "blob_id": "blob-a2", "file_name": "a.xlsx"}
     traces = [
-        {"tool_id": "me.files.attach", "status": "ok", "args": {"file_id": "a"}},
-        {"tool_id": "me.files.attach", "status": "ok", "args": {"file_id": "a"}},
-        {"tool_id": "me.files.attach", "status": "error", "args": {"file_id": "b"}},
+        {"tool_id": "me.files.attach", "status": "ok", "args": {"file_id": "a"}, "my_file_revision": rev_a},
+        {"tool_id": "me.files.attach", "status": "ok", "args": {"file_id": "a"}, "my_file_revision": rev_a2},
+        {"tool_id": "me.files.attach", "status": "error", "args": {"file_id": "b"}, "my_file_revision": {"file_id": "b", "blob_id": "blob-b", "file_name": "b.txt"}},
+        {"tool_id": "me.files.attach", "status": "ok", "args": {"file_id": "args-only"}},
+        {"tool_id": "me.files.attach", "status": "ok", "args": {"file_id": "c"}, "my_file_revision": {"file_id": "c", "blob_id": "", "file_name": "c.txt"}},
         {"tool_id": "me.files.search", "status": "ok", "args": {"query": "x"}},
     ]
-    assert service_module._extract_my_file_deliveries(traces) == ["a"]
+    # First-seen revision of "a" wins; the args-only trace and the incomplete/error/foreign traces are ignored.
+    assert service_module._extract_my_file_deliveries(traces) == [rev_a]
+
+
+def _make_sender():
+    calls = {"enqueue": []}
+    sender = SimpleNamespace(
+        _enqueue_message_side_effects_after_send=lambda **kw: calls["enqueue"].append(kw),
+    )
+    return sender, calls
+
+
+def test_send_my_file_deliveries_skips_revised_file(monkeypatch, tmp_path):
+    """A file replaced after tool selection must not be delivered at all (no silent substitution)."""
+    payload = SimpleNamespace(
+        file_id="f1",
+        blob_id="blob-new",
+        file_name="report.xlsx",
+        media_type="application/x",
+        download_size_bytes=5,
+        path=tmp_path / "f1.bin",
+        mode="stored",
+    )
+    seen = {}
+
+    def fake_load(*, file_id, user_id):
+        seen["user_id"] = user_id
+        return payload
+
+    monkeypatch.setattr(self_service, "load_my_file_for_delivery", fake_load)
+
+    def fail_read(*args, **kwargs):
+        raise AssertionError("revised content must never be read")
+
+    monkeypatch.setattr(my_files_module.my_files_service, "read_bounded_download", fail_read)
+    send_calls = []
+    monkeypatch.setattr(
+        service_module.chat_service,
+        "send_files",
+        lambda **kw: send_calls.append(kw) or {"id": "m1"},
+    )
+    sender, calls = _make_sender()
+    refs = [{"file_id": "f1", "blob_id": "blob-old", "file_name": "report.xlsx"}]
+    delivered = service_module.AiChatService._send_my_file_deliveries(
+        sender,
+        bot_user_id=1,
+        conversation_id="conv-1",
+        owner_user_id=7,
+        file_refs=refs,
+    )
+    assert delivered == []
+    assert send_calls == []
+    assert calls["enqueue"] == []
+    assert seen["user_id"] == 7  # owner identity re-checked on re-fetch
+
+
+def test_send_my_file_deliveries_sends_exact_pinned_revision_once(monkeypatch, tmp_path):
+    content = b"pinned-revision-bytes"
+    stored = tmp_path / "blob.bin"
+    stored.write_bytes(content)
+    payload = SimpleNamespace(
+        file_id="f1",
+        blob_id="blob-1",
+        file_name="report.xlsx",
+        media_type="application/vnd.ms-excel",
+        download_size_bytes=len(content),
+        path=stored,
+        mode="stored",
+    )
+    load_calls = []
+
+    def fake_load(*, file_id, user_id):
+        load_calls.append({"file_id": file_id, "user_id": user_id})
+        return payload
+
+    monkeypatch.setattr(self_service, "load_my_file_for_delivery", fake_load)
+    # Real bounded reader on the tmp_path file: bytes must round-trip exactly.
+    send_calls = []
+
+    def fake_send_files(**kw):
+        uploads = kw.get("uploads") or []
+        bodies = [u.file.read() for u in uploads]
+        send_calls.append({"kw": kw, "bodies": bodies})
+        return {"id": "m1"}
+
+    monkeypatch.setattr(service_module.chat_service, "send_files", fake_send_files)
+    sender, calls = _make_sender()
+    refs = [{"file_id": "f1", "blob_id": "blob-1", "file_name": "report.xlsx"}]
+    delivered = service_module.AiChatService._send_my_file_deliveries(
+        sender,
+        bot_user_id=1,
+        conversation_id="conv-1",
+        owner_user_id=7,
+        file_refs=refs,
+    )
+    assert len(delivered) == 1
+    assert delivered[0]["file_id"] == "f1"
+    assert len(send_calls) == 1
+    assert send_calls[0]["bodies"] == [content]
+    assert load_calls == [{"file_id": "f1", "user_id": 7}]
+    assert len(calls["enqueue"]) == 1
 
 
 # ---------- IT reports ----------

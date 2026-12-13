@@ -44,6 +44,8 @@ jest.mock('../../api/chatApi', () => ({
   createGroupConversation: jest.fn(),
   openAiBot: jest.fn(),
   createAiConversation: jest.fn(),
+  confirmAiAction: jest.fn(),
+  cancelAiAction: jest.fn(),
   renameAiConversation: jest.fn(),
   deleteAiConversation: jest.fn(),
   resetAiConversationContext: jest.fn(),
@@ -233,7 +235,10 @@ describe('native Chat screens', () => {
       folder_unread_counts: { personal: 2, groups: 0, tasks: 0, archived: 0 },
     });
     mockedChatApi.getChatUsers.mockResolvedValue([]);
-    mockedChatApi.getAiBots.mockResolvedValue([{ id: 'bot-1', name: 'Складской бот' }]);
+    mockedChatApi.getAiBots.mockResolvedValue([
+      { id: 'bot-1', name: 'HUB Ассистент', slug: 'other' },
+      { id: 'bot-2', name: 'Корпоративный помощник', slug: 'corp-assistant', conversation_id: 'old-id' },
+    ]);
     mockedChatApi.createDirectConversation.mockResolvedValue({
       id: 'conversation-direct-new',
       kind: 'direct',
@@ -243,11 +248,6 @@ describe('native Chat screens', () => {
       id: 'conversation-group-new',
       kind: 'group',
       title: 'Проект Альфа',
-    });
-    mockedChatApi.createAiConversation.mockResolvedValue({
-      id: 'ai-general',
-      kind: 'ai',
-      title: 'Новый чат',
     });
     mockedChatApi.renameAiConversation.mockResolvedValue({
       id: 'ai-today',
@@ -261,7 +261,7 @@ describe('native Chat screens', () => {
     mockedChatApi.openAiBot.mockResolvedValue({
       id: 'ai-bot',
       kind: 'ai',
-      title: 'Складской бот',
+      title: 'HUB Ассистент',
     });
     mockedChatApi.searchMessagesGlobal.mockResolvedValue([]);
     mockedChatApi.setPinnedMessage.mockResolvedValue({
@@ -562,11 +562,10 @@ describe('native Chat screens', () => {
     });
   });
 
-  it('creates a direct chat even when the optional AI bot catalog is unavailable', async () => {
+  it('creates a direct chat without loading the AI bot catalog', async () => {
     mockedChatApi.getChatUsers.mockResolvedValueOnce([
       { id: 7, username: 'petrov', full_name: 'Иван Петров' },
     ]);
-    mockedChatApi.getAiBots.mockRejectedValueOnce(new Error('AI catalog unavailable'));
     const view = await render(<NativeChatInboxScreen />);
 
     await waitFor(() => expect(view.getByLabelText('Создать диалог')).toBeTruthy());
@@ -575,6 +574,7 @@ describe('native Chat screens', () => {
     await fireEvent.press(view.getByLabelText('Открыть диалог с Иван Петров'));
 
     await waitFor(() => expect(mockedChatApi.createDirectConversation).toHaveBeenCalledWith(7));
+    expect(mockedChatApi.getAiBots).not.toHaveBeenCalled();
     expect(router.push).toHaveBeenCalledWith({
       pathname: '/(shell)/chat/[conversationId]',
       params: { conversationId: 'conversation-direct-new' },
@@ -1833,12 +1833,17 @@ describe('native Chat screens', () => {
   });
 
   it('forwards a message to a selected conversation', async () => {
+    mockedChatApi.listAllConversations.mockResolvedValueOnce([
+      { id: 'conversation-1', kind: 'direct', title: 'Мария Иванова' },
+      { id: 'ai-old', kind: 'ai', title: 'Старый бот' },
+    ]);
     const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
 
     await waitFor(() => expect(view.getByText('Первое сообщение')).toBeTruthy());
     await openMessageActions(view, 'Первое сообщение', 'Переслать');
     await fireEvent.press(view.getByLabelText('Переслать'));
     await waitFor(() => expect(view.getByLabelText('Переслать в Мария Иванова')).toBeTruthy());
+    expect(view.queryByLabelText('Переслать в Старый бот')).toBeNull();
     await fireEvent.press(view.getByLabelText('Переслать в Мария Иванова'));
 
     await waitFor(() => expect(mockedChatApi.forwardMessage).toHaveBeenCalledWith(
@@ -2195,11 +2200,11 @@ describe('native Chat screens', () => {
     expect(view.getByLabelText(/Папка Задачи/)).toBeTruthy();
     expect(view.getByLabelText(/Папка Работа/)).toBeTruthy();
     expect(view.getByLabelText(/Папка Архив/)).toBeTruthy();
-    expect(view.getByLabelText('Чаты')).toBeTruthy();
-    expect(view.getByLabelText('ИИ')).toBeTruthy();
+    expect(view.queryByRole('tab', { name: /ИИ/ })).toBeNull();
+    expect(view.getByRole('button', { name: 'Открыть HUB Ассистент' })).toBeTruthy();
   });
 
-  it('moves AI conversations into the dedicated ИИ workspace', async () => {
+  it('keeps old AI threads out of the inbox and opens a regular chat directly', async () => {
     mockedChatApi.getConversationPage.mockResolvedValue({
       items: [
         {
@@ -2211,7 +2216,7 @@ describe('native Chat screens', () => {
         {
           id: 'ai-today',
           kind: 'ai',
-          title: 'HUB Ассистент',
+          title: 'Старый диалог',
           last_message_preview: '**Готово**',
           last_message_at: new Date().toISOString(),
           unread_count: 1,
@@ -2222,19 +2227,133 @@ describe('native Chat screens', () => {
     });
     const view = await render(<NativeChatInboxScreen />);
     await waitFor(() => expect(view.getByText('Мария Иванова')).toBeTruthy());
-    expect(view.queryByText('HUB Ассистент')).toBeNull();
+    expect(view.queryByText('Старый диалог')).toBeNull();
+    expect(view.queryByLabelText('Архив ИИ')).toBeNull();
+    await fireEvent.press(view.getByText('Мария Иванова'));
+    expect(router.push).toHaveBeenCalledWith({
+      pathname: '/(shell)/chat/[conversationId]',
+      params: { conversationId: 'conversation-1' },
+    });
 
-    await fireEvent.press(view.getByRole('tab', { name: /ИИ/ }));
-    await waitFor(() => expect(view.getByText('HUB Ассистент')).toBeTruthy());
-    expect(view.getByText('Сегодня')).toBeTruthy();
-    expect(view.getByText('Готово')).toBeTruthy();
-    expect(view.queryByLabelText(/Папка Личные/)).toBeNull();
-    expect(view.getByLabelText('Новый AI-чат')).toBeTruthy();
+    expect(mockedChatApi.openAiBot).not.toHaveBeenCalled();
+    expect(mockedChatApi.createAiConversation).not.toHaveBeenCalled();
+  });
 
-    await fireEvent.press(view.getByLabelText('Новый AI-чат'));
-    await waitFor(() => expect(view.getByText('Новый AI-чат')).toBeTruthy());
+  it('opens the server-selected corp-assistant thread from chats and returns without reopening', async () => {
+    const view = await render(<NativeChatInboxScreen />);
+    expect(view.queryByLabelText('Выбрать бота')).toBeNull();
     await fireEvent.press(view.getByLabelText('Открыть HUB Ассистент'));
-    await waitFor(() => expect(mockedChatApi.createAiConversation).toHaveBeenCalled());
+    expect(mockedChatApi.openAiBot).toHaveBeenCalledTimes(1);
+    expect(mockedChatApi.openAiBot).toHaveBeenCalledWith('bot-2');
+    expect(mockedChatApi.createAiConversation).not.toHaveBeenCalled();
+    expect(router.push).toHaveBeenCalledWith({
+      pathname: '/(shell)/chat/[conversationId]',
+      params: { conversationId: 'ai-bot' },
+    });
+
+    const inboxEffects = [...mockFocusEffects];
+    await act(async () => blurFocusEffects(inboxEffects));
+    mockedChatApi.getConversation.mockResolvedValue({ id: 'ai-bot', kind: 'ai', title: 'HUB Ассистент' });
+    mockedChatApi.getAiBots.mockResolvedValue([{ id: 'bot-2', name: 'HUB', slug: 'corp-assistant', conversation_ids: ['ai-bot'] }]);
+    const thread = await render(<NativeChatThreadScreen conversationId="ai-bot" />);
+    await fireEvent.changeText(await thread.findByLabelText('Текст сообщения'), 'Привет');
+    await fireEvent.press(thread.getByLabelText('Отправить сообщение'));
+    await waitFor(() => expect(mockedChatApi.sendTextMessage).toHaveBeenCalledWith('ai-bot', 'Привет', expect.anything()));
+    await fireEvent.press(thread.getByLabelText('Назад к чатам'));
+    expect(router.back).toHaveBeenCalledTimes(1);
+    await thread.unmount();
+    await act(async () => restoreFocusEffects(inboxEffects));
+    expect(await view.findByText('Мария Иванова')).toBeTruthy();
+    expect(view.getByLabelText('Открыть HUB Ассистент')).toBeEnabled();
+    expect(mockedChatApi.openAiBot).toHaveBeenCalledTimes(1);
+    expect(router.push).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not substitute a bot with a matching name or id when corp-assistant is absent', async () => {
+    mockedChatApi.getAiBots.mockResolvedValueOnce([
+      { id: 'corp-assistant', name: 'HUB Ассистент' },
+      { id: 'other', name: 'HUB Ассистент', slug: 'corp-assistant-test' },
+    ]);
+    const view = await render(<NativeChatInboxScreen requestedWorkspace="ai" />);
+    await fireEvent.press(view.getByLabelText('Открыть HUB Ассистент'));
+    expect(await view.findByText('Нет доступа к HUB Ассистенту.')).toBeTruthy();
+    expect(mockedChatApi.openAiBot).not.toHaveBeenCalled();
+    expect(mockedChatApi.createAiConversation).not.toHaveBeenCalled();
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it('reports revoked access on open and allows retry without falling back to general AI', async () => {
+    mockedChatApi.openAiBot.mockRejectedValueOnce({ response: { status: 403 } });
+    const view = await render(<NativeChatInboxScreen requestedWorkspace="ai" />);
+    await fireEvent.press(view.getByLabelText('Открыть HUB Ассистент'));
+    expect(await view.findByText('Нет доступа к HUB Ассистенту.')).toBeTruthy();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(mockedChatApi.createAiConversation).not.toHaveBeenCalled();
+    mockedChatApi.getAiBots.mockResolvedValueOnce([{ id: 'fresh', name: 'HUB', slug: 'corp-assistant' }]);
+    await fireEvent.press(view.getByLabelText('Открыть HUB Ассистент'));
+    expect(mockedChatApi.openAiBot).toHaveBeenLastCalledWith('fresh');
+    expect(view.queryByText('Нет доступа к HUB Ассистенту.')).toBeNull();
+    expect(router.push).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a failed assistant lookup from the same button', async () => {
+    mockedChatApi.getAiBots.mockRejectedValueOnce(new Error('offline'));
+    const view = await render(<NativeChatInboxScreen />);
+    await fireEvent.press(view.getByLabelText('Открыть HUB Ассистент'));
+    expect(await view.findByText('Не удалось открыть HUB Ассистент. Повторите попытку.')).toBeTruthy();
+    expect(router.push).not.toHaveBeenCalled();
+    await fireEvent.press(view.getByLabelText('Открыть HUB Ассистент'));
+    expect(mockedChatApi.openAiBot).toHaveBeenCalledWith('bot-2');
+    expect(router.push).toHaveBeenCalledTimes(1);
+    expect(view.queryByText(/Не удалось открыть HUB Ассистент/)).toBeNull();
+  });
+
+  it('ignores repeated assistant taps and a late bot list after leaving the inbox', async () => {
+    let finish!: (bots: Awaited<ReturnType<typeof chatApi.getAiBots>>) => void;
+    mockedChatApi.getAiBots.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const view = await render(<NativeChatInboxScreen requestedWorkspace="ai" />);
+    await fireEvent.press(view.getByLabelText('Открыть HUB Ассистент'));
+    await fireEvent.press(view.getByLabelText('Открыть HUB Ассистент'));
+    expect(mockedChatApi.getAiBots).toHaveBeenCalledTimes(1);
+    expect(view.getByText('Открываем…')).toBeTruthy();
+    await act(async () => blurFocusEffects([...mockFocusEffects]));
+    await act(async () => { finish([{ id: 'bot-2', name: 'HUB', slug: 'corp-assistant' }]); });
+    expect(mockedChatApi.openAiBot).not.toHaveBeenCalled();
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it.each(['Подтвердить', 'Отмена'])('allows %s on a linked action in a read-only AI thread without a catalog bot', async (label) => {
+    mockedChatApi.getAiBots.mockResolvedValue([]);
+    mockedChatApi.getConversation.mockResolvedValue({ id: 'ai-today', kind: 'ai', title: 'HUB Ассистент' });
+    mockedChatApi.getThreadBootstrap.mockResolvedValueOnce({
+      initial_anchor_mode: 'message',
+      initial_anchor_message_id: 'message-action',
+      items: [{
+        id: 'message-action',
+        conversation_id: 'ai-today',
+        sender_user_id: 2,
+        body_text: 'Требуется подтверждение',
+        action_card: { id: 'action-1', status: 'pending' },
+      }],
+      has_more: false,
+      has_older: false,
+      has_newer: false,
+      cursor_invalid: false,
+      older_cursor_message_id: null,
+      newer_cursor_message_id: null,
+      viewer_last_read_message_id: null,
+      viewer_last_read_at: null,
+    });
+    const view = await render(<NativeChatThreadScreen conversationId="ai-today" messageId="message-action" />);
+    expect(await view.findByText('Этот диалог доступен только для просмотра.')).toBeTruthy();
+    expect(mockedChatApi.getThreadBootstrap).toHaveBeenCalledWith(
+      'ai-today', expect.objectContaining({ focusMessageId: 'message-action' }),
+    );
+    expect(view.queryByLabelText('Текст сообщения')).toBeNull();
+    await fireEvent.press(await view.findByLabelText(label), { stopPropagation: jest.fn() });
+    const confirm = label === 'Подтвердить';
+    expect(confirm ? mockedChatApi.confirmAiAction : mockedChatApi.cancelAiAction).toHaveBeenCalledWith('action-1');
+    expect(confirm ? mockedChatApi.cancelAiAction : mockedChatApi.confirmAiAction).not.toHaveBeenCalled();
   });
 
   it('renders markdown message bodies in the native thread', async () => {
@@ -3161,32 +3280,28 @@ describe('native Chat screens', () => {
     expect(view.getByTestId('chat-media-modal')).toBeTruthy();
   });
 
-  it('renames an AI conversation from the ИИ workspace', async () => {
-    mockedChatApi.getConversationPage.mockResolvedValue({
-      items: [{
-        id: 'ai-today',
-        kind: 'ai',
-        title: 'HUB Ассистент',
-        last_message_preview: 'Готово',
-        last_message_at: new Date().toISOString(),
-      }],
-      has_more: false,
-      next_cursor: null,
-    });
-    const view = await render(<NativeChatInboxScreen />);
-    await fireEvent.press(view.getByRole('tab', { name: /ИИ/ }));
-    await waitFor(() => expect(view.getByText('HUB Ассистент')).toBeTruthy());
-    await fireEvent.press(view.getByLabelText('Действия диалога HUB Ассистент'));
-    await waitFor(() => expect(view.getByLabelText('Переименовать')).toBeTruthy());
-    await fireEvent.press(view.getByLabelText('Переименовать'));
-    await waitFor(() => expect(view.getByLabelText('Новое название диалога')).toBeTruthy());
-    await fireEvent.changeText(view.getByLabelText('Новое название диалога'), 'Склад');
-    await fireEvent.press(view.getByLabelText('Сохранить'));
-    await waitFor(() => expect(mockedChatApi.renameAiConversation).toHaveBeenCalledWith('ai-today', 'Склад'));
+  it('never enables sending in a linked conversation of another bot, including during lookup', async () => {
+    let resolveThread!: (conversation: Awaited<ReturnType<typeof chatApi.getConversation>>) => void;
+    let resolveBots!: (bots: Awaited<ReturnType<typeof chatApi.getAiBots>>) => void;
+    mockedChatApi.getConversation.mockReturnValueOnce(new Promise((resolve) => { resolveThread = resolve; }));
+    mockedChatApi.getAiBots.mockReturnValueOnce(new Promise((resolve) => { resolveBots = resolve; }));
+    const view = await render(<NativeChatThreadScreen conversationId="ai-old" messageId="message-search" />);
+    expect(await view.findByText('Найденное сообщение')).toBeTruthy();
+    expect(view.queryByLabelText('Текст сообщения')).toBeNull();
+    await act(async () => resolveThread({ id: 'ai-old', kind: 'ai', title: 'HUB Ассистент' }));
+    expect(view.queryByLabelText('Текст сообщения')).toBeNull();
+    await act(async () => resolveBots([
+      { id: 'other', name: 'HUB Ассистент', slug: 'other', conversation_ids: ['ai-old'] },
+      { id: 'bot-2', name: 'HUB', slug: 'corp-assistant', conversation_id: 'ai-bot' },
+    ]));
+    expect(await view.findByText('Этот диалог доступен только для просмотра.')).toBeTruthy();
+    expect(view.queryByLabelText('Текст сообщения')).toBeNull();
+    expect(mockedChatApi.openAiBot).not.toHaveBeenCalled();
   });
 
   it('blocks a revoked agent composer and preserves its draft when access returns', async () => {
-    mockedChatApi.getConversation.mockResolvedValue({ id: 'ai-today', kind: 'ai', title: 'OpenCode' });
+    mockedChatApi.getConversation.mockResolvedValue({ id: 'ai-today', kind: 'ai', title: 'HUB Ассистент' });
+    mockedChatApi.getAiBots.mockResolvedValue([{ id: 'bot-2', name: 'HUB', slug: 'corp-assistant', conversation_id: 'ai-today' }]);
     const view = await render(<NativeChatThreadScreen conversationId="ai-today" />);
     await fireEvent.changeText(await view.findByLabelText('Текст сообщения'), 'Keep my draft');
     mockedChatApi.getAiConversationAccess.mockResolvedValue({ can_use: false });

@@ -68,6 +68,8 @@ export default function useChatActiveConversationLifecycleEffects({
   messagesLength,
   messagesLoading,
   navigate,
+  notifyInfo,
+  onEmbeddedMessageReveal,
   requestedConversationId,
   requestedMessageId,
   requestedMessageRevealKeyRef,
@@ -126,14 +128,22 @@ export default function useChatActiveConversationLifecycleEffects({
     const revealMessage = revealMessageRef.current;
     if (typeof revealMessage !== 'function') return undefined;
 
-    void revealMessage(requestedMessageId).then((found) => {
-      if (cancelled || !found) return;
+    const finishReveal = (found) => {
+      if (cancelled) return;
+      if (!syncMessageInUrl) {
+        onEmbeddedMessageReveal?.(requestedMessageId, found);
+        if (!found) return;
+      }
       requestedMessageRevealKeyRef.current = revealPlan.revealKey;
       if (!syncMessageInUrl) return;
       const nextSearch = buildMessageSearchParamAfterReveal(locationSearch, requestedMessageId);
       if (nextSearch === null) return;
+      if (!found) notifyInfo?.('Не удалось найти сообщение по ссылке.');
       navigate({ pathname: '/chat', search: nextSearch }, { replace: true });
-    }).catch(() => {});
+    };
+    void revealMessage(requestedMessageId).then(finishReveal, () => {
+      if (onEmbeddedMessageReveal) finishReveal(false);
+    });
 
     return () => {
       cancelled = true;
@@ -144,6 +154,8 @@ export default function useChatActiveConversationLifecycleEffects({
     messagesLength,
     messagesLoading,
     navigate,
+    notifyInfo,
+    onEmbeddedMessageReveal,
     requestedConversationId,
     requestedMessageId,
     requestedMessageRevealKeyRef,

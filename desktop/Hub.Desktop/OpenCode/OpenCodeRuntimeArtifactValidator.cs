@@ -11,7 +11,11 @@ public sealed record OpenCodeRuntimeArtifactSet(
     string PipeShimJs,
     string? KitId = null,
     string? OcrModelManifestSha256 = null,
-    IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? OcrTreePins = null);
+    IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? OcrTreePins = null)
+{
+    internal string? DownloadManifestPath { get; init; }
+    internal string? SeparateOcrRoot { get; init; }
+}
 
 public sealed record OpenCodeRuntimeArtifactManifestEntry(string RelativePath, long SizeBytes, string Sha256);
 
@@ -22,6 +26,9 @@ public sealed record OpenCodeRuntimeArtifactManifestEntry(string RelativePath, l
 public static class OpenCodeRuntimeArtifactValidator
 {
     public static OpenCodeRuntimeArtifactSet Validate(string runtimeRoot, string manifestPath)
+        => Validate(runtimeRoot, manifestPath, false);
+
+    internal static OpenCodeRuntimeArtifactSet Validate(string runtimeRoot, string manifestPath, bool separateOcr)
     {
         DesktopPerfBench.Mark("opencode_bind_validate_start");
         if (string.IsNullOrWhiteSpace(runtimeRoot) || !Path.IsPathFullyQualified(runtimeRoot))
@@ -47,7 +54,14 @@ public static class OpenCodeRuntimeArtifactValidator
         }
 
         var expectedFiles = ReadManifest(manifestPath);
-        ValidateRuntimeTree(fullRuntimeRoot, expectedFiles);
+        if (separateOcr)
+        {
+            ValidateComponent(fullRuntimeRoot, expectedFiles, ocr: false);
+        }
+        else
+        {
+            ValidateRuntimeTree(fullRuntimeRoot, expectedFiles);
+        }
         var bunExe = Path.Combine(fullRuntimeRoot, "bun.exe");
         var pipeShim = Path.Combine(fullRuntimeRoot, "pipe-shim.js");
         if (!expectedFiles.ContainsKey("bun.exe") || !expectedFiles.ContainsKey("pipe-shim.js"))
@@ -238,7 +252,8 @@ public static class OpenCodeRuntimeArtifactValidator
         var immediate = new List<(string Path, OpenCodeRuntimeArtifactManifestEntry Expected)>(pendingValidation.Count);
         foreach (var item in pendingValidation)
         {
-            if (item.Expected.RelativePath.StartsWith("ocr/", StringComparison.Ordinal))
+            if (item.Expected.RelativePath.StartsWith("ocr/", StringComparison.Ordinal) &&
+                !item.Expected.RelativePath.Equals("ocr/MANIFEST.json", StringComparison.OrdinalIgnoreCase))
             {
                 var info = new FileInfo(item.Path);
                 if (info.Length != item.Expected.SizeBytes)
@@ -253,6 +268,19 @@ public static class OpenCodeRuntimeArtifactValidator
         }
 
         ValidateFileContents(immediate);
+    }
+
+    internal static void ValidateDownloadedSessionCopy(string runtimeRoot, string manifestPath)
+        => ValidateComponent(runtimeRoot, ReadManifest(manifestPath), ocr: false);
+
+    internal static void ValidateComponent(string runtimeRoot,
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry> entries, bool ocr)
+    {
+        var expected = entries
+            .Where(pair => pair.Key.StartsWith("ocr/", StringComparison.OrdinalIgnoreCase) == ocr)
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        if (expected.Count == 0) throw new InvalidOperationException("Missing component in OpenCode artifact manifest.");
+        ValidateRuntimeTree(runtimeRoot, expected);
     }
 
     /// <summary>
@@ -313,11 +341,32 @@ public static class OpenCodeRuntimeArtifactValidator
         }
 
         using var stream = File.OpenRead(path);
-        var actualHash = Convert.ToHexString(SHA256.HashData(stream));
+        var actualHash = Convert.ToHexString(HashFile(stream, expected.SizeBytes));
         if (!string.Equals(actualHash, expected.Sha256, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException($"OpenCode artifact SHA256 mismatch for {path}: expected {expected.Sha256}, got {actualHash}.");
         }
+    }
+
+    private static byte[] HashFile(Stream stream, long sizeBytes)
+    {
+        // SHA256.HashData(Stream) reads 4 KiB at a time on .NET 8. Batch reads for
+        // large binaries without keeping buffers or hash results between binds.
+        const int blockSize = 16 * 1024;
+        if (sizeBytes < blockSize)
+        {
+            return SHA256.HashData(stream);
+        }
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> buffer = stackalloc byte[blockSize];
+        int read;
+        while ((read = stream.Read(buffer)) > 0)
+        {
+            hash.AppendData(buffer[..read]);
+        }
+
+        return hash.GetHashAndReset();
     }
 
     private static string GetRuntimeRelativePath(string runtimeRoot, string path)
@@ -453,12 +502,24 @@ public sealed class OpenCodeRuntimeArtifactProvider : IOpenCodeRuntimeArtifactPr
         throw new InvalidOperationException("HUB_OPENCODE_ARTIFACT_ROOT is set, but no desktop/opencode-shim/artifact-manifest.json trust anchor was found in its parent directories.");
     }
 
+    internal OpenCodeAgentDownload? AgentPackage =>
+        _productionLayout ? OpenCodeAgentDownload.FromInstallation(_artifactRoot) : null;
+    internal OpenCodeAgentDownload? OcrPackage =>
+        _productionLayout ? OpenCodeAgentDownload.TryGetOptionalOcr(_artifactRoot, OpenCodeKitIdentity.ExpectedKitId) : null;
+
     public OpenCodeRuntimeArtifactSet ResolveAndValidate()
     {
+        var package = AgentPackage;
         var set = OpenCodeRuntimeArtifactValidator.Validate(
-            Path.Combine(_artifactRoot, "runtime"),
-            _manifestPath);
+            package?.RuntimeRoot ?? Path.Combine(_artifactRoot, "runtime"),
+            _manifestPath, separateOcr: package is not null);
         OpenCodeKitCompatibility.AssertCompatible(OpenCodeKitIdentity.ExpectedKitId, set.KitId, _productionLayout);
-        return set;
+        if (package is null) return set;
+        var ocr = OcrPackage;
+        return set with
+        {
+            DownloadManifestPath = _manifestPath,
+            SeparateOcrRoot = ocr?.IsInstalled() == true ? Path.Combine(ocr.RuntimeRoot, "ocr") : null,
+        };
     }
 }

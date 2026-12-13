@@ -10,7 +10,7 @@ from uuid import uuid4
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 
-from backend.chat.db import ChatConfigurationError, chat_session, get_chat_database_url, is_chat_enabled
+from backend.chat.db import ChatConfigurationError, chat_session, ensure_chat_configured, is_chat_enabled
 from backend.chat.models import ChatConversation, ChatConversationUserState, ChatMember
 from backend.chat.utils import normalize_text as _normalize_text
 from backend.config import config
@@ -332,8 +332,9 @@ async def publish_task_discussion_updated(
 async def delete_task_discussion(*, task_id: str) -> Optional[dict[str, Any]]:
     """Delete the task-owned conversation and notify every former participant."""
     try:
-        if not get_chat_database_url():
-            return None
+        # The app DB URL alone does not imply chat is enabled. A disabled
+        # discussion feature, on the other hand, can still have old threads.
+        ensure_chat_configured()
     except ChatConfigurationError:
         return None
     normalized_task_id = _normalize_text(task_id)

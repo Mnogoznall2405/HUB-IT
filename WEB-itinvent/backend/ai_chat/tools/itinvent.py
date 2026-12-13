@@ -51,6 +51,7 @@ from backend.ai_chat.tools.context import (
 from backend.ai_chat.tools.registry import ai_tool_registry
 from backend.database import connection, equipment_db, queries
 from backend.database.connection import get_db
+from backend.database.equipment_search_reads import SERIAL_SEARCH_LIMIT
 
 
 DEFAULT_RESULT_LIMIT = 250
@@ -490,7 +491,8 @@ def _normalize_consumable_item(row: dict[str, Any], *, database_id: str | None) 
     location = _truncate_text(_row_value(row, "location", "location_name", "room", "cabinet"), limit=180)
     summary_parts = [
         model_name or type_name,
-        f"qty {qty}" if qty is not None else "",
+        f"инв. №{inv_no}" if inv_no else "",
+        f"{qty} шт." if qty is not None else "",
         branch,
         location,
     ]
@@ -833,6 +835,40 @@ class DatabaseCurrentTool(AiTool):
         )
 
 
+def _inventory_match(rows, *, query: str | None, limit: int, stock: bool = False) -> dict[str, Any] | None:
+    """Keep the reviewed row, not just its display fields. Never pick a truncated result."""
+    # TOP has no total count. At the source cap another exact match may be invisible.
+    source_limit = ANALYTICS_CONSUMABLES_SOURCE_LIMIT if stock else SERIAL_SEARCH_LIMIT
+    if not rows or len(rows) >= source_limit or len(rows) > _safe_limit(limit):
+        return None
+    term = _normalize_text(query).casefold()
+    if not term:
+        return None
+    matches = []
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        number = _normalize_inv_no_text(_row_value(row, "inv_no"), limit=120).casefold()
+        keys = [number]
+        if not stock:
+            keys.extend(_normalize_text(_row_value(row, key)).casefold() for key in ("serial_no", "hw_serial_no"))
+        if term in keys:
+            # An unnumbered device can still share the serial of a numbered one.
+            if not stock and not number:
+                return None
+            matches.append(row)
+    if stock and not term.isdecimal() and not matches:
+        matches = rows
+    if len(matches) != 1 or not _row_value(matches[0], "id"):
+        return None
+    if not stock:
+        return queries.work_equipment_snapshot(matches[0])
+    try:
+        return queries.consumable_snapshot(matches[0])
+    except (TypeError, ValueError):
+        return None
+
+
 class EquipmentSearchTool(AiTool):
     tool_id = ITINVENT_TOOL_EQUIPMENT_SEARCH
     description = "Search ITinvent equipment by inventory number, serial number, or hardware serial."
@@ -854,9 +890,11 @@ class EquipmentSearchTool(AiTool):
             tool_id=self.tool_id,
             ok=True,
             database_id=database_id,
+            inventory_match=_inventory_match(rows, query=args.query, limit=args.limit),
             data={
                 "query": args.query,
                 **_result_metadata(returned_count=len(items), total=total, limit=args.limit),
+                "source_truncated": total >= SERIAL_SEARCH_LIMIT,
                 "items": items,
             },
             sources=[_build_source(database_id)],
@@ -1319,9 +1357,16 @@ class EmployeeListEquipmentTool(AiTool):
                            if complete else "Сверка не подтверждена: проверьте выбор склада и полноту/давность данных.")}
 
 
+def _stock_search_term(query: str | None) -> str | None:
+    if not query:
+        return None
+    return re.sub(r"\bкартридж(?:и|ей|а|ами|ам|ах)\b", "картридж", query, flags=re.I)
+
+
 class ConsumablesSearchTool(AiTool):
     tool_id = ITINVENT_TOOL_CONSUMABLES_SEARCH
-    description = "Search consumables, cartridges and components with quantity and branch/location metadata."
+    description = ("Search stock by inventory number, model, part, branch or location. "
+                   "Set only_positive_qty=false to include empty stock, especially before replenishment.")
     input_model = ConsumablesSearchArgs
     stage = "searching_equipment"
 
@@ -1329,45 +1374,27 @@ class ConsumablesSearchTool(AiTool):
         database_id = _resolve_tool_database_id(context, args)
         if not database_id:
             return _database_error(self.tool_id, getattr(args, "database_id", None))
-        fetch_limit = max(int(args.limit or DEFAULT_RESULT_LIMIT), 1) * 20
         raw_rows = list(
             queries.get_consumables_lookup(
                 db_id=database_id,
-                model_name=None,
+                search_text=_stock_search_term(args.query),
                 branch_no=args.branch_no,
                 only_positive_qty=bool(args.only_positive_qty),
-                limit=max(50, min(fetch_limit, ANALYTICS_CONSUMABLES_SOURCE_LIMIT)),
+                limit=ANALYTICS_CONSUMABLES_SOURCE_LIMIT,
             )
             or []
         )
-        query_text = _normalize_text(args.query).lower()
-        if query_text:
-            filtered_rows = []
-            for row in raw_rows:
-                haystack = " ".join(
-                    [
-                        _normalize_text(_row_value(row, "inv_no")),
-                        _normalize_text(_row_value(row, "type_name", "type")),
-                        _normalize_text(_row_value(row, "model_name", "model", "name")),
-                        _normalize_text(_row_value(row, "description", "descr")),
-                        _normalize_text(_row_value(row, "branch_name", "branch")),
-                        _normalize_text(_row_value(row, "location_name", "location")),
-                    ]
-                ).lower()
-                if query_text in haystack:
-                    filtered_rows.append(row)
-        else:
-            filtered_rows = raw_rows
-        total = len(filtered_rows or [])
+        total = len(raw_rows)
         items = [
             _normalize_consumable_item(row, database_id=database_id)
-            for row in _cap_rows(filtered_rows, args.limit)
+            for row in _cap_rows(raw_rows, args.limit)
             if isinstance(row, dict)
         ]
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             database_id=database_id,
+            inventory_match=_inventory_match(raw_rows, query=args.query, limit=args.limit, stock=True),
             data={
                 "query": args.query,
                 "branch_no": args.branch_no,
@@ -1646,8 +1673,10 @@ class EntityResolveTool(AiTool):
         query_lower = query_text.lower()
         items: list[dict[str, Any]] = []
         total = 0
+        match = None
         if entity == "equipment":
             rows = list(queries.search_equipment_by_serial(query_text, database_id) or [])
+            match = _inventory_match(rows, query=query_text, limit=args.limit)
             total = len(rows)
             items = [_normalize_equipment_item(row, database_id=database_id) for row in _cap_rows(rows, args.limit) if isinstance(row, dict)]
         elif entity == "employee":
@@ -1683,28 +1712,23 @@ class EntityResolveTool(AiTool):
             total = len(filtered)
             items = [_normalize_status_item(row, database_id=database_id) for row in _cap_rows(filtered, args.limit) if isinstance(row, dict)]
         elif entity == "consumable":
-            rows = list(queries.get_consumables_lookup(db_id=database_id, limit=ANALYTICS_CONSUMABLES_SOURCE_LIMIT) or [])
-            filtered = [
-                row for row in rows
-                if query_lower in " ".join([
-                    _normalize_text(_row_value(row, "id")),
-                    _normalize_text(_row_value(row, "inv_no")),
-                    _normalize_text(_row_value(row, "type_name", "type")),
-                    _normalize_text(_row_value(row, "model_name", "model", "name")),
-                    _normalize_text(_row_value(row, "branch_name", "branch")),
-                    _normalize_text(_row_value(row, "location_name", "location")),
-                ]).lower()
-            ]
+            filtered = queries.get_consumables_lookup(
+                db_id=database_id, search_text=_stock_search_term(query_text), only_positive_qty=False,
+                limit=ANALYTICS_CONSUMABLES_SOURCE_LIMIT,
+            )
+            match = _inventory_match(filtered, query=query_text, limit=args.limit, stock=True)
             total = len(filtered)
             items = [_normalize_consumable_item(row, database_id=database_id) for row in _cap_rows(filtered, args.limit) if isinstance(row, dict)]
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             database_id=database_id,
+            inventory_match=match,
             data={
                 "entity": entity,
                 "query": query_text,
                 **_result_metadata(returned_count=len(items), total=total, limit=args.limit),
+                **({"source_truncated": total >= SERIAL_SEARCH_LIMIT} if entity == "equipment" else {}),
                 "items": items,
             },
             sources=[_build_source(database_id)],
@@ -1713,7 +1737,9 @@ class EntityResolveTool(AiTool):
 
 class TransferDraftTool(AiTool):
     tool_id = ITINVENT_TOOL_ACTION_TRANSFER_DRAFT
-    description = "Create a pending action card to transfer equipment. Does not modify ITinvent until a user confirms the card."
+    description = ("Transfer equipment to an existing employee. Match the full name and owner number; "
+                   "ask which employee if names coincide. Leave branch_no and loc_no unset unless moving rooms. "
+                   "Only prepares a HUB confirmation card; the transfer and PDF act require confirmation.")
     input_model = TransferDraftArgs
     stage = "checking_itinvent"
 
@@ -1730,6 +1756,7 @@ class TransferDraftTool(AiTool):
                 requester_user_id=int(context.user_id),
                 database_id=database_id,
                 payload=args.model_dump(),
+                equipment_matches=getattr(context.draft_policy, "equipment_matches", None),
             )
             return AiToolResult(
                 tool_id=self.tool_id,
@@ -1750,7 +1777,8 @@ class TransferDraftTool(AiTool):
 
 class ConsumableConsumeDraftTool(AiTool):
     tool_id = ITINVENT_TOOL_ACTION_CONSUMABLE_CONSUME_DRAFT
-    description = "Create a pending action card to consume/decrease consumable stock. Does not modify ITinvent until confirmation."
+    description = ("Decrease stock BY qty (>0). Supply item_id or inv_no from the selected row. "
+                   "Creates a draft only; ITinvent changes require HUB confirmation.")
     input_model = ConsumableDraftArgs
     stage = "checking_itinvent"
 
@@ -1763,6 +1791,7 @@ class ConsumableConsumeDraftTool(AiTool):
 
             card = build_consumable_draft(
                 action_type=ACTION_CONSUMABLE_CONSUME,
+                stock_matches=getattr(context.draft_policy, "stock_matches", None),
                 conversation_id=context.conversation_id,
                 run_id=context.run_id,
                 requester_user_id=int(context.user_id),
@@ -1782,7 +1811,8 @@ class ConsumableConsumeDraftTool(AiTool):
 
 class ConsumableQtyDraftTool(AiTool):
     tool_id = ITINVENT_TOOL_ACTION_CONSUMABLE_QTY_DRAFT
-    description = "Create a pending action card to set exact consumable stock quantity. Does not modify ITinvent until confirmation."
+    description = ("Set stock TO qty (the final quantity, including zero), not an increment. "
+                   "Supply item_id or inv_no. Creates a draft only; ITinvent changes require HUB confirmation.")
     input_model = ConsumableDraftArgs
     stage = "checking_itinvent"
 
@@ -1795,6 +1825,7 @@ class ConsumableQtyDraftTool(AiTool):
 
             card = build_consumable_draft(
                 action_type=ACTION_CONSUMABLE_QTY,
+                stock_matches=getattr(context.draft_policy, "stock_matches", None),
                 conversation_id=context.conversation_id,
                 run_id=context.run_id,
                 requester_user_id=int(context.user_id),
@@ -2133,6 +2164,7 @@ class StatusChangeDraftTool(AiTool):
                 requester_user_id=int(context.user_id),
                 database_id=database_id,
                 payload=args.model_dump(),
+                equipment_matches=getattr(context.draft_policy, "equipment_matches", None),
             )
             return AiToolResult(
                 tool_id=self.tool_id,
@@ -2153,7 +2185,7 @@ class StatusChangeDraftTool(AiTool):
 class LocationChangeDraftTool(AiTool):
     tool_id = ITINVENT_TOOL_ACTION_LOCATION_CHANGE_DRAFT
     description = (
-        "Create a pending action card to move equipment to another branch/location. "
+        "Move equipment to a branch/room without changing its owner or status. Do not ask for an employee. "
         "Both the target branch and the target location are required (by exact name or number); "
         "resolve them with itinvent.directory.branches / itinvent.directory.locations or itinvent.entity.resolve first. "
         "Does not modify ITinvent until the user confirms the card."
@@ -2174,6 +2206,7 @@ class LocationChangeDraftTool(AiTool):
                 requester_user_id=int(context.user_id),
                 database_id=database_id,
                 payload=args.model_dump(),
+                equipment_matches=getattr(context.draft_policy, "equipment_matches", None),
             )
             return AiToolResult(
                 tool_id=self.tool_id,

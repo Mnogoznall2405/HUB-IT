@@ -13,10 +13,8 @@ const eventsOf = (name: string) => getChatDeviceLogSnapshot()
   .map((entry) => entry.f);
 
 const newChatProps = {
-  bots: [],
   onDirect: jest.fn(),
   onGroup: jest.fn(),
-  onBot: jest.fn(),
 };
 
 beforeEach(async () => {

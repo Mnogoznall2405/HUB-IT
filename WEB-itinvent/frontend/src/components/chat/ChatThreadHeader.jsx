@@ -1,35 +1,23 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import {
   Box,
-  Button,
-  CircularProgress,
-  Divider,
   IconButton,
-  ListItemIcon,
-  ListItemText,
-  Menu,
-  MenuItem,
   Stack,
   Tooltip,
   Typography,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
-import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded';
 import DeleteRoundedIcon from '@mui/icons-material/DeleteRounded';
 import ForwardRoundedIcon from '@mui/icons-material/ForwardRounded';
-import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded';
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
-import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 
-import { chatAPI } from '../../api/client';
 import ConversationCallButtons from './calls/ConversationCallButtons';
 import { ConversationAvatar } from './ChatCommon';
-import { getConversationDisplayTitle, resolveActiveAiBotRecord } from './chatHelpers';
+import { getConversationDisplayTitle } from './chatHelpers';
 import { CHAT_DEFAULT_FONT_SIZES, CHAT_FONT_FAMILY } from './chatUiTokens';
 
 export const CHAT_CONNECTION_INDICATOR_DELAY_MS = 2_000;
@@ -142,180 +130,6 @@ function HeaderAction({ title, children, onClick, active = false, compactMobile 
 // внутри ленты сообщений (ChatMessageList).
 export const AI_RUN_STALE_AFTER_MS = 5 * 60 * 1000;
 
-// AI9/Д7: выпадающий выбор ассистента в шапке AI-беседы («ИИ-помощник ▾»).
-// Список ботов подгружается лениво при первом открытии; выбор открывает
-// последнюю беседу бота, «Новый чат» создаёт свежую. Навигация — через
-// существующий ?conversation= bootstrap, без изменения контроллеров.
-function AiAssistantSelect({ activeConversation, activeAiBot, aiStatus, navigate, theme, ui, compactMobile }) {
-  const [anchorEl, setAnchorEl] = useState(null);
-  const [bots, setBots] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState('');
-  const [openingKey, setOpeningKey] = useState('');
-  const menuOpen = Boolean(anchorEl);
-
-  const loadBots = async () => {
-    if (bots !== null || loading) return;
-    setLoading(true);
-    setLoadError('');
-    try {
-      const data = await chatAPI.listAiBots();
-      setBots(Array.isArray(data?.items) ? data.items : (Array.isArray(data) ? data : []));
-    } catch {
-      setLoadError('Не удалось загрузить список ассистентов.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const botItems = Array.isArray(bots) ? bots : [];
-  const currentBot = resolveActiveAiBotRecord({
-    aiBots: botItems,
-    activeConversationId: activeConversation?.id,
-    aiStatus,
-  }) || activeAiBot || null;
-  const currentBotId = String(currentBot?.id || currentBot?.bot_id || '').trim();
-  const buttonTitle = String(currentBot?.title || activeAiBot?.title || 'HUB Ассистент').trim() || 'HUB Ассистент';
-
-  const openConversationForResponse = (conversation) => {
-    const conversationId = String(conversation?.id || conversation?.conversation_id || '').trim();
-    if (!conversationId || typeof navigate !== 'function') return false;
-    setAnchorEl(null);
-    navigate(`/chat?conversation=${encodeURIComponent(conversationId)}`);
-    return true;
-  };
-
-  const handleSelectBot = async (bot) => {
-    const botId = String(bot?.id || bot?.bot_id || '').trim();
-    if (!botId || openingKey) return;
-    setOpeningKey(botId);
-    setLoadError('');
-    try {
-      const conversation = await chatAPI.openAiBotConversation(botId);
-      openConversationForResponse(conversation);
-    } catch {
-      setLoadError('Не удалось открыть чат с ассистентом.');
-    } finally {
-      setOpeningKey('');
-    }
-  };
-
-  const handleCreateChat = async () => {
-    if (openingKey) return;
-    setOpeningKey('new');
-    setLoadError('');
-    try {
-      const conversation = currentBotId
-        ? await chatAPI.createAiBotConversation(currentBotId)
-        : await chatAPI.createAiConversation();
-      openConversationForResponse(conversation);
-    } catch {
-      setLoadError('Не удалось создать новый чат.');
-    } finally {
-      setOpeningKey('');
-    }
-  };
-
-  return (
-    <>
-      <Tooltip title="Выбрать ассистента">
-        <Button
-          size="small"
-          data-testid="chat-ai-assistant-select"
-          aria-label={`Ассистент: ${buttonTitle}`}
-          aria-haspopup="true"
-          aria-expanded={menuOpen}
-          onClick={(event) => {
-            setAnchorEl(event.currentTarget);
-            void loadBots();
-          }}
-          startIcon={<SmartToyOutlinedIcon sx={{ fontSize: 16 }} />}
-          endIcon={<KeyboardArrowDownRoundedIcon sx={{ fontSize: 16 }} />}
-          sx={{
-            minHeight: compactMobile ? 36 : 30,
-            maxWidth: compactMobile ? 168 : 220,
-            px: compactMobile ? 1 : 1.2,
-            borderRadius: 999,
-            textTransform: 'none',
-            fontSize: 12.5,
-            fontWeight: 700,
-            fontFamily: CHAT_FONT_FAMILY,
-            color: ui.accentText,
-            bgcolor: alpha(ui.accentText || theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.1),
-            '& .MuiButton-startIcon': { mr: 0.4 },
-            '& .MuiButton-endIcon': { ml: 0.2 },
-            '&:hover': { bgcolor: alpha(ui.accentText || theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.22 : 0.16) },
-          }}
-        >
-          <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {buttonTitle}
-          </Box>
-        </Button>
-      </Tooltip>
-      <Menu
-        anchorEl={anchorEl}
-        open={menuOpen}
-        onClose={() => setAnchorEl(null)}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
-        data-testid="chat-ai-assistant-menu"
-      >
-        {loading ? (
-          <MenuItem disabled>
-            <CircularProgress size={16} sx={{ mr: 1.2 }} />
-            <ListItemText primary="Загружаю ассистентов…" />
-          </MenuItem>
-        ) : null}
-        {botItems.map((bot) => {
-          const botId = String(bot?.id || bot?.bot_id || '').trim();
-          const title = String(bot?.title || 'Ассистент').trim() || 'Ассистент';
-          const isCurrent = Boolean(botId) && botId === currentBotId;
-          return (
-            <MenuItem
-              key={botId || title}
-              disabled={!botId || Boolean(openingKey)}
-              onClick={() => void handleSelectBot(bot)}
-              selected={isCurrent}
-            >
-              <ListItemIcon sx={{ minWidth: 26 }}>
-                {openingKey === botId
-                  ? <CircularProgress size={15} />
-                  : isCurrent
-                    ? <CheckRoundedIcon sx={{ fontSize: 17 }} />
-                    : null}
-              </ListItemIcon>
-              <ListItemText
-                primary={title}
-                secondary={String(bot?.description || '').trim() || undefined}
-                secondaryTypographyProps={{ noWrap: true, sx: { maxWidth: 260 } }}
-              />
-            </MenuItem>
-          );
-        })}
-        {botItems.length > 0 ? <Divider sx={{ my: 0.5 }} /> : null}
-        <MenuItem
-          data-testid="chat-ai-new-chat"
-          disabled={Boolean(openingKey)}
-          onClick={() => void handleCreateChat()}
-        >
-          <ListItemIcon sx={{ minWidth: 26 }}>
-            {openingKey === 'new' ? <CircularProgress size={15} /> : <AddRoundedIcon sx={{ fontSize: 18 }} />}
-          </ListItemIcon>
-          <ListItemText primary="Новый чат с ассистентом" />
-        </MenuItem>
-        {loadError ? (
-          <MenuItem disabled dense>
-            <ListItemText
-              primary={loadError}
-              primaryTypographyProps={{ fontSize: 12, color: 'error.main' }}
-            />
-          </MenuItem>
-        ) : null}
-      </Menu>
-    </>
-  );
-}
-
 const ChatThreadHeader = memo(function ChatThreadHeader({
   theme,
   ui,
@@ -323,9 +137,6 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
   compactMobile,
   fullWidth = false,
   activeConversation,
-  activeAiBot,
-  aiStatus,
-  navigate,
   headerSubtitle,
   typingLine,
   socketStatus,
@@ -348,7 +159,8 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
 }) {
   const density = ui.density || {};
   const taskId = String(activeConversation?.task_id || '').trim();
-  const headerTitle = getConversationDisplayTitle(activeConversation);
+  const isAi = activeConversation?.kind === 'ai';
+  const headerTitle = isAi ? 'HUB Ассистент' : getConversationDisplayTitle(activeConversation);
   const connectionLabel = useChatConnectionLabel(socketStatus);
   const resolvedSubtitle = connectionLabel || typingLine || headerSubtitle;
   const openHeaderPrimary = () => {
@@ -472,7 +284,60 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
     );
   }
 
-  if (selectionMode && (isMobile || activeConversation?.kind === 'ai')) {
+  const headerIdentity = (
+    <Box
+      {...(isAi ? {} : {
+        component: 'button',
+        type: 'button',
+        onClick: openHeaderPrimary,
+        'aria-label': taskId ? 'Открыть задачу' : 'Информация о чате',
+      })}
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: compactMobile ? '10px' : '12px',
+        p: 0,
+        border: 'none',
+        bgcolor: 'transparent',
+        color: theme.palette.text.primary,
+        textAlign: 'left',
+        cursor: isAi ? 'default' : 'pointer',
+        minWidth: 0,
+        '&:active': compactMobile && !isAi ? {
+          opacity: 0.72,
+        } : undefined,
+      }}
+    >
+      <ConversationAvatar
+        conversation={activeConversation}
+        online={Boolean(activeConversation?.kind === 'direct' && activeConversation?.direct_peer?.presence?.is_online)}
+        size={compactMobile ? 40 : (density.threadHeaderAvatar || 42)}
+      />
+      <Box sx={{ minWidth: 0 }}>
+        <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.1, color: theme.palette.text.primary, fontSize: compactMobile ? CHAT_DEFAULT_FONT_SIZES.headerTitleMobile : (density.threadHeaderTitleFontSize || CHAT_DEFAULT_FONT_SIZES.desktopPrimary), letterSpacing: '-0.01em', fontFamily: CHAT_FONT_FAMILY }} noWrap>
+          {headerTitle}
+        </Typography>
+        <Typography variant="caption" sx={{ color: ui.textSecondary, fontSize: compactMobile ? CHAT_DEFAULT_FONT_SIZES.headerSubtitleMobile : (density.threadHeaderSubtitleFontSize || '0.82rem'), lineHeight: 1.12, fontFamily: CHAT_FONT_FAMILY }} noWrap>
+          {resolvedSubtitle}
+        </Typography>
+      </Box>
+    </Box>
+  );
+
+  const chatActions = (
+    <HeaderAction
+      title="Действия чата"
+      hidden={isAi}
+      onClick={onOpenMenu}
+      active={contextPanelOpen}
+      compactMobile={compactMobile}
+      density={density}
+    >
+      <MoreVertRoundedIcon fontSize="small" />
+    </HeaderAction>
+  );
+
+  if (selectionMode && (isMobile || isAi)) {
     return (
       <Box className="chat-safe-top chat-no-select" data-testid="chat-selection-toolbar" sx={headerShellSx}>
         <Stack
@@ -518,49 +383,10 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
             >
               {selectedMessageCount}
             </Box>
-            <Box
-              component="button"
-              type="button"
-              onClick={openHeaderPrimary}
-              aria-label={taskId ? 'Открыть задачу' : 'Информация о чате'}
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: compactMobile ? '10px' : '12px',
-                p: 0,
-                border: 'none',
-                bgcolor: 'transparent',
-                color: theme.palette.text.primary,
-                textAlign: 'left',
-                cursor: 'pointer',
-                minWidth: 0,
-              }}
-            >
-              <ConversationAvatar
-                conversation={activeConversation}
-                online={Boolean(activeConversation?.kind === 'direct' && activeConversation?.direct_peer?.presence?.is_online)}
-                size={compactMobile ? 40 : (density.threadHeaderAvatar || 42)}
-              />
-              <Box sx={{ minWidth: 0 }}>
-                <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.1, color: theme.palette.text.primary, fontSize: compactMobile ? CHAT_DEFAULT_FONT_SIZES.headerTitleMobile : (density.threadHeaderTitleFontSize || CHAT_DEFAULT_FONT_SIZES.desktopPrimary), letterSpacing: '-0.01em', fontFamily: CHAT_FONT_FAMILY }} noWrap>
-                  {headerTitle}
-                </Typography>
-                <Typography variant="caption" sx={{ color: ui.textSecondary, fontSize: compactMobile ? CHAT_DEFAULT_FONT_SIZES.headerSubtitleMobile : (density.threadHeaderSubtitleFontSize || '0.82rem'), lineHeight: 1.12, fontFamily: CHAT_FONT_FAMILY }} noWrap>
-                  {resolvedSubtitle}
-                </Typography>
-              </Box>
-            </Box>
+            {headerIdentity}
           </Stack>
 
-          <HeaderAction
-            title="Действия чата"
-            onClick={onOpenMenu}
-            active={contextPanelOpen}
-            compactMobile={compactMobile}
-            density={density}
-          >
-            <MoreVertRoundedIcon fontSize="small" />
-          </HeaderAction>
+          {chatActions}
         </Stack>
       </Box>
     );
@@ -602,73 +428,20 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
             </IconButton>
           ) : null}
 
-          <Box
-            component="button"
-            type="button"
-            onClick={openHeaderPrimary}
-            aria-label={taskId ? 'Открыть задачу' : 'Информация о чате'}
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: compactMobile ? '10px' : '12px',
-              p: 0,
-              border: 'none',
-              bgcolor: 'transparent',
-              color: theme.palette.text.primary,
-              textAlign: 'left',
-              cursor: 'pointer',
-              minWidth: 0,
-              '&:active': compactMobile ? {
-                opacity: 0.72,
-              } : undefined,
-            }}
-          >
-            <ConversationAvatar
-              conversation={activeConversation}
-              online={Boolean(activeConversation?.kind === 'direct' && activeConversation?.direct_peer?.presence?.is_online)}
-              size={compactMobile ? 40 : (density.threadHeaderAvatar || 42)}
-            />
-            <Box sx={{ minWidth: 0 }}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.1, color: theme.palette.text.primary, fontSize: compactMobile ? CHAT_DEFAULT_FONT_SIZES.headerTitleMobile : (density.threadHeaderTitleFontSize || CHAT_DEFAULT_FONT_SIZES.desktopPrimary), letterSpacing: '-0.01em', fontFamily: CHAT_FONT_FAMILY }} noWrap>
-                {headerTitle}
-              </Typography>
-              <Typography variant="caption" sx={{ color: ui.textSecondary, fontSize: compactMobile ? CHAT_DEFAULT_FONT_SIZES.headerSubtitleMobile : (density.threadHeaderSubtitleFontSize || '0.82rem'), lineHeight: 1.12, fontFamily: CHAT_FONT_FAMILY }} noWrap>
-                {resolvedSubtitle}
-              </Typography>
-            </Box>
-          </Box>
+          {headerIdentity}
         </Stack>
 
         <Stack direction="row" spacing={0.1} alignItems="center">
-          {String(activeConversation?.kind || '').trim() === 'ai' ? (
-            <AiAssistantSelect
-              activeConversation={activeConversation}
-              activeAiBot={activeAiBot}
-              aiStatus={aiStatus}
-              navigate={navigate}
-              theme={theme}
-              ui={ui}
-              compactMobile={compactMobile}
-            />
-          ) : null}
           <ConversationCallButtons
             conversation={activeConversation}
             ActionComponent={HeaderAction}
             compactMobile={compactMobile}
             density={density}
           />
-          <HeaderAction title="Поиск по сообщениям" onClick={onOpenSearch} compactMobile={compactMobile} hidden={compactMobile} density={density}>
+          <HeaderAction title="Поиск по сообщениям" onClick={onOpenSearch} compactMobile={compactMobile} hidden={compactMobile && !isAi} density={density}>
             <SearchRoundedIcon fontSize="small" />
           </HeaderAction>
-          <HeaderAction
-            title="Действия чата"
-            onClick={onOpenMenu}
-            active={contextPanelOpen}
-            compactMobile={compactMobile}
-            density={density}
-          >
-            <MoreVertRoundedIcon fontSize="small" />
-          </HeaderAction>
+          {chatActions}
         </Stack>
       </Stack>
     </Box>

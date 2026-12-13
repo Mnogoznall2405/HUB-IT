@@ -6,7 +6,6 @@ import {
   filterSidebarConversationsByFolder,
   mergeServerFolderUnreadCounts,
 } from '../../components/chat/chatFolderUtils';
-import { buildAiSidebarRows } from './chatAiModel';
 
 export function sumConversationUnreadTotal(conversations = []) {
   return conversations.reduce((sum, item) => sum + Number(item?.unread_count || 0), 0);
@@ -117,7 +116,6 @@ export function collectWatchedPresenceUserIds({
 export default function useChatSidebarDerivedState({
   activeConversation,
   activeConversationId,
-  aiBots,
   conversationFilter,
   conversationIdsByFolder,
   folderUnreadCounts,
@@ -228,18 +226,7 @@ export default function useChatSidebarDerivedState({
     return nextDrafts;
   }, [activeConversationId, deferredMessageText, draftScopeKey]);
 
-  const aiSidebarRows = useMemo(
-    () => buildAiSidebarRows({
-      aiBots,
-      conversations,
-      draftsByConversation,
-      activeConversationId,
-    }),
-    [activeConversationId, aiBots, conversations, draftsByConversation],
-  );
-
   return {
-    aiSidebarRows,
     conversationFilterCounts,
     draftsByConversation,
     filteredConversations,

@@ -110,6 +110,7 @@ class _WorksDraftToolBase(AiTool):
 
             card = build_works_draft(
                 action_type=self.works_action_type,
+                equipment_matches=getattr(context.draft_policy, "equipment_matches", None),
                 conversation_id=context.conversation_id,
                 run_id=context.run_id,
                 requester_user_id=int(context.user_id),

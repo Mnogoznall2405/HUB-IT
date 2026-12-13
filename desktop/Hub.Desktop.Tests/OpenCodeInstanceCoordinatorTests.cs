@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Channels;
 using Hub.AgentIsolation;
@@ -13,13 +15,177 @@ public sealed class OpenCodeInstanceCoordinatorTests
     private static readonly string InstanceA = new string('a', 32);
     private static readonly string InstanceB = new string('b', 32);
 
+    [Theory]
+    [InlineData("agent", "cancel")]
+    [InlineData("ocr", "revoke")]
+    [InlineData("agent", "close")]
+    [InlineData("ocr", "reset")]
+    [InlineData("agent", "open")]
+    [InlineData("ocr", "dispose")]
+    public async Task EndingInstallationCancelsWorkWithoutWaitingOrDeliveringStaleEvents(string component, string end)
+    {
+        var posts = new ConcurrentQueue<string>();
+        Func<bool>? current = null;
+        using var coordinator = new OpenCodeInstanceCoordinator(new FakeBrokerHost(), new(), (json, probe) =>
+        {
+            posts.Enqueue(json);
+            if (json.Contains("opencode.packageProgress", StringComparison.Ordinal)) current = probe;
+        });
+        var download = new ControlledInstall();
+        var install = coordinator.InstallAgentAsync(download.RunAsync, component, InstanceA, "install", version: 0);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = await download.Started.Task.WaitAsync(timeout.Token);
+        Assert.NotNull(current);
+        Assert.True(current());
+        Assert.False(token.IsCancellationRequested);
+
+        if (end == "dispose")
+            coordinator.Dispose();
+        else
+            await (end switch
+            {
+                "cancel" => coordinator.DispatchAsync(Cancel(InstanceA, "cancel", "install")),
+                "revoke" => coordinator.DispatchAsync(LifecycleEnd(InstanceA, revoke: true)),
+                "close" => coordinator.DispatchAsync(Close(InstanceA)),
+                "reset" => coordinator.ResetDocumentAsync(),
+                "open" => coordinator.DispatchAsync(Open(InstanceA, "replacement")),
+                _ => throw new ArgumentOutOfRangeException(nameof(end)),
+            }).WaitAsync(timeout.Token);
+
+        Assert.True(token.IsCancellationRequested);
+        Assert.False(current());
+        Assert.False(install.IsCompleted);
+        if (end == "cancel")
+            Assert.True(HasPost(posts, "opencode.cancelResult", "cancel", "status", "accepted"));
+        if (end == "open")
+            Assert.True(HasPost(posts, "opencode.openResult", "replacement", "status", "bound"));
+
+        download.Finish.SetResult();
+        await install.WaitAsync(timeout.Token);
+        Assert.Single(posts, json =>
+        {
+            using var message = JsonDocument.Parse(json);
+            return message.RootElement.GetProperty("requestId").ValueEquals("install");
+        });
+    }
+
+    [Fact]
+    public async Task CompletedInstallStaysDeliverableOnlyUntilItsFrameIsRevoked()
+    {
+        var posts = new ConcurrentQueue<string>();
+        Func<bool>? ready = null;
+        using var coordinator = new OpenCodeInstanceCoordinator(new FakeBrokerHost(), new(), (json, probe) =>
+        {
+            posts.Enqueue(json);
+            if (json.Contains("agent-package-ready", StringComparison.Ordinal)) ready = probe;
+        });
+        await coordinator.InstallAgentAsync((_, _) => Task.CompletedTask, "ocr", InstanceA, "install", version: 0);
+        Assert.True(HasPost(posts, "opencode.error", "install", "code", "agent-package-ready"));
+        Assert.NotNull(ready);
+        Assert.True(ready());
+        await coordinator.DispatchAsync(LifecycleEnd(InstanceA, revoke: true));
+        Assert.False(ready());
+    }
+
+    [Fact]
+    public async Task LateInstallCompletionAndStaleCommandsCannotCancelReplacement()
+    {
+        var posts = new ConcurrentQueue<string>();
+        using var coordinator = CreateCoordinator(new FakeBrokerHost(), posts);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var first = new ControlledInstall();
+        var old = coordinator.InstallAgentAsync(first.RunAsync, "agent", InstanceA, "install-a", version: 0);
+        var firstToken = await first.Started.Task.WaitAsync(timeout.Token);
+        var cancelling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var registration = firstToken.Register(() =>
+        {
+            cancelling.SetResult();
+            release.Wait(timeout.Token);
+        });
+        try
+        {
+            // Even a slow cancellation callback must not hold up the lifecycle queue.
+            var revoke = coordinator.DispatchAsync(LifecycleEnd(InstanceA, revoke: true));
+            await cancelling.Task.WaitAsync(timeout.Token);
+            await revoke.WaitAsync(timeout.Token);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        var second = new ControlledInstall();
+        var replacement = coordinator.InstallAgentAsync(second.RunAsync, "ocr", InstanceB, "install-b", version: 1);
+        var token = await second.Started.Task.WaitAsync(timeout.Token);
+        first.Finish.SetCanceled(firstToken);
+        await old.WaitAsync(timeout.Token);
+        await coordinator.DispatchAsync(Cancel(InstanceA, "foreign", "install-b")).WaitAsync(timeout.Token);
+        await coordinator.DispatchAsync(Cancel(InstanceB, "wrong-target", "install-a")).WaitAsync(timeout.Token);
+        await coordinator.DispatchAsync(Close(InstanceA)).WaitAsync(timeout.Token);
+        Assert.True(HasPost(posts, "opencode.error", "foreign", "code", "stale-instance"));
+        Assert.True(HasPost(posts, "opencode.error", "wrong-target", "code", "request-not-found"));
+        Assert.False(token.IsCancellationRequested);
+
+        await coordinator.DispatchAsync(Cancel(InstanceB, "cancel-b", "install-b")).WaitAsync(timeout.Token);
+        Assert.True(token.IsCancellationRequested);
+        second.Finish.SetResult();
+        await replacement.WaitAsync(timeout.Token);
+    }
+
+    [Fact]
+    public async Task CancellingOptionalOcrDoesNotCancelChatOrItsReplacementDownload()
+    {
+        var host = new FakeBrokerHost();
+        var posts = new ConcurrentQueue<string>();
+        using var coordinator = CreateCoordinator(host, posts);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        await coordinator.DispatchAsync(Open(InstanceA));
+        var requestId = "ocr_" + InstanceA;
+        await coordinator.DispatchAsync(new DesktopInboundMessage(DesktopInboundMessageType.OpenCodeInstallOcr,
+            RequestId: requestId, OpenCodeGrant: new(requestId, InstanceA, "hubag1.fake.signature", "2099-01-01T00:00:00Z")));
+        Assert.True(HasPost(posts, "opencode.error", requestId, "code", "agent-package-failed"));
+        Assert.Equal(1, host.BindCalls);
+
+        await coordinator.DispatchAsync(Api(InstanceA, "stream"));
+        var stream = Assert.Single(host.StartedStreams);
+        var first = new ControlledInstall();
+        var pending = coordinator.InstallAgentAsync(first.RunAsync, "ocr", InstanceA, "ocr-a", 1, inChat: true);
+        var token = await first.Started.Task.WaitAsync(timeout.Token);
+        await coordinator.DispatchAsync(Cancel(InstanceA, "stop", "ocr-a"));
+        Assert.True(token.IsCancellationRequested);
+        var next = new ControlledInstall();
+        var retry = coordinator.InstallAgentAsync(next.RunAsync, "ocr", InstanceA, "ocr-b", 1, inChat: true);
+        var nextToken = await next.Started.Task.WaitAsync(timeout.Token);
+        first.Finish.SetResult();
+        await pending.WaitAsync(timeout.Token);
+        Assert.False(nextToken.IsCancellationRequested);
+        Assert.False(HasPost(posts, "opencode.error", "ocr-a", "code", "agent-package-ready"));
+        Assert.Equal(0, stream.CancelCount);
+        Assert.Equal(0, host.RevokeCalls);
+        next.Finish.SetResult();
+        await retry.WaitAsync(timeout.Token);
+        Assert.True(HasPost(posts, "opencode.error", "ocr-b", "code", "agent-package-ready"));
+        await coordinator.DispatchAsync(Api(InstanceA, "after"));
+        Assert.Equal(2, host.StartedStreams.Count);
+        Assert.Equal(1, host.BindCalls);
+        var last = new ControlledInstall();
+        var late = coordinator.InstallAgentAsync(last.RunAsync, "ocr", InstanceA, "ocr-c", 1, inChat: true);
+        var lastToken = await last.Started.Task.WaitAsync(timeout.Token);
+        await coordinator.DispatchAsync(LifecycleEnd(InstanceA, revoke: true));
+        Assert.True(lastToken.IsCancellationRequested);
+        last.Finish.SetResult();
+        await late.WaitAsync(timeout.Token);
+        Assert.False(HasPost(posts, "opencode.error", "ocr-c", "code", "agent-package-ready"));
+    }
+
     [Fact]
     public async Task PortalWithoutGrantCannotBindEvenWithAValidWebViewUserShape()
     {
         var host = new FakeBrokerHost();
-        var posts = new List<string>();
+        var posts = new ConcurrentQueue<string>();
         using var coordinator = new OpenCodeInstanceCoordinator(
-            host, new OpenCodeApiPolicyOptions(), (json, _) => posts.Add(json), new Uri("https://hub.example"));
+            host, new OpenCodeApiPolicyOptions(), (json, _) => posts.Enqueue(json), new Uri("https://hub.example"));
 
         await coordinator.DispatchAsync(Open(InstanceA));
 
@@ -33,7 +199,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
     public async Task StaleLifecycleEndIsAcknowledgedAsNoopAndDoesNotCloseCurrentRuntime(bool revoke)
     {
         var host = new FakeBrokerHost();
-        var posts = new List<string>();
+        var posts = new ConcurrentQueue<string>();
         using var coordinator = CreateCoordinator(host, posts);
 
         await coordinator.DispatchAsync(Open(InstanceA));
@@ -50,7 +216,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
     public async Task ReplacementOpenOverlappingOldCloseWinsByEnqueueOrder()
     {
         var host = new FakeBrokerHost();
-        var posts = new List<string>();
+        var posts = new ConcurrentQueue<string>();
         using var coordinator = CreateCoordinator(host, posts);
         await coordinator.DispatchAsync(Open(InstanceA));
 
@@ -71,7 +237,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
     public async Task CloseOverlappingReplacementOpenCompletesBeforeTheNewBind()
     {
         var host = new FakeBrokerHost();
-        var posts = new List<string>();
+        var posts = new ConcurrentQueue<string>();
         using var coordinator = CreateCoordinator(host, posts);
         await coordinator.DispatchAsync(Open(InstanceA));
 
@@ -94,7 +260,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
     public async Task DocumentResetRevokesOldRuntimeBeforeReplacementOpen()
     {
         var host = new FakeBrokerHost();
-        var posts = new List<string>();
+        var posts = new ConcurrentQueue<string>();
         using var coordinator = CreateCoordinator(host, posts);
         await coordinator.DispatchAsync(Open(InstanceA));
         await coordinator.DispatchAsync(Api(InstanceA, "req-active"));
@@ -116,7 +282,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
     public async Task WrongInstanceApiRequestIsRejectedBeforeBrokerStart()
     {
         var host = new FakeBrokerHost();
-        var posts = new List<string>();
+        var posts = new ConcurrentQueue<string>();
         using var coordinator = CreateCoordinator(host, posts);
         await coordinator.DispatchAsync(Open(InstanceA));
 
@@ -130,7 +296,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
     public async Task UserGenerationChangeInvalidatesPriorInstanceAndCancelsCapturedRequests()
     {
         var host = new FakeBrokerHost();
-        var posts = new List<string>();
+        var posts = new ConcurrentQueue<string>();
         using var coordinator = CreateCoordinator(host, posts);
         await coordinator.DispatchAsync(Open(InstanceA, generation: 1));
         await coordinator.DispatchAsync(Api(InstanceA, "req-old"));
@@ -150,7 +316,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
     public async Task CancelAppliesOnlyToTheMatchingInstance()
     {
         var host = new FakeBrokerHost();
-        var posts = new List<string>();
+        var posts = new ConcurrentQueue<string>();
         using var coordinator = CreateCoordinator(host, posts);
         await coordinator.DispatchAsync(Open(InstanceA));
         await coordinator.DispatchAsync(Api(InstanceA, "req-active"));
@@ -169,7 +335,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
     public async Task DisposeCancelsCapturedRequestsAndPreventsNewLifecycleWork()
     {
         var host = new FakeBrokerHost();
-        var posts = new List<string>();
+        var posts = new ConcurrentQueue<string>();
         var coordinator = CreateCoordinator(host, posts);
         await coordinator.DispatchAsync(Open(InstanceA));
         await coordinator.DispatchAsync(Api(InstanceA, "req-active"));
@@ -311,8 +477,61 @@ public sealed class OpenCodeInstanceCoordinatorTests
             new { id, sessionID, action, resources = new[] { target }, source = new { type = "tool" } };
     }
 
-    private static OpenCodeInstanceCoordinator CreateCoordinator(FakeBrokerHost host, List<string> posts) =>
-        new(host, new OpenCodeApiPolicyOptions(), (json, _) => posts.Add(json));
+    [Fact]
+    public async Task SavedCopyCannotFollowAReplacementInstanceOrAnAlreadyQueuedUiPost()
+    {
+        var fixture = Directory.CreateTempSubdirectory("hub-copy-session-");
+        try
+        {
+            var host = new FakeBrokerHost();
+            var receipt = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var results = Channel.CreateUnbounded<(byte[]? Bytes, Func<bool> Current)>();
+            using var coordinator = new OpenCodeInstanceCoordinator(host, new OpenCodeApiPolicyOptions(), (json, _) =>
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.GetProperty("type").ValueEquals("opencode.documentSaved"))
+                    receipt.TrySetResult(doc.RootElement.GetProperty("receiptId").GetString()!);
+            }, postSavedCopy: (_, bytes, current) => results.Writer.TryWrite((bytes, current)));
+            await coordinator.DispatchAsync(Open(InstanceA));
+            var request = Api(InstanceA, "save");
+            await coordinator.DispatchAsync(request with
+            {
+                OpenCodeApi = request.OpenCodeApi! with
+                {
+                    Method = "POST",
+                    Path = "/api/session/ses_0123456789abcdefghijklmnop/hub-document",
+                    Headers = [new("content-type", "application/json")],
+                    Body = JsonSerializer.SerializeToUtf8Bytes(new { action = "save", messageId = "msg_doc", toolId = "tool1" }),
+                },
+            });
+            var path = Path.Combine(fixture.FullName, "report.txt");
+            var bytes = "verified"u8.ToArray();
+            await File.WriteAllBytesAsync(path, bytes);
+            Assert.Single(host.StartedStreams).Complete(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                path, size = bytes.Length, sha256 = Convert.ToHexString(SHA256.HashData(bytes)),
+            }));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var id = await receipt.Task.WaitAsync(timeout.Token);
+            DesktopInboundMessage Read(string instance) => new(DesktopInboundMessageType.OpenCodeReadSaved,
+                OpenCodeReadSaved: new("copy-1", instance, id));
+            await coordinator.DispatchAsync(Read(InstanceA));
+            var queued = await results.Reader.ReadAsync(timeout.Token);
+            Assert.True(queued.Current());
+            Assert.Equal(bytes, queued.Bytes);
+            await coordinator.DispatchAsync(Open(InstanceB, "open-b", generation: 2));
+            Assert.False(queued.Current());
+            await coordinator.DispatchAsync(Read(InstanceB));
+            Assert.Null((await results.Reader.ReadAsync(timeout.Token)).Bytes);
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    private static OpenCodeInstanceCoordinator CreateCoordinator(FakeBrokerHost host, ConcurrentQueue<string> posts) =>
+        new(host, new OpenCodeApiPolicyOptions(), (json, _) => posts.Enqueue(json));
 
     private static DesktopInboundMessage Open(string instanceId, string requestId = "open-a", long generation = 1) =>
         new(
@@ -350,7 +569,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
             OpenCodeCancel: new OpenCodeCancelCommand(requestId, instanceId, targetRequestId),
             RequestId: requestId);
 
-    private static bool HasPost(List<string> posts, string type, string requestId, string property, string expected)
+    private static bool HasPost(ConcurrentQueue<string> posts, string type, string requestId, string property, string expected)
     {
         foreach (var json in posts)
         {
@@ -457,6 +676,21 @@ public sealed class OpenCodeInstanceCoordinatorTests
         {
             State = OpenCodeBrokerHostState.Disposed;
             return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class ControlledInstall
+    {
+        public TaskCompletionSource<CancellationToken> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Finish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task RunAsync(Action<string, long, long> progress, CancellationToken token)
+        {
+            progress("download", 1, 2);
+            Started.SetResult(token);
+            // Simulate a final read that was in flight when cancellation reached the downloader.
+            await Finish.Task;
+            progress("download", 2, 2);
         }
     }
 

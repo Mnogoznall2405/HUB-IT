@@ -16,6 +16,19 @@ public sealed class OpenCodeBrokeredOcrTests
 
     public OpenCodeBrokeredOcrTests(ITestOutputHelper output) => _output = output;
 
+    [Theory]
+    [InlineData(null, true, true)]
+    [InlineData(null, false, false)]
+    [InlineData("0", true, false)]
+    [InlineData("false", true, false)]
+    [InlineData("invalid", true, false)]
+    [InlineData("1", false, true)]
+    [InlineData("True", false, true)]
+    public void PackagedOcrDefaultRespectsExplicitOverrides(string? setting, bool packaged, bool expected)
+    {
+        Assert.Equal(expected, OpenCodeBrokerSession.IsOcrEnabled(setting, packaged));
+    }
+
     [Fact]
     public void MissingWorkerPinPreventsBrokerExecutorCreation()
     {

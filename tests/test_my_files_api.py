@@ -215,6 +215,7 @@ class FakeMyFilesService:
         folder_id: str | None = None,
         meta=None,
         reuse_existing: bool = False,
+        exclusive: bool = False,
         library_id: str | None = None,
     ):
         self.upload = {
@@ -562,6 +563,47 @@ def test_authenticated_chunked_upload_reserves_appends_and_completes(monkeypatch
     assert completed.json()["status"] == "queued"
     assert fake_service.upload["payload"] == payload
     assert fake_service.upload["retention_days"] == 30
+
+
+def test_exclusive_upload_never_resumes_another_revision_and_releases_quota(monkeypatch, prebuilt_app_db):
+    service = MyFilesService(
+        database_url=f"sqlite:///{prebuilt_app_db.as_posix()}",
+        storage_root=prebuilt_app_db.parent / "files",
+    )
+    monkeypatch.setattr(my_files_api, "my_files_service", service)
+    client = _client(service)
+    url = "/my-files/upload-sessions"
+    payload = {"file_name": "report.txt", "file_size": 4, "retention_days": 7}
+    assert client.post(url, json={**payload, "exclusive": "false"}).status_code == 422
+    assert _public_client(service).post(url, json={**payload, "exclusive": True}).status_code in (401, 403)
+
+    def reserve(**extra):
+        response = client.post(url, json={**payload, **extra})
+        assert response.status_code == 201
+        return response.json()
+
+    first = reserve()
+    old = f"{url}/{first['file_id']}"
+    assert client.put(f"{old}/chunks?offset=0", content=b"old!").status_code == 200
+    second = reserve(exclusive=True)
+    assert second["exclusive"] and second["uploaded_bytes"] == 0
+    current = f"{url}/{second['file_id']}"
+    assert old != current and reserve()["file_id"] == first["file_id"]
+    assert service.quota(user_id=42)["used_bytes"] == 8
+    assert client.put(f"{current}/chunks?offset=0", content=b"ne").status_code == 200
+    assert client.delete(current).status_code == 204
+    assert service.quota(user_id=42)["used_bytes"] == 4
+    assert client.post(f"{current}/complete").status_code in (400, 404, 409)
+    assert client.put(f"{old}/chunks?offset=0", content=b"old!").status_code == 200
+    assert client.post(f"{old}/complete").status_code == 200
+    third = reserve(exclusive=True)
+    fresh = f"{url}/{third['file_id']}"
+    assert client.put(f"{fresh}/chunks?offset=0", content=b"new!").status_code == 200
+    queued = client.post(f"{fresh}/complete")
+    assert queued.status_code == 200
+    assert queued.json()["id"] == third["file_id"] and queued.json()["status"] == "queued"
+    assert client.delete(fresh).status_code == 204
+    assert service.quota(user_id=42)["used_bytes"] == 8
 
 
 def test_direct_upload_requires_explicit_retention(monkeypatch, tmp_path):

@@ -6,11 +6,15 @@ param(
     [ValidateSet('Release', 'Diagnostic')]
     [string]$InstallerFlavor = 'Release',
 
+    [string]$OpenCodeArtifactRoot,
+
     [switch]$NoRestore,
 
     [switch]$SuppressMsiValidation,
 
-    [switch]$SkipBundle
+    [switch]$SkipBundle,
+
+    [switch]$OnDemandAgent
 )
 
 Set-StrictMode -Version Latest
@@ -182,6 +186,10 @@ function Invoke-DotnetRestore([string]$Project) {
 
 $publishParameters = @{
     InstallerFlavor = $InstallerFlavor
+    OnDemandAgent = $OnDemandAgent.IsPresent
+}
+if ($OpenCodeArtifactRoot) {
+    $publishParameters.OpenCodeArtifactRoot = $OpenCodeArtifactRoot
 }
 if ($NoRestore) {
     $publishParameters.NoRestore = $true
@@ -194,12 +202,30 @@ if (-not (Test-Path -LiteralPath (Join-Path $publishDirectory 'HUB.Desktop.exe')
 
 $requiredPayloadFiles = @(
     'opencode\artifact-manifest.json',
-    'opencode\runtime\bun.exe',
-    'opencode\runtime\pipe-shim.js',
     'opencode-public\opencode-gui\index.html',
     'manifests\payload-manifest.json',
     'manifests\payload-manifest.json.sha256'
 )
+$requiredRuntimeFiles = @(
+    'bun.exe',
+    'pipe-shim.js',
+    'ocr/MANIFEST.json',
+    'ocr/worker/Hub.Documents.Worker.exe',
+    'ocr/worker/Hub.Documents.Worker.dll',
+    'ocr/tessdata-fast/rus.traineddata',
+    'ocr/tessdata-best/rus.traineddata',
+    'ocr/models/ppocrv5-cyrillic/cyrillic_PP-OCRv5_mobile_rec.onnx'
+)
+if ($OnDemandAgent) {
+    $requiredPayloadFiles += @('opencode\agent-package.json', 'opencode\ocr-package.json')
+    if (Test-Path -LiteralPath (Join-Path $publishDirectory 'opencode\runtime')) {
+        throw 'On-demand MSI payload must not contain opencode/runtime.'
+    }
+} else {
+    foreach ($file in $requiredRuntimeFiles) {
+        $requiredPayloadFiles += "opencode\runtime\$($file.Replace('/', '\'))"
+    }
+}
 if ($isDiagnostic) {
     $requiredPayloadFiles += 'diagnostics\HUBIT.Assistant.Preflight.exe'
 } else {
@@ -212,6 +238,40 @@ foreach ($requiredPayloadFile in $requiredPayloadFiles) {
     $requiredPayloadPath = Join-Path $publishDirectory $requiredPayloadFile
     if (-not (Test-Path -LiteralPath $requiredPayloadPath -PathType Leaf)) {
         throw "Published installer payload is missing $requiredPayloadFile"
+    }
+}
+
+if ($OnDemandAgent) {
+    $manifest = Get-Content -LiteralPath (Join-Path $publishDirectory 'opencode\artifact-manifest.json') -Raw -Encoding utf8 | ConvertFrom-Json
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    foreach ($component in @('Agent', 'OCR')) {
+        $descriptorPath = Join-Path $publishDirectory "opencode\$($component.ToLowerInvariant())-package.json"
+        $descriptor = Get-Content -LiteralPath $descriptorPath -Raw -Encoding utf8 | ConvertFrom-Json
+        if ($descriptor.schemaVersion -ne 1 -or $descriptor.kitId -cne $manifest.kit.kitId -or
+            $descriptor.fileName -cne "HUB-$component-$($manifest.kit.kitId)-$runtimeIdentifier.zip") {
+            throw "$component package metadata does not match the published OpenCode kit."
+        }
+        $zipPath = Join-Path $packageDirectory $descriptor.fileName
+        Assert-ChildPath $packageDirectory $zipPath
+        if ((Get-Item -LiteralPath $zipPath).Length -ne $descriptor.sizeBytes -or
+            (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ne $descriptor.sha256 -or
+            (Get-Content -LiteralPath "$zipPath.sha256" -Raw).Trim() -cne "$($descriptor.sha256)  $($descriptor.fileName)") {
+            throw "$component package size or checksum mismatch."
+        }
+        $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            $isOcr = $component -eq 'OCR'
+            foreach ($entry in $zip.Entries) {
+                if (($entry.FullName -like 'ocr/*') -ne $isOcr) {
+                    throw "Unexpected entry in $component package: $($entry.FullName)"
+                }
+            }
+            foreach ($file in $requiredRuntimeFiles) {
+                if (($file -like 'ocr/*') -eq $isOcr -and $null -eq $zip.GetEntry($file)) {
+                    throw "$component package is missing $file"
+                }
+            }
+        } finally { $zip.Dispose() }
     }
 }
 

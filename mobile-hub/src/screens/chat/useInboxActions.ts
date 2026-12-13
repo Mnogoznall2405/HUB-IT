@@ -1,29 +1,23 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import * as chatApi from '../../api/chatApi';
 import type {
-  ChatAiBot,
   ChatConversationSummary,
   ChatGlobalMessageSearchHit,
   ChatUserSummary,
 } from '../../api/types';
 import { formatApiError } from '../../api/formatError';
 import { noteThreadOpenTap, type ThreadOpenSource } from '../../diagnostics/uiTiming';
-import { isAiConversation, type ChatWorkspaceKey } from '../../chat/chatAiWorkspace';
 import { nextInboxRowSettings } from '../../chat/chatGestures';
 import { filterConversationsByLocalQuery } from '../../chat/nativeChatLocalSearch';
 import { showNativeToast } from '../../components/nativeToast';
-import { confirmChatAction } from '../../components/chat/ChatConfirmDialog';
 
-/** Inbox row/sheet actions: search, workspace sheets, AI dialogs, new chat,
- * conversation settings and navigation. Non-blocking errors go to toasts (S7);
- * Destructive confirmations use confirmChatAction. */
+/** Inbox actions: search, assistant, new chat, settings and navigation. */
 export function useInboxActions({
   userId,
   offlineMode,
   mountedRef,
   ownerRef,
-  workspace,
   items,
   itemsRef,
   remoteSearchItemsRef,
@@ -37,7 +31,6 @@ export function useInboxActions({
   offlineMode: boolean;
   mountedRef: MutableRefObject<boolean>;
   ownerRef: MutableRefObject<number>;
-  workspace: ChatWorkspaceKey;
   items: ChatConversationSummary[];
   itemsRef: MutableRefObject<ChatConversationSummary[]>;
   remoteSearchItemsRef: MutableRefObject<ChatConversationSummary[]>;
@@ -51,14 +44,11 @@ export function useInboxActions({
   const [searchItems, setSearchItems] = useState<ChatConversationSummary[] | null>(null);
   const [searchMessages, setSearchMessages] = useState<ChatGlobalMessageSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
-  const [aiArchiveOpen, setAiArchiveOpen] = useState(false);
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [users, setUsers] = useState<ChatUserSummary[]>([]);
-  const [bots, setBots] = useState<ChatAiBot[]>([]);
-  const [aiActionConversation, setAiActionConversation] = useState<ChatConversationSummary | null>(null);
+  const [assistantStatus, setAssistantStatus] = useState<'idle' | 'opening' | 'denied' | 'error'>('idle');
+  const assistantRequest = useRef<symbol | null>(null);
   const [actionConversation, setActionConversation] = useState<ChatConversationSummary | null>(null);
-  const [aiRenameConversation, setAiRenameConversation] = useState<ChatConversationSummary | null>(null);
-  const [aiBusy, setAiBusy] = useState(false);
   const searchRequestRef = useRef(0);
 
   const mergeSearchResults = useCallback((local: ChatConversationSummary[]) => {
@@ -71,7 +61,7 @@ export function useInboxActions({
 
   useEffect(() => {
     const query = search.trim();
-    if (!query || workspace === 'ai') {
+    if (!query) {
       remoteSearchItemsRef.current = [];
       searchRequestRef.current += 1;
       setSearchItems(null);
@@ -114,84 +104,16 @@ export function useInboxActions({
       clearTimeout(timer);
       if (searchRequestRef.current === requestId) searchRequestRef.current += 1;
     };
-  }, [itemsRef, mergeSearchResults, mountedRef, offlineMode, ownerRef, remoteSearchItemsRef, setError, userId, search, workspace]);
+  }, [itemsRef, mergeSearchResults, mountedRef, offlineMode, ownerRef, remoteSearchItemsRef, setError, userId, search]);
 
   // Realtime inbox updates only refresh local matches. They must not cancel
   // the pending debounce or restart an in-flight remote search.
   useEffect(() => {
     const query = search.trim();
-    if (query && workspace !== 'ai') {
+    if (query) {
       setSearchItems(mergeSearchResults(filterConversationsByLocalQuery(items, query)));
     }
-  }, [items, mergeSearchResults, search, workspace]);
-
-  const resetAiContext = useCallback((item: ChatConversationSummary) => {
-    void confirmChatAction({
-      title: 'Сбросить контекст?',
-      message: 'Старые сообщения останутся видимыми, но помощник перестанет учитывать их в новых ответах.',
-      confirmText: 'Сбросить',
-      destructive: true,
-    }).then((confirmed) => {
-      if (!confirmed) return;
-      void (async () => {
-        setAiBusy(true);
-        try {
-          await chatApi.resetAiConversationContext(item.id);
-          if (mountedRef.current) {
-            showNativeToast('Контекст сброшен', 'Новые ответы не будут учитывать предыдущую историю.');
-          }
-        } catch (cause) {
-          if (mountedRef.current) {
-            showNativeToast('Не удалось сбросить контекст', formatApiError(cause, 'Повторите попытку'));
-          }
-        } finally {
-          if (mountedRef.current) setAiBusy(false);
-        }
-      })();
-    });
-  }, [mountedRef]);
-
-  const deleteAiConversation = useCallback((item: ChatConversationSummary) => {
-    void confirmChatAction({
-      title: 'Удалить AI-чат?',
-      message: 'Диалог будет удалён без возможности восстановления.',
-      confirmText: 'Удалить',
-      destructive: true,
-    }).then((confirmed) => {
-      if (!confirmed) return;
-      void (async () => {
-        setAiBusy(true);
-        try {
-          await chatApi.deleteAiConversation(item.id);
-          if (!mountedRef.current) return;
-          setItems((current) => current.filter((row) => row.id !== item.id));
-        } catch (cause) {
-          if (mountedRef.current) {
-            showNativeToast('Не удалось удалить чат', formatApiError(cause, 'Повторите попытку'));
-          }
-        } finally {
-          if (mountedRef.current) setAiBusy(false);
-        }
-      })();
-    });
-  }, [mountedRef, setItems]);
-
-  const renameAiConversation = useCallback(async (nextTitle: string) => {
-    if (!aiRenameConversation || !nextTitle.trim() || aiBusy) return;
-    setAiBusy(true);
-    try {
-      const updated = await chatApi.renameAiConversation(aiRenameConversation.id, nextTitle.trim());
-      if (!mountedRef.current) return;
-      setItems((current) => current.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)));
-      setAiRenameConversation(null);
-    } catch (cause) {
-      if (mountedRef.current) {
-        showNativeToast('Не удалось переименовать AI-диалог', formatApiError(cause, 'Повторите попытку'));
-      }
-    } finally {
-      if (mountedRef.current) setAiBusy(false);
-    }
-  }, [aiBusy, aiRenameConversation, mountedRef, setItems]);
+  }, [items, mergeSearchResults, search]);
 
   const applyConversationSettings = useCallback(async (
     item: ChatConversationSummary,
@@ -234,11 +156,6 @@ export function useInboxActions({
   const openConversation = useCallback((item: ChatConversationSummary) => {
     goConversation(item.id, undefined, 'list');
   }, [goConversation]);
-
-  const openConversationActions = useCallback((item: ChatConversationSummary) => {
-    if (isAiConversation(item)) setAiActionConversation(item);
-    else setActionConversation(item);
-  }, []);
 
   const muteConversation = useCallback((item: ChatConversationSummary) => {
     void applyRowSwipe(item, 'mute');
@@ -283,32 +200,53 @@ export function useInboxActions({
     if (!searchItems) void loadMore();
   }, [loadMore, searchItems]);
 
-  const openNewChat = useCallback(async () => {
+  // A late list response must not open a conversation after leaving the inbox or changing accounts.
+  useFocusEffect(useCallback(() => {
+    setAssistantStatus('idle');
+    return () => { assistantRequest.current = null; };
+  }, [userId, offlineMode]));
+
+  const openAssistant = useCallback(async () => {
+    if (assistantRequest.current || offlineMode || !userId) return;
+    const request = Symbol();
+    assistantRequest.current = request;
+    const current = () => assistantRequest.current === request && mountedRef.current && ownerRef.current === userId;
+    setAssistantStatus('opening');
     try {
-      if (workspace === 'ai') {
-        const aiBots = await chatApi.getAiBots();
-        if (!mountedRef.current) return;
-        setUsers([]);
-        setBots(aiBots);
-        setNewChatOpen(true);
+      const bots = await chatApi.getAiBots();
+      if (!current()) return;
+      const assistant = bots.find((bot) => bot.slug === 'corp-assistant');
+      if (!assistant?.id) {
+        setAssistantStatus('denied');
         return;
       }
-      const [chatUsers, aiBots] = await Promise.all([
-        chatApi.getChatUsers(),
-        chatApi.getAiBots().catch(() => []),
-      ]);
-      if (!mountedRef.current) return;
+      const conversation = await chatApi.openAiBot(assistant.id);
+      if (!current()) return;
+      setAssistantStatus('idle');
+      goConversation(conversation.id);
+    } catch (cause) {
+      if (!current()) return;
+      const status = (cause as { response?: { status?: number } })?.response?.status;
+      setAssistantStatus(status === 403 ? 'denied' : 'error');
+    } finally {
+      if (assistantRequest.current === request) assistantRequest.current = null;
+    }
+  }, [goConversation, mountedRef, offlineMode, ownerRef, userId]);
+
+  const openNewChat = useCallback(async () => {
+    try {
+      const chatUsers = await chatApi.getChatUsers();
+      if (!mountedRef.current || ownerRef.current !== userId) return;
       setUsers(chatUsers);
-      setBots(aiBots);
       setNewChatOpen(true);
     } catch (cause) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || ownerRef.current !== userId) return;
       showNativeToast(
-        workspace === 'ai' ? 'Не удалось открыть AI-чат' : 'Не удалось создать диалог',
+        'Не удалось создать диалог',
         formatApiError(cause, 'Повторите попытку'),
       );
     }
-  }, [mountedRef, workspace]);
+  }, [mountedRef, ownerRef, userId]);
 
   const searchNewChatUsers = useCallback((query: string) => (
     chatApi.getChatUsers({ query, limit: 50 })
@@ -320,26 +258,17 @@ export function useInboxActions({
     searchItems,
     searchMessages,
     searching,
-    aiArchiveOpen,
-    setAiArchiveOpen,
     newChatOpen,
     setNewChatOpen,
     users,
-    bots,
-    aiActionConversation,
-    setAiActionConversation,
+    assistantStatus,
+    openAssistant,
     actionConversation,
     setActionConversation,
-    aiRenameConversation,
-    setAiRenameConversation,
-    aiBusy,
-    resetAiContext,
-    deleteAiConversation,
-    renameAiConversation,
     applyConversationSettings,
     goConversation,
     openConversation,
-    openConversationActions,
+    openConversationActions: setActionConversation,
     muteConversation,
     archiveConversation,
     pinConversation,

@@ -1,3 +1,13 @@
+/* global TextEncoder, TextDecoder, window, URL, Buffer, atob, btoa, clearTimeout, setTimeout */
+import {
+  canAskMailRecipient, DOCUMENT_HISTORY_LIMIT, documentMailSuggestion,
+  mailPromptCandidate, mailSourceRequest, namedMailRecipient, plainComposerInput,
+  uniqueMailContact, wantsMailSend, watchMailQuestion,
+} from './opencodeMailPrompt';
+import { createTemplatePrompt } from './opencodeTemplatePrompt';
+
+export { isWebView2OpenCodeHostAvailable } from './assistantAccess';
+
 const textEncoder = new TextEncoder();
 
 export const OPENCODE_FRAME_PROTOCOL_VERSION = 1;
@@ -18,6 +28,7 @@ export const OPENCODE_FRAME_LIMITS = Object.freeze({
   // Starting the isolated broker process can legitimately take most of its own 15 second
   // startup budget, so a browser-style one-second handshake would produce false negatives.
   handshakeTimeoutMs: 20_000,
+  packageTimeoutMs: 16 * 60_000,
   // When the open is posted eagerly (before the frame finishes booting) the broker bind can
   // complete while no frame listener exists yet. A frame that never says hello leaves a bound
   // heavyweight broker with no consumer, so the lifecycle is revoked after this budget.
@@ -25,6 +36,7 @@ export const OPENCODE_FRAME_LIMITS = Object.freeze({
 });
 
 export const OPENCODE_HOST_LIMITS = Object.freeze({
+  packageBytes: 1024 ** 3,
   requestBodyBytes: 64 * 1024,
   responseChunkBytes: 16 * 1024,
   resultStatusChars: 32,
@@ -195,15 +207,6 @@ export const generateOpencodeFrameToken = (cryptoProvider = globalThis.crypto) =
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 };
 
-export const isWebView2OpenCodeHostAvailable = (targetWindow) => {
-  const candidate = targetWindow ?? (typeof window !== 'undefined' ? window : undefined);
-  try {
-    return typeof candidate?.chrome?.webview?.postMessage === 'function';
-  } catch {
-    return false;
-  }
-};
-
 export const base64ByteLength = (value) => {
   if (typeof value !== 'string' || value.length % 4 !== 0 || !BASE64_PATTERN.test(value)) return undefined;
   const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
@@ -310,7 +313,8 @@ export const isValidOpencodeRequestTarget = (url, path) => {
   return derivedPath === path
     && (path.startsWith('/api/') || path === '/api')
     && utf8Length(path) <= OPENCODE_FRAME_LIMITS.pathBytes
-    && !/[\u0000-\u0020\\#]/.test(path);
+    && !/[\\#]/.test(path)
+    && /^[\x21-\uffff]+$/.test(path);
 };
 
 const hasValidMessageToken = (value, expectedToken) => (
@@ -401,6 +405,9 @@ export const createOpencodeUserBinding = (user) => {
 export const validateOpencodeFrameMessage = (value, expectedToken) => {
   if (!hasValidMessageToken(value, expectedToken)) return null;
 
+  if (value.type === 'opencode.activeSession' && hasExactKeys(value, ['version', 'type', 'token', 'sessionId'])
+    && (value.sessionId === null || (typeof value.sessionId === 'string' && /^ses_[A-Za-z0-9]{26}$/.test(value.sessionId)))) return value;
+
   if (
     value.type === 'opencode.hello'
     && hasExactKeys(value, ['type', 'version', 'token', 'transport'])
@@ -467,6 +474,9 @@ export const validateOpencodeFrameMessage = (value, expectedToken) => {
   return null;
 };
 
+const isPackageSize = (bytes) => Number.isInteger(bytes) && bytes > 0 && bytes <= OPENCODE_HOST_LIMITS.packageBytes;
+const isPackageComponent = (component) => component === 'agent' || component === 'ocr';
+
 /**
  * Validates messages produced by the C# DesktopBridgeHost. Unlike frame messages,
  * native-host messages intentionally carry no frame token; their authority is the
@@ -474,6 +484,30 @@ export const validateOpencodeFrameMessage = (value, expectedToken) => {
  */
 export const validateOpencodeHostMessage = (value) => {
   if (!isRecord(value) || value.version !== OPENCODE_FRAME_PROTOCOL_VERSION) return null;
+
+  if (
+    value.type === 'opencode.packageStatus'
+    && hasExactKeys(value, ['type', 'version', 'requestId', 'agentInstalled', 'ocrInstalled', 'agentBytes', 'ocrBytes'])
+    && isValidDesktopRequestId(value.requestId)
+    && typeof value.agentInstalled === 'boolean' && typeof value.ocrInstalled === 'boolean'
+    && isPackageSize(value.agentBytes)
+    && (isPackageSize(value.ocrBytes) || (value.ocrInstalled === false && value.ocrBytes === 0))
+  ) {
+    return value;
+  }
+
+  if (
+    value.type === 'opencode.packageProgress'
+    && hasExactKeys(value, ['type', 'version', 'requestId', 'stage', 'receivedBytes', 'totalBytes',
+      ...(hasOwn(value, 'component') ? ['component'] : [])])
+    && (!hasOwn(value, 'component') || isPackageComponent(value.component))
+    && isValidDesktopRequestId(value.requestId)
+    && ['download', 'extract', 'waiting'].includes(value.stage)
+    && isPackageSize(value.totalBytes)
+    && Number.isInteger(value.receivedBytes) && value.receivedBytes >= 0 && value.receivedBytes <= value.totalBytes
+  ) {
+    return value;
+  }
 
   if (
     HOST_RESULT_TYPES.has(value.type)
@@ -569,7 +603,12 @@ export const createOpencodeFrameBridgeController = ({
   getFrameWindow,
   postToHost,
   onBridgeStatusChange,
+  installPackage,
+  onPackageStatus,
+  onPackageProgress,
+  onOcrInstall,
   onFrameStartup,
+  onActiveSession,
   getAssistantGrant,
   handshakeTimeoutMs = OPENCODE_FRAME_LIMITS.handshakeTimeoutMs,
   frameHelloTimeoutMs = OPENCODE_FRAME_LIMITS.frameHelloTimeoutMs,
@@ -577,11 +616,19 @@ export const createOpencodeFrameBridgeController = ({
   maxRequestsPerMinute = OPENCODE_FRAME_LIMITS.requestsPerMinute,
   maxUploadChunkRequestsPerMinute = OPENCODE_FRAME_LIMITS.uploadChunkRequestsPerMinute,
   maxTotalRequestsPerMinute = OPENCODE_FRAME_LIMITS.totalRequestsPerMinute,
+  isMailDraftEnabled,
+  isMailSendEnabled,
+  searchMailContacts,
+  onMailPromptChange,
+  onMailSourceRequest,
+  onTemplateRequest,
+  onMailRequestFailed,
   now = () => Date.now(),
 }) => {
   if (!isValidOpencodeFrameToken(token)) throw new Error('A valid 128-bit OpenCode frame token is required');
   if (typeof getFrameWindow !== 'function') throw new Error('getFrameWindow is required');
   if (typeof postToHost !== 'function') throw new Error('postToHost is required');
+  if (installPackage != null && !isPackageComponent(installPackage)) throw new Error('Invalid installation component');
   // The assistant grant is not optional post-V3: an open without it would start the heavyweight
   // isolated runtime with no approved models or egress, which can never serve a request.
   if (typeof getAssistantGrant !== 'function') throw new Error('getAssistantGrant is required');
@@ -606,6 +653,10 @@ export const createOpencodeFrameBridgeController = ({
   let handshakeSettled = false;
   let hostReady = false;
   let handshakeTimer = null;
+  let openStartedAt = 0;
+  let installingPackage = false;
+  let packageStatus = null;
+  let ocrAttempt = null;
   let grantRefreshTimer = null;
   // Eager-open state: the handshake may settle before the frame has booted far enough to post
   // its hello, and postMessage never queues for future listeners. The terminal handshake state
@@ -614,6 +665,20 @@ export const createOpencodeFrameBridgeController = ({
   let frameHelloTimer = null;
   let latchedHandshakeFrameState = null;
   const activeRequests = new Map();
+  // At most one held mail prompt at a time. The held request sits in activeRequests like
+  // any other (so aborts and limits behave uniformly) but is forwarded to the native side
+  // only after a trusted top-level approval. The seen/denied key sets are bounded id-only
+  // controller memory: exact retries of an approved action pass unmarked without minting
+  // new authority, while denied/expired input ids are never forwarded again.
+  let mailPrompt = null;
+  let mailQuestion = null;
+  let mailSourceSession = null;
+  const canOfferSource = typeof onMailSourceRequest === 'function';
+  const canOfferDraft = typeof onMailPromptChange === 'function';
+  const mailSourceKeys = new Set();
+  const mailApprovedKeys = new Set();
+  const mailDeniedKeys = new Set();
+  const MAIL_SEEN_KEY_LIMIT = 8192;
   let requestTimestamps = [];
   let uploadChunkRequestTimestamps = [];
   let totalRequestTimestamps = [];
@@ -653,6 +718,8 @@ export const createOpencodeFrameBridgeController = ({
     grantRefreshTimer = null;
   };
 
+  const canRefreshGrant = () => !disposed && hostContacted && !installingPackage && (!handshakeSettled || hostReady);
+
   const scheduleAssistantGrantRefresh = (assistantGrant) => {
     clearGrantRefreshTimer();
     const expiresAtMs = Date.parse(assistantGrant.expiresAt);
@@ -661,13 +728,16 @@ export const createOpencodeFrameBridgeController = ({
 
     grantRefreshTimer = setTimeout(() => {
       grantRefreshTimer = null;
-      if (disposed || !hostContacted) return;
+      if (!canRefreshGrant()) return;
       Promise.resolve()
         .then(() => getAssistantGrant())
         .then((rawGrant) => {
-          if (disposed || !hostContacted) return;
+          if (!canRefreshGrant()) return;
           const refreshed = normalizeAssistantGrant(rawGrant);
           if (!refreshed) throw new Error('invalid assistant grant');
+          // Grant rotation invalidates every snapshot authorization: the desktop host clears
+          // pending intents on the same event, so the held prompt must die here first.
+          resetHeldPrompts();
           sendHost({
             version: OPENCODE_FRAME_PROTOCOL_VERSION,
             type: 'opencode.grant',
@@ -679,7 +749,9 @@ export const createOpencodeFrameBridgeController = ({
           scheduleAssistantGrantRefresh(refreshed);
         })
         .catch(() => {
+          if (!canRefreshGrant()) return;
           hostReady = false;
+          resetHeldPrompts();
           status('unavailable', 'assistant-grant-failed');
           sendFrame({
             version: OPENCODE_FRAME_PROTOCOL_VERSION,
@@ -704,6 +776,8 @@ export const createOpencodeFrameBridgeController = ({
 
   const emitTerminalUnavailable = (reason) => {
     hostReady = false;
+    stopOcr(null, true);
+    resetHeldPrompts();
     clearHandshakeTimer();
     latchedHandshakeFrameState = {
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
@@ -718,7 +792,22 @@ export const createOpencodeFrameBridgeController = ({
   const settleUnavailable = (reason) => {
     if (disposed || handshakeSettled) return;
     handshakeSettled = true;
+    clearGrantRefreshTimer();
+    // Installation belongs to Desktop, not the embedded GUI. Never latch or replay its
+    // outcome to the frame: the next open needs a fresh grant and a fresh lifecycle.
+    if (reason === 'agent-package-ready' || reason === 'agent-package-failed' || reason === 'agent-package-required') {
+      clearHandshakeTimer();
+      status('unavailable', reason);
+      return;
+    }
     emitTerminalUnavailable(reason);
+  };
+
+  const expireOpen = () => {
+    if (disposed || handshakeSettled) return;
+    settleUnavailable(installingPackage ? 'agent-package-failed' : 'handshake-timeout');
+    // A late broker bind must not outlive its abandoned lifecycle.
+    sendRevoke();
   };
 
   const clearFrameHelloTimer = () => {
@@ -763,16 +852,6 @@ export const createOpencodeFrameBridgeController = ({
       user.sessionGeneration = normalizedUserBinding.sessionGeneration;
     }
 
-    const startOpenTimeout = () => {
-      handshakeTimer = setTimeout(() => {
-        settleUnavailable('handshake-timeout');
-        // The native open may still be starting a heavyweight runtime after the frame-side
-        // deadline. Revoke that abandoned lifecycle once so a timed-out attempt cannot leak
-        // a broker process behind an unavailable bridge.
-        sendRevoke();
-      }, handshakeTimeoutMs);
-    };
-
     const postOpen = (assistantGrant) => {
       if (disposed) return;
       const openMessage = {
@@ -783,16 +862,23 @@ export const createOpencodeFrameBridgeController = ({
         user,
       };
       if (assistantGrant) openMessage.assistantGrant = assistantGrant;
+      if (installPackage) openMessage.installPackage = installPackage;
+      // The first native progress report can arrive immediately on open.
+      hostContacted = true;
+      openStartedAt = now();
       const posted = sendHost(openMessage);
       if (!posted) {
+        hostContacted = false;
         settleUnavailable('webview-unavailable');
         return;
       }
 
-      hostContacted = true;
-      status('connecting', 'runtime');
-      startOpenTimeout();
-      if (assistantGrant) scheduleAssistantGrantRefresh(assistantGrant);
+      if (!canRefreshGrant()) return;
+      if (!handshakeSettled) {
+        status('connecting', 'runtime');
+        handshakeTimer = setTimeout(expireOpen, handshakeTimeoutMs);
+      }
+      scheduleAssistantGrantRefresh(assistantGrant);
     };
 
     const acceptGrant = (rawGrant) => {
@@ -842,6 +928,27 @@ export const createOpencodeFrameBridgeController = ({
     });
   };
 
+  const forwardRequest = (hostMessage) => {
+    const posted = sendHost(hostMessage);
+
+    if (!posted) {
+      const active = activeRequests.get(hostMessage.requestId);
+      activeRequests.delete(hostMessage.requestId);
+      if (mailQuestion?.requestId === hostMessage.requestId) mailQuestion = null;
+      if (active?.hostOnly) {
+        onMailRequestFailed?.(undefined, active.sessionId);
+        return;
+      }
+      sendSyntheticErrorResponse(
+        hostMessage.requestId,
+        503,
+        'hub.bridge.unavailable',
+        'The WebView2 host channel is unavailable.',
+      );
+    }
+    return posted;
+  };
+
   const sendHostCancel = (targetRequestId) => {
     sendHost({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
@@ -850,6 +957,39 @@ export const createOpencodeFrameBridgeController = ({
       instanceId,
       targetRequestId,
     });
+  };
+
+  // An optional component must never take over the open handshake or receive frame requests.
+  const stopOcr = (stage, cancel = false) => {
+    const attempt = ocrAttempt;
+    if (!attempt) return;
+    ocrAttempt = null;
+    clearTimeout(attempt.timer);
+    if (cancel && attempt.sent) sendHostCancel(attempt.requestId);
+    if (!disposed) onOcrInstall?.(stage ? { stage } : null);
+  };
+
+  const installOcr = async () => {
+    if (disposed || !hostReady || ocrAttempt || !packageStatus?.agentInstalled
+      || packageStatus.ocrInstalled || !packageStatus.ocrBytes) return;
+    const attempt = { requestId: createLifecycleRequestId('ocr'), sent: false };
+    ocrAttempt = attempt;
+    onOcrInstall?.({ stage: 'waiting', component: 'ocr' });
+    const expire = () => { if (ocrAttempt === attempt) stopOcr('failed', true); };
+    attempt.timer = setTimeout(expire, handshakeTimeoutMs);
+    try {
+      const grant = normalizeAssistantGrant(await getAssistantGrant());
+      if (disposed || ocrAttempt !== attempt) return;
+      if (!hostReady || !grant) return stopOcr('failed');
+      attempt.sent = true;
+      const posted = sendHost({
+        version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.installOcr', instanceId,
+        requestId: attempt.requestId, grant: grant.grant, expiresAt: grant.expiresAt,
+      });
+      if (!posted && ocrAttempt === attempt) stopOcr('failed');
+    } catch {
+      if (ocrAttempt === attempt) stopOcr('failed');
+    }
   };
 
   const isBrokeredUploadChunk = (message) => (
@@ -877,6 +1017,236 @@ export const createOpencodeFrameBridgeController = ({
       requestTimestamps = bucketKept;
     }
     return accepted;
+  };
+
+  const notifyMailPrompt = (info) => {
+    if (canOfferDraft) onMailPromptChange(info);
+  };
+
+  const cancelMailPrompt = () => {
+    mailQuestion = null;
+    const prompt = mailPrompt;
+    if (!prompt) return;
+    mailPrompt = null;
+    clearTimeout(prompt.timer);
+    mailDeniedKeys.add(prompt.key);
+    if (!prompt.followUp) activeRequests.delete(prompt.info.requestId);
+    if (!disposed && !prompt.followUp) {
+      sendSyntheticErrorResponse(
+        prompt.info.requestId,
+        403,
+        'hub.bridge.mail-cancelled',
+        'Поручение на черновик письма отменено.',
+      );
+    }
+    notifyMailPrompt(null);
+  };
+
+  // A picker is a best-effort notification, never a held request or an approval.
+  const notifyMailSource = (request) => {
+    mailSourceSession = request?.sessionId ?? null;
+    try {
+      Promise.resolve(onMailSourceRequest(request)).catch(() => {});
+    } catch {
+      // A synchronous UI failure must not affect the ordinary relay either.
+    }
+  };
+
+  const templates = createTemplatePrompt({
+    instanceId, notify: onTemplateRequest, now,
+    ready: () => hostReady && !disposed,
+    randomId: generateOpencodeFrameToken,
+    accept: (request) => activeRequests.size < maxActiveRequests && acceptRateLimitedRequest(request),
+    sendHost, cancelHost: sendHostCancel, forward: forwardRequest,
+    reject: (id, reason) => {
+      activeRequests.delete(id);
+      if (!disposed) sendSyntheticErrorResponse(id, 409, 'hub.bridge.template-cancelled', reason);
+    },
+  });
+
+  // Only the portal can initiate this bounded local lookup. Do not forward
+  // history to the frame, cache it, or issue another model request.
+  const readDocumentMail = async (receipt) => {
+    if (disposed || !hostReady || receipt?.instanceId !== instanceId || !receipt.receiptId
+      || !/^ses_[A-Za-z0-9]{26}$/.test(receipt.sessionId) || activeRequests.size >= maxActiveRequests) return null;
+    const requestId = createLifecycleRequestId('req');
+    const request = {
+      version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.apiRequest', requestId, instanceId,
+      method: 'GET', path: `/api/session/${receipt.sessionId}/message?limit=${DOCUMENT_HISTORY_LIMIT}&order=desc`,
+    };
+    if (activeRequests.has(requestId) || !acceptRateLimitedRequest(request)) return null;
+    return new Promise((resolve) => {
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      let bytes = 0;
+      let text = '';
+      let started = false;
+      const finish = (value, cancel = false) => {
+        clearTimeout(timer);
+        activeRequests.delete(requestId);
+        if (cancel) sendHostCancel(requestId);
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(null, true), 3000);
+      const consumeHistory = (message) => {
+        try {
+          if (message.type === 'opencode.responseStart' && !started && message.status === 200) {
+            started = true;
+            return;
+          }
+          if (message.type === 'opencode.responseData' && started) {
+            const chunk = atob(message.dataBase64);
+            bytes += chunk.length;
+            if (bytes > 512 * 1024) return finish(null, true);
+            text += decoder.decode(Uint8Array.from(chunk, (c) => c.charCodeAt(0)), { stream: true });
+            return;
+          }
+          if (message.type === 'opencode.responseEnd' && started) {
+            return finish(documentMailSuggestion(JSON.parse(text + decoder.decode()), receipt));
+          }
+        } catch { /* Optional suggestion: an invalid or incomplete reply leaves the form empty. */ }
+        finish(null, message.type !== 'opencode.error' && message.type !== 'opencode.responseEnd');
+      };
+      activeRequests.set(requestId, { hostOnly: true, consumeHistory, cancelHistory: () => finish(null, true) });
+      if (!sendHost(request)) finish(null);
+    });
+  };
+
+  const resetHeldPrompts = () => {
+    for (const request of activeRequests.values()) request.cancelHistory?.();
+    templates.cancel();
+    if (mailSourceSession) notifyMailSource(null);
+    cancelMailPrompt();
+  };
+
+  const holdMailPrompt = (candidate, hostMessage, key, followUp = false) => {
+    const prompt = {
+      hostMessage,
+      info: Object.freeze({
+        requestId: hostMessage.requestId, instanceId, recipient: candidate.recipient, text: candidate.text,
+        sessionId: candidate.sessionId,
+        ...(candidate.contactName ? { contactName: candidate.contactName } : {}),
+        ...(candidate.preview ? { preview: candidate.preview, inputId: candidate.inputId } : {}),
+      }),
+      key,
+      followUp,
+      session: candidate.sessionId,
+      body: candidate.body,
+      deadline: now() + 45_000,
+      timer: null,
+    };
+    mailPrompt = prompt;
+    // The stock bridge response-header timeout is 60s; settle before it.
+    prompt.timer = setTimeout(() => {
+      if (mailPrompt === prompt) cancelMailPrompt();
+    }, 45_000);
+    notifyMailPrompt(prompt.info);
+  };
+
+  const trackQuestion = (input, requestId, addressedRecipient = null) => {
+    const key = `${input.sessionId}:${input.inputId}`;
+    const deadline = now() + 180_000;
+    const named = !addressedRecipient && searchMailContacts && isMailSendEnabled?.() && namedMailRecipient(input.text);
+    const finish = (recipient, preview, contactName) => {
+      mailQuestion = null;
+      if (!recipient || mailPrompt || now() >= deadline || !isMailDraftEnabled?.()
+        || mailApprovedKeys.has(key) || mailDeniedKeys.has(key)
+        || mailApprovedKeys.size + mailDeniedKeys.size >= MAIL_SEEN_KEY_LIMIT) return true;
+      if (isMailSendEnabled?.() && wantsMailSend(input.text)) {
+        if (preview) {
+          holdMailPrompt({ ...input, recipient, preview, contactName }, { requestId: createLifecycleRequestId('req') }, key, true);
+        } else {
+          onMailRequestFailed?.(undefined, input.sessionId);
+        }
+        return true;
+      }
+      const text = `Подготовь письмо на ${recipient}:\n${input.text}`;
+      if (text.length > 16_000 || utf8Length(text) > 16 * 1024) return true;
+      const body = { id: `msg_${generateOpencodeFrameToken().slice(0, 26)}`, text };
+      holdMailPrompt({ recipient, text, body, sessionId: input.sessionId }, {
+        version: OPENCODE_FRAME_PROTOCOL_VERSION,
+        type: 'opencode.apiRequest',
+        requestId: createLifecycleRequestId('req'),
+        instanceId,
+        method: 'POST',
+        path: `/api/session/${input.sessionId}/prompt`,
+        headers: { 'content-type': 'application/json' },
+      }, key, true);
+      return true;
+    };
+    const consume = watchMailQuestion(input, (recipient, preview, issue) => {
+      if (issue === 'content-conflict' && isMailSendEnabled?.() && wantsMailSend(input.text)) {
+        mailQuestion = null;
+        onMailRequestFailed?.(issue, input.sessionId);
+        return true;
+      }
+      if (!named || recipient || !preview?.proposed) return finish(recipient, preview);
+      const pending = mailQuestion;
+      pending.consume = () => {};
+      // Keep the observation cancellable on a new prompt, reconnect, or grant rotation.
+      Promise.resolve().then(() => searchMailContacts(named)).then((rows) => {
+        if (pending !== mailQuestion) return;
+        const contact = uniqueMailContact(named, rows);
+        if (contact?.recipient !== preview.proposed || input.text.toLowerCase().includes(contact.recipient)) {
+          mailQuestion = null;
+          onMailRequestFailed?.(undefined, input.sessionId);
+          return;
+        }
+        finish(contact.recipient, Object.freeze({ subject: preview.subject, body: preview.body }), contact.name);
+      }).catch(() => {
+        if (pending !== mailQuestion) return;
+        mailQuestion = null;
+        onMailRequestFailed?.(undefined, input.sessionId);
+      });
+      return true;
+    }, addressedRecipient, named);
+    mailQuestion = { consume, deadline, session: input.sessionId, requestId };
+  };
+
+  const decideMailPrompt = (info, allowed) => {
+    const prompt = mailPrompt;
+    // Reference comparison first: a stale React callback or a reused request id can never
+    // match, because the info object identity is unique per held prompt.
+    if (!prompt || !info || prompt.info !== info) return false;
+    const stillValid = !disposed
+      && hostReady
+      && (prompt.followUp || activeRequests.has(info.requestId))
+      && info.instanceId === instanceId
+      && now() < prompt.deadline
+      && isMailDraftEnabled?.() === true;
+    if (info.preview) {
+      // Consume the preview synchronously. It must never mint a mailDraftOnce
+      // marker, trigger a second model turn, or relay any decision to the iframe.
+      const confirmed = allowed === true && stillValid && isMailSendEnabled?.() === true;
+      cancelMailPrompt();
+      return confirmed;
+    }
+    if (allowed === true && stillValid) {
+      if (prompt.followUp && (activeRequests.has(info.requestId) || activeRequests.size >= maxActiveRequests
+        || !acceptRateLimitedRequest(prompt.hostMessage))) {
+        cancelMailPrompt();
+        onMailRequestFailed?.(undefined, prompt.session);
+        return false;
+      }
+      clearTimeout(prompt.timer);
+      mailPrompt = null;
+      mailApprovedKeys.add(prompt.key);
+      notifyMailPrompt(null);
+      if (prompt.followUp) {
+        activeRequests.set(info.requestId, { phase: 'requested', hostOnly: true, sessionId: prompt.session });
+      }
+      // The canonical re-encode is critical: JavaScript object key order is fixed at parse
+      // time, so the exact parsed/displayed snapshot — never the source bytes, which may
+      // carry duplicate keys the .NET side would interpret differently — crosses the bridge.
+      forwardRequest({
+        ...prompt.hostMessage,
+        mailDraftOnce: true,
+        bodyBase64: encodeUtf8Base64(JSON.stringify(prompt.body)),
+      });
+      return true;
+    }
+
+    cancelMailPrompt();
+    return false;
   };
 
   const handleFrameRequest = (message) => {
@@ -932,6 +1302,7 @@ export const createOpencodeFrameBridgeController = ({
       phase: 'requested',
       responseBytes: 0,
       eventStream: false,
+      sessionEvents: message.method === 'GET' && message.path === '/api/event',
     });
 
     const hostMessage = {
@@ -945,20 +1316,107 @@ export const createOpencodeFrameBridgeController = ({
     if (Object.keys(message.headers).length > 0) hostMessage.headers = { ...message.headers };
     if (message.bodyBase64 !== null) hostMessage.bodyBase64 = message.bodyBase64;
 
-    const posted = sendHost(hostMessage);
-
-    if (!posted) {
-      activeRequests.delete(message.requestId);
-      sendSyntheticErrorResponse(
-        message.requestId,
-        503,
-        'hub.bridge.unavailable',
-        'The WebView2 host channel is unavailable.',
-      );
+    // A direct interrupt for the same session clears the held submission synchronously:
+    // the SSE terminal event may be delayed or absent while the user's escape is final.
+    if (message.method === 'POST') {
+      const interrupt = /^\/api\/session\/(ses_[A-Za-z0-9]{26})\/interrupt(?:\?|$)/.exec(message.path);
+      if (interrupt) templates.interrupt(interrupt[1]);
+      if (interrupt && interrupt[1] === mailSourceSession) notifyMailSource(null);
+      if (interrupt && interrupt[1] === (mailPrompt || mailQuestion)?.session) cancelMailPrompt();
     }
+
+    const mailEnabled = (canOfferSource || canOfferDraft) && isMailDraftEnabled?.() === true;
+    const composer = (onTemplateRequest || mailEnabled) ? plainComposerInput(message) : null;
+    if (!mailPrompt && templates.offer(composer, hostMessage)) {
+      if (mailSourceSession) notifyMailSource(null);
+      mailQuestion = null;
+      return;
+    }
+    const plain = mailEnabled ? composer : null;
+    const source = canOfferSource && mailSourceRequest(plain);
+    const input = canOfferDraft && !source ? plain : null;
+    const candidate = mailPromptCandidate(input);
+    if (message.method === 'POST' && /\/prompt(?:\?|$)/.test(message.path)) {
+      const sourceKey = source && `${source.sessionId}:${source.inputId}`;
+      // Replays are normal transport requests, not new UI turns.
+      if (source && mailSourceKeys.has(sourceKey)) {
+        forwardRequest(hostMessage);
+        return;
+      }
+      if (mailSourceSession) notifyMailSource(null);
+      mailQuestion = null;
+      if (mailPrompt?.followUp) cancelMailPrompt();
+      if (source) {
+        const posted = forwardRequest(hostMessage);
+        if (posted && !disposed && isMailSendEnabled?.() === true && mailSourceKeys.size < MAIL_SEEN_KEY_LIMIT) {
+          mailSourceKeys.add(sourceKey);
+          notifyMailSource(source);
+        }
+        return;
+      }
+      if (input && !mailPrompt && isMailSendEnabled?.() && wantsMailSend(input.text)
+        && (candidate || canAskMailRecipient(input.text))) {
+        trackQuestion(input, message.requestId, candidate?.recipient);
+        forwardRequest(hostMessage);
+        return;
+      }
+      if (input && !candidate && !mailPrompt && canAskMailRecipient(input.text)) trackQuestion(input, message.requestId);
+    }
+    if (candidate) {
+      const key = `${candidate.sessionId}:${candidate.inputId}`;
+      if (mailDeniedKeys.has(key)) {
+        // Denial or expiry is terminal for the input id, including automatic stock retries.
+        activeRequests.delete(message.requestId);
+        sendSyntheticErrorResponse(message.requestId, 403, 'hub.bridge.mail-cancelled', 'Поручение на черновик письма отменено.');
+        return;
+      }
+
+      if (mailApprovedKeys.has(key)) {
+        // Exact automatic retry of an already approved action passes unmarked; the native
+        // side is idempotent for the same input id and no new authority is ever added here.
+        forwardRequest(hostMessage);
+        return;
+      }
+
+      if (mailPrompt) {
+        activeRequests.delete(message.requestId);
+        sendSyntheticErrorResponse(message.requestId, 409, 'hub.bridge.permission-busy', 'Сначала завершите предыдущее поручение.');
+        return;
+      }
+
+      if (mailApprovedKeys.size + mailDeniedKeys.size >= MAIL_SEEN_KEY_LIMIT) {
+        // Bounded id memory: new candidates fail closed, ordinary traffic passes.
+        activeRequests.delete(message.requestId);
+        sendSyntheticErrorResponse(message.requestId, 429, 'hub.bridge.permission-busy', 'Откройте ассистент заново, чтобы подготовить черновик.');
+        return;
+      }
+
+      holdMailPrompt(candidate, hostMessage, key);
+      return;
+    }
+
+    forwardRequest(hostMessage);
+  };
+
+  const endMailObservation = (requestId, active) => {
+    if (active?.sessionEvents && mailPrompt?.followUp) cancelMailPrompt();
+    if (active?.sessionEvents || requestId === mailQuestion?.requestId) mailQuestion = null;
   };
 
   const handleFrameAbort = (message) => {
+    if (templates.owns(message.requestId)) {
+      templates.cancel();
+      return;
+    }
+    if (mailPrompt && mailPrompt.info.requestId === message.requestId) {
+      // The held request never reached the native side: nothing to cancel there, but the
+      // input id is spent — an automatic retry of the same action must not re-prompt.
+      cancelMailPrompt();
+      return;
+    }
+    const active = activeRequests.get(message.requestId);
+    if (active?.hostOnly) return;
+    endMailObservation(message.requestId, active);
     if (!activeRequests.delete(message.requestId)) return;
     sendHostCancel(message.requestId);
   };
@@ -970,6 +1428,11 @@ export const createOpencodeFrameBridgeController = ({
     active.phase = 'started';
     active.responseBytes = 0;
     active.eventStream = String(message.headers['content-type'] || '').toLowerCase().includes('text/event-stream');
+    if (message.status >= 300) {
+      if (message.requestId === mailQuestion?.requestId) mailQuestion = null;
+      if (active.hostOnly) onMailRequestFailed?.(undefined, active.sessionId);
+    }
+    if (active.hostOnly) return;
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
       type: 'opencode.responseStart',
@@ -996,6 +1459,12 @@ export const createOpencodeFrameBridgeController = ({
   const handleResponseData = (message) => {
     const active = activeRequests.get(message.requestId);
     if (!active || active.phase !== 'started') return;
+    if (active.hostOnly) return;
+    if (active.sessionEvents && active.eventStream && mailQuestion) {
+      mailQuestion.streamId ??= message.requestId;
+      if (now() >= mailQuestion.deadline || mailQuestion.streamId !== message.requestId) mailQuestion = null;
+      else mailQuestion.consume(message.dataBase64);
+    }
 
     const chunkLength = base64ByteLength(message.dataBase64) ?? 0;
     const responseBytes = active.responseBytes + chunkLength;
@@ -1019,7 +1488,9 @@ export const createOpencodeFrameBridgeController = ({
   };
 
   const handleResponseEnd = (message) => {
-    if (!activeRequests.delete(message.requestId)) return;
+    const active = activeRequests.get(message.requestId);
+    if (active?.sessionEvents) endMailObservation(message.requestId, active);
+    if (!activeRequests.delete(message.requestId) || active.hostOnly) return;
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
       type: 'opencode.responseEnd',
@@ -1029,8 +1500,54 @@ export const createOpencodeFrameBridgeController = ({
     });
   };
 
-  const handleLifecycleResult = (message) => {
-    if (!handshakeStarted || handshakeSettled || message.requestId !== openRequestId) return;
+  const beginPackageInstall = (elapsed) => {
+    if (installingPackage) return;
+    installingPackage = true;
+    clearGrantRefreshTimer();
+    clearHandshakeTimer();
+    handshakeTimer = setTimeout(expireOpen, OPENCODE_FRAME_LIMITS.packageTimeoutMs - elapsed);
+  };
+
+  const handleOpenMessage = (message) => {
+    if (!hostContacted || handshakeSettled || message.requestId !== openRequestId) return;
+    // Also enforce the deadline if WebView2 has throttled background timers.
+    const elapsed = Math.max(0, now() - openStartedAt);
+    if (elapsed >= (installingPackage ? OPENCODE_FRAME_LIMITS.packageTimeoutMs : handshakeTimeoutMs)) {
+      expireOpen();
+      return;
+    }
+    if (message.type === 'opencode.packageStatus') {
+      if (packageStatus || installingPackage) return;
+      packageStatus = message;
+      if (installPackage) beginPackageInstall(elapsed);
+      onPackageStatus?.(message);
+      return;
+    }
+    if (message.type === 'opencode.packageProgress') {
+      if (packageStatus) {
+        if (!installPackage || message.component !== installPackage) return;
+      } else {
+        // Older Desktop versions report a single bundled download with no status or component.
+        if (installPackage || hasOwn(message, 'component')) return;
+        beginPackageInstall(elapsed);
+      }
+      onPackageProgress?.(message);
+      return;
+    }
+    if (message.type === 'opencode.error') {
+      if (message.code === 'agent-package-ready' && Boolean(packageStatus) !== Boolean(installPackage)) {
+        settleUnavailable('agent-package-failed');
+        return;
+      }
+      settleUnavailable(message.code);
+      return;
+    }
+    // An installation cannot bind the old grant, even if a late openResult arrives.
+    if (installingPackage || installPackage) {
+      expireOpen();
+      return;
+    }
+    if (packageStatus?.agentInstalled === false) return;
     if (message.type === 'opencode.openResult' && message.status === 'bound') {
       handshakeSettled = true;
       hostReady = true;
@@ -1050,14 +1567,10 @@ export const createOpencodeFrameBridgeController = ({
   };
 
   const handleHostError = (message) => {
-    if (!hostReady) {
-      if (handshakeStarted && !handshakeSettled && message.requestId === openRequestId) {
-        settleUnavailable(message.code);
-      }
-      return;
-    }
-
-    if (!activeRequests.delete(message.requestId)) return;
+    const active = activeRequests.get(message.requestId);
+    endMailObservation(message.requestId, active);
+    if (active?.hostOnly) onMailRequestFailed?.(undefined, active.sessionId);
+    if (!activeRequests.delete(message.requestId) || active.hostOnly) return;
 
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
@@ -1079,6 +1592,11 @@ export const createOpencodeFrameBridgeController = ({
 
       const message = validateOpencodeFrameMessage(event.data, token);
       if (!message) return;
+
+      if (message.type === 'opencode.activeSession') {
+        onActiveSession?.(message.sessionId);
+        return;
+      }
 
       if (message.type === 'opencode.hello') {
         noteFrameHello();
@@ -1106,9 +1624,33 @@ export const createOpencodeFrameBridgeController = ({
       if (disposed) return;
       const message = validateOpencodeHostMessage(data);
       if (!message) return;
+      if (ocrAttempt?.sent && message.requestId === ocrAttempt.requestId) {
+        if (message.type === 'opencode.packageProgress' && message.component === 'ocr'
+          && message.totalBytes === packageStatus.ocrBytes) {
+          if (!ocrAttempt.started) {
+            ocrAttempt.started = true;
+            clearTimeout(ocrAttempt.timer);
+            ocrAttempt.timer = setTimeout(() => stopOcr('failed', true), OPENCODE_FRAME_LIMITS.packageTimeoutMs);
+          }
+          onOcrInstall?.(message);
+        } else if (message.type === 'opencode.error') {
+          if (message.code === 'agent-package-ready') {
+            packageStatus = { ...packageStatus, ocrInstalled: true };
+            stopOcr('ready');
+          } else {
+            stopOcr(message.code === 'bridge-message-invalid' ? 'unsupported' : 'failed');
+          }
+        }
+        return;
+      }
+      const history = activeRequests.get(message.requestId)?.consumeHistory;
+      if (history) return history(message);
+      if (templates.consume(message)) return;
 
-      if (message.type === 'opencode.openResult') {
-        handleLifecycleResult(message);
+      if (message.type === 'opencode.openResult' || message.type === 'opencode.packageProgress'
+        || message.type === 'opencode.packageStatus'
+        || (message.type === 'opencode.error' && !hostReady)) {
+        handleOpenMessage(message);
         return;
       }
 
@@ -1145,7 +1687,10 @@ export const createOpencodeFrameBridgeController = ({
     dispose() {
       if (disposed) return;
       disposed = true;
+      stopOcr(null);
+      resetHeldPrompts();
       clearHandshakeTimer();
+      clearGrantRefreshTimer();
       clearFrameHelloTimer();
       activeRequests.clear();
 
@@ -1166,6 +1711,11 @@ export const createOpencodeFrameBridgeController = ({
       });
     },
 
+    installOcr,
+    cancelOcr: () => stopOcr(null, true),
+    decideMailPrompt,
+    readDocumentMail,
+    decideTemplate: templates.decide,
     activeRequestCount: () => activeRequests.size,
     isHostReady: () => !disposed && hostReady,
   };

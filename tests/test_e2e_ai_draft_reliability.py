@@ -9,6 +9,7 @@ import json
 import threading
 from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -20,14 +21,17 @@ from test_ai_chat_runtime import _configure_local_backend_runtime, _make_user
 from backend.api import deps
 from backend.api.v1 import chat as chat_api
 from backend.ai_chat import action_cards, service as ai_module
-from backend.ai_chat.tools import ad, office
+from backend.ai_chat.tools import ad, office, self_service
+from backend.ai_chat.tools.context import AiToolExecutionContext
 from backend.appdb.db import app_session
 from backend.appdb.models import AppAiBot, AppAiBotAccess, AppAiBotConversation, AppAiBotRun, AppAiPendingAction, AppUser
 from backend.chat import service as chat_module
 from backend.chat.db import chat_session
-from backend.chat.models import ChatConversation, ChatMember
+from backend.chat.models import ChatConversation, ChatConversationUserState, ChatMember, ChatMessage
+from backend.json_db.manager import JSONDataManager
 from backend.services import address_book_service as address_module
 from backend.services import user_service as user_module
+from backend.services.mail_service import MailService
 from backend.services.user_service import UserService
 
 
@@ -125,8 +129,702 @@ def actions(agent):
                 for row in db.execute(select(AppAiPendingAction).order_by(AppAiPendingAction.created_at)).scalars()]
 
 
+PENDING_URL = "/api/v1/chat/ai/actions/pending"
+
+
+@pytest.fixture
+def maintenance(agent, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "WEB-itinvent/frontend/e2e/stack"))
+    from inventory_fixture import InventoryFixture
+
+    inventory = InventoryFixture(tmp_path)
+    monkeypatch.setattr(action_cards.queries, "get_db", lambda db_id: inventory if db_id == "ITINVENT" else pytest.fail("wrong database"))
+    monkeypatch.setattr(action_cards, "invalidate_equipment_cache", lambda *args: None)
+    monkeypatch.setattr("backend.ai_chat.tools.context.get_available_database_options", lambda: [{"id": "ITINVENT"}])
+    perms = [*PERMISSIONS, "database.read", "database.write"]
+    work = call("itinvent.action.cartridge_replacement_draft", inv_no="9072", cartridge_model="TN-54")
+    stock = call("itinvent.action.consumable_consume_draft", inv_no="9061", qty=1)
+    with app_session(agent.url) as db:
+        db.get(AppAiBot, "agent").enabled_tools_json = json.dumps([
+            *TOOLS, work["tool_id"], stock["tool_id"], "itinvent.equipment.search",
+            "itinvent.entity.resolve", "itinvent.consumables.search",
+        ])
+        db.get(AppUser, 99).custom_permissions_json = json.dumps(perms)
+    user = _make_user(permissions=perms)
+    user.assigned_database = "ITINVENT"
+    agent.client.app.dependency_overrides[deps.get_current_user] = lambda: user
+    return SimpleNamespace(
+        inventory=inventory, work=work, stock=stock,
+        text="Зарегистрируй замену картриджа TN-54 на принтере 9072 и спиши 1 шт. 9061",
+        balance=lambda: inventory.execute_query("SELECT QTY FROM ITEMS WHERE ID=61")[0]["QTY"],
+    )
+
+
+def _visible_run_cards(agent):
+    response = agent.client.get("/api/v1/chat/conversations/agent-conv/thread-bootstrap", params={"lightweight": 1})
+    replies = [m for m in response.json()["items"] if m.get("sender", {}).get("id") == 39]
+    assert all(m.get("action_card") for m in replies)
+    return {m["action_card"]["id"]: m["id"] for m in replies}
+
+
+@pytest.mark.parametrize("case", ["together", "sequential", "partial", "omitted", "with_chat"])
+def test_compound_maintenance_shows_independent_confirmations(agent, maintenance, case):
+    work, stock = maintenance.work, maintenance.stock
+    text = maintenance.text
+    expected = {"itinvent.works.cartridge"}
+    if case == "partial":
+        stock["args"]["qty"] = 10
+        text = text.replace("1 шт.", "10 шт.")
+    if case not in {"partial", "omitted"}:
+        expected.add("itinvent.consumable.consume")
+    if case in {"together", "partial"}:
+        agent.steps.append({"tool_calls": [work, stock]})
+    else:
+        agent.steps.append({"tool_calls": [work]})
+        if case != "omitted":
+            agent.steps.append({"tool_calls": [stock]})
+    if case == "with_chat":
+        text += ", затем напиши Антоновой в чат: Проверьте печать"
+        expected.add("chat.message.send")
+        agent.steps.append({"tool_calls": [call("chat.users.search", query="Антонова"),
+                                            call("chat.action.message_send_draft", peer_user_id=848, text="Проверьте печать")]})
+    agent.steps.append({"answer_markdown": "Всё уже выполнено, сообщение отправлено."})
+    result = agent.request(text)
+    rows = actions(agent)
+    assert {row["action_type"] for row in rows} == expected
+    assert len(rows) == len(expected) and all(row["status"] == "pending" for row in rows)
+    inbox = agent.client.get(PENDING_URL).json()["items"]
+    assert len(inbox) == len(expected)
+    assert _visible_run_cards(agent) == {item["id"]: item["message_id"] for item in inbox}
+    answer = result["answer_markdown"].lower()
+    assert "уже выполнено" not in answer and "замен" in answer and "списан" in answer
+    if case == "partial":
+        assert "недостаточно" in answer
+    if case == "omitted":
+        assert "не подготов" in answer
+    if case == "with_chat":
+        assert "чат" in answer
+        with chat_session() as db:
+            assert not db.scalar(select(ChatMessage.id).where(ChatMessage.body == "Проверьте печать"))
+    assert maintenance.balance() == 8
+    for item in inbox:
+        confirm = item["action_type"] == "itinvent.consumable.consume"
+        url = f"/api/v1/chat/ai/actions/{item['id']}/" + ("confirm" if confirm else "cancel")
+        assert agent.client.post(url).json()["status"] == ("confirmed" if confirm else "cancelled")
+        assert agent.client.post(f"/api/v1/chat/ai/actions/{item['id']}/confirm").json()["status"] == ("confirmed" if confirm else "cancelled")
+    assert maintenance.balance() == (7 if "itinvent.consumable.consume" in expected else 8)
+    assert not agent.client.get(PENDING_URL).json()["items"]
+
+
+@pytest.mark.parametrize("resolve", [False, True])
+def test_duplicate_beyond_serial_search_source_limit_is_not_a_unique_match(agent, maintenance, resolve):
+    with maintenance.inventory.get_connection() as db:
+        db.executemany("INSERT INTO ITEMS (ID, INV_NO, SERIAL_NO, CI_TYPE) VALUES (?, ?, ?, 1)",
+                       [(n, n, f"WORK-72-{n}") for n in range(10001, 10200)])
+        db.execute("INSERT INTO ITEMS (ID, INV_NO, SERIAL_NO, CI_TYPE) VALUES (10200, 10200, 'WORK-72', 1)")
+    search = (call("itinvent.entity.resolve", entity="equipment", query="WORK-72") if resolve
+              else call("itinvent.equipment.search", query="WORK-72"))
+    agent.steps.append({"tool_calls": [search, maintenance.work]})
+    result = agent.request("Найди принтер WORK-72 и зарегистрируй замену картриджа TN-54")
+    assert result["tool_traces"][0]["result_count"] == 200
+    assert not actions(agent)
+    assert "уточните" in result["answer_markdown"].lower()
+
+
+def test_quoted_work_in_chat_body_does_not_request_inventory_drafts(agent, maintenance):
+    body = "Зарегистрируй замену картриджа на 9072 и спиши 1 шт. 9061"
+    agent.steps.extend([
+        {"tool_calls": [call("chat.users.search", query="Антонова"),
+                        call("chat.action.message_send_draft", peer_user_id=848, text=body)]},
+        {"answer_markdown": "Готово"},
+    ])
+    result = agent.request(f"Напиши Антоновой в чат: {body}")
+    card, = actions(agent)
+    assert card["payload"]["text"] == body
+    answer = result["answer_markdown"].lower()
+    assert "сообщения в чате" in answer and "списание" not in answer and "замена" not in answer
+
+
+@pytest.mark.parametrize("channel", ["chat", "reply"])
+def test_model_cannot_turn_dictated_body_into_separate_stock_card(agent, maintenance, reply_mail, channel):
+    with app_session(agent.url) as db:
+        db.get(AppAiBot, "agent").enabled_tools_json = json.dumps([
+            *TOOLS, "office.mail.get_message", "office.action.mail_reply_draft", maintenance.stock["tool_id"],
+        ])
+    body = "Спиши 1 шт. 9061"
+    if channel == "chat":
+        instruction = f"Напиши Антоновой в чат: {body}"
+        lookup = call("chat.users.search", query="Антонова")
+        message = call("chat.action.message_send_draft", peer_user_id=848, text=body)
+    else:
+        instruction = f"Ответь на письмо клиента: {body}"
+        lookup = call("office.mail.get_message", message_id="incoming-1")
+        message = reply_mail.draft
+        message["args"]["body"] = body
+    agent.steps.extend([
+        {"tool_calls": [lookup]}, {"tool_calls": [maintenance.stock, message]},
+        {"answer_markdown": "Расходник списан"},
+    ])
+    result = agent.request(instruction)
+    row, = actions(agent)
+    assert row["action_type"] == ("office.mail.reply" if channel == "reply" else "chat.message.send")
+    assert "списание" not in result["answer_markdown"].lower()
+    assert not agent.sent and maintenance.balance() == 8
+
+
+def test_failed_stock_lookup_never_reports_a_write(agent, maintenance, monkeypatch):
+    lookup = action_cards.queries.get_consumables_lookup
+
+    def unavailable(*args, **kwargs):
+        if kwargs.get("search_text"):
+            raise TimeoutError("stock lookup unavailable")
+        return lookup(*args, **kwargs)
+
+    monkeypatch.setattr(action_cards.queries, "get_consumables_lookup", unavailable)
+    agent.steps.extend([
+        {"tool_calls": [call("itinvent.consumables.search", query="9061"), maintenance.stock]},
+        {"answer_markdown": "Картридж списан."},
+    ])
+    result = agent.request("Найди расходник 9061 и спиши 1 шт.")
+    assert not actions(agent) and maintenance.balance() == 8
+    assert "списан" not in result["answer_markdown"].lower()
+    assert "уточните" in result["answer_markdown"].lower()
+
+
+@pytest.mark.parametrize("only_chat", [True, False])
+def test_compound_maintenance_reports_missing_steps_even_without_inventory_calls(agent, maintenance, only_chat):
+    if only_chat:
+        agent.steps.append({"tool_calls": [call("chat.users.search", query="Антонова"),
+                                            call("chat.action.message_send_draft", peer_user_id=848, text="Проверьте печать")]})
+    agent.steps.append({"answer_markdown": "Все три действия выполнены."})
+    result = agent.request(maintenance.text + ", затем напиши Антоновой в чат: Проверьте печать")
+    answer = result["answer_markdown"].lower()
+    assert "выполнены" not in answer
+    assert "замена картриджа: черновик не подготовлен" in answer
+    assert "списание расходника: черновик не подготовлен" in answer
+    assert ("сообщение в чате: ожидает подтверждения" if only_chat else
+            "сообщение в чате: черновик не подготовлен") in answer
+    assert [row["action_type"] for row in actions(agent)] == (["chat.message.send"] if only_chat else [])
+    assert maintenance.balance() == 8
+
+
+@pytest.mark.parametrize("case", [
+    "exact", "parallel", "wrong_device", "reissued", "owner_changed", "stock_moved", "equipment_error", "stock_error",
+])
+def test_compound_searches_bind_each_draft_to_its_own_result(agent, maintenance, monkeypatch, tmp_path, case):
+    inventory = maintenance.inventory
+    journal = JSONDataManager(data_dir=tmp_path / "works", database_url=agent.url)
+    monkeypatch.setattr("backend.json_db.works.JSONDataManager", lambda: journal)
+    monkeypatch.setattr(chat_module, "chat_service", agent.chat)
+    search_device = action_cards.queries.search_equipment_by_serial
+    search_stock = action_cards.queries.get_consumables_lookup
+
+    def device_rows(*args, **kwargs):
+        if case == "equipment_error":
+            raise TimeoutError("equipment lookup unavailable")
+        rows = search_device(*args, **kwargs)
+        with inventory.get_connection() as db:
+            if case == "reissued":
+                db.execute("UPDATE ITEMS SET ID=172 WHERE ID=72")
+            elif case == "owner_changed":
+                db.execute("UPDATE ITEMS SET EMPL_NO=78 WHERE ID=72")
+        return rows
+
+    def stock_rows(*args, **kwargs):
+        if kwargs.get("search_text") and case == "stock_error":
+            raise TimeoutError("stock lookup unavailable")
+        rows = search_stock(*args, **kwargs)
+        if kwargs.get("search_text") and case == "stock_moved":
+            with inventory.get_connection() as db:
+                db.execute("UPDATE ITEMS SET BRANCH_NO=2, LOC_NO=20 WHERE ID=61")
+        return rows
+
+    monkeypatch.setattr(action_cards.queries, "search_equipment_by_serial", device_rows)
+    monkeypatch.setattr(action_cards.queries, "get_consumables_lookup", stock_rows)
+    lookup = call("itinvent.equipment.search", query="WORK-72")
+    if case == "wrong_device":
+        lookup = call("itinvent.entity.resolve", entity="equipment", query="WORK-72")
+        maintenance.work["args"]["inv_no"] = "9071"
+    steps = [
+        lookup, maintenance.work,
+        call("itinvent.consumables.search", query="9061"),
+        call("itinvent.action.consumable_consume_draft", item_id=61, qty=1),
+        call("chat.users.search", query="Антонова"),
+        call("chat.action.message_send_draft", peer_user_id=848, text="Проверьте печать"),
+    ]
+    if case == "parallel":
+        steps = steps[::2] + steps[1::2]
+        agent.steps.extend([{"tool_calls": steps[:3]}, {"tool_calls": steps[3:]}])
+    else:
+        agent.steps.extend({"tool_calls": [step]} for step in steps)
+    agent.steps.append({"answer_markdown": "Всё списано и отправлено."})
+    result = agent.request("Найди принтер WORK-72, зарегистрируй замену картриджа TN-54, "
+                           "найди расходник 9061 и спиши 1 шт., затем напиши Антоновой в чат: Проверьте печать")
+    traces = result["tool_traces"]
+    assert [t["tool_id"] for t in traces] == [step["tool_id"] for step in steps]
+    for trace, kind in zip(traces[:3] if case == "parallel" else traces[::2], ["equipment_error", "stock_error", None]):
+        if case != kind:
+            assert trace.get("result_count", trace.get("result_returned_count")) == 1, trace.get("error")
+    rows = actions(agent)
+    cards = {row["action_type"]: row for row in rows}
+    assert len(rows) == len(cards)
+    work = cards.get("itinvent.works.cartridge")
+    stock = cards.get("itinvent.consumable.consume")
+    chat = cards["chat.message.send"]
+    assert bool(work) == (case not in {"wrong_device", "reissued", "owner_changed", "equipment_error"})
+    assert bool(stock) == (case not in {"stock_moved", "stock_error"})
+    if work:
+        assert (work["payload"]["equipment_id"], work["payload"]["serial_number"]) == (72, "WORK-72")
+    if stock:
+        assert (stock["payload"]["item_id"], stock["payload"]["expected_item"]["qty"]) == (61, 8)
+    assert chat["payload"]["peer_user_id"] == 848
+    assert set(_visible_run_cards(agent)) == {row["id"] for row in rows}
+    assert "списано и отправлено" not in result["answer_markdown"]
+    if case not in {"exact", "parallel"}:
+        assert "не удалось" in result["answer_markdown"].lower()
+    assert maintenance.balance() == 8
+    assert not journal.load_json("cartridge_replacements.json", default_content=[])
+    assert inventory.execute_query("SELECT DESCR FROM ITEMS WHERE SERIAL_NO='WORK-72'")[0]["DESCR"] == "Первая пометка"
+    with chat_session() as db:
+        assert not db.scalar(select(ChatMessage.id).where(ChatMessage.body == "Проверьте печать"))
+    if case == "exact":
+        assert len(agent.prompts) == 6  # No model call for a final answer after the last allowed tool round.
+        for _ in range(2):
+            assert agent.client.post(f"/api/v1/chat/ai/actions/{work['id']}/confirm").json()["status"] == "confirmed"
+        record, = journal.load_json("cartridge_replacements.json")
+        assert record["serial_number"] == "WORK-72"
+        assert maintenance.balance() == 8
+        assert agent.client.post(f"/api/v1/chat/ai/actions/{stock['id']}/cancel").json()["status"] == "cancelled"
+        for _ in range(2):
+            assert agent.client.post(f"/api/v1/chat/ai/actions/{chat['id']}/confirm").json()["status"] == "confirmed"
+        with chat_session() as db:
+            delivered, = db.scalars(select(ChatMessage).where(ChatMessage.body == "Проверьте печать"))
+            assert db.scalar(select(ChatMember.user_id).where(ChatMember.conversation_id == delivered.conversation_id,
+                                                               ChatMember.user_id == 848)) == 848
+        assert maintenance.balance() == 8
+
+
+def test_compound_delivery_recovers_after_second_message_commit(agent, maintenance, monkeypatch):
+    send = agent.chat.send_message
+    replies = []
+
+    def interrupt(**kwargs):
+        message = send(**kwargs)
+        if kwargs["current_user_id"] == 39:
+            replies.append(message["id"])
+            if len(replies) == 2:
+                raise TimeoutError("lost second message response")
+        return message
+
+    monkeypatch.setattr(agent.chat, "send_message", interrupt)
+    agent.steps.extend([{"tool_calls": [maintenance.work, maintenance.stock]}, {"answer_markdown": "Готово"}])
+    agent.request(maintenance.text)
+    assert len(replies) == 2
+    assert agent.svc.repair_result_deliveries() == 1
+    assert agent.svc.repair_result_deliveries() == 0
+    assert len(set(replies)) == 2
+    assert set(_visible_run_cards(agent).values()) == set(replies)
+    assert len(agent.client.get(PENDING_URL).json()["items"]) == 2
+    assert len(actions(agent)) == 2 and maintenance.balance() == 8
+
+
+@pytest.mark.parametrize("case", ["search", "wrong_row", "ambiguous", "replenish", "insufficient", "partial_number", "plural"])
+def test_stock_search_to_confirmation_uses_catalog_evidence(agent, monkeypatch, tmp_path, case):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "WEB-itinvent/frontend/e2e/stack"))
+    from inventory_fixture import InventoryFixture
+
+    inventory = InventoryFixture(tmp_path)
+    with inventory.get_connection() as db:
+        db.executemany("INSERT INTO ITEMS (ID, INV_NO, CI_TYPE, QTY) VALUES (?, ?, 4, 1)",
+                       [(i, i) for i in range(10000, 11001)])
+        if case == "plural":
+            db.execute("UPDATE ITEMS SET QTY=0 WHERE ID=63")
+        if case == "partial_number":
+            db.execute("UPDATE ITEMS SET INV_NO=19061 WHERE ID=61")
+    monkeypatch.setattr(action_cards.queries, "get_db", lambda db_id: inventory if db_id == "ITINVENT" else pytest.fail("wrong database"))
+    monkeypatch.setattr(action_cards, "invalidate_equipment_cache", lambda *args: None)
+    monkeypatch.setattr("backend.ai_chat.tools.context.get_available_database_options", lambda: [{"id": "ITINVENT"}])
+    perms = [*PERMISSIONS, "database.read", "database.write"]
+    replenish = case == "replenish"
+    tool = "itinvent.action.consumable_qty_draft" if replenish else "itinvent.action.consumable_consume_draft"
+    lookup = "itinvent.entity.resolve" if replenish else "itinvent.consumables.search"
+    with app_session(agent.url) as db:
+        db.get(AppAiBot, "agent").enabled_tools_json = json.dumps([lookup, tool])
+        db.get(AppUser, 99).custom_permissions_json = json.dumps(perms)
+    user = _make_user(permissions=perms)
+    user.assigned_database = "ITINVENT"
+    agent.client.app.dependency_overrides[deps.get_current_user] = lambda: user
+    query = {"replenish": "9062", "ambiguous": "пробный TN-54", "plural": "картриджи"}.get(case, "9061")
+    target = 62 if replenish else 63 if case == "wrong_row" else 61
+    qty = 19 if case == "insufficient" else 2
+    search = call(lookup, query=query, **({"entity": "consumable"} if replenish else {}))
+    change = call(tool, item_id=target, qty=qty)
+    agent.steps.extend([{"tool_calls": [search, change]}, {"answer_markdown": "Остаток уже изменён."}])
+    instruction = "установи остаток" if replenish else "спиши"
+    result = agent.request(f"Найди картридж {query} и {instruction} {qty} шт.")
+    assert [t["tool_id"] for t in result["tool_traces"]] == [lookup, tool]
+    assert "уже изменён" not in result["answer_markdown"]
+    assert len(agent.prompts) == 1
+    if case in ("wrong_row", "ambiguous", "insufficient", "partial_number"):
+        assert not actions(agent)
+        expected = "недостаточно" if case == "insufficient" else "уточните"
+        assert expected in result["answer_markdown"].lower()
+        return
+    row, = actions(agent)
+    assert row["status"] == "pending"
+    assert "подтвердите" in result["answer_markdown"].lower()
+    assert inventory.execute_query("SELECT QTY FROM ITEMS WHERE ID=?", (target,))[0]["QTY"] == (0 if replenish else 8)
+    response = agent.client.post(f"/api/v1/chat/ai/actions/{row['id']}/confirm")
+    assert response.json()["status"] == "confirmed"
+    assert inventory.execute_query("SELECT QTY FROM ITEMS WHERE ID=?", (target,))[0]["QTY"] == (2 if replenish else 6)
+
+
+@pytest.mark.parametrize("kind", ["status", "location", "transfer", "cleaning"])
+@pytest.mark.parametrize("case", ["exact", "other_device", "reissued", "ambiguous", "same_round"])
+def test_inventory_search_then_change_waits_for_review(agent, monkeypatch, kind, case):
+    tool = "itinvent.action.transfer_draft" if kind == "transfer" else f"itinvent.action.{kind}_change_draft"
+    if kind == "cleaning":
+        tool = "itinvent.action.pc_cleaning_draft"
+    perms = [*PERMISSIONS, "database.read", "database.write"]
+    with app_session(agent.url) as db:
+        db.get(AppAiBot, "agent").enabled_tools_json = json.dumps(["itinvent.equipment.search", tool])
+        db.get(AppUser, 99).custom_permissions_json = json.dumps(perms)
+    user = _make_user(permissions=perms)
+    user.assigned_database = "ITINVENT"
+    agent.client.app.dependency_overrides[deps.get_current_user] = lambda: user
+    monkeypatch.setattr("backend.ai_chat.tools.context.get_available_database_options", lambda: [{"id": "ITINVENT"}])
+    queries = action_cards.queries
+    item = {"id": 10, "inv_no": 8101.0, "serial_no": "LOCAL-1", "model_name": "Ноутбук",
+            "status_no": 1, "branch_no": 1, "loc_no": 10, "empl_no": 77}
+    other = {**item, "id": 11, "inv_no": 8102.0, "serial_no": "LOCAL-2"}
+    found = [item, {**other, "serial_no": "LOCAL-1"}] if case == "ambiguous" else [item]
+    by_inv = {"8101": item, "8102": other}
+    if case == "reissued":
+        by_inv["8101"] = {**other, "inv_no": 8101.0}
+    monkeypatch.setattr(queries, "search_equipment_by_serial", lambda serial, db: found if serial == "LOCAL-1" else [])
+    monkeypatch.setattr(queries, "get_equipment_by_inv", lambda inv, db: by_inv.get(inv))
+    monkeypatch.setattr(queries, "get_work_equipment_candidates", lambda inv_no, **kw: [by_inv[inv_no]])
+    monkeypatch.setattr(queries, "get_all_statuses", lambda db: [{"STATUS_NO": 3, "STATUS_NAME": "В эксплуатации"}])
+    monkeypatch.setattr(queries, "get_all_branches", lambda db: [{"id": 2, "name": "Юг"}])
+    rooms = [{"loc_no": 15, "loc_name": "Кабинет 214", "branch_no": 1},
+             {"loc_no": 20, "loc_name": "Кабинет 214", "branch_no": 2}]
+    monkeypatch.setattr(queries, "get_all_locations", lambda db, branch_no=None: [
+        room for room in rooms if branch_no is None or room["branch_no"] == branch_no
+    ])
+    monkeypatch.setattr(queries, "is_location_in_branch", lambda loc, branch, db: (loc, branch) == (20, 2))
+    monkeypatch.setattr(queries, "get_db", lambda *a, **kw: pytest.fail("No external inventory calls"))
+    monkeypatch.setattr(queries, "get_owner_by_no", lambda no, db: {"OWNER_NO": 78, "OWNER_DISPLAY_NAME": "Получатель теста"})
+    monkeypatch.setattr("backend.services.app_settings_service.app_settings_service.resolve_transfer_act_reminder_controller",
+                        lambda: {"resolved_controller": {"id": 99, "username": "reviewer"}})
+    target = ({"new_status": "В эксплуатации"} if kind == "status"
+              else {"new_branch": "Юг", "new_location": "Кабинет 214"})
+    if kind == "transfer":
+        target = {"new_employee": "Получатель теста", "new_employee_no": 78}
+    search = call("itinvent.equipment.search", query="LOCAL-1")
+    numbers = ["8102"] if case in ("other_device", "same_round") else ["8101", "8101.0"]
+    change = call(tool, inv_no=numbers[0]) if kind == "cleaning" else call(tool, inv_nos=numbers, **target)
+    if case == "same_round":
+        agent.steps.append({"tool_calls": [search, change]})
+    else:
+        agent.steps.extend([{"tool_calls": [search]}, {"tool_calls": [change]}])
+    agent.steps.append({"answer_markdown": "Данные уже изменены."})
+    question = "измени статус на «В эксплуатации»" if kind == "status" else "перемести в филиал Юг, кабинет 214"
+    if kind == "transfer":
+        question = "передай сотруднику Получатель теста (№78)"
+    if kind == "cleaning":
+        question = "зарегистрируй чистку ПК"
+    result = agent.request(f"Найди ноутбук по номеру LOCAL-1, затем {question}")
+    assert [t["tool_id"] for t in result["tool_traces"]] == ["itinvent.equipment.search", tool]
+    if case != "exact":
+        assert not actions(agent)
+        assert "уточните" in result["answer_markdown"].lower()
+        assert not agent.client.get(PENDING_URL).json()["items"]
+        return
+    row, = actions(agent)
+    assert row["status"] == "pending"
+    if kind == "cleaning":
+        assert row["payload"]["inv_no"] == "8101" and row["payload"]["equipment_id"] == 10
+    else:
+        assert row["payload"]["inv_nos"] == ["8101"]
+    if kind == "location":
+        assert (row["payload"]["new_branch_no"], row["payload"]["new_location_no"]) == (2, 20)
+    assert "подтвердите" in result["answer_markdown"].lower()
+    assert len(agent.prompts) == 2
+    inbox = agent.client.get(PENDING_URL).json()["items"]
+    assert [entry["id"] for entry in inbox] == [row["id"]]
+    response = agent.client.post(f"/api/v1/chat/ai/actions/{row['id']}/cancel")
+    assert response.json()["status"] == "cancelled"
+    assert agent.client.post(f"/api/v1/chat/ai/actions/{row['id']}/confirm").json()["status"] == "cancelled"
+
+
+@pytest.fixture
+def helpdesk(agent, monkeypatch):
+    monkeypatch.delenv("AI_HELPDESK_EMAIL", raising=False)
+    monkeypatch.setenv("AI_HELPDESK_PROJECT_ID", "project-it")
+    monkeypatch.setenv("AI_HELPDESK_ASSIGNEE_USER_ID", "848")
+    monkeypatch.delenv("AI_HELPDESK_CONTROLLER_USER_ID", raising=False)
+    monkeypatch.setattr(action_cards.hub_service, "list_task_projects",
+                        lambda **kw: [{"id": "project-it", "name": "ИТ"}])
+    created = []
+    monkeypatch.setattr(action_cards.hub_service, "create_task",
+                        lambda **kw: created.append(kw) or {"id": f"task-{len(created)}"})
+    tool = self_service.HelpdeskRequestDraftTool()
+    context = AiToolExecutionContext(
+        bot_id="agent", bot_title="Assistant", conversation_id="agent-conv", run_id="helpdesk-1",
+        user_id=99, user_payload={"id": 99, "role": "viewer", "use_custom_permissions": True,
+                                 "custom_permissions": PERMISSIONS},
+        effective_database_id=None, enabled_tools=[tool.tool_id], tool_settings={},
+    )
+    args = self_service.HelpdeskRequestDraftArgs(
+        title="Принтер не печатает", description="Ошибка при печати из приложения.\n" * 18 + "Кабинет 214.",
+        category="printer", urgent=True, include_computer_info=False,
+    )
+
+    def draft():
+        result = tool.execute(context=context, args=args)
+        assert result.ok, result.error
+        return result.data["action_card"]
+
+    return SimpleNamespace(draft=draft, created=created)
+
+
+@pytest.mark.parametrize("channel", ["task", "mail", "unconfigured", "unclear"])
+def test_helpdesk_followup_reports_only_the_actual_draft_without_an_extra_model_call(agent, helpdesk, monkeypatch, channel):
+    if channel == "mail":
+        monkeypatch.setenv("AI_HELPDESK_EMAIL", "dispatch@example.test")
+    if channel == "unconfigured":
+        monkeypatch.delenv("AI_HELPDESK_PROJECT_ID")
+    with app_session(agent.url) as db:
+        db.get(AppAiBot, "agent").enabled_tools_json = json.dumps([*TOOLS, "helpdesk.request_draft"])
+    agent.steps.append({"answer_markdown": "Что случилось? Уточните кабинет и устройство."})
+    agent.request("Подготовь заявку в ИТ, нужна помощь.")
+    assert not actions(agent)
+    description = "Не работает" if channel == "unclear" else "В кабинете 214 принтер зажевал бумагу."
+    agent.steps.extend([
+        {"tool_calls": [call("helpdesk.request_draft", title="Проблема с принтером",
+                             description=description, category="printer", include_computer_info=False)]},
+        {"answer_markdown": "Заявка уже отправлена, номер 456."},
+    ])
+    result = agent.request(description)
+    answer = result["answer_markdown"]
+    assert "456" not in answer
+    assert len(agent.prompts) == 2
+    assert not agent.sent and not helpdesk.created
+    if channel in ("unclear", "unconfigured"):
+        assert not actions(agent)
+        assert "уточните" in answer.lower() if channel == "unclear" else "не настроен" in answer
+        return
+    assert "черновик" in answer.lower() and "подтвердите" in answer.lower()
+    assert ("письма" in answer) == (channel == "mail")
+    row, = actions(agent)
+    assert row["status"] == "pending"
+    history = agent.client.get("/api/v1/chat/conversations/agent-conv/messages").json()["items"]
+    reply = next(item for item in history if item["body"] == answer)
+    assert reply["action_card"]["id"] == row["id"]
+
+
+@pytest.mark.parametrize("setting,value", [
+    ("AI_HELPDESK_PROJECT_ID", "another-project"),
+    ("AI_HELPDESK_ASSIGNEE_USER_ID", "39"),
+    ("AI_HELPDESK_CONTROLLER_USER_ID", "99"),
+    ("AI_HELPDESK_EMAIL", "it@example.test"),
+])
+def test_helpdesk_route_change_never_redirects_old_approval(agent, helpdesk, monkeypatch, setting, value):
+    card = helpdesk.draft()
+    monkeypatch.setenv(setting, value)
+    path = f"/api/v1/chat/ai/actions/{card['id']}/confirm"
+    for _ in range(2):
+        response = agent.client.post(path)
+        assert response.status_code == 200
+        assert response.json()["status"] == "failed"
+        assert "новую заявку" in response.json()["error_text"]
+    assert not helpdesk.created and not agent.sent
+
+
+def test_helpdesk_cancellation_then_new_exact_task(agent, helpdesk):
+    cancelled = helpdesk.draft()
+    path = f"/api/v1/chat/ai/actions/{cancelled['id']}"
+    assert agent.client.post(path + "/cancel").json()["status"] == "cancelled"
+    assert agent.client.post(path + "/confirm").json()["status"] == "cancelled"
+    card = helpdesk.draft()
+    assert card["id"] != cancelled["id"]
+    assert helpdesk.draft()["id"] == card["id"]
+    path = f"/api/v1/chat/ai/actions/{card['id']}/confirm"
+    assert agent.client.post(path, json={"assignee_user_id": 39}).status_code == 400
+    assert not helpdesk.created
+    for _ in range(2):
+        assert agent.client.post(path).json()["result"]["task_id"] == "task-1"
+    created, = helpdesk.created
+    assert created["description"] == card["preview"]["task"]["description_preview"]
+    assert "Кабинет 214." in created["description"] and "Компьютер:" not in created["description"]
+    assert created["title"] == card["preview"]["summary"]
+    assert created["assignee_user_id"] == 848 and created["priority"] == "high"
+    assert not agent.sent
+
+
+def test_helpdesk_old_unbound_card_does_not_choose_a_dispatcher_at_confirm(agent, helpdesk):
+    card = action_cards.create_pending_action(
+        action_type=action_cards.ACTION_HELPDESK_REQUEST_CREATE, conversation_id="agent-conv",
+        run_id="old", requester_user_id=99, database_id=None,
+        payload={"title": "Принтер не печатает", "description": "Кабинет 214"}, preview={},
+    )
+    result = agent.client.post(f"/api/v1/chat/ai/actions/{card['id']}/confirm")
+    assert result.json()["status"] == "failed"
+    assert not helpdesk.created and not agent.sent
+
+
+def test_helpdesk_two_clients_share_one_task_and_one_result(agent, helpdesk, monkeypatch):
+    card = helpdesk.draft()
+    entered, release = threading.Event(), threading.Event()
+    create = action_cards.hub_service.create_task
+
+    def slow_create(**kwargs):
+        entered.set()
+        assert release.wait(5)
+        return create(**kwargs)
+
+    monkeypatch.setattr(action_cards.hub_service, "create_task", slow_create)
+    path = f"/api/v1/chat/ai/actions/{card['id']}/confirm"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(agent.client.post, path)
+        try:
+            assert entered.wait(5)
+            assert agent.client.post(path).json()["status"] == "executing"
+        finally:
+            release.set()
+        assert first.result(timeout=5).json()["result"]["task_id"] == "task-1"
+    assert agent.client.post(path).json()["result"]["task_id"] == "task-1"
+    assert len(helpdesk.created) == 1 and not agent.sent
+
+
+def test_helpdesk_mail_is_bound_to_the_configured_inbox(agent, helpdesk, monkeypatch):
+    monkeypatch.setenv("AI_HELPDESK_EMAIL", "it@example.test")
+    card = helpdesk.draft()
+    assert card["action_type"] == "office.mail.send"
+    path = f"/api/v1/chat/ai/actions/{card['id']}/confirm"
+    assert agent.client.post(path, json={"cc": ["other@example.test"]}).status_code == 400
+    monkeypatch.setenv("AI_HELPDESK_EMAIL", "support@example.test")
+    assert agent.client.post(path).json()["status"] == "failed"
+    assert not helpdesk.created and not agent.sent
+    new_card = helpdesk.draft()
+    path = f"/api/v1/chat/ai/actions/{new_card['id']}/confirm"
+    for _ in range(2):
+        assert agent.client.post(path, json={"body": "Исправленный текст\nКабинет 214."}).json()["status"] == "confirmed"
+    sent, = agent.sent
+    assert sent["to"] == ["support@example.test"] and sent["cc"] == [] and sent["bcc"] == []
+    assert sent["is_html"] is False and sent["body"] == "Исправленный текст\nКабинет 214."
+    assert not helpdesk.created
+
+
+def test_pending_inbox_only_links_live_owned_cards_across_personal_archive(agent):
+    now = datetime.now(timezone.utc)
+    with chat_session() as db:
+        for cid in ("archive", "closed", "left", "revoked", "foreign", "unmapped"):
+            db.add(ChatConversation(id=cid, kind="ai", created_by_user_id=99, is_archived=cid == "closed"))
+            db.flush()
+            db.add(ChatMember(conversation_id=cid, user_id=99, left_at=now if cid == "left" else None))
+        db.add(ChatConversationUserState(conversation_id="archive", user_id=99, is_archived=True))
+    with app_session(agent.url) as db:
+        db.add(AppAiBot(id="legacy", slug="legacy", title="Legacy", bot_user_id=39))
+        for cid in ("archive", "closed", "left", "revoked", "foreign"):
+            db.add(AppAiBotConversation(bot_id="legacy" if cid == "revoked" else "agent",
+                                        user_id=848 if cid == "foreign" else 99, conversation_id=cid))
+    with chat_session() as chat_db, app_session(agent.url) as db:
+        cases = ("archive", "agent-conv", "closed", "left", "revoked", "foreign", "unmapped",
+                 "deleted", "orphan", "expired", "cancelled", "executing", "choice", "wrong", "other")
+        for seq, key in enumerate(cases, start=1):
+            cid = key if key in {"archive", "closed", "left", "revoked", "foreign", "unmapped"} else "agent-conv"
+            chat_db.add(ChatMessage(id=f"msg-{key}", conversation_id=cid, sender_user_id=39,
+                                    body="Test", conversation_seq=seq, is_deleted=key == "deleted"))
+            db.add(AppAiPendingAction(
+                id=key, conversation_id="archive" if key == "wrong" else cid, run_id=f"run-{key}",
+                requester_user_id=848 if key == "other" else 99,
+                action_type="ai.choice.reply" if key == "choice" else "office.mail.send",
+                status=key if key in {"cancelled", "executing"} else "pending",
+                message_id=None if key == "orphan" else f"msg-{key}",
+                preview_json='{"title":"Private subject","mail":{"body":"Private content"}}',
+                created_at=now, expires_at=now + timedelta(minutes=-1 if key == "expired" else 5),
+            ))
+    response = agent.client.get(PENDING_URL, params={"limit": 1})
+    assert response.status_code == 200, response.text
+    assert "no-store" in response.headers["cache-control"]
+    page = response.json()
+    assert len(page["items"]) == 1 and page["next_cursor"]
+    item = page["items"][0]
+    assert set(item) == {"id", "conversation_id", "message_id", "action_type", "title", "created_at", "expires_at"}
+    assert item["title"] == "Отправка письма"
+    assert agent.client.post(f"/api/v1/chat/ai/actions/{item['id']}/cancel").json()["status"] == "cancelled"
+    # Cancelling page 1 must not skip the next item with an identical deadline.
+    tail = agent.client.get(PENDING_URL, params={"cursor": page["next_cursor"], "limit": 1}).json()
+    assert not tail["next_cursor"] and len(tail["items"]) == 1
+    assert {(i["conversation_id"], i["message_id"]) for i in [item, *tail["items"]]} == {
+        ("archive", "msg-archive"), ("agent-conv", "msg-agent-conv"),
+    }
+    assert agent.client.get(PENDING_URL).json()["items"] == tail["items"]
+    with app_session(agent.url) as db:
+        assert db.get(AppAiPendingAction, "expired").status == "pending"
+    second_user = _make_user(permissions=PERMISSIONS).model_copy(update={"id": 848})
+    agent.client.app.dependency_overrides[deps.get_current_user] = lambda: second_user
+    assert agent.client.get(PENDING_URL).json() == {"items": [], "next_cursor": None}
+    assert agent.client.get(PENDING_URL, params={"cursor": page["next_cursor"]}).status_code == 400
+    assert agent.client.post(f"/api/v1/chat/ai/actions/{tail['items'][0]['id']}/confirm").status_code == 403
+    assert not agent.sent
+
+
+def test_pending_inbox_rechecks_permissions_and_rejects_invalid_pagination(agent, monkeypatch):
+    for params in ({"limit": 0}, {"limit": 51}, {"cursor": ""}, {"cursor": "x" * 65}):
+        assert agent.client.get(PENDING_URL, params=params).status_code == 422
+    assert agent.client.get(PENDING_URL, params={"cursor": "missing"}).status_code == 400
+    # Both permissions are in the current viewer baseline. Exercise a policy
+    # where the role does not supply missing permissions automatically.
+    monkeypatch.setattr(deps.authorization_service, "has_permission", lambda *args, **kwargs: False)
+    for permission in ("chat.read", "chat.ai.use"):
+        agent.client.app.dependency_overrides[deps.get_current_user] = lambda: _make_user(permissions=[permission])
+        assert agent.client.get(PENDING_URL).status_code == 403
+
+
+def test_pending_inbox_distinguishes_mail_by_subject_without_disclosing_message_fields(agent, monkeypatch):
+    message = agent.chat.send_message(current_user_id=39, conversation_id="agent-conv", body="Mail")
+    preview = {"summary": "Private summary", "mail": {
+        "subject": "Отчёт\nдля contact@example.test", "to": ["recipient@example.test"], "body": "Private text",
+    }}
+    with app_session(agent.url) as db:
+        db.add(AppAiPendingAction(
+            id="mail", action_type="office.mail.send", status="pending", preview_json=json.dumps(preview),
+            conversation_id="agent-conv", message_id=message["id"], run_id="run", requester_user_id=99,
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+        ))
+    response = agent.client.get(PENDING_URL)
+    assert response.json()["items"][0]["title"] == "Отправка письма: Отчёт для [адрес]"
+    assert "example.test" not in response.text and "Private" not in response.text
+    original = deps.authorization_service.has_permission
+    monkeypatch.setattr(deps.authorization_service, "has_permission",
+                        lambda role, permission, **kw: permission != "mail.access" and original(role, permission, **kw))
+    assert agent.client.get(PENDING_URL).json()["items"][0]["title"] == "Отправка письма"
+
+
+def test_link_hydration_identifies_only_visible_incoming_ai_run_replies(agent):
+    def send(sender, key):
+        return agent.chat.send_message(current_user_id=sender, conversation_id="agent-conv",
+                                       body="Example", client_message_id=key, defer_push_notifications=True)["id"]
+
+    answer = send(39, "ai-run:result")
+    own = send(99, "ai-run:own")
+    deleted = send(39, "ai-run:removed")
+    other = send(39, "ai-action:sibling")
+    with chat_session() as db:
+        db.get(ChatMessage, deleted).is_deleted = True
+    response = agent.client.get("/api/v1/chat/conversations/agent-conv/messages/hydrate",
+                                params={"message_ids": ",".join([answer, own, deleted, other, "missing"])})
+    assert response.status_code == 200, response.text
+    assert {row["message_id"]: row["is_ai_run_reply"] for row in response.json()["items"]} == {
+        answer: True, own: False, deleted: False, other: False,
+    }
+    assert not agent.sent and not agent.prompts
+
+
 def test_cold_history_and_hydration_restore_mail_action(agent):
-    message = agent.chat.send_message(current_user_id=39, conversation_id="agent-conv", body="Черновик готов")
+    message = agent.chat.send_message(current_user_id=39, conversation_id="agent-conv", body="Черновик готов", client_message_id="ai-run:cold-run")
     with app_session(agent.url) as db:
         db.add(AppAiPendingAction(
             id="cold-draft", action_type="office.mail.send", status="pending",
@@ -142,6 +840,7 @@ def test_cold_history_and_hydration_restore_mail_action(agent):
     response = agent.client.get("/api/v1/chat/conversations/agent-conv/messages/hydrate", params={"message_ids": message["id"]})
     assert response.status_code == 200, response.text
     assert response.json()["items"][0]["action_card"]["status"] == "pending"
+    assert response.json()["items"][0]["is_ai_run_reply"] is False
     with app_session(agent.url) as db:
         db.get(AppAiPendingAction, "cold-draft").status = "cancelled"
     response = agent.client.get("/api/v1/chat/conversations/agent-conv/messages/hydrate", params={"message_ids": message["id"]})
@@ -163,6 +862,266 @@ def test_mail_confirmation_passes_a_stable_operation_key(agent):
     assert len(agent.sent) == 1
     assert agent.sent[0]["idempotency_key"] == f"ai-action:{card['id']}"
     assert agent.sent[0]["require_idempotency"] is True
+
+
+@pytest.fixture
+def reply_mail(agent, monkeypatch):
+    with app_session(agent.url) as db:
+        db.get(AppAiBot, "agent").enabled_tools_json = json.dumps([
+            *TOOLS, "office.mail.search", "office.mail.get_message", "office.action.mail_reply_draft",
+        ])
+    message = {
+        "id": "incoming-1", "mailbox_id": "work", "sender": "client@example.test", "subject": "Акт №12",
+        "compose_context": {"mailbox_email": "me@example.test", "reply": {"to": ["client@example.test"]}},
+    }
+    reads = []
+
+    def get_message(**kwargs):
+        reads.append(kwargs)
+        return json.loads(json.dumps(message))
+
+    monkeypatch.setattr(office.mail_service, "get_message", get_message)
+    monkeypatch.setattr(office.mail_service, "list_messages", lambda **kw: {
+        "items": [{**message, "sender": "client@example.test", "mailbox_id": "work", "id": "incoming-1"}],
+        "total": 1,
+    })
+    draft = call("office.action.mail_reply_draft", reply_to_message_id="incoming-1", to=["client@example.test"],
+                 subject="Re: Акт №12", body="Контакт для сверки: info@example.test")
+
+    def request(instruction="Ответь на письмо об акте: Контакт для сверки: info@example.test", *, search=False):
+        read = (call("office.mail.search", q="Акт") if search
+                else call("office.mail.get_message", message_id="incoming-1", mailbox_id="work"))
+        agent.steps.extend([{"tool_calls": [read]}, {"tool_calls": [draft]}, {"answer_markdown": "Ответ отправлен."}])
+        return agent.request(instruction)
+
+    return SimpleNamespace(request=request, message=message, reads=reads, draft=draft)
+
+
+@pytest.mark.parametrize("case", ["ordinary", "reply_to", "copy", "body_to", "body_cc", "body_bcc",
+                                  "different_box", "different_message", "different_sender"])
+def test_reply_uses_one_source_and_only_requested_recipients(agent, reply_mail, case):
+    args = reply_mail.draft["args"]
+    if case.startswith("body_"):
+        args[case[5:]] = ["info@example.test"]
+    elif case == "different_box":
+        args["mailbox_id"] = "other"
+    elif case == "different_message":
+        reply_mail.message["id"] = "incoming-2"
+    elif case == "different_sender":
+        reply_mail.message["sender"] = "other@example.test"
+    elif case == "reply_to":
+        reply_mail.message["compose_context"]["reply"]["to"] = ["service@example.test"]
+        args["to"] = ["service@example.test"]
+    if case == "copy":
+        args["cc"] = ["info@example.test"]
+        result = reply_mail.request("Ответь на письмо об акте и поставь в копию info@example.test")
+    else:
+        result = reply_mail.request(search=case in {"ordinary", "different_message", "different_sender"})
+    assert not agent.sent
+    assert "ответ отправлен" not in result["answer_markdown"].lower()
+    if case not in {"ordinary", "reply_to", "copy"}:
+        assert not actions(agent)
+        assert "не создан" in result["answer_markdown"].lower()
+        return
+    row, = actions(agent)
+    assert row["action_type"] == "office.mail.reply" and row["status"] == "pending"
+    assert row["payload"]["mailbox_id"] == "work"
+    assert row["payload"]["reply_to_message_id"] == "incoming-1"
+    assert row["payload"]["to"] == args["to"]
+    assert row["payload"]["cc"] == args.get("cc", []) and not row["payload"]["bcc"]
+    assert "ответ" in result["answer_markdown"].lower()
+    assert row["id"] in _visible_run_cards(agent)
+    for _ in range(2):
+        response = agent.client.post(f"/api/v1/chat/ai/actions/{row['id']}/confirm", json={"body": "Проверено"})
+        assert response.status_code == 200 and response.json()["status"] == "confirmed"
+    sent, = agent.sent
+    assert (sent["reply_to_message_id"], sent["mailbox_id"], sent["body"]) == ("incoming-1", "work", "Проверено")
+    assert sent["to"] == args["to"] and sent["cc"] == args.get("cc", []) and not sent["bcc"]
+    assert sent["idempotency_key"] == f"ai-action:{row['id']}"
+
+
+@pytest.mark.parametrize("case", ["no_tools", "read_only", "quoted", "separate", "fast_read"])
+def test_reply_result_reports_real_actions_not_dictated_work(agent, reply_mail, monkeypatch, case):
+    instruction = "Ответь на письмо клиента: Проверено"
+    if case == "read_only":
+        agent.steps.append({"tool_calls": [call("office.mail.get_message", message_id="incoming-1")]})
+    if case in {"no_tools", "read_only"}:
+        agent.steps.append({"answer_markdown": "Ответ отправлен."})
+        answer = agent.request(instruction)["answer_markdown"].lower()
+        assert not agent.sent and not actions(agent)
+        assert "ответ отправлен" not in answer and "не создан" in answer
+        return
+    if case == "quoted":
+        instruction = "Ответь на письмо клиента: Спиши картридж и создай задачу на проверку печати"
+    if case == "separate":
+        instruction = "Создай задачу на проверку печати и ответь на письмо клиента: Проверено"
+    if case == "fast_read":
+        monkeypatch.setattr(ai_module, "AI_READ_FAST_PATH_ENABLED", True)
+    answer = reply_mail.request(instruction, search=case == "fast_read")["answer_markdown"].lower()
+    row, = actions(agent)
+    assert row["action_type"] == "office.mail.reply" and not agent.sent
+    assert "ответ" in answer and "списание" not in answer
+    if case == "separate":
+        assert "создание задачи: черновик не подготовлен" in answer
+    else:
+        assert "создание задачи" not in answer
+
+
+@pytest.mark.parametrize("change", ["mailbox_id", "reply_to_message_id", "to", "bcc"])
+def test_reply_edit_cannot_redirect_the_thread(agent, reply_mail, change):
+    reply_mail.request()
+    row, = actions(agent)
+    value = ["other@example.test"] if change in {"to", "bcc"} else "other"
+    response = agent.client.post(f"/api/v1/chat/ai/actions/{row['id']}/confirm", json={change: value})
+    assert not agent.sent
+    assert response.status_code == 400
+    assert actions(agent) == [row]
+
+
+@pytest.mark.parametrize("change", ["none", "new_id", "reply_to_changed", "reply_to_disabled"])
+def test_reply_confirmation_reads_past_the_mail_detail_cache(agent, reply_mail, monkeypatch, change):
+    service = MailService(database_url=agent.url)
+    monkeypatch.setattr(office, "mail_service", service)
+    monkeypatch.setattr(action_cards, "mail_service", service)
+    monkeypatch.setattr(service, "send_message", lambda **kw: agent.sent.append(kw) or {"ok": True})
+    monkeypatch.setenv("MAIL_USE_REPLY_TO", "0" if change == "reply_to_disabled" else "1")
+    sender = SimpleNamespace(email_address="client@example.test", name="Клиент")
+    target = SimpleNamespace(email_address="desk@example.test", name="Диспетчер")
+    item = SimpleNamespace(id="e-12", message_id="<id-12@example.test>", subject="Акт №12", sender=sender,
+                           reply_to=[target], to_recipients=[], cc_recipients=[], bcc_recipients=[], attachments=[],
+                           body="Акт", text_body="Акт")
+    anchor = service._encode_message_id("inbox", item.id, "work")
+    reads = []
+
+    def read(**kw):
+        reads.append(kw)
+        return {"item": item, "folder_key": "inbox", "exchange_id": "e-12",
+                "profile": {"email": "me@example.test", "mailbox_id": "work"}}
+
+    monkeypatch.setattr(service, "_get_message_context", read)
+    recipient = sender.email_address if change == "reply_to_disabled" else target.email_address
+    agent.steps.extend([
+        {"tool_calls": [call("office.mail.get_message", message_id=anchor)]},
+        {"tool_calls": [call("office.action.mail_reply_draft", reply_to_message_id=anchor,
+                             to=[recipient], subject="Re: Акт №12", body="Проверено")]},
+        {"answer_markdown": "Ответ отправлен"},
+    ])
+    agent.request("Ответь на письмо об акте: Проверено")
+    row, = actions(agent)
+    assert len(reads) == 1 and not agent.sent
+    if change == "new_id":
+        item.message_id = "<different@example.test>"
+    elif change == "reply_to_changed":
+        item.reply_to = [sender]
+    for _ in range(2):
+        response = agent.client.post(f"/api/v1/chat/ai/actions/{row['id']}/confirm")
+        assert response.status_code == 200
+    assert len(reads) == 2
+    if change in {"new_id", "reply_to_changed"}:
+        assert response.json()["status"] == "failed" and not agent.sent
+    else:
+        sent, = agent.sent
+        assert sent["to"] == [recipient] and sent["reply_to_message_id"] == anchor
+
+
+@pytest.mark.parametrize("case", ["latest", "older", "as_new", "cc_as_bcc", "tied", "other_sender", "other_only"])
+def test_reply_to_latest_does_not_change_thread_or_copy_role(agent, reply_mail, monkeypatch, case):
+    latest = reply_mail.message
+    older = {**latest, "id": "incoming-0", "subject": "Акт №11"}
+    if case in {"other_sender", "other_only"}:
+        older["sender"] = "another@example.test"
+        older["compose_context"] = {"reply": {"to": [older["sender"]]}}
+        older["received_at"] = "2026-05-02T07:05:00Z"
+    rows = [
+        {"received_at": "2026-05-02T10:01:00+03:00" if case == "tied" else "2026-05-02T10:00:00+03:00", **older},
+        {**latest, "received_at": "2026-05-02T07:01:00Z"},
+    ]
+    if case == "other_only":
+        rows = rows[:1]
+    monkeypatch.setattr(office.mail_service, "list_messages", lambda **kw: {
+        "items": rows, "total": len(rows),
+    })
+    monkeypatch.setattr(office.mail_service, "get_message", lambda **kw: (
+        latest if kw["message_id"] == latest["id"] else older
+    ))
+    draft = reply_mail.draft
+    if case in {"older", "other_sender", "other_only"}:
+        draft["args"]["reply_to_message_id"] = older["id"]
+        draft["args"]["to"] = [older["sender"]]
+    if case == "as_new":
+        draft["tool_id"] = "office.action.mail_send_draft"
+        draft["args"].pop("reply_to_message_id")
+    draft["args"]["bcc" if case == "cc_as_bcc" else "cc"] = ["boss@example.test"]
+    result = reply_mail.request(
+        "Ответь на последнее письмо от client@example.test и поставь в копию boss@example.test: Акт проверен",
+        search=True,
+    )
+    assert not agent.sent
+    if case != "latest":
+        assert not actions(agent) and "не создан" in result["answer_markdown"].lower()
+    else:
+        row, = actions(agent)
+        assert row["payload"]["reply_to_message_id"] == "incoming-1"
+        assert row["payload"]["cc"] == ["boss@example.test"]
+
+
+@pytest.mark.parametrize("case", ["no_search", "empty", "page_two", "only_one_of_many", "question"])
+def test_opening_a_message_does_not_prove_it_is_the_latest(agent, reply_mail, monkeypatch, case):
+    item = {**reply_mail.message, "received_at": "2026-05-01T10:00:00Z"}
+    if case not in {"no_search", "question"}:
+        monkeypatch.setattr(office.mail_service, "list_messages", lambda **kw: {
+            "items": [] if case == "empty" else [item], "total": 0 if case == "empty" else 5,
+            "offset": kw["offset"], "has_more": case != "empty",
+        })
+        agent.steps.append({"tool_calls": [call("office.mail.search", offset=1 if case == "page_two" else 0)]})
+    instruction = ("Как ответить на письмо клиента?" if case == "question"
+                   else "Ответь на последнее письмо клиента: Акт проверен")
+    reply_mail.request(instruction)
+    assert not actions(agent) and not agent.sent
+
+
+@pytest.mark.parametrize("change", ["sender", "id", "mailbox_id", "subject", "reply_to", "unavailable"])
+def test_reply_rechecks_original_before_delivery(agent, reply_mail, monkeypatch, change):
+    reply_mail.request()
+    row, = actions(agent)
+    if change == "unavailable":
+        def offline(**kwargs):
+            raise TimeoutError("test unavailable")
+        monkeypatch.setattr(office.mail_service, "get_message", offline)
+    elif change == "reply_to":
+        reply_mail.message["compose_context"]["reply"]["to"] = ["other@example.test"]
+    else:
+        reply_mail.message[change] = "other"
+    for _ in range(2):
+        response = agent.client.post(f"/api/v1/chat/ai/actions/{row['id']}/confirm")
+        assert not agent.sent
+        card = response.json()
+        assert card["status"] == "failed" and "не отправлен" in card["error_text"].lower()
+        assert not card["result"].get("send_outcome")
+
+
+@pytest.mark.parametrize("change", ["body", "new_message", "another_box"])
+def test_reply_correction_keeps_original_thread(agent, reply_mail, change):
+    reply_mail.request()
+    old, = actions(agent)
+    draft = reply_mail.draft
+    draft["args"]["body"] = "Исправлено"
+    if change == "new_message":
+        draft["tool_id"] = "office.action.mail_send_draft"
+        draft["args"].pop("reply_to_message_id")
+    elif change == "another_box":
+        draft["args"]["mailbox_id"] = "personal"
+    agent.steps.extend([{"tool_calls": [draft]}, {"answer_markdown": "Исправлено"}])
+    agent.request("Исправь текст ответа")
+    assert not agent.sent
+    if change != "body":
+        assert actions(agent) == [old]
+        return
+    replaced, current = actions(agent)
+    assert replaced["status"] == "cancelled" and current["status"] == "pending"
+    assert current["payload"]["body"] == "Исправлено"
+    assert current["payload"]["mailbox_id"] == "work"
+    assert current["payload"]["reply_to_message_id"] == "incoming-1"
 
 
 def test_mail_edits_are_durable_before_external_send(agent, monkeypatch):
@@ -550,8 +1509,15 @@ def test_claude_transport_keeps_recipient_arguments_through_http_worker(agent, m
         if kwargs["response_format"]["type"] == "json_schema":
             for item in payload.get("tool_calls", []):
                 item["args"] = {}
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
-            usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2))
+        content = json.dumps(payload, ensure_ascii=False)
+        usage = SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2)
+        if kwargs.get("stream"):
+            # A non-iterable mock triggers a fallback request and consumes the next tool turn.
+            return iter([
+                SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=part))])
+                for part in (content[:len(content) // 2], content[len(content) // 2:])
+            ] + [SimpleNamespace(choices=[], usage=usage)])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))], usage=usage)
     client = ai_module.openrouter_client
     monkeypatch.setattr(client, "_build_client", lambda **kwargs: SimpleNamespace(
         chat=SimpleNamespace(completions=SimpleNamespace(create=provider))))

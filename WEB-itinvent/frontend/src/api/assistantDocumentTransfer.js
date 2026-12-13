@@ -1,0 +1,290 @@
+/**
+ * Verified upload of an OpenCode-saved document copy into «Мои файлы».
+ *
+ * Only a native receipt id or a user-picked File can supply the bytes. The
+ * portal never supplies a path, and uploads only the snapshot it digested.
+ */
+
+import { apiClient } from './http';
+import { myFilesAPI } from './myFiles';
+import { myFilesRetentionOptions } from './myFilesRetention';
+
+// Mirrors desktop/Hub.Desktop/Interop/OpenCodeDocumentSavedEvent.cs ReceiptFileName exactly.
+const RECEIPT_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,94}(?: \([1-9][0-9]?\))?\.(?:docx|xlsx|pptx|pdf|txt|csv|tsv|eml)$/;
+const RECEIPT_SESSION_ID = /^ses_[A-Za-z0-9]{26}$/;
+// Mirrors OpenCodeApiPolicy.IsMessageId: total length 5..80, i.e. msg_ + 1..76 ASCII alnum.
+const RECEIPT_MESSAGE_ID = /^msg_[A-Za-z0-9]{1,76}$/;
+// Mirrors OpenCodeDocumentAction.IsToolId: 1..128 ASCII letters/digits plus -_.:
+const RECEIPT_TOOL_ID = /^[A-Za-z0-9\-_.:]{1,128}$/;
+const RECEIPT_SHA256 = /^[0-9a-fA-F]{64}$/;
+const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
+
+// Static extension -> MIME mapping. Never the browser/caller-supplied type: the
+// backend derives the Office preview kind from the stored MIME, so it must be
+// pinned to the validated receipt extension.
+const RECEIPT_MIME_TYPES = Object.freeze({
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  eml: 'message/rfc822',
+});
+
+export const ERR_DOCUMENT_MISMATCH = 'ERR_DOCUMENT_MISMATCH';
+export const ERR_COPY_UNAVAILABLE = 'ERR_COPY_UNAVAILABLE';
+export const ERR_RECEIPT_INVALID = 'ERR_RECEIPT_INVALID';
+export const ERR_RETENTION_INVALID = 'ERR_RETENTION_INVALID';
+export const ERR_SESSION_CHANGED = 'ERR_SESSION_CHANGED';
+export const ERR_UPLOAD_ABORTED_BEFORE_SEND = 'ERR_UPLOAD_ABORTED_BEFORE_SEND';
+export const ERR_UPLOAD_DENIED = 'ERR_UPLOAD_DENIED';
+export const ERR_UPLOAD_UNCERTAIN = 'ERR_UPLOAD_UNCERTAIN';
+
+const transferError = (code, message) => Object.assign(new Error(message), { code });
+
+/**
+ * Strictly validate a host `opencode.documentSaved` event payload and copy only the
+ * allowlisted metadata. Returns null for anything malformed or addressed to another
+ * instance — callers must silently ignore those events.
+ */
+export function validateSavedDocumentReceipt(data, instanceId) {
+  if (!data || typeof data !== 'object') return null;
+  if (data.version !== 1 || data.type !== 'opencode.documentSaved') return null;
+  if (!instanceId || data.instanceId !== instanceId) return null;
+  const { sessionId, messageId, toolId, fileName, size, sha256 } = data;
+  if (typeof sessionId !== 'string' || !RECEIPT_SESSION_ID.test(sessionId)) return null;
+  if (typeof messageId !== 'string' || !RECEIPT_MESSAGE_ID.test(messageId)) return null;
+  if (typeof toolId !== 'string' || !RECEIPT_TOOL_ID.test(toolId)) return null;
+  if (typeof fileName !== 'string' || !RECEIPT_FILE_NAME.test(fileName)) return null;
+  if (!Number.isInteger(size) || size < 1 || size > MAX_DOCUMENT_BYTES) return null;
+  if (typeof sha256 !== 'string' || !RECEIPT_SHA256.test(sha256)) return null;
+  const receipt = { sessionId, messageId, toolId, fileName, size, sha256: sha256.toLowerCase() };
+  if (data.receiptId === undefined) return receipt;
+  if (typeof data.receiptId !== 'string' || !/^[0-9a-f]{32}$/.test(data.receiptId)) return null;
+  return { ...receipt, instanceId, receiptId: data.receiptId };
+}
+
+const assertAccountCurrent = (accountSession, userId) => {
+  if (!accountSession || accountSession.userKey !== String(userId) || !accountSession.isCurrent()) {
+    throw transferError(ERR_SESSION_CHANGED, 'Сессия изменилась. Повторите действие в своём аккаунте.');
+  }
+};
+
+// The signal is checked after the digest, before any byte reaches the wire: an abort
+// landing here is still a safe cancellation because nothing was sent yet.
+const throwIfAbortedBeforeSend = (signal) => {
+  if (!signal?.aborted) return;
+  try {
+    if (typeof signal.throwIfAborted === 'function') signal.throwIfAborted();
+  } catch {
+    // Normalized below either way: callers need the pre-send marker, not a bare AbortError.
+  }
+  throw transferError(ERR_UPLOAD_ABORTED_BEFORE_SEND, 'Загрузка отменена до отправки.');
+};
+
+const toHex = (buffer) => [...new Uint8Array(buffer)]
+  .map((byte) => byte.toString(16).padStart(2, '0'))
+  .join('');
+
+function readSavedCopy({ receiptId, instanceId, size }, signal) {
+  const host = window.chrome?.webview;
+  const unavailable = () => transferError(ERR_COPY_UNAVAILABLE,
+    'Не удалось проверить копию на компьютере. Выберите сохранённый файл вручную.');
+  throwIfAbortedBeforeSend(signal);
+  if (!host?.releaseBuffer || !host?.postMessage) throw unavailable();
+  const requestId = `copy_${crypto.randomUUID()}`;
+  return new Promise((resolve, reject) => {
+    const matches = (data) => data?.version === 1 && data.type === 'opencode.savedCopy'
+      && data.instanceId === instanceId && data.receiptId === receiptId && data.requestId === requestId;
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      host.removeEventListener('sharedbufferreceived', receive);
+      host.removeEventListener('message', failed);
+      signal?.removeEventListener('abort', abort);
+    };
+    const fail = () => { cleanup(); reject(unavailable()); };
+    const abort = () => {
+      cleanup();
+      reject(transferError(ERR_UPLOAD_ABORTED_BEFORE_SEND, 'Загрузка отменена.'));
+    };
+    const failed = (event) => { if (matches(event.data)) fail(); };
+    const receive = (event) => {
+      if (!matches(event.additionalData)) return;
+      cleanup();
+      let buffer;
+      try {
+        buffer = event.getBuffer();
+        if (buffer.byteLength !== size) throw unavailable();
+        resolve(buffer.slice(0));
+      } catch {
+        reject(unavailable());
+      } finally {
+        if (buffer) host.releaseBuffer(buffer);
+      }
+    };
+    const timer = window.setTimeout(fail, 15000);
+    try {
+      signal?.addEventListener('abort', abort, { once: true });
+      host.addEventListener('message', failed);
+      host.addEventListener('sharedbufferreceived', receive);
+      host.postMessage({ type: 'opencode.readSaved', version: 1, instanceId, requestId, receiptId });
+    } catch {
+      fail();
+    }
+  });
+}
+
+/**
+ * Verify the picked file against the receipt (name, size, SHA-256 of the exact bytes)
+ * and upload those same bytes to the personal «Мои файлы» root. No retries: when the
+ * network outcome is unknown the caller must not silently re-send — the file may
+ * already exist server-side. Only a verified server rejection (definite 403) is
+ * mapped to an explicit denial.
+ */
+export async function uploadVerifiedAssistantDocument({
+  file, receipt, retentionDays, signal, accountSession, userId,
+}) {
+  // Parse receipt before use: the component already validated it against its
+  // instanceId, here we re-check the immutable shape so a tampered object can
+  // never reach the wire.
+  const parsed = receipt;
+  if (!parsed || typeof parsed.fileName !== 'string' || !RECEIPT_FILE_NAME.test(parsed.fileName)
+    || !Number.isInteger(parsed.size) || parsed.size < 1 || parsed.size > MAX_DOCUMENT_BYTES
+    || typeof parsed.sha256 !== 'string' || !RECEIPT_SHA256.test(parsed.sha256)) {
+    throw transferError(ERR_RECEIPT_INVALID, 'Сведения о сохранённом документе недействительны.');
+  }
+  if (!myFilesRetentionOptions.includes(Number(retentionDays))) {
+    throw transferError(ERR_RETENTION_INVALID, 'Недопустимый срок хранения.');
+  }
+
+  assertAccountCurrent(accountSession, userId);
+
+  if (file ? file.name !== parsed.fileName || file.size !== parsed.size : !parsed.receiptId) {
+    throw transferError(ERR_DOCUMENT_MISMATCH, 'Выбранный файл не совпадает с сохранённой копией.');
+  }
+
+  const bytes = file ? await file.arrayBuffer() : await readSavedCopy(parsed, signal);
+  if (bytes.byteLength !== parsed.size) {
+    throw transferError(ERR_DOCUMENT_MISMATCH, 'Выбранный файл не совпадает с сохранённой копией.');
+  }
+  assertAccountCurrent(accountSession, userId);
+
+  const digest = toHex(await crypto.subtle.digest('SHA-256', bytes));
+  if (digest !== parsed.sha256.toLowerCase()) {
+    throw transferError(ERR_DOCUMENT_MISMATCH, 'Выбранный файл не совпадает с сохранённой копией.');
+  }
+  assertAccountCurrent(accountSession, userId);
+  throwIfAbortedBeforeSend(signal);
+
+  const extension = parsed.fileName.slice(parsed.fileName.lastIndexOf('.') + 1).toLowerCase();
+  const contentType = RECEIPT_MIME_TYPES[extension] || 'application/octet-stream';
+
+  let data;
+  try {
+    data = await myFilesAPI.uploadFile({
+      file: new File([bytes], parsed.fileName, { type: contentType }),
+      retentionDays,
+      accountSession,
+      exclusive: true,
+      parallelChunks: 1,
+      signal,
+    });
+  } catch (error) {
+    if (error?.code === 'ERR_UPLOAD_CANCELLED' || error?.code === 'ERR_CANCELED' || error?.name === 'AbortError') throw error;
+    // A verified server rejection is not an unknown outcome: a definite 403 means the
+    // file was never stored and the denial can be shown explicitly.
+    if (error?.response?.status === 403) {
+      throw transferError(ERR_UPLOAD_DENIED, 'Нет прав на сохранение в «Мои файлы».');
+    }
+    // Any other failure after the request may have started means the outcome is
+    // unknown: the upload could already be spooled server-side. Never retry blindly.
+    const detail = error?.response?.data?.detail;
+    throw transferError(
+      ERR_UPLOAD_UNCERTAIN,
+      typeof detail === 'string' && detail
+        ? detail
+        : 'Не удалось подтвердить сохранение. Проверьте «Мои файлы» перед повторной попыткой.',
+    );
+  }
+
+  try {
+    assertAccountCurrent(accountSession, userId);
+  } catch {
+    // The request already completed server-side; losing the account race here must not
+    // be reported as a clean pre-send cancellation.
+    throw transferError(ERR_UPLOAD_UNCERTAIN, 'Не удалось подтвердить сохранение. Проверьте «Мои файлы» перед повторной попыткой.');
+  }
+
+  const validReply = data && typeof data.id === 'string' && data.id.length > 0
+    && Number(data.original_size_bytes) === bytes.byteLength
+    && data.original_file_name === parsed.fileName
+    && Number(data.retention_days) === Number(retentionDays);
+  if (!validReply) {
+    // The server answered but the stored metadata does not echo the verified file:
+    // treat the outcome as uncertain rather than reporting success.
+    throw transferError(ERR_UPLOAD_UNCERTAIN, 'Не удалось подтвердить сохранение. Проверьте «Мои файлы».');
+  }
+  return data;
+}
+
+export const ERR_DRAFT_REPLY_INVALID = 'ERR_DRAFT_REPLY_INVALID';
+
+// Shared strict reply parser for both saved-document draft endpoints: only a real
+// pending card with all four ids is a success — anything else means the outcome is
+// unknown and must not be presented as created.
+const parseDraftCardReply = (data) => {
+  const validReply = data && typeof data.id === 'string' && data.id.length > 0
+    && data.status === 'pending'
+    && typeof data.conversation_id === 'string' && data.conversation_id.length > 0
+    && typeof data.message_id === 'string' && data.message_id.length > 0;
+  if (!validReply) {
+    throw transferError(
+      ERR_DRAFT_REPLY_INVALID,
+      'Не удалось подтвердить создание карточки. Проверьте чат ассистента перед повторной попыткой.',
+    );
+  }
+  return {
+    id: data.id,
+    status: data.status,
+    conversationId: data.conversation_id,
+    messageId: data.message_id,
+  };
+};
+
+/**
+ * Create a pending office-mail action card pinned to a verified «Мои файлы» document.
+ * Exactly one request, no confirm/send endpoints — the human confirms the card in the
+ * assistant chat. The reply is validated before use: a malformed answer is reported
+ * as an uncertain outcome rather than success.
+ */
+export async function createSavedDocumentMailDraft({
+  fileId, sha256, to, subject, body, signal,
+}) {
+  const { data } = await apiClient.post('/chat/ai/actions/saved-document/mail-draft', {
+    file_id: fileId,
+    sha256,
+    to: String(to ?? '').trim(),
+    subject: String(subject ?? '').trim(),
+    body: String(body ?? '').trim(),
+  }, { signal });
+  return parseDraftCardReply(data);
+}
+
+/**
+ * Create a pending chat-message action card pinned to a verified «Мои файлы» document,
+ * targeting one exact conversation id the user explicitly picked. Exactly one request,
+ * never a send endpoint: the draft endpoint itself never delivers to the target.
+ */
+export async function createSavedDocumentChatDraft({
+  fileId, sha256, conversationId, text, signal,
+}) {
+  const { data } = await apiClient.post('/chat/ai/actions/saved-document/chat-draft', {
+    file_id: fileId,
+    sha256,
+    conversation_id: String(conversationId ?? '').trim(),
+    text: String(text ?? '').trim(),
+  }, { signal });
+  return parseDraftCardReply(data);
+}

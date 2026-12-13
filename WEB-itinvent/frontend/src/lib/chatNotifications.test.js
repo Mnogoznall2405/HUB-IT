@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
   mockGetPushConfig,
@@ -36,6 +36,7 @@ describe('chatNotifications', () => {
   let mockSubscribe;
   let mockUnsubscribe;
 
+  afterEach(() => vi.unstubAllEnvs());
   beforeEach(() => {
     vi.resetModules();
     delete window.chrome;
@@ -175,7 +176,31 @@ describe('chatNotifications', () => {
     expect(notificationInstances[1].options).toMatchObject({ tag: 'chat:conv:conv-1', renotify: true });
   });
 
-  it('builds the canonical task discussion route for task-chat notifications', async () => {
+  it('opens a browser answer on click but keeps unclassified AI and card links scoped to their original message', async () => {
+    const { createChatSystemNotification } = await import('./chatNotifications');
+    const { resolveChatMessageNotificationPlan } = await import('./chatSocketNotificationPlan');
+    const onNavigate = vi.fn();
+    const plan = (payload, desktop = false, allowed = true) => resolveChatMessageNotificationPlan({
+      conversation_id: 'c1', payload: { id: 'm1', conversation_kind: 'ai', client_message_id: 'ai-run:result', body: 'Ответ', ...payload },
+    }, { isDesktopRuntime: desktop, canUseWebAssistant: allowed, chatChannelEnabled: true, chatNotificationState: { permission: 'granted' } });
+    const reply = plan({ action_card: null });
+    createChatSystemNotification({ ...reply.system, onNavigate });
+    notificationInstances[0].onclick();
+    expect(onNavigate).toHaveBeenCalledWith('/ai-agent?replyConversation=c1&replyMessage=m1');
+    for (const legacy of [
+      plan({}), plan({ action_card: { id: 'draft' } }), plan({ action_card: null }, true),
+      plan({ action_card: null }, false, false), plan({ action_card: null, is_deleted: true }),
+      plan({ action_card: null, client_message_id: 'ai-action:sibling' }),
+    ]) {
+      expect(legacy.system.navigateTo).toBe('/chat?conversation=c1&message=m1');
+    }
+  });
+
+  it.each([
+    ['1', '/tasks?task=task-1&task_detail_view=discussion&message=msg-task-1'],
+    ['0', '/tasks?task=task-1&task_detail_view=discussion&message=msg-task-1&task_tab=comments'],
+  ])('routes task notifications with task discussion flag %s', async (flag, expected) => {
+    vi.stubEnv('VITE_TASK_DISCUSSION_CHAT_ENABLED', flag);
     const { buildChatNotificationRoute } = await import('./chatNotifications');
 
     expect(buildChatNotificationRoute({
@@ -183,7 +208,7 @@ describe('chatNotifications', () => {
       messageId: 'msg-task-1',
       conversationKind: 'task',
       taskId: 'task-1',
-    })).toBe('/tasks?task=task-1&task_detail_view=discussion&message=msg-task-1');
+    })).toBe(expected);
     expect(buildChatNotificationRoute({
       conversationId: 'conv-direct-1',
       messageId: 'msg-direct-1',

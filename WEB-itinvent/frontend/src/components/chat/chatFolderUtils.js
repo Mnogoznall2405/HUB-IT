@@ -71,15 +71,23 @@ export const resolveFolderSwipeTarget = (activeKey, direction, customFolders = [
   });
 };
 
+// SYSTEM_BOT_USERNAME_PREFIX is reserved by the user service for AI accounts.
+// Never filter on display names or the general is_bot flag.
+const isAiAccount = (person) => String(person?.username || '').trim().toLowerCase().startsWith('__ai_bot__');
+
+export const visibleChatPeople = (items) => (
+  Array.isArray(items) ? items.filter((person) => !isAiAccount(person)) : []
+);
+
 export const isRegularSidebarConversation = (item) => (
-  Boolean(item) && String(item?.kind || '').trim() !== 'ai'
+  Boolean(item) && !isAiConversation(item) && !isAiAccount(item.direct_peer)
 );
 
 export const isTaskConversation = (item) => (
   String(item?.kind || '').trim() === 'task' || Boolean(item?.task_id)
 );
 
-// U1: AI conversations live in the dedicated «ИИ» workspace — they are not personal.
+// Системные подтверждения не входят в личные разговоры.
 export const isPersonalConversation = (item) => {
   const kind = String(item?.kind || '').trim();
   return kind === 'direct' || kind === 'notes';
@@ -89,7 +97,7 @@ export const isAiConversation = (item) => (
   String(item?.kind || '').trim() === 'ai'
 );
 
-/** Personal folder list rows (AI bots render in the dedicated AI section). */
+/** Personal folder list rows. */
 export const isPersonalSidebarConversation = (item) => isPersonalConversation(item);
 
 export const isGroupConversation = (item) => (
@@ -152,11 +160,7 @@ export const filterSidebarConversationsByFolder = (
 
   const activeItems = items.filter((item) => !item?.is_archived);
 
-  if (folderKey === 'personal') {
-    return (Array.isArray(conversations) ? conversations : [])
-      .filter((item) => !item?.is_archived)
-      .filter(isPersonalSidebarConversation);
-  }
+  if (folderKey === 'personal') return activeItems.filter(isPersonalSidebarConversation);
   if (folderKey === 'groups') return activeItems.filter(isGroupConversation);
   if (folderKey === 'tasks') return activeItems.filter(isTaskConversation);
 

@@ -487,6 +487,7 @@ export function useThreadSend({
   }, [mountedRef, outbox, uploadControllersRef]);
 
   const retryPendingAttachmentUpload = useCallback((message: ChatMessage) => {
+    if (!isCurrentSendScope()) return;
     const clientMessageId = String(message.client_message_id || '').trim();
     if (clientMessageId && getNativeChatQueueState(message)) {
       void outbox.retryDelivery(clientMessageId).catch(() => {
@@ -504,9 +505,10 @@ export function useThreadSend({
       replyToMessageId: pending.replyToMessageId,
       replyPreview: pending.replyPreview,
     });
-  }, [mountedRef, outbox, pendingAttachmentUploadsRef, sendPickedFiles]);
+  }, [isCurrentSendScope, mountedRef, outbox, pendingAttachmentUploadsRef, sendPickedFiles]);
 
   const retryPendingMessage = useCallback((message: ChatMessage) => {
+    if (!isCurrentSendScope()) return;
     if (message.attachments?.length) {
       retryPendingAttachmentUpload(message);
       return;

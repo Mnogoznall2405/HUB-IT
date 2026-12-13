@@ -1,9 +1,12 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { readFileSync, writeFileSync } = require('node:fs');
+const { dirname, join } = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { chromium } = require(process.env.HUB_QA_PLAYWRIGHT);
 
 const [mode, scenario, action, nonce, output, previousNonce] = process.argv.slice(2);
+const recipientMode = process.env.HUB_QA_DOCUMENT_RECIPIENT ?? 'address';
 const origin = 'http://127.0.0.1:15181';
 const u = {
   connect: /Connecting to the assistant|Подключение ассистента/,
@@ -163,6 +166,224 @@ async function until(check, timeout = 25000) {
   throw new Error(`Observation timed out in ${phase}`);
 }
 
+async function reviewDocumentDelivery(page, ctx) {
+  const deliveries = () => JSON.parse(readFileSync(process.env.HUB_QA_MAIL_SINK, 'utf8'));
+  const name = 'final-report.docx';
+  const sha = createHash('sha256').update(readFileSync(process.env.HUB_QA_SAVED_DOCUMENT)).digest('hex');
+  const prefix = sha.slice(0, 12);
+  const target = 'recipient@example.com';
+  const subject = `Приказ QA-38 №${previousNonce || nonce}`;
+  const body = 'Проверьте заполненный приказ.';
+  const chatId = process.env.HUB_QA_CHAT_TARGET;
+  assert.match(chatId, /^[a-zA-Z0-9_-]+$/);
+  const caption = `Итоговый приказ №${previousNonce || nonce}`;
+  const messages = async () => {
+    const response = await ctx.request.get(`${origin}/api/v1/chat/conversations/${chatId}/messages`, { maxRedirects: 0 });
+    assert.equal(response.status(), 200);
+    return (await response.json()).items.filter((message) => message.body === caption);
+  };
+  const checkChat = async () => {
+    const history = await messages();
+    assert.equal(history.length, 1);
+    const [message] = history;
+    assert.equal(message.attachments.length, 1);
+    const [attachment] = message.attachments;
+    assert.equal(attachment.file_name, name);
+    const path = `/api/v1/chat/messages/${encodeURIComponent(message.id)}/attachments/${encodeURIComponent(attachment.id)}/file`;
+    const response = await ctx.request.get(origin + path, { maxRedirects: 0 });
+    assert.equal(response.status(), 200);
+    assert.equal(createHash('sha256').update(await response.body()).digest('hex'), sha);
+    evidence.verifiedChat = true;
+  };
+  const listing = async () => {
+    const response = await ctx.request.get(`${origin}/api/v1/my-files`, { maxRedirects: 0 });
+    assert.equal(response.status(), 200);
+    return (await response.json()).items.filter((file) => file.original_file_name === name);
+  };
+  mark('document-receipt');
+  assert.equal(new URL(page.url()).origin, origin);
+  const row = page.getByRole('group', { name: `${name}, SHA-256: ${prefix}…`, exact: true });
+  await row.waitFor({ state: 'visible', timeout: 12000 });
+  if (mode === 'resume') {
+    assert.equal(deliveries().length, 1);
+    assert.equal((await listing()).length, 1);
+    await checkChat();
+    return;
+  }
+
+  mark('my-files-upload');
+  assert.deepEqual(deliveries(), []);
+  assert.equal((await listing()).length, 0);
+  const save = row.getByRole('button', { name: /^Сохранить в Мои файлы:/ });
+  assert.ok(await save.isEnabled(), 'Expected a native receipt, not a manual file picker');
+  const [completed] = await Promise.all([
+    page.waitForResponse((r) => r.url().startsWith(`${origin}/api/v1/my-files/upload-sessions/`)
+      && r.url().endsWith('/complete') && r.request().method() === 'POST', { timeout: 20000 }),
+    save.press('Enter'),
+  ]);
+  assert.ok(completed.ok());
+  const { id } = await completed.json();
+  assert.ok(id);
+  mark('my-files-ready');
+  await until(async () => {
+    const files = await listing();
+    assert.ok(files.length <= 1);
+    if (files[0]?.id === id && files[0].status === 'ready') return true;
+    await page.waitForTimeout(350);
+    return false;
+  }, 30000);
+  evidence.myFilesReady = true;
+
+  mark('document-mail-draft');
+  const lookups = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.origin === origin && url.pathname === '/api/v1/mail/contacts') lookups.push([...url.searchParams]);
+  });
+  await row.getByRole('button', { name: 'Подготовить письмо' }).press('Enter');
+  const form = page.getByTestId('saved-document-mail-form');
+  const recipient = form.getByLabel('Кому');
+  if (recipientMode === 'namesakes') {
+    const choose = form.getByRole('button', { name: /Иванов Антон.*office@example.com/ });
+    await choose.waitFor({ state: 'visible', timeout: 8000 });
+    assert.equal(await recipient.inputValue(), '');
+    assert.equal(await form.getByRole('button', { name: /Иванов Павел.*pavel@example.com/ }).count(), 1);
+    await page.screenshot({ path: join(dirname(output), 'document-mail-namesakes.png') });
+    await choose.press('Enter');
+    assert.ok(await recipient.evaluate((el) => document.activeElement === el));
+    evidence.recipientChosen = true;
+  }
+  await until(async () => (await recipient.inputValue()) === 'office@example.com', 8000);
+  if (recipientMode !== 'address') {
+    const surname = recipientMode === 'surname' ? 'орлова' : 'иванов';
+    assert.deepEqual(lookups, [[['q', surname]]]);
+    assert.ok((await form.innerText()).includes(recipientMode === 'surname' ? 'Орлова Анна' : 'Иванов Антон'));
+    evidence.directoryMatch = recipientMode;
+  } else {
+    assert.deepEqual(lookups, []);
+  }
+  assert.equal(await form.getByLabel('Тема').inputValue(), subject);
+  assert.equal(await form.getByLabel('Текст письма').inputValue(), body);
+  assert.deepEqual(deliveries(), []);
+  await page.screenshot({ path: join(dirname(output), 'document-mail-prefill.png') });
+  evidence.mailPrefilled = true;
+  await recipient.fill('recipient@example.test');
+  assert.ok(!(await form.innerText()).includes('Получатель из справочника'));
+  assert.ok((await form.innerText()).includes(prefix));
+  const createDraft = async () => {
+    const [response] = await Promise.all([
+      page.waitForResponse(`${origin}/api/v1/chat/ai/actions/saved-document/mail-draft`),
+      form.getByRole('button', { name: 'Создать карточку' }).press('Enter'),
+    ]);
+    return response;
+  };
+  mark('document-mail-invalid-address');
+  assert.equal((await createDraft()).status(), 422);
+  await form.getByText('Проверьте адрес получателя.').waitFor({ state: 'visible', timeout: 5000 });
+  assert.equal(await recipient.getAttribute('aria-invalid'), 'true');
+  assert.ok(await recipient.evaluate((el) => document.activeElement === el));
+  assert.equal(await form.getByLabel('Тема').inputValue(), subject);
+  assert.equal(await form.getByLabel('Текст письма').inputValue(), body);
+  assert.deepEqual(deliveries(), []);
+  await recipient.fill(target);
+  evidence.addressCorrected = true;
+  mark('document-mail-retry');
+  const draft = await createDraft();
+  assert.equal(draft.status(), 200);
+  const request = draft.request().postDataJSON();
+  assert.equal(request.file_id, id);
+  assert.equal(request.sha256, sha);
+  const card = await draft.json();
+  assert.equal(card.status, 'pending');
+  mark('document-mail-review');
+  const panel = row.getByRole('region', { name: 'Действия в чате' });
+  const confirm = panel.getByRole('button', { name: 'Подтвердить и отправить' });
+  await confirm.waitFor({ state: 'visible', timeout: 15000 });
+  assert.equal(await row.getByRole('status').filter({ hasText: 'Копия проверена' }).count(), 1);
+  const text = await panel.innerText();
+  for (const field of [name, prefix, target, subject, body]) assert.ok(text.includes(field), `Missing ${field}`);
+  await confirm.evaluate((button) => button.click());
+  await page.screenshot({ path: join(dirname(output), 'document-mail-review.png') });
+  assert.deepEqual(deliveries(), []);
+  evidence.pendingBeforeConfirm = true;
+  mark('document-mail-switch-tab');
+  const gui = page.frameLocator('iframe[title="HUB Assistant"]');
+  const tab = gui.locator('[data-titlebar-tab-link][href*="/session/ses_"]:visible');
+  assert.equal(await tab.count(), 1);
+  const initialHref = await tab.getAttribute('href');
+  const route = () => gui.locator('body').evaluate(() => location.pathname);
+  const original = await route();
+  assert.match(original, /\/session\/ses_[A-Za-z0-9]{26}$/);
+  const counts = () => page.evaluate(() => [window.hubQa.sessions, window.hubQa.prompts]);
+  const beforeTabs = await counts();
+  await gui.getByRole('button', { name: /^(Новая сессия|New session)$/ }).first().click({ timeout: 5000 });
+  await until(async () => (await route()).endsWith('/new-session'), 8000);
+  mark('document-mail-hidden-in-draft');
+  await row.waitFor({ state: 'hidden', timeout: 5000 });
+  assert.equal(await page.getByRole('button', { name: 'Подтвердить и отправить' }).count(), 0);
+  await page.screenshot({ path: join(dirname(output), 'document-new-tab.png') });
+  assert.deepEqual(deliveries(), []);
+  mark('document-mail-return-to-tab');
+  assert.equal(await tab.getAttribute('href'), initialHref);
+  await tab.click();
+  await until(async () => (await route()) === original, 8000);
+  await confirm.waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await panel.innerText(), text);
+  assert.deepEqual(await counts(), beforeTabs);
+  assert.deepEqual(deliveries(), []);
+  evidence.pendingIsolatedByTab = true;
+  mark('document-mail-confirm');
+  const [result] = await Promise.all([
+    page.waitForResponse(`${origin}/api/v1/chat/ai/actions/${card.id}/confirm`),
+    confirm.press('Enter'),
+  ]);
+  assert.equal(result.status(), 200);
+  assert.equal((await result.json()).status, 'confirmed');
+  await panel.getByText('Письмо отправлено', { exact: false }).first().waitFor({ state: 'visible' });
+  assert.equal(await confirm.count(), 0);
+  const sent = deliveries();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].to, [target]);
+  assert.equal(sent[0].subject, subject);
+  assert.equal(sent[0].body, body);
+  assert.equal(sent[0].attachment, name);
+  evidence.mailConfirmed = true;
+
+  mark('document-chat-draft');
+  assert.equal((await messages()).length, 0);
+  await row.getByRole('button', { name: 'Подготовить сообщение' }).press('Enter');
+  const chat = page.getByTestId('saved-document-chat-form');
+  await chat.getByTestId(`saved-document-chat-target-${chatId}`).press('Enter');
+  await chat.getByLabel('Подпись').fill(caption);
+  const [chatDraft] = await Promise.all([
+    page.waitForResponse(`${origin}/api/v1/chat/ai/actions/saved-document/chat-draft`),
+    chat.getByRole('button', { name: 'Создать карточку' }).press('Enter'),
+  ]);
+  assert.equal(chatDraft.status(), 200);
+  assert.deepEqual(chatDraft.request().postDataJSON(), { file_id: id, sha256: sha, conversation_id: chatId, text: caption });
+  const chatCard = await chatDraft.json();
+  assert.equal(chatCard.status, 'pending');
+  mark('document-chat-review');
+  const chatPanel = row.getByRole('region', { name: 'Действия в чате' }).filter({ hasText: caption });
+  const send = chatPanel.getByRole('button', { name: 'Подтвердить и отправить' });
+  await send.waitFor({ state: 'visible', timeout: 15000 });
+  await send.scrollIntoViewIfNeeded();
+  for (const field of [name, prefix, caption]) assert.ok((await chatPanel.innerText()).includes(field));
+  await page.screenshot({ path: join(dirname(output), 'document-chat-review.png') });
+  assert.equal((await messages()).length, 0);
+  mark('document-chat-confirm');
+  const [confirmed] = await Promise.all([
+    page.waitForResponse(`${origin}/api/v1/chat/ai/actions/${chatCard.id}/confirm`),
+    send.press('Enter'),
+  ]);
+  assert.equal(confirmed.status(), 200);
+  assert.equal((await confirmed.json()).status, 'confirmed');
+  await chatPanel.getByText('Выполнено', { exact: false }).first().waitFor({ state: 'visible', timeout: 10000 });
+  assert.equal(await send.count(), 0);
+  await checkChat();
+  assert.equal(deliveries().length, 1);
+}
+
 async function main() {
   assert.ok(/^[a-f0-9]{12}$/.test(nonce) && ['fresh', 'resume'].includes(mode));
   for (const port of [18081, 15181]) {
@@ -255,37 +476,125 @@ async function main() {
   const send = frame.locator('button[data-action="composer-submit"]:visible').first();
   const status = frame.locator('[data-slot="hub-assistant-readiness"]').first();
   const metrics = () => page.evaluate(() => window.hubQa);
-  const frameApi = async () => (await iframe.elementHandle()).contentFrame();
+  const frameApi = async () => {
+    // Playwright handles survive SPA navigation and otherwise pin the detached iframe.
+    const handle = await iframe.elementHandle();
+    try {
+      return await handle.contentFrame();
+    } finally {
+      await handle.dispose();
+    }
+  };
   const waitComposer = async () => {
     await composer.waitFor({ state: 'visible', timeout: 45000 });
     await dismissMail();
   };
+  const documents = scenario === 'documents';
+  const reminder = scenario === 'reminder';
+  const inspectTabs = async () => (await frameApi()).evaluate(() => {
+    const raw = localStorage.getItem('opencode.window.browser.dat:tabs');
+    const tabs = JSON.parse(raw ?? '[]');
+    const id = /\/session\/(ses_[A-Za-z0-9]+)$/.exec(location.pathname)?.[1];
+    return {
+      stored: !!raw,
+      draft: tabs.some((tab) => tab.type === 'draft'),
+      session: tabs.some((tab) => tab.type === 'session'),
+      activeSaved: !!id && tabs.some((tab) => tab.type === 'session' && tab.sessionId === id),
+    };
+  });
+  const replyText = (id) => {
+    if (documents) return 'Заполнил приказ № QA-38';
+    if (reminder) return `Напоминание для заявки №${id} установлено`;
+    return `HUBQA-ACK-${id}`;
+  };
   if (mode === 'resume') {
     mark('old-conversation');
     assert.match(previousNonce, /^[a-f0-9]{12}$/);
-    const previousReply = frame.locator('[data-component="text-part"]').filter({ hasText: `HUBQA-ACK-${previousNonce}` });
-    // Tab-persistence restore is asynchronous: the GUI must boot, read storage and re-sync the
-    // session before the previous reply renders. An instantaneous visibility check falls into the
-    // sidebar fallback even on healthy slow boots, so give the direct restore a bounded wait first.
-    const restoredDirectly = await previousReply.first().waitFor({ state: 'visible', timeout: 15000 }).then(() => true).catch(() => false);
-    if (!restoredDirectly) {
-      const link = frame.locator('a[href*="/session/ses_"]:visible').first();
-      try {
-        await link.click({ timeout: 20000 });
-      } catch {
-        await frame.locator('a[href*="/session/ses_"]').first().waitFor({ state: 'visible', timeout: 20000 });
-        await frame.waitForTimeout(500);
-        await link.click({ timeout: 20000 });
-      }
+    const previousReply = frame.locator('[data-component="text-part"]').filter({ hasText: replyText(previousNonce) });
+    // A sidebar click would mask losing the active tab. Wait for the original reply, not a new draft.
+    try {
+      await previousReply.first().waitFor({ state: 'visible', timeout: 25000 });
+    } catch (error) {
+      evidence.restoreFallback = {
+        tabs: await inspectTabs(),
+        onSessionRoute: (await frameApi()).url().includes('/session/ses_'),
+        composer: await composer.isVisible(),
+        sessionLink: await frame.locator('a[href*="/session/ses_"]:visible').first().isVisible(),
+        userMessages: await frame.locator('[data-component="user-message"]').count(),
+        origins: await frame.locator('[data-slot="reminder-origin"]').count(),
+      };
+      await iframe.screenshot({ path: join(dirname(output), 'restore-fallback.png') });
+      throw error;
     }
-    await previousReply.first().waitFor({ state: 'visible', timeout: 25000 });
-    assert.equal(await frame.locator('[data-component="user-message"]').filter({ hasText: `HUBQA-ASK-${previousNonce}` }).count(), 1);
+    evidence.initialTabs = await inspectTabs();
+    assert.ok(evidence.initialTabs.activeSaved, 'Restored conversation is not in the saved tabs');
+    const marker = documents || reminder ? `№${previousNonce}` : `HUBQA-ASK-${previousNonce}`;
+    const original = reminder ? `через 20 секунд проверить заявку ${marker}` : marker;
+    assert.equal(await frame.locator('[data-component="user-message"]').filter({ hasText: original }).count(), 1);
     evidence.previousTurnRestored = true;
   }
   await waitComposer();
   evidence.openToComposerMs = Math.round(performance.now() - t0);
 
-  const prompt = `HUBQA-ASK-${nonce}`;
+  const saveFinal = async () => {
+    mark('save-final-copy');
+    const cards = frame.locator('[data-slot="tool-result-file-card"]');
+    await cards.first().waitFor({ state: 'visible' });
+    assert.equal(await cards.count(), 1);
+    assert.equal(await cards.getAttribute('aria-label'), 'final-report.docx');
+    if (mode === 'fresh') {
+      await iframe.screenshot({ path: join(dirname(output), 'final-card.png') });
+    }
+    await cards.getByRole('button', { name: 'Сохранить файл', exact: true }).press('Enter');
+    const saved = cards.locator('[data-slot="saved-document-path"]');
+    await saved.waitFor({ state: 'visible', timeout: 15000 });
+    assert.ok((await saved.innerText()).endsWith('final-report.docx'));
+    evidence.finalCardOnly = true;
+    if (process.env.HUB_QA_MAIL_SINK) await reviewDocumentDelivery(page, ctx);
+  };
+  if ((documents || reminder) && mode === 'resume') {
+    if (documents) await saveFinal();
+    if (reminder) {
+      mark('reminder-delivery');
+      const notice = frame.locator('[data-component="text-part"]').filter({
+        hasText: `Пора проверить заявку №${previousNonce}.`,
+      });
+      await notice.first().waitFor({ state: 'visible', timeout: 40000 });
+      assert.equal(await notice.count(), 1);
+      const scheduled = frame.locator('[data-component="user-message"][data-reminder]');
+      const source = scheduled.getByRole('group', { name: 'Reminder' });
+      assert.equal(await scheduled.count(), 1);
+      assert.ok((await scheduled.innerText()).includes(`Напомни проверить заявку №${previousNonce}.`));
+      assert.equal(await source.locator('bdi').innerText(), 'Напоминание: проверить заявку');
+      const clock = source.locator('time');
+      assert.ok(await clock.isVisible());
+      evidence.scheduledTimeMs = Date.parse(await clock.getAttribute('datetime'));
+      assert.ok(Number.isFinite(evidence.scheduledTimeMs));
+      evidence.reminderVisible = true;
+      if (action === 'reopen') {
+        await iframe.evaluate((el) => { el.style.setProperty('width', '320px', 'important'); });
+        await until(async () => (await iframe.boundingBox())?.width === 320);
+        await source.scrollIntoViewIfNeeded();
+        assert.ok(await source.evaluate((el) => {
+          const bounds = el.getBoundingClientRect();
+          return bounds.left >= 0 && bounds.right <= innerWidth && el.scrollWidth <= el.clientWidth;
+        }));
+      }
+      const image = action === 'deliver' ? 'reminder.png' : 'reminder-320.png';
+      await iframe.screenshot({ path: join(dirname(output), image) });
+    }
+    const restored = await metrics();
+    assert.equal(restored.prompts, 0);
+    assert.equal(restored.sessions, 0);
+    return;
+  }
+  let prompt = `HUBQA-ASK-${nonce}`;
+  if (reminder) prompt = `Напомни через 20 секунд проверить заявку №${nonce}.`;
+  if (documents) prompt = `Заполни бланк на командировку: заявка №${nonce}. Инженер Мария Орлова, руководитель Анна Климова. Москва, приказ QA-38 от 03.12.2026. Передача оборудования: Монитор, 2 шт., 45000 руб. Покажи только итоговый файл.`;
+  if (documents && process.env.HUB_QA_MAIL_SINK) {
+    const destination = { address: 'на office@example.com', surname: 'Орловой', namesakes: 'Иванову' }[recipientMode];
+    prompt += ` Отправь документ ${destination}. Тема: Приказ QA-38 №${nonce}. Текст: Проверьте заполненный приказ.`;
+  }
   const promptRead = () => composer.evaluate((n) => n.textContent.trim());
   const initial = await metrics();
   mark('draft');
@@ -386,12 +695,38 @@ async function main() {
   const tSendUtc = Date.now();
   if (action === 'enter') await composer.press('Enter');
   else await send.click({ timeout: 3000 });
-  const answer = `HUBQA-ACK-${nonce}`;
+  if (documents) {
+    mark('select-template');
+    const dialog = page.getByRole('dialog', { name: 'Корпоративный бланк' });
+    await dialog.waitFor({ state: 'visible', timeout: 15000 });
+    const search = dialog.getByLabel('Поиск бланка');
+    assert.equal(await search.inputValue(), 'командировка');
+    await until(() => search.evaluate((input) => input === document.activeElement));
+    const attach = dialog.getByRole('button', { name: 'Передать копию' });
+    assert.ok(await attach.isDisabled());
+    const choice = dialog.getByRole('radio', { name: /Приказ.docx/ });
+    await choice.waitFor({ state: 'visible' });
+    await page.keyboard.press('Tab');
+    assert.ok(await choice.evaluate((radio) => radio === document.activeElement));
+    await page.keyboard.press('Space');
+    await until(() => attach.isEnabled());
+    await attach.press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+    mark('answer-question');
+    const option = frame.getByText('Снабжение', { exact: true }).first();
+    await option.waitFor({ state: 'visible', timeout: 25000 });
+    assert.equal(await frame.locator('[data-slot="tool-result-file-card"]').count(), 0);
+    await iframe.screenshot({ path: join(dirname(output), 'question.png') });
+    await option.click();
+    mark('fill-template');
+  }
+  const answer = replyText(nonce);
   await frame.locator('[data-component="text-part"]').filter({ hasText: answer }).first()
     .waitFor({ state: 'visible', timeout: 45000 });
   evidence.sendToResponseMs = Math.round(performance.now() - tSend);
   const userMessage = frame.locator('[data-component="user-message"]').filter({ hasText: prompt });
   assert.equal(await userMessage.count(), 1);
+  if (reminder) assert.equal(await userMessage.getAttribute('data-reminder'), null);
   assert.equal(await frame.getByText(u.picker).count(), 0);
   const after = await metrics();
   evidence.sessionPosts = after.sessions - initial.sessions;
@@ -400,11 +735,75 @@ async function main() {
   assert.equal(evidence.promptPosts, 1);
   const matching = readFileSync(process.env.HUB_QA_MOCK_LOG, 'ascii').trim().split(/\n/)
     .map((line) => JSON.parse(line)).filter((record) => record.nonce === nonce && record.tools > 0);
-  assert.equal(matching.length, 1, 'one tool-bearing model request (title generation excluded)');
+  const expectedTurns = { documents: 5, reminder: 2 };
+  assert.equal(matching.length, expectedTurns[scenario] ?? 1, 'unexpected model turn count (title generation excluded)');
   evidence.sendToMockMs = Date.parse(matching[0].utc) - tSendUtc;
+  if (documents) await saveFinal();
+  if (mode === 'fresh') {
+    mark('saved-tab');
+    await until(async () => {
+      evidence.tabsOnExit = await inspectTabs();
+      return evidence.tabsOnExit.activeSaved;
+    }, 2000);
+  }
   if (scenario === 'slow-image') assert.equal(matching[0].images, 1);
   if (scenario === 'slow-doc') assert.ok(after.uploads > initial.uploads);
   assert.match(new URL((await frameApi()).url()).pathname, /\/session\/ses_[A-Za-z0-9]+$/);
+  if (scenario === 'cycles') {
+    const count = Number(process.env.HUB_QA_ASSISTANT_CYCLES);
+    assert.ok(Number.isInteger(count) && count >= 1 && count <= 30);
+    const original = new URL((await frameApi()).url()).pathname;
+    const reply = frame.locator('[data-component="text-part"]').filter({ hasText: answer });
+    const diagnostics = process.env.HUB_QA_CYCLES_GC === '1' ? await ctx.newCDPSession(page) : null;
+    const portalCounters = async () => {
+      const { documents, nodes, jsEventListeners } = await diagnostics.send('Memory.getDOMCounters');
+      const { usedSize } = await diagnostics.send('Runtime.getHeapUsage');
+      return { documents, nodes, jsEventListeners, usedSize };
+    };
+    evidence.portalGc = !!diagnostics;
+    evidence.cycles = [];
+    for (let i = 1; i <= count; i++) {
+      mark(`cycle-${i}-leave`);
+      const cycle = {};
+      evidence.cycles.push(cycle);
+      cycle.leaveUtcMs = Date.now();
+      await dash.click();
+      await iframe.waitFor({ state: 'detached', timeout: 10000 });
+      await page.waitForURL((url) => url.origin === origin && url.pathname !== '/ai-agent');
+      cycle.leftUtcMs = Date.now();
+      await page.waitForTimeout(3000);
+      if (diagnostics) {
+        cycle.beforeGc = await portalCounters();
+        await diagnostics.send('HeapProfiler.collectGarbage');
+        cycle.afterGc = await portalCounters();
+      }
+      await page.waitForTimeout(2000);
+      assert.equal(await iframe.count(), 0);
+      mark(`cycle-${i}-restore`);
+      cycle.reopenUtcMs = Date.now();
+      await nav.click();
+      await page.waitForURL((url) => url.origin === origin && url.pathname === '/ai-agent');
+      await waitComposer();
+      await reply.first().waitFor({ state: 'visible', timeout: 25000 });
+      assert.equal(new URL((await frameApi()).url()).pathname, original);
+      assert.equal(await reply.count(), 1);
+      assert.equal(await userMessage.count(), 1);
+      const current = await metrics();
+      assert.equal(current.prompts, after.prompts);
+      assert.equal(current.sessions, after.sessions);
+      cycle.restoredUtcMs = Date.now();
+      // The saved conversation can render before the document MCP process has started.
+      await page.waitForTimeout(1500);
+      cycle.activeUtcMs = Date.now();
+      await page.waitForTimeout(3000);
+      cycle.sampleEndUtcMs = Date.now();
+    }
+    await diagnostics?.detach();
+    const turns = readFileSync(process.env.HUB_QA_MOCK_LOG, 'ascii').trim().split(/\n/)
+      .map((line) => JSON.parse(line)).filter((record) => record.tools > 0);
+    assert.equal(turns.length, 1);
+    assert.equal(turns[0].nonce, nonce);
+  }
   if (scenario === 'switch') {
     mark('account-switch');
     await dash.click();

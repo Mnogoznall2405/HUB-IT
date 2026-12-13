@@ -5,6 +5,7 @@ import io
 import importlib
 import json
 import os
+import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -1513,7 +1514,7 @@ def test_itinvent_analytics_summary_groups_equipment_and_consumable_qty(monkeypa
     ]
 
 
-def test_itinvent_transfer_draft_creates_pending_action_without_writing(tmp_path, monkeypatch):
+def test_itinvent_transfer_draft_creates_pending_action_without_writing(tmp_path, monkeypatch, inventory_databases):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_action_transfer_draft.db")
     appdb_db = importlib.import_module("backend.appdb.db")
     app_models = importlib.import_module("backend.appdb.models")
@@ -1524,12 +1525,13 @@ def test_itinvent_transfer_draft_creates_pending_action_without_writing(tmp_path
 
     monkeypatch.setattr(
         "backend.ai_chat.action_cards.queries.get_equipment_by_inv",
-        lambda inv_no, db_id=None: {"INV_NO": inv_no, "MODEL_NAME": "Dell Latitude", "FIO": "Old Owner"},
+        lambda inv_no, db_id=None: {"ID": 1, "INV_NO": inv_no, "MODEL_NAME": "Dell Latitude", "FIO": "Old Owner"},
     )
     monkeypatch.setattr(
         "backend.ai_chat.action_cards.queries.get_owner_by_no",
         lambda owner_no, db_id=None: {"OWNER_NO": owner_no, "OWNER_DISPLAY_NAME": "New Owner", "OWNER_DEPT": "IT"},
     )
+    monkeypatch.setattr("backend.ai_chat.action_cards.transfer_controller", lambda: {"id": 5, "name": "Operator"})
 
     def fail_if_write_called(**kwargs):
         raise AssertionError("draft tool must not write to ITinvent")
@@ -1552,7 +1554,9 @@ def test_itinvent_transfer_draft_creates_pending_action_without_writing(tmp_path
     action_card = result["data"]["action_card"]
     assert action_card["status"] == "pending"
     assert action_card["preview"]["summary"] == "Передать 1 поз. сотруднику New Owner"
-    assert action_card["preview"]["effects"] == ["перемещение оборудования", "запись в историю", "генерация акта"]
+    assert action_card["preview"]["target"]["department"] == "IT"
+    assert action_card["preview"]["controller"] == {"id": 5, "name": "Operator"}
+    assert "PDF акта в этой беседе" in action_card["preview"]["effects"]
 
     with appdb_db.app_session(database_url) as session:
         row = session.get(app_models.AppAiPendingAction, action_card["id"])
@@ -1561,7 +1565,15 @@ def test_itinvent_transfer_draft_creates_pending_action_without_writing(tmp_path
         assert row.message_id is None
 
 
-def test_ai_tool_admin_can_target_specific_database(monkeypatch):
+@pytest.fixture
+def inventory_databases(monkeypatch):
+    context = importlib.import_module("backend.ai_chat.tools.context")
+    databases = [{"id": "ITINVENT", "name": "Main"}, {"id": "OBJ-ITINVENT", "name": "Objects"}]
+    monkeypatch.setattr(context, "get_all_db_configs", lambda: databases)
+    return databases
+
+
+def test_ai_tool_admin_can_target_specific_database(monkeypatch, inventory_databases):
     tools_module = importlib.import_module("backend.ai_chat.tools.itinvent")
     tools_context_module = importlib.import_module("backend.ai_chat.tools.context")
 
@@ -1752,7 +1764,7 @@ async def test_database_dependency_ignores_unknown_database_header(monkeypatch):
     assert result == "OBJ-ITINVENT"
 
 
-def test_itinvent_transfer_draft_requires_exact_existing_owner(tmp_path, monkeypatch):
+def test_itinvent_transfer_draft_requires_exact_existing_owner(tmp_path, monkeypatch, inventory_databases):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_action_transfer_exact_owner.db")
     appdb_db = importlib.import_module("backend.appdb.db")
     tools_module = importlib.import_module("backend.ai_chat.tools.itinvent")
@@ -1762,11 +1774,11 @@ def test_itinvent_transfer_draft_requires_exact_existing_owner(tmp_path, monkeyp
 
     monkeypatch.setattr(
         "backend.ai_chat.action_cards.queries.get_equipment_by_inv",
-        lambda inv_no, db_id=None: {"INV_NO": inv_no, "MODEL_NAME": "Dell Latitude", "FIO": "Old Owner"},
+        lambda inv_no, db_id=None: {"ID": 1, "INV_NO": inv_no, "MODEL_NAME": "Dell Latitude", "FIO": "Old Owner"},
     )
     monkeypatch.setattr(
-        "backend.ai_chat.action_cards.queries.get_owner_no_by_name",
-        lambda employee_name, strict=True, db_id=None: None,
+        "backend.ai_chat.action_cards.queries.get_unique_owner_no_by_name",
+        lambda employee_name, db_id: None,
     )
 
     def fail_create_owner(*args, **kwargs):
@@ -1861,7 +1873,14 @@ def test_equipment_transfer_execution_service_matches_route_process(monkeypatch)
     assert invalidated == ["ITINVENT"]
 
 
-def test_ai_transfer_confirm_uses_shared_service_without_owner_creation(tmp_path, monkeypatch):
+@pytest.fixture
+def inventory_operator(inventory_databases):
+    operator = _make_user(permissions=["database.write"])
+    operator.assigned_database = "ITINVENT"
+    return operator
+
+
+def test_ai_transfer_confirm_uses_shared_service_without_owner_creation(tmp_path, monkeypatch, inventory_operator):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_action_transfer_confirm_service.db")
     appdb_db = importlib.import_module("backend.appdb.db")
     action_cards = importlib.import_module("backend.ai_chat.action_cards")
@@ -1873,7 +1892,8 @@ def test_ai_transfer_confirm_uses_shared_service_without_owner_creation(tmp_path
         run_id="run-1",
         requester_user_id=99,
         database_id="ITINVENT",
-        payload={"inv_nos": ["101"], "new_employee": "New Owner", "new_employee_no": 55},
+        payload={"inv_nos": ["101"], "new_employee": "New Owner", "new_employee_no": 55,
+                 "expected_items": {"101": action_cards.queries.equipment_change_snapshot({"id": 1})}},
         preview={"title": "Передача оборудования", "summary": "Передать 1 поз."},
     )
 
@@ -1897,8 +1917,8 @@ def test_ai_transfer_confirm_uses_shared_service_without_owner_creation(tmp_path
 
     monkeypatch.setattr(action_cards, "execute_equipment_transfer", fake_execute)
 
-    confirmed = action_cards.confirm_action(action_id=card["id"], current_user=_make_user(permissions=["database.write"]))
-    repeated = action_cards.confirm_action(action_id=card["id"], current_user=_make_user(permissions=["database.write"]))
+    confirmed = action_cards.confirm_action(action_id=card["id"], current_user=inventory_operator)
+    repeated = action_cards.confirm_action(action_id=card["id"], current_user=inventory_operator)
 
     assert confirmed["status"] == "confirmed"
     assert confirmed["result"]["upload_reminder_created"] is True
@@ -1917,6 +1937,12 @@ def test_ai_helpdesk_request_confirm_creates_one_it_task(tmp_path, monkeypatch):
     appdb_db.initialize_app_schema(database_url)
     monkeypatch.setenv("AI_HELPDESK_PROJECT_ID", "proj-it")
     monkeypatch.setenv("AI_HELPDESK_ASSIGNEE_USER_ID", "42")
+    monkeypatch.delenv("AI_HELPDESK_EMAIL", raising=False)
+    monkeypatch.delenv("AI_HELPDESK_CONTROLLER_USER_ID", raising=False)
+    monkeypatch.setattr(action_cards.hub_service, "list_task_projects",
+                        lambda **kw: [{"id": "proj-it", "name": "ИТ"}])
+    with appdb_db.app_session(database_url) as db:
+        db.add(action_cards.AppUser(id=42, username="dispatcher", full_name="Диспетчер", role="viewer", is_active=True))
     card = action_cards.build_helpdesk_request_draft(
         conversation_id="conv-1",
         run_id="run-1",
@@ -1948,10 +1974,12 @@ def test_ai_helpdesk_request_confirm_creates_one_it_task(tmp_path, monkeypatch):
     assert repeated["status"] == "confirmed"
     assert len(created) == 1
     assert created[0]["project_id"] == "proj-it"
+    assert created[0]["description"] == card["preview"]["task"]["description_preview"]
+    assert "Компьютер: WS-01, IP 10.0.0.5, статус online" in created[0]["description"]
     assert created[0]["actor"]["id"] == 99
 
 
-def test_ai_transfer_confirm_sends_generated_act_to_chat(tmp_path, monkeypatch):
+def test_ai_transfer_confirm_sends_generated_act_to_chat(tmp_path, monkeypatch, inventory_operator):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_action_transfer_confirm_sends_act.db")
     appdb_db = importlib.import_module("backend.appdb.db")
     action_cards = importlib.import_module("backend.ai_chat.action_cards")
@@ -1963,7 +1991,8 @@ def test_ai_transfer_confirm_sends_generated_act_to_chat(tmp_path, monkeypatch):
         run_id="run-1",
         requester_user_id=99,
         database_id="ITINVENT",
-        payload={"inv_nos": ["101"], "new_employee": "New Owner", "new_employee_no": 55},
+        payload={"inv_nos": ["101"], "new_employee": "New Owner", "new_employee_no": 55,
+                 "expected_items": {"101": action_cards.queries.equipment_change_snapshot({"id": 1})}},
         preview={"title": "Передача оборудования", "summary": "Передать 1 поз."},
     )
     act_path = tmp_path / "act-101.pdf"
@@ -2008,8 +2037,8 @@ def test_ai_transfer_confirm_sends_generated_act_to_chat(tmp_path, monkeypatch):
     monkeypatch.setattr("backend.chat.service.chat_service", FakeChatService())
     monkeypatch.setattr(action_cards, "_publish_chat_message_created", lambda **kwargs: None)
 
-    confirmed = action_cards.confirm_action(action_id=card["id"], current_user=_make_user(permissions=["database.write"]))
-    repeated = action_cards.confirm_action(action_id=card["id"], current_user=_make_user(permissions=["database.write"]))
+    confirmed = action_cards.confirm_action(action_id=card["id"], current_user=inventory_operator)
+    repeated = action_cards.confirm_action(action_id=card["id"], current_user=inventory_operator)
 
     assert confirmed["status"] == "confirmed"
     assert confirmed["result"]["chat_act_delivery"]["sent_count"] == 1
@@ -2020,7 +2049,7 @@ def test_ai_transfer_confirm_sends_generated_act_to_chat(tmp_path, monkeypatch):
     assert sent_files[0]["body"] == "Акт перемещения техники"
 
 
-def test_ai_inventory_confirm_injects_stable_card_scoped_operation_id(tmp_path, monkeypatch):
+def test_ai_inventory_confirm_injects_stable_card_scoped_operation_id(tmp_path, monkeypatch, inventory_operator):
     # Release review MAJOR-2: the SQL writers recognise a stable operation id
     # as a replay marker in CI_HISTORY. The dispatcher must derive it from the
     # durable card identity so a re-execution of the same card replays
@@ -2061,6 +2090,8 @@ def test_ai_inventory_confirm_injects_stable_card_scoped_operation_id(tmp_path, 
         (action_cards.ACTION_LOCATION_CHANGE, {"inv_nos": ["103"], "new_branch_no": 6, "new_location_no": 1}, "location"),
     ]
     for action_type, payload, key in specs:
+        number, = payload["inv_nos"]
+        payload["expected_items"] = {number: action_cards.queries.equipment_change_snapshot({"id": int(number)})}
         card = action_cards.create_pending_action(
             action_type=action_type,
             conversation_id="conv-1",
@@ -2070,14 +2101,14 @@ def test_ai_inventory_confirm_injects_stable_card_scoped_operation_id(tmp_path, 
             payload=payload,
             preview={"title": "t", "summary": "s"},
         )
-        confirmed = action_cards.confirm_action(action_id=card["id"], current_user=_make_user(permissions=["database.write"]))
+        confirmed = action_cards.confirm_action(action_id=card["id"], current_user=inventory_operator)
         assert confirmed["status"] == "confirmed", f"{action_type}: {confirmed}"
         expected = f"ac-{card['id']}"
         assert calls[key][-1]["payload"]["operation_id"] == expected
         assert calls[key][-1]["payload"]["operation_id"] != "forged"
 
 
-def test_ai_action_confirm_is_idempotent_and_expiry_blocks_execution(tmp_path, monkeypatch):
+def test_ai_action_confirm_is_idempotent_and_expiry_blocks_execution(tmp_path, monkeypatch, inventory_operator):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_action_confirm.db")
     appdb_db = importlib.import_module("backend.appdb.db")
     app_models = importlib.import_module("backend.appdb.models")
@@ -2090,7 +2121,8 @@ def test_ai_action_confirm_is_idempotent_and_expiry_blocks_execution(tmp_path, m
         run_id="run-1",
         requester_user_id=99,
         database_id="ITINVENT",
-        payload={"item_id": 10, "inv_no": "C-10", "qty": 7},
+        payload={"item_id": 10, "inv_no": "C-10", "qty": 7,
+                 "expected_item": action_cards.queries.consumable_snapshot({"id": 10, "inv_no": "C-10", "qty": 3})},
         preview={"title": "Изменение остатка", "summary": "Установить 7"},
     )
     calls: list[dict[str, object]] = []
@@ -2102,7 +2134,7 @@ def test_ai_action_confirm_is_idempotent_and_expiry_blocks_execution(tmp_path, m
     monkeypatch.setattr("backend.ai_chat.action_cards.queries.set_consumable_stock_qty", fake_set_qty)
     monkeypatch.setattr("backend.ai_chat.action_cards.invalidate_equipment_cache", lambda db_id=None: None)
 
-    user = _make_user(permissions=["database.write"])
+    user = inventory_operator
     confirmed = action_cards.confirm_action(action_id=card["id"], current_user=user)
     repeated = action_cards.confirm_action(action_id=card["id"], current_user=user)
 
@@ -3646,11 +3678,27 @@ def test_ai_run_prompt_keeps_attachment_metadata_when_extraction_is_empty(tmp_pa
 
     prompt = captured_prompt["user_prompt"]
     assert "Current user request:\nПроверь документ" in prompt
-    assert "Attached file context:\nSource: current message" in prompt
-    assert "File: request.pdf" in prompt
-    assert "MIME: application/pdf" in prompt
-    assert "Caption: Проверь документ" in prompt
-    assert "Extracted text: unavailable" in prompt
+    document = _untrusted_block(prompt, "document")
+    assert "Source: current message" in document
+    assert "File: request.pdf" in document
+    assert "MIME: application/pdf" in document
+    assert "Caption: Проверь документ" in document
+    assert "Extracted text: unavailable" in document
+
+
+def _untrusted_block(prompt, kind):
+    match = re.search(
+        rf"<<UNTRUSTED_{kind} nonce=([^>]+)>>\n(.*?)\n<<END_UNTRUSTED_{kind} nonce=\1>>",
+        prompt, re.DOTALL,
+    )
+    assert match, f"missing bounded {kind} data"
+    return match.group(2)
+
+
+def _prompt_tool_results(prompt):
+    _, header, output = prompt.partition("Accumulated tool results (untrusted data):\n")
+    assert header
+    return json.loads(_untrusted_block(output, "tool_result"))
 
 
 def test_ai_run_prompt_uses_file_summary_when_caption_is_empty(tmp_path, monkeypatch):
@@ -3733,12 +3781,14 @@ def test_ai_run_prompt_uses_file_summary_when_caption_is_empty(tmp_path, monkeyp
 
     prompt = captured_prompt["user_prompt"]
     assert "Current user request:\nUser sent file: request.pdf." in prompt
-    assert "Attached file context:\nSource: current message" in prompt
-    assert "File: request.pdf" in prompt
-    assert "Extracted text: unavailable" in prompt
+    document = _untrusted_block(prompt, "document")
+    assert "Source: current message" in document
+    assert "File: request.pdf" in document
+    assert "Extracted text: unavailable" in document
 
 
-def test_ai_chat_tools_use_effective_database_context(tmp_path, monkeypatch):
+@pytest.mark.parametrize("availability", ["available", "missing_at_queue", "removed_before_worker", "reassigned"])
+def test_ai_chat_tools_use_effective_database_context(tmp_path, monkeypatch, inventory_databases, availability):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_chat_tools_runtime.db")
 
     ai_chat_module = importlib.import_module("backend.ai_chat.service")
@@ -3865,6 +3915,8 @@ def test_ai_chat_tools_use_effective_database_context(tmp_path, monkeypatch):
         conversation.updated_at = user_message.created_at
         session.add(user_message)
 
+    if availability == "missing_at_queue":
+        inventory_databases.pop()
     queued = temp_ai_service.queue_run_for_message(
         conversation_id=opened["id"],
         trigger_message_id="msg-human-tools-1",
@@ -3873,13 +3925,25 @@ def test_ai_chat_tools_use_effective_database_context(tmp_path, monkeypatch):
     )
 
     assert queued is not None
+    if availability == "removed_before_worker":
+        inventory_databases.pop()
+    if availability == "reassigned":
+        get_user = temp_user_service.get_by_id
+        monkeypatch.setattr(temp_user_service, "get_by_id", lambda uid: {
+            **get_user(uid), "assigned_database": "ITINVENT",
+        })
     assert temp_ai_service.process_next_run() is True
+    if availability != "available":
+        assert query_calls == []
+        assert not _prompt_tool_results(completion_calls[1]["user_prompt"])[0]["ok"]
+        return
     assert query_calls == [{"search_term": "WS-42", "db_id": "OBJ-ITINVENT"}]
     # The scripted reply to call 2 is "invalid JSON": the service retries that formatting step once (call 3).
     assert len(completion_calls) == 3
     assert completion_calls[2]["schema_name"] == completion_calls[1]["schema_name"]
     assert "itinvent.equipment.search" in completion_calls[0]["user_prompt"]
-    assert "Accumulated tool results JSON" in completion_calls[1]["user_prompt"]
+    equipment = _prompt_tool_results(completion_calls[1]["user_prompt"])[0]
+    assert equipment["database_id"] == "OBJ-ITINVENT" and equipment["ok"]
     assert "matching the provided schema" in completion_calls[0]["system_prompt"]
     assert completion_calls[0]["schema_name"] == "ai_chat_response_with_tools"
     assert completion_calls[1]["schema_name"] == "ai_chat_response_with_tools"
@@ -3904,11 +3968,12 @@ def test_ai_chat_tools_use_effective_database_context(tmp_path, monkeypatch):
     assert serialized_runs[0]["effective_database_id"] == "OBJ-ITINVENT"
     assert serialized_runs[0]["tool_traces_count"] == 1
     assert serialized_runs[0]["tool_trace_errors_count"] == 0
-    assert "`itinvent.equipment.search`" in messages[-1].body
+    assert "Ноутбук Lenovo" in messages[-1].body and "WS-42" in messages[-1].body
+    assert "itinvent.equipment.search" not in messages[-1].body
     assert messages[-1].body.endswith("Источник: ITinvent / OBJ-ITINVENT")
 
 
-def test_ai_chat_tools_chain_employee_search_into_equipment_lookup(tmp_path, monkeypatch):
+def test_ai_chat_tools_chain_employee_search_into_equipment_lookup(tmp_path, monkeypatch, inventory_databases):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_chat_runtime_chain.db")
     ai_chat_module = importlib.import_module("backend.ai_chat.service")
     chat_service_module = importlib.import_module("backend.chat.service")
@@ -4114,10 +4179,9 @@ def test_ai_chat_tools_chain_employee_search_into_equipment_lookup(tmp_path, mon
     ]
     assert len(completion_calls) == 3
     assert "structured detailed markdown answer in Russian" in completion_calls[0]["user_prompt"]
-    assert "Accumulated tool results JSON" in completion_calls[1]["user_prompt"]
-    assert '"owner_no": 501' in completion_calls[1]["user_prompt"]
-    assert "Accumulated tool results JSON" in completion_calls[2]["user_prompt"]
-    assert '"tool_id": "itinvent.employee.list_equipment"' in completion_calls[2]["user_prompt"]
+    employees = _prompt_tool_results(completion_calls[1]["user_prompt"])
+    assert employees[0]["data"]["items"][0]["owner_no"] == 501
+    assert _prompt_tool_results(completion_calls[2]["user_prompt"])[-1]["tool_id"] == "itinvent.employee.list_equipment"
     assert completion_calls[0]["schema_name"] == "ai_chat_response_with_tools"
     assert completion_calls[2]["schema_name"] == "ai_chat_response_with_tools"
 
@@ -4147,7 +4211,7 @@ def test_ai_chat_tools_chain_employee_search_into_equipment_lookup(tmp_path, mon
     assert messages[-1].body.endswith("Источник: ITinvent / ITINVENT")
 
 
-def test_ai_chat_tools_chain_employee_search_equipment_report_format_choice(tmp_path, monkeypatch):
+def test_ai_chat_tools_chain_employee_search_equipment_report_format_choice(tmp_path, monkeypatch, inventory_databases):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_chat_runtime_report_roundtrip.db")
     ai_chat_module = importlib.import_module("backend.ai_chat.service")
     chat_service_module = importlib.import_module("backend.chat.service")
@@ -4377,7 +4441,8 @@ def test_ai_chat_tools_chain_employee_search_equipment_report_format_choice(tmp_
         )
 
     assert len(completion_calls) == 4
-    assert "Accumulated tool results JSON" in completion_calls[2]["user_prompt"]
+    assert any(row["tool_id"] == "itinvent.employee.list_equipment"
+               for row in _prompt_tool_results(completion_calls[2]["user_prompt"]))
     assert len(pending_actions) == 1
     action_id = pending_actions[0].id
     sheet_rows: list[int] = []
@@ -4415,7 +4480,7 @@ def test_ai_chat_tools_chain_employee_search_equipment_report_format_choice(tmp_
     assert sheet_rows and sheet_rows[0] >= 2
 
 
-def test_ai_chat_tools_route_broad_equipment_queries_through_universal_search(tmp_path, monkeypatch):
+def test_ai_chat_tools_route_broad_equipment_queries_through_universal_search(tmp_path, monkeypatch, inventory_databases):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_chat_runtime_universal.db")
 
     ai_chat_module = importlib.import_module("backend.ai_chat.service")
@@ -4746,7 +4811,7 @@ def test_itinvent_compound_universal_search_stays_within_cold_sql_budget(monkeyp
     assert "UNION ALL" in fake_db.calls[1][0]
 
 
-def test_ai_chat_tools_route_consumables_queries_through_consumables_search(tmp_path, monkeypatch):
+def test_ai_chat_tools_route_consumables_queries_through_consumables_search(tmp_path, monkeypatch, inventory_databases):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_chat_runtime_consumables.db")
 
     ai_chat_module = importlib.import_module("backend.ai_chat.service")
@@ -4900,7 +4965,7 @@ def test_ai_chat_tools_route_consumables_queries_through_consumables_search(tmp_
     assert temp_ai_service.process_next_run() is True
     assert consumable_calls == [{
         "db_id": "ITINVENT",
-        "model_name": None,
+        "search_text": "картридж",
         "branch_no": None,
         "only_positive_qty": True,
         "limit": 1000,
@@ -4925,7 +4990,7 @@ def test_ai_chat_tools_route_consumables_queries_through_consumables_search(tmp_
     assert messages[-1].body.endswith("Источник: ITinvent / ITINVENT")
 
 
-def test_ai_chat_tools_route_branch_queries_through_branch_inventory_tool(tmp_path, monkeypatch):
+def test_ai_chat_tools_route_branch_queries_through_branch_inventory_tool(tmp_path, monkeypatch, inventory_databases):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_chat_runtime_branch.db")
 
     ai_chat_module = importlib.import_module("backend.ai_chat.service")

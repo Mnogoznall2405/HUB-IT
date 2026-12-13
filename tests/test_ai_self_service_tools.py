@@ -283,7 +283,7 @@ def test_helpdesk_draft_requires_configuration(monkeypatch, portal_user):
     monkeypatch.delenv("AI_HELPDESK_PROJECT_ID", raising=False)
     monkeypatch.delenv("AI_HELPDESK_ASSIGNEE_USER_ID", raising=False)
     monkeypatch.delenv("AI_HELPDESK_EMAIL", raising=False)
-    monkeypatch.setattr(self_service, "DEFAULT_HELPDESK_EMAIL", "")
+    monkeypatch.setattr("backend.ai_chat.helpdesk.DEFAULT_HELPDESK_EMAIL", "")
     result = self_service.HelpdeskRequestDraftTool().execute(context=_ctx(), args=_helpdesk_args())
     assert result.ok is False
     assert "не настроен" in result.error
@@ -318,6 +318,19 @@ def test_helpdesk_draft_asks_for_details_when_description_is_too_short(monkeypat
     assert "подробнее" in result.error
 
 
+def test_helpdesk_without_computer_info_does_not_query_inventory(monkeypatch, portal_user):
+    monkeypatch.setenv("AI_HELPDESK_EMAIL", "it@example.test")
+    lookups = _owner_lookup(monkeypatch)
+    monkeypatch.setattr(self_service, "collect_self_computers", lambda *_: pytest.fail("no computer lookup"))
+    monkeypatch.setattr(action_cards, "build_office_mail_draft", lambda **kw: kw)
+    result = self_service.HelpdeskRequestDraftTool().execute(
+        context=_ctx(), args=_helpdesk_args(include_computer_info=False),
+    )
+    assert result.ok and lookups == []
+    body = result.data["action_card"]["payload"]["body"]
+    assert "Иванов Иван Иванович" in body and "Компьютер:" not in body
+
+
 def test_helpdesk_draft_builds_card_with_own_computer(monkeypatch, portal_user):
     monkeypatch.setenv("AI_HELPDESK_PROJECT_ID", "proj-it")
     monkeypatch.setenv("AI_HELPDESK_ASSIGNEE_USER_ID", "42")
@@ -350,13 +363,10 @@ def test_helpdesk_execute_creates_task_from_server_settings(monkeypatch):
     requester = {"id": 7, "role": "viewer", "username": "ivanov_ii", "use_custom_permissions": True, "custom_permissions": ["chat.ai.use"]}
     result = action_cards._execute_helpdesk_request_create(
         payload={
-            "title": "Не печатает принтер",
-            "description": "Замятие",
-            "category_label": "Принтер / МФУ",
+            "helpdesk_route": {"project_id": "proj-it", "assignee_user_id": 42, "controller_user_id": 43},
+            "title": "[IT] Не печатает принтер",
+            "description": "Замятие\nКомпьютер: WS-01, IP 10.0.0.5",
             "priority": "high",
-            "requester_name": "Иванов Иван",
-            "requester_login": "ivanov_ii",
-            "computers": ["WS-01, IP 10.0.0.5"],
             # A forged project in the payload must be ignored.
             "project_id": "proj-finance",
         },

@@ -7319,6 +7319,18 @@ public sealed class NativeChatViewModelTests
                 scroller.ScrollToEnd();
                 PumpUntil(() => scroller.VerticalOffset > 250, TimeSpan.FromSeconds(5));
                 Assert.True(scroller.VerticalOffset > 250, $"Extent={scroller.ExtentHeight}, viewport={scroller.ViewportHeight}");
+                // A resize can clamp the offset inside the history threshold without
+                // the employee requesting older messages.
+                scroller.Height = scroller.ActualHeight + scroller.ScrollableHeight - 100;
+                window.UpdateLayout();
+                Pump(view.Dispatcher.InvokeAsync(
+                    () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle).Task);
+                Assert.InRange(scroller.VerticalOffset, 0, 160);
+                Assert.Equal(0, loadRequests);
+                scroller.ClearValue(System.Windows.FrameworkElement.HeightProperty);
+                window.UpdateLayout();
+                scroller.ScrollToEnd();
+                PumpUntil(() => scroller.VerticalOffset > 250, TimeSpan.FromSeconds(5));
                 scroller.ScrollToVerticalOffset(100);
                 PumpUntil(() => loadRequests > 0, TimeSpan.FromSeconds(5));
                 Assert.Equal(1, loadRequests);

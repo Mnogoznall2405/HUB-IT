@@ -238,6 +238,20 @@ def test_registry_signatures_preserve_nested_required():
         assert not missing, (spec['tool_id'], missing, sig)
 
 
+def test_compact_tool_list_keeps_selector_choices_even_when_descriptions_are_cut():
+    svc = _service()
+    from backend.ai_chat.tools.registry import ai_tool_registry
+
+    specs = {s['tool_id']: s for s in ai_tool_registry.list_specs()}
+    task = svc._format_tool_specs_for_prompt([specs['office.action.task_create_draft']], 1)
+    for field, query in [('assignee_user_id', 'assignee_query'), ('controller_user_id', 'controller_query'),
+                         ('project_id', 'project_query')]:
+        assert f'oneOf({field}* | {query}*)' in task
+        assert f'{field}*:' not in task and f'{query}*:' not in task
+    work = svc._format_tool_specs_for_prompt([specs['itinvent.action.cartridge_replacement_draft']], 1)
+    assert 'anyOf(inv_no* | serial_number*)' in work
+
+
 def test_model_context_window_has_no_artificial_floor():
     svc = _service()
     assert svc._model_context_window('acme/small-model') == svc.AI_MODEL_CONTEXT_WINDOW
