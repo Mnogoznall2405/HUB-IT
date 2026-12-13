@@ -18,17 +18,17 @@ export function useHomePins(userId: number) {
   const busy = useRef(false);
 
   useEffect(() => {
-    const token = ++version.current;
+    const requestVersion = ++version.current;
     busy.current = false;
     setState(empty);
     if (!Number.isInteger(userId) || userId <= 0) return undefined;
     void writes.current.then(async () => {
-      if (version.current !== token) return;
+      if (version.current !== requestVersion) return;
       try {
         const paths = await readHomePins(userId);
-        if (version.current === token) setState({ owner: userId, paths, status: 'ready', error: '' });
+        if (version.current === requestVersion) setState({ owner: userId, paths, status: 'ready', error: '' });
       } catch {
-        if (version.current === token) {
+        if (version.current === requestVersion) {
           setState({ ...empty, owner: userId, status: 'failed', error: 'Не удалось прочитать избранное.' });
         }
       }
@@ -40,18 +40,18 @@ export function useHomePins(userId: number) {
   const save = useCallback((paths: string[]) => {
     if (current.status !== 'ready' || busy.current) return;
     busy.current = true;
-    const token = version.current;
+    const requestVersion = version.current;
     setState({ ...current, status: 'saving', error: '' });
     writes.current = writes.current.then(async () => {
       try {
         await writeHomePins(userId, paths);
-        if (token === version.current) setState({ owner: userId, paths, status: 'ready', error: '' });
+        if (requestVersion === version.current) setState({ owner: userId, paths, status: 'ready', error: '' });
       } catch {
-        if (token === version.current) {
+        if (requestVersion === version.current) {
           setState({ ...current, error: 'Не удалось сохранить избранное. Повторите действие.' });
         }
       } finally {
-        if (token === version.current) busy.current = false;
+        if (requestVersion === version.current) busy.current = false;
       }
     });
   }, [current, userId]);

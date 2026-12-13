@@ -1856,7 +1856,7 @@ it('aborts a deferred attachment open when the mailbox changes and launches the 
   const filesModule = jest.requireMock('../../mail/nativeMailFiles') as { downloadMailAttachment: jest.Mock };
   const downloadsModule = jest.requireMock('../../files/nativeAttachmentDownloads') as { openNativeFile: jest.Mock };
   filesModule.downloadMailAttachment.mockReset();
-  const attachment = { id: 'doc-race', download_token: 'doc-race-token', name: 'contract.docx', content_type: 'application/zip', size: 4096 };
+  const attachment = { id: 'doc-race', download_token: 'mock-1', name: 'contract.docx', content_type: 'application/zip', size: 4096 };
   const downloaded = { uri: 'file:///cache/contract.docx', type: 'application/octet-stream' };
   const oldDownload = deferred<{ uri: string; type: string }>();
   filesModule.downloadMailAttachment.mockImplementationOnce(() => oldDownload.promise);
@@ -1895,7 +1895,7 @@ it('keeps only the first same-turn open/share attachment action and resolves its
   const filesModule = jest.requireMock('../../mail/nativeMailFiles') as { downloadMailAttachment: jest.Mock };
   const downloadsModule = jest.requireMock('../../files/nativeAttachmentDownloads') as { openNativeFile: jest.Mock; shareNativeFile: jest.Mock };
   filesModule.downloadMailAttachment.mockReset();
-  const attachment = { id: 'doc-single', download_token: 'doc-single-token', name: 'contract.docx', content_type: 'application/zip', size: 4096 };
+  const attachment = { id: 'doc-single', download_token: 'mock-2', name: 'contract.docx', content_type: 'application/zip', size: 4096 };
   const downloaded = { uri: 'file:///cache/contract.docx', type: 'application/octet-stream' };
   const pendingDownload = deferred<{ uri: string; type: string }>();
   filesModule.downloadMailAttachment.mockImplementationOnce(() => pendingDownload.promise);
@@ -1954,7 +1954,7 @@ it('aborts a deferred conversation attachment share when the screen unmounts', a
   const filesModule = jest.requireMock('../../mail/nativeMailFiles') as { downloadMailAttachment: jest.Mock };
   const downloadsModule = jest.requireMock('../../files/nativeAttachmentDownloads') as { shareNativeFile: jest.Mock };
   filesModule.downloadMailAttachment.mockReset();
-  const attachment = { id: 'doc-thread', download_token: 'doc-thread-token', name: 'minutes.docx', content_type: 'application/zip', size: 4096 };
+  const attachment = { id: 'doc-thread', download_token: 'mock-3', name: 'minutes.docx', content_type: 'application/zip', size: 4096 };
   const pendingDownload = deferred<{ uri: string; type: string }>();
   filesModule.downloadMailAttachment.mockImplementationOnce(() => pendingDownload.promise);
   (mailApi.getMailConversation as jest.Mock).mockResolvedValue({
