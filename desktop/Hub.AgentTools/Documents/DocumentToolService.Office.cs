@@ -303,7 +303,8 @@ public sealed partial class DocumentToolService
                     validation.Sha256,
                     validation.Errors,
                     validation.Warnings,
-                    CreateDownloadMetadata(validation.Path, validation.SizeBytes)),
+                    CreateDownloadMetadata(validation.Path, validation.SizeBytes),
+                    validation.Structure),
                 report);
         }
         finally
@@ -418,7 +419,8 @@ public sealed partial class DocumentToolService
                 validation.Sha256,
                 validation.Errors,
                 validation.Warnings,
-                CreateDownloadMetadata(validation.Path, validation.SizeBytes)),
+                CreateDownloadMetadata(validation.Path, validation.SizeBytes),
+                validation.Structure),
             sanitizedReport);
     }
 

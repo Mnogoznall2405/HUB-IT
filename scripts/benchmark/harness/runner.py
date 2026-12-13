@@ -84,7 +84,11 @@ def _run_one_unit(task: dict, trial: int, variant: str, runtime_dir: str,
         prompt_tokens = sum(int(u.get('prompt_tokens') or 0) for u in usage_rows) if usage_known else None
         cached_tokens = sum(int((u.get('prompt_tokens_details') or {}).get('cached_tokens') or 0) for u in usage_rows) if usage_known else None
         completion_tokens = sum(int(u.get('completion_tokens') or 0) for u in usage_rows) if usage_known else None
-        cost = sum(float(u.get('cost') or 0.0) for u in usage_rows) if usage_known else None
+        # cost honesty invariant: missing cost fields are UNKNOWN, never zero consumption.
+        # the production gateway chain projects usage without the upstream cost field,
+        # so gateway-mode episodes report cost=None while token counts stay exact.
+        cost_rows = [u.get('cost') for u in usage_rows] if usage_known else []
+        cost = sum(float(c) for c in cost_rows) if cost_rows and all(c is not None for c in cost_rows) else None
         record = {
             'task': task['id'], 'trial': trial, 'variant': variant,
             'passed': grading['passed'], 'outcome': result.idle_outcome,
@@ -230,7 +234,9 @@ def summarize(batch: dict) -> dict:
     pass_k = passk_tasks / len(by_task) if by_task else 0.0
     cost_rows = [float(r['cost']) for r in records if r.get('cost') is not None]
     total_cost = sum(cost_rows) if cost_rows else 0.0
-    cost_per_solved = (total_cost / total_pass) if total_pass else None
+    # cost honesty: with zero cost-instrumented episodes the rate is unknown, not zero —
+    # the gateway chain projects usage without upstream cost fields.
+    cost_per_solved = (total_cost / total_pass) if (total_pass and cost_rows) else None
     cache_hit_rate = None
     tp = sum(int((r.get('tokens') or {}).get('prompt') or 0) for r in records)
     tc = sum(int((r.get('tokens') or {}).get('cached') or 0) for r in records)
@@ -284,6 +290,20 @@ def main():
                     help='production-resolved upstream (routerai primary per V0-first measurement)')
     ap.add_argument('--live-model', default='deepseek-v4.1-flash',
                     help='production-resolved chat model per V0-first measurement')
+    ap.add_argument('--stand', action='store_true',
+                    help='FU-1 production-chain mode: completions go through the stand HUB Gateway '
+                         'with assistant-grant auth and the live MCP tool catalog is captured at '
+                         'batch start. Tool execution stays fixture-backed — no production writes.')
+    ap.add_argument('--stand-base', default='http://127.0.0.1:18081',
+                    help='stand backend base URL (never production)')
+    ap.add_argument('--stand-token-file', default=None,
+                    help='file holding a stand session access token; env HUB_STAND_SESSION_TOKEN '
+                         'is the alternative. Never committed, never logged. NOTE: harvested '
+                         'browser tokens rotate silently — prefer the login flow for long batches.')
+    ap.add_argument('--stand-user', default=None,
+                    help='stand username for the login flow (durable auth for long batches)')
+    ap.add_argument('--stand-password-env', default='HUB_STAND_PASSWORD',
+                    help='name of the env var holding the stand password — never the password itself')
     ap.add_argument('--runtime', default=r'C:/Project/HUB-IT-prototype-assistant/artifacts/runtime')
     ap.add_argument('--work', default=r'C:/Temp/bench_work')
     ap.add_argument('--capture', default=os.path.join(bench_root, 'results'))
@@ -320,6 +340,46 @@ def main():
 
         def llm_factory():  # noqa: E731 — one LiveLlm per episode keeps usage attribution clean
             return LiveLlm(key, upstream_base=upstream, model_map=model_map)
+    elif args.stand:
+        from gateway_llm import GatewayLlm
+        from stand_client import StandSession, login as stand_login
+        token = None
+        token_factory = None
+        if args.stand_user:
+            password = os.environ.get(args.stand_password_env, '')
+            if not password:
+                print('stand login requires the password in env var %s' % args.stand_password_env)
+                return 1
+
+            def token_factory():  # noqa: E731 — re-login keeps re-minting alive for long batches
+                return stand_login(args.stand_base, args.stand_user, password)
+
+            token = token_factory()
+        if not token and args.stand_token_file:
+            with open(args.stand_token_file, encoding='utf-8') as fh:
+                token = fh.read().strip()
+        token = token or os.environ.get('HUB_STAND_SESSION_TOKEN', '').strip()
+        if not token:
+            print('stand mode requires --stand-user, --stand-token-file or HUB_STAND_SESSION_TOKEN')
+            return 1
+        stand_session = StandSession(args.stand_base, token, token_factory=token_factory)
+
+        def llm_factory():  # noqa: E731 — one GatewayLlm per episode keeps usage attribution clean
+            return GatewayLlm(stand_session.grant(), stand_base=args.stand_base)
+
+    catalog_path = args.catalog
+    if args.stand and not catalog_path:
+        # FU-1: the catalog under test is the LIVE render, not the stale committed snapshot.
+        # Captured once per batch (the catalog is static per server version) and stored with
+        # the run artifacts for audit. Failure is fatal — silently falling back to the stale
+        # snapshot would reproduce exactly the measurement defect this migration eliminates.
+        from stand_client import fetch_live_catalog as _fetch_catalog
+        live_catalog = _fetch_catalog(args.stand_base, stand_session.grant())
+        os.makedirs(args.capture, exist_ok=True)
+        catalog_path = os.path.join(args.capture, 'live-catalog-%d.json' % int(time.time()))
+        with open(catalog_path, 'w', encoding='utf-8') as fh:
+            json.dump(live_catalog, fh, ensure_ascii=False, indent=1)
+        print('live catalog captured: %d tools -> %s' % (len(live_catalog), catalog_path))
 
     build_prompt = None
     if args.build_prompt_file:
@@ -330,7 +390,7 @@ def main():
         tasks, args.trials, args.variant, args.runtime, args.work, args.capture,
         args.gateway, llm_handler_factory=llm_factory,
         include_docs_mcp=not args.no_docs, timeout_seconds=args.timeout,
-        build_prompt=build_prompt, catalog_path=args.catalog, parallel=args.parallel,
+        build_prompt=build_prompt, catalog_path=catalog_path, parallel=args.parallel,
         corpus_overlay_path=args.corpus_overlay,
     )
     summary = summarize(batch)

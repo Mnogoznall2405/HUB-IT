@@ -123,6 +123,12 @@
       "appliesTo": "packages/app/src/runtime/i18n/language.tsx, packages/app/src/runtime/i18n/en.ts, packages/app/src/runtime/i18n/ru.ts, packages/app/src/composer/attachments/destination.ts, packages/ui/src/i18n/ru.ts",
       "sha256": "AB341277B2E22C38C10B32D99135354A7B47DDD155218D8DECC0E8AB8977DBB5",
       "sizeBytes": 19467
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0019-hub-save-path-feedback.patch",
+      "appliesTo": "packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css",
+      "sha256": "D9B9C5FB92DDEA92083F8EA6B7093BF6869B61B059A9D6C4019A14D375A05DA2",
+      "sizeBytes": 3021
     }
   ],
   "packageOverlay": "upstream-package/v2.4.5",

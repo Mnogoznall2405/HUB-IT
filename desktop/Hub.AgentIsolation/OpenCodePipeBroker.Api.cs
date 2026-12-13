@@ -56,6 +56,31 @@ public sealed partial class OpenCodePipeBroker
         return new OpenCodeApiStream(0, MetadataAsync(), channel.Reader, status, cancel);
     }
 
+    internal static OpenCodeApiStream CreateDocumentActionResponse(Task<(int Status, string? Path)> outcome, Action cancel)
+    {
+        // A successful manual save reports the exact committed path back to the frame so the user
+        // sees where the document actually landed (Documents redirection included). The path is
+        // display-only feedback for the machine owner; bytes were already verified before commit.
+        var channel = Channel.CreateBounded<byte[]>(1);
+        async Task<OpenCodeApiResponseMetadata> MetadataAsync()
+        {
+            var result = await outcome.ConfigureAwait(false);
+            if (result.Path is not { Length: > 0 } path)
+            {
+                channel.Writer.TryComplete();
+                return new OpenCodeApiResponseMetadata(result.Status, "", []);
+            }
+
+            var body = JsonSerializer.SerializeToUtf8Bytes(new { path });
+            channel.Writer.TryWrite(body);
+            channel.Writer.TryComplete();
+            return new OpenCodeApiResponseMetadata(result.Status, "",
+                [new KeyValuePair<string, string>("content-type", "application/json; charset=utf-8")]);
+        }
+
+        return new OpenCodeApiStream(0, MetadataAsync(), channel.Reader, outcome, cancel);
+    }
+
     private async ValueTask<OpenCodeApiStream> StartValidatedApiRequestAsync(
         OpenCodeApiRequestMetadata normalizedRequest, CancellationToken cancellationToken)
     {

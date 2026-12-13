@@ -150,13 +150,13 @@ internal sealed class OpenCodeDocumentExport(
         Invalid,
     }
 
-    internal async Task<int> RunAction(OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
+    internal async Task<(int Status, string? Path)> RunAction(OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
     {
         // Manual actions are explicit user gestures. The owner-policy gate is intentionally
         // limited to unattended automatic export; manual save/open still revalidates the exact
         // completed tool result and the transferred bytes before touching Documents.
         if (Interlocked.CompareExchange(ref _actionInProgress, 1, 0) != 0)
-            return 409;
+            return (409, null);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -166,37 +166,37 @@ internal sealed class OpenCodeDocumentExport(
             var state = TryVerifyExportedCopy(sessionId, action.MessageId, action.ToolId,
                 out var path, out _, out _, out _);
             if (state == ExportedCopyState.Invalid)
-                return 409;
+                return (409, null);
             if (state == ExportedCopyState.Missing)
             {
                 var saved = await RunSaveActionAsync(broker, sessionId, action, cancellationToken).ConfigureAwait(false);
-                if (saved != 204)
-                    return saved;
+                if (saved.Status != 200)
+                    return (saved.Status, null);
                 state = TryVerifyExportedCopy(sessionId, action.MessageId, action.ToolId,
                     out path, out _, out _, out _);
             }
             if (state != ExportedCopyState.Valid || path is null)
-                return 404;
+                return (404, null);
             lock (_commitLock)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_revoked)
-                    return 404;
+                    return (404, null);
                 var status = action.Action == "reveal" ? launcher.TryRevealInFolder(path) : launcher.TryOpen(path, preserveZone: true);
-                return status == DesktopFileActionResult.Succeeded ? 204 : 409;
+                return (status == DesktopFileActionResult.Succeeded ? 204 : 409, null);
             }
         }
         catch (Win32Exception exception) when (exception.NativeErrorCode is 2 or 3)
         {
-            return 404;
+            return (404, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return 409;
+            return (409, null);
         }
         catch (Exception exception) when (exception is IOException or Win32Exception or COMException or UnauthorizedAccessException)
         {
-            return 409;
+            return (409, null);
         }
         finally
         {
@@ -204,23 +204,30 @@ internal sealed class OpenCodeDocumentExport(
         }
     }
 
-    private async Task<int> RunSaveActionAsync(OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
+    private async Task<(int Status, string? Path)> RunSaveActionAsync(OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
     {
         if (!broker.IsFamilySession(sessionId))
-            return 404;
+            return (404, null);
 
         var state = TryVerifyExportedCopy(sessionId, action.MessageId, action.ToolId,
-            out _, out _, out _, out var receiptFileName);
+            out var existingPath, out _, out _, out var receiptFileName);
         if (state == ExportedCopyState.Valid)
-            return 204;
+            return (200, existingPath);
         if (state == ExportedCopyState.Invalid)
-            return 409;
+            return (409, null);
 
         var result = await OpenCodeDocumentResults.ReadSuccessfulResultAsync(
             broker, sessionId, action.MessageId, action.ToolId, cancellationToken).ConfigureAwait(false);
         if (result is null)
-            return 404;
-        return await PublishManualAsync(broker, sessionId, result, receiptFileName, cancellationToken).ConfigureAwait(false) ? 204 : 409;
+            return (404, null);
+        if (!await PublishManualAsync(broker, sessionId, result, receiptFileName, cancellationToken).ConfigureAwait(false))
+            return (409, null);
+
+        // The receipt now exists; re-read it so the answer carries the exact committed path,
+        // including any dedupe suffix chosen during publication.
+        state = TryVerifyExportedCopy(sessionId, action.MessageId, action.ToolId,
+            out var committedPath, out _, out _, out _);
+        return state == ExportedCopyState.Valid && committedPath is not null ? (200, committedPath) : (409, null);
     }
 
     private ExportedCopyState TryVerifyExportedCopy(string sessionId, string messageId, string toolId,
