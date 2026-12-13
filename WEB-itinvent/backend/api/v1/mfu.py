@@ -4,11 +4,13 @@ MFU/printer dashboard endpoints.
 from __future__ import annotations
 
 import os
+import queue
 import time
 from datetime import datetime, timezone
 from threading import RLock
 from typing import Any, Dict, List, Optional
 
+import pyodbc
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 
@@ -303,7 +305,13 @@ async def get_mfu_devices(
     if cached_payload is not None:
         return cached_payload
 
-    rows = get_all_equipment_flat(db_id=db_id, limit=max(1, limit))
+    try:
+        rows = await run_in_threadpool(get_all_equipment_flat, db_id=db_id, limit=max(1, limit))
+    except (pyodbc.OperationalError, TimeoutError, queue.Empty) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="База оборудования временно недоступна. Повторите попытку позже.",
+        ) from exc
     rows_count = len(rows)
     if scope is not None:
         rows = it_object_branch_scope.filter_rows(rows, scope)

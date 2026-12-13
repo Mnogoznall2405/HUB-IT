@@ -50,11 +50,9 @@ function validState(value: unknown): value is MailComposeLocalDraft {
     && state.files.every((file) => file && typeof file.uri === 'string' && typeof file.name === 'string');
 }
 async function readAll(): Promise<Entry[]> {
-  // A SecureStore failure (invalidated keystore, transient error) must not
-  // block every composer — treat the store as empty; writes can retry later.
-  let raw: string | null;
-  try { raw = await SecureStore.getItemAsync(KEY); }
-  catch { return []; }
+  // A failed read is not an empty mailbox. Mutations would replace every draft
+  // and prune their files, including pending sends, if we continued here.
+  const raw = await SecureStore.getItemAsync(KEY);
   let entries: unknown;
   try { entries = raw ? JSON.parse(raw) : []; }
   catch {
@@ -156,10 +154,14 @@ export function createMailComposeDraftSession(scope: MailComposeDraftScope) {
   let clearAttempt = 0;
   let observed = false;
   let observedRevision: number | undefined;
+  // The picker can evict a file between two overlapping autosaves. Reuse only
+  // a committed copy of this exact selection, never another file with the same name.
+  const savedSelections = new WeakMap<MailUploadFile, MailUploadFile>();
   const check = () => { if (closed || terminal || lease !== generation) throw new Error('Сессия черновика завершена.'); };
   const persist = (state: MailComposeLocalDraft, createSendKey?: () => string) => {
     // Snapshot immediately so caller edits cannot change a queued save.
     const snapshot: MailComposeLocalDraft = JSON.parse(JSON.stringify(state));
+    const selections = state.files.slice();
     return enqueue(async () => {
       check();
       if (!validState(snapshot)) throw new Error('Некорректный локальный черновик.');
@@ -174,7 +176,11 @@ export function createMailComposeDraftSession(scope: MailComposeDraftScope) {
       const entry: Entry = { key, state: snapshot, revision, sendAttempt };
       next.push(entry);
       if (JSON.stringify(next).length > MAX_CHARACTERS) throw new Error('Недостаточно места для локальных черновиков.');
-      snapshot.files = await copyFiles(scope.userId, snapshot.files);
+      snapshot.files = await copyFiles(scope.userId, snapshot.files.map((file, index) => {
+        const saved = savedSelections.get(selections[index]);
+        if (!saved || new File(file.uri).exists || !previous?.state.files.some(item => item.uri === saved.uri)) return file;
+        return saved;
+      }));
       if (createSendKey) {
         const fingerprint = sendFingerprint(snapshot);
         if (sendAttempt && !matchesSendState(sendAttempt, snapshot)) throw new Error('Предыдущая отправка не подтверждена. Проверьте «Отправленные» перед отправкой изменённого письма.');
@@ -185,6 +191,7 @@ export function createMailComposeDraftSession(scope: MailComposeDraftScope) {
       const raw = JSON.stringify(next);
       if (raw.length > MAX_CHARACTERS) throw new Error('Недостаточно места для локальных черновиков.');
       check(); await SecureStore.setItemAsync(KEY, raw);
+      snapshot.files.forEach((file, index) => savedSelections.set(selections[index], { ...file }));
       try { pruneComposeCopies(next, scope.userId); } catch { /* cleanup must not fail a draft write */ }
       observed = true; observedRevision = revision;
       return { state: snapshot, sendAttempt, retry: previous?.sendAttempt?.status === 'pending' };

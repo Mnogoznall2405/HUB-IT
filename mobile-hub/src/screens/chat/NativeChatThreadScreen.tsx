@@ -400,6 +400,7 @@ export function NativeChatThreadScreen({
       beforeEditText: composerMode?.type === 'edit' ? draftBeforeEditRef.current : undefined,
       files: attachmentDraftFiles.length ? attachmentDraftFiles : undefined,
     },
+    textRevisionRef.current,
   );
   const { requestLeave } = useUnsavedFormGuard(
     Boolean(text.length || composerMode || attachmentDraftFiles.length) && !draftAutosave.saved,
@@ -732,6 +733,7 @@ export function NativeChatThreadScreen({
     pendingAttachmentUploadsRef,
     uploadControllersRef,
     setAttachmentTransfers,
+    holdDraftForSend: draftAutosave.holdForSend,
     composer: composerState,
   });
   const {
@@ -862,6 +864,8 @@ export function NativeChatThreadScreen({
   const attachments = useThreadAttachments({
     conversationId,
     offlineMode,
+    userId: user?.id,
+    canRead: hasPermission('chat.read'),
     mountedRef,
     accumulatedMessagesRef,
     messagesRef,

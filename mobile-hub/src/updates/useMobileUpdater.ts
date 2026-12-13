@@ -25,10 +25,13 @@ import {
 import {
   clearMobileUpdateDownload,
   downloadAndInstallMobileUpdate,
+  hasBackgroundUpdateSupport,
   inspectMobileUpdateDownload,
+  inspectBackgroundWork,
   installPreparedMobileUpdate,
   openUnknownSourcesSettings,
   pauseMobileUpdateDownload,
+  startBackgroundMobileUpdate,
   type MobileUpdateProgress,
 } from './mobileUpdateInstaller';
 
@@ -36,6 +39,7 @@ export const MOBILE_UPDATE_AUTO_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
 export type MobileUpdaterState = {
   status: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'paused' | 'verifying' | 'ready' | 'installing' | 'error';
+  backgroundState?: 'queued' | 'running';
   currentVersion: string;
   currentBuild: string;
   feed: MobileUpdateFeed | null;
@@ -90,6 +94,9 @@ export function shouldAutoCheckMobileUpdate(input: {
   return input.hasUser
     && !input.offline
     && !isBusy(input.status)
+    && input.status !== 'paused'
+    && input.status !== 'ready'
+    && input.status !== 'checking'
     && input.now - input.lastCheckedAt >= MOBILE_UPDATE_AUTO_CHECK_INTERVAL_MS;
 }
 
@@ -99,9 +106,21 @@ function progressMessage(feed: MobileUpdateFeed, phase: MobileUpdateProgress['ph
   return 'Открываем системный установщик Android…';
 }
 
-function cachedDownloadMessage(kind: 'empty' | 'paused' | 'ready', version: string): string {
+const BACKGROUND_QUEUED_MESSAGE = 'Ожидаем сеть или запуск загрузки Android. Приложение можно свернуть.';
+const BACKGROUND_RUNNING_MESSAGE = 'Загрузка продолжится в фоне.';
+
+function readyToInstallMessage(version: string): string {
+  return `Версия ${version} скачана и проверена. Нажмите «Установить».`;
+}
+
+function cachedDownloadMessage(
+  kind: 'empty' | 'paused' | 'ready' | 'queued' | 'running',
+  version: string,
+): string {
   if (kind === 'paused') return 'Загрузка приостановлена. Нажмите «Продолжить».';
   if (kind === 'ready') return `Версия ${version} уже скачана и проверена. Нажмите «Установить».`;
+  if (kind === 'queued') return BACKGROUND_QUEUED_MESSAGE;
+  if (kind === 'running') return BACKGROUND_RUNNING_MESSAGE;
   return `Доступна версия ${version}.`;
 }
 
@@ -113,10 +132,14 @@ export function useMobileUpdaterController() {
   const mountedRef = useRef(true);
   const checkInFlightRef = useRef<Promise<MobileUpdaterState> | null>(null);
   const installerStartedRef = useRef(false);
+  const installInFlightRef = useRef(false);
   const reopenAfterSettingsRef = useRef(false);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const updateState = useCallback((
@@ -163,12 +186,18 @@ export function useMobileUpdaterController() {
         }
 
         const cached = await inspectMobileUpdateDownload(feed);
-        const status = cached.kind === 'paused'
-          ? 'paused'
-          : cached.kind === 'ready' ? 'ready' : 'available';
+        const backgroundKind = cached.kind === 'queued' || cached.kind === 'running' ? cached.kind : undefined;
+        // WorkManager downloads survive process restarts: a check that finds
+        // one already running attaches to it instead of starting over.
+        const status = backgroundKind
+          ? 'downloading'
+          : cached.kind === 'paused'
+            ? 'paused'
+            : cached.kind === 'ready' ? 'ready' : 'available';
         return updateState({
           ...initialState(),
           status,
+          backgroundState: backgroundKind,
           feed,
           required,
           progress: cached.totalBytes > 0 ? cached.bytesWritten / cached.totalBytes : 0,
@@ -218,11 +247,47 @@ export function useMobileUpdaterController() {
   const installUpdate = useCallback(async (feedOverride?: MobileUpdateFeed | null) => {
     const current = stateRef.current;
     const feed = feedOverride || current.feed;
-    if (!feed || isBusy(current.status)) return current;
+    if (!feed || isBusy(current.status) || installInFlightRef.current) return current;
+    if (current.status === 'checking' || checkInFlightRef.current) return current;
+    installInFlightRef.current = true;
     installerStartedRef.current = false;
+    // The busy state is latched synchronously — before the first await — so
+    // a double tap or a concurrent check can never start a second download.
+    updateState((latest) => ({
+      ...latest,
+      feed,
+      status: latest.status === 'ready' ? 'verifying' : 'downloading',
+      canOpenInstallerSettings: false,
+    }));
     try {
       if (current.status === 'ready') {
         await installPreparedMobileUpdate(feed, (progress) => applyProgress(feed, progress));
+      } else if (hasBackgroundUpdateSupport()) {
+        const started = await startBackgroundMobileUpdate(feed);
+        if (started.kind === 'ready') {
+          return updateState((latest) => ({
+            ...latest,
+            feed,
+            status: 'ready',
+            backgroundState: undefined,
+            progress: 1,
+            bytesWritten: feed.sizeBytes,
+            totalBytes: feed.sizeBytes,
+            message: readyToInstallMessage(feed.version),
+            canOpenInstallerSettings: false,
+          }));
+        }
+        return updateState((latest) => ({
+          ...latest,
+          feed,
+          status: 'downloading',
+          backgroundState: started.kind === 'queued' ? 'queued' : 'running',
+          progress: started.totalBytes > 0 ? started.bytesWritten / started.totalBytes : 0,
+          bytesWritten: started.bytesWritten,
+          totalBytes: started.totalBytes,
+          message: started.kind === 'queued' ? BACKGROUND_QUEUED_MESSAGE : BACKGROUND_RUNNING_MESSAGE,
+          canOpenInstallerSettings: false,
+        }));
       } else {
         await downloadAndInstallMobileUpdate(feed, (progress) => applyProgress(feed, progress));
       }
@@ -231,6 +296,7 @@ export function useMobileUpdaterController() {
         ...latest,
         feed,
         status: 'installing',
+        backgroundState: undefined,
         progress: 1,
         bytesWritten: feed.sizeBytes,
         totalBytes: feed.sizeBytes,
@@ -238,6 +304,21 @@ export function useMobileUpdaterController() {
         canOpenInstallerSettings: false,
       }));
     } catch (error) {
+      if (error instanceof MobileUpdateError && error.code === 'download_ready') {
+        // The download finished but the app was already backgrounded: the
+        // verified APK stays ready and only a fresh tap opens the installer.
+        return updateState((latest) => ({
+          ...latest,
+          feed,
+          status: 'ready',
+          backgroundState: undefined,
+          progress: 1,
+          bytesWritten: feed.sizeBytes,
+          totalBytes: feed.sizeBytes,
+          message: readyToInstallMessage(feed.version),
+          canOpenInstallerSettings: false,
+        }));
+      }
       if (error instanceof MobileUpdateError && error.code === 'download_paused') {
         const cached = await inspectMobileUpdateDownload(feed);
         return updateState((latest) => ({
@@ -256,14 +337,21 @@ export function useMobileUpdaterController() {
         ...latest,
         feed,
         status: 'error',
+        backgroundState: undefined,
         message: getMobileUpdateErrorMessage(error),
         canOpenInstallerSettings: installerStartedRef.current,
       }));
+    } finally {
+      installInFlightRef.current = false;
     }
   }, [applyProgress, updateState]);
 
   const pauseUpdate = useCallback(async () => {
-    if (stateRef.current.status !== 'downloading') return stateRef.current;
+    if (stateRef.current.status !== 'downloading' || stateRef.current.backgroundState) {
+      // WorkManager downloads are process-independent: offline must not
+      // suspend them, and the legacy pause control does not apply.
+      return stateRef.current;
+    }
     try {
       const paused = await pauseMobileUpdateDownload();
       if (!paused) return stateRef.current;
@@ -330,6 +418,113 @@ export function useMobileUpdaterController() {
     return current;
   }, [applyProgress, updateState]);
 
+  const backgroundActive = state.status === 'downloading' && Boolean(state.backgroundState) && Boolean(state.feed);
+  const backgroundFeed = state.feed;
+
+  useEffect(() => {
+    if (!backgroundActive || !backgroundFeed) return undefined;
+    const feed = backgroundFeed;
+    let cancelled = false;
+    let syncing = false;
+    let failures = 0;
+    const sync = async () => {
+      if (cancelled || syncing || AppState.currentState !== 'active') return;
+      syncing = true;
+      try {
+        // Only the native job is queried while polling: the full inspect
+        // (SecureStore + directory scan) belongs to the initial feed check.
+        const snapshot = await inspectBackgroundWork(feed);
+        if (cancelled) return;
+        failures = 0;
+        const latest = stateRef.current;
+        if (latest.feed !== feed || latest.status !== 'downloading' || !latest.backgroundState) return;
+        if (!snapshot || snapshot.kind === 'empty') {
+          // No job at all (e.g. cache eviction): stop polling and leave an
+          // explicit retry; the downloaded byte count stays visible.
+          updateState({
+            ...latest,
+            status: 'available',
+            backgroundState: undefined,
+            message: 'Фоновая загрузка остановлена. Нажмите «Обновить», чтобы повторить.',
+          });
+        } else if (snapshot.kind === 'ready') {
+          updateState({
+            ...latest,
+            status: 'ready',
+            backgroundState: undefined,
+            progress: 1,
+            bytesWritten: feed.sizeBytes,
+            totalBytes: feed.sizeBytes,
+            message: readyToInstallMessage(feed.version),
+            canOpenInstallerSettings: false,
+          });
+        } else if (snapshot.kind === 'paused') {
+          // Worker failed: explicit retry with the partial count preserved.
+          updateState({
+            ...latest,
+            status: 'paused',
+            backgroundState: undefined,
+            progress: snapshot.totalBytes > 0 ? snapshot.bytesWritten / snapshot.totalBytes : latest.progress,
+            bytesWritten: snapshot.bytesWritten,
+            totalBytes: snapshot.totalBytes,
+            message: 'Загрузка приостановлена. Нажмите «Продолжить».',
+          });
+        } else if (
+          (snapshot.kind === 'queued' || snapshot.kind === 'running')
+          && (latest.backgroundState !== snapshot.kind
+            || latest.bytesWritten !== snapshot.bytesWritten
+            || latest.totalBytes !== snapshot.totalBytes)
+        ) {
+          updateState({
+            ...latest,
+            backgroundState: snapshot.kind,
+            progress: snapshot.totalBytes > 0 ? snapshot.bytesWritten / snapshot.totalBytes : latest.progress,
+            bytesWritten: snapshot.bytesWritten,
+            totalBytes: snapshot.totalBytes,
+            message: snapshot.kind === 'queued' ? BACKGROUND_QUEUED_MESSAGE : BACKGROUND_RUNNING_MESSAGE,
+          });
+        }
+      } catch (error) {
+        if (cancelled) return;
+        const latest = stateRef.current;
+        if (latest.feed !== feed || latest.status !== 'downloading' || !latest.backgroundState) return;
+        if (error instanceof MobileUpdateError && (error.code === 'download_hash' || error.code === 'download_size')) {
+          // Corrupt download: surface the integrity error, never loop on it.
+          updateState({
+            ...latest,
+            status: 'error',
+            backgroundState: undefined,
+            message: getMobileUpdateErrorMessage(error),
+          });
+          return;
+        }
+        failures += 1;
+        if (failures >= 3) {
+          updateState({
+            ...latest,
+            status: 'error',
+            backgroundState: undefined,
+            message: getMobileUpdateErrorMessage(error),
+          });
+        }
+      } finally {
+        syncing = false;
+      }
+    };
+    void sync();
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active') void sync();
+    }, 1500);
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') void sync();
+    });
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      subscription?.remove?.();
+    };
+  }, [backgroundActive, backgroundFeed, updateState]);
+
   return useMemo(() => ({
     state,
     checkForUpdate,
@@ -353,8 +548,11 @@ export function MobileUpdateProvider({ children }: { children: ReactNode }) {
   } = updater;
   const lastAutoCheckAtRef = useRef(0);
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
+  const pausedByOfflineRef = useRef(false);
+  const prevOfflineRef = useRef(offlineMode);
 
   const autoCheck = useCallback(() => {
+    if (AppState.currentState !== 'active') return;
     const now = Date.now();
     const lastCheckedAt = Math.max(lastAutoCheckAtRef.current, updaterState.lastCheckedAt || 0);
     if (!shouldAutoCheckMobileUpdate({
@@ -373,8 +571,35 @@ export function MobileUpdateProvider({ children }: { children: ReactNode }) {
   }, [autoCheck, user?.id]);
 
   useEffect(() => {
-    if (offlineMode) void pauseUpdate();
-  }, [offlineMode, pauseUpdate]);
+    // WorkManager downloads are process-independent and network-constrained
+    // natively: offline must neither pause them nor record resume evidence.
+    if (!offlineMode || hasBackgroundUpdateSupport()) return;
+    if (updaterState.status === 'downloading' && !updaterState.backgroundState) {
+      pausedByOfflineRef.current = true;
+    }
+    void pauseUpdate();
+  }, [offlineMode, pauseUpdate, updaterState.status, updaterState.backgroundState]);
+
+  useEffect(() => {
+    const wasOffline = prevOfflineRef.current;
+    prevOfflineRef.current = offlineMode;
+    if (!wasOffline || offlineMode || !user) return;
+    if (isBusy(updaterState.status)) return;
+    if (updaterState.status === 'ready') return;
+    if (updaterState.status === 'paused') {
+      // Only a pause this provider caused on the offline transition resumes
+      // on its own, and only while the app is active — never a manual pause.
+      if (pausedByOfflineRef.current && AppState.currentState === 'active') {
+        pausedByOfflineRef.current = false;
+        void updater.installUpdate();
+      }
+      return;
+    }
+    // Reconnected: sync once even when the last feed check failed inside the
+    // throttle window.
+    lastAutoCheckAtRef.current = 0;
+    void checkForUpdate();
+  }, [offlineMode, user, updaterState.status, checkForUpdate, updater]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 import { createMailQuickReplyDraftSession, type MailQuickReplyScope } from './mailQuickReplyDrafts';
+
+const SAVE_PAUSE_MS = 350;
+const MAX_UNSAVED_MS = 2000;
 
 export function useMailQuickReplyDraft(scope: MailQuickReplyScope) {
   const { userId, mailboxId, kind, entityId } = scope;
@@ -17,6 +21,15 @@ export function useMailQuickReplyDraft(scope: MailQuickReplyScope) {
   const pending = Boolean(pendingKey);
   const currentText = useRef('');
   const revision = useRef(0);
+  const lastSave = useRef(-Infinity);
+  const deferred = useRef<{ timer: ReturnType<typeof setTimeout>; save: () => void } | null>(null);
+  const flush = useCallback(() => {
+    const pending = deferred.current;
+    if (!pending) return;
+    deferred.current = null;
+    clearTimeout(pending.timer);
+    pending.save();
+  }, []);
   const mounted = useRef(true);
   const owner = useRef(session);
   const [renderedSession, setRenderedSession] = useState(session);
@@ -39,6 +52,17 @@ export function useMailQuickReplyDraft(scope: MailQuickReplyScope) {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+  useEffect(() => {
+    if (!session) return;
+    lastSave.current = -Infinity;
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') flush();
+    });
+    return () => {
+      subscription.remove();
+      flush();
+    };
+  }, [session, flush]);
   useEffect(() => {
     if (!session) return;
     let active = true;
@@ -70,28 +94,45 @@ export function useMailQuickReplyDraft(scope: MailQuickReplyScope) {
     const version = ++revision.current;
     setLocalText(next);
     setSaved(false);
-    void session.write(next).then(() => {
-      if (mounted.current && version === revision.current) { setStorageError(''); setSaved(true); }
-    }).catch(() => {
-      if (mounted.current && version === revision.current) setStorageError('Ответ не сохранён на устройстве. Не закрывайте приложение до отправки или сохранения в редакторе.');
-    });
-  }, [session]);
+    const save = () => {
+      void session.write(next).then(() => {
+        if (!mounted.current || version !== revision.current) return;
+        lastSave.current = Date.now();
+        setStorageError('');
+        setSaved(true);
+      }).catch(() => {
+        if (mounted.current && version === revision.current) setStorageError('Ответ не сохранён на устройстве. Не закрывайте приложение до отправки или сохранения в редакторе.');
+      });
+    };
+    // Save the first edit immediately. During continuous input checkpoint
+    // periodically, even if the user never pauses.
+    if (deferred.current) clearTimeout(deferred.current.timer);
+    const remaining = MAX_UNSAVED_MS - (Date.now() - lastSave.current);
+    if (!next || remaining <= 0) {
+      deferred.current = null;
+      save();
+    } else {
+      deferred.current = { save, timer: setTimeout(flush, Math.min(remaining, SAVE_PAUSE_MS)) };
+    }
+  }, [session, flush]);
   const takeLocal = useCallback((expected: string) => {
     if (!mounted.current || owner.current !== session || !readyRef.current || pendingRef.current) return;
     if (currentText.current !== expected) return;
+    flush();
     revision.current += 1;
     currentText.current = '';
     setLocalText('');
-  }, [session]);
+  }, [session, flush]);
   const acknowledgeTransfer = useCallback((expected: string) => session?.clearIfText(expected) ?? Promise.resolve(), [session]);
   const prepareSend = useCallback(async (payload: unknown, makeKey: () => string, expectedKey?: string) => {
     if (!session || owner.current !== session || !mounted.current || !readyRef.current) throw new Error('Экран ответа закрыт.');
+    flush();
     const attempt = await session.prepareSend(currentText.current, payload, makeKey, expectedKey);
     if (owner.current !== session || !mounted.current) throw new Error('Экран ответа закрыт.');
     pendingRef.current = attempt.key;
     setPendingKey(attempt.key);
     return attempt;
-  }, [session]);
+  }, [session, flush]);
   const completeSend = useCallback(async (key: string) => {
     if (!session) return;
     await session.completeSend(key);

@@ -1,3 +1,4 @@
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { ChatMessage } from '../../api/types';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
@@ -28,12 +29,13 @@ export function ChatMessageSearch({
         <TextInput
           value={query}
           onChangeText={onChangeQuery}
-          onSubmitEditing={onSubmit}
+          onSubmitEditing={() => { if (query.trim() && !loading) onSubmit(); }}
           placeholder="Поиск в диалоге"
           placeholderTextColor={chatTokens.textSecondary}
           style={styles.input}
           accessibilityLabel="Поиск сообщений в диалоге"
           returnKeyType="search"
+          autoCorrect={false}
           autoFocus
         />
         <Pressable
@@ -44,7 +46,7 @@ export function ChatMessageSearch({
           accessibilityLabel="Найти сообщения"
           accessibilityState={{ disabled: !query.trim() || loading }}
         >
-          {loading ? <ActivityIndicator size="small" color={chatTokens.composerActionBg} /> : <Text style={styles.icon}>⌕</Text>}
+          {loading ? <ActivityIndicator size="small" color={chatTokens.composerActionBg} /> : <MaterialCommunityIcons name="magnify" size={22} color={chatTokens.textSecondary} style={!query.trim() ? styles.disabledIcon : undefined} />}
         </Pressable>
         <Pressable
           onPress={onClose}
@@ -52,7 +54,7 @@ export function ChatMessageSearch({
           accessibilityRole="button"
           accessibilityLabel="Закрыть поиск"
         >
-          <Text style={styles.icon}>×</Text>
+          <MaterialCommunityIcons name="close" size={23} color={chatTokens.textSecondary} />
         </Pressable>
       </View>
       {results.length > 0 ? (
@@ -92,6 +94,7 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   inputRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   input: {
     flex: 1,
+    minWidth: 0,
     minHeight: 44,
     paddingHorizontal: 12,
     paddingVertical: 8,
@@ -101,7 +104,7 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     fontSize: 15,
   },
   button: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
-  icon: { color: chatTokens.textPrimary, fontSize: 25 },
+  disabledIcon: { opacity: 0.55 },
   pressed: { transform: [{ scale: 0.96 }], backgroundColor: chatTokens.sidebarRowSoftActive },
   results: { maxHeight: 180, marginTop: 8 },
   result: {

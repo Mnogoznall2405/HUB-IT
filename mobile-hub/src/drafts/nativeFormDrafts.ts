@@ -4,6 +4,9 @@ import { readEncryptedNativeSnapshot, writeEncryptedNativeSnapshot, deleteEncryp
 
 type Entry<T> = { version: 1; revision: number; state: T };
 let generation = 0;
+// A delayed submit may still hold the old revision after clear + recreate.
+// Never reuse an observed revision while those editors can still be alive.
+let revisionClock = 0;
 let operations: Promise<unknown> = Promise.resolve();
 const owners = new Set<number>();
 const scopes = new Map<number, Set<string>>();
@@ -65,10 +68,12 @@ export function createNativeFormDraftSession<T extends object>(userId: number, s
   let observedRevision: number | undefined;
   const check = () => { if (closed || lease !== generation) throw new Error('Сессия черновика завершена.'); };
   const readEntry = async (): Promise<Entry<T> | null> => {
-    const raw = await readEncryptedNativeSnapshot(storageScope, userId);
+    const raw = await readEncryptedNativeSnapshot(storageScope, userId, { throwOnFailure: true })
+      .catch(() => { throw new Error('Не удалось прочитать локальный черновик. Откройте форму заново.'); });
     if (!raw) return null;
     const entry = JSON.parse(raw) as Entry<T>;
     if (entry.version !== 1 || !Number.isSafeInteger(entry.revision) || !entry.state || typeof entry.state !== 'object' || Array.isArray(entry.state)) throw new Error('Не удалось прочитать локальный черновик.');
+    revisionClock = Math.max(revisionClock, entry.revision);
     return entry;
   };
   return {
@@ -77,20 +82,21 @@ export function createNativeFormDraftSession<T extends object>(userId: number, s
       const snapshot = JSON.parse(JSON.stringify(state)) as T;
       return enqueue(async () => {
         check(); const current = await readEntry(); check();
-        if (current && current.revision !== observedRevision) throw new Error('Черновик изменён в другом окне. Откройте его заново.');
+        if (current?.revision !== observedRevision) throw new Error('Черновик изменён в другом окне. Откройте его заново.');
         const durable = await durableState(userId, scope, snapshot);
-        const revision = (current?.revision || 0) + 1;
+        const revision = ++revisionClock;
         check();
         if (!await writeEncryptedNativeSnapshot(storageScope, userId, JSON.stringify({ version: 1, revision, state: durable }))) throw new Error('Не удалось сохранить черновик на устройстве.');
         check(); observedRevision = revision;
         return durable;
       });
     },
-    clear: () => enqueue(async () => {
+    clear: ({ keepOpen = false } = {}) => enqueue(async () => {
       check(); const current = await readEntry(); check();
-      if (current && current.revision !== observedRevision) throw new Error('Черновик уже обновлён.');
+      if (current?.revision !== observedRevision) throw new Error('Черновик уже обновлён.');
       await deleteEncryptedNativeSnapshot(storageScope, userId);
-      closed = true;
+      closed = !keepOpen;
+      observedRevision = undefined;
       const directory = new Directory(root(), String(userId), scope);
       // The committed draft is gone; a temporary file cleanup failure must not
       // make a successful server operation look like a failed submission.

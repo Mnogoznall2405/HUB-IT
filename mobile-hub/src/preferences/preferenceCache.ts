@@ -2,6 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import {
   DEFAULT_PREFERENCES,
+  MOBILE_BOTTOM_NAV_ALLOWED_PATHS,
   normalizePreferencePayload,
   type UserPreferences,
 } from './preferenceNormalizers';
@@ -93,4 +94,25 @@ export async function cachePreferences(value: UserPreferences, userId?: number |
   } catch {
     // Cache is best-effort.
   }
+}
+
+export async function readHomePins(userId: number): Promise<string[]> {
+  const key = `${scopedCacheKey(userId)}_home_pins`;
+  const raw = Platform.OS === 'web' ? globalThis.localStorage.getItem(key) : await readRaw(key);
+  if (!raw) return [];
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return []; }
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((path): path is string => (
+    typeof path === 'string'
+    && path !== '/dashboard'
+    && (MOBILE_BOTTOM_NAV_ALLOWED_PATHS as readonly string[]).includes(path)
+  )))];
+}
+
+export async function writeHomePins(userId: number, paths: string[]): Promise<void> {
+  const key = `${scopedCacheKey(userId)}_home_pins`;
+  const value = JSON.stringify(paths);
+  if (Platform.OS === 'web') globalThis.localStorage.setItem(key, value);
+  else await writeRaw(key, value);
 }

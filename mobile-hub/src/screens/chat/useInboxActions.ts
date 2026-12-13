@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import * as chatApi from '../../api/chatApi';
 import type {
@@ -12,6 +12,8 @@ import { nextInboxRowSettings } from '../../chat/chatGestures';
 import { filterConversationsByLocalQuery } from '../../chat/nativeChatLocalSearch';
 import { showNativeToast } from '../../components/nativeToast';
 
+const NO_MESSAGES: ChatGlobalMessageSearchHit[] = [];
+
 /** Inbox actions: search, assistant, new chat, settings and navigation. */
 export function useInboxActions({
   userId,
@@ -22,7 +24,6 @@ export function useInboxActions({
   itemsRef,
   remoteSearchItemsRef,
   setItems,
-  setError,
   load,
   loadMore,
   loadFolders,
@@ -35,47 +36,53 @@ export function useInboxActions({
   itemsRef: MutableRefObject<ChatConversationSummary[]>;
   remoteSearchItemsRef: MutableRefObject<ChatConversationSummary[]>;
   setItems: Dispatch<SetStateAction<ChatConversationSummary[]>>;
-  setError: Dispatch<SetStateAction<string>>;
   load: (mode?: 'initial' | 'refresh' | 'silent') => Promise<void>;
   loadMore: () => Promise<void>;
   loadFolders: () => Promise<void>;
 }) {
   const [search, setSearch] = useState('');
-  const [searchItems, setSearchItems] = useState<ChatConversationSummary[] | null>(null);
-  const [searchMessages, setSearchMessages] = useState<ChatGlobalMessageSearchHit[]>([]);
+  const [remoteResult, setRemoteResult] = useState<{
+    userId: number; query: string; messages: ChatGlobalMessageSearchHit[];
+  } | null>(null);
   const [searching, setSearching] = useState(false);
-  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [failure, setFailure] = useState<{ query: string; userId: number; message: string } | null>(null);
+  const [newChatOwner, setNewChatOwner] = useState<number | null>(null);
+  const newChatOpen = newChatOwner === userId;
+  const setNewChatOpen = useCallback((open: boolean) => setNewChatOwner(open ? userId : null), [userId]);
   const [users, setUsers] = useState<ChatUserSummary[]>([]);
-  const [assistantStatus, setAssistantStatus] = useState<'idle' | 'opening' | 'denied' | 'error'>('idle');
-  const assistantRequest = useRef<symbol | null>(null);
   const [actionConversation, setActionConversation] = useState<ChatConversationSummary | null>(null);
   const searchRequestRef = useRef(0);
+  const [assistantStatus, setAssistantStatus] = useState<'idle' | 'opening' | 'denied' | 'error'>('idle');
+  const assistantRequest = useRef<symbol | null>(null);
 
-  const mergeSearchResults = useCallback((local: ChatConversationSummary[]) => {
+  useEffect(() => {
+    setNewChatOwner(null);
+    setUsers([]);
+    setSearch('');
+    setActionConversation(null);
+  }, [userId]);
+
+  const query = search.trim();
+  const remote = !offlineMode && remoteResult?.userId === userId && remoteResult.query === query ? remoteResult : null;
+  const searchMessages = remote?.messages ?? NO_MESSAGES;
+  // Realtime events replace the matching summaries in both items and the
+  // remote ref. Only rerun the local filter, not the network debounce.
+  const local = useMemo(() => query ? filterConversationsByLocalQuery(items, query) : null, [items, query]);
+  const searchItems = useMemo(() => {
+    if (!local || !remote) return local;
     const byId = new Map<string, ChatConversationSummary>();
     [...local, ...remoteSearchItemsRef.current].forEach((item) => {
       if (item?.id) byId.set(item.id, item);
     });
     return [...byId.values()];
-  }, [remoteSearchItemsRef]);
+  }, [local, remote, remoteSearchItemsRef]);
 
   useEffect(() => {
-    const query = search.trim();
-    if (!query) {
-      remoteSearchItemsRef.current = [];
-      searchRequestRef.current += 1;
-      setSearchItems(null);
-      setSearchMessages([]);
-      setSearching(false);
-      return undefined;
-    }
-    const local = filterConversationsByLocalQuery(itemsRef.current, query);
     remoteSearchItemsRef.current = [];
     const requestId = ++searchRequestRef.current;
-    // Immediate local filter so offline/saved titles stay findable (OFF-06).
-    setSearchItems(local);
-    setSearchMessages([]);
-    if (offlineMode) {
+    setRemoteResult(null);
+    setFailure(null);
+    if (!query || offlineMode) {
       setSearching(false);
       return undefined;
     }
@@ -86,17 +93,15 @@ export function useInboxActions({
         chatApi.searchMessagesGlobal(query, 20).catch(() => []),
       ]).then(([conversations, messages]) => {
         if (!mountedRef.current || ownerRef.current !== userId || requestId !== searchRequestRef.current) return;
-        const remote = conversations || [];
-        remoteSearchItemsRef.current = remote;
-        setSearchItems(mergeSearchResults(filterConversationsByLocalQuery(itemsRef.current, query)));
-        setSearchMessages(messages);
+        remoteSearchItemsRef.current = conversations || [];
+        setRemoteResult({ userId, query, messages });
         setSearching(false);
       }).catch((cause) => {
         if (!mountedRef.current || ownerRef.current !== userId || requestId !== searchRequestRef.current) return;
         setSearching(false);
         // Keep local results; only surface an error when nothing local matched.
         if (!filterConversationsByLocalQuery(itemsRef.current, query).length) {
-          setError(formatApiError(cause, 'Не удалось найти диалоги'));
+          setFailure({ query, userId, message: formatApiError(cause, 'Не удалось найти диалоги') });
         }
       });
     }, 350);
@@ -104,16 +109,7 @@ export function useInboxActions({
       clearTimeout(timer);
       if (searchRequestRef.current === requestId) searchRequestRef.current += 1;
     };
-  }, [itemsRef, mergeSearchResults, mountedRef, offlineMode, ownerRef, remoteSearchItemsRef, setError, userId, search]);
-
-  // Realtime inbox updates only refresh local matches. They must not cancel
-  // the pending debounce or restart an in-flight remote search.
-  useEffect(() => {
-    const query = search.trim();
-    if (query) {
-      setSearchItems(mergeSearchResults(filterConversationsByLocalQuery(items, query)));
-    }
-  }, [items, mergeSearchResults, search]);
+  }, [itemsRef, mountedRef, offlineMode, ownerRef, remoteSearchItemsRef, userId, query]);
 
   const applyConversationSettings = useCallback(async (
     item: ChatConversationSummary,
@@ -234,6 +230,7 @@ export function useInboxActions({
   }, [goConversation, mountedRef, offlineMode, ownerRef, userId]);
 
   const openNewChat = useCallback(async () => {
+    if (offlineMode) return;
     try {
       const chatUsers = await chatApi.getChatUsers();
       if (!mountedRef.current || ownerRef.current !== userId) return;
@@ -246,11 +243,11 @@ export function useInboxActions({
         formatApiError(cause, 'Повторите попытку'),
       );
     }
-  }, [mountedRef, ownerRef, userId]);
+  }, [mountedRef, offlineMode, ownerRef, setNewChatOpen, userId]);
 
   const searchNewChatUsers = useCallback((query: string) => (
-    chatApi.getChatUsers({ query, limit: 50 })
-  ), []);
+    offlineMode ? Promise.resolve([]) : chatApi.getChatUsers({ query, limit: 50 })
+  ), [offlineMode]);
 
   return {
     search,
@@ -258,6 +255,7 @@ export function useInboxActions({
     searchItems,
     searchMessages,
     searching,
+    searchError: !offlineMode && failure?.userId === userId && failure.query === query ? failure.message : '',
     newChatOpen,
     setNewChatOpen,
     users,

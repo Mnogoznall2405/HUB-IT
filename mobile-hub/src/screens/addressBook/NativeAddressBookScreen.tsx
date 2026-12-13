@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -59,7 +59,7 @@ import {
 } from '../../addressBook/addressBookFormat';
 import {
   addressBookEntryIndicesByCode,
-  buildAddressBookSearchIndex,
+  getAddressBookSearchIndex,
   normalizeAddressBookSearch,
   searchAddressBookIndex,
   type AddressBookSearchIndex,
@@ -82,6 +82,7 @@ import {
 } from '../../addressBook/openAddressBookChat';
 
 const SEARCH_PLACEHOLDER = 'ФИО, телефон, отдел';
+const EMPTY_DIRECTORY: AddressBookEntry[] = [];
 
 type AddressBookListMode = 'all' | 'favorites' | 'recent';
 
@@ -117,6 +118,10 @@ function filterAddressBookEntries(items: AddressBookEntry[], query: string): Add
 function useDebouncedValue<T>(value: T, delayMs = SEARCH_DEBOUNCE_MS): T {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
+    if (!delayMs) {
+      setDebounced(value);
+      return;
+    }
     const timer = setTimeout(() => setDebounced(value), delayMs);
     return () => clearTimeout(timer);
   }, [delayMs, value]);
@@ -172,21 +177,25 @@ const AddressBookListRow = memo(function AddressBookListRow({
   );
 });
 
-// N4: the input keeps its own text state so every keystroke re-renders only
-// this tiny component; the screen receives the query after a short debounce
-// and heavy work (filter + snapshot writes) keys off that emitted value.
+// Keep typing urgent. Offline list updates can be interrupted by the next key.
 const AddressBookSearchField = memo(function AddressBookSearchField({
   tokens,
   onCommit,
+  offline,
 }: {
   tokens: FluentTokens;
   onCommit: (value: string) => void;
+  offline: boolean;
 }) {
   const [text, setText] = useState('');
   useEffect(() => {
+    if (offline) {
+      startTransition(() => onCommit(text));
+      return;
+    }
     const timer = setTimeout(() => onCommit(text), LOCAL_SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [onCommit, text]);
+  }, [offline, onCommit, text]);
   return (
     <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
       <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
@@ -295,6 +304,11 @@ const AddressBookModesRow = memo(function AddressBookModesRow({
 });
 
 export function NativeAddressBookScreen() {
+  const { user, hasPermission } = useAuth();
+  return <AddressBookContent key={`${user?.id}:${hasPermission('address_book.read')}`} />;
+}
+
+function AddressBookContent() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
@@ -303,19 +317,23 @@ export function NativeAddressBookScreen() {
   const canUseChat = NATIVE_CHAT_ENABLED && hasPermission('chat.read') && hasPermission('chat.write');
 
   const [query, setQuery] = useState('');
-  const [directoryItems, setDirectoryItems] = useState<AddressBookEntry[]>([]);
-  const [total, setTotal] = useState(0);
+  const [directory, setDirectory] = useState<AddressBookSearchResponse | null>(null);
+  const directoryRef = useRef<AddressBookSearchResponse | null>(null);
+  const directoryItems = directory?.items ?? EMPTY_DIRECTORY;
+  const total = directory?.total ?? 0;
   const [status, setStatus] = useState<AddressBookStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const syncInFlight = useRef(false);
+  const [snapshotError, setSnapshotError] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [selectedKey, setSelectedKey] = useState('');
   const [selectedItem, setSelectedItem] = useState<AddressBookEntry | null>(null);
   const [chatBusyKey, setChatBusyKey] = useState('');
-  const [remoteItems, setRemoteItems] = useState<AddressBookEntry[]>([]);
-  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteResult, setRemoteResult] = useState<{ query: string; items: AddressBookEntry[] } | null>(null);
+  const remoteItems = !directory && remoteResult?.query === query.trim() ? remoteResult.items : EMPTY_DIRECTORY;
   const [remoteError, setRemoteError] = useState('');
   const [remoteRetryTick, setRemoteRetryTick] = useState(0);
   // N2: list modes — 'all' | 'favorites' | 'recent'. The code set is frozen on
@@ -344,13 +362,13 @@ export function NativeAddressBookScreen() {
   const searchRequestRef = useRef(0);
   const remoteSearchRef = useRef(0);
   const remoteAbortRef = useRef<AbortController | null>(null);
-  // N4: query arrives already debounced (LOCAL_SEARCH_DEBOUNCE_MS) from the
-  // isolated search field; the remote fallback keeps ~SEARCH_DEBOUNCE_MS total.
-  const [searchIndex, setSearchIndex] = useState<AddressBookSearchIndex | null>(null);
-  const indexJobRef = useRef(0);
-  const remoteQuery = useDebouncedValue(query, SEARCH_DEBOUNCE_MS - LOCAL_SEARCH_DEBOUNCE_MS);
+  const [builtIndex, setBuiltIndex] = useState<AddressBookSearchIndex | null>(null);
+  const [indexFailed, setIndexFailed] = useState(false);
+  const searchIndex = builtIndex?.items === directoryItems ? builtIndex : null;
+  const remoteQuery = useDebouncedValue(offlineMode ? '' : query, offlineMode ? 0 : SEARCH_DEBOUNCE_MS - LOCAL_SEARCH_DEBOUNCE_MS);
   const lastInputAtRef = useRef(0);
   const pendingSnapshotWriteRef = useRef<AddressBookSearchResponse | null>(null);
+  const failedWriteRef = useRef<AddressBookSearchResponse | null>(null);
   const snapshotWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deferredWriteJobRef = useRef(0);
   const listInset = useNativeBottomNavInset();
@@ -375,8 +393,10 @@ export function NativeAddressBookScreen() {
   );
   const showModesRow = directoryItems.length > 0 && (favoritesCount > 0 || recentsCount > 0);
   const favoriteSet = useMemo(() => new Set(favoriteCodes), [favoriteCodes]);
+  const indexing = offlineMode && directoryItems.length > 0 && !searchIndex && !indexFailed && Boolean(query.trim());
   const items = useMemo(() => {
     if (!directoryItems.length) return remoteItems;
+    if (indexing) return [];
     const hasQuery = Boolean(query.trim());
     let scoped: AddressBookEntry[];
     if (listMode !== 'all' && modeCodes.length > 0) {
@@ -409,22 +429,14 @@ export function NativeAddressBookScreen() {
       ));
     }
     return scoped;
-  }, [directoryItems, listMode, modeCodes, query, remoteItems, searchIndex]);
-
-  const loadStatus = useCallback(async () => {
-    if (offlineMode) return;
-    try {
-      setStatus(await getAddressBookStatus());
-    } catch {
-      // Status is optional; search still works.
-    }
-  }, [offlineMode]);
+  }, [directoryItems, indexing, listMode, modeCodes, query, remoteItems, searchIndex]);
 
   // N4: defer the heavy snapshot write until interactions are done and the
   // input has been quiet for a moment. Keeps integrity verification intact —
   // only the start time moves.
   const scheduleSnapshotWrite = useCallback((payload: AddressBookSearchResponse) => {
     const job = ++deferredWriteJobRef.current;
+    failedWriteRef.current = null;
     pendingSnapshotWriteRef.current = payload;
     if (snapshotWriteTimerRef.current) clearTimeout(snapshotWriteTimerRef.current);
     const QUIET_MS = 500;
@@ -437,11 +449,11 @@ export function NativeAddressBookScreen() {
       }
       pendingSnapshotWriteRef.current = null;
       snapshotWriteTimerRef.current = null;
-      void writeNativeAddressBookSnapshot(userId, payload)
+      void writeNativeAddressBookSnapshot(userId, payload).catch(() => false)
         .then((stored) => {
-          if (!stored && job === deferredWriteJobRef.current) {
-            setError('Адресная книга загружена, но offline-копию обновить не удалось.');
-          }
+          if (job !== deferredWriteJobRef.current || directoryRef.current !== payload) return;
+          failedWriteRef.current = stored ? null : payload;
+          setSnapshotError(stored ? '' : 'Адресная книга загружена, но offline-копию обновить не удалось.');
         });
     };
     InteractionManager.runAfterInteractions(() => {
@@ -452,6 +464,8 @@ export function NativeAddressBookScreen() {
   // Leaving the screen must not lose the offline copy: flush a pending write
   // immediately instead of waiting for the quiet window.
   useEffect(() => () => {
+    searchRequestRef.current += 1;
+    remoteAbortRef.current?.abort();
     deferredWriteJobRef.current += 1;
     if (snapshotWriteTimerRef.current) clearTimeout(snapshotWriteTimerRef.current);
     const pending = pendingSnapshotWriteRef.current;
@@ -460,90 +474,80 @@ export function NativeAddressBookScreen() {
     dismissedAbortRef.current?.abort();
   }, [userId]);
 
-  const loadItems = useCallback(async (mode: 'load' | 'refresh' = 'load') => {
+  const loadItems = useCallback(async (mode: 'load' | 'refresh' = 'load', syncStatus?: AddressBookStatus) => {
     const requestId = ++searchRequestRef.current;
-    let hadCachedSnapshot = false;
-    let snapshotUpdatedAt = '';
+    const current = () => requestId === searchRequestRef.current;
+    const publish = (data: AddressBookSearchResponse) => {
+      directoryRef.current = data;
+      setDirectory(data);
+      setLoading(false);
+    };
+    // A live directory can be newer than disk while the deferred write is
+    // pending or after a storage error. A network transition is not a reload.
+    const previous = directoryRef.current;
+    if (previous && offlineMode && mode === 'load') {
+      setRefreshing(false);
+      setLoading(false);
+      return;
+    }
     if (mode === 'refresh') setRefreshing(true);
-    else setLoading(true);
+    else if (!previous) setLoading(true);
     setError('');
     try {
-      const snapshot = await readNativeAddressBookSnapshot<AddressBookSearchResponse>(userId);
-      if (requestId !== searchRequestRef.current) return;
-      if (snapshot) {
-        hadCachedSnapshot = true;
-        snapshotUpdatedAt = snapshot.data.updated_at || '';
-        setDirectoryItems(snapshot.data.items);
-        setTotal(snapshot.data.total);
-        setStatus((prev) => ({
-          ...(prev || {}),
-          updated_at: snapshot.data.updated_at || prev?.updated_at || '',
-          last_error: snapshot.data.last_error || prev?.last_error || '',
-        }));
-        setLoading(false);
-      }
-      if (offlineMode) {
-        if (!hadCachedSnapshot) {
-          setDirectoryItems([]);
-          setTotal(0);
-          setError('Адресная книга ещё не сохранена на устройстве. Загрузите её при подключении к сети.');
+      let checkVersion = mode === 'load';
+      if (!previous || (mode === 'refresh' && !syncStatus)) {
+        const snapshot = await readNativeAddressBookSnapshot<AddressBookSearchResponse>(userId);
+        if (!current()) return;
+        if (snapshot && (!previous || Date.parse(snapshot.data.updated_at || '') > Date.parse(previous.updated_at || ''))) {
+          failedWriteRef.current = null;
+          setSnapshotError('');
+          publish(snapshot.data);
         }
-        return;
+        checkVersion = Boolean(snapshot && snapshot.data.updated_at === directoryRef.current?.updated_at);
+      }
+      if (offlineMode) return;
+
+      const cached = directoryRef.current;
+      if (syncStatus) setStatus(syncStatus);
+      else if (cached && (checkVersion || failedWriteRef.current === cached)) {
+        const remoteStatus = await getAddressBookStatus().catch(() => null);
+        if (!current()) return;
+        setStatus(remoteStatus);
+        if (remoteStatus?.updated_at && remoteStatus.updated_at === cached.updated_at) {
+          if (failedWriteRef.current === cached) scheduleSnapshotWrite(cached);
+          return;
+        }
+      } else if (canViewDismissed) {
+        // Only the server-only tab needs extra metadata on a full download.
+        void getAddressBookStatus().then(next => { if (current()) setStatus(next); }).catch(() => undefined);
       }
 
-      // Дешёвая проверка свежести: если снимок на устройстве совпадает с
-      // серверным updated_at, полная выгрузка не нужна.
-      if (hadCachedSnapshot) {
-        try {
-          const remoteStatus = await getAddressBookStatus();
-          if (requestId !== searchRequestRef.current) return;
-          setStatus(remoteStatus);
-          if (remoteStatus?.updated_at && remoteStatus.updated_at === snapshot?.data.updated_at) {
-            return;
-          }
-        } catch {
-          // Статус опционален — при ошибке делаем полную перезагрузку.
-        }
-      }
-
-      const data = await getCompleteAddressBook();
-      if (requestId !== searchRequestRef.current) return;
-      setDirectoryItems(data.items);
-      setTotal(data.total);
-      setStatus((prev) => ({
-        ...(prev || {}),
-        updated_at: data.updated_at || prev?.updated_at || '',
-        last_error: data.last_error || prev?.last_error || '',
-      }));
+      const data = await getCompleteAddressBook(undefined, () => {
+        if (!current()) throw new Error('Загрузка адресной книги отменена.');
+      });
+      if (!current()) return;
+      publish(data);
+      setStatus(prev => prev ? { ...prev, last_error: data.last_error } : prev);
       // N4: the shard split + encrypt + re-verify of a multi-MiB snapshot must
       // not compete with ongoing input — run it once the screen is idle.
       scheduleSnapshotWrite(data);
+      if (syncStatus) setMessage('Адресная книга обновлена из 1С.');
     } catch (cause) {
-      if (requestId !== searchRequestRef.current) return;
-      if (!hadCachedSnapshot) {
-        setError(formatApiError(cause, 'Не удалось загрузить адресную книгу.'));
-      } else {
-        // The list on screen is still the cached snapshot — surface the
-        // failure and roll the status timestamp back so it does not claim
-        // the data is fresher than it is.
-        setError(formatApiError(cause, 'Не удалось обновить адресную книгу. Показаны данные из кэша.'));
-        setStatus((prev) => (prev ? { ...prev, updated_at: snapshotUpdatedAt || prev.updated_at } : prev));
-      }
+      if (!current()) return;
+      setError(formatApiError(cause, directoryRef.current
+        ? 'Не удалось обновить адресную книгу. Показаны предыдущие данные.'
+        : 'Не удалось загрузить адресную книгу.'));
     } finally {
       if (requestId === searchRequestRef.current) {
         setLoading(false);
         setRefreshing(false);
       }
     }
-  }, [offlineMode, scheduleSnapshotWrite, userId]);
+  }, [canViewDismissed, offlineMode, scheduleSnapshotWrite, userId]);
 
   useEffect(() => {
     if (allowed && userId > 0) void loadItems();
   }, [allowed, loadItems, userId]);
-
-  useEffect(() => {
-    if (allowed) void loadStatus();
-  }, [allowed, loadStatus]);
 
   // N1/N2: saved codes live in the encrypted per-user cache; they load once per
   // user and are re-read only after explicit mutations.
@@ -560,16 +564,19 @@ export function NativeAddressBookScreen() {
     return () => { alive = false; };
   }, [allowed, userId]);
 
-  // N4: build the per-snapshot search index in chunks right after the
-  // directory loads — outside the first keystroke. Until it is ready, the
-  // previous per-query filter keeps working.
+  // Avoid re-normalizing the entire directory on every offline keystroke
+  // while the first chunked build is still running.
   useEffect(() => {
-    const job = ++indexJobRef.current;
-    setSearchIndex(null);
-    if (!directoryItems.length) return undefined;
+    setIndexFailed(false);
+    if (!directoryItems.length) {
+      setBuiltIndex(null);
+      return;
+    }
     let cancelled = false;
-    void buildAddressBookSearchIndex(directoryItems).then((index) => {
-      if (!cancelled && indexJobRef.current === job) setSearchIndex(index);
+    void getAddressBookSearchIndex(directoryItems).then((index) => {
+      if (!cancelled) setBuiltIndex(index);
+    }).catch(() => {
+      if (!cancelled) setIndexFailed(true);
     });
     return () => { cancelled = true; };
   }, [directoryItems]);
@@ -679,30 +686,26 @@ export function NativeAddressBookScreen() {
     remoteAbortRef.current?.abort();
     const requestId = ++remoteSearchRef.current;
     const normalized = remoteQuery.trim();
-    if (!normalized || directoryItems.length > 0 || offlineMode || !allowed || dismissedTab) {
-      setRemoteItems([]);
-      setRemoteLoading(false);
+    if (!normalized || directory || offlineMode || !allowed || dismissedTab) {
+      if (directory || !allowed || dismissedTab) setRemoteResult(null);
       setRemoteError('');
       return;
     }
     const controller = new AbortController();
     remoteAbortRef.current = controller;
-    setRemoteLoading(true);
     setRemoteError('');
     void searchAddressBook({ q: normalized, limit: SEARCH_LIMIT, signal: controller.signal })
       .then((result) => {
-        if (requestId === remoteSearchRef.current && !controller.signal.aborted) setRemoteItems(result.items);
+        if (requestId === remoteSearchRef.current && !controller.signal.aborted) {
+          setRemoteResult({ query: normalized, items: result.items });
+        }
       })
       .catch((cause) => {
         if (requestId === remoteSearchRef.current && !controller.signal.aborted) {
-          setRemoteItems([]);
           setRemoteError(formatApiError(cause, 'Не удалось выполнить поиск по адресной книге.'));
         }
-      })
-      .finally(() => {
-        if (requestId === remoteSearchRef.current && !controller.signal.aborted) setRemoteLoading(false);
       });
-  }, [allowed, remoteQuery, directoryItems.length, offlineMode, dismissedTab, remoteRetryTick]);
+  }, [allowed, remoteQuery, directory, offlineMode, dismissedTab, remoteRetryTick]);
 
   useAndroidBackHandler(() => {
     if (selectedItem) {
@@ -714,21 +717,23 @@ export function NativeAddressBookScreen() {
   });
 
   const handleSync = useCallback(async () => {
+    if (offlineMode || syncInFlight.current) return;
+    syncInFlight.current = true;
+    const requestId = searchRequestRef.current;
     setSyncing(true);
     setError('');
     setMessage('');
     try {
       const nextStatus = await syncAddressBook();
-      setStatus(nextStatus);
-      await loadItems('refresh');
-      setMessage('Адресная книга обновлена из 1С.');
+      if (requestId === searchRequestRef.current) await loadItems('refresh', nextStatus);
     } catch (cause) {
+      if (requestId !== searchRequestRef.current) return;
       setError(formatApiError(cause, 'Не удалось обновить адресную книгу из 1С.'));
-      await loadStatus();
     } finally {
+      syncInFlight.current = false;
       setSyncing(false);
     }
-  }, [loadItems, loadStatus]);
+  }, [loadItems, offlineMode]);
 
   const handleCopy = useCallback(async (value: string) => {
     const text = String(value || '').trim();
@@ -865,12 +870,14 @@ export function NativeAddressBookScreen() {
 
   const handleSearchCommit = useCallback((value: string) => {
     lastInputAtRef.current = Date.now();
+    if (!value.trim()) setRemoteResult(null);
     setQuery(value);
   }, []);
 
   const countLabel = useMemo(
-    () => `Найдено ${dismissedTab ? dismissedTotal : (listMode !== 'all' || query.trim() ? items.length : total)}`,
-    [dismissedTab, dismissedTotal, items.length, listMode, query, total],
+    () => indexing && !dismissedTab ? 'Поиск…'
+      : `Найдено ${dismissedTab ? dismissedTotal : (listMode !== 'all' || query.trim() ? items.length : total)}`,
+    [dismissedTab, dismissedTotal, indexing, items.length, listMode, query, total],
   );
 
   const renderAddressBookItem = useCallback(({ item, index }: ListRenderItemInfo<AddressBookEntry>) => {
@@ -931,7 +938,7 @@ export function NativeAddressBookScreen() {
       scroll={false}
       contentUnderNav
     >
-      <AddressBookSearchField tokens={tokens} onCommit={handleSearchCommit} />
+      <AddressBookSearchField tokens={tokens} onCommit={handleSearchCommit} offline={offlineMode} />
       {canViewDismissed ? (
         <View style={styles.modesRow} accessibilityLabel="Вкладки адресной книги">
           {([
@@ -975,7 +982,7 @@ export function NativeAddressBookScreen() {
           style={[styles.meta, { color: tokens.textSecondary, flex: 1, minWidth: 0 }]}
         >
           {countLabel} · Обновлено: {formatDateTime(
-            dismissedTab ? (status?.dismissed_updated_at || status?.updated_at) : status?.updated_at,
+            dismissedTab ? (status?.dismissed_updated_at || status?.updated_at) : directory?.updated_at,
           )}
         </Text>
         {isAdmin ? (
@@ -1001,9 +1008,11 @@ export function NativeAddressBookScreen() {
           </Pressable>
         ) : null}
       </View>
-      {loading && remoteItems.length > 0 ? (
+      {remoteItems.length > 0 ? (
         <Text style={[styles.updated, { color: tokens.textSecondary }]}>
-          Показаны результаты сервера — адресная книга ещё загружается.
+          {offlineMode ? 'Последние результаты с сервера. Весь справочник без сети недоступен.'
+            : loading ? 'Показаны результаты сервера — адресная книга ещё загружается.'
+              : 'Показаны результаты сервера. Справочник загружен не полностью.'}
         </Text>
       ) : null}
       {remoteError ? (
@@ -1028,10 +1037,10 @@ export function NativeAddressBookScreen() {
           onClearRecent={handleClearRecent}
         />
       ) : null}
-      <AccountStatusText tokens={tokens} error={error} message={message} />
-      {status?.last_error ? (
+      <AccountStatusText tokens={tokens} error={error || snapshotError} message={message} />
+      {status?.last_error || directory?.last_error ? (
         <Text style={[styles.warning, { color: tokens.warning }]}>
-          Последняя синхронизация завершилась ошибкой: {status.last_error}
+          Последняя синхронизация завершилась ошибкой: {status?.last_error || directory?.last_error}
         </Text>
       ) : null}
       {dismissedTab ? (
@@ -1103,7 +1112,7 @@ export function NativeAddressBookScreen() {
             renderItem={renderAddressBookItem}
           />
         )
-      ) : loading && items.length === 0 ? (
+      ) : indexing || (loading && items.length === 0) ? (
         <AccountLoading tokens={tokens} />
       ) : (
         <FlatList
@@ -1116,11 +1125,13 @@ export function NativeAddressBookScreen() {
           keyExtractor={(item, index) => getEntryKey(item, index)}
           keyboardShouldPersistTaps="handled"
           refreshing={refreshing}
-          onRefresh={() => { void loadItems('refresh'); }}
+          onRefresh={() => { if (!syncInFlight.current) void loadItems('refresh'); }}
           contentContainerStyle={[items.length === 0 ? styles.emptyList : null, { paddingBottom: listInset + 8 }]}
           ListEmptyComponent={(
             <Text style={[styles.empty, { color: tokens.textSecondary }]}>
-              {listMode === 'favorites'
+              {offlineMode && !directory
+                ? 'Адресная книга ещё не сохранена на устройстве. Загрузите её при подключении к сети.'
+                : listMode === 'favorites'
                 ? (query.trim()
                   ? 'Среди избранных по текущему запросу никого не найдено.'
                   : 'В избранном пока никого нет — нажмите ★ у сотрудника.')

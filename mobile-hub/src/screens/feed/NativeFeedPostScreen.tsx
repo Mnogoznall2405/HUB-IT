@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { NativeModal } from '../../components/ui/NativeModal';
 import {
   ActivityIndicator,
@@ -13,6 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { initialWindowMetrics, SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -76,7 +77,6 @@ import {
   type FeedReactionId,
 } from '../../feed/feedFormat';
 import type { FeedUploadFile } from '../../api/feedApi';
-import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { createFeedClientRequestId } from '../../feed/feedRequestId';
 
 type NativeFeedPostSnapshot = {
@@ -103,7 +103,7 @@ function FeedPostContent() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
-  const bottomInset = useNativeBottomNavInset();
+  const bottomInset = (useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets)?.bottom ?? 0;
   const allowed = hasPermission('dashboard.read');
   const canWrite = hasPermission('announcements.write');
   const canModerate = hasPermission('announcements.moderate');
@@ -153,7 +153,12 @@ function FeedPostContent() {
   const commentRequestRef = useRef<{ fingerprint: string; id: string } | null>(null);
   const contentRequestRef = useRef(0);
   const listRef = useRef<FlatList<{ comment: FeedComment; isReply: boolean }>>(null);
-  const [scrollTargetId, setScrollTargetId] = useState('');
+  const commentTargetRef = useRef<{ id: string; searched: Set<string>; rootHint?: string } | null>(null);
+  const retryScrollRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    commentTargetRef.current = targetCommentId ? { id: targetCommentId, searched: new Set() } : null;
+  }, [targetCommentId]);
 
   const reactionTotal = Object.values(post?.reaction_counts || {})
     .reduce((sum, count) => sum + Math.max(0, Number(count || 0)), 0);
@@ -180,13 +185,12 @@ function FeedPostContent() {
       : null;
     if (!current()) return;
     if (cached && String(cached.data.post.id) === postId) {
+      // Display the snapshot now, but resolve the target against the final root order.
       setPost(cached.data.post);
       setComments(cached.data.comments || []);
       setCommentsTotal(cached.data.commentsTotal || 0);
       setCommentsNextOffset(cached.data.commentsNextOffset ?? null);
       setReplies(cached.data.replies || {});
-      setLoading(false);
-      setCommentsLoading(false);
     }
     if (offlineMode) {
       if (!cached || String(cached.data.post.id) !== postId) {
@@ -215,6 +219,14 @@ function FeedPostContent() {
       setComments(commentsPayload.items);
       setCommentsTotal(commentsPayload.comments_total ?? commentsPayload.total);
       setCommentsNextOffset(commentsPayload.next_offset ?? null);
+      const target = commentTargetRef.current;
+      if (target) {
+        // A cached parent narrows the search, but its replies can be edited or removed.
+        target.rootHint = commentsPayload.items.find(root =>
+          cached?.data.replies?.[root.id]?.some(reply => reply.id === target.id),
+        )?.id;
+        target.searched.clear();
+      }
       setReplies({});
       setExpandedRoots(new Set());
       void markFeedPostRead(postId)
@@ -404,22 +416,46 @@ function FeedPostContent() {
     ));
   }, []);
 
-  // Deep-link target: /feed?post=...#feed-comment-N passes commentId; locate the
-  // comment among roots, else page its root's replies, expand and scroll.
+  const commentRows = useMemo(() => comments.flatMap(comment => [
+    { comment, isReply: false },
+    ...(expandedRoots.has(comment.id) ? (replies[comment.id] || []).map(reply => ({ comment: reply, isReply: true })) : []),
+  ]), [comments, expandedRoots, replies]);
+
+  // Consume the route target once, even if the user then collapses the thread.
   useEffect(() => {
-    if (!targetCommentId || loading || commentsLoading || !postId || scrollTargetId === targetCommentId) return;
-    if (comments.some((comment) => comment.id === targetCommentId)) {
-      setScrollTargetId(targetCommentId);
+    const target = commentTargetRef.current;
+    if (!target || loading || commentsLoading || !postId) return;
+    const index = commentRows.findIndex(({ comment }) => comment.id === targetCommentId);
+    if (index >= 0) {
+      const scroll = () => listRef.current?.scrollToIndex({ index, viewPosition: 0.25, animated: true });
+      let timer = setTimeout(() => {
+        commentTargetRef.current = null;
+        retryScrollRef.current = () => {
+          retryScrollRef.current = null;
+          listRef.current?.scrollToOffset({ offset: index * 96, animated: false });
+          timer = setTimeout(scroll, 150);
+        };
+        scroll();
+      }, 80);
+      return () => {
+        clearTimeout(timer);
+        retryScrollRef.current = null;
+      };
+    }
+    const parent = comments.find(root => replies[root.id]?.some(item => item.id === targetCommentId));
+    if (parent) {
+      setExpandedRoots(current => new Set(current).add(parent.id));
       return;
     }
     if (offlineMode || !comments.length) return;
     let cancelled = false;
     void (async () => {
-      for (const root of comments) {
+      const hint = target.rootHint && comments.find(root => root.id === target.rootHint);
+      const candidates = hint ? [hint, ...comments.filter(root => root !== hint)] : comments;
+      for (const root of candidates) {
         if (cancelled) return;
         if (!Number(root.reply_count ?? root.replies_count ?? 0)) continue;
-        if (Object.prototype.hasOwnProperty.call(replies, root.id)
-          && !(replies[root.id] || []).some((item) => item.id === targetCommentId)) continue;
+        if (replies[root.id] || target.searched.has(root.id)) continue;
         try {
           const payload = await listFeedComments(postId, {
             limit: 100,
@@ -427,42 +463,21 @@ function FeedPostContent() {
             sort: 'oldest',
             rootCommentId: root.id,
           });
-          if (!payload.items.some((item) => item.id === targetCommentId)) continue;
           if (cancelled) return;
+          if (!payload.items.some((item) => item.id === targetCommentId)) {
+            target.searched.add(root.id);
+            continue;
+          }
           setReplies((current) => ({ ...current, [root.id]: payload.items }));
           setExpandedRoots((current) => new Set(current).add(root.id));
-          setScrollTargetId(targetCommentId);
           return;
         } catch {
-          // keep searching other roots
+          if (!cancelled) target.searched.add(root.id);
         }
       }
     })();
     return () => { cancelled = true; };
-  }, [comments, commentsLoading, loading, offlineMode, postId, replies, scrollTargetId, targetCommentId]);
-
-  useEffect(() => {
-    if (!scrollTargetId) return;
-    let index = 0;
-    let found = false;
-    for (const root of comments) {
-      if (root.id === scrollTargetId) { found = true; break; }
-      index += 1;
-      if (expandedRoots.has(root.id)) {
-        for (const reply of replies[root.id] || []) {
-          if (reply.id === scrollTargetId) { found = true; break; }
-          index += 1;
-        }
-      }
-      if (found) break;
-    }
-    if (!found) return;
-    const timer = setTimeout(() => {
-      listRef.current?.scrollToIndex({ index, viewPosition: 0.25, animated: true });
-      setScrollTargetId('');
-    }, 80);
-    return () => clearTimeout(timer);
-  }, [comments, expandedRoots, replies, scrollTargetId]);
+  }, [commentRows, comments, commentsLoading, loading, offlineMode, postId, replies, targetCommentId]);
 
   const handleReaction = useCallback(async (reactionType: FeedReactionId) => {
     if (!post || offlineMode) return;
@@ -824,6 +839,7 @@ function FeedPostContent() {
     );
   }
 
+  const showComposer = post?.comments_enabled !== false && !offlineMode;
   return (
     <AccountScreenScaffold
       title={post?.title || 'Публикация'}
@@ -892,14 +908,11 @@ function FeedPostContent() {
         >
           <FlatList
             ref={listRef}
-            onScrollToIndexFailed={({ index }) => {
-              listRef.current?.scrollToOffset({ offset: Math.max(0, index * 96), animated: false });
-              setTimeout(() => listRef.current?.scrollToIndex({ index, viewPosition: 0.25, animated: true }), 150);
-            }}
+            onScrollToIndexFailed={() => retryScrollRef.current?.()}
             style={styles.flex}
-            contentContainerStyle={{ gap: 12, paddingHorizontal: 12, paddingTop: 12, paddingBottom: bottomInset + 16 }}
+            contentContainerStyle={{ gap: 12, paddingHorizontal: 12, paddingTop: 12, paddingBottom: showComposer ? 16 : bottomInset + 16 }}
             keyboardShouldPersistTaps="handled"
-            data={comments.flatMap(comment => [{ comment, isReply: false }, ...(expandedRoots.has(comment.id) ? (replies[comment.id] || []).map(reply => ({ comment: reply, isReply: true })) : [])])}
+            data={commentRows}
             keyExtractor={row => `${row.isReply ? 'reply' : 'root'}:${row.comment.id}`}
             initialNumToRender={12} maxToRenderPerBatch={10} windowSize={7}
             ListHeaderComponent={<>
@@ -1278,7 +1291,7 @@ function FeedPostContent() {
             ) : null}
             </>} />
 
-          {post.comments_enabled !== false && !offlineMode ? (
+          {showComposer ? (
             <View
               style={[
                 styles.composer,

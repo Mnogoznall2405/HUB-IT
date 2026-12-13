@@ -4,7 +4,7 @@ export function normalizeNativeChatSearchText(value: unknown): string {
   return String(value || '')
     .trim()
     .replace(/\s+/g, ' ')
-    .toLocaleLowerCase('ru-RU');
+    .toLowerCase();
 }
 
 function participantHaystack(participants: Array<ChatMember | ChatUserSummary> | undefined): string {
@@ -20,12 +20,13 @@ function participantHaystack(participants: Array<ChatMember | ChatUserSummary> |
     .join(' ');
 }
 
-export function conversationMatchesLocalQuery(
-  conversation: ChatConversationSummary,
-  query: string,
-): boolean {
-  const normalizedQuery = normalizeNativeChatSearchText(query);
-  if (!normalizedQuery) return true;
+// Inbox updates replace summaries; an id alone would retain stale previews
+// and participants when a realtime update or account switch reuses it.
+const conversationText = new WeakMap<ChatConversationSummary, string>();
+
+function conversationHaystack(conversation: ChatConversationSummary): string {
+  const cached = conversationText.get(conversation);
+  if (cached !== undefined) return cached;
   const haystack = normalizeNativeChatSearchText([
     conversation.title,
     conversation.last_message_preview,
@@ -34,7 +35,16 @@ export function conversationMatchesLocalQuery(
     participantHaystack(conversation.members),
     participantHaystack(conversation.member_preview),
   ].filter(Boolean).join(' '));
-  return haystack.includes(normalizedQuery);
+  conversationText.set(conversation, haystack);
+  return haystack;
+}
+
+export function conversationMatchesLocalQuery(
+  conversation: ChatConversationSummary,
+  query: string,
+): boolean {
+  const normalizedQuery = normalizeNativeChatSearchText(query);
+  return !normalizedQuery || conversationHaystack(conversation).includes(normalizedQuery);
 }
 
 export function filterConversationsByLocalQuery(
@@ -43,7 +53,7 @@ export function filterConversationsByLocalQuery(
 ): ChatConversationSummary[] {
   const normalizedQuery = normalizeNativeChatSearchText(query);
   if (!normalizedQuery) return [...conversations];
-  return conversations.filter((item) => conversationMatchesLocalQuery(item, normalizedQuery));
+  return conversations.filter((item) => conversationHaystack(item).includes(normalizedQuery));
 }
 
 export function filterMessagesByLocalQuery(

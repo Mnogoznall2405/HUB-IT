@@ -34,6 +34,7 @@ const changes = new Set<() => void>();
 let generation = 0;
 const jobs = new Map<string, Promise<ChatMessage>>();
 const preparations = new Map<string, Promise<{ message: ChatMessage; upload?: legacy.NativeChatQueuedUpload }>>();
+const preparingFiles = new Map<string, { userId: number; count: number }>();
 const preparationTails = new Map<string, Promise<unknown>>();
 const controllers = new Map<string, AbortController>();
 const cancelled = new Set<string>();
@@ -89,6 +90,40 @@ export async function readNativeChatOutbox(userId: number) {
       ...(ack && sane.delivery ? { delivery: { ...sane.delivery, state: 'confirmed' as const, confirmed: ack } } : {}),
       busy: sane.busy || jobs.has(key) || preparations.has(key),
     };
+  });
+}
+
+// Settings must not repair, discard or expose messages while counting them.
+export function readChatQueueSummary(userId: number) {
+  const lease = generation;
+  return enqueueNativeChatStorage(async () => {
+    let stored: unknown = getNativeChatOutboxRowsCache();
+    if (!stored) {
+      const raw = await SecureStore.getItemAsync(CHAT_OUTBOX_STORAGE_KEY);
+      stored = raw ? JSON.parse(raw) : [];
+    }
+    if (lease !== generation || !Array.isArray(stored)) throw noWork();
+    const { rows, dropped } = legacy.partitionNativeChatOutboxEntries(stored);
+    if (dropped.length) throw noWork();
+    const summary = { pending: 0, retry: 0, manual: 0, cancelled: 0, files: 0, preparing: 0 };
+    const persisted = new Set<string>();
+    for (const row of rows as Entry[]) {
+      if (row.userId !== userId) continue;
+      const key = keyFor(userId, row.message.conversation_id, row.message.client_message_id || '');
+      persisted.add(key);
+      const delivery = validDelivery(row) ? row.delivery : undefined;
+      if (delivery?.confirmed || delivery?.state === 'confirmed' || acknowledgements.has(key)) continue;
+      if (delivery?.state === 'cancelled' || cancelled.has(key)) { summary.cancelled++; continue; }
+      summary.pending++;
+      if (delivery?.state === 'retry') summary.retry++;
+      if (delivery?.state === 'paused' || (!delivery && !preparations.has(key))) summary.manual++;
+      summary.files += row.upload?.files.length || 0;
+    }
+    // A committed row can become visible just before preparation settles.
+    for (const [key, item] of preparingFiles) {
+      if (item.userId === userId && !cancelled.has(key) && !persisted.has(key)) summary.preparing += item.count;
+    }
+    return summary;
   });
 }
 // Run only inside the existing shared metadata queue. The blob is repaired
@@ -203,11 +238,17 @@ export function createNativeChatOutbox(userId: number, conversationId: string, g
         current(); return { message: project(entry), upload: entry.upload };
       })().finally(() => {
         preparations.delete(operationKey);
+        preparingFiles.delete(operationKey);
         if (preparationTails.get(dialogKey) === operation) preparationTails.delete(dialogKey);
         notify();
       });
       preparationTails.set(dialogKey, operation);
-      preparations.set(operationKey, operation); return operation;
+      preparations.set(operationKey, operation);
+      if (upload?.files.length) {
+        preparingFiles.set(operationKey, { userId, count: upload.files.length });
+        notify();
+      }
+      return operation;
     },
     retryDelivery: async (id: string, canProceed: () => boolean = () => true) => {
       current(); if (!canProceed() || jobs.has(key(id)) || preparations.has(key(id))) throw noWork();
@@ -453,6 +494,7 @@ export function resetNativeChatRetryBackoff(userId: number): Promise<number> {
 }
 export function clearNativeChatOutbox() {
   generation += 1;
+  preparingFiles.clear();
   controllers.forEach((controller) => controller.abort()); controllers.clear();
   acknowledgements.clear(); cancelled.clear();
   resetChatSendTiming();

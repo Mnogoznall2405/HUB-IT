@@ -308,6 +308,24 @@ it('applies a server-provided task action natively with a state token and idempo
   expect(openPortalPath).not.toHaveBeenCalled();
 });
 
+it('keeps multiple detail actions in a compact wrapping footer without filler text', async () => {
+  const twoActions: DocflowTaskDetail = {
+    ...task,
+    available_actions: [
+      { code: 'approve', label: 'Согласовать', tone: 'success', comment_mode: 'optional' },
+      { code: 'reject', label: 'Отклонить', tone: 'error', comment_mode: 'required' },
+    ],
+  };
+  (docflowApi.getDocflowTask as jest.Mock).mockReset().mockResolvedValue(twoActions);
+  const view = await render(<NativeDocflowDetailScreen taskRef={task.ref} />);
+
+  const approve = await view.findByTestId('native-docflow-action-approve');
+  expect(view.getByTestId('native-docflow-action-reject')).toBeTruthy();
+  expect(StyleSheet.flatten(approve.props.style)).toMatchObject({ flexGrow: 1, flexBasis: 132, minWidth: 0, minHeight: 46 });
+  expect(view.queryByText('Выберите действие. Перед отправкой приложение попросит подтверждение.')).toBeNull();
+  await view.unmount();
+});
+
 it('requires a comment for actions that declare it required', async () => {
   const withRequiredComment: DocflowTaskDetail = {
     ...task,
@@ -333,6 +351,20 @@ it('requires a comment for actions that declare it required', async () => {
     { action: 'approve_with_comments', comment: 'Есть замечание', state_token: task.state_token },
     expect.any(String),
   ));
+});
+
+it('dismisses the confirmation and reports rejection even if there are no actions left', async () => {
+  (docflowApi.applyDocflowTaskAction as jest.Mock).mockResolvedValueOnce({
+    command_id: 'cmd-rejected',
+    status: 'rejected',
+    task: { ...task, available_actions: [], state_token: null },
+  });
+  const view = await render(<NativeDocflowDetailScreen taskRef={task.ref} />);
+  await fireEvent.press(await view.findByTestId('native-docflow-action-approve'));
+  await fireEvent.press(await view.findByTestId('native-docflow-action-confirm'));
+  expect(await view.findByText(/1С отклонила действие/)).toBeTruthy();
+  expect(view.queryByTestId('native-docflow-action-confirm')).toBeNull();
+  expect(view.queryByTestId('native-docflow-action-approve')).toBeNull();
 });
 
 it('keeps a pending 1C command visible and lets the user verify it', async () => {
@@ -394,6 +426,16 @@ it('stops auto-checking a waiting command after the budget and keeps the manual 
   } finally {
     jest.useRealTimers();
   }
+});
+
+it('explains a missing 1C launch link without offering a dead action', async () => {
+  (docflowApi.getDocflowTask as jest.Mock).mockReset().mockResolvedValue({
+    ...task, available_actions: [], requires_digital_signature: true, open_in_1c_url: null,
+  });
+  const view = await render(<NativeDocflowDetailScreen taskRef={task.ref} />);
+  expect(await view.findByText('Откройте задание в 1С вручную: ссылка недоступна.')).toBeTruthy();
+  expect(view.queryByTestId('native-docflow-actions-web')).toBeNull();
+  expect(view.getByText('Проверьте документ.')).toBeTruthy();
 });
 
 it('opens the exact validated 1C URL when a digital signature is required', async () => {

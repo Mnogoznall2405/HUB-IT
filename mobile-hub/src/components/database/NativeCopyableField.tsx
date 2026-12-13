@@ -78,7 +78,6 @@ export function NativeCopyableField({
             accessibilityLabel={`Скопировать: ${label}`}
             onPress={copy}
             onLongPress={copy}
-            hitSlop={copyIconHitSlop}
             style={styles.copyButton}
           >
             <MaterialCommunityIcons name="content-copy" size={18} color={tokens.iconMuted} />
@@ -94,7 +93,7 @@ const styles = StyleSheet.create({
   row: { minHeight: 48, paddingVertical: 8, gap: 2, borderBottomWidth: StyleSheet.hairlineWidth },
   rowPressed: { opacity: 0.72 },
   label: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
-  valueRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  value: { flexShrink: 1, fontSize: 14, lineHeight: 19, fontWeight: '600', textAlign: 'left' },
-  copyButton: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center' },
+  valueRow: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 },
+  value: { flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 19, fontWeight: '600', textAlign: 'left' },
+  copyButton: { width: 44, height: 44, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
 });

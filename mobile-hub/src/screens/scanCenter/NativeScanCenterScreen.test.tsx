@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
-import { Alert } from 'react-native';
+import { Alert, StyleSheet } from 'react-native';
 import * as scanApi from '../../api/scanCenterApi';
 import * as tokenStore from '../../auth/tokenStore';
 import { NativeScanCenterScreen } from './NativeScanCenterScreen';
@@ -92,6 +92,15 @@ it('loads the operational overview without exposing a web fallback', async () =>
   expect(scanApi.getScanDashboard).toHaveBeenCalledWith({ signal: expect.anything() });
   expect(view.getByText('broken.pdf')).toBeTruthy();
   expect(view.queryByTestId('native-scan-open-web')).toBeNull();
+  await view.unmount();
+});
+
+it('constrains horizontal section tabs so Android cannot stretch them vertically', async () => {
+  const view = await render(<NativeScanCenterScreen />);
+  const tabsScroll = await view.findByTestId('native-scan-tabs-scroll');
+
+  expect(StyleSheet.flatten(tabsScroll.props.style)).toMatchObject({ flexGrow: 0, flexShrink: 0 });
+  expect(StyleSheet.flatten(view.getByTestId('native-scan-tab-incidents').props.style)).toMatchObject({ alignSelf: 'flex-start', minHeight: 44 });
   await view.unmount();
 });
 

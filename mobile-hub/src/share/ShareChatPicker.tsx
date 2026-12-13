@@ -6,7 +6,7 @@ import type { ChatConversationSummary } from '../api/types';
 import { isRegularSidebarConversation } from '../chat/chatFolders';
 import { readNativeChatInboxSnapshot } from '../chat/nativeChatInboxSnapshot';
 import { PresenceAvatar } from '../components/chat/PresenceAvatar';
-import { officeTokens } from '../theme/officeTokens';
+import { useAppFluentTokens } from '../theme/fluentTokens';
 
 function byPinnedThenRecent(left: ChatConversationSummary, right: ChatConversationSummary): number {
   const pinned = Number(Boolean(right.is_pinned)) - Number(Boolean(left.is_pinned));
@@ -33,10 +33,13 @@ export function filterShareTargets(
 export function ShareChatPicker({
   userId,
   onPick,
+  disabled = false,
 }: {
   userId: number;
   onPick: (conversation: ChatConversationSummary) => void;
+  disabled?: boolean;
 }) {
+  const tokens = useAppFluentTokens();
   const [items, setItems] = useState<ChatConversationSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -70,20 +73,20 @@ export function ShareChatPicker({
 
   return (
     <View style={styles.root}>
-      <View style={styles.search}>
-        <MaterialCommunityIcons name="magnify" size={20} color={officeTokens.textSecondary} />
+      <View style={[styles.search, { backgroundColor: tokens.panelInset }]}>
+        <MaterialCommunityIcons name="magnify" size={20} color={tokens.textSecondary} />
         <TextInput
           testID="share-chat-search"
           value={query}
           onChangeText={setQuery}
           placeholder="Поиск чата"
-          placeholderTextColor={officeTokens.textSecondary}
+          placeholderTextColor={tokens.textSecondary}
           accessibilityLabel="Поиск чата"
-          style={styles.searchInput}
+          style={[styles.searchInput, { color: tokens.textPrimary }]}
         />
       </View>
       {loading && !rows.length ? (
-        <ActivityIndicator style={styles.loader} color={officeTokens.brand} />
+        <ActivityIndicator style={styles.loader} color={tokens.primary} />
       ) : (
         <FlatList
           testID="share-chat-list"
@@ -95,21 +98,23 @@ export function ShareChatPicker({
             <Pressable
               testID={`share-chat-${item.id}`}
               onPress={() => onPick(item)}
-              style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+              disabled={disabled}
+              style={({ pressed }) => [styles.row, pressed && !disabled && { backgroundColor: tokens.actionHover }]}
               accessibilityRole="button"
               accessibilityLabel={`Отправить в чат ${item.title || 'без названия'}`}
+              accessibilityState={{ disabled }}
             >
               <PresenceAvatar label={item.title || '?'} avatarUrl={item.avatar_url} size={40} />
               <View style={styles.rowText}>
-                <Text style={styles.title} numberOfLines={1}>{item.title || `Диалог ${item.id}`}</Text>
+                <Text style={[styles.title, { color: tokens.textPrimary }]} numberOfLines={1}>{item.title || `Диалог ${item.id}`}</Text>
                 {item.last_message_preview ? (
-                  <Text style={styles.preview} numberOfLines={1}>{item.last_message_preview}</Text>
+                  <Text style={[styles.preview, { color: tokens.textSecondary }]} numberOfLines={1}>{item.last_message_preview}</Text>
                 ) : null}
               </View>
             </Pressable>
           )}
           ListEmptyComponent={(
-            <Text style={styles.empty}>
+            <Text style={[styles.empty, { color: tokens.textSecondary }]}>
               {failed && !items.length ? 'Не удалось загрузить чаты. Проверьте соединение.' : 'Чаты не найдены.'}
             </Text>
           )}
@@ -120,7 +125,7 @@ export function ShareChatPicker({
 }
 
 const styles = StyleSheet.create({
-  root: { gap: 8 },
+  root: { gap: 8, flexShrink: 1, paddingHorizontal: 12 },
   search: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -128,15 +133,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     minHeight: 44,
     borderRadius: 12,
-    backgroundColor: officeTokens.pageBg,
   },
-  searchInput: { flex: 1, color: officeTokens.textPrimary, fontSize: 15, paddingVertical: 8 },
-  list: { maxHeight: 360 },
+  searchInput: { flex: 1, fontSize: 15, paddingVertical: 8 },
+  list: { maxHeight: 360, flexShrink: 1 },
   loader: { paddingVertical: 28 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8, paddingHorizontal: 4, borderRadius: 12 },
-  pressed: { opacity: 0.6 },
   rowText: { flex: 1 },
-  title: { color: officeTokens.textPrimary, fontSize: 15, fontWeight: '700' },
-  preview: { color: officeTokens.textSecondary, fontSize: 13, marginTop: 1 },
-  empty: { textAlign: 'center', color: officeTokens.textSecondary, fontSize: 14, paddingVertical: 24 },
+  title: { fontSize: 15, fontWeight: '700' },
+  preview: { fontSize: 13, marginTop: 1 },
+  empty: { textAlign: 'center', fontSize: 14, paddingVertical: 24 },
 });

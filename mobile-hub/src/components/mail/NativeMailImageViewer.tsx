@@ -39,6 +39,7 @@ function NativeMailImagePage({
   items,
   currentKey,
   loading = false,
+  offline = false,
   onChange,
   onClose,
   onOpen,
@@ -47,13 +48,14 @@ function NativeMailImagePage({
   items: NativeMailImageViewerItem[];
   currentKey: string;
   loading?: boolean;
+  offline?: boolean;
   onChange: (key: string) => void;
   onClose: () => void;
   onOpen?: () => void;
   onShare?: () => void;
 }) {
   const reduceMotion = useReducedMotion();
-  const { width, height } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
   const safeInsets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const transitioning = useRef(false);
   const generation = useRef(0);
@@ -63,11 +65,14 @@ function NativeMailImagePage({
   const panX = useRef(new Animated.Value(0)).current;
   const panY = useRef(new Animated.Value(0)).current;
   const zoom = useRef({ scale: 1, x: 0, y: 0 });
+  const zoomLocked = useRef(false);
   const [scaleLabel, setScaleLabel] = useState(1);
+  const [failedUri, setFailedUri] = useState('');
   const viewport = useRef({ width, height });
   const imageSize = useRef({ width: 0, height: 0 });
   const gestureState = useRef({ mode: '' as '' | 'horizontal' | 'vertical' | 'pan' | 'pinch', multi: false, distance: 0, scale: 1, x: 0, y: 0, dx: 0, dy: 0, centerX: 0, centerY: 0 });
   const applyZoom = useCallback((scale: number, x = 0, y = 0) => {
+    if (zoomLocked.current && scale !== 1) return;
     const boundedScale = Math.max(1, Math.min(4, scale));
     const box = viewport.current;
     const source = imageSize.current;
@@ -90,6 +95,7 @@ function NativeMailImagePage({
   const current = currentIndex >= 0 ? items[currentIndex] : null;
   const canPrevious = currentIndex > 0;
   const canNext = currentIndex >= 0 && currentIndex < items.length - 1;
+  const compact = width / fontScale < 340;
 
   const settle = useCallback(() => {
     if (reduceMotion) {
@@ -214,6 +220,11 @@ function NativeMailImagePage({
     outputRange: [1, 0.2],
     extrapolate: 'clamp',
   });
+  const imageFailed = Boolean(current.uri && failedUri === current.uri);
+  const imageUnavailable = !current.uri || imageFailed;
+  const unavailableText = offline ? 'Изображение не сохранено на устройстве.' : 'Не удалось загрузить изображение.';
+  zoomLocked.current = imageUnavailable;
+  const zoomDisabled = loading || imageUnavailable;
 
   return (
       <View testID="native-mail-image-viewer" style={[styles.root, { paddingTop: topInset, paddingBottom: bottomInset }]}>
@@ -231,27 +242,31 @@ function NativeMailImagePage({
           testID="native-mail-image-viewer-stage"
           accessible
           accessibilityRole="image"
-          accessibilityLabel={current.name || 'Изображение из письма'}
-          accessibilityHint={scaleLabel > 1 ? 'Перемещайте увеличенное изображение. Для перелистывания сбросьте масштаб.' : 'Разведите два пальца для увеличения. Одним пальцем влево или вправо — переход, вниз — закрытие.'}
+          accessibilityLabel={imageUnavailable && !loading ? unavailableText : current.name || 'Изображение из письма'}
+          accessibilityHint={imageUnavailable ? undefined : scaleLabel > 1 ? 'Перемещайте увеличенное изображение. Для перелистывания сбросьте масштаб.' : 'Разведите два пальца для увеличения. Одним пальцем влево или вправо — переход, вниз — закрытие.'}
           onLayout={(event) => { viewport.current = event.nativeEvent.layout; applyZoom(zoom.current.scale, zoom.current.x, zoom.current.y); }}
           style={[styles.stage, { transform: [{ translateX }, { translateY }], opacity: dismissOpacity }]}
           {...panResponder.panHandlers}
         >
-          {current.uri ? <Animated.View testID="native-mail-image-zoom" style={[styles.image, { transform: [{ translateX: panX }, { translateY: panY }, { scale: zoomScale }] }]}>
+          {!imageUnavailable ? <Animated.View testID="native-mail-image-zoom" style={[styles.image, { transform: [{ translateX: panX }, { translateY: panY }, { scale: zoomScale }] }]}>
             <Image key={current.uri} fadeDuration={0} source={{ uri: current.uri }} resizeMode="contain" style={styles.image}
-              onLoad={(event) => { imageSize.current = event.nativeEvent.source; applyZoom(zoom.current.scale, zoom.current.x, zoom.current.y); }} />
-          </Animated.View> : <ActivityIndicator size="large" color="#ffffff" />}
+              onLoad={(event) => { setFailedUri(''); imageSize.current = event.nativeEvent.source; applyZoom(zoom.current.scale, zoom.current.x, zoom.current.y); }}
+              testID="native-mail-image-viewer-bitmap"
+              onError={() => { applyZoom(1); setFailedUri(current.uri); }} />
+          </Animated.View> : !current.uri && loading ? <ActivityIndicator size="large" color="#ffffff" /> : (
+            <Text accessibilityRole="alert" style={styles.stageError}>{unavailableText}</Text>
+          )}
         </Animated.View>
         <View accessibilityRole="toolbar" style={styles.zoomBar}>
-          <IconAction icon="magnify-minus-outline" label="Уменьшить изображение" disabled={loading || scaleLabel <= 1} onPress={() => applyZoom(zoom.current.scale - 0.5, zoom.current.x, zoom.current.y)} />
+          <IconAction icon="magnify-minus-outline" label="Уменьшить изображение" disabled={zoomDisabled || scaleLabel <= 1} onPress={() => applyZoom(zoom.current.scale - 0.5, zoom.current.x, zoom.current.y)} />
           <Text style={styles.counter}>{Math.round(scaleLabel * 100)}%</Text>
-          <IconAction icon="magnify-plus-outline" label="Увеличить изображение" disabled={loading || !current.uri || scaleLabel >= 4} onPress={() => applyZoom(zoom.current.scale + 0.5, zoom.current.x, zoom.current.y)} />
-          <TextAction icon="fit-to-screen-outline" label="Сбросить" disabled={scaleLabel === 1} onPress={() => applyZoom(1)} />
+          <IconAction icon="magnify-plus-outline" label="Увеличить изображение" disabled={zoomDisabled || scaleLabel >= 4} onPress={() => applyZoom(zoom.current.scale + 0.5, zoom.current.x, zoom.current.y)} />
+          {compact ? <IconAction icon="fit-to-screen-outline" label="Сбросить" disabled={zoomDisabled || scaleLabel === 1} onPress={() => applyZoom(1)} /> : <TextAction icon="fit-to-screen-outline" label="Сбросить" disabled={zoomDisabled || scaleLabel === 1} onPress={() => applyZoom(1)} />}
         </View>
         <View accessibilityRole="toolbar" style={styles.bottomBar}>
-          <Text style={styles.hint}>{loading ? 'Загружаю изображение…' : scaleLabel > 1 ? 'Перемещайте фото · сбросьте масштаб для свайпов' : 'Два пальца — масштаб · свайп вниз — закрыть'}</Text>
-          {onOpen ? <TextAction icon="open-in-new" label="Открыть" onPress={onOpen} disabled={loading || !current.uri} /> : null}
-          {onShare ? <TextAction icon="share-variant-outline" label="Поделиться" onPress={onShare} disabled={loading || !current.uri} /> : null}
+          {!compact ? <Text style={styles.hint}>{loading ? 'Загружаю изображение…' : scaleLabel > 1 ? 'Перемещайте фото · сбросьте масштаб для свайпов' : 'Два пальца — масштаб · свайп вниз — закрыть'}</Text> : null}
+          {onOpen ? compact ? <IconAction icon="open-in-new" label="Открыть" onPress={onOpen} disabled={loading || imageUnavailable} /> : <TextAction icon="open-in-new" label="Открыть" onPress={onOpen} disabled={loading || imageUnavailable} /> : null}
+          {onShare ? compact ? <IconAction icon="share-variant-outline" label="Поделиться" onPress={onShare} disabled={loading || imageUnavailable} /> : <TextAction icon="share-variant-outline" label="Поделиться" onPress={onShare} disabled={loading || imageUnavailable} /> : null}
         </View>
       </View>
   );
@@ -298,8 +313,9 @@ const styles = StyleSheet.create({
   iconAction: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   stage: { flex: 1, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   image: { width: '100%', height: '100%' },
+  stageError: { maxWidth: '82%', color: '#ffffff', fontSize: 15, lineHeight: 22, textAlign: 'center' },
   zoomBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.34)' },
-  bottomBar: { zIndex: 2, minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, backgroundColor: 'rgba(0,0,0,0.34)' },
+  bottomBar: { zIndex: 2, minHeight: 64, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 12, backgroundColor: 'rgba(0,0,0,0.34)' },
   hint: { flex: 1, minWidth: 0, color: 'rgba(255,255,255,0.66)', fontSize: 11, lineHeight: 15 },
   textAction: { minWidth: 54, minHeight: 48, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center', gap: 2 },
   actionText: { color: '#ffffff', fontSize: 11, fontWeight: '700' },

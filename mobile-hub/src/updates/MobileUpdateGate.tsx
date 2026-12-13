@@ -1,11 +1,12 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Button, ProgressBar } from 'react-native-paper';
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ProgressBar } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useReducedMotion } from '../accessibility/useReducedMotion';
 import { useAuth } from '../auth/AuthContext';
 import { officeTokens } from '../theme/officeTokens';
 import { formatMobileUpdateSize } from './mobileUpdate';
+import { hasBackgroundUpdateSupport } from './mobileUpdateInstaller';
 import { useMobileUpdater } from './useMobileUpdater';
 
 export function MobileUpdateGate() {
@@ -20,9 +21,21 @@ export function MobileUpdateGate() {
 
   const visible = Boolean(user && state.required && state.feed);
   const busy = ['downloading', 'verifying', 'installing'].includes(state.status);
+  const checking = state.status === 'checking';
   const actionLabel = state.status === 'paused'
     ? 'Продолжить'
-    : state.status === 'ready' ? 'Установить' : 'Скачать и установить';
+    : state.status === 'ready'
+      ? 'Установить'
+      // Background-capable builds always need the second tap after the
+      // download finishes: the first tap only downloads.
+      : hasBackgroundUpdateSupport() ? 'Скачать' : 'Скачать и установить';
+  const busyLabel = state.status === 'downloading'
+    ? `Загрузка ${Math.round(state.progress * 100)}%`
+    : state.status === 'verifying'
+      ? 'Проверка APK…'
+      : 'Открытие установщика…';
+  const primaryLabel = checking ? 'Проверка…' : busy ? busyLabel : actionLabel;
+  const primaryDisabled = busy || checking;
 
   return (
     <Modal
@@ -80,26 +93,52 @@ export function MobileUpdateGate() {
                 </Text>
               </View>
             ) : null}
-            <Button
-              mode="contained"
-              icon="download"
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={primaryLabel}
+              accessibilityState={{ busy: primaryDisabled, disabled: primaryDisabled }}
+              disabled={primaryDisabled}
               onPress={() => { void installUpdate(); }}
-              loading={busy}
-              disabled={busy}
+              style={({ pressed }) => [
+                styles.primaryAction,
+                primaryDisabled && styles.primaryActionBusy,
+                pressed && { opacity: 0.85 },
+              ]}
             >
-              {actionLabel}
-            </Button>
+              {busy || checking ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <MaterialCommunityIcons name="download" size={18} color="#ffffff" />
+              )}
+              <Text style={styles.primaryActionText}>{primaryLabel}</Text>
+            </Pressable>
             {state.canOpenInstallerSettings ? (
-              <Button mode="outlined" icon="cog-outline" onPress={() => { void openInstallerSettings(); }}>
-                Разрешить установку APK
-              </Button>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => { void openInstallerSettings(); }}
+                style={({ pressed }) => [styles.secondaryAction, styles.secondaryActionOutlined, pressed && { opacity: 0.75 }]}
+              >
+                <MaterialCommunityIcons name="cog-outline" size={17} color={officeTokens.brand} />
+                <Text style={styles.secondaryActionText}>Разрешить установку APK</Text>
+              </Pressable>
             ) : null}
-            <Button mode="text" icon="refresh" onPress={() => { void checkForUpdate(); }} disabled={busy}>
-              Проверить снова
-            </Button>
-            <Button mode="text" onPress={() => { void logout(); }} disabled={busy}>
-              Выйти из учётной записи
-            </Button>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => { void checkForUpdate(); }}
+              disabled={primaryDisabled}
+              style={({ pressed }) => [styles.secondaryAction, pressed && { opacity: 0.75 }, primaryDisabled && { opacity: 0.5 }]}
+            >
+              <MaterialCommunityIcons name="refresh" size={17} color={officeTokens.brand} />
+              <Text style={styles.secondaryActionText}>Проверить снова</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => { void logout(); }}
+              disabled={primaryDisabled}
+              style={({ pressed }) => [styles.secondaryAction, pressed && { opacity: 0.75 }, primaryDisabled && { opacity: 0.5 }]}
+            >
+              <Text style={styles.secondaryActionText}>Выйти из учётной записи</Text>
+            </Pressable>
           </View>
         </ScrollView>
       </SafeAreaView>
@@ -133,6 +172,31 @@ const styles = StyleSheet.create({
   meta: { color: officeTokens.textSecondary, fontSize: 12, textAlign: 'center' },
   changelog: { padding: 12, borderRadius: 12, backgroundColor: officeTokens.panelBg },
   changelogItem: { color: officeTokens.textSecondary, fontSize: 13, lineHeight: 19 },
+  primaryAction: {
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: officeTokens.brand,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  primaryActionBusy: { opacity: 0.78 },
+  secondaryAction: {
+    minHeight: 44,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  secondaryActionOutlined: { borderWidth: 1, borderColor: officeTokens.brand },
+  secondaryActionText: { color: officeTokens.brand, fontSize: 14, fontWeight: '700', textAlign: 'center', flexShrink: 1 },
+  primaryActionText: { color: '#ffffff', fontSize: 15, fontWeight: '800', textAlign: 'center', flexShrink: 1 },
   progress: { gap: 5 },
   progressText: { color: officeTokens.textSecondary, fontSize: 12, textAlign: 'right' },
 });

@@ -81,6 +81,21 @@ describe('NativeMenuScreen', () => {
     expect(openPortalPath).toHaveBeenCalledWith('/tasks');
   });
 
+  it('finds modules or offline settings locally and clears a failed search', async () => {
+    const view = await render(<NativeMenuScreen />);
+    const search = view.getByLabelText('Поиск по меню');
+    await fireEvent.changeText(search, '  ЗаДаЧ ');
+    expect(view.getByLabelText('Открыть Задачи')).toBeTruthy();
+    expect(view.queryByLabelText('Открыть настройки')).toBeNull();
+    await fireEvent.changeText(search, 'нет-такого-раздела');
+    expect(view.getByText(/Раздел не найден/)).toBeTruthy();
+    await fireEvent.changeText(search, 'без сети');
+    await fireEvent.press(view.getByLabelText('Офлайн-данные и очередь отправки'));
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/menu/settings/app', params: { section: 'offline' } });
+    await fireEvent.press(view.getByLabelText('Очистить поиск'));
+    expect(view.getByLabelText('Открыть настройки')).toBeTruthy();
+  });
+
   it('shows the compact update action only when a newer APK is available', async () => {
     Object.assign(mockUpdaterState, {
       status: 'available',

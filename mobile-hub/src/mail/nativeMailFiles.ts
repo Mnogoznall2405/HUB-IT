@@ -74,15 +74,17 @@ export function stableMailCacheHash(value: string): string {
 export function buildMailCacheKey({
   messageId,
   reference = '',
+  mailboxId = '',
 }: {
   messageId: string;
   reference?: string;
+  mailboxId?: string;
 }): string {
   const identity = `${String(messageId || '').trim()}\u0000${String(reference || '').trim()}`;
   const safePrefix = identity.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, MAIL_CACHE_KEY_PREFIX_LENGTH);
-  return `${safePrefix}-${stableMailCacheHash(identity)}`;
+  const hashIdentity = mailboxId ? JSON.stringify([mailboxId, identity]) : identity;
+  return `${safePrefix}-${stableMailCacheHash(hashIdentity)}`;
 }
-
 function clearLegacyMailCaches(): void {
   for (const directoryName of LEGACY_MAIL_CACHE_DIRECTORY_NAMES) {
     try {
@@ -186,6 +188,10 @@ export function canPreviewMailAttachment(attachment: MailAttachment): boolean {
   ].some((marker) => contentType.includes(marker));
 }
 
+function checkCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw Object.assign(new Error('Загрузка отменена'), { name: 'AbortError' });
+}
+
 async function authenticatedMailDownload(
   sourceUrl: string,
   destination: File,
@@ -194,18 +200,13 @@ async function authenticatedMailDownload(
   if (Platform.OS !== 'android' && Platform.OS !== 'ios') {
     throw new Error('Нативное скачивание доступно только в приложении');
   }
-  if (destination.exists) destination.delete();
-  try {
-    const downloaded = await downloadAuthenticatedFile(sourceUrl, destination, {
-      idempotent: true,
-      signal: options.signal,
-    });
-    maintainMailCache(downloaded.uri, downloaded.size);
-    return downloaded;
-  } catch (error) {
-    if (destination.exists) destination.delete();
-    throw error;
-  }
+  checkCancelled(options.signal);
+  const downloaded = await downloadAuthenticatedFile(sourceUrl, destination, {
+    idempotent: true,
+    signal: options.signal,
+  });
+  maintainMailCache(downloaded.uri, downloaded.size);
+  return downloaded;
 }
 
 export function validateDownloadedMailAttachment(
@@ -241,8 +242,9 @@ export async function downloadMailMessageSource(
 ): Promise<File> {
   const id = String(messageId || '').trim();
   if (!id || id.length > 8_192) throw new Error('Не указано письмо');
+  checkCancelled(options.signal);
   const baseName = sanitizeNativeFileName(String(suggestedName || 'message').replace(/\.eml$/i, ''));
-  const key = buildMailCacheKey({ messageId: id });
+  const key = buildMailCacheKey({ messageId: id, mailboxId });
   const destination = await mailCacheFile(`${key}-${baseName}.eml`);
   return authenticatedMailDownload(
     mailEndpointUrl(`/mail/messages/${encodeURIComponent(id)}/eml`, mailboxId),
@@ -269,11 +271,15 @@ export async function downloadMailAttachmentPreviewPdf(
   const wait = options.wait || ((milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
   let metadata: Awaited<ReturnType<typeof getMailAttachmentPreview>> = {};
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    checkCancelled(options.signal);
     metadata = await getMailAttachmentPreview(id, reference, mailboxId);
+    checkCancelled(options.signal);
     const status = String(metadata.status || '').trim().toLowerCase();
     if (status === 'ready') break;
     if (status === 'failed') throw new Error(String(metadata.detail || 'Сервер не смог подготовить PDF-предпросмотр'));
-    if (attempt < attempts - 1) await wait(Math.max(100, Math.min(2_000, Number(metadata.retry_after_ms || 500))));
+    if (attempt < attempts - 1) {
+      await wait(Math.max(100, Math.min(2_000, Number(metadata.retry_after_ms || 500))));
+    }
   }
   if (String(metadata.status || '').trim().toLowerCase() !== 'ready') {
     throw new Error('Предпросмотр ещё готовится. Повторите через несколько секунд');
@@ -281,7 +287,7 @@ export async function downloadMailAttachmentPreviewPdf(
   const baseName = sanitizeNativeFileName(
     String(metadata.pdf_filename || attachment.name || 'preview').replace(/\.[^.]+$/i, ''),
   );
-  const key = buildMailCacheKey({ messageId: id, reference });
+  const key = buildMailCacheKey({ messageId: id, reference, mailboxId });
   const destination = await mailCacheFile(`${key}-${baseName}.pdf`);
   return authenticatedMailDownload(
     mailEndpointUrl(
@@ -297,7 +303,7 @@ export async function downloadMailAttachment(
   messageId: string,
   mailboxId: string,
   attachment: MailAttachment,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; cacheOnly?: boolean } = {},
 ): Promise<File> {
   if (Platform.OS !== 'android' && Platform.OS !== 'ios') {
     throw new Error('Нативное скачивание доступно только в приложении');
@@ -305,13 +311,15 @@ export async function downloadMailAttachment(
   const normalizedMessageId = String(messageId || '').trim();
   if (!normalizedMessageId || normalizedMessageId.length > 8_192) throw new Error('Не указано письмо');
   const reference = attachmentReference(attachment);
+  checkCancelled(options.signal);
   const query = new URLSearchParams();
   if (mailboxId) query.set('mailbox_id', mailboxId);
   const suffix = query.toString();
   const sourceUrl = `${API_V1_BASE}/mail/messages/${encodeURIComponent(normalizedMessageId)}/attachments/${encodeURIComponent(reference)}${suffix ? `?${suffix}` : ''}`;
   const safeName = mailAttachmentDownloadName(attachment);
-  const key = buildMailCacheKey({ messageId: normalizedMessageId, reference });
+  const key = buildMailCacheKey({ messageId: normalizedMessageId, reference, mailboxId });
   const destination = await mailCacheFile(`${key}-${safeName}`);
+  checkCancelled(options.signal);
   const expectedSize = Math.max(0, Number(attachment.size || 0));
   // Exchange metadata size is unreliable — a non-empty cached/downloaded file
   // is trusted regardless of the declared size (see the size-mismatch test).
@@ -319,18 +327,14 @@ export async function downloadMailAttachment(
     maintainMailCache(destination.uri);
     return destination;
   }
-  if (destination.exists) destination.delete();
-  try {
-    const downloaded = await downloadAuthenticatedFile(sourceUrl, destination, {
-      idempotent: true,
-      signal: options.signal,
-    });
-    validateDownloadedMailAttachment(downloaded, expectedSize);
-    return downloaded;
-  } catch (error) {
-    if (destination.exists) destination.delete();
-    throw error;
-  }
+  if (options.cacheOnly) throw new Error('Файл не сохранён на устройстве. Подключитесь к сети.');
+  const downloaded = await downloadAuthenticatedFile(sourceUrl, destination, {
+    idempotent: true,
+    signal: options.signal,
+  });
+  validateDownloadedMailAttachment(downloaded, expectedSize);
+  maintainMailCache(downloaded.uri, downloaded.size);
+  return downloaded;
 }
 
 /**

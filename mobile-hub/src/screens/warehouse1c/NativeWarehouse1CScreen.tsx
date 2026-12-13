@@ -42,6 +42,11 @@ const MOVEMENTS_LIMIT = 100;
 
 type Warehouse1cTab = 'balances' | 'movements' | 'dismissed' | 'catalog';
 type PickerTarget = 'balNom' | 'balWh' | 'movNom' | 'movWh';
+type BalanceFilters = {
+  nomenclature: Warehouse1CCatalogItem | null;
+  warehouse: Warehouse1CCatalogItem | null;
+  query: string;
+};
 
 const TAB_OPTIONS: { value: Warehouse1cTab; label: string; icon: string }[] = [
   { value: 'balances', label: 'Остатки', icon: 'package-variant' },
@@ -97,7 +102,7 @@ export function NativeWarehouse1CScreen() {
   const [balRefreshing, setBalRefreshing] = useState(false);
   const [balError, setBalError] = useState('');
   const [balSearched, setBalSearched] = useState(false);
-  const [balRevision, setBalRevision] = useState(0);
+  const pendingBalanceRef = useRef<BalanceFilters | null>(null);
   const balGenerationRef = useRef(0);
   const balAbortRef = useRef<AbortController | null>(null);
 
@@ -115,18 +120,17 @@ export function NativeWarehouse1CScreen() {
   const [movLoadingMore, setMovLoadingMore] = useState(false);
   const [movError, setMovError] = useState('');
   const [movSearched, setMovSearched] = useState(false);
-  const [movRevision, setMovRevision] = useState(0);
   const movGenerationRef = useRef(0);
   const movAbortRef = useRef<AbortController | null>(null);
-  const movAutoSearchRef = useRef(false);
+  // null = no request pending, '' = first page (including a deep link).
+  const pendingCursorRef = useRef<string | null>(movNomenclature?.ref ? '' : null);
 
   const [disItems, setDisItems] = useState<Warehouse1CDismissedWarehouse[]>([]);
   const [disMeta, setDisMeta] = useState<Warehouse1CListMeta | null>(null);
   const [disLoading, setDisLoading] = useState(false);
   const [disRefreshing, setDisRefreshing] = useState(false);
   const [disError, setDisError] = useState('');
-  const [disRequested, setDisRequested] = useState(false);
-  const [disRevision, setDisRevision] = useState(0);
+  const pendingDismissedRef = useRef(true);
   const [disExpanded, setDisExpanded] = useState<Set<string>>(new Set());
   const disGenerationRef = useRef(0);
   const disAbortRef = useRef<AbortController | null>(null);
@@ -140,31 +144,32 @@ export function NativeWarehouse1CScreen() {
   const detailSequenceRef = useRef(0);
   const detailAbortRef = useRef<AbortController | null>(null);
 
-  const focusedRef = useRef(false);
-  const firstFocusRef = useRef(true);
+  const [screen, setScreen] = useState(() => ({
+    focused: false,
+    active: (AppState.currentState ?? 'active') === 'active',
+  }));
+  const canLoad = canRead && !offlineMode && screen.focused && screen.active;
 
-  const loadBalances = useCallback((override?: {
-    nomenclature?: Warehouse1CCatalogItem | null;
-    warehouse?: Warehouse1CCatalogItem | null;
-    query?: string;
+  const loadBalances = useCallback((filters: BalanceFilters = {
+    nomenclature: balNomenclature, warehouse: balWarehouse, query: balQueryDraft,
   }) => {
-    balGenerationRef.current += 1;
-    const requestId = balGenerationRef.current;
-    balAbortRef.current?.abort();
-    if (!canRead || offlineMode) {
-      setBalLoading(false);
+    if (!canLoad) {
       setBalRefreshing(false);
       return;
     }
+    balGenerationRef.current += 1;
+    const requestId = balGenerationRef.current;
+    balAbortRef.current?.abort();
+    pendingBalanceRef.current = filters;
     const controller = new AbortController();
     balAbortRef.current = controller;
     setBalLoading(true);
     setBalError('');
     setBalSearched(true);
     void getWarehouse1CBalances({
-      nomenclatureRef: override ? (override.nomenclature?.ref || '') : (balNomenclature?.ref || ''),
-      warehouseRef: override ? (override.warehouse?.ref || '') : (balWarehouse?.ref || ''),
-      query: override ? (override.query || '') : balQueryDraft,
+      nomenclatureRef: filters.nomenclature?.ref || '',
+      warehouseRef: filters.warehouse?.ref || '',
+      query: filters.query,
       limit: BALANCES_LIMIT,
       signal: controller.signal,
     }).then((result) => {
@@ -180,11 +185,13 @@ export function NativeWarehouse1CScreen() {
       }
     }).finally(() => {
       if (requestId === balGenerationRef.current && !controller.signal.aborted) {
+        pendingBalanceRef.current = null;
+        balAbortRef.current = null;
         setBalLoading(false);
         setBalRefreshing(false);
       }
     });
-  }, [balNomenclature, balQueryDraft, balWarehouse, canRead, offlineMode]);
+  }, [balNomenclature, balQueryDraft, balWarehouse, canLoad]);
 
   const resetBalances = useCallback(() => {
     // Clearing the fields and loading are one action: the request carries the
@@ -196,8 +203,22 @@ export function NativeWarehouse1CScreen() {
     loadBalances({ nomenclature: null, warehouse: null, query: '' });
   }, [loadBalances]);
 
+  const resetMovements = useCallback(() => {
+    movGenerationRef.current += 1;
+    movAbortRef.current?.abort();
+    movAbortRef.current = null;
+    pendingCursorRef.current = null;
+    setMovItems([]);
+    setMovMeta(null);
+    setMovSearched(false);
+    setMovError('');
+    setMovLoading(false);
+    setMovRefreshing(false);
+    setMovLoadingMore(false);
+  }, []);
+
   const loadMovements = useCallback((cursor = '') => {
-    if (!movNomenclature?.ref) {
+    if (!canLoad || !movNomenclature?.ref) {
       // An early return after pull-to-refresh must still drop the spinner.
       setMovLoading(false);
       setMovRefreshing(false);
@@ -207,7 +228,7 @@ export function NativeWarehouse1CScreen() {
     movGenerationRef.current += 1;
     const requestId = movGenerationRef.current;
     movAbortRef.current?.abort();
-    if (!canRead || offlineMode) return;
+    pendingCursorRef.current = cursor;
     const controller = new AbortController();
     movAbortRef.current = controller;
     if (cursor) setMovLoadingMore(true);
@@ -236,18 +257,24 @@ export function NativeWarehouse1CScreen() {
       }
     }).finally(() => {
       if (requestId === movGenerationRef.current && !controller.signal.aborted) {
+        pendingCursorRef.current = null;
+        movAbortRef.current = null;
         setMovLoading(false);
         setMovRefreshing(false);
         setMovLoadingMore(false);
       }
     });
-  }, [canRead, movNomenclature?.ref, movPeriod, movWarehouse?.ref, offlineMode]);
+  }, [canLoad, movNomenclature?.ref, movPeriod, movWarehouse?.ref]);
 
   const loadDismissed = useCallback(() => {
+    if (!canLoad) {
+      setDisRefreshing(false);
+      return;
+    }
     disGenerationRef.current += 1;
     const requestId = disGenerationRef.current;
     disAbortRef.current?.abort();
-    if (!canRead || offlineMode) return;
+    pendingDismissedRef.current = true;
     const controller = new AbortController();
     disAbortRef.current = controller;
     setDisLoading(true);
@@ -265,45 +292,38 @@ export function NativeWarehouse1CScreen() {
       }
     }).finally(() => {
       if (requestId === disGenerationRef.current && !controller.signal.aborted) {
+        pendingDismissedRef.current = false;
+        disAbortRef.current = null;
         setDisLoading(false);
         setDisRefreshing(false);
       }
     });
-  }, [canRead, offlineMode]);
+  }, [canLoad]);
 
+  // Cancellation releases the controller but keeps the submitted request.
+  // Completed requests (including empty results and errors) are not replayed.
   useEffect(() => {
-    if (tab === 'dismissed' && !disRequested) {
-      setDisRequested(true);
+    if (!canLoad) return;
+    if (tab === 'dismissed' && pendingDismissedRef.current && !disAbortRef.current) {
       loadDismissed();
+    } else if (tab === 'movements' && pendingCursorRef.current !== null && !movAbortRef.current) {
+      loadMovements(pendingCursorRef.current);
+    } else if (tab === 'balances' && !balAbortRef.current) {
+      if (pendingBalanceRef.current) loadBalances(pendingBalanceRef.current);
+      else if (!balSearched && balNomenclature && initialTab === 'balances') loadBalances();
     }
-  }, [disRequested, loadDismissed, tab]);
-
-  useEffect(() => {
-    if (tab === 'movements' && movAutoSearchRef.current && movNomenclature?.ref) {
-      movAutoSearchRef.current = false;
-      loadMovements();
-    }
-  }, [loadMovements, movNomenclature?.ref, tab]);
-
-  useEffect(() => {
-    if (tab === 'balances' && !balSearched && balNomenclature && initialTab === 'balances') {
-      loadBalances();
-    }
-  }, [balNomenclature, balSearched, initialTab, loadBalances, tab]);
-
-  useEffect(() => {
-    if (tab === 'movements' && !movSearched && movNomenclature?.ref && initialTab === 'movements') {
-      loadMovements();
-    }
-  }, [initialTab, loadMovements, movNomenclature?.ref, movSearched, tab]);
+  }, [balNomenclature, balSearched, canLoad, initialTab, loadBalances, loadDismissed, loadMovements, screen, tab]);
 
   const cancelRequests = useCallback(() => {
     balGenerationRef.current += 1;
     balAbortRef.current?.abort();
+    balAbortRef.current = null;
     movGenerationRef.current += 1;
     movAbortRef.current?.abort();
+    movAbortRef.current = null;
     disGenerationRef.current += 1;
     disAbortRef.current?.abort();
+    disAbortRef.current = null;
     detailSequenceRef.current += 1;
     detailAbortRef.current?.abort();
     setBalLoading(false);
@@ -318,11 +338,12 @@ export function NativeWarehouse1CScreen() {
   }, []);
 
   const openMovementsForBalance = useCallback((item: Warehouse1CBalance) => {
+    resetMovements();
     setMovNomenclature({ ref: item.nomenclatureRef, code: item.nomenclatureCode, name: item.nomenclatureName });
     setMovWarehouse(item.warehouseRef ? { ref: item.warehouseRef, code: '', name: item.warehouseName } : null);
-    movAutoSearchRef.current = true;
+    pendingCursorRef.current = '';
     setTab('movements');
-  }, []);
+  }, [resetMovements]);
 
   const openMovementDetail = useCallback((movement: Warehouse1CMovement) => {
     if (!movement.canOpenDetail || !movement.registrarRef) return;
@@ -386,16 +407,16 @@ export function NativeWarehouse1CScreen() {
   }, [busyFileKey]);
 
   useFocusEffect(useCallback(() => {
-    focusedRef.current = true;
-    if (firstFocusRef.current) firstFocusRef.current = false;
+    setScreen((current) => ({ ...current, focused: true }));
     return () => {
-      focusedRef.current = false;
+      setScreen((current) => ({ ...current, focused: false }));
       cancelRequests();
     };
   }, [cancelRequests]));
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (stateValue) => {
+      setScreen((current) => ({ ...current, active: stateValue === 'active' }));
       if (stateValue !== 'active') {
         cancelRequests();
       }
@@ -404,12 +425,20 @@ export function NativeWarehouse1CScreen() {
   }, [cancelRequests]);
 
   useEffect(() => {
-    if (canRead) return;
+    if (canRead && !offlineMode) return;
     cancelRequests();
+    if (canRead) return;
     setBalItems([]);
+    setBalMeta(null);
+    setBalSearched(false);
     setMovItems([]);
+    setMovMeta(null);
+    setMovSearched(false);
+    if (pendingCursorRef.current) pendingCursorRef.current = '';
     setDisItems([]);
-  }, [canRead, cancelRequests]);
+    setDisMeta(null);
+    pendingDismissedRef.current = true;
+  }, [canRead, cancelRequests, offlineMode]);
 
   if (!canRead) {
     return (
@@ -423,13 +452,18 @@ export function NativeWarehouse1CScreen() {
   const onPickerSelect = (item: Warehouse1CCatalogItem) => {
     if (pickerTarget === 'balNom') setBalNomenclature(item);
     else if (pickerTarget === 'balWh') setBalWarehouse(item);
-    else if (pickerTarget === 'movNom') setMovNomenclature(item);
-    else if (pickerTarget === 'movWh') setMovWarehouse(item);
+    else if (pickerTarget === 'movNom') {
+      if (item.ref !== movNomenclature?.ref) resetMovements();
+      setMovNomenclature(item);
+    } else if (pickerTarget === 'movWh') {
+      if (item.ref !== movWarehouse?.ref) resetMovements();
+      setMovWarehouse(item);
+    }
     setPickerTarget(null);
   };
 
   return (
-    <AccountScreenScaffold title="Склад 1С" tokens={tokens} scroll={false} contentUnderNav>
+    <AccountScreenScaffold title="Склад 1С" tokens={tokens} scroll={false} contentUnderNav={tab !== 'balances'}>
       <View style={styles.tabs}>
         <NativeTabPicker
           options={TAB_OPTIONS}
@@ -473,20 +507,12 @@ export function NativeWarehouse1CScreen() {
           period={movPeriod}
           onPickNomenclature={() => setPickerTarget('movNom')}
           onPickWarehouse={() => setPickerTarget('movWh')}
-          onClearNomenclature={() => {
-            setMovNomenclature(null);
-            // Without a nomenclature no movements can be loaded — the old
-            // rows must not linger and look like a valid result.
-            setMovItems([]);
-            setMovMeta(null);
-            setMovSearched(false);
-            setMovError('');
-            setMovLoading(false);
-            setMovRefreshing(false);
-            setMovLoadingMore(false);
+          onClearNomenclature={() => { resetMovements(); setMovNomenclature(null); }}
+          onClearWarehouse={() => { resetMovements(); setMovWarehouse(null); }}
+          onSelectPeriod={(period) => {
+            if (period !== movPeriod) resetMovements();
+            setMovPeriod(period);
           }}
-          onClearWarehouse={() => setMovWarehouse(null)}
-          onSelectPeriod={setMovPeriod}
           searched={movSearched}
           loading={movLoading}
           refreshing={movRefreshing}

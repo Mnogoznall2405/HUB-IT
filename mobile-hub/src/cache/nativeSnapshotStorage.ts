@@ -311,7 +311,9 @@ export function writeEncryptedNativeSnapshot(scope: string, userId: number, plai
   }).finally(done);
 }
 
-export function readEncryptedNativeSnapshot(scope: string, userId: number): Promise<string | null> {
+export function readEncryptedNativeSnapshot(
+  scope: string, userId: number, options: { throwOnFailure?: boolean } = {},
+): Promise<string | null> {
   const owner = normalizedUserId(userId);
   if (!owner || Platform.OS === 'web' || clearingUsers.has(owner)) return Promise.resolve(null);
   const done = trackWork(snapshotWorkName('read', scope));
@@ -358,6 +360,7 @@ export function readEncryptedNativeSnapshot(scope: string, userId: number): Prom
         } catch (backupError) { await report(backupError); }
       }
       // A transient bridge/key/read error is not evidence that either generation is corrupt.
+      if (options.throwOnFailure) throw error;
       return null;
     }
   }).finally(done);

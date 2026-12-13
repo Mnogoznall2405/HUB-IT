@@ -18,8 +18,15 @@ export type HubitAndroidConnectivityResult = {
   changedAtMs: number;
 };
 
+export type HubitUpdateWork = {
+  state: 'none' | 'queued' | 'running' | 'complete' | 'failed';
+  bytesWritten: number;
+};
+
 type HubitDeviceHealthNativeModule = {
   getHistoricalProcessExitInfoAsync(): Promise<HubitAndroidProcessExitResult>;
+  getUpdateWorkAsync?(version: string, sha256: string, bytes: number): Promise<HubitUpdateWork>;
+  startUpdateWorkAsync?(version: string, sha256: string, bytes: number): Promise<HubitUpdateWork>;
   getConnectivityAsync(): Promise<HubitAndroidConnectivityResult>;
   isIgnoringBatteryOptimizationsAsync(): Promise<boolean>;
   openBatteryOptimizationSettingsAsync(): Promise<boolean>;

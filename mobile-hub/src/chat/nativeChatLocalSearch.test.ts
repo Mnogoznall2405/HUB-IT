@@ -41,4 +41,14 @@ describe('nativeChatLocalSearch', () => {
     ];
     expect(filterMessagesByLocalQuery(messages, 'понедельник').map((item) => item.id)).toEqual(['1']);
   });
+
+  it('updates the participant and preview search when a conversation is replaced under the same id', () => {
+    const group = { id: 'team', members: [{ user: anna.direct_peer!, member_role: 'member' }], last_message_preview: 'План проекта' };
+    const renamed = { ...group, members: [{ user: boris.direct_peer!, member_role: 'member' }], last_message_preview: 'Новый отчёт' };
+    expect(filterConversationsByLocalQuery([group], 'АННА   Иванова')).toEqual([group]);
+    expect(filterConversationsByLocalQuery([renamed], 'Анна')).toEqual([]);
+    expect(filterConversationsByLocalQuery([renamed], 'План')).toEqual([]);
+    expect(filterConversationsByLocalQuery([renamed], 'петров')).toEqual([renamed]);
+    expect(filterConversationsByLocalQuery([renamed], 'ОТЧЁТ')).toEqual([renamed]);
+  });
 });

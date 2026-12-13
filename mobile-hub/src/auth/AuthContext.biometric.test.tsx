@@ -588,6 +588,9 @@ describe('AuthProvider biometric unlock', () => {
     }));
     expect(view.getByTestId('offline-mode').props.children).toBe('offline');
 
+    // Wi-Fi returning must not clear the latched offline state on its own:
+    // only a validated session probe may bring the app back online.
+    jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
     await act(async () => emitConnectivity({
       available: true,
       online: true,
@@ -596,7 +599,8 @@ describe('AuthProvider biometric unlock', () => {
       metered: false,
       changedAtMs: 4,
     }));
-    expect(view.getByTestId('offline-mode').props.children).toBe('online');
+    await waitFor(() => expect(view.getByTestId('offline-mode').props.children).toBe('online'));
+    expect(authApi.fetchMe).toHaveBeenCalled();
   });
 
   it('rejects a cached identity when the server definitively rejects the session', async () => {

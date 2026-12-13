@@ -6,16 +6,20 @@
 
 import { normalizeText, type AddressBookEntry } from './addressBookFormat';
 
-export const SEARCH_INDEX_CHUNK_SIZE = 300;
+export const SEARCH_INDEX_CHUNK_SIZE = 100;
+const INDEX_SLICE_MS = 4;
+const MAX_SLICE_ROWS = 1000;
 
 // Same normalization as the previous per-query filter — the oracle in
 // `addressBookSearchIndex.test.ts` keeps the original implementation verbatim
 // and asserts identical results.
 export function normalizeAddressBookSearch(value: unknown): string {
   return String(value || '')
-    .toLocaleLowerCase('ru-RU')
+    // Russian uses the default Unicode case mapping. Avoid resolving a
+    // locale for every employee when opening a cold snapshot.
+    .toLowerCase()
     .replace(/ё/g, 'е')
-    .replace(/[^a-zа-я0-9]+/gi, ' ')
+    .replace(/[^a-zа-я0-9]+/g, ' ')
     .trim();
 }
 
@@ -47,22 +51,47 @@ export type AddressBookSearchIndex = {
   byCode: Map<string, number>;
 };
 
+// The in-memory directory reuses its immutable array until a new snapshot replaces it.
+// Share even an in-progress build without retaining the directory after logout.
+const builds = new WeakMap<AddressBookEntry[], Promise<AddressBookSearchIndex>>();
+const lastMatches = new WeakMap<AddressBookSearchIndex, { query: string; rows: number[] }>();
+
+export function getAddressBookSearchIndex(items: AddressBookEntry[]): Promise<AddressBookSearchIndex> {
+  const existing = builds.get(items);
+  if (existing) return existing;
+  const build = buildAddressBookSearchIndex(items).catch(error => {
+    builds.delete(items);
+    throw error;
+  });
+  builds.set(items, build);
+  return build;
+}
+
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 export async function buildAddressBookSearchIndex(
   items: AddressBookEntry[],
-  chunkSize = SEARCH_INDEX_CHUNK_SIZE,
+  chunkSize?: number,
 ): Promise<AddressBookSearchIndex> {
   const haystacks = new Array<string>(items.length);
   const byCode = new Map<string, number>();
-  const chunk = Math.max(1, chunkSize);
+  // Fixed timers for every 300 entries slow down fast devices and can still
+  // leave a slow device busy for an entire frame. Check the budget in batches.
+  const batch = chunkSize == null ? SEARCH_INDEX_CHUNK_SIZE : Math.max(1, chunkSize);
+  let started = performance.now();
+  let first = 0;
   for (let index = 0; index < items.length; index += 1) {
     haystacks[index] = buildEntryHaystack(items[index]);
     const code = normalizeText(items[index]?.employee_code);
     if (code) byCode.set(code, index);
-    if ((index + 1) % chunk === 0) await yieldToEventLoop();
+    if ((index + 1) % batch === 0 && index + 1 < items.length
+      && (chunkSize != null || index + 1 - first >= MAX_SLICE_ROWS || performance.now() - started >= INDEX_SLICE_MS)) {
+      await yieldToEventLoop();
+      first = index + 1;
+      started = performance.now();
+    }
   }
   return { items, haystacks, byCode };
 }
@@ -84,14 +113,21 @@ export function searchAddressBookIndex(
   query: string,
   indices?: readonly number[],
 ): AddressBookEntry[] {
-  const tokens = normalizeAddressBookSearch(query).split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) {
+  const normalized = normalizeAddressBookSearch(query);
+  if (!normalized) {
+    if (!indices) lastMatches.delete(index);
     return indices ? indices.map((row) => index.items[row]) : index.items;
   }
-  const count = indices ? indices.length : index.haystacks.length;
+  // Appending to a normalized AND query can only remove matches. Never narrow
+  // favorites or recents from a different mode's results.
+  const previous = indices ? undefined : lastMatches.get(index);
+  const candidates = previous && normalized.startsWith(previous.query) ? previous.rows : indices;
+  const tokens = normalized.split(' ');
+  const count = candidates ? candidates.length : index.haystacks.length;
+  const rows: number[] = [];
   const out: AddressBookEntry[] = [];
   for (let row = 0; row < count; row += 1) {
-    const itemIndex = indices ? indices[row] : row;
+    const itemIndex = candidates ? candidates[row] : row;
     const haystack = index.haystacks[itemIndex];
     let matched = true;
     for (const token of tokens) {
@@ -100,7 +136,11 @@ export function searchAddressBookIndex(
         break;
       }
     }
-    if (matched) out.push(index.items[itemIndex]);
+    if (matched) {
+      out.push(index.items[itemIndex]);
+      if (!indices) rows.push(itemIndex);
+    }
   }
+  if (!indices) lastMatches.set(index, { query: normalized, rows });
   return out;
 }

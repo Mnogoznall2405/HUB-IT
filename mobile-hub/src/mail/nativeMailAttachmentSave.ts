@@ -32,22 +32,27 @@ function isDirectoryPickerCancellation(error: unknown): boolean {
   return message.includes('picker was cancelled') || message.includes('picker was canceled');
 }
 
+function emptyCancelledResult(): NativeMailAttachmentSaveResult {
+  return { cancelled: true, directoryName: '', saved: [], failed: [] };
+}
+
 export async function saveNativeMailAttachmentsToDirectory(
   messageId: string,
   mailboxId: string,
   attachments: MailAttachment[],
+  signal?: AbortSignal,
 ): Promise<NativeMailAttachmentSaveResult> {
   const downloadable = attachments.filter((attachment) => attachment.downloadable !== false);
   if (!downloadable.length) throw new Error('В письме нет вложений, доступных для сохранения');
+  if (signal?.aborted) return emptyCancelledResult();
   let directory: Directory;
   try {
     directory = await Directory.pickDirectoryAsync();
   } catch (error) {
-    if (isDirectoryPickerCancellation(error)) {
-      return { cancelled: true, directoryName: '', saved: [], failed: [] };
-    }
+    if (signal?.aborted || isDirectoryPickerCancellation(error)) return emptyCancelledResult();
     throw error;
   }
+  if (signal?.aborted) return emptyCancelledResult();
 
   const usedNames = new Set(directory.list().map((entry) => entry.name.toLocaleLowerCase()));
   const result: NativeMailAttachmentSaveResult = {
@@ -57,15 +62,18 @@ export async function saveNativeMailAttachmentsToDirectory(
     failed: [],
   };
   for (const attachment of downloadable) {
+    if (signal?.aborted) return { ...result, cancelled: true };
     const name = uniqueFileName(attachment.name, usedNames);
     let destination: ReturnType<Directory['createFile']> | null = null;
     try {
-      const source = await downloadMailAttachment(messageId, mailboxId, attachment);
+      const source = await downloadMailAttachment(messageId, mailboxId, attachment, { signal });
+      if (signal?.aborted) return { ...result, cancelled: true };
       destination = directory.createFile(name, resolveNativeMailAttachmentMimeType(attachment, source.type));
       await source.copy(destination, { overwrite: true });
       result.saved.push(name);
     } catch (error) {
       if (destination?.exists) destination.delete();
+      if (signal?.aborted) return { ...result, cancelled: true };
       result.failed.push({
         name,
         reason: String(error instanceof Error ? error.message : error || 'Неизвестная ошибка'),

@@ -159,6 +159,58 @@ beforeEach(() => {
   api.listChatFolders.mockResolvedValue({ items: [], conversation_ids_by_folder: {}, folder_unread_counts: {} });
 });
 
+it('shows cached conversations with a non-blocking notice when the first page fails', async () => {
+  readSnapshot.mockResolvedValue({ savedAt: Date.now(), data: page });
+  api.getConversationPage.mockRejectedValue(new Error('network down'));
+  const view = await render(<NativeChatInboxScreen />);
+
+  expect(await view.findByText('Chat one')).toBeTruthy();
+  expect(await view.findByText('Нет подключения. Показаны сохранённые диалоги.')).toBeTruthy();
+  expect(view.queryByText('Не удалось открыть чат')).toBeNull();
+});
+
+it('searches only saved conversations offline and restores them when cleared', async () => {
+  mockAuth.offlineMode = true;
+  readSnapshot.mockResolvedValue({ savedAt: Date.now(), data: page });
+  const view = await render(<NativeChatInboxScreen />);
+  expect(await view.findByText('Chat one')).toBeTruthy();
+
+  await fireEvent.changeText(view.getByPlaceholderText('Поиск диалогов и сообщений'), 'one');
+  expect(view.getByText('Chat one')).toBeTruthy();
+  expect(view.queryByText('Chat two')).toBeNull();
+  expect(view.getByText('Поиск по сохранённым диалогам')).toBeTruthy();
+
+  await fireEvent.press(view.getByLabelText('Очистить поиск'));
+  expect(view.getByText('Chat one')).toBeTruthy();
+  expect(view.getByText('Chat two')).toBeTruthy();
+  expect(api.searchMessagesGlobal).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('clears a scoped online search error with existing items: %s', async (hasItems) => {
+  if (!hasItems) api.getConversationPage.mockResolvedValue({ ...page, items: [] });
+  const view = await render(<NativeChatInboxScreen />);
+  if (hasItems) {
+    expect(await view.findByText('Chat one')).toBeTruthy();
+  } else {
+    expect(await view.findByText('Диалогов пока нет')).toBeTruthy();
+  }
+  api.listAllConversations.mockRejectedValue(new Error());
+  api.searchMessagesGlobal.mockResolvedValue([]);
+
+  await fireEvent.changeText(view.getByPlaceholderText('Поиск диалогов и сообщений'), 'nothing-matches');
+  expect(await view.findByText('Не удалось найти диалоги', {}, { timeout: 2500 })).toBeTruthy();
+  expect(view.queryByText('По заданным условиям диалогов нет')).toBeNull();
+
+  await fireEvent.press(view.getByLabelText('Очистить поиск'));
+  await waitFor(() => expect(view.queryByText('Не удалось найти диалоги')).toBeNull());
+  if (hasItems) {
+    expect(view.getByText('Chat one')).toBeTruthy();
+    expect(view.getByText('Chat two')).toBeTruthy();
+  } else {
+    expect(view.getByText('Диалогов пока нет')).toBeTruthy();
+  }
+});
+
 function emit(event: string, payload: unknown) {
   const registration = jest.mocked(chatSocket.on).mock.calls.find(([name]) => name === event);
   if (!registration) throw new Error(`Missing subscription ${event}`);

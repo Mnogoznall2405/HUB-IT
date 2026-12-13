@@ -1,4 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import type { ReactElement, ReactNode } from 'react';
 import { AxiosError } from 'axios';
 import { Alert } from 'react-native';
 import {
@@ -13,6 +14,11 @@ import {
   type EquipmentPhoto,
 } from '../../api/databaseApi';
 import { downloadEquipmentPhoto, invalidateEquipmentPhotoCache } from '../../database/nativeDatabaseFiles';
+import {
+  EquipmentPhotoQueueContext,
+  useEquipmentPhotoQueueState,
+} from '../../database/EquipmentPhotoQueue';
+import { persistPendingPhoto } from '../../database/pendingPhotoStore';
 import { rotateLocalPhoto } from '../../database/photoRotate';
 import { pickNativeAttachments } from '../../files/nativeFilePicker';
 import { NativeEquipmentPhotosSection } from './NativeEquipmentPhotosSection';
@@ -26,6 +32,19 @@ jest.mock('../../api/databaseApi', () => ({
   rotateEquipmentPhoto: jest.fn(),
   updateEquipmentPhotoRejectReason: jest.fn(),
   unverifyEquipmentPhoto: jest.fn(),
+  getEquipment: jest.fn(),
+}));
+
+// Дисковая очередь — с «удачной» копией: uri копии отличается от оригинала,
+// чтобы тесты видели, что на сервер идёт именно проверенная копия.
+jest.mock('../../database/pendingPhotoStore', () => ({
+  loadPendingPhotos: jest.fn(async () => []),
+  persistPendingPhoto: jest.fn(async (entry: { id: string; file: { uri: string; name: string; mimeType: string } }) => ({
+    ...entry,
+    file: { ...entry.file, uri: `file:///durable/${entry.file.name}` },
+  })),
+  removePendingPhoto: jest.fn(async () => undefined),
+  bindPendingPhotoItem: jest.fn(async () => undefined),
 }));
 
 jest.mock('../../database/nativeDatabaseFiles', () => ({
@@ -71,6 +90,28 @@ const tokens = {
   iconMuted: '#aaa',
 } as never;
 
+// Секция работает через настоящую корневую очередь: подменяется только сама
+// отправка, сохранение на диск и счётчики — боевые.
+function QueueHarness({
+  owner, offline, upload, children,
+}: {
+  owner: number; offline: boolean; upload: jest.Mock; children: ReactNode;
+}) {
+  const queue = useEquipmentPhotoQueueState(owner, offline, upload as never);
+  return <EquipmentPhotoQueueContext.Provider value={queue}>{children}</EquipmentPhotoQueueContext.Provider>;
+}
+
+function renderWithQueue(
+  ui: ReactElement,
+  { upload, offline = false, owner = 15 }: { upload: jest.Mock; offline?: boolean; owner?: number },
+) {
+  return render(
+    <QueueHarness owner={owner} offline={offline} upload={upload}>
+      {ui}
+    </QueueHarness>,
+  );
+}
+
 function photo(fileNo: number, name = `p${fileNo}.jpg`): EquipmentPhoto {
   return {
     file_no: fileNo,
@@ -108,7 +149,7 @@ describe('NativeEquipmentPhotosSection', () => {
     await waitFor(() => expect(view.getByText('offline')).toBeTruthy());
   });
 
-  it('picks an image from the gallery and uploads it', async () => {
+  it('picks an image from the gallery and uploads it through the durable queue', async () => {
     mockedPick.mockResolvedValue([{
       uri: 'file:///picked/one.jpg',
       name: 'one.jpg',
@@ -116,19 +157,45 @@ describe('NativeEquipmentPhotosSection', () => {
       size: 1024,
       source: 'gallery',
     }]);
-    mockedUpload.mockResolvedValue(99);
-    const view = await render(<NativeEquipmentPhotosSection itemId={7} databaseId="main" canWrite tokens={tokens} />);
+    const upload = jest.fn(async () => 99);
+    const view = await renderWithQueue(
+      <NativeEquipmentPhotosSection itemId={7} invNo="A-1" databaseId="main" canWrite tokens={tokens} />,
+      { upload },
+    );
     await waitFor(() => expect(view.getByText('Фотографий: 2')).toBeTruthy());
 
     await act(async () => { fireEvent.press(view.getByTestId('native-equipment-photos-add')); });
     await act(async () => { fireEvent.press(view.getByTestId('native-equipment-photo-source-gallery')); });
-    await waitFor(() => expect(mockedUpload).toHaveBeenCalledWith(
+    // На сервер идёт проверенная копия со стабильным ключом: повтор не создаст дубль.
+    await waitFor(() => expect(upload).toHaveBeenCalledWith(
       7,
-      expect.objectContaining({ uri: 'file:///picked/one.jpg' }),
+      expect.objectContaining({ uri: 'file:///durable/one.jpg', name: 'one.jpg', uploadKey: expect.any(String) }),
       'main',
+      expect.objectContaining({ signal: expect.anything() }),
     ));
     expect(mockedPick).toHaveBeenCalledWith('gallery');
-    expect(mockedList).toHaveBeenCalledTimes(2);
+    expect(persistPendingPhoto).toHaveBeenCalledWith(expect.objectContaining({ itemId: 7, invNo: 'A-1' }));
+    // Ушедшее фото перечитывает список.
+    await waitFor(() => expect(mockedList).toHaveBeenCalledTimes(2));
+  });
+
+  it('offline gallery shot is saved on device without a single request and waits for the network', async () => {
+    mockedPick.mockResolvedValue([{
+      uri: 'file:///picked/off.jpg', name: 'off.jpg', mimeType: 'image/jpeg', size: 1024, source: 'gallery',
+    }]);
+    const upload = jest.fn(async () => 99);
+    const view = await renderWithQueue(
+      <NativeEquipmentPhotosSection itemId={7} invNo="A-1" databaseId="main" canWrite offline tokens={tokens} />,
+      { upload, offline: true },
+    );
+
+    await act(async () => { fireEvent.press(view.getByTestId('native-equipment-photos-add')); });
+    await act(async () => { fireEvent.press(view.getByTestId('native-equipment-photo-source-gallery')); });
+    await waitFor(() => expect(view.getByText(/Ждут сети: 1/)).toBeTruthy());
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    expect(upload).not.toHaveBeenCalled();
+    expect(mockedList).not.toHaveBeenCalled();
+    expect(persistPendingPhoto).toHaveBeenCalledWith(expect.objectContaining({ itemId: 7, invNo: 'A-1' }));
   });
 
   it('keeps the shots that did not go through on a dropped link and resumes them on retry', async () => {
@@ -136,24 +203,31 @@ describe('NativeEquipmentPhotosSection', () => {
       { uri: 'file:///picked/one.jpg', name: 'one.jpg', mimeType: 'image/jpeg', size: 1024, source: 'gallery' },
       { uri: 'file:///picked/two.jpg', name: 'two.jpg', mimeType: 'image/jpeg', size: 1024, source: 'gallery' },
     ]);
-    mockedUpload
+    const upload = jest.fn()
       .mockResolvedValueOnce(98)
       .mockRejectedValueOnce(new Error('Network Error'))
       .mockResolvedValueOnce(99);
-    const view = await render(<NativeEquipmentPhotosSection itemId={7} databaseId="main" canWrite tokens={tokens} />);
+    const view = await renderWithQueue(
+      <NativeEquipmentPhotosSection itemId={7} invNo="A-1" databaseId="main" canWrite tokens={tokens} />,
+      { upload: upload as unknown as jest.Mock },
+    );
     await waitFor(() => expect(view.getByText('Фотографий: 2')).toBeTruthy());
 
     await act(async () => { fireEvent.press(view.getByTestId('native-equipment-photos-add')); });
     await act(async () => { fireEvent.press(view.getByTestId('native-equipment-photo-source-gallery')); });
 
-    // The first shot is saved; only the second one is offered again.
-    await waitFor(() => expect(view.getByLabelText('Повторить загрузку фото')).toBeTruthy());
-    expect(view.getByText(/Повторить загрузку \(1\)/)).toBeTruthy();
+    // Первый ушёл; второй ждёт явного «Повторить» и не теряется.
+    await waitFor(() => expect(view.getByTestId('native-equipment-photos-queue-retry')).toBeTruthy());
 
-    await act(async () => { fireEvent.press(view.getByLabelText('Повторить загрузку фото')); });
-    await waitFor(() => expect(mockedUpload).toHaveBeenCalledTimes(3));
-    expect(mockedUpload).toHaveBeenLastCalledWith(7, expect.objectContaining({ uri: 'file:///picked/two.jpg' }), 'main');
-    await waitFor(() => expect(view.queryByLabelText('Повторить загрузку фото')).toBeNull());
+    await act(async () => { fireEvent.press(view.getByTestId('native-equipment-photos-queue-retry')); });
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(3));
+    expect(upload).toHaveBeenLastCalledWith(
+      7,
+      expect.objectContaining({ name: 'two.jpg', uploadKey: expect.any(String) }),
+      'main',
+      expect.anything(),
+    );
+    await waitFor(() => expect(view.queryByTestId('native-equipment-photos-queue-retry')).toBeNull());
   });
 
   it('rejects an oversized picked file before upload', async () => {
@@ -321,23 +395,29 @@ describe('NativeEquipmentPhotosSection', () => {
     }]);
     mockedRotateLocal.mockResolvedValue({ uri: 'file:///cam/shot-turned.jpg' });
     mockedUpload.mockResolvedValue(99);
-    const view = await render(<NativeEquipmentPhotosSection itemId={7} databaseId="main" canWrite tokens={tokens} />);
+    const upload = jest.fn(async () => 99);
+    const view = await renderWithQueue(
+      <NativeEquipmentPhotosSection itemId={7} invNo="A-1" databaseId="main" canWrite tokens={tokens} />,
+      { upload },
+    );
     await waitFor(() => expect(view.getByText('Фотографий: 2')).toBeTruthy());
 
     await act(async () => { fireEvent.press(view.getByTestId('native-equipment-photos-add')); });
     await act(async () => { fireEvent.press(view.getByTestId('native-equipment-photo-source-camera')); });
     // Снимок сначала на экране, на сервер ещё ничего не ушло.
     await waitFor(() => expect(view.getByTestId('native-photo-rotate-confirm')).toBeTruthy());
-    expect(mockedUpload).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
 
     await act(async () => { fireEvent.press(view.getByTestId('native-photo-rotate-right')); });
     await waitFor(() => expect(mockedRotateLocal).toHaveBeenCalledWith('file:///cam/shot.jpg', 90));
     await act(async () => { fireEvent.press(view.getByTestId('native-photo-rotate-confirm')); });
 
-    await waitFor(() => expect(mockedUpload).toHaveBeenCalledWith(
+    // Повёрнутый файл уходит в очередь; сервер получает его дисковую копию jpeg.
+    await waitFor(() => expect(upload).toHaveBeenCalledWith(
       7,
-      expect.objectContaining({ uri: 'file:///cam/shot-turned.jpg', mimeType: 'image/jpeg' }),
+      expect.objectContaining({ mimeType: 'image/jpeg', name: 'shot.jpg', uploadKey: expect.any(String) }),
       'main',
+      expect.anything(),
     ));
   });
 
@@ -409,4 +489,64 @@ describe('NativeEquipmentPhotosSection', () => {
     expect(view.queryByTestId('native-equipment-photos-add')).toBeNull();
     expect(mockedList).not.toHaveBeenCalled();
   });
+
+  it('closes the server preview on the offline edge and never reopens it stale', async () => {
+    const view = await render(<NativeEquipmentPhotosSection itemId={9} tokens={tokens} />);
+    await waitFor(() => expect(view.getByText('Фотографий: 2')).toBeTruthy());
+
+    // Онлайн просмотр открывается и скачивает полный кадр.
+    await act(async () => { fireEvent.press(view.getByLabelText('Открыть фото p12.jpg')); });
+    await waitFor(() => expect(mockedDownload).toHaveBeenCalledWith(
+      9, 12, expect.objectContaining({ thumb: false }),
+    ));
+    expect(view.queryByTestId('native-equipment-photo-preview-close')).toBeTruthy();
+
+    const downloadsBefore = mockedDownload.mock.calls.length;
+    const listsBefore = mockedList.mock.calls.length;
+
+    // Уход в офлайн: серверный просмотр закрывается, новых загрузок и запросов списка нет.
+    await view.rerender(<NativeEquipmentPhotosSection itemId={9} offline tokens={tokens} />);
+    expect(view.queryByTestId('native-equipment-photo-preview-close')).toBeNull();
+    expect(mockedDownload.mock.calls.length).toBe(downloadsBefore);
+    expect(mockedList.mock.calls.length).toBe(listsBefore);
+
+    // Даже явное обновление офлайн не запускает ни список, ни скачивания.
+    await view.rerender(<NativeEquipmentPhotosSection itemId={9} offline reloadKey={1} tokens={tokens} />);
+    expect(mockedList.mock.calls.length).toBe(listsBefore);
+    expect(mockedDownload.mock.calls.length).toBe(downloadsBefore);
+
+    // Переподключение не воскрешает устаревший удалённый просмотр.
+    await view.rerender(<NativeEquipmentPhotosSection itemId={9} tokens={tokens} />);
+    await waitFor(() => expect(view.getByText('Фотографий: 2')).toBeTruthy());
+    expect(view.queryByTestId('native-equipment-photo-preview-close')).toBeNull();
+    const fullDownloads = mockedDownload.mock.calls.filter(
+      (call) => (call[2] as { thumb?: boolean }).thumb === false,
+    );
+    expect(fullDownloads).toHaveLength(1);
+  });
+
+  it('ignores a late list response that lands after the offline edge', async () => {
+    let resolveLate: ((value: EquipmentPhoto[]) => void) | undefined;
+    mockedList.mockImplementationOnce(() => new Promise((resolve) => { resolveLate = resolve; }));
+    const view = await render(<NativeEquipmentPhotosSection itemId={9} tokens={tokens} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(resolveLate).toBeDefined();
+
+    // Сеть пропадает до ответа; устаревший запрос обесценен на переходе.
+    await view.rerender(<NativeEquipmentPhotosSection itemId={9} offline tokens={tokens} />);
+    await act(async () => { resolveLate?.([photo(77)]); });
+
+    // Возврат в онлайн: устаревшие строки не применяются и не тянут превью,
+    // пока не завершился свежий запрос списка.
+    let resolveFresh: ((value: EquipmentPhoto[]) => void) | undefined;
+    mockedList.mockImplementationOnce(() => new Promise((resolve) => { resolveFresh = resolve; }));
+    await view.rerender(<NativeEquipmentPhotosSection itemId={9} tokens={tokens} />);
+    expect(mockedDownload).not.toHaveBeenCalled();
+    expect(view.queryByLabelText('Открыть фото p77.jpg')).toBeNull();
+
+    await act(async () => { resolveFresh?.([photo(11), photo(12)]); });
+    await waitFor(() => expect(view.getByText('Фотографий: 2')).toBeTruthy());
+    expect(view.queryByLabelText('Открыть фото p77.jpg')).toBeNull();
+  });
+
 });

@@ -103,17 +103,23 @@ export async function uploadPhotoResumable(
   // Ключ не зависит от пути к файлу: копия снимка на диске после перезапуска — тот же снимок.
   const fileKey = file.uploadKey || file.uri;
   const cacheKey = `${itemId}|${fileKey}`;
-  let prepared = preparedCache.get(cacheKey);
+  // Снимки очереди (uploadKey) не кэшируем: подготовленная копия живёт в cache и
+  // система может вычистить её между повторами, а запись останется — загрузка уйдёт в пустоту.
+  // Для keyed каждый раз готовим заново из долговечной копии очереди.
+  let prepared = file.uploadKey ? undefined : preparedCache.get(cacheKey);
   if (!prepared) {
     prepared = await deps.prepare(file);
-    preparedCache.set(cacheKey, prepared);
+    if (!file.uploadKey) preparedCache.set(cacheKey, prepared);
   }
   const size = prepared.size || localFileSize(prepared.uri);
   if (!size) throw new PermanentUploadError('Файл фотографии пуст или недоступен');
 
+  const keyed = Boolean(file.uploadKey);
   const baseId = await deps.makeClientId(`${itemId}|${databaseId || ''}|${fileKey}`);
   let state: PhotoUploadState | null = null;
   // Идентификатор занят файлом другого содержимого (409): берём следующую ревизию.
+  // Исключение — снимок из очереди: у него стабильный ключ, и новый client_id
+  // превратил бы повторную отправку того же снимка в дубль. Конфликт окончательный.
   for (let revision = 0; revision < 4 && !state; revision += 1) {
     const clientId = revision ? `${baseId}-r${revision}` : baseId;
     try {
@@ -126,11 +132,20 @@ export async function uploadPhotoResumable(
     } catch (error) {
       // Сервер без докачки (старая версия): вызывающий код отправит файл целиком.
       if ([404, 405].includes(httpStatus(error))) throw new LegacyUploadRequired('resumable upload is not supported');
+      if (keyed && httpStatus(error) === 409) {
+        // keyed-снимки в кэше подготовки не хранятся — чистить нечего.
+        throw new PermanentUploadError('Загрузка конфликтует на сервере. Проверьте карточку и повторите.');
+      }
       if (httpStatus(error) !== 409 || revision === 3) throw error;
     }
   }
   if (!state) throw new Error('Не удалось открыть загрузку фото');
   const session = state;
+  // Адресная загрузка: сессия обязана относиться к той же технике, иначе снимок
+  // ляжет не на ту карточку.
+  if (keyed && Number(session.item_id) !== Number(itemId)) {
+    throw new PermanentUploadError('Сервер привязал загрузку к другой технике. Проверьте карточку.');
+  }
   if (session.status === 'complete' && session.file_no) {
     preparedCache.delete(cacheKey);
     return Number(session.file_no);
@@ -150,7 +165,19 @@ export async function uploadPhotoResumable(
     onProgress?.(sent, size);
   }
 
-  const done = await withRetry(() => deps.complete(session.upload_id, signal), deps, signal);
+  let done: { file_no: number; item_id: number; file_name: string };
+  try {
+    done = await withRetry(() => deps.complete(session.upload_id, signal), deps, signal);
+  } catch (error) {
+    // Подготовленная копия могла быть вытеснена ОС: ключевой повтор обязан
+    // подготовить файл заново, а не читать умерший временный путь.
+    if (keyed) preparedCache.delete(cacheKey);
+    throw error;
+  }
+  if (keyed && Number(done.item_id) !== Number(itemId)) {
+    preparedCache.delete(cacheKey);
+    throw new PermanentUploadError('Сервер привязал загрузку к другой технике. Проверьте карточку.');
+  }
   preparedCache.delete(cacheKey);
   return Number(done.file_no) || 0;
 }

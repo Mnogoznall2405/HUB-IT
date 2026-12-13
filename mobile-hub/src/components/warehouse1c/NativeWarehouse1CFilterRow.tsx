@@ -69,12 +69,13 @@ export function NativeWarehouse1CActiveChip({
   onClear: () => void;
   testID?: string;
 }) {
+  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   return (
     <View
       testID={testID}
       style={[styles.activeChip, { backgroundColor: tokens.selected, borderColor: tokens.selectedBorder }]}
     >
-      <Text numberOfLines={1} style={[styles.activeChipText, { color: tokens.primary }]}>
+      <Text numberOfLines={1} style={[styles.activeChipText, { color: accent }]}>
         <Text style={styles.activeChipLabel}>{label}: </Text>
         {value}
       </Text>
@@ -85,7 +86,7 @@ export function NativeWarehouse1CActiveChip({
         hitSlop={8}
         style={styles.activeChipClear}
       >
-        <MaterialCommunityIcons name="close" size={15} color={tokens.primary} />
+        <MaterialCommunityIcons name="close" size={15} color={accent} />
       </Pressable>
     </View>
   );

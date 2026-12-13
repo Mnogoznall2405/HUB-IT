@@ -47,6 +47,27 @@ it('preserves last good state after a failed storage write', async () => {
   expect(await session.read()).toEqual({ title: 'saved' });
 });
 
+it('does not resurrect a submitted form when another open editor flushes late', async () => {
+  const editor = createNativeFormDraftSession(1, 'chat-new-group');
+  await editor.write({ title: 'Pending' });
+  const second = createNativeFormDraftSession(1, 'chat-new-group');
+  await second.read();
+  await editor.clear();
+  await expect(second.write({ title: 'Late' })).rejects.toThrow('другом окне');
+  expect(await createNativeFormDraftSession(1, 'chat-new-group').read()).toBeNull();
+});
+
+it('protects a replacement draft from a delayed confirmation for the previous one', async () => {
+  const submitting = createNativeFormDraftSession(1, 'chat-new-group');
+  await submitting.write({ title: 'First' });
+  const replacement = createNativeFormDraftSession(1, 'chat-new-group');
+  await replacement.read();
+  await replacement.clear({ keepOpen: true });
+  await replacement.write({ title: 'Second' });
+  await expect(submitting.clear()).rejects.toThrow('обновлён');
+  expect(await replacement.read()).toEqual({ title: 'Second' });
+});
+
 it('invalidates queued saves on logout and removes durable data', async () => {
   const session = createNativeFormDraftSession(1, 'task-create'); await session.write({ title: 'old' });
   const pending = session.write({ title: 'late' });

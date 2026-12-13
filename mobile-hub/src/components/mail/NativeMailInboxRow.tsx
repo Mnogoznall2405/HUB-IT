@@ -1,6 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { memo } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { MailConversationPreview, MailMessagePreview } from '../../api/mailApi';
 import { mailCorrespondent, mailDateLabel, mailPersonDisplay, mailSubject, type NativeMailSwipeAction, type NativeMailSwipeSetting } from '../../mail/nativeMailModel';
 import type { FluentTokens } from '../../theme/fluentTokens';
@@ -29,6 +29,57 @@ type MessageRowProps = {
   onAction: (item: MailMessagePreview, action: Exclude<NativeMailSwipeAction, null>) => void | Promise<void>;
 };
 
+function MailRowHeading({
+  sender,
+  date,
+  unread,
+  tokens,
+  count,
+}: {
+  sender: string;
+  date: string;
+  unread: boolean;
+  tokens: FluentTokens;
+  count?: number;
+}) {
+  const { width, fontScale } = useWindowDimensions();
+  const stacked = width / fontScale < 340 || (date.length > 10 && width / fontScale < 420);
+  const countBadge = count && count > 1 ? (
+    <View style={[styles.countBadge, { backgroundColor: unread ? tokens.accentSoft : tokens.panelInset }]}>
+      <Text style={[styles.count, { color: unread ? tokens.primary : tokens.textSecondary }]}>{count}</Text>
+    </View>
+  ) : null;
+  const dateText = (
+    <Text numberOfLines={stacked ? undefined : 1} style={[styles.date, { color: unread ? tokens.primary : tokens.textSecondary }]}>{date}</Text>
+  );
+  const senderText = (
+    <View style={[styles.senderLine, stacked && { flex: 0, alignSelf: 'stretch' }]}>
+      {unread ? <View accessibilityLabel="Непрочитанное" style={[styles.unreadDot, { backgroundColor: tokens.primary }]} /> : null}
+      <Text numberOfLines={stacked ? 2 : 1} maxFontSizeMultiplier={2} style={[styles.sender, { color: tokens.textPrimary, fontWeight: unread ? '700' : '600' }]}>{sender}</Text>
+    </View>
+  );
+  if (stacked) {
+    return (
+      <View style={styles.headingStacked}>
+        {senderText}
+        <View style={[styles.dateRow, { flexWrap: 'wrap', justifyContent: 'flex-start' }]}>
+          {countBadge}
+          {dateText}
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.topLine}>
+      {senderText}
+      <View style={styles.dateRow}>
+        {countBadge}
+        {dateText}
+      </View>
+    </View>
+  );
+}
+
 export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow({
   item,
   selected,
@@ -54,7 +105,9 @@ export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow
   const sender = correspondent.label;
   const subject = mailSubject(item);
   const unread = item.is_read === false;
+  const date = mailDateLabel(item.received_at);
   const activate = () => selectionMode ? onToggleSelected(item.id) : onOpen(item);
+  const actionsUnavailable = busy || selectionMode || actionsDisabled;
   return (
     <NativeMailSwipeRow
       isRead={!unread}
@@ -67,81 +120,80 @@ export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow
       tokens={tokens}
       onAction={(action) => onAction(item, action)}
     >
-      <Pressable
-        testID={`native-mail-message-${item.id}`}
-        onPress={activate}
-        onLongPress={() => onToggleSelected(item.id)}
-        delayLongPress={350}
-        accessibilityRole="button"
-        disabled={busy}
-        accessibilityState={{ selected, busy }}
-        accessibilityLabel={`${unread ? 'Непрочитанное. ' : ''}${item.importance === 'high' ? 'Важное письмо. ' : ''}${sender}. ${subject}. ${mailDateLabel(item.received_at)}`}
-        accessibilityHint={selectionMode ? 'Нажмите, чтобы изменить выбор' : 'Удерживайте, чтобы выбрать письмо'}
-        accessibilityActions={[
-          { name: 'longpress', label: selected ? 'Снять выбор письма' : 'Выбрать письмо' },
-          { name: 'toggleRead', label: unread ? 'Отметить прочитанным' : 'Отметить непрочитанным' },
-          ...(canArchive ? [{ name: 'archive', label: 'Переместить в архив' }] : []),
-          ...(canDelete ? [{ name: 'delete', label: 'Удалить письмо' }] : []),
-          ...(canDeleteForever ? [{ name: 'delete-forever', label: 'Удалить навсегда' }] : []),
-        ]}
-        onAccessibilityAction={(event) => {
-          if (event.nativeEvent.actionName === 'longpress') onToggleSelected(item.id);
-          if (actionsDisabled || selectionMode) return;
-          if (event.nativeEvent.actionName === 'toggleRead') onAction(item, 'toggle-read');
-          if (event.nativeEvent.actionName === 'archive') onAction(item, 'archive');
-          if (event.nativeEvent.actionName === 'delete') onAction(item, 'delete');
-          if (event.nativeEvent.actionName === 'delete-forever') onAction(item, 'delete-forever');
-        }}
-        android_ripple={{ color: tokens.actionHover }}
-        style={() => [
-          styles.row,
-          compact && styles.rowCompact,
-          { backgroundColor: tokens.panelSolid },
-        ]}
-      >
+      <View style={[styles.row, compact && styles.rowCompact, { backgroundColor: tokens.panelSolid }]}>
         {selected || unread ? (
           <View
             pointerEvents="none"
             style={[StyleSheet.absoluteFill, { backgroundColor: selected ? tokens.selected : tokens.accentSoft }]}
           />
         ) : null}
-        <View testID={`native-mail-avatar-${item.id}`} style={[styles.avatar, { backgroundColor: selected || unread ? tokens.primary : tokens.panelInset }]}>
+        <Pressable
+          testID={`native-mail-avatar-${item.id}`}
+          onPress={(event) => { event.stopPropagation(); onToggleSelected(item.id); }}
+          disabled={busy}
+          accessibilityRole="checkbox"
+          accessibilityLabel={`Выбрать письмо: ${subject}`}
+          accessibilityState={{ checked: selected, disabled: busy }}
+          style={[styles.avatar, { backgroundColor: selected || unread ? tokens.primary : tokens.panelInset, opacity: busy ? 0.7 : 1 }]}
+        >
           {busy ? <ActivityIndicator testID={`native-mail-busy-${item.id}`} color={selected || unread ? '#fff' : tokens.primary} /> : selected ? (
             <MaterialCommunityIcons name="check" size={21} color="#fff" />
           ) : (
-            <Text maxFontSizeMultiplier={2} style={[styles.avatarText, { color: unread ? '#fff' : tokens.textSecondary }]}>
+            <Text maxFontSizeMultiplier={1.18} style={[styles.avatarText, { color: unread ? '#fff' : tokens.textSecondary }]}>
               {(mailPersonDisplay(correspondent.person) || sender).slice(0, 1).toUpperCase() || 'П'}
             </Text>
           )}
-        </View>
-        <View style={styles.body}>
-          <View style={styles.topLine}>
-            <View style={styles.senderLine}>
-              {unread ? <View accessibilityLabel="Непрочитанное" style={[styles.unreadDot, { backgroundColor: tokens.primary }]} /> : null}
-              <Text numberOfLines={1} maxFontSizeMultiplier={2} style={[styles.sender, { color: tokens.textPrimary, fontWeight: unread ? '700' : '600' }]}>{sender}</Text>
+        </Pressable>
+        <Pressable
+          testID={`native-mail-message-${item.id}`}
+          onPress={activate}
+          onLongPress={() => onToggleSelected(item.id)}
+          delayLongPress={350}
+          accessibilityRole="button"
+          disabled={busy}
+          accessibilityState={{ selected, busy }}
+          accessibilityLabel={`${unread ? 'Непрочитанное. ' : ''}${item.importance === 'high' ? 'Важное письмо. ' : ''}${item.is_flagged ? 'Помечено звёздочкой. ' : ''}${item.has_attachments ? 'Есть вложения. ' : ''}${sender}. ${subject}. ${date}`}
+          accessibilityHint={selectionMode ? 'Нажмите, чтобы изменить выбор' : 'Удерживайте, чтобы выбрать письмо'}
+          accessibilityActions={actionsUnavailable ? undefined : [
+            { name: 'longpress', label: selected ? 'Снять выбор письма' : 'Выбрать письмо' },
+            { name: 'toggleRead', label: unread ? 'Отметить прочитанным' : 'Отметить непрочитанным' },
+            ...(canArchive ? [{ name: 'archive', label: 'Переместить в архив' }] : []),
+            ...(canDelete ? [{ name: 'delete', label: 'Удалить письмо' }] : []),
+            ...(canDeleteForever ? [{ name: 'delete-forever', label: 'Удалить навсегда' }] : []),
+          ]}
+          onAccessibilityAction={(event) => {
+            if (actionsUnavailable) return;
+            if (event.nativeEvent.actionName === 'longpress') onToggleSelected(item.id);
+            if (event.nativeEvent.actionName === 'toggleRead') onAction(item, 'toggle-read');
+            if (event.nativeEvent.actionName === 'archive' && canArchive) onAction(item, 'archive');
+            if (event.nativeEvent.actionName === 'delete' && canDelete) onAction(item, 'delete');
+            if (event.nativeEvent.actionName === 'delete-forever' && canDeleteForever) onAction(item, 'delete-forever');
+          }}
+          android_ripple={{ color: tokens.actionHover }}
+          style={[styles.openRow, compact && styles.openRowCompact]}
+        >
+          <View style={styles.body}>
+            <MailRowHeading sender={sender} date={date} unread={unread} tokens={tokens} />
+            <View style={styles.subjectLine}>
+              {item.importance === 'high' ? <MaterialCommunityIcons accessible={false} importantForAccessibility="no" name="alert-circle" size={14} color={tokens.error} /> : null}
+              <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={2} style={[styles.subject, { color: tokens.textPrimary, fontWeight: unread ? '600' : '500' }]}>{subject}</Text>
+              {item.has_attachments ? <MaterialCommunityIcons accessibilityLabel="Есть вложения" name="paperclip" size={15} color={tokens.iconMuted} /> : null}
             </View>
-            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={[styles.date, { color: unread ? tokens.primary : tokens.textSecondary }]}>{mailDateLabel(item.received_at)}</Text>
+            {busy ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>Изменяем письмо…</Text> : showPreview ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={2} style={[styles.preview, { color: tokens.textSecondary }]}>{String(item.body_preview || 'Без текста')}</Text> : null}
           </View>
-          <View style={styles.subjectLine}>
-            {item.importance === 'high' ? <MaterialCommunityIcons accessible={false} importantForAccessibility="no" name="alert-circle" size={14} color={tokens.error} /> : null}
-            <Text numberOfLines={1} maxFontSizeMultiplier={2} style={[styles.subject, { color: tokens.textPrimary, fontWeight: unread ? '600' : '500' }]}>{subject}</Text>
-            {item.has_attachments ? <MaterialCommunityIcons accessibilityLabel="Есть вложения" name="paperclip" size={15} color={tokens.iconMuted} /> : null}
-          </View>
-          {busy ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>Изменяем письмо…</Text> : showPreview ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={2} style={[styles.preview, { color: tokens.textSecondary }]}>{String(item.body_preview || 'Без текста')}</Text> : null}
-        </View>
+        </Pressable>
         <Pressable
           testID={`native-mail-star-${item.id}`}
           onPress={(event) => { event.stopPropagation(); void onAction(item, 'toggle-flag'); }}
-          disabled={actionsDisabled || selectionMode}
+          disabled={actionsDisabled || selectionMode || busy}
           accessibilityRole="button"
           accessibilityLabel={item.is_flagged ? 'Снять пометку со звёздочки' : 'Пометить звёздочкой'}
-          accessibilityState={{ disabled: actionsDisabled || selectionMode, selected: Boolean(item.is_flagged) }}
-          hitSlop={8}
-          style={[styles.star, { opacity: actionsDisabled ? 0.4 : 1 }]}
+          accessibilityState={{ disabled: actionsDisabled || selectionMode || busy, selected: Boolean(item.is_flagged) }}
+          style={[styles.star, { opacity: actionsDisabled || selectionMode || busy ? 0.45 : 1 }]}
         >
           <MaterialCommunityIcons name={item.is_flagged ? 'star' : 'star-outline'} size={21} color={item.is_flagged ? '#f4b400' : tokens.iconMuted} />
         </Pressable>
-      </Pressable>
+      </View>
     </NativeMailSwipeRow>
   );
 });
@@ -167,34 +219,51 @@ export const NativeMailInboxConversationRow = memo(function NativeMailInboxConve
 }) {
   const unread = Number(item.unread_count || 0);
   const participants = (item.participant_people || []).map((person) => person.display || person.name || person.email).filter(Boolean);
-  const people = [...participants, ...(item.participants || []).filter(Boolean)].slice(0, 3).join(', ') || 'Переписка';
+  const people = [...new Set([...participants, ...(item.participants || []).filter(Boolean)])].slice(0, 3).join(', ') || 'Переписка';
+  const subject = mailSubject(item);
+  const count = Number(item.messages_count || 0);
+  const date = mailDateLabel(item.last_received_at);
+  const checkbox = (
+    <>
+      <MaterialCommunityIcons name={selected ? 'check' : 'email-multiple-outline'} size={20} color={unread ? '#fff' : tokens.iconMuted} />
+    </>
+  );
   return (
-    <Pressable
-      testID={`native-mail-conversation-${item.conversation_id}`}
-      onPress={() => selectionMode ? onToggleSelected?.(item.conversation_id) : onOpen(item)}
-      onLongPress={() => onToggleSelected?.(item.conversation_id)}
-      accessibilityState={{ selected }}
-      accessibilityRole="button"
-      accessibilityLabel={`${unread ? `Непрочитанных: ${unread}. ` : ''}${item.is_flagged ? 'Помечено звёздочкой. ' : ''}${mailSubject(item)}. Сообщений: ${item.messages_count || 0}`}
-      style={({ pressed }) => [styles.row, compact && styles.rowCompact, { backgroundColor: selected ? tokens.selected : unread ? tokens.accentSoft : tokens.panelSolid, opacity: pressed ? 0.78 : 1 }]}
-    >
-      <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: selected }} accessibilityLabel={`Выбрать цепочку: ${mailSubject(item)}`} onPress={(event) => { event.stopPropagation(); onToggleSelected?.(item.conversation_id); }} style={[styles.avatar, { backgroundColor: unread ? tokens.primary : tokens.panelInset }]}>
-        <MaterialCommunityIcons name={selected ? "check" : "email-multiple-outline"} size={20} color={unread ? '#fff' : tokens.iconMuted} />
-      </Pressable>
-      <View style={styles.body}>
-        <View style={styles.topLine}>
-          <View style={styles.senderLine}>
-            {unread ? <View accessibilityLabel="Есть непрочитанные" style={[styles.unreadDot, { backgroundColor: tokens.primary }]} /> : null}
-            <Text numberOfLines={1} maxFontSizeMultiplier={2} style={[styles.sender, { color: tokens.textPrimary, fontWeight: unread ? '700' : '600' }]}>{people}{Number(item.messages_count || 0) > 1 ? ` (${item.messages_count})` : ''}</Text>
+    <View style={[styles.row, compact && styles.rowCompact, { backgroundColor: tokens.panelSolid }]}>
+      {selected || unread ? (
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: selected ? tokens.selected : tokens.accentSoft }]} />
+      ) : null}
+      {onToggleSelected ? (
+        <Pressable
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: selected }}
+          accessibilityLabel={`Выбрать цепочку: ${subject}`}
+          onPress={(event) => { event.stopPropagation(); onToggleSelected(item.conversation_id); }}
+          style={[styles.avatar, { backgroundColor: unread ? tokens.primary : tokens.panelInset }]}
+        >
+          {checkbox}
+        </Pressable>
+      ) : (
+        <View testID={`native-mail-avatar-${item.conversation_id}`} style={[styles.avatar, { backgroundColor: unread ? tokens.primary : tokens.panelInset }]}>{checkbox}</View>
+      )}
+      <Pressable
+        testID={`native-mail-conversation-${item.conversation_id}`}
+        onPress={() => selectionMode ? onToggleSelected?.(item.conversation_id) : onOpen(item)}
+        onLongPress={() => onToggleSelected?.(item.conversation_id)}
+        accessibilityState={{ selected }}
+        accessibilityRole="button"
+        accessibilityLabel={`${unread ? `Непрочитанных: ${unread}. ` : ''}${item.is_flagged ? 'Помечено звёздочкой. ' : ''}${item.has_attachments ? 'Есть вложения. ' : ''}${people}. ${subject}. Сообщений: ${count}`}
+        style={[styles.openRow, compact && styles.openRowCompact]}
+      >
+        <View style={styles.body}>
+          <MailRowHeading sender={people} date={date} unread={Boolean(unread)} tokens={tokens} count={count} />
+          <View style={styles.subjectLine}>
+            <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={2} style={[styles.subject, { color: tokens.textPrimary, fontWeight: unread ? '600' : '500' }]}>{subject}</Text>
+            {item.has_attachments ? <MaterialCommunityIcons accessibilityLabel="Есть вложения" name="paperclip" size={15} color={tokens.iconMuted} /> : null}
           </View>
-          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82} style={[styles.date, { color: unread ? tokens.primary : tokens.textSecondary }]}>{mailDateLabel(item.last_received_at)}</Text>
+          {showPreview ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={2} style={[styles.preview, { color: tokens.textSecondary }]}>{String(item.preview || 'Без текста')}</Text> : null}
         </View>
-        <View style={styles.subjectLine}>
-          <Text numberOfLines={1} maxFontSizeMultiplier={2} style={[styles.subject, { color: tokens.textPrimary, fontWeight: unread ? '600' : '500' }]}>{mailSubject(item)}</Text>
-          {item.has_attachments ? <MaterialCommunityIcons accessibilityLabel="Есть вложения" name="paperclip" size={15} color={tokens.iconMuted} /> : null}
-        </View>
-        {showPreview ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={2} style={[styles.preview, { color: tokens.textSecondary }]}>{String(item.preview || 'Без текста')}</Text> : null}
-      </View>
+      </Pressable>
       <Pressable
         testID={`native-mail-star-${item.conversation_id}`}
         onPress={(event) => { event.stopPropagation(); onFlag?.(item); }}
@@ -202,12 +271,11 @@ export const NativeMailInboxConversationRow = memo(function NativeMailInboxConve
         accessibilityRole="button"
         accessibilityLabel={item.is_flagged ? 'Снять пометку со звёздочки' : 'Пометить звёздочкой'}
         accessibilityState={{ disabled: flagDisabled || selectionMode || !onFlag, selected: Boolean(item.is_flagged) }}
-        hitSlop={8}
-        style={[styles.star, { opacity: flagDisabled ? 0.4 : 1 }]}
+        style={[styles.star, { opacity: flagDisabled || selectionMode || !onFlag ? 0.45 : 1 }]}
       >
         <MaterialCommunityIcons name={item.is_flagged ? 'star' : 'star-outline'} size={21} color={item.is_flagged ? '#f4b400' : tokens.iconMuted} />
       </Pressable>
-    </Pressable>
+    </View>
   );
 });
 
@@ -216,20 +284,25 @@ export function NativeMailInboxDivider({ tokens }: { tokens: FluentTokens }) {
 }
 
 const styles = StyleSheet.create({
-  row: { minHeight: 92, paddingHorizontal: 16, paddingVertical: 10, flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
-  rowCompact: { minHeight: 84, paddingVertical: 8 },
+  row: { minHeight: 84, paddingLeft: 12, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  rowCompact: { minHeight: 70 },
+  openRow: { flex: 1, minWidth: 0, minHeight: 60, paddingVertical: 9 },
+  openRowCompact: { paddingVertical: 7 },
   avatar: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   avatarText: { fontSize: 16, fontWeight: '800' },
   body: { flex: 1, minWidth: 0 },
+  headingStacked: { gap: 1 },
   topLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  dateRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flexShrink: 0 },
   senderLine: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
   unreadDot: { width: 6, height: 6, borderRadius: 3, flexShrink: 0 },
   sender: { flex: 1, minWidth: 0, fontSize: 15, lineHeight: 20 },
-  date: { flexShrink: 0, textAlign: 'right', fontSize: 12, lineHeight: 18, fontWeight: '700' },
+  date: { flexShrink: 0, textAlign: 'right', fontSize: 12, lineHeight: 17, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  countBadge: { minWidth: 22, minHeight: 20, borderRadius: 10, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
   subjectLine: { marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 5 },
   subject: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19 },
   preview: { marginTop: 2, fontSize: 13, lineHeight: 18 },
-  star: { alignSelf: 'flex-end', paddingLeft: 8, paddingBottom: 1 },
-  count: { fontSize: 11, lineHeight: 16, fontWeight: '800' },
+  star: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', flexShrink: 0, borderRadius: 22 },
+  count: { fontSize: 11, lineHeight: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
   divider: { height: StyleSheet.hairlineWidth, marginLeft: 70 },
 });

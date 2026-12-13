@@ -1,3 +1,4 @@
+import * as SecureStore from 'expo-secure-store';
 import * as chatApi from '../api/chatApi';
 import * as mailApi from '../api/mailApi';
 import {
@@ -27,6 +28,58 @@ describe('offline command queue', () => {
     await clearOfflineCommandQueue();
     (chatApi.markConversationRead as jest.Mock).mockReset().mockResolvedValue(undefined);
     (mailApi.markMailMessageRead as jest.Mock).mockReset().mockResolvedValue(undefined);
+  });
+
+  it('rejects an enqueue on a failed storage read without overwriting earlier commands', async () => {
+    await queueConversationRead(7, 'old', '1');
+    const failure = new Error('storage unavailable');
+    jest.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(failure);
+    (mailApi.markMailMessageRead as jest.Mock).mockRejectedValueOnce(networkError());
+
+    await expect(markMailMessageReadResilient(7, 'mailbox', '2')).rejects.toBe(failure);
+    await expect(drainOfflineCommandQueue(7)).resolves.toBe(0);
+    expect(chatApi.markConversationRead).toHaveBeenCalledWith('old', '1');
+    expect(mailApi.markMailMessageRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps count and drain safe while storage is unavailable', async () => {
+    await queueConversationRead(7, 'old', '1');
+    const failure = new Error('storage unavailable');
+    jest.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(failure);
+    await expect(getOfflineCommandCount(7)).resolves.toBe(0);
+    jest.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(failure);
+    await expect(drainOfflineCommandQueue(7)).resolves.toBe(1);
+    expect(chatApi.markConversationRead).not.toHaveBeenCalled();
+    await expect(drainOfflineCommandQueue(7)).resolves.toBe(0);
+    expect(chatApi.markConversationRead).toHaveBeenCalledWith('old', '1');
+  });
+
+  it('stops without deleting the queue if storage cannot be reread after dispatch', async () => {
+    await queueConversationRead(7, 'first', '1');
+    await queueConversationRead(7, 'next', '2');
+    (chatApi.markConversationRead as jest.Mock).mockImplementationOnce(async () => {
+      jest.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('storage unavailable'));
+    });
+
+    await expect(drainOfflineCommandQueue(7)).resolves.toBe(2);
+    expect(chatApi.markConversationRead).toHaveBeenCalledTimes(1);
+    await expect(drainOfflineCommandQueue(7)).resolves.toBe(0);
+    expect(chatApi.markConversationRead).toHaveBeenNthCalledWith(2, 'first', '1');
+    expect(chatApi.markConversationRead).toHaveBeenNthCalledWith(3, 'next', '2');
+  });
+
+  it('stops a canceled drain and retries the same command before the rest', async () => {
+    await queueConversationRead(7, 'first', '1');
+    await queueConversationRead(7, 'next', '2');
+    (chatApi.markConversationRead as jest.Mock).mockRejectedValueOnce({
+      isAxiosError: true, code: 'ERR_CANCELED',
+    });
+
+    await expect(drainOfflineCommandQueue(7)).resolves.toBe(2);
+    expect(chatApi.markConversationRead).toHaveBeenCalledTimes(1);
+    await expect(drainOfflineCommandQueue(7)).resolves.toBe(0);
+    expect(chatApi.markConversationRead).toHaveBeenNthCalledWith(2, 'first', '1');
+    expect(chatApi.markConversationRead).toHaveBeenNthCalledWith(3, 'next', '2');
   });
 
   it('preserves concurrent enqueues and additions made during a drain', async () => {

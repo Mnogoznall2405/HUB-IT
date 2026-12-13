@@ -22,6 +22,24 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+function coalesceWrites(persist: (text: string) => Promise<void>) {
+  let queued: { text: string; tail: Promise<void>; result: Promise<void> } | undefined;
+  return (text: string) => {
+    // Only replace this session's unstarted queue tail. Any intervening operation is a barrier.
+    if (queued?.tail === operations) {
+      queued.text = text;
+      return queued.result;
+    }
+    const result: Promise<void> = enqueue(() => {
+      if (queued === batch) queued = undefined;
+      return persist(batch.text);
+    });
+    const batch = { text, tail: operations, result };
+    queued = batch;
+    return result;
+  };
+}
+
 async function readAll(): Promise<Draft[]> {
   const raw = await SecureStore.getItemAsync(STORAGE_KEY);
   if (raw === null) return [];
@@ -109,7 +127,7 @@ export function createMailQuickReplyDraftSession(scope: MailQuickReplyScope) {
       const current = drafts.find((entry) => entry.key === key);
       return current?.attempt?.status === 'sent' && current.attempt.text === fingerprint(current.text) ? '' : current?.text || '';
     }),
-    write: (text: string) => enqueue(async () => {
+    write: coalesceWrites(async (text) => {
       assertCurrent();
       const all = await readAll();
       const previous = all.find((entry) => entry.key === key);

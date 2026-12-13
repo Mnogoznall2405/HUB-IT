@@ -1,19 +1,22 @@
 import { act, render, waitFor } from '@testing-library/react-native';
-import { Text } from 'react-native';
+import { AppState, Text } from 'react-native';
+import { publishNativeMailUnreadDelta } from '../mail/nativeMailUnreadEvents';
+import { clearPendingNativeMailUnread } from '../mail/nativeMailUnreadPending';
 import { hubRealtimeSocket } from '../realtime/hubRealtimeSocket';
 import { setNativeBadgeCount } from '../notifications/notificationBadge';
 import { getNativeUnreadSnapshot } from '../notifications/nativeUnreadSnapshot';
-import { HUB_REALTIME_REFRESH_DEBOUNCE_MS, useNavUnreadCounts } from './useNavUnreadCounts';
+import { HUB_POLL_INTERVAL_MS, HUB_REALTIME_REFRESH_DEBOUNCE_MS, useNavUnreadCounts } from './useNavUnreadCounts';
 import { getNavigationBadgeCount } from './mobileNavItems';
 
 let taskChanged: ((payload: unknown) => void) | null = null;
-let localMailChanged: ((payload: unknown) => void) | null = null;
+let mockOfflineMode = false;
 const mockHasPermission = (permission: string) => ['chat.read', 'mail.access'].includes(permission);
 const mockUser = { id: 7, role: 'user', permissions: ['chat.read', 'mail.access'] };
 
 jest.mock('../auth/AuthContext', () => ({
   useAuth: () => ({
     user: mockUser,
+    offlineMode: mockOfflineMode,
     hasPermission: mockHasPermission,
   }),
 }));
@@ -37,13 +40,6 @@ jest.mock('../realtime/hubRealtimeSocket', () => ({
     }),
     onMailChanged: jest.fn(() => jest.fn()),
   },
-}));
-jest.mock('../mail/nativeMailUnreadEvents', () => ({
-  applyNativeMailUnreadChange: jest.fn((count) => Math.max(0, count - 1)),
-  subscribeNativeMailUnread: jest.fn((listener) => {
-    localMailChanged = listener;
-    return jest.fn();
-  }),
 }));
 jest.mock('../notifications/notificationBadge', () => ({
   setNativeBadgeCount: jest.fn(async () => 9),
@@ -70,7 +66,8 @@ function ChatBadgeProbe() {
 
 beforeEach(() => {
   taskChanged = null;
-  localMailChanged = null;
+  mockOfflineMode = false;
+  clearPendingNativeMailUnread();
   mockChatHandlers.clear();
   jest.clearAllMocks();
   jest.mocked(getNativeUnreadSnapshot).mockResolvedValue({
@@ -84,6 +81,8 @@ beforeEach(() => {
     successful_sources: 3,
   });
 });
+
+afterEach(() => { jest.useRealTimers(); });
 
 it('shares the initial unread snapshot with the launcher badge', async () => {
   const view = await render(<Probe />);
@@ -150,18 +149,66 @@ it('coalesces Hub task events into one delayed counter refresh', async () => {
   view.unmount();
 });
 
-it('updates the Android badge immediately after a local mail read change', async () => {
+it('applies a local mail read immediately and keeps it across a stale Hub refresh', async () => {
+  jest.useFakeTimers();
   const view = await render(<Probe />);
   await waitFor(() => expect(view.getByText('2')).toBeTruthy());
   jest.mocked(setNativeBadgeCount).mockClear();
+  jest.mocked(getNativeUnreadSnapshot).mockClear();
 
-  await act(async () => localMailChanged?.({ delta: -1 }));
+  await act(async () => publishNativeMailUnreadDelta(-1, { mailboxId: '1', folder: 'inbox' }));
 
   expect(setNativeBadgeCount).toHaveBeenCalledWith(8);
-  view.unmount();
+  expect(getNativeUnreadSnapshot).not.toHaveBeenCalled();
+  await act(async () => {
+    taskChanged?.({});
+    jest.advanceTimersByTime(HUB_REALTIME_REFRESH_DEBOUNCE_MS);
+  });
+  expect(getNativeUnreadSnapshot).toHaveBeenCalledTimes(1);
+  expect(setNativeBadgeCount).toHaveBeenCalledTimes(2);
+  expect(setNativeBadgeCount).toHaveBeenLastCalledWith(8);
+  await view.unmount();
+});
+
+it('cancels a queued refresh on going offline and resumes on return', async () => {
+  jest.useFakeTimers();
+  const view = await render(<Probe />);
+  taskChanged?.({});
+  mockOfflineMode = true;
+  await view.rerender(<Probe />);
+  taskChanged?.({});
+  await act(async () => { jest.advanceTimersByTime(HUB_POLL_INTERVAL_MS); });
+  expect(getNativeUnreadSnapshot).toHaveBeenCalledTimes(1);
+  expect(setNativeBadgeCount).toHaveBeenCalledTimes(1);
+  mockOfflineMode = false;
+  await view.rerender(<Probe />);
+  expect(getNativeUnreadSnapshot).toHaveBeenCalledTimes(2);
+  await view.unmount();
+});
+
+it('skips a poll during a Hub burst but still polls when realtime is unavailable', async () => {
+  jest.useFakeTimers();
+  const previous = AppState.currentState;
+  Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
+  jest.mocked(hubRealtimeSocket.getStatus).mockReturnValue('disconnected');
+  try {
+    const view = await render(<Probe />);
+    jest.mocked(getNativeUnreadSnapshot).mockClear();
+    jest.advanceTimersByTime(HUB_POLL_INTERVAL_MS - 100);
+    taskChanged?.({});
+    await act(async () => { jest.advanceTimersByTime(HUB_REALTIME_REFRESH_DEBOUNCE_MS); });
+    expect(getNativeUnreadSnapshot).toHaveBeenCalledTimes(1);
+    await act(async () => { jest.advanceTimersByTime(HUB_POLL_INTERVAL_MS); });
+    expect(getNativeUnreadSnapshot).toHaveBeenCalledTimes(2);
+    await view.unmount();
+  } finally {
+    jest.mocked(hubRealtimeSocket.getStatus).mockReturnValue('connected');
+    Object.defineProperty(AppState, 'currentState', { configurable: true, value: previous });
+  }
 });
 
 it('applies the chat total from a realtime unread summary without refetching three endpoints', async () => {
+  jest.useFakeTimers();
   const view = await render(<ChatBadgeProbe />);
   await waitFor(() => expect(view.getByText('3')).toBeTruthy());
   jest.mocked(getNativeUnreadSnapshot).mockClear();
@@ -169,6 +216,8 @@ it('applies the chat total from a realtime unread summary without refetching thr
   await act(async () => mockChatHandlers.get('chat.unread.summary')?.({ payload: { messages_unread_total: 9 } }));
 
   expect(view.getByText('9')).toBeTruthy();
+  expect(setNativeBadgeCount).toHaveBeenLastCalledWith(15);
+  await act(async () => { jest.advanceTimersByTime(HUB_REALTIME_REFRESH_DEBOUNCE_MS); });
   expect(getNativeUnreadSnapshot).not.toHaveBeenCalled();
   // Conversation/message events are always followed by the summary: no refetch of their own.
   expect(mockChatHandlers.has('chat.conversation.updated')).toBe(false);

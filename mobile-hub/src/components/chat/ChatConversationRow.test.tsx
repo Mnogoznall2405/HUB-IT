@@ -29,3 +29,44 @@ it('shows the mention mark only while the conversation still has unread messages
   await view.rerender(<ChatConversationRow item={{ ...unreadWithMention, unread_count: 0 }} onPress={jest.fn()} />);
   expect(view.queryByTestId('chat-row-mention')).toBeNull();
 });
+
+
+it('uses the direct peer name when the conversation title is empty', async () => {
+  const view = await render(<ChatConversationRow
+    item={{ id: 'peer-1', kind: 'direct', title: null, direct_peer: { id: 7, username: 'ivanov', full_name: 'Алексей Иванов' } } as ChatConversationSummary}
+    onPress={jest.fn()}
+  />);
+  expect(view.getByText('Алексей Иванов')).toBeTruthy();
+  expect(view.getByLabelText(/^Алексей Иванов\./)).toBeTruthy();
+});
+
+it('keeps pin, mute and exact unread counts accessible while compacting visible badges', async () => {
+  const view = await render(<ChatConversationRow
+    item={{
+      id: 'task-1', kind: 'task', title: 'Аварийная заявка', is_pinned: true, is_muted: true,
+      unread_count: 120, unread_mention_count: 120, last_message_preview: 'Нужна проверка',
+    } as ChatConversationSummary}
+    onPress={jest.fn()}
+  />);
+  expect(view.getAllByText('99+').length).toBeGreaterThan(0);
+  const row = view.getByLabelText(/Непрочитанных: 120/);
+  expect(row.props.accessibilityLabel).toContain('Упоминаний: 120');
+  expect(row.props.accessibilityLabel).toContain('Закреплено');
+  expect(row.props.accessibilityLabel).toContain('Звук отключён');
+});
+
+it('switches preview priority from typing to draft to the message preview and keeps long press separate', async () => {
+  const onLongPress = jest.fn();
+  const onPress = jest.fn();
+  const item = { id: 'preview-1', kind: 'direct', title: 'Мария', last_message_preview: 'Обычное сообщение' } as ChatConversationSummary;
+  const view = await render(<ChatConversationRow item={item} onPress={onPress} onLongPress={onLongPress} typingText="печатает…" />);
+  expect(view.getByText('печатает…')).toBeTruthy();
+  await view.rerender(<ChatConversationRow item={item} onPress={onPress} onLongPress={onLongPress} draftText="Проверю завтра" />);
+  expect(view.getByText('Черновик: Проверю завтра')).toBeTruthy();
+  await view.rerender(<ChatConversationRow item={item} onPress={onPress} onLongPress={onLongPress} />);
+  expect(view.getByText('Обычное сообщение')).toBeTruthy();
+  const row = view.getByLabelText(/^Мария\./);
+  fireEvent(row, 'longPress');
+  expect(onLongPress).toHaveBeenCalledTimes(1);
+  expect(onPress).not.toHaveBeenCalled();
+});

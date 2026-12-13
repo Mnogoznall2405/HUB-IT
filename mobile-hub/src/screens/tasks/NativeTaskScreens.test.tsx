@@ -3,10 +3,11 @@ import { clearNativeFormDrafts } from '../../drafts/nativeFormDrafts';
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import type { TestInstance } from 'test-renderer';
 import * as Clipboard from 'expo-clipboard';
-import { Alert, Dimensions, StyleSheet } from 'react-native';
+import { Alert, BackHandler, Dimensions, FlatList, StyleSheet } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import * as departmentsApi from '../../api/departmentsApi';
 import * as taskApi from '../../api/taskApi';
+import * as snapshotCache from '../../cache/nativeSnapshotCache';
 import { readNativeEntitySnapshot, writeNativeEntitySnapshot } from '../../cache/nativeSnapshotCache';
 import { DEFAULT_PREFERENCES, type UserPreferences } from '../../preferences/preferenceNormalizers';
 import * as nativeTaskFiles from '../../tasks/nativeTaskFiles';
@@ -224,6 +225,38 @@ describe('Native Tasks screens', () => {
     expect(view.getByText('Saved task')).toBeTruthy();
   });
 
+  it('keeps the live task, discussion and draft across a failed refresh, offline and reconnect', async () => {
+    const cache = jest.spyOn(snapshotCache, 'readNativeEntitySnapshot').mockResolvedValue(null);
+    const listener = jest.spyOn(hubRealtimeSocket, 'onTaskChanged');
+    (taskApi.getTask as jest.Mock).mockResolvedValueOnce(detailTask)
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce({ ...detailTask, title: 'After reconnect' });
+    try {
+      const view = await render(<NativeTaskDetailScreen taskId="task-1" />);
+      await fireEvent.press(await view.findByTestId('native-task-tab-discussion'));
+      await view.findByText('Проверьте резервную копию');
+      const input = () => view.getByTestId('native-task-comment-input');
+      await fireEvent.changeText(input(), 'Не отправлено');
+      await act(async () => { listener.mock.calls[0][0]({ payload: { task_id: 'task-1' } }); });
+      await waitFor(() => expect(taskApi.getTask).toHaveBeenCalledTimes(2));
+      expect(input()).toHaveDisplayValue('Не отправлено');
+      mockAuth.offlineMode = true;
+      await view.rerender(<NativeTaskDetailScreen taskId="task-1" />);
+      expect(view.getByText('Проверьте резервную копию')).toBeTruthy();
+      expect(input()).toBeDisabled();
+      expect(taskApi.getTask).toHaveBeenCalledTimes(2);
+      mockAuth.offlineMode = false;
+      await view.rerender(<NativeTaskDetailScreen taskId="task-1" />);
+      expect(await view.findByText('After reconnect')).toBeTruthy();
+      expect(input()).toHaveDisplayValue('Не отправлено');
+      expect(input()).toBeEnabled();
+      expect(taskApi.addTaskComment).not.toHaveBeenCalled();
+    } finally {
+      cache.mockRestore();
+      listener.mockRestore();
+    }
+  });
+
   it('keeps the newest refresh when requests for the same task finish out of order', async () => {
     const listener = jest.spyOn(hubRealtimeSocket, 'onTaskChanged');
     let finishOld!: (value: unknown) => void;
@@ -354,8 +387,34 @@ describe('Native Tasks screens', () => {
     await waitFor(() => expect(view.getByText('Установить обновления и проверить сервисы.')).toBeTruthy());
     await fireEvent.press(view.getByTestId('native-task-tab-discussion'));
     expect(view.getByText('Сохранённый комментарий')).toBeTruthy();
+    expect(view.getByTestId('native-task-comment-input')).toBeDisabled();
+    expect(view.getByTestId('native-task-comment-send')).toBeDisabled();
     expect(view.getByText(/Копия от/)).toBeTruthy();
     expect(taskApi.getTask).not.toHaveBeenCalled();
+  });
+
+  it('lets the reader expand a wrapped task title and resets it for the next task', async () => {
+    const title = 'ОченьДлинноеНазваниеБезПробелов'.repeat(6);
+    (taskApi.getTask as jest.Mock).mockResolvedValueOnce({ ...detailTask, title });
+    const view = await render(<NativeTaskDetailScreen taskId="task-1" />);
+    const heading = await view.findByText(title);
+    await fireEvent(heading, 'textLayout', { nativeEvent: { lines: Array(9).fill({}) } });
+    expect(view.getByText(title).props.numberOfLines).toBe(3);
+    await fireEvent.press(view.getByRole('button', { name: 'Показать название целиком' }));
+    expect(view.getByText(title).props.numberOfLines).toBeUndefined();
+    await fireEvent.press(view.getByRole('button', { name: 'Свернуть название' }));
+    expect(view.getByText(title).props.numberOfLines).toBe(3);
+
+    await view.rerender(<NativeTaskDetailScreen taskId="task-2" />);
+    await view.findByText(detailTask.title);
+    expect(view.queryByRole('button', { name: 'Показать название целиком' })).toBeNull();
+  });
+
+  it('does not reserve bottom navigation space in task detail', async () => {
+    const view = await render(<NativeTaskDetailScreen taskId="task-1" />);
+    await waitFor(() => expect(view.getByText('Установить обновления и проверить сервисы.')).toBeTruthy());
+
+    expect(StyleSheet.flatten(view.getByTestId('native-task-detail-body').props.style).paddingBottom).toBe(0);
   });
 
   it('executes only a server-provided task action after confirmation', async () => {
@@ -403,22 +462,89 @@ describe('Native Tasks screens', () => {
     expect(view.queryByText('Synthetic comment 999')).toBeNull();
   });
 
-  it('adds a comment from the native detail composer', async () => {
+  it('restores an unsent task comment offline, isolates drafts by task and removes only an acknowledged draft', async () => {
+    const open = async (id: string) => {
+      const view = await render(<NativeTaskDetailScreen taskId={id} />);
+      await fireEvent.press(await view.findByTestId('native-task-tab-discussion'));
+      await view.findByTestId('native-task-comment-input');
+      return view;
+    };
+    const first = await open('task-1');
+    await fireEvent.changeText(first.getByLabelText('Новый комментарий'), 'Продолжить после перезапуска');
+    await fireEvent.press(first.getByTestId('native-task-tab-files'));
+    await first.unmount();
+    await writeNativeEntitySnapshot('task-details', 1, 'task-2', {
+      task: { ...detailTask, id: 'task-2' }, comments: [], statusLog: [],
+    });
+    mockAuth.offlineMode = true;
+    const other = await open('task-2');
+    expect(other.getByLabelText('Новый комментарий')).toHaveDisplayValue('');
+    await other.unmount();
+    const offline = await open('task-1');
+    expect(offline.getByLabelText('Новый комментарий')).toHaveDisplayValue('Продолжить после перезапуска');
+    expect(offline.getByLabelText('Отправить комментарий')).toBeDisabled();
+    expect(taskApi.addTaskComment).not.toHaveBeenCalled();
+    mockAuth.offlineMode = false;
+    await offline.rerender(<NativeTaskDetailScreen taskId="task-1" />);
+    await fireEvent.press(offline.getByLabelText('Отправить комментарий'));
+    await offline.findByText('Готово');
+    await offline.unmount();
+    const sent = await open('task-1');
+    expect(sent.getByLabelText('Новый комментарий')).toHaveDisplayValue('');
+    expect(taskApi.addTaskComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('types without rerendering the discussion list and retries a failed comment', async () => {
+    (taskApi.addTaskComment as jest.Mock).mockRejectedValueOnce(new Error('Комментарий не принят'));
+    const renders = jest.spyOn(FlatList.prototype, 'render');
+    try {
+      const view = await render(<NativeTaskDetailScreen taskId="task-1" />);
+      await fireEvent.press(await view.findByTestId('native-task-tab-discussion'));
+      await view.findByText('Проверьте резервную копию');
+      expect(view.getByTestId('native-task-detail-keyboard-host')).toBeTruthy();
+      const input = () => view.getByLabelText('Новый комментарий');
+      const send = () => view.getByLabelText('Отправить комментарий');
+      const before = renders.mock.calls.length;
+      expect(before).toBeGreaterThan(0);
+      for (const text of ['Г', 'Го', 'Гот', 'Гото', 'Готов', 'Готово ']) {
+        await fireEvent.changeText(input(), text);
+      }
+      const typingRenders = renders.mock.calls.length - before;
+      expect(input()).toHaveDisplayValue('Готово ');
+      await fireEvent.press(send());
+      expect(await view.findByText('Комментарий не принят')).toBeTruthy();
+      expect(input()).toHaveDisplayValue('Готово ');
+      await fireEvent.press(send());
+      expect(taskApi.addTaskComment).toHaveBeenNthCalledWith(2, 'task-1', 'Готово');
+      expect(await view.findByText('Готово')).toBeTruthy();
+      expect(view.queryByText('Комментарий не принят')).toBeNull();
+      expect(input()).toHaveDisplayValue('');
+      expect(typingRenders).toBe(0);
+    } finally {
+      renders.mockRestore();
+    }
+  });
+
+  it('keeps the next draft and send lock across tabs while a comment is in flight', async () => {
+    let rejectSend!: (error: Error) => void;
+    (taskApi.addTaskComment as jest.Mock).mockImplementationOnce(() => new Promise((_, reject) => { rejectSend = reject; }));
     const view = await render(<NativeTaskDetailScreen taskId="task-1" />);
-    await waitFor(() => expect(view.getByTestId('native-task-tab-discussion')).toBeTruthy());
+    await fireEvent.press(await view.findByTestId('native-task-tab-discussion'));
+    await fireEvent.changeText(view.getByTestId('native-task-comment-input'), 'Первый');
+    const send = view.getByTestId('native-task-comment-send');
+    await act(async () => { await fireEvent.press(send); await fireEvent.press(send); });
+    expect(taskApi.addTaskComment).toHaveBeenCalledTimes(1);
+    expect(view.getByTestId('native-task-comment-input')).toHaveDisplayValue('');
+    await fireEvent.changeText(view.getByTestId('native-task-comment-input'), 'Второй');
+    await fireEvent.press(view.getByTestId('native-task-tab-files'));
+    expect(view.queryByTestId('native-task-comment-input')).toBeNull();
     await fireEvent.press(view.getByTestId('native-task-tab-discussion'));
-    await waitFor(() => expect(view.getByText('Проверьте резервную копию')).toBeTruthy());
-    expect(view.getByTestId('native-task-detail-keyboard-host')).toBeTruthy();
-    await act(async () => {
-      fireEvent.changeText(view.getByTestId('native-task-comment-input'), 'Готово');
-    });
-    await act(async () => {
-      fireEvent.press(view.getByTestId('native-task-comment-send'));
-    });
-    await waitFor(() => {
-      expect(taskApi.addTaskComment).toHaveBeenCalledWith('task-1', 'Готово');
-      expect(view.getByText('Готово')).toBeTruthy();
-    });
+    expect(view.getByTestId('native-task-comment-send')).toBeDisabled();
+    await fireEvent.press(view.getByTestId('native-task-comment-send'));
+    expect(taskApi.addTaskComment).toHaveBeenCalledTimes(1);
+    await act(async () => { rejectSend(new Error('Ошибка отправки')); });
+    expect(view.getByTestId('native-task-comment-input')).toHaveDisplayValue('Второй');
+    expect(view.getByTestId('native-task-comment-send')).toBeEnabled();
   });
 
   it('shows status history and copies a canonical task link', async () => {
@@ -547,6 +673,50 @@ describe('Native Tasks screens', () => {
     await waitFor(() => expect(taskApi.submitTask).toHaveBeenCalledWith('task-1', '', expect.objectContaining({ name: 'report.pdf' })));
   });
 
+  it('locks the report during submission and keeps it for retry after a failure', async () => {
+    const ready = { ...detailTask, status: 'in_progress', capabilities: { can_submit: true } };
+    const submitted = { ...ready, status: 'review', capabilities: {} };
+    (taskApi.getTask as jest.Mock).mockResolvedValue(ready);
+    let rejectSubmit!: (error: Error) => void;
+    (taskApi.submitTask as jest.Mock)
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectSubmit = reject; }))
+      .mockResolvedValueOnce(submitted);
+    const back = jest.spyOn(BackHandler, 'addEventListener');
+    try {
+      const view = await render(<NativeTaskDetailScreen taskId="task-1" />);
+      await fireEvent.press(await view.findByTestId('native-task-primary-submit'));
+      await fireEvent.changeText(view.getByTestId('native-task-action-comment'), 'Всё готово');
+      await fireEvent.press(view.getByTestId('native-task-submit-file'));
+      await fireEvent.press(view.getByTestId('native-task-action-confirm'));
+      expect(taskApi.submitTask).toHaveBeenCalledTimes(1);
+
+      const cancel = view.getByRole('button', { name: 'Отмена' });
+      expect(cancel).toBeDisabled();
+      await fireEvent.press(cancel);
+      await fireEvent.press(view.getByTestId('account-subpage-back'));
+      const hardwareBack = back.mock.calls.find(([event]) => event === 'hardwareBackPress')?.[1];
+      await act(async () => {
+        expect(hardwareBack?.({ type: 'hardwareBackPress', timeStamp: Date.now() })).toBe(true);
+      });
+      expect(view.getByTestId('native-task-action-comment')).toBeDisabled();
+      expect(view.getByTestId('native-task-submit-file')).toBeDisabled();
+      expect(view.getByRole('button', { name: 'Убрать файл отчёта' })).toBeDisabled();
+
+      await act(async () => { rejectSubmit(new Error('Отчёт не принят')); });
+      expect(await view.findByTestId('native-task-action-error')).toHaveTextContent('Отчёт не принят');
+      expect(view.getByTestId('native-task-action-comment')).toBeEnabled();
+      expect(view.getByTestId('native-task-action-comment')).toHaveDisplayValue('Всё готово');
+      expect(view.getByText(/report\.pdf/)).toBeTruthy();
+      (taskApi.getTask as jest.Mock).mockResolvedValue(submitted);
+      await fireEvent.press(view.getByTestId('native-task-action-confirm'));
+      expect(taskApi.submitTask).toHaveBeenNthCalledWith(2, 'task-1', 'Всё готово', expect.objectContaining({ name: 'report.pdf' }));
+      expect(await view.findByText('Задача отправлена на проверку.')).toBeTruthy();
+      expect(view.queryByTestId('native-task-action-confirm')).toBeNull();
+    } finally {
+      back.mockRestore();
+    }
+  });
+
   it('creates or opens the task discussion and moves into the native Chat thread', async () => {
     (taskApi.getTask as jest.Mock).mockResolvedValueOnce({
       ...detailTask,
@@ -567,6 +737,50 @@ describe('Native Tasks screens', () => {
       pathname: '/(shell)/chat/[conversationId]',
       params: { conversationId: 'task-conversation-1' },
     });
+  });
+
+  it('uses the first assignee page once and keeps selected names when filtering offline', async () => {
+    const view = await render(<NativeTaskCreateScreen />);
+    await fireEvent.press(await view.findByTestId('native-task-assignee-7'));
+    expect(taskApi.searchTaskAssignees).toHaveBeenCalledTimes(1);
+    mockAuth.offlineMode = true;
+    await view.rerender(<NativeTaskCreateScreen />);
+    await fireEvent.changeText(view.getByTestId('native-task-create-assignee-search'), 'SMIR');
+    expect(view.queryByTestId('native-task-assignee-7')).toBeNull();
+    expect(view.getByTestId('native-task-assignee-8')).toBeTruthy();
+    expect(view.getByTestId('native-task-assignees-selected')).toHaveTextContent('Выбрано: Иван Петров');
+    expect(view.getByTestId('native-task-create-submit')).toBeDisabled();
+    expect(taskApi.searchTaskAssignees).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a selected remote assignee available to deselect after clearing the search', async () => {
+    const view = await render(<NativeTaskCreateScreen />);
+    await view.findByTestId('native-task-assignee-7');
+    jest.mocked(taskApi.searchTaskAssignees).mockResolvedValueOnce([{ id: 99, full_name: 'Антон Орлов' }]);
+    const input = view.getByTestId('native-task-create-assignee-search');
+    await fireEvent.changeText(input, 'Орлов');
+    await fireEvent.press(await view.findByTestId('native-task-assignee-99'));
+    await fireEvent.changeText(input, '');
+    expect(view.getByTestId('native-task-assignee-7')).toBeTruthy();
+    expect(view.getByTestId('native-task-assignees-selected')).toHaveTextContent('Выбрано: Антон Орлов');
+    await fireEvent.press(view.getByTestId('native-task-assignee-99'));
+    expect(view.queryByTestId('native-task-assignees-selected')).toBeNull();
+  });
+
+  it('ignores a delayed assignee search after a disconnect and restores the initial list on clear', async () => {
+    const view = await render(<NativeTaskCreateScreen />);
+    await view.findByTestId('native-task-assignee-7');
+    let resolve!: (people: taskApi.TaskAssignee[]) => void;
+    jest.mocked(taskApi.searchTaskAssignees).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    await fireEvent.changeText(view.getByTestId('native-task-create-assignee-search'), 'петр');
+    await waitFor(() => expect(taskApi.searchTaskAssignees).toHaveBeenCalledWith('петр', 50));
+    mockAuth.offlineMode = true;
+    await view.rerender(<NativeTaskCreateScreen />);
+    await act(async () => { resolve([{ id: 99, full_name: 'Петров Николай' }]); });
+    expect(view.queryByTestId('native-task-assignee-99')).toBeNull();
+    expect(view.getByTestId('native-task-assignee-7')).toBeTruthy();
+    await fireEvent.changeText(view.getByTestId('native-task-create-assignee-search'), '');
+    expect(view.getByTestId('native-task-assignee-8')).toBeTruthy();
   });
 
   it('does not treat the default project as an edit but protects an unfinished checklist item', async () => {

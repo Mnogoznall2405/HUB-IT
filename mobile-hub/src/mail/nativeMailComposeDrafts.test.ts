@@ -53,6 +53,19 @@ it('preserves a private attachment copy after the temporary picker file is remov
   expect(await new File(saved.files[0].uri).text()).toBe('Вложение');
 });
 
+it('keeps edits made while copying a file if the picker evicts it after the first commit', async () => {
+  const source = new File(Paths.cache, 'evicted-after-copy');
+  source.write('previous copy');
+  const file = { uri: source.uri, name: 'report.txt', size: source.size, mimeType: 'text/plain' };
+  const session = createMailComposeDraftSession(scope);
+  const first = await session.write({ ...state, files: [file] });
+  source.delete();
+  await session.write({ ...state, files: [file], body: 'Последняя правка' });
+  const reopened = await createMailComposeDraftSession(scope).read();
+  expect(reopened).toEqual({ ...first, body: 'Последняя правка' });
+  expect(await new File(reopened!.files[0].uri).text()).toBe('previous copy');
+});
+
 it('captures queued revisions immediately and persists the last submitted revision', async () => {
   const session = createMailComposeDraftSession(scope);
   const mutable = { ...state, body: 'Первая' };
@@ -81,6 +94,23 @@ it('rejects a truncated restored attachment before preparing a send and preserve
   new File(saved.files[0].uri).write('x');
   await expect(session.prepareSend(saved, () => 'synthetic-attempt')).rejects.toThrow('Размер вложения изменился');
   expect(await createMailComposeDraftSession(scope).read()).toEqual(saved);
+});
+
+it('does not replace a pending send or prune its attachment on a transient store read failure', async () => {
+  const source = new File(Paths.cache, 'mail-read-failure');
+  source.write('keep attachment');
+  const prepared = await createMailComposeDraftSession(scope).prepareSend({
+    ...state, files: [{ uri: source.uri, name: 'report.txt', size: source.size, mimeType: 'text/plain' }],
+  }, () => 'original-attempt');
+  source.delete();
+  jest.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('Store offline'));
+  const other = createMailComposeDraftSession({ ...scope, sourceId: 'different' });
+  await expect(other.write({ ...state, body: 'Another letter' })).rejects.toThrow();
+  await other.write({ ...state, body: 'Another letter' });
+  const reopened = createMailComposeDraftSession(scope);
+  expect(await reopened.read()).toEqual(prepared.state);
+  expect(await new File(prepared.state.files[0].uri).text()).toBe('keep attachment');
+  expect((await reopened.prepareSend(prepared.state, () => 'new-attempt')).sendAttempt?.key).toBe('original-attempt');
 });
 
 it('preserves the previous revision on quota or storage failure', async () => {

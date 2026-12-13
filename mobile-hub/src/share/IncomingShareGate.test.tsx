@@ -1,6 +1,9 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { File, Paths } from 'expo-file-system';
 import { router } from 'expo-router';
 import * as chatApi from '../api/chatApi';
+import { listMailboxes } from '../api/mailMailboxesApi';
+import { createMailComposeDraftSession } from '../mail/nativeMailComposeDrafts';
 import { openPortalPath } from '../navigation/moduleRegistry';
 import { IncomingShareGate, describeShareFiles } from './IncomingShareGate';
 import {
@@ -9,6 +12,7 @@ import {
   discardIncomingShare,
   getPendingIncomingTextShare,
   queueIncomingShare,
+  subscribeIncomingTextShare,
 } from './incomingShare';
 import { filterShareTargets } from './ShareChatPicker';
 
@@ -21,6 +25,7 @@ jest.mock('../auth/AuthContext', () => ({
 }));
 jest.mock('../navigation/moduleRegistry', () => ({ openPortalPath: jest.fn() }));
 jest.mock('../api/chatApi', () => ({ getConversationPage: jest.fn(), listAllConversations: jest.fn() }));
+jest.mock('../api/mailMailboxesApi', () => ({ listMailboxes: jest.fn() }));
 jest.mock('../chat/nativeChatInboxSnapshot', () => ({ readNativeChatInboxSnapshot: jest.fn(async () => null) }));
 jest.mock('./incomingShare', () => ({
   getPendingIncomingTextShare: jest.fn(),
@@ -47,17 +52,30 @@ const conversation = (id: string, title: string, extra: Record<string, unknown> 
   { id, title, kind: 'direct', last_message_at: '2026-10-06T10:00:00Z', ...extra }
 );
 
+
+function realCopiedFile(name: string, mimeType: string, contents = 'share-data') {
+  const file = new File(Paths.cache, `share-test-${name}`);
+  try { file.write(contents); } catch { /* already exists */ }
+  return { uri: file.uri, name, mimeType, size: file.size || contents.length, source: 'document' as const };
+}
+
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   const promise = new Promise<T>((done) => { resolve = done; });
   return { promise, resolve };
 }
 
+let uuidSequence = 0;
+
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.spyOn(jest.requireMock('expo-crypto'), 'randomUUID').mockImplementation(() => `share-test-uuid-${++uuidSequence}`);
   mockUserId = 7;
   mockShareGeneration = 0;
   jest.mocked(getPendingIncomingTextShare).mockResolvedValue(fileShare);
+  jest.mocked(listMailboxes).mockResolvedValue([
+    { id: 'box-1', label: 'Рабочая', is_primary: true, is_active: true },
+  ] as never);
   jest.mocked(chatApi.getConversationPage).mockResolvedValue({
     items: [conversation('c1', 'Иванов Иван'), conversation('c2', 'Группа ИТ', { kind: 'group' })],
     has_more: false,
@@ -80,13 +98,13 @@ describe('incoming file share', () => {
   });
 
   it('copies the files only after a chat is chosen, queues them for that chat and opens it', async () => {
-    const copied = [{ uri: 'file:///cache/a.jpg', name: 'a.jpg', mimeType: 'image/jpeg', size: 10, source: 'gallery' as const }];
+    const copied = [realCopiedFile('retry.jpg', 'image/jpeg')];
     jest.mocked(copyIncomingShareFiles).mockResolvedValue(copied);
     const view = await render(<IncomingShareGate />);
-    fireEvent.press(await view.findByText('Отправить в чат'));
+    await fireEvent.press(await view.findByText('Отправить в чат'));
     expect(copyIncomingShareFiles).not.toHaveBeenCalled();
 
-    fireEvent.press(await view.findByTestId('share-chat-c2'));
+    await fireEvent.press(await view.findByTestId('share-chat-c2'));
     await waitFor(() => expect(router.push).toHaveBeenCalledWith({
       pathname: '/(shell)/chat/[conversationId]',
       params: { conversationId: 'c2' },
@@ -94,20 +112,58 @@ describe('incoming file share', () => {
     expect(queueIncomingShare).toHaveBeenCalledWith(fileShare, 'chat', { copiedFiles: copied, conversationId: 'c2' });
   });
 
-  it('routes the files to a new mail or task as well', async () => {
+  it('stages a durable draft for mail and opens the editor instead of the volatile queue', async () => {
+    const copied = [realCopiedFile('a.jpg', 'image/jpeg'), realCopiedFile('b.pdf', 'application/pdf')];
+    jest.mocked(copyIncomingShareFiles).mockResolvedValue(copied);
+    const view = await render(<IncomingShareGate />);
+    await fireEvent.press(await view.findByText('Создать письмо'));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith({
+      pathname: '/(shell)/mail/compose',
+      params: { mode: 'new', mailboxId: 'box-1', shareId: 'share-1' },
+    }));
+    expect(queueIncomingShare).not.toHaveBeenCalled();
+    expect(openPortalPath).not.toHaveBeenCalled();
+    expect(discardIncomingShare).toHaveBeenCalledWith(fileShare);
+    const session = createMailComposeDraftSession({ userId: 7, mailboxId: 'box-1', sourceId: 'share:share-1', mode: 'new' });
+    const draft = await session.read();
+    expect(draft?.subject).toBe(fileShare.subject);
+    expect(draft?.body).toBe(fileShare.text);
+    expect(draft?.files.map((file) => file.name)).toEqual(['a.jpg', 'b.pdf']);
+  });
+
+  it('prepares the files once when navigation fails synchronously and the user retries', async () => {
+    const copied = [realCopiedFile('retry-nav-a.jpg', 'image/jpeg'), realCopiedFile('retry-nav-b.pdf', 'application/pdf')];
+    jest.mocked(copyIncomingShareFiles).mockResolvedValue(copied);
+    jest.mocked(router.push)
+      .mockImplementationOnce(() => { throw new Error('nav-not-ready'); })
+      .mockImplementation(() => undefined);
+    const view = await render(<IncomingShareGate />);
+    const button = await view.findByText('Создать письмо');
+    await fireEvent.press(button);
+    expect(await view.findByText(/Не удалось/)).toBeTruthy();
+    expect(discardIncomingShare).not.toHaveBeenCalled();
+
+    await fireEvent.press(await view.findByText('Создать письмо'));
+    await waitFor(() => expect(router.push).toHaveBeenCalledTimes(2));
+    expect(copyIncomingShareFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the selector visible and explains when an attachment breaks the mail limits', async () => {
     jest.mocked(copyIncomingShareFiles).mockResolvedValue([
-      { uri: 'file:///cache/a.jpg', name: 'a.jpg', mimeType: 'image/jpeg', size: 10, source: 'gallery' },
+      { uri: 'file:///cache/huge.jpg', name: 'huge.jpg', mimeType: 'image/jpeg', size: 20 * 1024 * 1024, source: 'gallery' as const },
     ]);
     const view = await render(<IncomingShareGate />);
-    fireEvent.press(await view.findByText('Создать письмо'));
-    await waitFor(() => expect(openPortalPath).toHaveBeenCalledWith('/mail?compose=new'));
-    expect(queueIncomingShare).toHaveBeenCalledWith(fileShare, 'mail', expect.objectContaining({ copiedFiles: expect.any(Array) }));
+    await fireEvent.press(await view.findByText('Создать письмо'));
+    expect(await view.findByText(/15 МБ/)).toBeTruthy();
+    expect(view.getByText('Создать письмо')).toBeTruthy();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(queueIncomingShare).not.toHaveBeenCalled();
   });
 
   it('keeps the dialog and explains when no file could be prepared', async () => {
     jest.mocked(copyIncomingShareFiles).mockResolvedValue([]);
     const view = await render(<IncomingShareGate />);
-    fireEvent.press(await view.findByText('Создать задачу'));
+    await fireEvent.press(await view.findByText('Создать задачу'));
     expect(await view.findByText(/Не удалось подготовить файлы/)).toBeTruthy();
     expect(queueIncomingShare).not.toHaveBeenCalled();
     expect(openPortalPath).not.toHaveBeenCalled();
@@ -126,6 +182,7 @@ describe('incoming file share', () => {
 
     expect(queueIncomingShare).not.toHaveBeenCalled();
     expect(openPortalPath).not.toHaveBeenCalled();
+    expect(router.push).not.toHaveBeenCalled();
     expect(discardIncomingShare).toHaveBeenCalledWith(fileShare);
   });
 
@@ -148,12 +205,76 @@ describe('incoming file share', () => {
     expect(view.queryByTestId('incoming-share-files')).toBeNull();
   });
 
+  it('keeps the replacement share usable when it arrives while files are copying', async () => {
+    const secondShare = { ...fileShare, id: 'share-2' };
+    const copy = deferred<Array<{ uri: string; name: string; mimeType: string; size: number; source: 'document' }>>();
+    jest.mocked(copyIncomingShareFiles)
+      .mockImplementationOnce(() => copy.promise)
+      .mockResolvedValue([realCopiedFile('second-a.jpg', 'image/jpeg'), realCopiedFile('second-b.pdf', 'application/pdf')]);
+    let notify: () => void = () => undefined;
+    jest.mocked(subscribeIncomingTextShare).mockImplementation((callback) => {
+      notify = callback as () => void;
+      return () => undefined;
+    });
+    const view = await render(<IncomingShareGate />);
+    await fireEvent.press(await view.findByText('Создать письмо'));
+
+    jest.mocked(getPendingIncomingTextShare).mockResolvedValue(secondShare);
+    await act(async () => { notify(); });
+    // The incoming share replaces the outgoing one immediately: the dialog
+    // stays enabled instead of hanging on the stale delivery.
+    expect(view.getByText('Создать письмо')).toBeTruthy();
+    expect(discardIncomingShare).toHaveBeenCalledWith(fileShare);
+
+    await act(async () => {
+      copy.resolve([realCopiedFile('stale-a.jpg', 'image/jpeg'), realCopiedFile('stale-b.pdf', 'application/pdf')]);
+    });
+    expect(router.push).not.toHaveBeenCalled();
+
+    await fireEvent.press(await view.findByText('Создать письмо'));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith({
+      pathname: '/(shell)/mail/compose',
+      params: { mode: 'new', mailboxId: 'box-1', shareId: 'share-2' },
+    }));
+    await waitFor(() => expect(discardIncomingShare).toHaveBeenCalledWith(secondShare));
+    expect(jest.mocked(router.push).mock.calls.filter((args) => {
+      const value = args[0] as { pathname?: string };
+      return value?.pathname === '/(shell)/mail/compose';
+    })).toHaveLength(1);
+    await act(async () => undefined);
+  });
+
+  it('explains when only part of the files could be prepared and does not navigate', async () => {
+    jest.mocked(copyIncomingShareFiles).mockResolvedValue([realCopiedFile('partial-only.jpg', 'image/jpeg')]);
+    const view = await render(<IncomingShareGate />);
+    await fireEvent.press(await view.findByText('Создать письмо'));
+    expect(await view.findByText(/Не все файлы доступны/)).toBeTruthy();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(discardIncomingShare).not.toHaveBeenCalled();
+  });
+
   it('discards the share when the user cancels', async () => {
     const view = await render(<IncomingShareGate />);
     await fireEvent.press(await view.findByText('Отменить'));
     expect(discardIncomingShare).toHaveBeenCalledWith(fileShare);
     await act(async () => undefined);
     expect(view.queryByText('Отправить в чат')).toBeNull();
+  });
+
+  it('navigates to the mail editor exactly once for a double tap', async () => {
+    jest.mocked(copyIncomingShareFiles).mockResolvedValue([
+      realCopiedFile('double-a.jpg', 'image/jpeg'),
+      realCopiedFile('double-b.pdf', 'application/pdf'),
+    ]);
+    const view = await render(<IncomingShareGate />);
+    const button = await view.findByText('Создать письмо');
+    await fireEvent.press(button);
+    await fireEvent.press(button);
+    await waitFor(() => expect(discardIncomingShare).toHaveBeenCalledWith(fileShare));
+    expect(jest.mocked(router.push).mock.calls.filter((args) => {
+      const value = args[0] as { pathname?: string };
+      return value?.pathname === '/(shell)/mail/compose';
+    })).toHaveLength(1);
   });
 });
 

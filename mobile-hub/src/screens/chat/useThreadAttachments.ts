@@ -1,5 +1,6 @@
 import { logChatDevice } from '../../diagnostics/chatDeviceLog';
-import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import * as chatApi from '../../api/chatApi';
 import type { ChatAttachment, ChatMessage } from '../../api/types';
 import { setChatAttachmentTransfer } from '../../chat/nativeChatAttachmentTransfers';
@@ -29,6 +30,8 @@ import type { FailedAttachmentAction } from './NativeChatThreadScreen';
 export function useThreadAttachments({
   conversationId,
   offlineMode,
+  userId,
+  canRead,
   mountedRef,
   accumulatedMessagesRef,
   messagesRef,
@@ -42,6 +45,8 @@ export function useThreadAttachments({
 }: {
   conversationId: string;
   offlineMode: boolean;
+  userId?: number;
+  canRead: boolean;
   mountedRef: MutableRefObject<boolean>;
   accumulatedMessagesRef: MutableRefObject<ChatMessage[]>;
   messagesRef: MutableRefObject<ChatMessage[]>;
@@ -73,10 +78,69 @@ export function useThreadAttachments({
     attachment: ChatAttachment;
   } | null>(null);
 
+  const scope = useMemo(() => ({ userId, conversationId, canRead }), [userId, conversationId, canRead]);
+  const current = useRef(scope);
+  const focused = useRef(false);
+  const isOffline = useRef(offlineMode);
+
+  const cancelDownloads = useCallback((targetId?: string) => {
+    const controllers = downloadControllersRef.current;
+    const ids = targetId === undefined
+      ? new Set(controllers.keys())
+      : new Set(controllers.has(targetId) ? [targetId] : []);
+    if (!ids.size) return;
+    for (const id of ids) {
+      const controller = controllers.get(id);
+      controllers.delete(id);
+      controller?.abort();
+    }
+    setAttachmentTransfers((prev) => {
+      const next = { ...prev };
+      for (const id of ids) {
+        const transfer = next[id];
+        if (transfer?.action === 'open' || transfer?.action === 'share') {
+          next[id] = { ...transfer, status: 'cancelled', cancellable: false };
+        }
+      }
+      return next;
+    });
+  }, [downloadControllersRef, setAttachmentTransfers]);
+
+  useLayoutEffect(() => {
+    isOffline.current = offlineMode;
+    if (offlineMode) setSaveToMyFilesTarget(null);
+    return cancelDownloads;
+  }, [offlineMode, cancelDownloads]);
+
+  useLayoutEffect(() => {
+    current.current = scope;
+    return () => {
+      cancelDownloads();
+      failedAttachmentActionsRef.current.clear();
+      setAttachmentActionTarget(null);
+      setSaveToMyFilesTarget(null);
+      setMediaViewer(null);
+      setMediaViewerItems(null);
+      mediaManifestGenerationRef.current += 1;
+      setAttachmentTransfers((prev) => Object.fromEntries(
+        Object.entries(prev).filter(([, value]) => value.action === 'upload'),
+      ));
+    };
+  }, [scope, cancelDownloads, setAttachmentTransfers]);
+
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    return () => {
+      focused.current = false;
+      cancelDownloads();
+    };
+  }, [cancelDownloads]));
+
   const requestSaveToMyFiles = useCallback((message: ChatMessage, attachment: ChatAttachment) => {
+    if (!focused.current || current.current !== scope || isOffline.current) return;
     if (attachmentTransfersRef.current[attachment.id]?.status === 'active') return;
     setSaveToMyFilesTarget({ message, attachment });
-  }, [attachmentTransfersRef]);
+  }, [attachmentTransfersRef, scope]);
 
   const runAttachmentAction = useCallback(async (
     messageIdValue: string,
@@ -84,10 +148,16 @@ export function useThreadAttachments({
     action: 'open' | 'share' | 'save',
     options: { retentionDays?: number } = {},
   ) => {
+    if (
+      !focused.current
+      || current.current !== scope
+      || !scope.canRead
+      || downloadControllersRef.current.has(attachment.id)
+      || (action === 'save' && isOffline.current)
+    ) return;
     if (attachmentTransfersRef.current[attachment.id]?.status === 'active') return;
     const controller = action === 'save' ? null : new AbortController();
     if (controller) {
-      downloadControllersRef.current.get(attachment.id)?.abort();
       downloadControllersRef.current.set(attachment.id, controller);
     }
     failedAttachmentActionsRef.current.set(attachment.id, {
@@ -96,8 +166,8 @@ export function useThreadAttachments({
       action,
       retentionDays: options.retentionDays,
     });
-    setAttachmentTransfers((current) => ({
-      ...current,
+    setAttachmentTransfers((currentTransfers) => ({
+      ...currentTransfers,
       [attachment.id]: {
         action,
         progress: action === 'save' ? null : 0,
@@ -113,12 +183,13 @@ export function useThreadAttachments({
         // of an unhandled rejection, and the network is never hit without it.
         const retentionDays = normalizeMyFilesRetention(options.retentionDays);
         await chatApi.saveAttachmentToMyFiles(messageIdValue, attachment.id, retentionDays);
-        if (mountedRef.current) showNativeToast('Сохранено', 'Вложение добавлено в «Мои файлы».');
+        if (mountedRef.current && current.current === scope) showNativeToast('Сохранено', 'Вложение добавлено в «Мои файлы».');
         completed = true;
         return;
       }
       const file = await downloadChatAttachment(attachment, {
         signal: controller?.signal,
+        cacheOnly: isOffline.current,
         onProgress: (progress) => {
           if (!mountedRef.current || downloadControllersRef.current.get(attachment.id) !== controller) return;
           // Download ticks reach only the subscribed attachment row via the
@@ -131,55 +202,59 @@ export function useThreadAttachments({
           });
         },
       });
-      if (!mountedRef.current || downloadControllersRef.current.get(attachment.id) !== controller) return;
+      if (!mountedRef.current || controller?.signal.aborted || downloadControllersRef.current.get(attachment.id) !== controller) return;
       if (action === 'share') {
-        await shareNativeFile(file, attachment.file_name || 'hubit-file', attachment.mime_type);
+        await shareNativeFile(file, attachment.file_name || 'hubit-file', attachment.mime_type, controller?.signal);
       } else {
         await openNativeFile(file, attachment.mime_type);
       }
+      if (controller?.signal.aborted) return;
       completed = true;
     } catch (cause) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || current.current !== scope) return;
       if (controller && downloadControllersRef.current.get(attachment.id) !== controller) return;
       const cancelled = isAttachmentTransferAbort(cause, controller?.signal);
-      setAttachmentTransfers((current) => ({
-        ...current,
+      setAttachmentTransfers((currentTransfers) => ({
+        ...currentTransfers,
         [attachment.id]: {
           action,
-          progress: current[attachment.id]?.progress ?? 0,
+          progress: currentTransfers[attachment.id]?.progress ?? 0,
           status: cancelled ? 'cancelled' : 'failed',
           cancellable: false,
         },
       }));
+      if (!cancelled && action !== 'save' && (cause as { code?: string } | null)?.code === 'CHAT_CACHE_MISS') {
+        showNativeToast('Нет подключения', 'Файл не сохранён на устройстве. Откройте его при наличии сети.');
+      }
       // A failed «save» surfaces no row while the media viewer covers the
       // thread, so it also gets a toast — with the server detail (422/network)
       // instead of a bare status change the user may never see.
-      if (action === 'save' && !cancelled) {
+      if (action === 'save' && !cancelled && current.current === scope) {
         showNativeToast('Не удалось сохранить в «Мои файлы»', formatApiError(cause, 'Повторите попытку позже.'));
       }
     } finally {
       if (controller && downloadControllersRef.current.get(attachment.id) === controller) {
         downloadControllersRef.current.delete(attachment.id);
       }
-      if (completed && mountedRef.current) {
+      if (completed && mountedRef.current && current.current === scope) {
         failedAttachmentActionsRef.current.delete(attachment.id);
-        setAttachmentTransfers((current) => {
-          if (!current[attachment.id]) return current;
-          const next = { ...current };
+        setAttachmentTransfers((currentTransfers) => {
+          if (!currentTransfers[attachment.id]) return currentTransfers;
+          const next = { ...currentTransfers };
           delete next[attachment.id];
           return next;
         });
       }
     }
-  }, [attachmentTransfersRef, downloadControllersRef, failedAttachmentActionsRef, mountedRef, setAttachmentTransfers]);
+  }, [attachmentTransfersRef, downloadControllersRef, failedAttachmentActionsRef, mountedRef, scope, setAttachmentTransfers]);
 
   const cancelAttachmentTransfer = useCallback((message: ChatMessage, attachment: ChatAttachment) => {
     if (message.local_status === 'sending') {
       cancelPendingAttachmentUpload(message);
       return;
     }
-    downloadControllersRef.current.get(attachment.id)?.abort();
-  }, [cancelPendingAttachmentUpload, downloadControllersRef]);
+    cancelDownloads(attachment.id);
+  }, [cancelDownloads, cancelPendingAttachmentUpload]);
 
   const retryAttachmentTransfer = useCallback((message: ChatMessage, attachment: ChatAttachment) => {
     if (message.local_status === 'failed' || message.local_status === 'cancelled') {
@@ -188,6 +263,7 @@ export function useThreadAttachments({
     }
     const failedAction = failedAttachmentActionsRef.current.get(attachment.id);
     if (!failedAction) return;
+    if (failedAction.action === 'save' && isOffline.current) return;
     void runAttachmentAction(failedAction.messageId, failedAction.attachment, failedAction.action, {
       retentionDays: failedAction.retentionDays,
     });
@@ -230,6 +306,7 @@ export function useThreadAttachments({
     nextItem: ChatMediaItem,
     seedItems: ChatMediaItem[] = [],
   ) => {
+    if (!focused.current || current.current !== scope || !scope.canRead) return;
     const imageKind = isImageChatAttachment(nextItem.attachment);
     mediaManifestGenerationRef.current += 1;
     mediaManifestLoadingRef.current = false;
@@ -246,7 +323,7 @@ export function useThreadAttachments({
     logChatDevice('media_open', { image: imageKind });
     setMediaViewer(nextItem);
     if (!offlineMode) void loadMoreMediaManifest(true);
-  }, [accumulatedMessagesRef, loadMoreMediaManifest, messagesRef, offlineMode]);
+  }, [accumulatedMessagesRef, loadMoreMediaManifest, messagesRef, offlineMode, scope]);
 
   const closeMediaViewer = useCallback(() => {
     logChatDevice('media_close');
@@ -259,6 +336,7 @@ export function useThreadAttachments({
   }, []);
 
   const openAttachmentActions = useCallback((message: ChatMessage, attachment: ChatAttachment) => {
+    if (!focused.current || current.current !== scope || !scope.canRead) return;
     if (selectedMessageIdsLength) {
       setSelectedMessageIds((current) => toggleSelectedMessageId(current, message.id));
       return;
@@ -268,12 +346,13 @@ export function useThreadAttachments({
       return;
     }
     setAttachmentActionTarget({ message, attachment });
-  }, [openMediaViewer, selectedMessageIdsLength, setSelectedMessageIds]);
+  }, [openMediaViewer, scope, selectedMessageIdsLength, setSelectedMessageIds]);
 
   // Identical contract — keep one implementation so they cannot drift.
   const openAttachment = openAttachmentActions;
 
   return {
+    offlineMode,
     mediaViewer,
     setMediaViewer,
     mediaViewerItems,

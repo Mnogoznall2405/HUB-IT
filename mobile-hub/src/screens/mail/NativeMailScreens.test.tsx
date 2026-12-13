@@ -6,8 +6,9 @@ import * as quickReplyDraftStore from '../../mail/mailQuickReplyDrafts';
 import { clearMailQuickReplyDrafts, createMailQuickReplyDraftSession } from '../../mail/mailQuickReplyDrafts';
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Alert, Linking, StyleSheet } from 'react-native';
+import { Alert, AppState, type AppStateStatus, Linking, StyleSheet } from 'react-native';
 import * as mailApi from '../../api/mailApi';
+import { readNativeAddressBookSnapshot } from '../../cache/nativeAddressBookSnapshot';
 import * as mailConfigApi from '../../api/mailConfigApi';
 import * as mailboxApi from '../../api/mailMailboxesApi';
 import { pickMailAttachments } from '../../mail/nativeMailFiles';
@@ -17,6 +18,8 @@ import { publishNativeMailUnreadDelta } from '../../mail/nativeMailUnreadEvents'
 import { clearPendingNativeMailUnread } from '../../mail/nativeMailUnreadPending';
 import { writeNativeEntitySnapshot } from '../../cache/nativeSnapshotCache';
 import * as snapshotCache from '../../cache/nativeSnapshotCache';
+import * as incomingShare from '../../share/incomingShare';
+import { IncomingShareGate } from '../../share/IncomingShareGate';
 import { NativeMailComposeScreen } from './NativeMailComposeScreen';
 import { NativeMailConversationScreen } from './NativeMailConversationScreen';
 import { NativeMailInboxScreen } from './NativeMailInboxScreen';
@@ -33,6 +36,7 @@ jest.mock('react-native-webview', () => {
 });
 
 let mockPermissions = ['mail.access'];
+jest.mock('../../cache/nativeAddressBookSnapshot', () => ({ readNativeAddressBookSnapshot: jest.fn() }));
 let mockOfflineMode = false;
 let mockUserId = 1;
 
@@ -93,6 +97,7 @@ jest.mock('../../api/mailApi', () => ({
 }));
 
 jest.mock('../../mail/nativeMailFiles', () => ({
+  validateMailUploadFiles: jest.requireActual('../../mail/nativeMailFiles').validateMailUploadFiles,
   pickMailAttachments: jest.fn(async (items) => items),
   downloadMailAttachment: jest.fn(),
   downloadMailAttachmentPreviewPdf: jest.fn(),
@@ -111,6 +116,13 @@ jest.mock('../../files/nativeAttachmentDownloads', () => ({
 }));
 
 const mockedParams = useLocalSearchParams as jest.Mock;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
 
 const message = {
   id: 'message-1',
@@ -272,6 +284,31 @@ it('prefills Bcc from reply-all context without putting hidden recipients in To'
   expect(view.getByLabelText('Изменить адрес hidden@example.com')).toBeTruthy();
 });
 
+it('summarizes collapsed copies without exposing hidden addresses and restores editable chips', async () => {
+  mockedParams.mockReturnValue({ mode: 'new', mailboxId: 'box-1' });
+  const view = await render(<NativeMailComposeScreen />);
+  await view.findByTestId('native-mail-body');
+  await fireEvent.press(view.getByLabelText('Добавить копию'));
+
+  const cc = view.getByLabelText('Копия');
+  await fireEvent.changeText(cc, 'copy@example.test');
+  await fireEvent(cc, 'submitEditing');
+  const bcc = view.getByLabelText('Скрытая копия');
+  await fireEvent.changeText(bcc, 'hidden@example.test');
+  await fireEvent(bcc, 'submitEditing');
+  expect(view.getByLabelText('Изменить адрес copy@example.test')).toBeTruthy();
+  expect(view.getByLabelText('Изменить адрес hidden@example.test')).toBeTruthy();
+
+  await fireEvent.press(view.getByLabelText('Скрыть копии'));
+
+  expect(view.getByText('Копия: 1 · Скрытая копия: 1')).toBeTruthy();
+  expect(view.queryByText('copy@example.test')).toBeNull();
+  expect(view.queryByText('hidden@example.test')).toBeNull();
+  await fireEvent.press(view.getByLabelText('Показать копии. Копия: 1 · Скрытая копия: 1'));
+  expect(view.getByLabelText('Изменить адрес copy@example.test')).toBeTruthy();
+  expect(view.getByLabelText('Изменить адрес hidden@example.test')).toBeTruthy();
+});
+
 it('does not copy a local new-message draft into another mailbox', async () => {
   const scope = { userId: 1, mailboxId: 'box-1', sourceId: '', mode: 'new' };
   await createMailComposeDraftSession(scope).write({
@@ -327,12 +364,20 @@ it('saves a new offline letter for a known mailbox even when no local draft exis
   mockedParams.mockReturnValue({ mode: 'new', mailboxId: 'offline-new-box' });
   const view = await render(<NativeMailComposeScreen />);
   await view.findByTestId('native-mail-body');
+  await fireEvent.changeText(view.getByTestId('native-mail-subject'), 'Offline edited subject');
   await fireEvent.changeText(view.getByTestId('native-mail-body'), 'New offline text');
   await view.unmount();
-  const saved = await createMailComposeDraftSession({ userId: 1, mailboxId: 'offline-new-box', sourceId: '', mode: 'new' }).read();
+  const scope = { userId: 1, mailboxId: 'offline-new-box', sourceId: '', mode: 'new' };
+  const saved = await createMailComposeDraftSession(scope).read();
+  expect(saved?.subject).toBe('Offline edited subject');
   expect(saved?.body).toBe('New offline text');
   expect(mailboxApi.listMailboxes).not.toHaveBeenCalled();
+  expect(mailApi.saveMailDraft).not.toHaveBeenCalled();
   expect(mailApi.sendMailMessage).not.toHaveBeenCalled();
+
+  const restored = await render(<NativeMailComposeScreen />);
+  await waitFor(() => expect(restored.getByTestId('native-mail-subject').props.value).toBe('Offline edited subject'));
+  await restored.unmount();
 });
 
 beforeEach(async () => {
@@ -425,7 +470,7 @@ it('loads native mail rows and opens the exact mailbox-scoped message', async ()
     { name: 'archive', label: 'Переместить в архив' },
     { name: 'delete', label: 'Удалить письмо' },
   ]));
-  expect(StyleSheet.flatten(row.props.style)).toEqual(expect.objectContaining({ backgroundColor: '#ffffff' }));
+  expect(StyleSheet.flatten(row.props.style)).toEqual(expect.objectContaining({ flex: 1, minHeight: 60 }));
   expect(StyleSheet.flatten(row.props.style).opacity).toBeUndefined();
   fireEvent.press(row);
   expect(mailApi.markMailMessageRead).not.toHaveBeenCalled();
@@ -587,6 +632,27 @@ it('does not reload the whole inbox after resolving the default mailbox', async 
   expect(mailApi.getMailFolderTree).toHaveBeenCalledTimes(1);
 });
 
+it('selects a message from the avatar without opening it, then exits selection before opening', async () => {
+  mockedParams.mockReturnValue({ mailboxId: 'box-1' });
+  const view = await render(<NativeMailInboxScreen />);
+  const avatar = await view.findByTestId('native-mail-avatar-message-1');
+
+  await fireEvent.press(avatar);
+  expect(view.getByText('Выбрано: 1')).toBeTruthy();
+  expect(router.push).not.toHaveBeenCalledWith(expect.objectContaining({ pathname: '/(shell)/mail/[messageId]' }));
+  expect(mailApi.setMailMessageFlag).not.toHaveBeenCalled();
+
+  await fireEvent.press(view.getByTestId('native-mail-message-message-1'));
+  expect(view.queryByText('Выбрано: 1')).toBeNull();
+  expect(router.push).not.toHaveBeenCalledWith(expect.objectContaining({ pathname: '/(shell)/mail/[messageId]' }));
+
+  await fireEvent.press(view.getByTestId('native-mail-message-message-1'));
+  expect(router.push).toHaveBeenCalledWith(expect.objectContaining({
+    pathname: '/(shell)/mail/[messageId]',
+    params: expect.objectContaining({ messageId: 'message-1', mailboxId: 'box-1' }),
+  }));
+});
+
 it('removes a read message from the unread filter, updates counters, and restores it on undo', async () => {
   (mailboxApi.listMailboxes as jest.Mock)
     .mockResolvedValueOnce([
@@ -715,7 +781,7 @@ it('renders a compact unified header, a collapsible horizontal filter row and co
   expect(view.queryByTestId('native-mail-filter-row')).toBeNull();
   fireEvent.press(view.getByTestId('native-mail-filter-toggle'));
   await waitFor(() => expect(view.getByTestId('native-mail-filter-row').props.horizontal).toBe(true));
-  expect(StyleSheet.flatten(view.getByTestId('native-mail-filter-row').props.style)).toEqual(expect.objectContaining({ flexGrow: 0, height: 48 }));
+  expect(StyleSheet.flatten(view.getByTestId('native-mail-filter-row').props.style)).toEqual(expect.objectContaining({ flexGrow: 0, minHeight: 48 }));
   expect(view.getByTestId('native-mail-folder-menu')).toBeTruthy();
   expect(view.getByTestId('native-mail-account-menu')).toBeTruthy();
   expect(view.queryByText('Цепочки')).toBeNull();
@@ -744,7 +810,7 @@ it('switches delegated mailboxes through the avatar account sheet', async () => 
   })));
 });
 
-it('keeps a long sender, subject and date to one line and exposes unread state', async () => {
+it('keeps a long sender to one line, allows the subject two lines and exposes unread state', async () => {
   const longSender = 'Козловский Максим Евгеньевич Очень Длинное Подразделение';
   const longSubject = 'Очень длинная тема письма, которая не должна выталкивать дату за правую границу экрана';
   (mailApi.getMailMessages as jest.Mock).mockResolvedValue({
@@ -756,7 +822,7 @@ it('keeps a long sender, subject and date to one line and exposes unread state',
   const row = await view.findByTestId('native-mail-message-message-1');
 
   expect(view.getByText(longSender).props.numberOfLines).toBe(1);
-  expect(view.getByText(longSubject).props.numberOfLines).toBe(1);
+  expect(view.getByText(longSubject).props.numberOfLines).toBe(2);
   expect(row.props.accessibilityLabel).toContain('Непрочитанное');
 });
 
@@ -794,9 +860,12 @@ it('shows a recoverable initial error state', async () => {
   mockedParams.mockReturnValue({ mailboxId: 'box-1' });
   const errorView = await render(<NativeMailInboxScreen />);
   await waitFor(() => expect(errorView.getByTestId('native-mail-error-state')).toBeTruthy(), { timeout: 2_000 });
+  await fireEvent.press(errorView.getByRole('button', { name: 'Написать письмо' }));
+  expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/mail/compose', params: { mode: 'new', mailboxId: 'box-1' } });
   (mailApi.getMailMessages as jest.Mock).mockResolvedValue({ items: [message], folder: 'inbox', limit: 50, offset: 0, total: 1, has_more: false });
   await act(async () => { fireEvent.press(errorView.getByTestId('native-mail-retry')); });
   await waitFor(() => expect(errorView.getByTestId('native-mail-message-message-1')).toBeTruthy());
+  expect(errorView.getByTestId('native-mail-compose-fab')).toBeTruthy();
 });
 
 it('shows a footer while the next real page is loading', async () => {
@@ -810,6 +879,51 @@ it('shows a footer while the next real page is loading', async () => {
   fireEvent(list, 'onEndReached');
   await waitFor(() => expect(view.getByTestId('native-mail-loading-footer')).toBeTruthy());
   await act(async () => { resolveNext?.({ items: [], folder: 'inbox', limit: 50, offset: 1, total: 2, has_more: false }); });
+});
+
+it('keeps star and read changes in the inbox and snapshot when a later page overlaps', async () => {
+  const next = deferred<unknown>();
+  (mailApi.getMailMessages as jest.Mock)
+    .mockResolvedValueOnce({ items: [message], total: 2, next_offset: 1, has_more: true })
+    .mockReturnValueOnce(next.promise);
+  mockedParams.mockReturnValue({ mailboxId: 'box-1' });
+  const view = await render(<NativeMailInboxScreen />);
+  await fireEvent.press(await view.findByTestId('native-mail-star-message-1'));
+  await fireEvent(view.getByTestId('native-mail-list'), 'onEndReached');
+  await view.findByTestId('native-mail-loading-footer');
+  await fireEvent(view.getByTestId('native-mail-message-message-1'), 'accessibilityAction', { nativeEvent: { actionName: 'toggleRead' } });
+  await view.findByTestId('native-mail-undo');
+
+  const writes = jest.spyOn(snapshotCache, 'writeNativeCollectionSnapshot');
+  try {
+    await act(async () => { next.resolve({ items: [message, { ...message, id: 'message-2', is_read: true }], total: 2, has_more: false }); });
+    await view.findByTestId('native-mail-message-message-2');
+    expect(view.getByTestId('native-mail-star-message-1').props.accessibilityState.selected).toBe(true);
+    expect(view.getByTestId('native-mail-message-message-1').props.accessibilityLabel).not.toContain('Непрочитанное');
+    expect(writes).toHaveBeenCalledWith('mail-inbox', 1, expect.any(String), expect.objectContaining({
+      items: [
+        expect.objectContaining({ value: expect.objectContaining({ id: 'message-1', is_flagged: true, is_read: true }) }),
+        expect.objectContaining({ key: 'm:message-2' }),
+      ],
+      summary: { inbox: { total: 1, unread: 0 } },
+    }));
+  } finally {
+    writes.mockRestore();
+  }
+});
+
+it('can page past the last visible unread message after marking it read', async () => {
+  mockedParams.mockReturnValue({ mailboxId: 'box-1', unreadOnly: '1' });
+  (mailApi.getMailMessages as jest.Mock)
+    .mockResolvedValueOnce({ items: [message], total: 2, next_offset: 17, has_more: true })
+    .mockResolvedValueOnce({ items: [{ ...message, id: 'message-2' }], total: 1, has_more: false });
+  const view = await render(<NativeMailInboxScreen />);
+  await fireEvent(await view.findByTestId('native-mail-message-message-1'), 'accessibilityAction', { nativeEvent: { actionName: 'toggleRead' } });
+  await view.findByTestId('native-mail-undo');
+  await fireEvent(view.getByTestId('native-mail-list'), 'onEndReached');
+  await view.findByTestId('native-mail-message-message-2');
+  expect(mailApi.getMailMessages).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 17, unreadOnly: true }));
+  expect(view.queryByTestId('native-mail-message-message-1')).toBeNull();
 });
 
 it('archives selected messages from the compact selection header', async () => {
@@ -1031,6 +1145,32 @@ it('opens a previously saved message without calling Exchange while offline', as
   expect(view.getByText(/Копия от/)).toBeTruthy();
 });
 
+it('uses only the device cache for an offline gallery image and shows a visible failure', async () => {
+  const filesModule = jest.requireMock('../../mail/nativeMailFiles') as { downloadMailAttachment: jest.Mock };
+  filesModule.downloadMailAttachment.mockRejectedValueOnce(new Error('missing synthetic cache file'));
+  await writeNativeEntitySnapshot('mail-message-details', 1, 'box-1:message-1', {
+    ...message,
+    is_read: true,
+    attachments: [{ id: 'missing-image', name: 'missing-photo.jpg', content_type: 'image/jpeg', size: 2048 }],
+  });
+  mockOfflineMode = true;
+  mockedParams.mockReturnValue({ messageId: 'message-1', mailboxId: 'box-1', folder: 'inbox' });
+  const view = await render(<NativeMailMessageScreen />);
+
+  fireEvent.press(await view.findByLabelText('Открыть изображение missing-photo.jpg'));
+
+  await waitFor(() => expect(filesModule.downloadMailAttachment).toHaveBeenCalledWith(
+    'message-1',
+    'box-1',
+    expect.objectContaining({ id: 'missing-image' }),
+    expect.objectContaining({ signal: expect.anything(), cacheOnly: true }),
+  ));
+  expect(await view.findByText('Изображение не сохранено на устройстве.')).toBeTruthy();
+  expect(view.queryByText('Загружаю изображение…')).toBeNull();
+  fireEvent.press(view.getByLabelText('Закрыть просмотр изображений'));
+  await waitFor(() => expect(view.queryByTestId('native-mail-image-viewer')).toBeNull());
+});
+
 it('shows a saved message immediately while refreshing it online', async () => {
   await writeNativeEntitySnapshot('mail-message-details', 1, 'box-1:message-cached', {
     ...message,
@@ -1202,6 +1342,7 @@ it('offers save all attachments and opens image attachments in the native galler
     'message-1',
     'box-1',
     expect.arrayContaining([expect.objectContaining({ id: 'image-1' }), expect.objectContaining({ id: 'image-2' })]),
+    expect.anything(),
   ));
 
   fireEvent.press(view.getByLabelText('Просмотреть изображение photo-one.png'));
@@ -1230,6 +1371,7 @@ it('downloads a protected image on demand before showing it in the native galler
     'message-1',
     'box-1',
     expect.objectContaining({ id: 'protected-image' }),
+    expect.objectContaining({ signal: expect.anything(), cacheOnly: false }),
   ));
   expect(await view.findByTestId('native-mail-image-viewer')).toBeTruthy();
   expect(view.getByLabelText('protected-photo.jpg')).toBeTruthy();
@@ -1399,6 +1541,22 @@ it('sends a quick reply directly from a single opened message through one bottom
     replyToMessageId: 'message-1',
   }), expect.objectContaining({ idempotencyKey: expect.any(String) })));
   expect(await view.findByText('Ответ отправлен')).toBeTruthy();
+});
+
+it('collapses a quick reply draft without losing it and reopens it from the draft action', async () => {
+  mockedParams.mockReturnValue({ messageId: 'message-1', mailboxId: 'box-1', folder: 'inbox' });
+  const view = await render(<NativeMailMessageScreen />);
+  await fireEvent.press(await view.findByTestId('native-mail-reply'));
+  const field = await view.findByTestId('native-mail-message-quick-reply');
+  await fireEvent.changeText(field, 'Черновик быстрого ответа');
+
+  await fireEvent.press(view.getByLabelText('Скрыть панель быстрого ответа'));
+  expect(view.queryByTestId('native-mail-message-quick-reply-bar')).toBeNull();
+  expect(view.queryByTestId('native-mail-message-send-quick-reply')).toBeNull();
+  expect(view.getByText('Черновик')).toBeTruthy();
+
+  await fireEvent.press(view.getByTestId('native-mail-reply'));
+  expect(view.getByTestId('native-mail-message-quick-reply').props.value).toBe('Черновик быстрого ответа');
 });
 
 it.each(['message', 'conversation'] as const)('locks concurrent %s quick replies and permits an unchanged retry after failure', async (kind) => {
@@ -1692,6 +1850,132 @@ it('opens a mail attachment with the MIME inferred from its filename', async () 
     downloaded,
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   ));
+});
+
+it('aborts a deferred attachment open when the mailbox changes and launches the fresh copy once', async () => {
+  const filesModule = jest.requireMock('../../mail/nativeMailFiles') as { downloadMailAttachment: jest.Mock };
+  const downloadsModule = jest.requireMock('../../files/nativeAttachmentDownloads') as { openNativeFile: jest.Mock };
+  filesModule.downloadMailAttachment.mockReset();
+  const attachment = { id: 'doc-race', download_token: 'mock-1', name: 'contract.docx', content_type: 'application/zip', size: 4096 };
+  const downloaded = { uri: 'file:///cache/contract.docx', type: 'application/octet-stream' };
+  const oldDownload = deferred<{ uri: string; type: string }>();
+  filesModule.downloadMailAttachment.mockImplementationOnce(() => oldDownload.promise);
+  (mailApi.getMailMessage as jest.Mock).mockImplementation(async (_id: string, mailboxId: string) => ({
+    ...message,
+    is_read: true,
+    mailbox_id: mailboxId,
+    attachments: [attachment],
+  }));
+  mockedParams.mockReturnValue({ messageId: 'message-1', mailboxId: 'box-1', folder: 'inbox' });
+  const view = await render(<NativeMailMessageScreen />);
+
+  fireEvent.press(await view.findByLabelText('Открыть word contract.docx'));
+  await waitFor(() => expect(filesModule.downloadMailAttachment).toHaveBeenCalledTimes(1));
+  const firstOptions = filesModule.downloadMailAttachment.mock.calls[0][3];
+
+  mockedParams.mockReturnValue({ messageId: 'message-1', mailboxId: 'box-2', folder: 'inbox' });
+  await act(async () => { view.rerender(<NativeMailMessageScreen />); });
+  await waitFor(() => expect(mailApi.getMailMessage).toHaveBeenCalledWith('message-1', 'box-2'));
+  await act(async () => { oldDownload.resolve(downloaded); });
+
+  expect(firstOptions.signal.aborted).toBe(true);
+  expect(downloadsModule.openNativeFile).not.toHaveBeenCalled();
+
+  filesModule.downloadMailAttachment.mockResolvedValue(downloaded);
+  fireEvent.press(await view.findByLabelText('Открыть word contract.docx'));
+  await waitFor(() => expect(downloadsModule.openNativeFile).toHaveBeenCalledTimes(1));
+  expect(downloadsModule.openNativeFile).toHaveBeenCalledWith(
+    downloaded,
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  );
+  expect(filesModule.downloadMailAttachment).toHaveBeenCalledTimes(2);
+});
+
+it('keeps only the first same-turn open/share attachment action and resolves its exact intent', async () => {
+  const filesModule = jest.requireMock('../../mail/nativeMailFiles') as { downloadMailAttachment: jest.Mock };
+  const downloadsModule = jest.requireMock('../../files/nativeAttachmentDownloads') as { openNativeFile: jest.Mock; shareNativeFile: jest.Mock };
+  filesModule.downloadMailAttachment.mockReset();
+  const attachment = { id: 'doc-single', download_token: 'mock-2', name: 'contract.docx', content_type: 'application/zip', size: 4096 };
+  const downloaded = { uri: 'file:///cache/contract.docx', type: 'application/octet-stream' };
+  const pendingDownload = deferred<{ uri: string; type: string }>();
+  filesModule.downloadMailAttachment.mockImplementationOnce(() => pendingDownload.promise);
+  (mailApi.getMailMessage as jest.Mock).mockResolvedValue({
+    ...message,
+    is_read: true,
+    attachments: [attachment],
+  });
+  mockedParams.mockReturnValue({ messageId: 'message-1', mailboxId: 'box-1', folder: 'inbox' });
+  const view = await render(<NativeMailMessageScreen />);
+  const openControl = await view.findByLabelText('Открыть word contract.docx');
+  const shareControl = await view.findByLabelText('Поделиться contract.docx');
+
+  await act(async () => {
+    void fireEvent.press(openControl);
+    void fireEvent.press(shareControl);
+  });
+
+  expect(filesModule.downloadMailAttachment).toHaveBeenCalledTimes(1);
+  await act(async () => { pendingDownload.resolve(downloaded); });
+  await waitFor(() => expect(downloadsModule.openNativeFile).toHaveBeenCalledWith(
+    downloaded,
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ));
+  expect(downloadsModule.shareNativeFile).not.toHaveBeenCalled();
+});
+
+it.each(['offline', 'permission'] as const)('does not launch a pending attachment after %s is lost', async (loss) => {
+  const filesModule = jest.requireMock('../../mail/nativeMailFiles') as { downloadMailAttachment: jest.Mock };
+  const downloadsModule = jest.requireMock('../../files/nativeAttachmentDownloads') as { openNativeFile: jest.Mock };
+  filesModule.downloadMailAttachment.mockReset();
+  const attachment = { id: `doc-${loss}`, name: 'contract.docx', content_type: 'application/zip', size: 4096 };
+  const pendingDownload = deferred<{ uri: string; type: string }>();
+  filesModule.downloadMailAttachment.mockImplementationOnce(() => pendingDownload.promise);
+  (mailApi.getMailMessage as jest.Mock).mockResolvedValue({
+    ...message,
+    is_read: true,
+    attachments: [attachment],
+  });
+  mockedParams.mockReturnValue({ messageId: 'message-1', mailboxId: 'box-1', folder: 'inbox' });
+  const view = await render(<NativeMailMessageScreen />);
+
+  fireEvent.press(await view.findByLabelText('Открыть word contract.docx'));
+  await waitFor(() => expect(filesModule.downloadMailAttachment).toHaveBeenCalledTimes(1));
+  const firstOptions = filesModule.downloadMailAttachment.mock.calls[0][3];
+  if (loss === 'offline') mockOfflineMode = true;
+  else mockPermissions = [];
+  await act(async () => { view.rerender(<NativeMailMessageScreen />); });
+  await act(async () => { pendingDownload.resolve({ uri: 'file:///cache/contract.docx', type: 'application/octet-stream' }); });
+
+  expect(firstOptions.signal.aborted).toBe(true);
+  expect(downloadsModule.openNativeFile).not.toHaveBeenCalled();
+});
+
+it('aborts a deferred conversation attachment share when the screen unmounts', async () => {
+  const filesModule = jest.requireMock('../../mail/nativeMailFiles') as { downloadMailAttachment: jest.Mock };
+  const downloadsModule = jest.requireMock('../../files/nativeAttachmentDownloads') as { shareNativeFile: jest.Mock };
+  filesModule.downloadMailAttachment.mockReset();
+  const attachment = { id: 'doc-thread', download_token: 'mock-3', name: 'minutes.docx', content_type: 'application/zip', size: 4096 };
+  const pendingDownload = deferred<{ uri: string; type: string }>();
+  filesModule.downloadMailAttachment.mockImplementationOnce(() => pendingDownload.promise);
+  (mailApi.getMailConversation as jest.Mock).mockResolvedValue({
+    conversation_id: 'thread-1',
+    subject: 'Протокол',
+    participants: ['ivan@example.com'],
+    messages_count: 1,
+    unread_count: 0,
+    items: [{ ...message, is_read: true, attachments: [attachment] }],
+  });
+  mockedParams.mockReturnValue({ conversationId: 'thread-1', mailboxId: 'box-1', folder: 'inbox' });
+  const view = await render(<NativeMailConversationScreen />);
+
+  fireEvent.press(await view.findByLabelText('Поделиться minutes.docx'));
+  await waitFor(() => expect(filesModule.downloadMailAttachment).toHaveBeenCalledTimes(1));
+  const firstOptions = filesModule.downloadMailAttachment.mock.calls[0][3];
+  await act(async () => { view.unmount(); });
+  await act(async () => { pendingDownload.resolve({ uri: 'file:///cache/minutes.docx', type: 'application/octet-stream' }); });
+
+  expect(firstOptions.signal.aborted).toBe(true);
+  expect(downloadsModule.shareNativeFile).not.toHaveBeenCalled();
 });
 
 it('keeps the fixed reader actions touch-safe', async () => {
@@ -2243,6 +2527,118 @@ it('does not navigate after leaving during post-send local cleanup', async () =>
   expect(router.back).not.toHaveBeenCalled();
 });
 
+it('suggests only authorized work email addresses offline and inserts the selected recipient', async () => {
+  mockedParams.mockReturnValue({});
+  const view = await render(<NativeMailComposeScreen />);
+  await view.findByTestId('native-mail-to');
+  mockOfflineMode = true;
+  await view.rerender(<NativeMailComposeScreen />);
+  await fireEvent.changeText(view.getByTestId('native-mail-to'), 'Семен');
+  expect(readNativeAddressBookSnapshot).not.toHaveBeenCalled();
+  mockPermissions = ['mail.access', 'address_book.read'];
+  jest.mocked(readNativeAddressBookSnapshot).mockResolvedValueOnce({
+    savedAt: 1, data: { total: 1, items: [{
+      full_name: 'Семён Волков', work_emails: [{ value: 'work@example.org' }, { value: 'WORK@example.org' }],
+      personal_emails: [{ value: 'home@example.org' }],
+    }] },
+  });
+  await view.rerender(<NativeMailComposeScreen />);
+  await view.findByText('work@example.org');
+  expect(view.queryByTestId('native-mail-contact-suggestion-1')).toBeNull();
+  await fireEvent.changeText(view.getByTestId('native-mail-to'), 'home');
+  expect(view.queryByTestId('native-mail-contact-suggestion-0')).toBeNull();
+  await fireEvent.changeText(view.getByTestId('native-mail-to'), 'volkov@example.net; work');
+  await fireEvent.press(await view.findByTestId('native-mail-contact-suggestion-0'));
+  expect(view.getByLabelText('Изменить адрес work@example.org')).toBeTruthy();
+  expect(view.getByLabelText('Изменить адрес volkov@example.net')).toBeTruthy();
+  expect(readNativeAddressBookSnapshot).toHaveBeenCalledTimes(1);
+  expect(mailApi.searchMailContacts).not.toHaveBeenCalled();
+  expect(view.getByTestId('native-mail-send')).toBeDisabled();
+  await view.unmount();
+  await clearMailComposeDrafts();
+});
+
+it('drops a late offline recipient lookup after address book access is revoked', async () => {
+  mockedParams.mockReturnValue({});
+  mockPermissions = ['mail.access', 'address_book.read'];
+  const view = await render(<NativeMailComposeScreen />);
+  await view.findByTestId('native-mail-to');
+  mockOfflineMode = true;
+  await view.rerender(<NativeMailComposeScreen />);
+  let finish!: (snapshot: { savedAt: number; data: unknown }) => void;
+  (readNativeAddressBookSnapshot as jest.Mock).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await fireEvent.changeText(view.getByTestId('native-mail-to'), 'Volkov');
+  expect(readNativeAddressBookSnapshot).toHaveBeenCalledWith(1);
+  mockPermissions = ['mail.access'];
+  await view.rerender(<NativeMailComposeScreen />);
+  await act(async () => { finish({ savedAt: 2, data: { items: [
+    { full_name: 'Volkov', work_emails: [{ value: 'work@example.org' }] },
+  ], total: 1 } }); });
+  expect(view.queryByTestId('native-mail-contact-suggestion-0')).toBeNull();
+  await view.unmount();
+  await clearMailComposeDrafts();
+});
+
+it('keeps the active editor and latest input when connectivity changes without a mailbox route parameter', async () => {
+  await clearMailComposeDrafts();
+  mockedParams.mockReturnValue({});
+  const view = await render(<NativeMailComposeScreen />);
+  await fireEvent.changeText(await view.findByTestId('native-mail-body'), 'Работа без сети');
+  mockOfflineMode = true;
+  await view.rerender(<NativeMailComposeScreen />);
+  expect(view.getByTestId('native-mail-body')).toHaveDisplayValue('Работа без сети');
+  expect(view.getByTestId('native-mail-send')).toBeDisabled();
+  await fireEvent.changeText(view.getByTestId('native-mail-body'), 'Офлайн-изменения');
+  mockOfflineMode = false;
+  await view.rerender(<NativeMailComposeScreen />);
+  expect(view.getByTestId('native-mail-body')).toHaveDisplayValue('Офлайн-изменения');
+  await view.unmount();
+  const reopened = createMailComposeDraftSession({ userId: 1, mailboxId: 'box-1', sourceId: '', mode: 'new' });
+  expect((await reopened.read())?.body).toBe('Офлайн-изменения');
+  await clearMailComposeDrafts();
+});
+
+it.each(['inactive', 'background'] as const)('persists the latest compose input once on %s before debounce or unmount', async (state) => {
+  await clearMailComposeDrafts();
+  jest.useFakeTimers();
+  const listeners = new Set<(next: AppStateStatus) => void>();
+  const original = AppState.addEventListener;
+  AppState.addEventListener = (type, listener) => {
+    if (type === 'change') listeners.add(listener);
+    return { remove: () => { listeners.delete(listener); } };
+  };
+  try {
+    const scope = { userId: 1, mailboxId: 'box-1', sourceId: '', mode: 'new' };
+    mockedParams.mockReturnValue({ mailboxId: scope.mailboxId });
+    const view = await render(<NativeMailComposeScreen />);
+    const body = await view.findByTestId('native-mail-body');
+    await act(async () => { jest.advanceTimersByTime(0); });
+    jest.mocked(SecureStore.setItemAsync).mockClear();
+    await fireEvent.changeText(body, 'Первая версия');
+    await act(async () => { jest.advanceTimersByTime(200); });
+    await fireEvent.changeText(body, 'Последняя версия');
+    expect(await createMailComposeDraftSession(scope).read()).toBeNull();
+
+    await act(async () => {
+      listeners.forEach((listener) => listener(state));
+      listeners.forEach((listener) => listener(state));
+    });
+    expect((await createMailComposeDraftSession(scope).read())?.body).toBe('Последняя версия');
+    await act(async () => {
+      listeners.forEach((listener) => listener('background'));
+      jest.advanceTimersByTime(400);
+    });
+    await view.unmount();
+    expect((await createMailComposeDraftSession(scope).read())?.body).toBe('Последняя версия');
+    expect(SecureStore.setItemAsync).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(0);
+  } finally {
+    AppState.addEventListener = original;
+    jest.useRealTimers();
+    await clearMailComposeDrafts();
+  }
+});
+
 it('clears the acknowledged local draft even when the editor unmounts before the ACK', async () => {
   await clearMailComposeDrafts();
   jest.useFakeTimers();
@@ -2358,6 +2754,27 @@ it.each(['onRenderProcessGone', 'onLoadStart'])('restores the latest received ri
   await fireEvent(restored, 'onMessage', { nativeEvent: { data: JSON.stringify({ type: 'ready' }) } });
   expect(view.getByTestId('native-mail-send').props.accessibilityState.disabled).toBe(false);
   await view.unmount();
+});
+
+it('validates a rich-editor link and clears the draft when canceling', async () => {
+  mockedParams.mockReturnValue({ mailboxId: 'box-1' });
+  const view = await render(<NativeMailComposeScreen />);
+  await view.findByTestId('native-mail-body');
+  await fireEvent.press(view.getByLabelText('Форматировать текст'));
+  const editor = view.getByTestId('native-mail-rich-editor');
+  await fireEvent(editor, 'onMessage', { nativeEvent: { data: JSON.stringify({ type: 'ready' }) } });
+
+  await fireEvent.press(view.getByLabelText('Добавить ссылку'));
+  const input = view.getByLabelText('Адрес ссылки');
+  await fireEvent.changeText(input, 'not a url');
+  await fireEvent.press(view.getByLabelText('Вставить ссылку'));
+  expect(view.getByText('Введите ссылку https:// или адрес mailto:.')).toBeTruthy();
+
+  await fireEvent.press(view.getByLabelText('Отменить вставку ссылки'));
+  expect(view.queryByLabelText('Адрес ссылки')).toBeNull();
+  await fireEvent.press(view.getByLabelText('Добавить ссылку'));
+  expect(view.getByLabelText('Адрес ссылки').props.value).toBe('');
+  expect(view.queryByText('Введите ссылку https:// или адрес mailto:.')).toBeNull();
 });
 
 it('offers rich editor recovery when the initial bridge never becomes ready', async () => {
@@ -2672,6 +3089,105 @@ const itTemplates = [
   { id: 'tpl-hardware', code: 'hardware', title: '', category: '', fields: [] },
 ];
 
+async function openItRequest(view: Awaited<ReturnType<typeof render>>) {
+  await fireEvent.press(await view.findByTestId('native-mail-view-menu'));
+  await fireEvent.press(await view.findByTestId('native-mail-it-request'));
+}
+
+async function closeItRequestAndSwitchFolder(view: Awaited<ReturnType<typeof render>>) {
+  await fireEvent.press(within(view.getByTestId('native-mail-it-request-sheet')).getByLabelText('Закрыть'));
+  await fireEvent.press(view.getByTestId('native-mail-folder-menu'));
+  await fireEvent.press(await view.findByTestId('native-mail-folder-custom-projects'));
+}
+
+it('finishes the same template load when the sheet reopens in another folder', async () => {
+  const templates = deferred<typeof itTemplates>();
+  (mailApi.listMailTemplates as jest.Mock).mockReturnValueOnce(templates.promise);
+  const view = await render(<NativeMailInboxScreen />);
+  await openItRequest(view);
+  await closeItRequestAndSwitchFolder(view);
+  await openItRequest(view);
+  await act(async () => { templates.resolve(itTemplates); });
+  await view.findByTestId('native-mail-it-template-tpl-access');
+  expect(mailApi.listMailTemplates).toHaveBeenCalledTimes(1);
+});
+
+it('unlocks the IT request after switching folders and retries a timeout with the same key', async () => {
+  const send = deferred<unknown>();
+  (mailApi.listMailTemplates as jest.Mock).mockResolvedValue(itTemplates);
+  (mailApi.sendMailItRequest as jest.Mock).mockReturnValueOnce(send.promise);
+  const view = await render(<NativeMailInboxScreen />);
+  await openItRequest(view);
+  await fireEvent.press(await view.findByTestId('native-mail-it-template-tpl-access'));
+  await fireEvent.press(view.getByTestId('native-mail-it-submit'));
+  await closeItRequestAndSwitchFolder(view);
+  await act(async () => { send.reject(new Error('Timeout')); });
+  await openItRequest(view);
+  await fireEvent.press(view.getByTestId('native-mail-it-submit'));
+  await view.findByText('IT-заявка отправлена.');
+  const calls = (mailApi.sendMailItRequest as jest.Mock).mock.calls;
+  expect(calls).toHaveLength(2);
+  expect(calls[1][1].idempotencyKey).toBe(calls[0][1].idempotencyKey);
+});
+
+it.each(['success', 'failure'])('keeps edits made in a reopened sheet after IT request %s', async (result) => {
+  const send = deferred<unknown>();
+  (mailApi.listMailTemplates as jest.Mock).mockResolvedValue(itTemplates);
+  (mailApi.sendMailItRequest as jest.Mock).mockReturnValueOnce(send.promise);
+  const view = await render(<NativeMailInboxScreen />);
+  await openItRequest(view);
+  await fireEvent.press(await view.findByTestId('native-mail-it-template-tpl-access'));
+  await fireEvent.press(view.getByTestId('native-mail-it-submit'));
+  await closeItRequestAndSwitchFolder(view);
+  await openItRequest(view);
+  await fireEvent.changeText(view.getByTestId('native-mail-it-field-system'), 'CRM');
+  await act(async () => {
+    if (result === 'failure') send.reject(new Error('Timeout'));
+    else send.resolve({ ok: true });
+  });
+  if (result === 'failure') expect(await view.findByText(/Предыдущая заявка/)).toBeTruthy();
+  expect(view.getByTestId('native-mail-it-field-system').props.value).toBe('CRM');
+  await fireEvent.press(view.getByTestId('native-mail-it-submit'));
+  expect(mailApi.sendMailItRequest).toHaveBeenNthCalledWith(2,
+    expect.objectContaining({ fields: expect.objectContaining({ system: 'CRM' }) }), expect.anything());
+});
+
+it('keeps a pending IT request locked across delegated mailboxes for the same user', async () => {
+  const send = deferred<unknown>();
+  (mailboxApi.listMailboxes as jest.Mock).mockResolvedValue([{ id: 'box-2', label: 'Проекты', is_active: true }]);
+  (mailApi.listMailTemplates as jest.Mock).mockResolvedValue(itTemplates);
+  (mailApi.sendMailItRequest as jest.Mock).mockReturnValueOnce(send.promise);
+  mockedParams.mockReturnValue({ mailboxId: 'box-1' });
+  const view = await render(<NativeMailInboxScreen />);
+  await openItRequest(view);
+  await fireEvent.press(await view.findByTestId('native-mail-it-template-tpl-access'));
+  await fireEvent.press(view.getByTestId('native-mail-it-submit'));
+  await fireEvent.press(within(view.getByTestId('native-mail-it-request-sheet')).getByLabelText('Закрыть'));
+  await fireEvent.press(view.getByTestId('native-mail-account-menu'));
+  await fireEvent.press(await view.findByTestId('native-mail-account-box-2'));
+  await openItRequest(view);
+  expect(view.getByTestId('native-mail-it-submit')).toBeDisabled();
+  await act(async () => { send.resolve({ ok: true }); });
+  expect(await view.findByText('IT-заявка отправлена.')).toBeTruthy();
+  expect(mailApi.sendMailItRequest).toHaveBeenCalledTimes(1);
+});
+
+it('ignores previous user templates while another user is loading their own', async () => {
+  const first = deferred<typeof itTemplates>();
+  const second = deferred<typeof itTemplates>();
+  (mailApi.listMailTemplates as jest.Mock).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const view = await render(<NativeMailInboxScreen />);
+  await openItRequest(view);
+  mockUserId = 2;
+  await view.rerender(<NativeMailInboxScreen />);
+  expect(view.queryByTestId('native-mail-it-request-sheet')).toBeNull();
+  await openItRequest(view);
+  await act(async () => { first.resolve([itTemplates[0]]); });
+  expect(view.queryByTestId('native-mail-it-template-tpl-access')).toBeNull();
+  await act(async () => { second.resolve([itTemplates[1]]); });
+  await view.findByTestId('native-mail-it-template-tpl-hardware');
+});
+
 it('sends an IT request with template defaults after one lazy template fetch', async () => {
   (mailApi.listMailTemplates as jest.Mock).mockResolvedValue(itTemplates);
   mockedParams.mockReturnValue({ mailboxId: 'box-1' });
@@ -2790,4 +3306,135 @@ it('hides the template manager entry without settings.users.manage', async () =>
 
   expect(view.queryByTestId('native-mail-templates')).toBeNull();
   expect(await view.findByTestId('native-mail-it-request')).toBeTruthy();
+});
+
+describe('Android share', () => {
+  let shareUuidSequence = 0;
+  beforeEach(() => {
+    jest.spyOn(jest.requireMock('expo-crypto'), 'randomUUID').mockImplementation(() => `share-mail-uuid-${++shareUuidSequence}`);
+  });
+
+  const sharePayload = {
+    id: 'share-9',
+    text: 'Shared body text',
+    subject: 'Shared subject',
+    mimeType: 'image/jpeg',
+    receivedAt: 1_787_400_000_000,
+    files: [{ name: 'spec.txt', mimeType: 'text/plain', size: 8 }],
+  };
+
+  function shareSpies(files: Array<{ uri: string; name: string; mimeType: string; size: number; source?: string }>) {
+    const pending = jest.spyOn(incomingShare, 'getPendingIncomingTextShare').mockResolvedValue(sharePayload);
+    const subscribe = jest.spyOn(incomingShare, 'subscribeIncomingTextShare').mockImplementation(() => () => undefined);
+    const copy = jest.spyOn(incomingShare, 'copyIncomingShareFiles').mockResolvedValue(files as never);
+    const discard = jest.spyOn(incomingShare, 'discardIncomingShare').mockImplementation(() => undefined);
+    return { pending, subscribe, copy, discard };
+  }
+
+  async function pressCreateMail() {
+    const gate = await render(<IncomingShareGate />);
+    await gate.findByText('Создать письмо');
+    await fireEvent.press(gate.getByText('Создать письмо'));
+    return gate;
+  }
+
+  function pushedComposeParams(): { pathname: string; params: Record<string, unknown> } | undefined {
+    const call = jest.mocked(router.push).mock.calls.find((args) => {
+      const value = args[0] as { pathname?: string } | undefined;
+      return Boolean(value && value.pathname === '/(shell)/mail/compose');
+    });
+    return call ? (call[0] as { pathname: string; params: Record<string, unknown> }) : undefined;
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('stages a durable draft and opens the editor with the shared content', async () => {
+    await createMailComposeDraftSession({ userId: 1, mailboxId: 'box-1', sourceId: '', mode: 'new' }).write({
+      draftId: '', to: 'existing@example.test', cc: '', bcc: '', subject: 'Unrelated draft', body: 'Unrelated body',
+      quoteHtml: '', replyToMessageId: '', forwardMessageId: '', retainedAttachments: [], files: [],
+    });
+    const source = new File(Paths.cache, 'share-spec.txt');
+    source.write('pdf-data');
+    const spies = shareSpies([{ uri: source.uri, name: 'spec.txt', mimeType: 'text/plain', size: source.size || 8 }]);
+
+    await pressCreateMail();
+
+    await waitFor(() => expect(pushedComposeParams()).toBeTruthy());
+    const route = pushedComposeParams()!;
+    expect(route.params).toEqual({ mode: 'new', mailboxId: 'box-1', shareId: 'share-9' });
+    expect(spies.discard).toHaveBeenCalled();
+
+    mockedParams.mockReturnValue({ ...route.params });
+    const view = await render(<NativeMailComposeScreen />);
+    await waitFor(() => expect(view.getByTestId('native-mail-body').props.value).toBe('Shared body text'));
+    expect(view.getByTestId('native-mail-subject').props.value).toBe('Shared subject');
+    expect(await view.findByText('spec.txt')).toBeTruthy();
+    expect(mailApi.sendMailMessage).not.toHaveBeenCalled();
+    expect(mailApi.saveMailDraft).not.toHaveBeenCalled();
+    await view.unmount();
+
+    const untouched = await createMailComposeDraftSession({ userId: 1, mailboxId: 'box-1', sourceId: '', mode: 'new' }).read();
+    expect(untouched && untouched.subject).toBe('Unrelated draft');
+  });
+
+  it('shows the second share content when a new share id reaches the mounted composer', async () => {
+    const source = new File(Paths.cache, 'share-first.txt');
+    source.write('first');
+    const spies = shareSpies([{ uri: source.uri, name: 'first.txt', mimeType: 'text/plain', size: source.size || 5 }]);
+    await pressCreateMail();
+    await waitFor(() => expect(pushedComposeParams()).toBeTruthy());
+    const firstParams = { ...pushedComposeParams()!.params };
+    mockedParams.mockReturnValue(firstParams);
+    const view = await render(<NativeMailComposeScreen />);
+    await waitFor(() => expect(view.getByTestId('native-mail-body').props.value).toBe('Shared body text'));
+
+    const second = createMailComposeDraftSession({ userId: 1, mailboxId: 'box-1', sourceId: 'share:share-10', mode: 'new' });
+    await second.write({
+      draftId: '', to: '', cc: '', bcc: '', subject: 'Second subject', body: 'Second body',
+      quoteHtml: '', replyToMessageId: '', forwardMessageId: '', retainedAttachments: [], files: [],
+    });
+    mockedParams.mockReturnValue({ mode: 'new', mailboxId: 'box-1', shareId: 'share-10' });
+    await view.rerender(<NativeMailComposeScreen />);
+    await waitFor(() => expect(view.getByTestId('native-mail-body').props.value).toBe('Second body'));
+    expect(view.getByTestId('native-mail-subject').props.value).toBe('Second subject');
+    await view.unmount();
+    expect(spies.copy).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the cached active mailbox offline and never queries the network', async () => {
+    mockOfflineMode = true;
+    await snapshotCache.writeNativeCollectionSnapshot('mail-inbox', 1, 'primary', {
+      mailboxes: [{ id: 'box-cached', label: 'Кэш', is_primary: true, is_active: true }],
+    });
+    const source = new File(Paths.cache, 'share-offline.txt');
+    source.write('offline');
+    shareSpies([{ uri: source.uri, name: 'offline.txt', mimeType: 'text/plain', size: source.size || 7 }]);
+    jest.mocked(mailboxApi.listMailboxes).mockClear();
+
+    await pressCreateMail();
+
+    await waitFor(() => expect(pushedComposeParams()).toBeTruthy());
+    expect(pushedComposeParams()!.params).toEqual({ mode: 'new', mailboxId: 'box-cached', shareId: 'share-9' });
+    expect(mailboxApi.listMailboxes).not.toHaveBeenCalled();
+
+    mockedParams.mockReturnValue({ ...pushedComposeParams()!.params });
+    const view = await render(<NativeMailComposeScreen />);
+    await waitFor(() => expect(view.getByTestId('native-mail-body').props.value).toBe('Shared body text'));
+    expect(mailboxApi.listMailboxes).not.toHaveBeenCalled();
+    await view.unmount();
+  });
+
+  it('explains the missing cached mailbox offline without copying or navigating', async () => {
+    mockOfflineMode = true;
+    const spies = shareSpies([]);
+
+    const gate = await pressCreateMail();
+
+    expect(await gate.findByText(/Нет сохранённого ящика/)).toBeTruthy();
+    expect(spies.copy).not.toHaveBeenCalled();
+    expect(pushedComposeParams()).toBeUndefined();
+    expect(spies.discard).not.toHaveBeenCalled();
+  });
 });

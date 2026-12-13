@@ -5,7 +5,7 @@ jest.mock('expo-crypto', () => ({ ...jest.requireActual('expo-crypto'), randomUU
 import * as api from '../api/chatApi';
 import type { ChatMessage } from '../api/types';
 import { clearNativeChatOutbox, createNativeChatOutbox, getNativeChatOutboxRuntimeState,
-  getNativeChatQueueState, readNativeChatOutbox, resetNativeChatRetryBackoff, subscribeNativeChatOutbox } from './nativeChatOutbox';
+  getNativeChatQueueState, readChatQueueSummary, readNativeChatOutbox, resetNativeChatRetryBackoff, subscribeNativeChatOutbox } from './nativeChatOutbox';
 import { CHAT_OUTBOX_STORAGE_KEY, resetNativeChatOutboxRowsCache } from './nativeChatStorageQueue';
 import { getChatSendTimingSummary, markChatSend, resetChatSendTiming } from '../diagnostics/chatSendTiming';
 import { getChatDeviceLogSnapshot, resetChatDeviceLog } from '../diagnostics/chatDeviceLog';
@@ -14,6 +14,32 @@ jest.mock('../api/chatApi', () => ({ sendTextMessage: jest.fn() }));
 const send = jest.mocked(api.sendTextMessage);
 const message: ChatMessage = { id: 'pending:one', client_message_id: 'one', conversation_id: 'chat-a', sender_user_id: 7, body_text: 'Привет', reply_preview: { id: 'reply-1', sender_name: 'Коллега' } };
 beforeEach(async () => { await clearNativeChatOutbox(); send.mockReset(); });
+
+it('counts unsaved files separately from durable uploads and tracks cancellation', async () => {
+  const source = new File(Paths.cache, 'summary-outbox.txt');
+  source.write('sample');
+  const file = { uri: source.uri, name: 'sample.txt', size: source.size, mimeType: 'text/plain', source: 'document' as const };
+  const queue = createNativeChatOutbox(7, 'chat-a');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const copy = File.prototype.copy;
+  const spy = jest.spyOn(File.prototype, 'copy').mockImplementation(async function (this: File, dest) {
+    await gate;
+    await copy.call(this, dest);
+  });
+  const operation = queue.queue(message, { files: [file], body: '' });
+  try {
+    await expect(readChatQueueSummary(7)).resolves.toMatchObject({ pending: 0, preparing: 1, files: 0 });
+    await expect(readChatQueueSummary(9)).resolves.toMatchObject({ pending: 0, preparing: 0, files: 0 });
+  } finally {
+    release();
+    spy.mockRestore();
+  }
+  await operation;
+  await expect(readChatQueueSummary(7)).resolves.toMatchObject({ pending: 1, preparing: 0, files: 1 });
+  await queue.cancelDelivery('one');
+  await expect(readChatQueueSummary(7)).resolves.toMatchObject({ pending: 0, cancelled: 1, files: 0 });
+});
 
 it.each([
   { body_text: { synthetic: 'private text' } },

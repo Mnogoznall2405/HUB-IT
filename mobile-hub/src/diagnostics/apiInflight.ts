@@ -1,7 +1,7 @@
 // In-flight axios request counter for the send-priority check (plan S11).
 // Numbers only — never URLs, params, headers or payloads.
 import type { ChatTimingStats } from './chatSendTiming';
-import { noteScreenLoadActivity } from './screenSettle';
+import { noteScreenRequestEnd, noteScreenRequestStart, resetScreenLoadTrace } from './screenSettle';
 
 const MAX_INFLIGHT_SAMPLES = 120;
 
@@ -29,7 +29,7 @@ export function noteApiRequestStart(config: object): void {
   inFlight += 1;
   startedTotal += 1;
   if (inFlight > maxObserved) maxObserved = inFlight;
-  noteScreenLoadActivity();
+  noteScreenRequestStart(config);
 }
 
 export function noteApiRequestEnd(config: object | undefined): void {
@@ -37,7 +37,7 @@ export function noteApiRequestEnd(config: object | undefined): void {
   requestEpochs.delete(config);
   inFlight -= 1;
   completedTotal += 1;
-  noteScreenLoadActivity();
+  noteScreenRequestEnd(config);
 }
 
 // Samples the background request pressure a chat send has to compete with:
@@ -48,6 +48,7 @@ export function noteChatSendHttpStartInflight(): void {
 }
 
 export function resetApiInflight(): void {
+  resetScreenLoadTrace();
   epoch += 1;
   inFlight = 0;
   maxObserved = 0;

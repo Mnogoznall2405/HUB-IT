@@ -75,6 +75,7 @@ function ChatMediaViewerPage({
   onSave,
   onForward,
   onRequestMore,
+  offline = false,
   closeRequestRef,
 }: {
   item: ChatMediaItem | null;
@@ -86,6 +87,7 @@ function ChatMediaViewerPage({
   onSave: () => void;
   onForward: () => void;
   onRequestMore?: () => void;
+  offline?: boolean;
   closeRequestRef: RefObject<(() => void) | null>;
 }) {
   const reduceMotion = useReducedMotion();
@@ -611,8 +613,8 @@ function ChatMediaViewerPage({
             importantForAccessibility={chromeVisible ? 'auto' : 'no-hide-descendants'}>
             <Action label="Открыть" onPress={onOpen} />
             <Action label="Поделиться" onPress={onShare} />
-            <Action label="Переслать" onPress={onForward} />
-            <Action label="В «Мои файлы»" onPress={onSave} />
+            {!offline ? <Action label="Переслать" onPress={onForward} /> : null}
+            {!offline ? <Action label="В «Мои файлы»" onPress={onSave} /> : null}
           </View>
       </View>
   );

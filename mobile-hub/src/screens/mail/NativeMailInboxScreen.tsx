@@ -2,7 +2,7 @@ import { NativeModal as Modal } from '../../components/ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Crypto from 'expo-crypto';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -13,6 +13,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { initialWindowMetrics, SafeAreaInsetsContext, SafeAreaView } from 'react-native-safe-area-context';
@@ -175,7 +176,10 @@ export function NativeMailInboxScreen() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
+  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   const bottomInset = useNativeBottomNavInset();
+  const { width, fontScale } = useWindowDimensions();
+  const narrowSelection = width / fontScale < 360;
   const safeInsets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const sheetTopInset = Math.max(safeInsets?.top || 0, 0);
   const sheetBottomInset = Math.max(safeInsets?.bottom || 0, 0);
@@ -212,6 +216,8 @@ export function NativeMailInboxScreen() {
   const [itFieldValues, setItFieldValues] = useState<Record<string, string>>({});
   const [itSending, setItSending] = useState(false);
   const [itError, setItError] = useState('');
+  const itAccountGenerationRef = useRef(0);
+  const itDraftRevisionRef = useRef(0);
   const itTemplatesRequestRef = useRef(false);
   const itSendInFlightRef = useRef(false);
   const itSendKeyRef = useRef({ fingerprint: '', key: '' });
@@ -671,6 +677,24 @@ export function NativeMailInboxScreen() {
     setError('');
   }, [setError]);
 
+  // IT requests belong to the signed-in user, not the selected delegated mailbox.
+  useLayoutEffect(() => {
+    setItRequestOpen(false);
+    setItTemplates(null);
+    setItTemplatesLoading(false);
+    setItTemplatesError('');
+    setItTemplateId('');
+    setItFieldValues({});
+    setItSending(false);
+    setItError('');
+    return () => {
+      itAccountGenerationRef.current += 1;
+      itTemplatesRequestRef.current = false;
+      itSendInFlightRef.current = false;
+      itSendKeyRef.current = { fingerprint: '', key: '' };
+    };
+  }, [user?.id]);
+
   const activeItTemplate = useMemo(
     () => (itTemplates || []).find((item) => String(item.id) === itTemplateId) || null,
     [itTemplateId, itTemplates],
@@ -681,22 +705,23 @@ export function NativeMailInboxScreen() {
     itTemplatesRequestRef.current = true;
     setItTemplatesLoading(true);
     setItTemplatesError('');
-    const scope = listScope;
+    const account = itAccountGenerationRef.current;
     try {
       const items = await listMailTemplates();
-      if (scope !== listScopeRef.current) return;
+      if (account !== itAccountGenerationRef.current) return;
       setItTemplates(items);
     } catch (cause) {
-      if (scope !== listScopeRef.current) return;
+      if (account !== itAccountGenerationRef.current) return;
       setItTemplatesError(formatApiError(cause, 'Не удалось загрузить шаблоны IT-заявок.'));
     } finally {
-      itTemplatesRequestRef.current = false;
-      if (scope === listScopeRef.current) setItTemplatesLoading(false);
+      if (account === itAccountGenerationRef.current) {
+        itTemplatesRequestRef.current = false;
+        setItTemplatesLoading(false);
+      }
     }
-  }, [listScope, listScopeRef, offlineMode]);
+  }, [offlineMode]);
 
   const openItRequest = useCallback(() => {
-    setItError('');
     setItRequestOpen(true);
     // Templates are fetched lazily once per screen session; a failed load is
     // retried via «Повторить» or the next open.
@@ -704,16 +729,19 @@ export function NativeMailInboxScreen() {
   }, [itTemplates, loadItTemplates]);
 
   const selectItTemplate = useCallback((template: MailItTemplate) => {
+    itDraftRevisionRef.current += 1;
     setItTemplateId(String(template.id));
     setItFieldValues(buildMailItRequestFieldDefaults(template));
     setItError('');
   }, []);
 
   const changeItFieldValue = useCallback((key: string, value: string) => {
+    itDraftRevisionRef.current += 1;
     setItFieldValues((current) => ({ ...current, [key]: value }));
   }, []);
 
   const clearItRequest = useCallback(() => {
+    itDraftRevisionRef.current += 1;
     setItFieldValues(buildMailItRequestFieldDefaults(activeItTemplate));
     setItError('');
   }, [activeItTemplate]);
@@ -727,7 +755,8 @@ export function NativeMailInboxScreen() {
     itSendInFlightRef.current = true;
     setItSending(true);
     setItError('');
-    const scope = listScope;
+    const account = itAccountGenerationRef.current;
+    const revision = itDraftRevisionRef.current;
     try {
       // Stable key per unchanged form content: a retry after a timeout replays
       // the same submission, while editing any field starts a new send.
@@ -742,22 +771,29 @@ export function NativeMailInboxScreen() {
         { template_id: itTemplateId, fields: itFieldValues },
         { idempotencyKey: itSendKeyRef.current.key },
       );
-      if (scope !== listScopeRef.current) return;
+      if (account !== itAccountGenerationRef.current) return;
       // A successful send retires the key: a genuinely new identical request
       // must not collapse into a replay of the first one.
       itSendKeyRef.current = { fingerprint: '', key: '' };
-      setItRequestOpen(false);
-      setItTemplateId('');
-      setItFieldValues({});
-      setUndo({ kind: 'notice', scope, label: 'IT-заявка отправлена.' });
+      if (revision === itDraftRevisionRef.current) {
+        setItRequestOpen(false);
+        setItTemplateId('');
+        setItFieldValues({});
+      }
+      const scope = listScopeRef.current;
+      setUndo((current) => current ?? { kind: 'notice', scope, label: 'IT-заявка отправлена.' });
     } catch (cause) {
-      if (scope !== listScopeRef.current) return;
-      setItError(formatApiError(cause, 'Не удалось отправить IT-заявку.'));
+      if (account !== itAccountGenerationRef.current) return;
+      setItError(revision === itDraftRevisionRef.current
+        ? formatApiError(cause, 'Не удалось отправить IT-заявку.')
+        : 'Предыдущая заявка: отправка не подтверждена. Ваши изменения сохранены в форме.');
     } finally {
-      itSendInFlightRef.current = false;
-      if (scope === listScopeRef.current) setItSending(false);
+      if (account === itAccountGenerationRef.current) {
+        itSendInFlightRef.current = false;
+        setItSending(false);
+      }
     }
-  }, [itFieldValues, itSending, itTemplateId, listScope, listScopeRef, offlineMode]);
+  }, [itFieldValues, itSending, itTemplateId, listScopeRef, offlineMode]);
 
   if (!allowed) {
     return (
@@ -767,17 +803,39 @@ export function NativeMailInboxScreen() {
     );
   }
 
+  // A long error or empty search can fill the viewport. Let compose scroll after the recovery action.
+  const inlineCompose = !loading && items.length === 0;
+  const canLoadMore = hasMore && !offlineMode && !loading && !refreshing && !loadingMore;
+  const composeButton = !selectionMode && !undo ? (
+    <Pressable
+      testID="native-mail-compose-fab"
+      accessibilityRole="button"
+      accessibilityLabel="Написать письмо"
+      onPress={() => router.push({ pathname: '/(shell)/mail/compose', params: { mode: 'new', mailboxId } } as never)}
+      style={({ pressed }) => [
+        styles.fab,
+        inlineCompose ? styles.inlineCompose : { position: 'absolute', right: 16, bottom: bottomInset + 14 },
+        { backgroundColor: tokens.primary, opacity: pressed ? 0.82 : 1 },
+      ]}
+    >
+      <MaterialCommunityIcons name="square-edit-outline" size={22} color="#fff" />
+      <Text style={styles.fabText}>Написать</Text>
+    </Pressable>
+  ) : null;
+
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: tokens.pageBg }]} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={[styles.safe, { backgroundColor: tokens.pageBg, paddingBottom: inlineCompose ? bottomInset : 0 }]} edges={['top', 'left', 'right']}>
       {selectionMode && view === 'conversations' ? <Text accessibilityRole="text" style={{ paddingHorizontal: 16, paddingVertical: 8, color: tokens.textSecondary }}>Действия применяются к найденным письмам выбранных цепочек в текущей папке.</Text> : null}
       {selectionMode ? (
-        <View testID="native-mail-selection-header" style={[styles.selectionHeader, { backgroundColor: tokens.headerBandBg, borderBottomColor: tokens.borderSoft }]}>
+        <View testID="native-mail-selection-header" style={[styles.selectionHeader, narrowSelection && styles.selectionHeaderNarrow, { backgroundColor: tokens.headerBandBg, borderBottomColor: tokens.borderSoft }]}>
           <SelectionAction icon="close" label="Отменить выбор" tokens={tokens} onPress={() => setSelected(new Set())} />
-          <Text numberOfLines={1} accessibilityLiveRegion="polite" style={[styles.selectionCount, { color: tokens.textPrimary }]}>Выбрано: {selected.size}</Text>
-          <SelectionAction icon={selectedHasUnread ? 'email-open-outline' : 'email-outline'} label={selectedHasUnread ? 'Прочитано' : 'Не прочитано'} disabled={bulkBusy || offlineMode} tokens={tokens} onPress={() => { void runBulk(selectedHasUnread ? 'read' : 'unread'); }} />
-          <SelectionAction icon="archive-arrow-down-outline" label="Архивировать" disabled={bulkBusy || offlineMode} tokens={tokens} onPress={() => { void runBulk('move', 'archive'); }} />
-          <SelectionAction icon="trash-can-outline" label="Удалить" disabled={bulkBusy || offlineMode} danger tokens={tokens} onPress={confirmDelete} />
-          <SelectionAction icon="dots-horizontal" label="Переместить" disabled={bulkBusy || offlineMode} tokens={tokens} onPress={() => setBulkMoveOpen(true)} />
+          <Text accessibilityLiveRegion="polite" style={[styles.selectionCount, { color: tokens.textPrimary }]}>Выбрано: {selected.size}</Text>
+          <View style={[styles.selectionActions, narrowSelection && styles.selectionActionsNarrow]}>
+            <SelectionAction icon={selectedHasUnread ? 'email-open-outline' : 'email-outline'} label={selectedHasUnread ? 'Прочитано' : 'Не прочитано'} disabled={bulkBusy || offlineMode} tokens={tokens} onPress={() => { void runBulk(selectedHasUnread ? 'read' : 'unread'); }} />
+            <SelectionAction icon="archive-arrow-down-outline" label="Архивировать" disabled={bulkBusy || offlineMode} tokens={tokens} onPress={() => { void runBulk('move', 'archive'); }} />
+            <SelectionAction icon="trash-can-outline" label="Удалить" disabled={bulkBusy || offlineMode} danger tokens={tokens} onPress={confirmDelete} />
+            <SelectionAction icon="dots-horizontal" label="Переместить" disabled={bulkBusy || offlineMode} tokens={tokens} onPress={() => setBulkMoveOpen(true)} />
+          </View>
         </View>
       ) : (
         <View style={styles.searchHeaderColumn}>
@@ -793,7 +851,7 @@ export function NativeMailInboxScreen() {
                 onChangeText={setQuery}
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => setSearchFocused(false)}
-                placeholder="Поиск в почте"
+                placeholder={width / fontScale < 260 ? 'Поиск' : 'Поиск в почте'}
                 placeholderTextColor={tokens.textTertiary}
                 accessibilityLabel="Поиск по отправителю, теме и тексту письма. Поддерживаются операторы от:, кому:, тема: и фраза «с файлами»."
                 returnKeyType="search"
@@ -846,7 +904,7 @@ export function NativeMailInboxScreen() {
       <View style={styles.folderHeader}>
         <View style={styles.folderTitleRow}>
           <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={[styles.folderTitle, { color: tokens.textPrimary }]}>{currentFolderLabel}</Text>
-          {currentFolderUnread ? <View style={[styles.unreadBadge, { backgroundColor: tokens.accentSoft }]}><Text testID="native-mail-folder-unread-count" style={[styles.unreadBadgeText, { color: tokens.primary }]}>{currentFolderUnread > 99 ? '99+' : currentFolderUnread}</Text></View> : null}
+          {currentFolderUnread ? <View style={[styles.unreadBadge, { backgroundColor: tokens.accentSoft }]}><Text testID="native-mail-folder-unread-count" style={[styles.unreadBadgeText, { color: accent }]}>{currentFolderUnread > 99 ? '99+' : currentFolderUnread}</Text></View> : null}
         </View>
         <View style={styles.folderHeaderActions}>
           <Pressable
@@ -857,7 +915,7 @@ export function NativeMailInboxScreen() {
             onPress={() => setFiltersOpen((value) => !value)}
             style={styles.headerButton}
           >
-            <MaterialCommunityIcons name={filtersActive ? 'filter' : 'filter-outline'} size={21} color={filtersActive ? (tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary) : tokens.iconMuted} />
+            <MaterialCommunityIcons name={filtersActive ? 'filter' : 'filter-outline'} size={21} color={filtersActive ? accent : tokens.iconMuted} />
           </Pressable>
           <Pressable testID="native-mail-view-menu" accessibilityRole="button" accessibilityLabel="Настройки списка почты" onPress={() => setViewMenuOpen(true)} style={styles.headerButton}>
             <MaterialCommunityIcons name="tune-variant" size={21} color={tokens.iconMuted} />
@@ -878,34 +936,41 @@ export function NativeMailInboxScreen() {
       ) : null}
       {loading && items.length === 0 ? (
         <MailListSkeleton tokens={tokens} />
-      ) : error && items.length === 0 ? (
-        <View testID="native-mail-error-state" style={styles.centerState}>
-          <MaterialCommunityIcons name="cloud-alert-outline" size={38} color={tokens.error} />
-          <Text accessibilityRole="alert" style={[styles.stateTitle, { color: tokens.textPrimary }]}>Не удалось загрузить почту</Text>
-          <Text style={[styles.stateBody, { color: tokens.textSecondary }]}>{error}</Text>
-          <Pressable testID="native-mail-retry" accessibilityRole="button" onPress={() => { void load({ reset: true }); }} style={[styles.retryButton, { backgroundColor: tokens.primary }]}><Text style={styles.retryText}>Повторить</Text></Pressable>
-        </View>
       ) : (
         <FlatList
           testID="native-mail-list"
-          style={[styles.listSurface, { backgroundColor: tokens.panelSolid }]}
+          style={[styles.listSurface, { backgroundColor: error && inlineCompose ? tokens.pageBg : tokens.panelSolid }]}
+          keyboardShouldPersistTaps="handled"
           data={items}
           keyExtractor={(item) => item.key}
           extraData={selected}
           refreshing={refreshing}
           onRefresh={() => { void load({ reset: true, refresh: true }); }}
-          onEndReached={() => { if (hasMore && !loadingMore) void load({ reset: false }); }}
+          onEndReached={() => { if (canLoadMore && !(inlineCompose && error)) void load({ reset: false }); }}
           onEndReachedThreshold={0.35}
           initialNumToRender={10}
           maxToRenderPerBatch={12}
           windowSize={7}
-          contentContainerStyle={[items.length ? styles.list : styles.emptyList, { paddingBottom: bottomInset + 92 }]}
+          contentContainerStyle={inlineCompose ? [styles.emptyList, undo && { paddingBottom: 92 }] : { paddingBottom: bottomInset + 92 }}
           ItemSeparatorComponent={() => <NativeMailInboxDivider tokens={tokens} />}
-          ListFooterComponent={loadingMore ? <View testID="native-mail-loading-footer" style={styles.footer}><ActivityIndicator color={tokens.primary} /><Text style={[styles.footerText, { color: tokens.textSecondary }]}>Загружаем письма…</Text></View> : null}
-          ListEmptyComponent={(
+          ListFooterComponent={loadingMore ? <View testID="native-mail-loading-footer" style={styles.footer}><ActivityIndicator color={tokens.primary} /><Text style={[styles.footerText, { color: tokens.textSecondary }]}>Загружаем письма…</Text></View> : inlineCompose ? composeButton : null}
+          ListEmptyComponent={loadingMore ? null : error ? (
+            <View testID="native-mail-error-state" style={styles.centerState}>
+              <MaterialCommunityIcons name="cloud-alert-outline" size={38} color={tokens.error} />
+              <Text accessibilityRole="alert" style={[styles.stateTitle, { color: tokens.textPrimary }]}>Не удалось загрузить почту</Text>
+              <Text style={[styles.stateBody, { color: tokens.textSecondary }]}>{error}</Text>
+              <Pressable testID="native-mail-retry" accessibilityRole="button" onPress={() => { void load({ reset: true }); }} style={[styles.retryButton, { backgroundColor: tokens.primary }]}><Text style={styles.retryText}>Повторить</Text></Pressable>
+            </View>
+          ) : canLoadMore ? (
+            <View style={styles.centerState}>
+              <Pressable accessibilityRole="button" onPress={() => { void load({ reset: false }); }} style={[styles.retryButton, { backgroundColor: tokens.primary }]}>
+                <Text style={styles.retryText}>Загрузить ещё</Text>
+              </Pressable>
+            </View>
+          ) : (
             <View testID={filtersActive ? 'native-mail-search-empty' : 'native-mail-folder-empty'} style={styles.centerState}>
               <MaterialCommunityIcons name={filtersActive ? 'email-search-outline' : 'inbox-arrow-down-outline'} size={38} color={tokens.iconMuted} />
-              <Text style={[styles.stateTitle, { color: tokens.textPrimary }]}>{filtersActive ? (debouncedQuery ? `Ничего не найдено по «${debouncedQuery}»` : 'Ничего не найдено') : 'В папке нет писем'}</Text>
+              <Text numberOfLines={2} style={[styles.stateTitle, { color: tokens.textPrimary }]}>{filtersActive ? (debouncedQuery ? `Ничего не найдено по «${debouncedQuery}»` : 'Ничего не найдено') : 'В папке нет писем'}</Text>
               <Text style={[styles.stateBody, { color: tokens.textSecondary }]}>{filtersActive ? 'Измените запрос или сбросьте поиск и фильтры.' : 'Новые письма появятся здесь.'}</Text>
               {filtersActive ? (
                 <Pressable
@@ -952,24 +1017,13 @@ export function NativeMailInboxScreen() {
           ) : <NativeMailInboxConversationRow selected={selected.has(item.value.conversation_id)} selectionMode={selectionMode} onToggleSelected={toggleSelected} item={item.value} tokens={tokens} showPreview={mailViewPreferences.show_preview_snippets} compact={mailViewPreferences.density === 'compact'} onOpen={openConversation} onFlag={(value) => { void toggleConversationFlag(value); }} flagDisabled={offlineMode || Boolean(swipeBusyId)} />}
         />
       )}
-      {!selectionMode && !undo ? (
-        <Pressable
-          testID="native-mail-compose-fab"
-          accessibilityRole="button"
-          accessibilityLabel="Написать письмо"
-          onPress={() => router.push({ pathname: '/(shell)/mail/compose', params: { mode: 'new', mailboxId } } as never)}
-          style={({ pressed }) => [styles.fab, { bottom: bottomInset + 14, backgroundColor: tokens.primary, opacity: pressed ? 0.82 : 1 }]}
-        >
-          <MaterialCommunityIcons name="square-edit-outline" size={22} color="#fff" />
-          <Text style={styles.fabText}>Написать</Text>
-        </Pressable>
-      ) : null}
+      {!inlineCompose ? composeButton : null}
       {undo ? (
         <View accessibilityLiveRegion="polite" accessibilityRole="summary" style={[styles.undoBar, { bottom: bottomInset + 14, backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
           <Text style={[styles.undoText, { color: tokens.textPrimary }]}>{undo.label}</Text>
           {undo.kind !== 'notice' ? (
             <Pressable testID="native-mail-undo" accessibilityRole="button" accessibilityLabel="Отменить последнее действие с письмом" disabled={Boolean(swipeBusyId) || offlineMode} onPress={() => { void undoLastAction(); }} style={styles.undoAction}>
-              <Text style={[styles.undoActionText, { color: tokens.primary }]}>Отменить</Text>
+              <Text style={[styles.undoActionText, { color: accent }]}>Отменить</Text>
             </Pressable>
           ) : null}
           <Pressable accessibilityRole="button" accessibilityLabel="Скрыть отмену действия" disabled={Boolean(swipeBusyId)} onPress={() => setUndo(null)} style={{ minWidth: 44, minHeight: 48, alignItems: 'center', justifyContent: 'center' }}>
@@ -1265,39 +1319,41 @@ function AdvancedField({ testID, label, value, placeholder, tokens, onChangeText
 const styles = StyleSheet.create({
   safe: { flex: 1 },
   searchHeaderColumn: { marginTop: 8 },
-  searchHeader: { height: 56, marginHorizontal: 12, borderWidth: 1, borderRadius: 16, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center' },
+  searchHeader: { minHeight: 56, marginHorizontal: 12, borderWidth: 1, borderRadius: 16, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center' },
   headerButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  searchCenter: { flex: 1, minWidth: 0, height: 48, flexDirection: 'row', alignItems: 'center', gap: 7 },
-  searchInput: { flex: 1, minWidth: 0, height: 48, fontSize: 15, paddingVertical: 8 },
-  clearButton: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
-  accountAvatar: { width: 40, height: 40, marginHorizontal: 2, borderRadius: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  searchCenter: { flex: 1, minWidth: 0, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 7 },
+  searchInput: { flex: 1, minWidth: 0, minHeight: 48, fontSize: 16, paddingVertical: 8 },
+  clearButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  accountAvatar: { width: 44, height: 44, marginHorizontal: 0, borderRadius: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   accountInitials: { color: '#fff', fontSize: 13, lineHeight: 18, fontWeight: '900' },
-  historyRow: { flexGrow: 0, flexShrink: 0, maxHeight: 48, marginHorizontal: 12 },
+  historyRow: { flexGrow: 0, flexShrink: 0, minHeight: 48, marginHorizontal: 12 },
   historyScroll: { minHeight: 48, gap: 8, paddingVertical: 4, paddingHorizontal: 4, alignItems: 'center' },
-  historyChip: { maxWidth: 220, height: 40, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  historyChip: { maxWidth: 220, minHeight: 44, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6 },
   historyChipText: { flexShrink: 1, fontSize: 12, fontWeight: '700' },
   selectionHeader: { minHeight: 56, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth },
+  selectionHeaderNarrow: { flexWrap: 'wrap', paddingVertical: 2 },
+  selectionActions: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
+  selectionActionsNarrow: { width: '100%', justifyContent: 'space-around' },
   selectionCount: { flex: 1, minWidth: 42, fontSize: 15, fontWeight: '900' },
   selectionAction: { width: 44, height: 48, alignItems: 'center', justifyContent: 'center' },
   folderHeader: { minHeight: 44, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   folderHeaderActions: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
   folderTitleRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
   folderTitle: { flexShrink: 1, minWidth: 0, fontSize: 18, lineHeight: 24, fontWeight: '900' },
-  unreadBadge: { minWidth: 25, height: 22, borderRadius: 11, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center' },
+  unreadBadge: { minWidth: 25, minHeight: 22, borderRadius: 11, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center' },
   unreadBadgeText: { fontSize: 11, lineHeight: 15, fontWeight: '900' },
-  filterRow: { flexGrow: 0, flexShrink: 0, height: 48 },
+  filterRow: { flexGrow: 0, flexShrink: 0, minHeight: 48 },
   filterScroll: { minHeight: 48, gap: 8, paddingHorizontal: 16, paddingBottom: 8, alignItems: 'center' },
-  chip: { height: 40, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  chip: { minHeight: 44, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6 },
   chipText: { fontSize: 12, fontWeight: '800' },
   chipCount: { fontSize: 11, fontWeight: '900' },
   banner: { marginHorizontal: 16, marginBottom: 5, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   error: { marginHorizontal: 16, marginBottom: 5, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   listSurface: { flex: 1 },
-  list: {},
-  emptyList: { flexGrow: 1, justifyContent: 'center' },
+  emptyList: { flexGrow: 1, paddingBottom: 14 },
   footer: { minHeight: 58, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', gap: 6 },
   footerText: { fontSize: 12, fontWeight: '700' },
-  centerState: { flex: 1, minHeight: 220, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  centerState: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   stateTitle: { marginTop: 10, textAlign: 'center', fontSize: 17, lineHeight: 23, fontWeight: '900' },
   stateBody: { marginTop: 5, textAlign: 'center', fontSize: 13, lineHeight: 19 },
   retryButton: { minWidth: 128, minHeight: 48, marginTop: 16, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
@@ -1309,7 +1365,8 @@ const styles = StyleSheet.create({
   skeletonLineWide: { width: '78%', height: 12, borderRadius: 6 },
   skeletonLine: { width: '88%', height: 10, borderRadius: 5 },
   skeletonLineShort: { width: '62%', height: 10, borderRadius: 5 },
-  fab: { position: 'absolute', right: 16, zIndex: 8, elevation: 8, height: 56, borderRadius: 18, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9 },
+  fab: { zIndex: 8, elevation: 8, minHeight: 56, borderRadius: 18, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9 },
+  inlineCompose: { alignSelf: 'flex-end', marginRight: 16 },
   fabText: { color: '#fff', fontSize: 14, fontWeight: '900' },
   undoBar: { position: 'absolute', left: 12, right: 12, zIndex: 10, minHeight: 56, borderWidth: 1, borderRadius: 14, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8, elevation: 10 },
   undoText: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 17, fontWeight: '700' },

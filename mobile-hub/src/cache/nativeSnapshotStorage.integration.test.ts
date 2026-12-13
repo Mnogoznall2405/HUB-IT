@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
+import { createNativeFormDraftSession } from '../drafts/nativeFormDrafts';
 
 let mockRoot: string;
 let mockEmptyRead: 'pending' | 'aes' | null = null;
@@ -198,6 +199,16 @@ it('retains an existing snapshot when pending verification fails', async () => {
       stack: expect.stringContaining('nativeSnapshotStorage.ts:'),
     }),
   })]));
+});
+
+it('does not overwrite or delete a saved form when the storage bridge returns an empty read', async () => {
+  const form = createNativeFormDraftSession<{ title: string }>(17, 'cold-form');
+  await form.write({ title: 'Сохранённый текст' });
+  mockEmptyRead = 'aes';
+  await expect(form.write({ title: '' })).rejects.toThrow();
+  mockEmptyRead = 'aes';
+  await expect(form.clear()).rejects.toThrow();
+  expect(await createNativeFormDraftSession(17, 'cold-form').read()).toEqual({ title: 'Сохранённый текст' });
 });
 
 it('keeps the encrypted file on a transient read error, allowing a later offline retry', async () => {

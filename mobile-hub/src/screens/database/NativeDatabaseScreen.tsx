@@ -4,7 +4,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import axios from 'axios';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref, type SetStateAction } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -39,7 +39,6 @@ import {
   touchRecentEquipmentAct,
   touchRecentEquipmentCard,
   updateConsumableQuantity,
-  uploadEquipmentPhoto,
   type ConsumableRecord,
   type CurrentDatabase,
   type EquipmentAct,
@@ -63,6 +62,7 @@ import {
 import {
   findNativeEquipmentCatalogItem,
   readNativeEquipmentCatalogSnapshot,
+  type NativeEquipmentCatalogSnapshot,
 } from '../../cache/nativeEquipmentCatalogSnapshot';
 import { chatKeyboardAvoidingProps } from '../../chat/chatKeyboard';
 import { NativeEquipmentActCard } from '../../components/database/NativeEquipmentActCard';
@@ -88,7 +88,6 @@ import { useNativeScanBatch } from '../../database/useNativeScanBatch';
 import { rotateLocalPhoto } from '../../database/photoRotate';
 import { logChatDevice } from '../../diagnostics/chatDeviceLog';
 import { NativeFilePermissionError, pickNativeAttachment } from '../../files/nativeFilePicker';
-import { shareDiagnosticReport } from '../../diagnostics/diagnostics';
 import {
   clearCameraLaunch,
   readScanCaptureMode,
@@ -96,20 +95,19 @@ import {
   takeCameraLaunch,
   writeScanCaptureMode,
 } from '../../database/scanPhotoPrefs';
-import {
-  getBatteryOptimizationState,
-  openBatteryOptimizationSettings,
-  type BatteryOptimizationState,
-} from '../../network/batteryOptimization';
 import * as ImagePicker from 'expo-image-picker';
 import * as Print from 'expo-print';
 import { useNativeScanPhotoSession, type ScanPhotoTarget } from '../../database/useNativeScanPhotoSession';
-import { NativeScanPhotoPanel } from '../../components/database/NativeScanPhotoPanel';
 import type { CameraView } from 'expo-camera';
 import { NativeToastHost, showNativeToast } from '../../components/nativeToast';
 import {
   filterNativeActs,
   filterNativeEquipment,
+  searchOfflineEquipment,
+  findSavedEquipmentResult,
+  readSavedEquipmentList,
+  matchesEquipmentDetail,
+  matchesEquipmentRecord,
   mergeNativeEquipmentRecord,
   nativeDatabaseListSignature,
   nativeEquipmentSnapshotKey,
@@ -118,10 +116,12 @@ import {
   type NativeEquipmentDetailSnapshot,
   type NativeDatabaseListSnapshot,
 } from '../../database/nativeDatabaseSnapshot';
+import { offlineEquipmentRecord } from '../../database/offlineEquipmentRecord';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
+import { ScanPhotoSessionPanel } from './ScanPhotoSessionPanel';
 
 type PairScanState = {
   active: boolean;
@@ -184,13 +184,68 @@ function first(value: string | string[] | undefined): string {
   return String(Array.isArray(value) ? value[0] : value || '').trim();
 }
 
+function useDebouncedCommit(value: string, onCommit: (value: string) => void, immediate = false) {
+  useEffect(() => {
+    if (immediate) {
+      onCommit(value);
+      return;
+    }
+    const timer = setTimeout(() => onCommit(value), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [value, onCommit, immediate]);
+}
+
 function useDebouncedValue(value: string): string {
   const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [value]);
+  useDebouncedCommit(value, setDebounced);
   return debounced;
+}
+
+function DatabaseSearchHeader({ initialQuery, onCommit, replaceRef, mode, offline, tokens, scanAction, children }: {
+  initialQuery: string;
+  offline: boolean;
+  onCommit: (query: string) => void;
+  replaceRef: Ref<(query: string) => void>;
+  mode: DatabaseViewMode;
+  tokens: FluentTokens;
+  scanAction: ReactNode;
+  children: (emptyQuery: boolean) => ReactNode;
+}) {
+  const [query, setQuery] = useState(initialQuery);
+  const trimmed = query.trim();
+  useDebouncedCommit(trimmed, onCommit, offline);
+  useImperativeHandle(replaceRef, () => setQuery, []);
+
+  // Only the visibility of recent cards depends on the draft, not its text.
+  const emptyQuery = !trimmed;
+  const controls = useMemo(() => children(emptyQuery), [children, emptyQuery]);
+  return (
+    <>
+      <View style={styles.searchRow}>
+        <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
+          <MaterialCommunityIcons name="magnify" size={22} color={tokens.iconMuted} />
+          <TextInput
+            testID="native-database-search"
+            value={query}
+            onChangeText={setQuery}
+            editable
+            placeholder={mode === 'acts' ? 'Номер акта или сотрудник' : mode === 'consumables' ? 'Модель, P/N, размещение' : 'Инв. №, S/N, модель, сотрудник'}
+            placeholderTextColor={tokens.textTertiary}
+            accessibilityLabel={mode === 'acts' ? 'Поиск актов' : mode === 'consumables' ? 'Фильтр расходников' : 'Поиск оборудования'}
+            returnKeyType="search"
+            style={[styles.searchInput, { color: tokens.textPrimary }]}
+          />
+          {query ? (
+            <Pressable onPress={() => setQuery('')} accessibilityRole="button" accessibilityLabel="Очистить поиск" hitSlop={4} style={styles.clearButton}>
+              <MaterialCommunityIcons name="close" size={20} color={tokens.iconMuted} />
+            </Pressable>
+          ) : null}
+        </View>
+        {scanAction}
+      </View>
+      {controls}
+    </>
+  );
 }
 
 type TransferChangeQueue = {
@@ -215,7 +270,12 @@ function equipmentRowsEqual(a: EquipmentRecord, b: EquipmentRecord): boolean {
 }
 
 export function NativeDatabaseScreen() {
-  const { width, fontScale } = useWindowDimensions();
+  const { user, hasPermission } = useAuth();
+  return <DatabaseContent key={`${user?.id}:${hasPermission('database.read')}`} />;
+}
+
+function DatabaseContent() {
+  const { width, fontScale, height: windowHeight } = useWindowDimensions();
   const stackModeTabs = (width - 32) / Math.max(fontScale, 1) < 300;
   const params = useLocalSearchParams<{
     q?: string | string[];
@@ -225,7 +285,7 @@ export function NativeDatabaseScreen() {
     scan?: string | string[];
     pairMfu?: string | string[];
   }>();
-  const { user, hasPermission, offlineMode, serverCheck, checkServerNow } = useAuth();
+  const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
   const emptyListInset = useNativeBottomNavInset();
@@ -236,7 +296,14 @@ export function NativeDatabaseScreen() {
   // Как в вебе: удаление карточек оборудования — отдельное право database.delete_equipment.
   const canDeleteEquipment = hasPermission('database.delete_equipment');
   const canDeleteEquipmentHistory = hasPermission('database.delete_equipment_history');
-  const [query, setQuery] = useState(first(params.q));
+  const routeQuery = first(params.q);
+  const [debouncedQuery, setDebouncedQuery] = useState(routeQuery);
+  const replaceDraftRef = useRef<((query: string) => void) | null>(null);
+  const replaceSearch = useCallback((next: string) => {
+    replaceDraftRef.current?.(next);
+    setDebouncedQuery(next);
+  }, []);
+  useEffect(() => { replaceSearch(routeQuery); }, [replaceSearch, routeQuery]);
   const initialMode = first(params.mode);
   const [mode, setMode] = useState<DatabaseViewMode>(initialMode === 'acts' || initialMode === 'consumables' ? initialMode : 'equipment');
   const [databases, setDatabases] = useState<Awaited<ReturnType<typeof listAvailableDatabases>>>([]);
@@ -288,7 +355,10 @@ export function NativeDatabaseScreen() {
   // Зеркало состояния пары: запрос по QR длится дольше кадра, и за это время
   // режим могут отменить — актуальное значение читаем из ref, не из замыкания.
   const pairScanRef = useRef<PairScanState>(pairScan);
+  const pendingPair = useRef(new Set<'consumable' | 'mfu'>());
   const setPairScanTracked = useCallback((next: SetStateAction<PairScanState>) => {
+    // Replacing a pair invalidates both lookups; a slot update keeps its partner alive.
+    if (typeof next !== 'function') pendingPair.current = new Set();
     pairScanRef.current = typeof next === 'function' ? next(pairScanRef.current) : next;
     setPairScan(pairScanRef.current);
   }, []);
@@ -299,6 +369,7 @@ export function NativeDatabaseScreen() {
   const scanDupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [quantityDatabaseId, setQuantityDatabaseId] = useState('');
   const requestRef = useRef(0);
+  const listRequestRef = useRef<number | null>(null);
   const listFocusLoadedRef = useRef(false);
   const equipmentPageRef = useRef(1);
   const equipmentRowsRef = useRef<EquipmentRecord[]>([]);
@@ -321,7 +392,6 @@ export function NativeDatabaseScreen() {
   // Re-evaluated every render so a revoked database.read or a database switch
   // that started mid-build still vetoes the print dialog before it opens.
   canPrintQrRef.current = allowed && !switchingDatabase;
-  const debouncedQuery = useDebouncedValue(query.trim());
   const contentQuery = mode === 'consumables' ? '' : debouncedQuery;
   useEffect(() => {
     viewScopeRef.current = {
@@ -378,7 +448,7 @@ export function NativeDatabaseScreen() {
     });
   }, [equipment]);
 
-  const bootstrap = useCallback(async () => {
+  const bootstrap = useCallback(async (currentRequest: () => boolean) => {
     if (!allowed) {
       setLoading(false);
       return;
@@ -389,6 +459,7 @@ export function NativeDatabaseScreen() {
     let cached = false;
     if (userId) {
       const snapshot = await readNativeSnapshot<NativeDatabaseBootstrapSnapshot>('database-bootstrap', userId);
+      if (!currentRequest()) return;
       if (snapshot) {
         cached = true;
         setDatabases(snapshot.data.databases);
@@ -407,6 +478,7 @@ export function NativeDatabaseScreen() {
         listAvailableDatabases(),
         getCurrentDatabase(),
       ]);
+      if (!currentRequest()) return;
       setDatabases(available);
       setCurrentDatabase(current);
       setBootstrapReady(true);
@@ -417,14 +489,20 @@ export function NativeDatabaseScreen() {
         });
       }
     } catch (cause) {
+      if (!currentRequest()) return;
       if (!cached) setError(formatApiError(cause, 'Не удалось загрузить доступные базы данных.'));
       else setNotice('Показаны сохранённые данные. Обновить список баз не удалось.');
     } finally {
-      setLoading(false);
+      if (currentRequest()) setLoading(false);
     }
   }, [allowed, offlineMode, user?.id]);
 
-  useEffect(() => { void bootstrap(); }, [bootstrap]);
+  useEffect(() => {
+    let active = true;
+    const generation = databaseSwitchGenerationRef.current;
+    void bootstrap(() => active && generation === databaseSwitchGenerationRef.current);
+    return () => { active = false; };
+  }, [bootstrap]);
 
   useEffect(() => {
     if (!currentDatabase?.id || offlineMode) return;
@@ -444,9 +522,20 @@ export function NativeDatabaseScreen() {
     return () => { active = false; };
   }, [currentDatabase?.id, offlineMode]);
 
-  const loadContent = useCallback(async (refresh = false, append = false) => {
+  // Reuse the complete catalog only during one focused visit. Returning from
+  // a detail card must revalidate the manifest and pick up patched rows.
+  const openCatalog = useRef<NativeEquipmentCatalogSnapshot | null>(null);
+  useFocusEffect(useCallback(() => () => {
+    openCatalog.current = null;
+    requestRef.current += 1;
+  }, [allowed, offlineMode, mode, user?.id, currentDatabase?.id]));
+
+  const loadContent = useCallback(async (refresh = false, append = false, reuseCatalog = false) => {
     if (!allowed || !bootstrapReady || !currentDatabase?.id) return;
+    // FlatList can fire twice before React commits loadingMore, even during a new search.
+    if (append && (offlineMode || listRequestRef.current === requestRef.current)) return;
     const requestId = ++requestRef.current;
+    listRequestRef.current = requestId;
     if (refresh) setRefreshing(true);
     else if (append) setLoadingMore(true);
     else setLoading(true);
@@ -454,14 +543,34 @@ export function NativeDatabaseScreen() {
     setNotice('');
     const userId = Number(user?.id || 0);
     const signature = nativeDatabaseListSignature(currentDatabase.id, mode, contentQuery);
+    const current = () => requestId === requestRef.current;
     let cached = false;
-    if (!append && userId) {
+    if (!append && offlineMode && mode === 'equipment' && userId) {
+      const catalog = reuseCatalog && openCatalog.current
+        ? openCatalog.current
+        : (await readNativeEquipmentCatalogSnapshot(userId, currentDatabase.id).catch(() => null))?.data;
+      if (!current()) return;
+      openCatalog.current = catalog ?? null;
+      if (catalog) {
+        const rows = await searchOfflineEquipment(catalog.equipment, contentQuery, current);
+        if (!current()) return;
+        cached = true;
+        setEquipment(rows);
+        setConsumables([]);
+        setActs([]);
+        setTotal(contentQuery ? rows.length : catalog.total);
+        equipmentPageRef.current = 1;
+        setHasMoreEquipment(false);
+      }
+    }
+    if (!cached && !append && userId) {
       let snapshot = await readNativeCollectionSnapshot<NativeDatabaseListSnapshot>(
         'database-inbox',
         userId,
         signature,
       );
       let fallback = false;
+      if (!current()) return;
       if (!snapshot && offlineMode && contentQuery) {
         snapshot = await readNativeCollectionSnapshot<NativeDatabaseListSnapshot>(
           'database-inbox',
@@ -490,23 +599,9 @@ export function NativeDatabaseScreen() {
         setLoading(false);
       }
     }
-    if (!append && offlineMode && mode === 'equipment' && userId) {
-      const catalog = await readNativeEquipmentCatalogSnapshot(userId, currentDatabase.id);
-      if (requestId !== requestRef.current) return;
-      if (catalog) {
-        const localEquipment = filterNativeEquipment(catalog.data.equipment, contentQuery);
-        cached = true;
-        setEquipment(localEquipment);
-        setConsumables([]);
-        setActs([]);
-        setTotal(contentQuery ? localEquipment.length : catalog.data.total);
-        equipmentPageRef.current = 1;
-        setHasMoreEquipment(false);
-        setLoading(false);
-      }
-    }
     if (offlineMode) {
       if (requestId === requestRef.current) {
+        listRequestRef.current = null;
         if (!cached) setError('Нет подключения и сохранённых данных для этого раздела.');
         setLoading(false);
         setRefreshing(false);
@@ -521,9 +616,17 @@ export function NativeDatabaseScreen() {
           ? await searchEquipment(debouncedQuery, targetPage, SEARCH_LIMIT, currentDatabase.id)
           : await listEquipment(targetPage, SEARCH_LIMIT, currentDatabase.id);
         if (requestId !== requestRef.current) return;
-        setEquipment((current) => append
-          ? [...current, ...result.equipment.filter((item) => !current.some((old) => old.inv_no === item.inv_no))]
-          : result.equipment);
+        setEquipment((current) => {
+          if (!append) return result.equipment;
+          const seen = new Set(current.map(item => item.inv_no));
+          const next = [...current];
+          for (const item of result.equipment) {
+            if (seen.has(item.inv_no)) continue;
+            seen.add(item.inv_no);
+            next.push(item);
+          }
+          return next;
+        });
         equipmentPageRef.current = result.page;
         setHasMoreEquipment(result.page < result.pages);
         setConsumables([]);
@@ -535,7 +638,7 @@ export function NativeDatabaseScreen() {
             databaseId: currentDatabase.id,
             mode,
             query: contentQuery,
-            equipment: result.equipment,
+            equipment: result.equipment.map(offlineEquipmentRecord),
             consumables: [],
             acts: [],
             total: result.total,
@@ -616,6 +719,7 @@ export function NativeDatabaseScreen() {
       }
     } finally {
       if (requestId === requestRef.current) {
+        listRequestRef.current = null;
         setLoading(false);
         setRefreshing(false);
         setLoadingMore(false);
@@ -628,39 +732,34 @@ export function NativeDatabaseScreen() {
   useFocusEffect(useCallback(() => {
     const returning = listFocusLoadedRef.current;
     listFocusLoadedRef.current = true;
-    void loadContent(returning);
+    void loadContent(returning, false, true);
   }, [loadContent]));
 
   const changeDatabase = useCallback(async (databaseId: string) => {
     if (!databaseId || databaseId === currentDatabase?.id || currentDatabase?.locked || switchingDatabase) return false;
     databaseSwitchGenerationRef.current += 1;
-    requestRef.current += 1;
     setSwitchingDatabase(databaseId);
     setError('');
-    if (offlineMode) {
-      const selected = databases.find((database) => database.id === databaseId);
-      if (selected) {
-        setCurrentDatabase({ ...selected, locked: false });
-        setQuery('');
-        setEquipment([]);
-        setConsumables([]);
-        setActs([]);
-        setTotal(0);
-      }
-      setSwitchingDatabase('');
-      return Boolean(selected);
-    }
     try {
-      const selected = await switchDatabase(databaseId);
+      const local = databases.find((database) => database.id === databaseId);
+      if (offlineMode && !local) return false;
+      const selected = offlineMode && local ? { ...local, locked: false } : await switchDatabase(databaseId);
+      // Until the switch succeeds, the old list still owns its pending refresh.
+      requestRef.current += 1;
       setCurrentDatabase(selected);
       const userId = Number(user?.id || 0);
       if (userId) {
+        const generation = databaseSwitchGenerationRef.current;
         void writeNativeSnapshot<NativeDatabaseBootstrapSnapshot>('database-bootstrap', userId, {
           databases,
           currentDatabase: selected,
+        }).then((saved) => {
+          if (!saved && offlineMode && mountedRef.current && generation === databaseSwitchGenerationRef.current) {
+            setNotice('Не удалось сохранить выбор базы. После перезапуска проверьте выбранную базу.');
+          }
         });
       }
-      setQuery('');
+      replaceSearch('');
       setEquipment([]);
       equipmentPageRef.current = 1;
       setHasMoreEquipment(false);
@@ -674,7 +773,7 @@ export function NativeDatabaseScreen() {
     } finally {
       setSwitchingDatabase('');
     }
-  }, [currentDatabase?.id, currentDatabase?.locked, databases, offlineMode, switchingDatabase, user?.id]);
+  }, [currentDatabase?.id, currentDatabase?.locked, databases, offlineMode, replaceSearch, switchingDatabase, user?.id]);
 
   const openEquipment = useCallback((item: EquipmentRecord | string) => {
     const invNo = typeof item === 'string' ? item : item.inv_no;
@@ -769,11 +868,13 @@ export function NativeDatabaseScreen() {
     }
     const targetDatabaseId = deepDatabaseId || currentDatabase?.id || '';
     setPairScanTracked({ active: true, consumable: null, mfu: null, busy: true, databaseId: targetDatabaseId });
+    const pending = pendingPair.current;
+    pending.add('mfu');
     setPairScanExpanded(true);
     setQrScannerOpen(true);
     void getEquipment(deepPairMfu, targetDatabaseId || undefined)
       .then((record) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || pending !== pendingPair.current) return;
         if (!record || !isPrinterLikeEquipment(record)) {
           setPairScanTracked(EMPTY_PAIR_SCAN);
           setQrScannerOpen(false);
@@ -782,10 +883,11 @@ export function NativeDatabaseScreen() {
             : `МФУ с инв. № ${deepPairMfu} не найдена в этой базе.`);
           return;
         }
-        setPairScanTracked({ active: true, consumable: null, mfu: record, busy: false, databaseId: targetDatabaseId });
+        pending.delete('mfu');
+        setPairScanTracked(prev => ({ ...prev, mfu: record, busy: pending.size > 0 }));
       })
       .catch((cause) => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || pending !== pendingPair.current) return;
         setPairScanTracked(EMPTY_PAIR_SCAN);
         setQrScannerOpen(false);
         setError(formatApiError(cause, `Не удалось открыть МФУ с инв. № ${deepPairMfu}.`));
@@ -911,6 +1013,8 @@ export function NativeDatabaseScreen() {
     }
   }, [canWrite, currentDatabase?.id, offlineMode, scanCard, scanCardBusy, scanCardDbId, scanCardMfu]);
 
+  // Офлайн-поиск техники по инв. номеру. Каждый источник читается независимо:
+  // сбой одного кэша не должен закрывать остальные — иначе рабочий снимок не найдётся.
   const findCachedEquipment = useCallback(async (invNo: string, targetDatabaseId: string): Promise<EquipmentRecord | null> => {
     const normalizedInvNo = invNo.trim().toLocaleUpperCase('ru-RU');
     const userId = Number(user?.id || 0);
@@ -919,31 +1023,37 @@ export function NativeDatabaseScreen() {
         'database-item-details',
         userId,
         nativeEquipmentSnapshotKey(targetDatabaseId, invNo),
-      );
-      const stored = detail?.data;
-      if (
-        stored
-        && stored.databaseId === targetDatabaseId
-        && stored.equipment
-        && stored.equipment.inv_no.trim().toLocaleUpperCase('ru-RU') === normalizedInvNo
-      ) {
-        return stored.equipment;
+      ).catch(() => null);
+      if (matchesEquipmentDetail(detail?.data, targetDatabaseId, normalizedInvNo)) {
+        return detail!.data.equipment;
       }
     }
     let cachedEquipment = targetDatabaseId === currentDatabase?.id
-      ? equipment.find((item) => item.inv_no.trim().toLocaleUpperCase('ru-RU') === normalizedInvNo)
+      ? equipment.find((item) => matchesEquipmentRecord(item, targetDatabaseId, normalizedInvNo))
       : undefined;
     if (!cachedEquipment && userId && targetDatabaseId) {
-      const snapshot = await readNativeCollectionSnapshot<NativeDatabaseListSnapshot>(
-        'database-inbox',
-        userId,
-        nativeDatabaseListSignature(targetDatabaseId, 'equipment', ''),
-      );
-      cachedEquipment = snapshot?.data.equipment.find(
-        (item) => item.inv_no.trim().toLocaleUpperCase('ru-RU') === normalizedInvNo,
-      );
+      // Список по умолчанию (без поискового запроса) — проверенный снимок первой страницы.
+      const listData = await readSavedEquipmentList(userId, targetDatabaseId).catch(() => null);
+      if (listData) {
+        cachedEquipment = listData.equipment.find(
+          (item) => matchesEquipmentRecord(item, targetDatabaseId, normalizedInvNo),
+        );
+      }
       if (!cachedEquipment) {
-        cachedEquipment = await findNativeEquipmentCatalogItem(userId, targetDatabaseId, invNo) ?? undefined;
+        // Уже открытый каталог этой базы читаем из памяти: большие каталоги не перечитываем с диска.
+        const openMatch = openCatalog.current?.databaseId === targetDatabaseId
+          ? openCatalog.current.equipment.find((item) => matchesEquipmentRecord(item, targetDatabaseId, normalizedInvNo))
+          : undefined;
+        if (openMatch) cachedEquipment = openMatch;
+      }
+      if (!cachedEquipment) {
+        const catalogItem = await findNativeEquipmentCatalogItem(userId, targetDatabaseId, invNo).catch(() => null);
+        if (matchesEquipmentRecord(catalogItem ?? undefined, targetDatabaseId, normalizedInvNo)) cachedEquipment = catalogItem ?? undefined;
+      }
+      if (!cachedEquipment) {
+        // Отфильтрованная страница результатов: именно ту строку пользователь видел перед офлайном.
+        const pageItem = await findSavedEquipmentResult(userId, targetDatabaseId, invNo).catch(() => null);
+        if (matchesEquipmentRecord(pageItem ?? undefined, targetDatabaseId, normalizedInvNo)) cachedEquipment = pageItem ?? undefined;
       }
     }
     return cachedEquipment ?? null;
@@ -966,20 +1076,12 @@ export function NativeDatabaseScreen() {
         'database-item-details',
         userId,
         nativeEquipmentSnapshotKey(targetDatabaseId, payload.inventoryNumber),
-      );
+      ).catch(() => null);
       if (!scopeIsCurrent()) return;
-      const stored = existing?.data;
-      const storedMatches = Boolean(
-        stored
-        && stored.databaseId === targetDatabaseId
-        && stored.equipment
-        && stored.equipment.inv_no.trim().toLocaleUpperCase('ru-RU')
-          === payload.inventoryNumber.trim().toLocaleUpperCase('ru-RU'),
-      );
-      if (!storedMatches) {
+      if (!matchesEquipmentDetail(existing?.data, targetDatabaseId, payload.inventoryNumber)) {
         const cachedEquipment = await findCachedEquipment(payload.inventoryNumber, targetDatabaseId);
         if (!scopeIsCurrent()) return;
-        if (cachedEquipment) {
+        if (cachedEquipment && matchesEquipmentRecord(cachedEquipment, targetDatabaseId, payload.inventoryNumber)) {
           await writeNativeEntitySnapshot<NativeEquipmentDetailSnapshot>(
             'database-item-details',
             userId,
@@ -993,7 +1095,7 @@ export function NativeDatabaseScreen() {
               unavailableWorkKinds: [],
               loadedTabs: [],
             },
-          );
+          ).catch(() => false);
         }
       }
     }
@@ -1056,6 +1158,10 @@ export function NativeDatabaseScreen() {
 
   const handlePairScan = useCallback(async (payload: InventoryQrPayload) => {
     if (!pairScanRef.current.active) return;
+    const pending = pendingPair.current;
+    const slot = payload.kind === 'consumable' ? 'consumable' : 'mfu';
+    if (pending.has(slot)) return;
+    const current = () => mountedRef.current && pending === pendingPair.current;
     const { consumable, mfu, databaseId: pairDatabaseId } = pairScanRef.current;
     // Пара собирается по одной базе — QR с чужим db_id отклоняем, как в batch-режиме.
     if (pairDatabaseId && payload.databaseId && payload.databaseId !== pairDatabaseId) {
@@ -1073,31 +1179,31 @@ export function NativeDatabaseScreen() {
         showNativeToast('QR расходника не содержит ID позиции');
         return;
       }
+      pending.add('consumable');
       setPairScanTracked((prev) => ({ ...prev, busy: true }));
       try {
         const item = await getConsumableById(payload.itemId, targetDatabaseId || undefined);
-        // Пока шёл запрос, режим могли отменить — не воскрешаем пару.
-        if (!mountedRef.current || !pairScanRef.current.active) return;
+        if (!current()) return;
         if (!item) {
-          setPairScanTracked((prev) => ({ ...prev, busy: false }));
           showNativeToast('Расходник не найден в этой базе');
           return;
         }
         if (!isCartridgeLikeConsumable(item)) {
-          setPairScanTracked((prev) => ({ ...prev, busy: false }));
           showNativeToast(`${item.model_name || item.type_name || 'Позиция'} — списывается без привязки к МФУ`);
           return;
         }
         const mfuAlreadySet = Boolean(pairScanRef.current.mfu);
-        setPairScanTracked((prev) => ({ ...prev, consumable: item, busy: false, databaseId: targetDatabaseId }));
+        setPairScanTracked((prev) => ({ ...prev, consumable: item, databaseId: targetDatabaseId }));
         if (!mfuAlreadySet) {
           try { await Haptics.selectionAsync(); } catch { /* Haptics are optional feedback. */ }
-          showNativeToast('Расходник выбран — теперь сканируйте QR МФУ');
+          if (current() && !pairScanRef.current.mfu) showNativeToast('Расходник выбран — теперь сканируйте QR МФУ');
         }
       } catch (cause) {
-        if (!mountedRef.current || !pairScanRef.current.active) return;
-        setPairScanTracked((prev) => ({ ...prev, busy: false }));
+        if (!current()) return;
         showNativeToast(formatApiError(cause, 'Не удалось открыть расходник по QR.'));
+      } finally {
+        pending.delete('consumable');
+        if (current()) setPairScanTracked(prev => ({ ...prev, busy: pending.size > 0 }));
       }
       return;
     }
@@ -1105,30 +1211,31 @@ export function NativeDatabaseScreen() {
       showNativeToast('МФУ уже выбрана — сканируйте QR расходника');
       return;
     }
+    pending.add('mfu');
     setPairScanTracked((prev) => ({ ...prev, busy: true }));
     try {
       const record = await resolveEquipmentForScan(payload.inventoryNumber, targetDatabaseId);
-      if (!mountedRef.current || !pairScanRef.current.active) return;
+      if (!current()) return;
       if (!record) {
-        setPairScanTracked((prev) => ({ ...prev, busy: false }));
         showNativeToast('Оборудование не найдено в этой базе');
         return;
       }
       if (!isPrinterLikeEquipment(record)) {
-        setPairScanTracked((prev) => ({ ...prev, busy: false }));
         showNativeToast(`${record.model_name || 'Позиция'} — не МФУ/принтер`);
         return;
       }
       const consumableAlreadySet = Boolean(pairScanRef.current.consumable);
-      setPairScanTracked((prev) => ({ ...prev, mfu: record, busy: false, databaseId: targetDatabaseId }));
+      setPairScanTracked((prev) => ({ ...prev, mfu: record, databaseId: targetDatabaseId }));
       if (!consumableAlreadySet) {
         try { await Haptics.selectionAsync(); } catch { /* Haptics are optional feedback. */ }
-        showNativeToast('МФУ выбрана — теперь сканируйте QR расходника');
+        if (current() && !pairScanRef.current.consumable) showNativeToast('МФУ выбрана — теперь сканируйте QR расходника');
       }
     } catch (cause) {
-      if (!mountedRef.current || !pairScanRef.current.active) return;
-      setPairScanTracked((prev) => ({ ...prev, busy: false }));
+      if (!current()) return;
       showNativeToast(formatApiError(cause, 'Не удалось открыть оборудование по QR.'));
+    } finally {
+      pending.delete('mfu');
+      if (current()) setPairScanTracked(prev => ({ ...prev, busy: pending.size > 0 }));
     }
   }, [currentDatabase?.id, databases, resolveEquipmentForScan, scanCardDbId, setPairScanTracked]);
 
@@ -1172,15 +1279,11 @@ export function NativeDatabaseScreen() {
   const [scanCaptureMode, setScanCaptureMode] = useState<'system' | 'scanner'>('system');
   // Пока открыта системная камера, камера сканера отпущена: иначе Android её не отдаст.
   const [scanCameraPaused, setScanCameraPaused] = useState(false);
-  const [scanLinkChecking, setScanLinkChecking] = useState(false);
-  const [batteryState, setBatteryState] = useState<BatteryOptimizationState>('unknown');
   const [scanPendingShot, setScanPendingShot] = useState<{ uri: string; target: ScanPhotoTarget; busy: boolean } | null>(null);
   const scanPhoto = useNativeScanPhotoSession({
     databaseId: currentDatabase?.id || '',
-    userId: Number(user?.id || 0),
     offlineMode,
     resolveEquipment: resolveEquipmentForScan,
-    uploadPhoto: uploadEquipmentPhoto,
   });
   const { stop: scanPhotoStop } = scanPhoto;
   const scanPhotoEnqueueRef = useRef(scanPhoto.enqueue);
@@ -1206,11 +1309,13 @@ export function NativeDatabaseScreen() {
         const launch = await takeCameraLaunch(sessionUserId);
         if (cancelled || !asset?.uri || !launch) return;
         logChatDevice('scan_photo_restored', { mode: 'system' });
-        scanPhotoEnqueueRef.current(
+        const accepted = scanPhotoEnqueueRef.current(
           { uri: asset.uri, name: asset.fileName || `scan-${Date.now()}.jpg`, mimeType: asset.mimeType || 'image/jpeg' },
           launch.target,
         );
-        showNativeToast(`Снимок восстановлен: инв. № ${launch.target.invNo}`);
+        showNativeToast(accepted
+          ? `Снимок передан на сохранение: инв. № ${launch.target.invNo}`
+          : 'Не удалось поставить восстановленный снимок в очередь');
       } catch {
         // Восстановление необязательно: без него потеряется только снимок убитой съёмки.
       }
@@ -1218,11 +1323,6 @@ export function NativeDatabaseScreen() {
     return () => { cancelled = true; };
   }, [sessionUserId]);
 
-  // Подсказка про батарею нужна только при проблемах со связью: состояние читаем, пока открыт сканер.
-  useEffect(() => {
-    if (!qrScannerOpen) return;
-    void getBatteryOptimizationState().then(setBatteryState);
-  }, [qrScannerOpen]);
   useEffect(() => {
     if (!qrScannerOpen) scanPhotoStop();
   }, [qrScannerOpen, scanPhotoStop]);
@@ -1252,10 +1352,14 @@ export function NativeDatabaseScreen() {
       return;
     }
     if (result.kind === 'consumable') showNativeToast('В режиме фото сканируйте QR техники');
-    else if (result.kind === 'offline') showNativeToast('Фото грузятся только онлайн');
-    else if (result.kind === 'missing') showNativeToast(`Техника с инв. № ${result.invNo} не найдена`);
+    else if (result.kind === 'offline') showNativeToast('Фото сохраняются офлайн и уйдут при связи');
+    else if (result.kind === 'missing') {
+      showNativeToast(offlineMode
+        ? `Нет в сохранённых данных: инв. № ${result.invNo}. Сохраните оборудование при наличии сети.`
+        : `Техника с инв. № ${result.invNo} не найдена`);
+    }
     else if (result.kind === 'error') showNativeToast('Нет связи с сервером — отсканируйте ещё раз');
-  }, [scanPhoto]);
+  }, [offlineMode, scanPhoto]);
 
   const handleScanPhotoCapture = useCallback(async () => {
     const camera = scanCameraRef.current;
@@ -1322,30 +1426,6 @@ export function NativeDatabaseScreen() {
     void writeScanCaptureMode(next);
   }, [scanCaptureMode]);
 
-  const handleCheckScanLink = useCallback(async () => {
-    if (scanLinkChecking) return;
-    setScanLinkChecking(true);
-    try {
-      const ok = await checkServerNow();
-      if (mountedRef.current) showNativeToast(ok ? 'Сервер отвечает' : 'Сервер не отвечает — проверьте Wi-Fi');
-    } finally {
-      if (mountedRef.current) setScanLinkChecking(false);
-    }
-  }, [checkServerNow, scanLinkChecking]);
-
-  const handleSendScanDiagnostics = useCallback(async () => {
-    try {
-      await shareDiagnosticReport();
-    } catch {
-      if (mountedRef.current) showNativeToast('Не удалось подготовить диагностику');
-    }
-  }, []);
-
-  const handleScanBatterySettings = useCallback(async () => {
-    const opened = await openBatteryOptimizationSettings();
-    if (!opened && mountedRef.current) showNativeToast('Откройте Настройки → Батарея → HUB-IT → Без ограничений');
-  }, []);
-
   const handleScanShotRotate = useCallback(async (degrees: number) => {
     const shot = scanPendingShot;
     if (!shot || shot.busy) return;
@@ -1359,15 +1439,24 @@ export function NativeDatabaseScreen() {
     }
   }, [scanPendingShot]);
 
+  // Двойное нажатие «принять» не должно ставить один кадр в очередь дважды.
+  const acceptedShotRef = useRef<typeof scanPendingShot>(null);
   const handleScanShotAccept = useCallback(() => {
     const shot = scanPendingShot;
-    if (!shot || shot.busy) return;
-    scanPhoto.enqueue({ uri: shot.uri, name: `scan-${Date.now()}.jpg`, mimeType: 'image/jpeg' }, shot.target);
+    if (!shot || shot.busy || shot === acceptedShotRef.current) return;
+    if (!scanPhoto.enqueue({ uri: shot.uri, name: `scan-${Date.now()}.jpg`, mimeType: 'image/jpeg' }, shot.target)) {
+      showNativeToast('Не удалось поставить снимок в очередь');
+      return;
+    }
+    acceptedShotRef.current = shot;
     setScanPendingShot(null);
   }, [scanPendingShot, scanPhoto]);
 
   const handleScannerScan = useCallback(async (payload: InventoryQrPayload) => {
     if (scanPhoto.active) {
+      // Затвор нажат или кадр ждёт подтверждения: новый QR не должен увести
+      // цель у уже снятого кадра — скан просто игнорируем.
+      if (scanPhotoCapturing || scanPendingShot) return;
       await handlePhotoScan(payload);
       return;
     }
@@ -1424,26 +1513,15 @@ export function NativeDatabaseScreen() {
     }
     if (result.kind === 'limit') showNativeToast('Не больше 100 за раз');
     if (result.kind === 'error') showNativeToast('Нет связи с сервером — отсканируйте ещё раз');
-  }, [canWrite, databases, handlePairScan, handlePhotoScan, openConsumableFromQr, openEquipmentFromQr, pairScan.active, scanBatchAdd, scanBatchClear, scanBatchItems.length, scanPhoto.active]);
+  }, [canWrite, databases, handlePairScan, handlePhotoScan, openConsumableFromQr, openEquipmentFromQr, pairScan.active, scanBatchAdd, scanBatchClear, scanBatchItems.length, scanPhoto.active, scanPhotoCapturing, scanPendingShot]);
 
   const requestScannerClose = useCallback(() => {
     const closeAndReset = () => {
       setQrScannerOpen(false);
       scanBatchClear();
     };
-    // В очереди «Быстрых фото» уже отправляемые кадры дойдут и в фоне; предупреждаем
-    // только о тех, что не ушли и иначе пропадут.
-    if (canWrite && scanPhoto.totalFailed > 0) {
-      Alert.alert(
-        `Не загружено фото: ${scanPhoto.totalFailed}. Закрыть и отбросить?`,
-        undefined,
-        [
-          { text: 'Отмена', style: 'cancel' },
-          { text: 'Закрыть', onPress: () => { scanPhoto.discardFailed(); closeAndReset(); } },
-        ],
-      );
-      return;
-    }
+    // Неудавшиеся фото закрытием сканера не отбрасываются: они остаются в общей
+    // очереди и уйдут сами при связи; удалить их можно только явным «Отбросить» в панели.
     if (canWrite && scanBatchItems.length >= 2) {
       Alert.alert(
         `Список из ${scanBatchItems.length} позиций сбросится. Закрыть?`,
@@ -1528,7 +1606,7 @@ export function NativeDatabaseScreen() {
       databaseId,
       mode: 'equipment',
       query,
-      equipment: rows,
+      equipment: rows.map(offlineEquipmentRecord),
       consumables: [],
       acts: [],
       total: nextTotal,
@@ -1697,6 +1775,12 @@ export function NativeDatabaseScreen() {
   const openActFile = useCallback(async (act: EquipmentAct) => {
     if (busyActRef.current !== null) return;
     busyActRef.current = act.doc_no;
+    const session = getSessionGeneration();
+    const lease = requestRef.current;
+    const usable = () => mountedRef.current
+      && getSessionGeneration() === session
+      && requestRef.current === lease
+      && qrScopeRef.current.databaseId === (currentDatabase?.id || '');
     setBusyAct(act.doc_no);
     setError('');
     try {
@@ -1706,16 +1790,19 @@ export function NativeDatabaseScreen() {
         invNo: firstItem?.inv_no,
         fileName: `act-${act.doc_number || act.doc_no}.pdf`,
         databaseId: currentDatabase?.id,
+        cacheOnly: offlineMode,
       });
+      if (!usable()) return;
       await openNativeFile(file, 'application/pdf');
-      void touchRecentEquipmentAct(act, 'file', currentDatabase?.id).catch(() => undefined);
+      if (!offlineMode) void touchRecentEquipmentAct(act, 'file', currentDatabase?.id).catch(() => undefined);
     } catch (cause) {
+      if (!usable()) return;
       setError(formatApiError(cause, 'Не удалось открыть файл акта.'));
     } finally {
       busyActRef.current = null;
       setBusyAct(null);
     }
-  }, [currentDatabase?.id]);
+  }, [currentDatabase?.id, offlineMode]);
 
   const saveQuantity = useCallback(async () => {
     if (!quantityItem || quantityBusy || offlineMode) return;
@@ -1820,7 +1907,7 @@ export function NativeDatabaseScreen() {
       const html = await buildNativeConsumableQrPrintHtml(items, databaseId, format);
       // A logout/account or database switch while the page was being built
       // must not open the system print dialog against the stale scope.
-      if (lease !== getSessionGeneration()
+      if (!mountedRef.current || lease !== getSessionGeneration()
         || switchLease !== databaseSwitchGenerationRef.current
         || !canPrintQrRef.current
         || qrScopeRef.current.userId !== scope.userId
@@ -1950,38 +2037,26 @@ export function NativeDatabaseScreen() {
         })}
       </View>
 
-      <View style={styles.searchRow}>
-        <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
-          <MaterialCommunityIcons name="magnify" size={22} color={tokens.iconMuted} />
-          <TextInput
-            testID="native-database-search"
-            value={query}
-            onChangeText={setQuery}
-            editable
-            placeholder={mode === 'acts' ? 'Номер акта или сотрудник' : mode === 'consumables' ? 'Модель, P/N, размещение' : 'Инв. №, S/N, модель, сотрудник'}
-            placeholderTextColor={tokens.textTertiary}
-            accessibilityLabel={mode === 'acts' ? 'Поиск актов' : mode === 'consumables' ? 'Фильтр расходников' : 'Поиск оборудования'}
-            returnKeyType="search"
-            style={[styles.searchInput, { color: tokens.textPrimary }]}
-          />
-          {query ? (
-            <Pressable onPress={() => setQuery('')} accessibilityRole="button" accessibilityLabel="Очистить поиск" hitSlop={4} style={styles.clearButton}>
-              <MaterialCommunityIcons name="close" size={20} color={tokens.iconMuted} />
-            </Pressable>
-          ) : null}
-        </View>
-        <Pressable
-          testID="native-database-scan-qr"
-          onPress={() => setQrScannerOpen(true)}
-          accessibilityRole="button"
-          accessibilityLabel="Сканировать инвентарный QR-код камерой"
-          style={[styles.searchAction, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}
-        >
-          <MaterialCommunityIcons name="qrcode-scan" size={22} color={accentColor} />
-        </Pressable>
-
-      </View>
-
+      <DatabaseSearchHeader
+        initialQuery={debouncedQuery}
+        offline={offlineMode}
+        onCommit={setDebouncedQuery}
+        replaceRef={replaceDraftRef}
+        mode={mode}
+        tokens={tokens}
+        scanAction={(
+          <Pressable
+            testID="native-database-scan-qr"
+            onPress={() => setQrScannerOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Сканировать инвентарный QR-код камерой"
+            style={[styles.searchAction, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}
+          >
+            <MaterialCommunityIcons name="qrcode-scan" size={22} color={accentColor} />
+          </Pressable>
+        )}
+      >
+        {(emptyQuery) => <>
       <View testID="native-database-toolbar" style={styles.toolbar}>
           {canWrite && mode !== 'acts' ? (
             <Pressable testID="native-database-create" onPress={() => setCreateOpen(true)} disabled={offlineMode} accessibilityRole="button" accessibilityLabel={mode === 'consumables' ? 'Добавить расходник' : 'Добавить оборудование'} accessibilityState={{ disabled: offlineMode }} style={({ pressed }) => [styles.resultAction, styles.toolbarAction, { backgroundColor: tokens.panelInset, borderColor: tokens.border, opacity: offlineMode ? 0.5 : pressed ? 0.75 : 1 }]}>
@@ -2025,7 +2100,7 @@ export function NativeDatabaseScreen() {
         <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>
           {mode === 'acts' ? `Актов: ${displayTotal}` : mode === 'consumables' ? `Расходников: ${displayTotal}` : `Найдено: ${displayTotal}`}
         </Text>
-        {!query.trim() && !selectionMode && mode !== 'consumables' && (mode === 'acts' ? recentActs.length : recentCards.length) ? (
+        {emptyQuery && !selectionMode && mode !== 'consumables' && (mode === 'acts' ? recentActs.length : recentCards.length) ? (
           <Pressable accessibilityRole="button" accessibilityLabel="Недавние карточки" accessibilityState={{ expanded: recentOpen }} onPress={() => setRecentOpen(!recentOpen)} style={styles.recentToggle}>
             <Text style={[styles.recentLabel, { color: tokens.textSecondary }]}>Недавние</Text>
             <MaterialCommunityIcons name={recentOpen ? 'chevron-up' : 'chevron-down'} size={20} color={tokens.iconMuted} />
@@ -2078,7 +2153,7 @@ export function NativeDatabaseScreen() {
           </Pressable>
         </View>
       ) : null}
-      {!query.trim() && !selectionMode && mode !== 'consumables' && (mode === 'acts' ? recentActs.length : recentCards.length) && recentOpen ? (
+      {emptyQuery && !selectionMode && mode !== 'consumables' && (mode === 'acts' ? recentActs.length : recentCards.length) && recentOpen ? (
         <View style={styles.recentSection}>
             <ScrollView
               horizontal
@@ -2117,6 +2192,9 @@ export function NativeDatabaseScreen() {
         </View>
       ) : null}
 
+        </>}
+      </DatabaseSearchHeader>
+
       {loading && listLength === 0 ? (
         <View style={styles.loading}><ActivityIndicator color={accentColor} /></View>
       ) : mode === 'equipment' ? (
@@ -2130,7 +2208,7 @@ export function NativeDatabaseScreen() {
           keyboardShouldPersistTaps="handled"
           refreshing={refreshing}
           onRefresh={() => { void loadContent(true); }}
-          onEndReached={() => { if (hasMoreEquipment && !loadingMore && !loading) void loadContent(false, true); }}
+          onEndReached={() => { if (hasMoreEquipment && !loadingMore && !loading && !refreshing && !switchingDatabase) void loadContent(false, true); }}
           onEndReachedThreshold={0.35}
           contentContainerStyle={equipment.length ? [styles.listContent, { paddingBottom: emptyListInset }] : [styles.emptyContent, { paddingBottom: emptyListInset }]}
           ListEmptyComponent={<Text style={[styles.empty, { color: tokens.textSecondary }]}>{emptyMessage}</Text>}
@@ -2553,13 +2631,23 @@ export function NativeDatabaseScreen() {
         fitPhotoFrame={scanPhoto.active && scanCaptureMode === 'scanner'}
         overlay={canWrite ? (
           scanPhoto.active ? (
-            <NativeScanPhotoPanel
+            // Панель внизу камеры: при крупном шрифте она выше половины экрана —
+            // ограничиваем высоту и даём прокрутку, видоискатель остаётся видимым.
+            <ScrollView
+              style={{ maxHeight: Math.round(windowHeight * 0.55), flexGrow: 0 }}
+              contentContainerStyle={{ flexGrow: 0 }}
+              keyboardShouldPersistTaps="handled"
+            >
+            <ScanPhotoSessionPanel
               tokens={tokens}
               title={scanPhoto.target?.title || ''}
               invNo={scanPhoto.target?.invNo || ''}
               uploaded={scanPhoto.uploadedCount}
               pending={scanPhoto.pendingCount}
               failed={scanPhoto.failedCount}
+              saving={scanPhoto.savingCount}
+              lastError={scanPhoto.lastError}
+              offline={offlineMode}
               capturing={scanPhotoCapturing || Boolean(scanPendingShot)}
               preview={scanPendingShot ? { uri: scanPendingShot.uri, busy: scanPendingShot.busy } : null}
               previewEnabled={scanPhotoPreviewOn}
@@ -2573,19 +2661,23 @@ export function NativeDatabaseScreen() {
               }}
               captureMode={scanCaptureMode}
               onToggleCaptureMode={handleToggleScanCaptureMode}
-              link={{
-                offline: offlineMode,
-                check: serverCheck,
-                checking: scanLinkChecking,
-                batteryRestricted: batteryState === 'restricted',
+              // Без скобок сюда попадал объект события вместо цели — повтор молча не срабатывал.
+              onRetry={() => scanPhoto.retryFailed()}
+              onDiscardFailed={() => {
+                const doomed = scanPhoto.target;
+                if (!doomed) return;
+                Alert.alert(
+                  'Удалить незагруженные фото?',
+                  'Снимки, которые не удалось отправить, будут удалены с устройства без возможности восстановления.',
+                  [
+                    { text: 'Отмена', style: 'cancel' },
+                    { text: 'Удалить', style: 'destructive', onPress: () => scanPhoto.discardFailed(doomed) },
+                  ],
+                );
               }}
-              onCheckLink={() => { void handleCheckScanLink(); }}
-              onSendDiagnostics={() => { void handleSendScanDiagnostics(); }}
-              onBatterySettings={() => { void handleScanBatterySettings(); }}
-              onRetry={scanPhoto.retryFailed}
-              onDiscardFailed={scanPhoto.discardFailed}
               onExit={scanPhoto.stop}
             />
+            </ScrollView>
           ) : pairScan.active ? (
             <NativeConsumablePairPanel
               tokens={tokens}
@@ -2598,21 +2690,19 @@ export function NativeDatabaseScreen() {
             />
           ) : (
             <View>
-              {offlineMode ? null : (
-                <Pressable
-                  testID="native-scan-photo-mode-start"
-                  accessibilityRole="button"
-                  accessibilityLabel="Режим быстрых фото по QR"
-                  onPress={() => {
-                    scanBatchClear();
-                    scanPhoto.start();
-                  }}
-                  style={[styles.pairModeButton, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderStrong }]}
-                >
-                  <MaterialCommunityIcons name="camera-burst" size={18} color={accentColor} />
-                  <Text style={[styles.pairModeButtonText, { color: tokens.textPrimary }]}>Быстрые фото по QR</Text>
-                </Pressable>
-              )}
+              <Pressable
+                testID="native-scan-photo-mode-start"
+                accessibilityRole="button"
+                accessibilityLabel="Режим быстрых фото по QR"
+                onPress={() => {
+                  scanBatchClear();
+                  scanPhoto.start();
+                }}
+                style={[styles.pairModeButton, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderStrong }]}
+              >
+                <MaterialCommunityIcons name="camera-burst" size={18} color={accentColor} />
+                <Text style={[styles.pairModeButtonText, { color: tokens.textPrimary }]}>Быстрые фото по QR</Text>
+              </Pressable>
               {offlineMode ? null : (
                 <Pressable
                   testID="native-pair-mode-start"

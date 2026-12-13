@@ -10,7 +10,8 @@ import {
 } from 'expo-file-system';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as SecureStore from 'expo-secure-store';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
+import HubitDeviceHealthModule from '../../modules/hubit-device-health';
 import {
   MOBILE_UPDATE_PACKAGE_NAME,
   MobileUpdateError,
@@ -31,7 +32,7 @@ export type MobileUpdateProgress = {
 };
 
 export type MobileUpdateDownloadSnapshot = {
-  kind: 'empty' | 'paused' | 'ready';
+  kind: 'empty' | 'paused' | 'ready' | 'queued' | 'running';
   bytesWritten: number;
   totalBytes: number;
 };
@@ -193,29 +194,114 @@ async function persistPartialDownload(feed: MobileUpdateFeed, file: File): Promi
   return { kind: 'paused', bytesWritten, totalBytes: feed.sizeBytes };
 }
 
+export function hasBackgroundUpdateSupport(): boolean {
+  return Platform.OS === 'android'
+    && typeof HubitDeviceHealthModule?.getUpdateWorkAsync === 'function'
+    && typeof HubitDeviceHealthModule?.startUpdateWorkAsync === 'function';
+}
+
+function backgroundWorkBytes(workBytes: number, feed: MobileUpdateFeed): number {
+  return Math.max(0, Math.min(feed.sizeBytes, Number(workBytes || 0)));
+}
+
+/**
+ * Publishes a completed WorkManager download. Only the locally derived
+ * canonical staging path is read: the URI spelling reported by the JVM
+ * (file:/// vs file:/) is never trusted or compared as a string.
+ */
+async function adoptCompletedBackgroundUpdate(
+  feed: MobileUpdateFeed,
+): Promise<MobileUpdateDownloadSnapshot> {
+  const staged = new File(Paths.cache, 'hubit-update-work', `${feed.sha256}.part`);
+  const size = staged.exists ? Math.max(0, Number(staged.size || 0)) : 0;
+  try {
+    validateDownloadedUpdate(size, await hashUpdateFile(staged), feed);
+  } catch (error) {
+    // Only proven-corrupt staging is removed (so the next inspect does not
+    // loop over the same broken bytes); unreadable files are left alone.
+    if (
+      error instanceof MobileUpdateError
+      && (error.code === 'download_size' || error.code === 'download_hash')
+      && staged.exists
+    ) {
+      staged.delete();
+    }
+    throw error;
+  }
+  const destination = removeOtherUpdateFiles(feed);
+  if (destination.exists) destination.delete();
+  await staged.move(destination, { overwrite: true });
+  await writeStoredState(storedState('ready', feed, destination));
+  return { kind: 'ready', bytesWritten: feed.sizeBytes, totalBytes: feed.sizeBytes };
+}
+
+export async function inspectBackgroundWork(
+  feed: MobileUpdateFeed,
+): Promise<MobileUpdateDownloadSnapshot | null> {
+  if (!hasBackgroundUpdateSupport()) return null;
+  // A rejected native query is a real failure the caller must see: mapping it
+  // to «no work» would silently drop an in-flight download from the UI.
+  const work = await HubitDeviceHealthModule!.getUpdateWorkAsync!(feed.version, feed.sha256, feed.sizeBytes);
+  if (!work) return null;
+  const bytesWritten = backgroundWorkBytes(work.bytesWritten, feed);
+  if (work.state === 'complete') return adoptCompletedBackgroundUpdate(feed);
+  if (work.state === 'running' || work.state === 'queued') {
+    return { kind: work.state, bytesWritten, totalBytes: feed.sizeBytes };
+  }
+  if (work.state === 'failed') {
+    // Explicit retry stays available (the user restarts the download) while
+    // the partial bytes survive for the worker's range resume; no polling.
+    if (bytesWritten > 0) return { kind: 'paused', bytesWritten, totalBytes: feed.sizeBytes };
+    return { kind: 'empty', bytesWritten: 0, totalBytes: feed.sizeBytes };
+  }
+  return null;
+}
+
+export async function startBackgroundMobileUpdate(
+  feed: MobileUpdateFeed,
+): Promise<MobileUpdateDownloadSnapshot> {
+  if (Platform.OS !== 'android') throw new MobileUpdateError('android_only');
+  if (!hasBackgroundUpdateSupport()) throw new MobileUpdateError('background_unsupported');
+  const work = await HubitDeviceHealthModule!.startUpdateWorkAsync!(feed.version, feed.sha256, feed.sizeBytes);
+  const bytesWritten = backgroundWorkBytes(Number(work?.bytesWritten || 0), feed);
+  if (work?.state === 'complete') return adoptCompletedBackgroundUpdate(feed);
+  if (work?.state === 'running' || work?.state === 'queued') {
+    return { kind: work.state, bytesWritten, totalBytes: feed.sizeBytes };
+  }
+  throw new MobileUpdateError('background_start_failed');
+}
+
 export async function inspectMobileUpdateDownload(
   feed: MobileUpdateFeed,
 ): Promise<MobileUpdateDownloadSnapshot> {
   const file = removeOtherUpdateFiles(feed);
   const saved = await readStoredState(feed, file);
+  if (file.exists) {
+    const readySize = Math.max(0, Number(file.size || 0));
+    if (readySize === feed.sizeBytes) {
+      try {
+        validateDownloadedUpdate(readySize, await hashUpdateFile(file), feed);
+        await writeStoredState(storedState('ready', feed, file));
+        return { kind: 'ready', bytesWritten: readySize, totalBytes: feed.sizeBytes };
+      } catch {
+        file.delete();
+        await deleteStoredState();
+        return { kind: 'empty', bytesWritten: 0, totalBytes: feed.sizeBytes };
+      }
+    }
+  }
+
+  if (hasBackgroundUpdateSupport()) {
+    const background = await inspectBackgroundWork(feed);
+    if (background) return background;
+  }
+
   if (!file.exists) {
     if (saved) await deleteStoredState();
     return { kind: 'empty', bytesWritten: 0, totalBytes: feed.sizeBytes };
   }
 
   const size = Math.max(0, Number(file.size || 0));
-  if (size === feed.sizeBytes) {
-    try {
-      validateDownloadedUpdate(size, await hashUpdateFile(file), feed);
-      await writeStoredState(storedState('ready', feed, file));
-      return { kind: 'ready', bytesWritten: size, totalBytes: feed.sizeBytes };
-    } catch {
-      file.delete();
-      await deleteStoredState();
-      return { kind: 'empty', bytesWritten: 0, totalBytes: feed.sizeBytes };
-    }
-  }
-
   if (size > 0 && size < feed.sizeBytes) return persistPartialDownload(feed, file);
   file.delete();
   await deleteStoredState();
@@ -311,6 +397,7 @@ export async function installPreparedMobileUpdate(
   });
   validateDownloadedUpdate(destination.size, await hashUpdateFile(destination), feed);
   await writeStoredState(storedState('ready', feed, destination));
+  if (AppState.currentState !== 'active') throw new MobileUpdateError('download_ready');
   onProgress?.({
     phase: 'installing',
     progress: 1,
@@ -350,6 +437,9 @@ export async function downloadAndInstallMobileUpdate(
 ): Promise<void> {
   if (Platform.OS !== 'android') throw new MobileUpdateError('android_only');
   const file = await downloadMobileUpdate(feed, onProgress);
+  // The verified APK stays ready on disk: a backgrounded app must never
+  // launch the system installer over whatever the user is doing now.
+  if (AppState.currentState !== 'active') throw new MobileUpdateError('download_ready');
   onProgress?.({
     phase: 'installing',
     progress: 1,

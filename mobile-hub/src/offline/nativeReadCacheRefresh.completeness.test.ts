@@ -58,7 +58,7 @@ it.each([
     expect(writeNativeChatInboxSnapshot).toHaveBeenCalledWith(7, {
       items: [{ id: 'c1', kind: 'direct' }, { id: 'c2', kind: 'direct' }],
       has_more: false, next_cursor: null,
-    });
+    }, { isCurrent: expect.any(Function) });
   } else {
     expect(writeNativeChatInboxSnapshot).not.toHaveBeenCalled();
   }

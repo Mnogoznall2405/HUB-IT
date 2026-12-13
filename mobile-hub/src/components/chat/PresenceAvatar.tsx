@@ -35,7 +35,7 @@ export function PresenceAvatar({
   const uri = resolveAvatarUrl(avatarUrl);
   const fallback = (
     <View style={[styles.fallback, { width: size, height: size, borderRadius: size / 2 }]}>
-      <Text style={[styles.initials, { fontSize: size * 0.34 }]}>{initialsFromLabel(label)}</Text>
+      <Text numberOfLines={1} maxFontSizeMultiplier={1.18} accessible={false} style={[styles.initials, { fontSize: size * 0.34 }]}>{initialsFromLabel(label)}</Text>
     </View>
   );
   return (

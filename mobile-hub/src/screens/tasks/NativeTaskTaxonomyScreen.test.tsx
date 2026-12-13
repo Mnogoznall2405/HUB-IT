@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import * as taskApi from '../../api/taskApi';
 import { NativeTaskTaxonomyScreen } from './NativeTaskTaxonomyScreen';
 
@@ -38,6 +38,17 @@ describe('NativeTaskTaxonomyScreen', () => {
     (taskApi.updateTaskObject as jest.Mock).mockImplementation(async (id, payload) => ({ id, ...payload }));
     (taskApi.createTaskProject as jest.Mock).mockResolvedValue({ id: 'p2', name: 'Новый проект', is_active: true });
     (taskApi.createTaskObject as jest.Mock).mockResolvedValue({ id: 'o2', project_id: 'p1', name: 'Новый объект', is_active: true });
+  });
+
+  it('keeps project selection and edit actions as separate controls', async () => {
+    const view = await render(<NativeTaskTaxonomyScreen />);
+    await waitFor(() => expect(view.getByTestId('native-task-project-p1')).toBeTruthy());
+
+    expect(within(view.getByTestId('native-task-project-p1')).queryByTestId('native-task-project-edit-open-p1')).toBeNull();
+    await act(async () => { fireEvent.press(view.getByTestId('native-task-project-p1')); });
+    expect(view.getByTestId('native-task-project-p1').props.accessibilityState.selected).toBe(true);
+    await act(async () => { fireEvent.press(view.getByTestId('native-task-project-edit-open-p1')); });
+    expect(view.getByTestId('native-task-project-edit-p1-name')).toBeTruthy();
   });
 
   it('edits and safely deactivates a project', async () => {

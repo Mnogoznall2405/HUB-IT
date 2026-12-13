@@ -1,16 +1,12 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { ChatConversationSummary } from '../../api/types';
-import { conversationKindLabel, shouldShowConversationKindChip } from '../../chat/chatFolders';
+import { conversationKindLabel, isConversationEffectivelyMuted, shouldShowConversationKindChip } from '../../chat/chatFolders';
 import { stripChatMarkdownPreview } from '../../chat/chatMarkdown';
-import { type ChatTokens, useChatTokens } from '../../theme/chatTokens';
+import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { formatShortTime } from '../../utils/formatTime';
 import { PresenceAvatar } from './PresenceAvatar';
-
-// Backend field from chat_serialization (viewer-scoped); not yet in the shared
-// ChatConversationSummary type, so it is read locally here.
-type MentionAwareConversationSummary = ChatConversationSummary & { unread_mention_count?: number };
 
 export const ChatConversationRow = React.memo(function ChatConversationRow({
   item,
@@ -29,81 +25,108 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
   /** F-DRAFT-INBOX: "Черновик: …" preview when a local draft exists. */
   draftText?: string;
 }) {
-  const chatTokens = useChatTokens();
-  const styles = React.useMemo(() => createStyles(chatTokens), [chatTokens]);
-  const title = item.title || `Диалог ${item.id}`;
+  const { chatTokens, styles } = useChatStyles(createStyles);
+  const { width, fontScale } = useWindowDimensions();
+  const stacked = width / fontScale < 300;
+  const muted = isConversationEffectivelyMuted(item);
+  const title = item.title || item.direct_peer?.full_name || item.direct_peer?.username || `Диалог ${item.id}`;
   const basePreview = stripChatMarkdownPreview(item.last_message_preview) || item.last_message_preview || 'Нет сообщений';
   const preview = typingText || (draftText ? `Черновик: ${draftText}` : basePreview);
   const unread = Number(item.unread_count || 0);
-  // The server counts unread mentions per viewer (unread_mention_count in the
-  // conversation summary). The "@" mark shows only while unread messages remain:
-  // a local read clears unread_count immediately, the mention count follows later.
-  const mentions = unread > 0
-    ? Math.max(0, Number((item as MentionAwareConversationSummary).unread_mention_count || 0))
-    : 0;
+  const mentions = unread > 0 ? Math.max(0, Number(item.unread_mention_count || 0)) : 0;
   const time = formatShortTime(item.last_message_at);
   const kindLabel = shouldShowConversationKindChip(item.kind) ? conversationKindLabel(item.kind) : '';
+  const pinned = Boolean(item.is_pinned);
+  const hasMetadata = Boolean(kindLabel || pinned || muted || (stacked && (time || mentions || unread)));
+  const activeText = active ? '#fff' : chatTokens.textPrimary;
+  const activeSecondary = active ? 'rgba(255,255,255,0.78)' : chatTokens.textSecondary;
+  const accent = active ? '#fff' : chatTokens.accentText;
+  const badgeBg = muted
+    ? (active ? 'rgba(255,255,255,0.18)' : chatTokens.sidebarSearchBg)
+    : chatTokens.composerActionBg;
+  const badgeColor = muted ? activeSecondary : '#fff';
+  const badges = (
+    <>
+      {mentions > 0 ? (
+        <View style={[styles.mentionBadge, active && styles.mentionBadgeActive]} testID="chat-row-mention">
+          <Text style={[styles.mentionText, { color: accent }]}>@{mentions > 99 ? ' 99+' : ` ${mentions}`}</Text>
+        </View>
+      ) : null}
+      {unread > 0 ? (
+        <View style={[styles.badge, { backgroundColor: badgeBg }]}>
+          <Text style={[styles.badgeText, { color: badgeColor }]}>{unread > 99 ? '99+' : unread}</Text>
+        </View>
+      ) : null}
+    </>
+  );
 
   return (
-    <Pressable
-      onPress={onPress}
-      onLongPress={onLongPress}
-      delayLongPress={400}
-      style={[styles.row, active && { backgroundColor: chatTokens.sidebarRowActive }]}
-      accessibilityRole="button"
-      accessibilityHint={onLongPress ? 'Удерживайте, чтобы открыть действия диалога' : undefined}
-      accessibilityActions={onLongPress ? [{ name: 'longpress', label: 'Действия диалога' }] : undefined}
-      onAccessibilityAction={(event) => {
-        if (event.nativeEvent.actionName === 'longpress') onLongPress?.();
-      }}
-      accessibilityLabel={`${title}${kindLabel ? `. ${kindLabel}` : ''}. ${preview}${unread ? `. Непрочитанных: ${unread}` : ''}${mentions ? `. Упоминаний: ${mentions}` : ''}`}
-      accessibilityState={{ selected: Boolean(active) }}
-    >
-      <PresenceAvatar label={title} avatarUrl={item.avatar_url} size={52} />
-      <View style={styles.body}>
-        <View style={styles.top}>
-          <Text style={[styles.title, active && styles.titleActive]} numberOfLines={1}>
-            {title}
-          </Text>
-          {kindLabel ? (
-            <View style={[styles.kind, active && styles.kindActive]}>
-              <Text style={[styles.kindText, active && styles.kindTextActive]}>{kindLabel}</Text>
+    <View style={[styles.row, active && { backgroundColor: chatTokens.sidebarRowActive }]}>
+      <Pressable
+        onPress={onPress}
+        onLongPress={onLongPress}
+        delayLongPress={400}
+        style={({ pressed }) => [styles.open, pressed && !active && { backgroundColor: chatTokens.sidebarRowSoftActive }]}
+        accessibilityRole="button"
+        accessibilityHint={onLongPress ? 'Удерживайте, чтобы открыть действия диалога' : undefined}
+        accessibilityActions={onLongPress ? [{ name: 'longpress', label: 'Действия диалога' }] : undefined}
+        onAccessibilityAction={(event) => {
+          if (event.nativeEvent.actionName === 'longpress') onLongPress?.();
+        }}
+        accessibilityLabel={`${title}${kindLabel ? `. ${kindLabel}` : ''}. ${preview}${unread ? `. Непрочитанных: ${unread}` : ''}${mentions ? `. Упоминаний: ${mentions}` : ''}${pinned ? '. Закреплено' : ''}${muted ? '. Звук отключён' : ''}${time ? `. ${time}` : ''}`}
+        accessibilityState={{ selected: Boolean(active) }}
+      >
+        <PresenceAvatar label={title} avatarUrl={item.avatar_url} size={44} />
+        <View style={styles.body}>
+          <View style={styles.top}>
+            <Text
+              style={[styles.title, { color: activeText, fontWeight: unread ? '700' : '600' }]}
+              numberOfLines={stacked ? 2 : 1}
+            >
+              {title}
+            </Text>
+            {!stacked && time ? (
+              <Text style={[styles.time, { color: unread && !muted ? accent : activeSecondary }]}>{time}</Text>
+            ) : null}
+          </View>
+          <View style={styles.bottom}>
+            <Text
+              style={[
+                styles.preview,
+                { color: active ? activeSecondary : chatTokens.textSecondary },
+                !active && typingText ? { color: chatTokens.accentText } : undefined,
+                !active && !typingText && draftText ? { color: chatTokens.dangerText } : undefined,
+              ]}
+              numberOfLines={2}
+            >
+              {preview}
+            </Text>
+            {!stacked ? badges : null}
+          </View>
+          {hasMetadata ? (
+            <View style={styles.metadata}>
+              {kindLabel ? (
+                <View style={[styles.kind, active && styles.kindActive]}>
+                  <Text style={[styles.kindText, active && styles.kindTextActive]}>{kindLabel}</Text>
+                </View>
+              ) : null}
+              {pinned ? <MaterialCommunityIcons name="pin" size={15} color={activeSecondary} /> : null}
+              {muted ? <MaterialCommunityIcons name="bell-off-outline" size={15} color={activeSecondary} /> : null}
+              {stacked ? <View style={styles.metadataSpace} /> : null}
+              {stacked && time ? (
+                <Text style={[styles.time, { color: unread && !muted ? accent : activeSecondary }]}>{time}</Text>
+              ) : null}
+              {stacked ? badges : null}
             </View>
-          ) : null}
-          {time ? (
-            <Text style={[styles.time, active && styles.timeActive]}>{time}</Text>
           ) : null}
         </View>
-        <View style={styles.bottom}>
-          <Text
-            style={[
-              styles.preview,
-              active && styles.previewActive,
-              !active && typingText ? styles.previewTyping : undefined,
-              !active && !typingText && draftText ? styles.previewDraft : undefined,
-            ]}
-            numberOfLines={1}
-          >
-            {preview}
-          </Text>
-          {mentions > 0 ? (
-            <View style={styles.mentionBadge} testID="chat-row-mention">
-              <Text style={styles.mentionText}>@</Text>
-            </View>
-          ) : null}
-          {unread > 0 ? (
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{unread > 99 ? '99+' : unread}</Text>
-            </View>
-          ) : null}
-        </View>
-      </View>
+      </Pressable>
       {onLongPress ? (
         <Pressable
           onPress={(event) => { event.stopPropagation(); onLongPress(); }}
           accessibilityRole="button"
           accessibilityLabel={`Действия диалога ${title}`}
-          style={styles.actions}
+          style={({ pressed }) => [styles.actions, pressed && !active && { backgroundColor: chatTokens.sidebarRowSoftActive }]}
         >
           <MaterialCommunityIcons
             name="dots-vertical"
@@ -112,26 +135,33 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
           />
         </Pressable>
       ) : null}
-    </Pressable>
+    </View>
   );
 });
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   row: {
-    minHeight: 72,
+    minHeight: 76,
     flexDirection: 'row',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    alignItems: 'center',
+    paddingRight: 4,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: chatTokens.sidebarDivider,
   },
+  open: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 76,
+    paddingLeft: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
   body: { flex: 1, minWidth: 0 },
-  actions: { width: 44, height: 44, alignSelf: 'center', alignItems: 'center', justifyContent: 'center', marginLeft: -10, marginRight: -8 },
-  actionsIcon: { fontSize: 25, color: chatTokens.textSecondary },
-  top: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  title: { flexShrink: 1, flexGrow: 1, fontSize: 16, fontWeight: '600', color: chatTokens.textPrimary },
-  titleActive: { color: '#fff' },
+  actions: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
+  top: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  title: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 21 },
   kind: {
     paddingHorizontal: 6,
     paddingVertical: 2,
@@ -139,34 +169,32 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     backgroundColor: chatTokens.sidebarSearchBg,
   },
   kindActive: { backgroundColor: 'rgba(255,255,255,0.18)' },
-  kindText: { color: chatTokens.accentText, fontSize: 11, fontWeight: '700' },
+  kindText: { color: chatTokens.accentText, fontSize: 11, lineHeight: 15, fontWeight: '700' },
   kindTextActive: { color: '#fff' },
-  time: { fontSize: 12, color: chatTokens.textSecondary },
-  timeActive: { color: 'rgba(255,255,255,0.75)' },
-  bottom: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
-  preview: { flex: 1, fontSize: 14, color: chatTokens.textSecondary },
-  previewTyping: { color: chatTokens.accentText },
-  previewDraft: { color: chatTokens.dangerText },
-  previewActive: { color: 'rgba(255,255,255,0.82)' },
+  time: { fontSize: 12, lineHeight: 17, fontVariant: ['tabular-nums'], flexShrink: 0 },
+  bottom: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, marginTop: 2 },
+  preview: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19 },
+  metadata: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 4 },
+  metadataSpace: { flex: 1 },
   badge: {
     minWidth: 22,
     minHeight: 22,
     paddingVertical: 2,
     borderRadius: 20,
-    backgroundColor: chatTokens.composerActionBg,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 6,
   },
-  badgeText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  badgeText: { color: '#fff', fontSize: 12, lineHeight: 16, fontWeight: '700', fontVariant: ['tabular-nums'] },
   mentionBadge: {
     minWidth: 22,
-    height: 22,
+    minHeight: 22,
     borderRadius: 11,
     backgroundColor: chatTokens.sidebarSearchBg,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 4,
+    paddingHorizontal: 5,
   },
-  mentionText: { color: chatTokens.accentText, fontSize: 13, fontWeight: '800' },
+  mentionBadgeActive: { backgroundColor: 'rgba(255,255,255,0.18)' },
+  mentionText: { fontSize: 12, lineHeight: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
 });

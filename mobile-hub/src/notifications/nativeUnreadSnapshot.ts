@@ -16,6 +16,10 @@ export type NativeUnreadSnapshot = {
   // false when the snapshot is partial AND there is no previous complete
   // snapshot to fill the gaps — badge consumers must not display it as-is.
   badge_safe?: boolean;
+  // A cold partial response can still contain a valid count (including zero)
+  // for one channel even when another was unavailable.
+  missing_chat?: boolean;
+  missing_mail?: boolean;
 };
 
 type SnapshotOptions = {
@@ -90,6 +94,8 @@ export function getNativeUnreadSnapshot({
     const fallback = successfulSources < expectedSources
       ? lastCompleteSnapshots.get(key)
       : undefined;
+    const chatAvailable = !canReadChat || chatOk || hub?.chat_messages_unread_total != null;
+    const mailAvailable = !canReadMail || mailOk || hub?.mail_unread != null;
     const pick = (ok: boolean, fresh: number, stale: number | undefined): number => (
       ok || stale === undefined ? fresh : stale
     );
@@ -99,12 +105,12 @@ export function getNativeUnreadSnapshot({
       // Dedicated sources win over hub totals when they answer — a real zero
       // must not be replaced by the hub's possibly stale counter (?? not ||).
       chat_messages_unread_total: pick(
-        !canReadChat || chatOk || hubOk,
+        chatAvailable,
         safeCount(chat?.messages_unread_total ?? hub?.chat_messages_unread_total),
         fallback?.chat_messages_unread_total,
       ),
       mail_unread: pick(
-        !canReadMail || mailOk || hubOk,
+        mailAvailable,
         safeCount(mail?.unread_count ?? hub?.mail_unread),
         fallback?.mail_unread,
       ),
@@ -113,7 +119,12 @@ export function getNativeUnreadSnapshot({
       announcements_unread: pick(hubOk, safeCount(hub?.announcements_unread), fallback?.announcements_unread),
       successful_sources: successfulSources,
       badge_safe: successfulSources === expectedSources || Boolean(fallback),
+      ...(!chatAvailable && !fallback ? { missing_chat: true } : {}),
+      ...(!mailAvailable && !fallback ? { missing_mail: true } : {}),
     };
+    // A session change clears pending requests, but cannot cancel the HTTP
+    // responses already in flight. They must not seed the new owner's cache.
+    if (pendingSnapshots.get(key) !== sharedRequest) return value;
     cachedSnapshots.set(key, {
       expiresAtMs: Date.now() + BOOTSTRAP_CACHE_TTL_MS,
       value,

@@ -59,11 +59,14 @@ export async function takeCameraLaunch(userId: number): Promise<CameraLaunchReco
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<CameraLaunchRecord>;
     const target = value.target;
+    const itemId = Number(target?.itemId);
+    const deferred = target?.resolveOnReconnect === true && itemId === 0 && Boolean(target?.databaseId);
     if (
       Number(value.userId) !== userId
       || !target
-      || !Number.isFinite(Number(target.itemId))
-      || Number(target.itemId) <= 0
+      || !Number.isFinite(itemId)
+      // Отложенное связывание (офлайн-каталог без id) — единственный случай itemId 0.
+      || (!deferred && itemId <= 0)
       || !target.invNo
       || Date.now() - Number(value.at || 0) > LAUNCH_MAX_AGE_MS
     ) return null;

@@ -9,7 +9,7 @@ let mockOffline = true;
 let mockUser = 1;
 jest.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: { id: mockUser }, offlineMode: mockOffline }) }));
 jest.mock('../api/settingsApi', () => ({ getMySettings: jest.fn(), updateMySettings: jest.fn() }));
-jest.mock('./preferenceCache', () => ({ cachePreferences: jest.fn(), readCachedPreferences: jest.fn(), readPendingPreferences: jest.fn(), writePendingPreferences: jest.fn() }));
+jest.mock('./preferenceCache', () => ({ cachePreferences: jest.fn(), readCachedPreferences: jest.fn(), readPendingPreferences: jest.fn(), writePendingPreferences: jest.fn(), readHomePins: jest.fn(async () => []), writeHomePins: jest.fn(async () => undefined) }));
 function Controls() {
   const { preferences, savePreferences } = usePreferences();
   return <><Text testID="theme">{preferences.theme_mode}</Text>
@@ -60,6 +60,23 @@ it('does not apply a previous account response after switching users', async () 
   await waitFor(() => expect(api.getMySettings).toHaveBeenCalled());
   mockUser = 2; await view.rerender(<App />);
   await act(async () => finish({ ...DEFAULT_PREFERENCES, theme_mode: 'dark' }));
+  await waitFor(() => expect(cache.readCachedPreferences).toHaveBeenCalledWith(2));
+  expect(view.getByTestId('theme').props.children).toBe('light');
+});
+
+it('masks the previous account preferences while the next account cache is still loading', async () => {
+  const view = await render(<App />);
+  await fireEvent.press(view.getByTestId('dark'));
+  await waitFor(() => expect(cache.writePendingPreferences).toHaveBeenCalledWith(1, { theme_mode: 'dark' }));
+  expect(view.getByTestId('theme').props.children).toBe('dark');
+
+  let finish!: (value: typeof DEFAULT_PREFERENCES) => void;
+  jest.mocked(cache.readCachedPreferences).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  mockUser = 2;
+  await view.rerender(<App />);
+
+  expect(view.getByTestId('theme').props.children).toBe('light');
+  await act(async () => finish({ ...DEFAULT_PREFERENCES }));
   await waitFor(() => expect(cache.readCachedPreferences).toHaveBeenCalledWith(2));
   expect(view.getByTestId('theme').props.children).toBe('light');
 });

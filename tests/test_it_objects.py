@@ -1054,3 +1054,20 @@ def test_an_it_owner_reaches_photos_and_acts_of_his_branches_only(client, servic
     unscoped = Db()
     list_latest_equipment_acts(limit=5, get_db_fn=lambda _: unscoped)
     assert "iscope" not in unscoped.calls[0][0] and unscoped.calls[0][1] == ()
+
+
+def test_mfu_devices_reports_equipment_database_unavailable(client, monkeypatch):
+    import pyodbc
+    from backend.api.v1 import mfu as mfu_api
+
+    def unavailable(db_id=None, limit=5000):
+        raise pyodbc.OperationalError("08001", "SQL Server does not exist or access denied")
+
+    monkeypatch.setattr(mfu_api, "get_all_equipment_flat", unavailable)
+    mfu_api._mfu_devices_cache.clear()
+    try:
+        response = client.get("/api/v1/mfu/devices", headers=_as(ADMIN))
+        assert response.status_code == 503
+        assert response.json()["detail"] == "База оборудования временно недоступна. Повторите попытку позже."
+    finally:
+        mfu_api._mfu_devices_cache.clear()

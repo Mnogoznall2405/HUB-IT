@@ -1,3 +1,4 @@
+import { getSessionGeneration } from '../auth/tokenStore';
 import { prepareNativeOfflineData } from './nativeOfflinePreparation';
 import { readNativeOfflineCoverage, type NativeOfflineCoverageEntry } from './nativeOfflineCoverage';
 
@@ -8,6 +9,7 @@ type NativeOfflineBackgroundRefreshOptions = {
   userId: number;
   permissions: readonly string[];
   isAdmin: boolean;
+  signal?: AbortSignal;
 };
 
 type NativeOfflineBackgroundRefreshResult = {
@@ -15,7 +17,7 @@ type NativeOfflineBackgroundRefreshResult = {
   failedModules: string[];
 };
 
-const refreshRequests = new Map<number, Promise<NativeOfflineBackgroundRefreshResult>>();
+const refreshRequests = new Map<string, { signal?: AbortSignal; request: Promise<NativeOfflineBackgroundRefreshResult> }>();
 
 function timestamp(value: string | null | undefined): number {
   const parsed = Date.parse(String(value || ''));
@@ -34,13 +36,18 @@ function shouldRefresh(entry: NativeOfflineCoverageEntry | undefined, now: numbe
 
 async function runBackgroundRefresh(
   options: NativeOfflineBackgroundRefreshOptions,
+  generation: number,
 ): Promise<NativeOfflineBackgroundRefreshResult> {
   const allowed = new Set(options.permissions.map((permission) => String(permission || '').trim()));
   const coverage = await readNativeOfflineCoverage(options.userId);
+  if (generation !== getSessionGeneration() || options.signal?.aborted) {
+    return { preparedModules: [], failedModules: [] };
+  }
   const due = (moduleId: string) => shouldRefresh(coverage?.entries[moduleId], Date.now());
   const dashboardAllowed = allowed.has('dashboard.read');
   const preparationOptions = {
     userId: options.userId,
+    signal: options.signal,
     isAdmin: options.isAdmin || allowed.has('tasks.manage_all'),
     dashboard: dashboardAllowed && due('dashboard'),
     feed: dashboardAllowed && due('feed'),
@@ -67,11 +74,15 @@ export async function refreshStaleNativeOfflineData(
 ): Promise<NativeOfflineBackgroundRefreshResult> {
   const userId = Number(options.userId || 0);
   if (!Number.isInteger(userId) || userId <= 0) throw new Error('Authenticated user is required');
-  const pending = refreshRequests.get(userId);
-  if (pending) return pending;
-  const request = runBackgroundRefresh({ ...options, userId }).finally(() => {
-    if (refreshRequests.get(userId) === request) refreshRequests.delete(userId);
+  if (options.signal?.aborted) return { preparedModules: [], failedModules: [] };
+  const generation = getSessionGeneration();
+  const permissions = [...new Set(options.permissions.map(permission => permission.trim()))].sort();
+  const key = JSON.stringify([userId, generation, permissions, options.isAdmin]);
+  const pending = refreshRequests.get(key);
+  if (pending && !pending.signal?.aborted) return pending.request;
+  const request = runBackgroundRefresh({ ...options, userId, permissions }, generation).finally(() => {
+    if (refreshRequests.get(key)?.request === request) refreshRequests.delete(key);
   });
-  refreshRequests.set(userId, request);
+  refreshRequests.set(key, { signal: options.signal, request });
   return request;
 }

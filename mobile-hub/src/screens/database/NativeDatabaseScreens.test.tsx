@@ -11,21 +11,31 @@ import * as snapshotCache from '../../cache/nativeSnapshotCache';
 import { pickNativeDatabaseActPdf } from '../../database/nativeDatabaseActUpload';
 import { downloadEquipmentAct } from '../../database/nativeDatabaseFiles';
 import { NativeEquipmentActions, type NativeEquipmentActionsHandle } from '../../components/database/NativeEquipmentActions';
-import { updateNativeEquipmentDetailSnapshot } from '../../database/nativeDatabaseSnapshot';
+import { nativeDatabaseListSignature, updateNativeEquipmentDetailSnapshot } from '../../database/nativeDatabaseSnapshot';
 import { getFluentTokens } from '../../theme/fluentTokens';
 import { NativeDatabaseScreen } from './NativeDatabaseScreen';
 import { NativeEquipmentDetailScreen } from './NativeEquipmentDetailScreen';
 
 let mockPermissions = ['database.read'];
 let mockOfflineMode = false;
+let mockInventoryUserId = 17;
 let mockRole = 'user';
+const mockCheckServer = jest.fn();
+const mockBattery = jest.fn(async () => 'restricted');
 
 jest.mock('../../auth/AuthContext', () => ({
+  useServerCheck: () => ({ ok: false, at: Date.now(), ms: 15 }),
   useAuth: () => ({
+    checkServerNow: mockCheckServer,
     offlineMode: mockOfflineMode,
-    user: { id: 17, role: mockRole },
+    user: { id: mockInventoryUserId, role: mockRole },
     hasPermission: (permission: string) => mockPermissions.includes(permission),
   }),
+}));
+
+jest.mock('../../network/batteryOptimization', () => ({
+  getBatteryOptimizationState: () => mockBattery(),
+  openBatteryOptimizationSettings: jest.fn(),
 }));
 
 jest.mock('../../preferences/PreferencesContext', () => ({
@@ -97,6 +107,7 @@ jest.mock('react-native-safe-area-context', () => {
 });
 jest.mock('../../cache/nativeSnapshotCache', () => ({
   readNativeCollectionSnapshot: jest.fn(),
+  readNativeCollectionSnapshots: jest.fn(async () => []),
   writeNativeCollectionSnapshot: jest.fn(async () => true),
   readNativeEntitySnapshot: jest.fn(),
   writeNativeEntitySnapshot: jest.fn(async () => true),
@@ -153,6 +164,7 @@ const equipment = {
 };
 
 beforeEach(() => {
+  mockInventoryUserId = 17;
   jest.clearAllMocks();
   mockPermissions = ['database.read'];
   mockOfflineMode = false;
@@ -160,6 +172,7 @@ beforeEach(() => {
   mockQrScanData = 'INV_NO: INV-1';
   params.mockReturnValue({});
   (snapshotCache.readNativeCollectionSnapshot as jest.Mock).mockResolvedValue(null);
+  (snapshotCache.readNativeCollectionSnapshots as jest.Mock).mockResolvedValue([]);
   (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue(null);
   (snapshotCache.readNativeSnapshot as jest.Mock).mockResolvedValue(null);
   (equipmentCatalog.readNativeEquipmentCatalogSnapshot as jest.Mock).mockResolvedValue(null);
@@ -306,6 +319,102 @@ it('stores the database bootstrap and equipment list after an online load', asyn
   );
 });
 
+it('does not let duplicate end events supersede the first page of a new search', async () => {
+  const page = { equipment: [equipment], total: 2, page: 1, pages: 2 };
+  const found = { ...equipment, inv_no: 'NEW-1', model_name: 'New result' };
+  jest.mocked(databaseApi.listEquipment).mockResolvedValueOnce(page);
+  let finish!: (value: typeof page) => void;
+  jest.mocked(databaseApi.searchEquipment).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const view = await render(<NativeDatabaseScreen />);
+  await view.findByTestId('native-equipment-INV-1');
+  await fireEvent.changeText(view.getByTestId('native-database-search'), 'new');
+  await waitFor(() => expect(databaseApi.searchEquipment).toHaveBeenCalledWith('new', 1, 50, 'ITINVENT'));
+  const end = view.getByTestId('native-database-results').props.onEndReached;
+  await act(async () => { end(); end(); });
+  await act(async () => { finish({ equipment: [found], total: 1, page: 1, pages: 1 }); });
+  expect(databaseApi.searchEquipment).toHaveBeenCalledTimes(1);
+  expect(view.getByTestId('native-equipment-NEW-1')).toBeTruthy();
+  expect(view.queryByTestId('native-equipment-INV-1')).toBeNull();
+});
+
+it('requests the next equipment page once and preserves unique inventory numbers', async () => {
+  const next = { ...equipment, inv_no: 'INV-2', model_name: 'Next page' };
+  jest.mocked(databaseApi.listEquipment)
+    .mockResolvedValueOnce({ equipment: [equipment], total: 2, page: 1, pages: 2 })
+    .mockResolvedValue({ equipment: [equipment, next, next], total: 2, page: 2, pages: 2 });
+  const view = await render(<NativeDatabaseScreen />);
+  await view.findByTestId('native-equipment-INV-1');
+  const end = view.getByTestId('native-database-results').props.onEndReached;
+  await act(async () => { end(); end(); });
+  expect(databaseApi.listEquipment).toHaveBeenCalledTimes(2);
+  expect(view.getByTestId('native-database-results').props.data.map((item: typeof equipment) => item.inv_no))
+    .toEqual(['INV-1', 'INV-2']);
+});
+
+it('keeps a manually selected database when background bootstrap finishes late', async () => {
+  const first = { id: 'ITINVENT', name: 'Основная', locked: false };
+  const second = { id: 'MSK-ITINVENT', name: 'Москва', locked: false };
+  (snapshotCache.readNativeSnapshot as jest.Mock).mockResolvedValueOnce({
+    savedAt: 1, data: { databases: [first, second], currentDatabase: first },
+  });
+  let complete!: (value: typeof first) => void;
+  jest.mocked(databaseApi.getCurrentDatabase).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  jest.mocked(databaseApi.listAvailableDatabases).mockResolvedValueOnce([first, second]);
+  jest.mocked(databaseApi.switchDatabase).mockResolvedValueOnce(second);
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-header-selector'));
+  await fireEvent.press(await view.findByTestId('native-database-option-MSK-ITINVENT'));
+  await waitFor(() => expect(databaseApi.listEquipment).toHaveBeenLastCalledWith(1, 50, second.id));
+  await act(async () => { complete(first); });
+  expect(view.getByTestId('native-database-header-selector').props.accessibilityLabel).toContain('Москва');
+  expect(databaseApi.listEquipment).toHaveBeenCalledTimes(2);
+  expect(snapshotCache.writeNativeSnapshot).toHaveBeenLastCalledWith('database-bootstrap', 17,
+    expect.objectContaining({ currentDatabase: second }));
+});
+
+it('keeps the current list usable if switching databases fails during a refresh', async () => {
+  const first = { id: 'ITINVENT', name: 'Основная' };
+  const second = { id: 'MSK-ITINVENT', name: 'Москва' };
+  jest.mocked(databaseApi.listAvailableDatabases).mockResolvedValueOnce([first, second]);
+  jest.mocked(databaseApi.switchDatabase).mockRejectedValueOnce(new Error('Switch failed'));
+  const view = await render(<NativeDatabaseScreen />);
+  await view.findByTestId('native-equipment-INV-1');
+  let finish!: (page: databaseApi.EquipmentPage) => void;
+  jest.mocked(databaseApi.listEquipment).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await act(async () => { view.getByTestId('native-database-results').props.onRefresh(); });
+  await fireEvent.press(view.getByTestId('native-database-header-selector'));
+  await fireEvent.press(await view.findByTestId('native-database-option-MSK-ITINVENT'));
+  await act(async () => { finish({ equipment: [equipment], total: 1, page: 1, pages: 1 }); });
+  expect(view.getByTestId('native-database-results', { includeHiddenElements: true }).props.refreshing).toBe(false);
+  expect(view.getByTestId('native-database-header-selector', { includeHiddenElements: true }).props.accessibilityLabel)
+    .toContain('Основная');
+});
+
+it('restores the offline database choice and its catalog on a fresh mount without a server switch', async () => {
+  mockOfflineMode = true;
+  const databases = [{ id: 'ITINVENT', name: 'Основная' }, { id: 'MSK-ITINVENT', name: 'Москва' }];
+  let stored = JSON.stringify({ databases, currentDatabase: { ...databases[0], locked: false } });
+  jest.mocked(snapshotCache.readNativeSnapshot).mockImplementation(async () => ({ savedAt: 1, data: JSON.parse(stored) }));
+  jest.mocked(snapshotCache.writeNativeSnapshot).mockImplementationOnce(async (scope, owner, data) => {
+    if (scope === 'database-bootstrap' && owner === 17) stored = JSON.stringify(data);
+    return true;
+  });
+  (equipmentCatalog.readNativeEquipmentCatalogSnapshot as jest.Mock).mockImplementation(async (_user, databaseId) => ({
+    savedAt: 2, data: { databaseId, equipment: [{ ...equipment, model_name: `Model ${databaseId}` }], total: 1 },
+  }));
+  const first = await render(<NativeDatabaseScreen />);
+  await first.findByText('Model ITINVENT');
+  await fireEvent.press(first.getByTestId('native-database-header-selector'));
+  await fireEvent.press(await first.findByTestId('native-database-option-MSK-ITINVENT'));
+  await first.findByText('Model MSK-ITINVENT');
+  await first.unmount();
+  const restored = await render(<NativeDatabaseScreen />);
+  expect(await restored.findByText('Model MSK-ITINVENT')).toBeTruthy();
+  expect(restored.queryByText('Model ITINVENT')).toBeNull();
+  expect(databaseApi.switchDatabase).not.toHaveBeenCalled();
+  expect(databaseApi.listEquipment).not.toHaveBeenCalled();
+});
+
 it('opens the cached equipment list offline without calling the database API', async () => {
   mockOfflineMode = true;
   (snapshotCache.readNativeSnapshot as jest.Mock).mockResolvedValue({
@@ -363,6 +472,56 @@ it('opens the complete local equipment catalog offline instead of only the first
   const view = await render(<NativeDatabaseScreen />);
 
   await waitFor(() => expect(view.getByText('ThinkCentre')).toBeTruthy());
+  expect(databaseApi.listEquipment).not.toHaveBeenCalled();
+});
+
+it('searches the open offline catalog without timers or repeated storage reads and picks up a refetch', async () => {
+  mockOfflineMode = true;
+  const currentDatabase = { id: 'ITINVENT', name: 'Основная', locked: false };
+  const other = { ...equipment, inv_no: 'INV-2', model_name: 'ThinkCentre', employee_name: 'Петров П.П.' };
+  (snapshotCache.readNativeSnapshot as jest.Mock).mockResolvedValue({
+    savedAt: 1, data: { currentDatabase, databases: [currentDatabase] },
+  });
+  const read = equipmentCatalog.readNativeEquipmentCatalogSnapshot as jest.Mock;
+  read.mockResolvedValue({ savedAt: 2, data: { databaseId: currentDatabase.id, equipment: [equipment, other], total: 2 } });
+  const view = await render(<NativeDatabaseScreen />);
+  await view.findByText('ThinkCentre');
+  const field = view.getByTestId('native-database-search');
+  await fireEvent.changeText(field, 'пЕтрОв');
+  expect(view.queryByText('OptiPlex')).toBeNull();
+  expect(view.getByText('ThinkCentre')).toBeTruthy();
+  await fireEvent.changeText(field, 'INV-1');
+  expect(view.getByText('OptiPlex')).toBeTruthy();
+  expect(view.queryByText('ThinkCentre')).toBeNull();
+  await fireEvent.changeText(field, '');
+  expect(view.getByText('ThinkCentre')).toBeTruthy();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(snapshotCache.readNativeCollectionSnapshot).not.toHaveBeenCalled();
+  const moved = { ...equipment, employee_name: 'Сидоров', model_name: 'Latitude' };
+  read.mockResolvedValue({ savedAt: 3, data: { databaseId: currentDatabase.id, equipment: [other, moved], total: 2 } });
+  await act(async () => { view.getByTestId('native-database-results').props.onRefresh(); });
+  expect(view.queryByText('OptiPlex')).toBeNull();
+  expect(view.getByText('ThinkCentre')).toBeTruthy();
+  await fireEvent.changeText(field, 'Latitude');
+  expect(view.getByText('Latitude')).toBeTruthy();
+  expect(view.queryByText('ThinkCentre')).toBeNull();
+  expect(databaseApi.searchEquipment).not.toHaveBeenCalled();
+});
+
+it('hides the open catalog immediately when the next account has no saved inventory', async () => {
+  mockOfflineMode = true;
+  const currentDatabase = { id: 'ITINVENT', name: 'Основная', locked: false };
+  (snapshotCache.readNativeSnapshot as jest.Mock).mockResolvedValueOnce({
+    savedAt: 1, data: { currentDatabase, databases: [currentDatabase] },
+  });
+  (equipmentCatalog.readNativeEquipmentCatalogSnapshot as jest.Mock).mockResolvedValueOnce({
+    savedAt: 2, data: { databaseId: currentDatabase.id, equipment: [equipment], total: 1 },
+  });
+  const view = await render(<NativeDatabaseScreen />);
+  await view.findByText('OptiPlex');
+  mockInventoryUserId = 18;
+  await view.rerender(<NativeDatabaseScreen />);
+  expect(view.queryByText('OptiPlex')).toBeNull();
   expect(databaseApi.listEquipment).not.toHaveBeenCalled();
 });
 
@@ -903,6 +1062,58 @@ it('loads detail first and lazy-loads acts only after selecting the tab', async 
   await waitFor(() => expect(view.getByText('Акт A-7')).toBeTruthy());
 });
 
+it('refuses implicit database switching for equipment opened from local search', async () => {
+  params.mockReturnValue({ invNo: 'INV-1', databaseId: 'MSK-ITINVENT', fromLocalSearch: '1' });
+  const view = await render(<NativeEquipmentDetailScreen />);
+  await waitFor(() => expect(view.getByText('Текущая база изменилась. Повторите поиск.')).toBeTruthy());
+  expect(view.getByText('Карточка недоступна')).toBeTruthy();
+  expect(databaseApi.switchDatabase).not.toHaveBeenCalled();
+  expect(databaseApi.getEquipment).not.toHaveBeenCalled();
+});
+
+it('opens an offline local-search hit from the exact saved equipment list without network or switching', async () => {
+  mockOfflineMode = true;
+  params.mockReturnValue({ invNo: '00-А/7', databaseId: 'ITINVENT', fromLocalSearch: '1' });
+  const signature = nativeDatabaseListSignature('ITINVENT', 'equipment', '');
+  const wrongDatabaseRow = {
+    ...equipment,
+    inv_no: '00-А/7',
+    model_name: 'WrongDatabaseModel',
+    hub_db_id: 'MSK-ITINVENT',
+    raw: { INV_NO: '00-А/7' },
+  };
+  const savedRow = {
+    ...equipment,
+    inv_no: '00-А/7',
+    model_name: 'SavedSearchModel',
+    hub_db_id: 'ITINVENT',
+    raw: { INV_NO: '00-А/7' },
+  };
+  (snapshotCache.readNativeCollectionSnapshot as jest.Mock).mockImplementation(async (scope: string, _userId: number, key: string) => (
+    scope === 'database-inbox' && key === signature ? {
+      key,
+      savedAt: 1,
+      data: {
+        signature,
+        databaseId: 'ITINVENT',
+        mode: 'equipment',
+        query: '',
+        equipment: [wrongDatabaseRow, savedRow],
+        consumables: [],
+        acts: [],
+        total: 2,
+        page: 1,
+        pages: 1,
+      },
+    } : null
+  ));
+  const view = await render(<NativeEquipmentDetailScreen />);
+  await waitFor(() => expect(view.getAllByText('SavedSearchModel').length).toBeGreaterThan(0));
+  expect(view.queryByText('WrongDatabaseModel')).toBeNull();
+  expect(snapshotCache.readNativeCollectionSnapshot).toHaveBeenCalledWith('database-inbox', 17, signature);
+  expect(databaseApi.getEquipment).not.toHaveBeenCalled();
+  expect(databaseApi.switchDatabase).not.toHaveBeenCalled();
+});
 it('prints the equipment QR label from the card overflow menu', async () => {
   params.mockReturnValue({ invNo: 'INV-1', databaseId: 'ITINVENT' });
   const view = await render(<NativeEquipmentDetailScreen />);
@@ -2790,6 +3001,25 @@ const scanQr = async (view: Awaited<ReturnType<typeof render>>, data: string) =>
   await act(async () => { fireEvent.press(view.getByTestId('native-database-qr-camera')); });
 };
 
+it('checks battery restrictions only in photo mode and serializes manual server probes', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  let finish!: (ok: boolean) => void;
+  mockCheckServer.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  const start = await view.findByTestId('native-scan-photo-mode-start');
+  expect(mockBattery).not.toHaveBeenCalled();
+  await fireEvent.press(start);
+  expect(await view.findByTestId('native-scan-photo-battery')).toBeTruthy();
+  expect(view.getByTestId('native-scan-photo-link-text').props.children).toContain('Сервер не ответил');
+  const button = () => view.getByTestId('native-scan-photo-check-link');
+  await act(async () => { await fireEvent.press(button()); await fireEvent.press(button()); });
+  expect(mockCheckServer).toHaveBeenCalledTimes(1);
+  expect(button()).toBeDisabled();
+  await act(async () => { finish(false); });
+  expect(button()).toBeEnabled();
+});
+
 it('keeps the smart scanner open after the first QR and opens the card from the scan card', async () => {
   mockPermissions = ['database.read', 'database.write'];
   (databaseApi.getEquipment as jest.Mock).mockImplementation((invNo: string) => Promise.resolve({ ...equipment, inv_no: invNo }));
@@ -2904,6 +3134,40 @@ const mockPairApi = () => {
   (databaseApi.getConsumableById as jest.Mock).mockResolvedValue(pairConsumable);
   (databaseApi.recordEquipmentWork as jest.Mock).mockResolvedValue({ qty_new: 1 });
 };
+
+it('reserves one pending slot per QR kind without losing the complementary scan', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  let resolveItem!: (item: typeof pairConsumable) => void;
+  (databaseApi.getConsumableById as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { resolveItem = resolve; }));
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await fireEvent.press(await view.findByTestId('native-pair-mode-start'));
+  await scanQr(view, pairConsumableQr);
+  await scanQr(view, pairConsumableQr.replace('4821', '4822'));
+  expect(databaseApi.getConsumableById).toHaveBeenCalledTimes(1);
+  await scanQr(view, 'INV_NO: INV-9');
+  expect(await view.findByText(/HP LaserJet M404.*INV-9/)).toBeTruthy();
+  await act(async () => { resolveItem(pairConsumable); });
+  expect(await view.findByTestId('native-consumable-scan-consume')).toBeTruthy();
+  expect(view.queryByTestId('native-pair-panel')).toBeNull();
+});
+
+it('ignores a delayed scan from a cancelled pair even if another pair has started', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  let resolveItem!: (item: typeof pairConsumable) => void;
+  (databaseApi.getConsumableById as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { resolveItem = resolve; }));
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await fireEvent.press(await view.findByTestId('native-pair-mode-start'));
+  await scanQr(view, pairConsumableQr);
+  await fireEvent.press(view.getByTestId('native-pair-cancel'));
+  await fireEvent.press(view.getByTestId('native-pair-mode-start'));
+  await act(async () => { resolveItem(pairConsumable); });
+  expect(view.getByText('Сканируйте QR расходника')).toBeTruthy();
+  expect(view.queryByText('HP 12A')).toBeNull();
+});
 
 it('completes a consumable→MFU pair inside one scanner session', async () => {
   mockPermissions = ['database.read', 'database.write'];
@@ -3288,6 +3552,75 @@ it('resolves an offline scan through the catalog index when no detail snapshot e
   );
 });
 
+it('offline photo scan resolves a filtered page hit without id and enables the shutter without network', async () => {
+  mockOfflineMode = true;
+  mockPermissions = ['database.read', 'database.write'];
+  (snapshotCache.readNativeSnapshot as jest.Mock).mockResolvedValue({
+    savedAt: 1,
+    data: {
+      databases: [{ id: 'ITINVENT', name: 'Основная' }],
+      currentDatabase: { id: 'ITINVENT', name: 'Основная', locked: false },
+    },
+  });
+  // Отфильтрованная страница выдачи: строка без id — основная масса офлайн-кэша.
+  const querySignature = JSON.stringify({ databaseId: 'ITINVENT', mode: 'equipment', query: 'INV-9' });
+  (snapshotCache.readNativeCollectionSnapshots as jest.Mock).mockResolvedValue([{
+    key: querySignature,
+    savedAt: 1,
+    data: {
+      signature: querySignature,
+      databaseId: 'ITINVENT',
+      mode: 'equipment',
+      query: 'INV-9',
+      equipment: [{ ...equipment, id: null, inv_no: 'INV-9' }],
+    },
+  }]);
+
+  const view = await render(<NativeDatabaseScreen />);
+  await waitFor(() => expect(view.getByTestId('native-database-scan-qr')).toBeTruthy());
+  await act(async () => { fireEvent.press(view.getByTestId('native-database-scan-qr')); });
+  const start = await view.findByTestId('native-scan-photo-mode-start');
+  await act(async () => { fireEvent.press(start); });
+
+  await scanQr(view, 'INV_NO: INV-9');
+  // Цель из офлайн-кэша без id выбрана: затвор доступен, сервер не спрашивали.
+  await waitFor(() => expect(view.getByText(/Инв\. № INV-9/)).toBeTruthy());
+  const shutter = view.getByTestId('native-scan-photo-shutter');
+  expect(shutter.props.accessibilityState?.disabled).toBe(false);
+  expect(databaseApi.getEquipment).not.toHaveBeenCalled();
+
+  // Другой неизвестный QR снимает цель: затвор снова недоступен.
+  await scanQr(view, 'INV_NO: UNKNOWN-77');
+  await waitFor(() => expect(
+    view.getByTestId('native-scan-photo-shutter').props.accessibilityState?.disabled,
+  ).toBe(true));
+  expect(databaseApi.getEquipment).not.toHaveBeenCalled();
+});
+
+it('offline detail photos tab allows captures for a cached id-less card of a writer', async () => {
+  mockOfflineMode = true;
+  mockPermissions = ['database.read', 'database.write'];
+  params.mockReturnValue({ invNo: 'INV-9', databaseId: 'ITINVENT', tab: 'photos' });
+  const cachedItem = { ...equipment, id: null, inv_no: 'INV-9' };
+  (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockImplementation(
+    async (_scope: string, _userId: number, key: string) => (
+      key === 'ITINVENT:INV-9' ? {
+        savedAt: 1,
+        data: {
+          databaseId: 'ITINVENT',
+          equipment: cachedItem,
+          acts: [], history: [], workHistory: [], unavailableWorkKinds: [], loadedTabs: [],
+        },
+      } : null
+    ),
+  );
+
+  const detail = await render(<NativeEquipmentDetailScreen />);
+  // Карточка без id из кэша: снимать можно, серверный список не запрашивается.
+  await waitFor(() => expect(detail.getByTestId('native-equipment-photos-add')).toBeTruthy());
+  expect(databaseApi.getEquipment).not.toHaveBeenCalled();
+});
+
 it('keeps the legacy single-scan behavior without database.write', async () => {
   const view = await render(<NativeDatabaseScreen />);
   await waitFor(() => expect(view.getByTestId('native-database-scan-qr')).toBeTruthy());
@@ -3300,6 +3633,8 @@ it('keeps the legacy single-scan behavior without database.write', async () => {
   }));
   expect(view.queryByTestId('native-scan-batch-card')).toBeNull();
   expect(view.queryByTestId('native-database-scan-batch')).toBeNull();
+  // Без права записи режим быстрых фото недоступен вовсе.
+  expect(view.queryByTestId('native-scan-photo-mode-start')).toBeNull();
 });
 
 it('keeps only retry_inv_nos after a partial batch transfer error', async () => {
@@ -4119,7 +4454,7 @@ it('keeps the list and shows a notice when the batch read fails after Done', asy
 it('merges fresh rows into the cached detail without dropping loaded tabs or works', async () => {
   const stored = {
     databaseId: 'ITINVENT',
-    equipment: { ...equipment, date_create: '2024-01-02', changed_by: 'admin', hub_db_id: 'hub-7', hub_db_name: 'Hub' },
+    equipment: { ...equipment, date_create: '2024-01-02', changed_by: 'admin', hub_db_id: 'ITINVENT', hub_db_name: 'Hub' },
     acts: [{ doc_no: 7, doc_number: 'A-7' }],
     history: [{ CH_COMMENT: 'Передача' }],
     workHistory: [{ kind: 'cleaning', count: 2 }],
@@ -4147,7 +4482,7 @@ it('merges fresh rows into the cached detail without dropping loaded tabs or wor
         employee_name: 'Петров П.П.',
         date_create: '2024-01-02',
         changed_by: 'admin',
-        hub_db_id: 'hub-7',
+        hub_db_id: 'ITINVENT',
         hub_db_name: 'Hub',
       }),
     }),
@@ -4516,4 +4851,209 @@ it('reloads the acts tab invalidated by a transfer done on the general tab', asy
   await waitFor(() => expect(databaseApi.getEquipmentActs).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(((stored?.data.invalidatedTabs as string[] | undefined) || [])).toEqual(['history']));
   expect(databaseApi.getEquipmentWorkHistories).toHaveBeenCalledTimes(1);
+});
+
+
+describe('offline15 equipment offline access', () => {
+  const detailSnapshot = (overrides: Record<string, unknown> = {}) => ({
+    databaseId: 'ITINVENT',
+    equipment,
+    acts: [],
+    history: [],
+    workHistory: [],
+    unavailableWorkKinds: [],
+    loadedTabs: [],
+    ...overrides,
+  });
+  const listSnapshotFor = (items: Array<Record<string, unknown>>, databaseId = 'ITINVENT') => ({
+    savedAt: 1,
+    data: {
+      signature: nativeDatabaseListSignature(databaseId, 'equipment', ''),
+      databaseId,
+      mode: 'equipment',
+      query: '',
+      equipment: items,
+      consumables: [],
+      acts: [],
+      total: items.length,
+      page: 1,
+      pages: 1,
+    },
+  });
+
+  it('opens a direct-route card offline from the saved equipment list without network', async () => {
+    mockOfflineMode = true;
+    params.mockReturnValue({ invNo: 'INV-1', databaseId: 'ITINVENT' });
+    (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue(null);
+    (equipmentCatalog.findNativeEquipmentCatalogItem as jest.Mock).mockResolvedValue(null);
+    (snapshotCache.readNativeCollectionSnapshot as jest.Mock).mockImplementation(
+      async (_scope: unknown, _user: unknown, signature: unknown) => (
+        signature === nativeDatabaseListSignature('ITINVENT', 'equipment', '') ? listSnapshotFor([equipment]) : null
+      ),
+    );
+    const view = await render(<NativeEquipmentDetailScreen />);
+    await waitFor(() => expect(view.getByText('Инв. № INV-1')).toBeTruthy(), { timeout: 10_000 });
+    expect(databaseApi.getEquipment).not.toHaveBeenCalled();
+    expect(databaseApi.switchDatabase).not.toHaveBeenCalled();
+    expect(view.getByText('Данные из списка · Только чтение')).toBeTruthy();
+  }, 30_000);
+
+  it('matches list rows case-insensitively and skips foreign hub rows', async () => {
+    mockOfflineMode = true;
+    params.mockReturnValue({ invNo: 'inv-1', databaseId: 'ITINVENT' });
+    (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue(null);
+    (equipmentCatalog.findNativeEquipmentCatalogItem as jest.Mock).mockResolvedValue(null);
+    const foreign = { ...equipment, inv_no: 'INV-1', hub_db_id: 'MSK-ITINVENT', model_name: 'Foreign model' };
+    const local = { ...equipment, inv_no: 'INV-1', hub_db_id: 'ITINVENT' };
+    (snapshotCache.readNativeCollectionSnapshot as jest.Mock).mockImplementation(
+      async (_scope: unknown, _user: unknown, signature: unknown) => (
+        signature === nativeDatabaseListSignature('ITINVENT', 'equipment', '') ? listSnapshotFor([foreign, local]) : null
+      ),
+    );
+    const view = await render(<NativeEquipmentDetailScreen />);
+    await waitFor(() => expect(view.getByText('Инв. № INV-1')).toBeTruthy(), { timeout: 10_000 });
+    expect(view.queryByText('Foreign model')).toBeNull();
+    expect(databaseApi.getEquipment).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('opens a filtered offline row after restart through saved result pages without any writes', async () => {
+    mockOfflineMode = true;
+    const querySignature = nativeDatabaseListSignature('ITINVENT', 'equipment', '\u0418\u0432\u0430\u043d\u043e\u0432');
+    (snapshotCache.readNativeSnapshot as jest.Mock).mockResolvedValue({
+      savedAt: 1,
+      data: { databases: [{ id: 'ITINVENT', name: '\u041e\u0441\u043d\u043e\u0432\u043d\u0430\u044f' }], currentDatabase: { id: 'ITINVENT', name: '\u041e\u0441\u043d\u043e\u0432\u043d\u0430\u044f', locked: false } },
+    });
+    (snapshotCache.readNativeCollectionSnapshots as jest.Mock).mockImplementation(async () => [{
+      key: querySignature,
+      savedAt: 2,
+      data: {
+        signature: querySignature,
+        databaseId: 'ITINVENT',
+        mode: 'equipment',
+        query: '\u0418\u0432\u0430\u043d\u043e\u0432',
+        equipment: [equipment],
+        consumables: [],
+        acts: [],
+        total: 1,
+        page: 1,
+        pages: 1,
+      },
+    }]);
+    (snapshotCache.readNativeCollectionSnapshot as jest.Mock).mockImplementation(
+      async (_scope: unknown, _user: unknown, signature: unknown) => (
+        signature === querySignature ? {
+          savedAt: 2,
+          data: {
+            signature: querySignature,
+            databaseId: 'ITINVENT',
+            mode: 'equipment',
+            query: '\u0418\u0432\u0430\u043d\u043e\u0432',
+            equipment: [equipment],
+            consumables: [],
+            acts: [],
+            total: 1,
+            page: 1,
+            pages: 1,
+          },
+        } : null
+      ),
+    );
+    const view = await render(<NativeDatabaseScreen />);
+    await waitFor(() => expect(view.getByTestId('native-database-search')).toBeTruthy(), { timeout: 10_000 });
+    await fireEvent.changeText(view.getByTestId('native-database-search'), '\u0418\u0432\u0430\u043d\u043e\u0432');
+    await waitFor(() => expect(view.getByTestId('native-equipment-INV-1')).toBeTruthy(), { timeout: 10_000 });
+    await act(async () => { fireEvent.press(view.getByTestId('native-equipment-INV-1')); });
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith({
+      pathname: '/(shell)/database/[invNo]',
+      params: { invNo: 'INV-1', databaseId: 'ITINVENT', tab: 'general' },
+    }));
+    expect(snapshotCache.writeNativeEntitySnapshot).not.toHaveBeenCalled();
+
+    // Restart straight into the detail route: the filtered result page still
+    // resolves the card offline with no catalog and no detail snapshot write.
+    params.mockReturnValue({ invNo: 'INV-1', databaseId: 'ITINVENT' });
+    (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue(null);
+    (equipmentCatalog.findNativeEquipmentCatalogItem as jest.Mock).mockResolvedValue(null);
+    (databaseApi.getEquipment as jest.Mock).mockClear();
+    const detail = await render(<NativeEquipmentDetailScreen />);
+    await waitFor(() => expect(detail.getAllByText('OptiPlex').length).toBeGreaterThan(0), { timeout: 10_000 });
+    expect(detail.getAllByText(/SN-1/).length).toBeGreaterThan(0);
+    expect(databaseApi.getEquipment).not.toHaveBeenCalled();
+    expect(snapshotCache.writeNativeEntitySnapshot).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('rejects a foreign-database detail snapshot on a direct route', async () => {
+    mockOfflineMode = true;
+    params.mockReturnValue({ invNo: 'INV-1', databaseId: 'ITINVENT' });
+    (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockImplementation(
+      async (_scope: unknown, _user: unknown, key: unknown) => (
+        key === 'ITINVENT:INV-1' ? { savedAt: 1, data: detailSnapshot({ databaseId: 'MSK-ITINVENT' }) } : null
+      ),
+    );
+    (equipmentCatalog.findNativeEquipmentCatalogItem as jest.Mock).mockResolvedValue(null);
+    const view = await render(<NativeEquipmentDetailScreen />);
+    await waitFor(() => expect(view.getByText(/ещё не сохранена на устройстве/)).toBeTruthy(), { timeout: 10_000 });
+    expect(view.queryByText('Инв. № INV-1')).toBeNull();
+    expect(databaseApi.getEquipment).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('does not read cache or API without database.read permission', async () => {
+    mockPermissions = [];
+    params.mockReturnValue({ invNo: 'INV-1', databaseId: 'ITINVENT' });
+    const view = await render(<NativeEquipmentDetailScreen />);
+    await waitFor(() => expect(view.getByText(/database\.read/)).toBeTruthy());
+    expect(databaseApi.getEquipment).not.toHaveBeenCalled();
+    expect(snapshotCache.readNativeEntitySnapshot).not.toHaveBeenCalled();
+  });
+
+  it('does not fetch tab history without database.read permission', async () => {
+    mockPermissions = [];
+    params.mockReturnValue({ invNo: 'INV-1', databaseId: 'ITINVENT', tab: 'history' });
+    const view = await render(<NativeEquipmentDetailScreen />);
+    await waitFor(() => expect(view.getByText(/database\.read/)).toBeTruthy());
+    expect(databaseApi.getEquipmentHistory).not.toHaveBeenCalled();
+    expect(snapshotCache.readNativeEntitySnapshot).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the open card when connectivity returns without stale offline data winning', async () => {
+    mockOfflineMode = true;
+    params.mockReturnValue({ invNo: 'INV-1', databaseId: 'ITINVENT' });
+    (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue({ savedAt: 1, data: detailSnapshot() });
+    const view = await render(<NativeEquipmentDetailScreen />);
+    await waitFor(() => expect(view.getByText('Инв. № INV-1')).toBeTruthy(), { timeout: 10_000 });
+    expect(databaseApi.getEquipment).not.toHaveBeenCalled();
+    const fresh = { ...equipment, description: 'Свежие данные' };
+    (databaseApi.getEquipment as jest.Mock).mockResolvedValue(fresh);
+    mockOfflineMode = false;
+    await view.rerender(<NativeEquipmentDetailScreen />);
+    await waitFor(() => expect(databaseApi.getEquipment).toHaveBeenCalledWith('INV-1', 'ITINVENT'), { timeout: 10_000 });
+    await waitFor(() => expect(view.getByText('Свежие данные')).toBeTruthy());
+  }, 30_000);
+
+  it('shows only the not-saved note for an offline tab cache miss, no fake empty state', async () => {
+    mockOfflineMode = true;
+    params.mockReturnValue({ invNo: 'INV-1', databaseId: 'ITINVENT' });
+    (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue({ savedAt: 1, data: detailSnapshot({ loadedTabs: [] }) });
+    const view = await render(<NativeEquipmentDetailScreen />);
+    await waitFor(() => expect(view.getByText('Инв. № INV-1')).toBeTruthy(), { timeout: 10_000 });
+    await act(async () => { fireEvent.press(view.getByTestId('native-equipment-tab-acts')); });
+    await waitFor(() => expect(view.getByText(/ещё не сохранена/)).toBeTruthy());
+    expect(view.queryByText('Для оборудования нет связанных актов.')).toBeNull();
+    expect(view.queryByText('Обновить')).toBeNull();
+  }, 30_000);
+
+  it('offers a single working connectivity check on the offline card', async () => {
+    mockOfflineMode = true;
+    params.mockReturnValue({ invNo: 'INV-1', databaseId: 'ITINVENT' });
+    (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue({ savedAt: 1, data: detailSnapshot() });
+    let release!: () => void;
+    mockCheckServer.mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+    const view = await render(<NativeEquipmentDetailScreen />);
+    await waitFor(() => expect(view.getByTestId('native-equipment-check-connection')).toBeTruthy(), { timeout: 10_000 });
+    await act(async () => { fireEvent.press(view.getByTestId('native-equipment-check-connection')); });
+    await waitFor(() => expect(view.getByTestId('native-equipment-check-connection').props.accessibilityState?.disabled).toBe(true));
+    await act(async () => { release(); });
+    await waitFor(() => expect(view.getByTestId('native-equipment-check-connection').props.accessibilityState?.disabled).toBeFalsy());
+    expect(mockCheckServer).toHaveBeenCalledTimes(1);
+  }, 30_000);
 });

@@ -15,6 +15,8 @@ export function useNativeFormDraft<T extends object>(options: {
   const ownerStates = useRef(new Map<string, { state: T; paused?: boolean }>());
   ownerStates.current.set(ownerKey, { state: options.state, paused });
   const [restored, setRestored] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
+  const [readAttempt, setReadAttempt] = useState(0);
   const [status, setStatus] = useState('');
   const finished = useRef(false);
   const fingerprint = JSON.stringify(options.state);
@@ -22,7 +24,7 @@ export function useNativeFormDraft<T extends object>(options: {
     if (!ready || !userId) return;
     let active = true;
     let loaded = false;
-    finished.current = false; setRestored(false);
+    finished.current = false; setRestored(false); setReadFailed(false); setStatus('');
     const current = createNativeFormDraftSession<T>(userId, scope); session.current = current; sessionOwner.current = ownerKey;
     void current.read().then((saved) => {
       if (!active) return;
@@ -34,12 +36,9 @@ export function useNativeFormDraft<T extends object>(options: {
       setRestored(true);
     }).catch(() => {
       if (!active) return;
-      // A read failure must not block publish/create forever: treat it like
-      // an empty draft and warn that the previous blob is left behind.
-      previousOwner.current = userId;
-      loaded = true;
-      setStatus('Не удалось открыть черновик — он будет перезаписан новыми данными.');
-      setRestored(true);
+      // Do not autosave empty fields or resubmit an unknown creation attempt.
+      setReadFailed(true);
+      setStatus('Не удалось прочитать черновик. Откройте форму заново.');
     });
     return () => {
       active = false;
@@ -47,7 +46,7 @@ export function useNativeFormDraft<T extends object>(options: {
       if (loaded && lastOwned && !lastOwned.paused && !finished.current) void current.write(lastOwned.state).catch(() => undefined);
       session.current = null;
     };
-  }, [userId, scope, ready]);
+  }, [userId, scope, ready, readAttempt]);
   const write = async (state: T = callbacks.current.state) => {
     const current = session.current;
     if (!current || sessionOwner.current !== ownerKey || !restored || finished.current) throw new Error('Локальный черновик ещё не готов.');
@@ -75,7 +74,7 @@ export function useNativeFormDraft<T extends object>(options: {
     });
     return () => { subscription.remove(); };
   }, []);
-  return { restored, status, write, clear: async () => {
+  return { restored, status, readFailed, retryRead: () => setReadAttempt(value => value + 1), write, clear: async () => {
     finished.current = true;
     try { await session.current?.clear(); } catch (error) { finished.current = false; throw error; }
   } };

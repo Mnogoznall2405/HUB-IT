@@ -475,16 +475,29 @@ it('serves a card-refreshed row through the patch overlay without re-sharding (M
   await writeCatalog(17, 'ITINVENT', items);
   await readNativeEquipmentCatalogSnapshot(17, 'ITINVENT');
 
-  const refreshed = { ...items[42], status_name: 'В работе', location_name: 'Кабинет 214' };
+  const refreshed = {
+    ...items[42],
+    status_name: 'В работе',
+    location_name: 'Кабинет 214',
+    raw: { photo: 'data:image/jpeg;base64,TEST', thumbnail: 'data:image/jpeg;base64,THUMB' },
+  };
   await expect(patchNativeEquipmentCatalogItem(17, 'ITINVENT', refreshed)).resolves.toBe(true);
+  // The caller's object is never mutated.
+  expect(refreshed.raw).toEqual({ photo: 'data:image/jpeg;base64,TEST', thumbnail: 'data:image/jpeg;base64,THUMB' });
 
+  const stripped = { ...refreshed, raw: {} };
   mockReadSnapshot.mockClear();
   const snap = await readNativeEquipmentCatalogSnapshot(17, 'ITINVENT');
-  expect(snap?.data.equipment[42]).toEqual(refreshed);
+  expect(snap?.data.equipment[42]).toEqual(stripped);
   expect(snap?.data.equipment.length).toBe(items.length);
   // The memory slot was folded in place — no shard re-reads for a single row.
   expect(countScopeReads(true)).toBe(0);
-  await expect(findNativeEquipmentCatalogItem(17, 'ITINVENT', items[42].inv_no)).resolves.toEqual(refreshed);
+  await expect(findNativeEquipmentCatalogItem(17, 'ITINVENT', items[42].inv_no)).resolves.toEqual(stripped);
+
+  // The cold overlay read is stripped too — the raw payload never persists.
+  invalidateNativeEquipmentCatalogCache(17);
+  const cold = await readNativeEquipmentCatalogSnapshot(17, 'ITINVENT');
+  expect(cold?.data.equipment[42]).toEqual(stripped);
 });
 
 it('applies the patch overlay on a cold read and bounds the patch map', async () => {
@@ -510,7 +523,11 @@ it('drops the patch overlay after a full catalog rewrite', async () => {
   await patchNativeEquipmentCatalogItem(17, 'ITINVENT', { ...items[0], status_name: 'Списано' });
 
   const fresh = equipment(5);
+  fresh[0] = { ...fresh[0], status_name: 'Новая запись' };
   await writeCatalog(17, 'ITINVENT', fresh);
+  // The rewrite supersedes the overlay immediately: a warm lookup before any
+  // explicit invalidation already returns the fresh row, not the stale patch.
+  await expect(findNativeEquipmentCatalogItem(17, 'ITINVENT', fresh[0].inv_no)).resolves.toEqual(fresh[0]);
   invalidateNativeEquipmentCatalogCache(17);
 
   const snap = await readNativeEquipmentCatalogSnapshot(17, 'ITINVENT');

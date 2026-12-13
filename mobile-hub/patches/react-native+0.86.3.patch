@@ -1,0 +1,41 @@
+diff --git a/node_modules/react-native/Libraries/Text/Text.js b/node_modules/react-native/Libraries/Text/Text.js
+--- a/node_modules/react-native/Libraries/Text/Text.js
++++ b/node_modules/react-native/Libraries/Text/Text.js
+@@ -167,6 +167,8 @@
+   const _selectionColor =
+     selectionColor != null ? processColor(selectionColor) : undefined;
+ 
++  const hasTextAncestor = useContext(TextAncestorContext);
++
+   let _style = style;
+   if (__DEV__) {
+     if (PressabilityDebug.isEnabled() && onPress != null) {
+@@ -216,7 +218,9 @@
+   }
+ 
+   if (ReactNativeFeatureFlags.defaultTextToOverflowHidden()) {
+-    _style = [styles.default, _style];
++    _style = hasTextAncestor
++      ? [styles.default, _style]
++      : [styles.default, styles.defaultFontSize, _style];
+   }
+ 
+   const _nativeID = id ?? nativeID;
+@@ -267,7 +271,6 @@
+     };
+   }
+ 
+-  const hasTextAncestor = useContext(TextAncestorContext);
+   if (hasTextAncestor) {
+     processedProps.disabled = disabled;
+     processedProps.children = children;
+@@ -551,6 +554,9 @@
+   default: {
+     overflow: 'hidden',
+   },
++  defaultFontSize: {
++    fontSize: 14,
++  },
+ });
+ 
+ export default TextImpl;

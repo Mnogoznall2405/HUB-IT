@@ -1,17 +1,19 @@
 import { router } from 'expo-router';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
   FlatList,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import type { ListRenderItemInfo } from 'react-native';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { IconButton } from 'react-native-paper';
 import * as chatApi from '../../api/chatApi';
@@ -64,7 +66,8 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
   useRenderTiming('inbox');
   const chatTokens = useChatTokens();
   const styles = useMemo(() => createStyles(chatTokens), [chatTokens]);
-  const { user, offlineMode } = useAuth();
+  const { user, offlineMode, hasPermission } = useAuth();
+  const canCreateChat = Boolean(user?.id && hasPermission?.('chat.write'));
   const ownerId = Number(user?.id || 0);
   const ownerRef = useRef(ownerId);
   ownerRef.current = ownerId;
@@ -121,7 +124,6 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     refreshing,
     loadingMore,
     error,
-    setError,
     load,
     loadMore,
     remoteSearchItemsRef,
@@ -138,7 +140,6 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     itemsRef,
     remoteSearchItemsRef,
     setItems,
-    setError,
     load,
     loadMore,
     loadFolders,
@@ -149,6 +150,7 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     searchItems,
     searchMessages,
     searching,
+    searchError,
     newChatOpen,
     setNewChatOpen,
     users,
@@ -169,6 +171,10 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     openNewChat,
     searchNewChatUsers,
   } = actions;
+
+  useEffect(() => {
+    if (!canCreateChat && newChatOpen) setNewChatOpen(false);
+  }, [canCreateChat, newChatOpen, setNewChatOpen]);
 
   const leaveInbox = useCallback(() => {
     if (assignConversation) {
@@ -347,9 +353,10 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
         <IconButton icon="tray-arrow-up" accessibilityLabel="Очередь отправки" onPress={() => router.push('/(shell)/chat/outbox')} />
         <IconButton
           icon="message-plus-outline"
+          disabled={!canCreateChat}
           iconColor={chatTokens.composerActionBg}
-          onPress={() => void openNewChat()}
-          accessibilityLabel="Создать диалог"
+          onPress={() => offlineMode ? setNewChatOpen(true) : void openNewChat()}
+          accessibilityLabel={offlineMode ? 'Черновик группы' : 'Создать диалог'}
         />
       </View>
 
@@ -365,15 +372,30 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
           <Text style={styles.retryText}>{assistantOpening ? 'Открываем…' : 'HUB Ассистент'}</Text>
         </Pressable>
         {assistantMessage ? <Text accessibilityLiveRegion="polite" style={styles.stateText}>{assistantMessage}</Text> : null}
-        <TextInput
-          value={search}
-          onChangeText={setSearch}
-          placeholder="Поиск диалогов и сообщений"
-          placeholderTextColor={chatTokens.textSecondary}
-          style={styles.search}
-          accessibilityLabel="Поиск чатов"
-          returnKeyType="search"
-        />
+        <View style={styles.searchField}>
+          <MaterialCommunityIcons name="magnify" size={21} color={chatTokens.textSecondary} />
+          <TextInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Поиск диалогов и сообщений"
+            placeholderTextColor={chatTokens.textSecondary}
+            autoCorrect={false}
+            autoCapitalize="none"
+            style={styles.search}
+            accessibilityLabel="Поиск чатов"
+            returnKeyType="search"
+          />
+          {search ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Очистить поиск"
+              onPress={() => setSearch('')}
+              style={styles.clearSearch}
+            >
+              <MaterialCommunityIcons name="close-circle" size={20} color={chatTokens.textSecondary} />
+            </Pressable>
+          ) : null}
+        </View>
       </View>
       <ChatFolderTabs
         activeFolderKey={activeFolderKey}
@@ -387,17 +409,23 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
           <ChatConversationSkeleton />
         </View>
       ) : error && items.length === 0 ? (
-        <View style={[styles.center, { paddingBottom: bottomInset }]} accessibilityLiveRegion="assertive">
-          <Text style={styles.errorTitle}>Не удалось открыть чат</Text>
-          <Text style={styles.stateText}>{error}</Text>
-          <Pressable
-            onPress={() => void load('initial')}
-            style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}
-            accessibilityRole="button"
-          >
-            <Text style={styles.retryText}>Повторить</Text>
-          </Pressable>
-        </View>
+        <ScrollView
+          style={styles.errorScroll}
+          contentContainerStyle={[styles.errorContent, { paddingBottom: bottomInset + 16 }]}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.errorCenter} accessibilityLiveRegion="assertive">
+            <Text style={styles.errorTitle}>Не удалось открыть чат</Text>
+            <Text style={styles.stateText}>{error}</Text>
+            <Pressable
+              onPress={() => void load('initial')}
+              style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}
+              accessibilityRole="button"
+            >
+              <Text style={styles.retryText}>Повторить</Text>
+            </Pressable>
+          </View>
+        </ScrollView>
       ) : (
         <FolderSwipeHost
           enabled={!search.trim()}
@@ -429,7 +457,15 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
           maxToRenderPerBatch={10}
           windowSize={7}
           keyboardShouldPersistTaps="handled"
-          ListEmptyComponent={(
+          ListHeaderComponent={searchError || (items.length > 0 && (error || offlineMode)) ? (
+            <View style={styles.notice} accessibilityLiveRegion="polite">
+              <MaterialCommunityIcons name="cloud-off-outline" size={18} color={chatTokens.warningText} />
+              <Text style={styles.noticeText}>
+                {searchError || error || (search.trim() ? 'Поиск по сохранённым диалогам' : 'Нет сети. Показаны сохранённые диалоги.')}
+              </Text>
+            </View>
+          ) : null}
+          ListEmptyComponent={searchError ? null : (
             <Text style={styles.empty}>
               {searching ? 'Ищем диалоги и сообщения…' : emptyLabel}
             </Text>
@@ -483,26 +519,33 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
         }}
       />
       <NewChatSheet
-        visible={newChatOpen}
+        key={ownerId}
+        ownerId={ownerId}
+        visible={canCreateChat && newChatOpen}
+        offline={offlineMode}
         users={users}
         onClose={() => setNewChatOpen(false)}
         onDirect={async (userId) => {
           try {
             const conversation = await chatApi.createDirectConversation(userId);
+            if (!mountedRef.current || ownerRef.current !== ownerId) return;
             setNewChatOpen(false);
             goConversation(conversation.id, undefined, 'create');
           } catch (cause) {
-            Alert.alert('Не удалось создать диалог', formatApiError(cause));
+            if (mountedRef.current && ownerRef.current === ownerId) Alert.alert('Не удалось создать диалог', formatApiError(cause));
           }
         }}
         onSearchUsers={searchNewChatUsers}
-        onGroup={async (title, memberIds) => {
+        onGroup={async (title, memberIds, clearSubmitted) => {
           try {
             const conversation = await chatApi.createGroupConversation(title, memberIds);
+            const cleared = await clearSubmitted().then(() => true, () => false);
+            if (!mountedRef.current || ownerRef.current !== ownerId) return;
+            if (!cleared) Alert.alert('Группа создана', 'Не удалось удалить черновик. Не отправляйте его повторно.');
             setNewChatOpen(false);
             goConversation(conversation.id, undefined, 'create');
           } catch (cause) {
-            Alert.alert('Не удалось создать группу', formatApiError(cause));
+            if (mountedRef.current && ownerRef.current === ownerId) Alert.alert('Не удалось создать группу', formatApiError(cause));
           }
         }}
       />
@@ -527,15 +570,39 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   headerTitleBlock: { flex: 1, minWidth: 0, justifyContent: 'center' },
   headerTitle: { fontSize: 20, lineHeight: 24, fontWeight: '700', color: chatTokens.textPrimary },
   searchWrap: { paddingHorizontal: 12, paddingTop: 10, paddingBottom: 2, gap: 8 },
-  search: {
-    minHeight: 44,
-    backgroundColor: chatTokens.sidebarSearchBg,
+  searchField: {
+    minHeight: 46,
     borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    backgroundColor: chatTokens.sidebarSearchBg,
+    paddingLeft: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  search: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 44,
+    paddingVertical: 8,
+    paddingHorizontal: 0,
     fontSize: 16,
     color: chatTokens.textPrimary,
   },
+  clearSearch: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  notice: {
+    marginHorizontal: 12,
+    marginVertical: 6,
+    padding: 10,
+    gap: 8,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: chatTokens.warningBg,
+  },
+  noticeText: { flex: 1, fontSize: 13, lineHeight: 18, color: chatTokens.warningText },
+  errorScroll: { flex: 1 },
+  errorContent: { flexGrow: 1 },
+  errorCenter: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   disabled: { opacity: 0.55 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   errorTitle: { color: chatTokens.textPrimary, fontSize: 18, fontWeight: '700', textAlign: 'center' },

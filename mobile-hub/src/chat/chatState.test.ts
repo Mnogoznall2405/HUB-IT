@@ -4,6 +4,7 @@ import {
   applyReactionEnvelope,
   applyReadReceiptDelta,
   buildChatThreadRowDecorations,
+  type ChatThreadRowCache,
   clearConversationUnread,
   findLatestIncomingMessage,
   getMessageGroupPosition,
@@ -56,13 +57,57 @@ describe('chat state', () => {
       expect(format).toHaveBeenCalledTimes(1);
       expect(new Set(rows.map((row) => row.dateLabel)).size).toBe(1);
       const recent = [{ id: 'today', conversation_id: 'c1', sender_user_id: 2, created_at: '2026-09-14T12:00:00' }];
-      const todayLabel = buildChatThreadRowDecorations(recent)[0].dateLabel;
+      const cache: ChatThreadRowCache = new WeakMap();
+      expect(buildChatThreadRowDecorations(recent, null, cache)[0].dateLabel).toBe('Сегодня');
       jest.setSystemTime(new Date('2026-09-15T12:00:00'));
-      expect(buildChatThreadRowDecorations(recent)[0].dateLabel).not.toBe(todayLabel);
+      expect(buildChatThreadRowDecorations(recent, null, cache)[0].dateLabel).toBe('Вчера');
     } finally {
       format.mockRestore();
       jest.useRealTimers();
     }
+  });
+
+  it('reuses unaffected rows across prepends and updates both neighbours on deletion', () => {
+    const cache: ChatThreadRowCache = new WeakMap();
+    const messages: ChatMessage[] = ['10:15', '10:10', '10:05', '10:00'].map((time) => ({
+      id: time, conversation_id: 'c1', sender_user_id: 2, created_at: `2026-01-01T${time}:00`,
+    }));
+    const before = buildChatThreadRowDecorations(messages.slice(1), '10:00', cache);
+    const after = buildChatThreadRowDecorations(messages, '10:00', cache);
+    expect(after.map((row) => row.groupPosition)).toEqual(['last', 'middle', 'middle', 'first']);
+    expect(before[0].groupPosition).toBe('last');
+    expect(after[2]).toBe(before[1]);
+    expect(after[3]).toBe(before[2]);
+
+    const deleted = [...messages];
+    deleted[1] = { ...messages[1], is_deleted: true };
+    const changed = buildChatThreadRowDecorations(deleted, '10:00', cache);
+    expect(changed.map((row) => row.groupPosition)).toEqual(['single', 'single', 'last', 'first']);
+    expect(changed.map((row) => row.unreadBoundary)).toEqual([false, false, false, true]);
+    expect(changed[3]).toBe(after[3]);
+    const older = { ...messages[3], id: 'older', created_at: '2026-01-01T09:50:00' };
+    const extended = buildChatThreadRowDecorations([...deleted, older], null, cache);
+    expect(extended.map((row) => row.showDate)).toEqual([false, false, false, false, true]);
+    expect(extended[1].unreadBoundary).toBe(false);
+  });
+
+
+  it('splits sender groups at local day and unread boundaries while preserving unaffected cached rows', () => {
+    const cache: ChatThreadRowCache = new WeakMap();
+    const messages: ChatMessage[] = [
+      { id: 'newest', conversation_id: 'c1', sender_user_id: 2, created_at: '2026-01-02T00:02:00' },
+      { id: 'same-day', conversation_id: 'c1', sender_user_id: 2, created_at: '2026-01-02T00:01:00' },
+      { id: 'previous-day', conversation_id: 'c1', sender_user_id: 2, created_at: '2026-01-01T23:59:00' },
+    ];
+    const grouped = buildChatThreadRowDecorations(messages, null, cache);
+    expect(grouped.map((row) => row.groupPosition)).toEqual(['last', 'first', 'single']);
+    expect(messages.map((_, index) => getMessageGroupPosition(messages, index))).toEqual(['last', 'first', 'single']);
+
+    const bounded = buildChatThreadRowDecorations(messages, 'newest', cache);
+    expect(bounded.map((row) => row.groupPosition)).toEqual(['single', 'single', 'single']);
+    const restored = buildChatThreadRowDecorations(messages, null, cache);
+    expect(restored.map((row) => row.groupPosition)).toEqual(['last', 'first', 'single']);
+    expect(restored[2]).toBe(grouped[2]);
   });
 
   it('deduplicates messages and orders newest first for the inverted list', () => {
@@ -108,6 +153,50 @@ describe('chat state', () => {
       last_message_preview: 'Ещё одно',
       unread_count: 0,
     });
+  });
+
+  it('keeps ties stable when moving either way or adding a new conversation', () => {
+    const time = '2026-01-01T12:00:00Z';
+    const current = [
+      { id: 'a', last_message_at: '2026-01-01T13:00:00Z' },
+      { id: 'b', last_message_at: time },
+      { id: 'c', last_message_at: time },
+      { id: 'd', last_message_at: '2026-01-01T11:00:00Z' },
+    ];
+    const update = (id: string, at = time) => ({ payload: { conversation: { id, last_message_at: at } } });
+    for (const id of ['a', 'b', 'd']) {
+      const result = applyConversationEnvelope(current, update(id));
+      expect(result.items.map((item) => item.id)).toEqual(['a', 'b', 'c', 'd']);
+      expect(result.items[2]).toBe(current[2]);
+    }
+    const promoted = applyConversationEnvelope(current, update('d', current[0].last_message_at));
+    expect(promoted.items.map((item) => item.id)).toEqual(['a', 'd', 'b', 'c']);
+    const demoted = applyConversationEnvelope(current, update('a', current[3].last_message_at));
+    expect(demoted.items.map((item) => item.id)).toEqual(['b', 'c', 'a', 'd']);
+    const added = applyConversationEnvelope(current, update('new'));
+    expect(added.items.map((item) => item.id)).toEqual(['a', 'new', 'b', 'c', 'd']);
+    const shuffled = [current[3], current[2], current[0], current[1]];
+    const sorted = applyConversationEnvelope(shuffled, update('new'));
+    expect(sorted.items.map((item) => item.id)).toEqual(['a', 'new', 'c', 'b', 'd']);
+    expect(shuffled[0]).toBe(current[3]);
+  });
+
+  it('does not count a deleted message as new or resurrect a removed conversation', () => {
+    const current = [{ id: 'c1', unread_count: 2, last_message_seq: 3, last_message_preview: 'Текст' }];
+    const deletion = (seq: number) => ({ payload: {
+      id: `m${seq}`, conversation_id: 'c1', sender_user_id: 2, conversation_seq: seq, is_deleted: true,
+    } });
+    expect(applyConversationEnvelope(current, deletion(2), 1).items).toEqual(current);
+    expect(applyConversationEnvelope(current, deletion(3), 1).items[0]).toMatchObject({
+      unread_count: 2, last_message_preview: 'Сообщение удалено',
+    });
+    expect(applyConversationEnvelope(current, deletion(4), 1).items[0].unread_count).toBe(2);
+    expect(applyConversationEnvelope([], deletion(4), 1)).toEqual({ handled: false, items: [] });
+    const removed = applyConversationEnvelope(current, deletion(3), 1).items;
+    const replay = { type: 'chat.message.created', payload: {
+      ...deletion(3).payload, is_deleted: false, body_text: 'Stale body',
+    } };
+    expect(applyConversationEnvelope(removed, replay, 1).items[0].last_message_preview).toBe('Сообщение удалено');
   });
 
   it('clears unread for a conversation without dropping the preview', () => {
@@ -383,8 +472,8 @@ describe('chat state', () => {
       unreadBoundary: item.unreadBoundary,
     }))).toEqual([
       { showDate: true, groupPosition: 'single', unreadBoundary: false },
-      { showDate: false, groupPosition: 'last', unreadBoundary: true },
-      { showDate: true, groupPosition: 'first', unreadBoundary: false },
+      { showDate: false, groupPosition: 'single', unreadBoundary: true },
+      { showDate: true, groupPosition: 'single', unreadBoundary: false },
     ]);
   });
 });

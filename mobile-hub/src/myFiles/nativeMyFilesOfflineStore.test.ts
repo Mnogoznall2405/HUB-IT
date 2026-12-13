@@ -10,6 +10,7 @@ import {
 } from './nativeMyFilesOfflineStore';
 
 const mockFiles = new Map<string, number>();
+const mockFileChecks = new Set<string>();
 const mockDirectories = new Set<string>();
 const mockManifests = new Map<string, string>();
 let mockAvailableDiskSpace = 8 * 1024 ** 3;
@@ -43,8 +44,8 @@ jest.mock('expo-file-system', () => {
       const base = typeof parent === 'string' ? parent : parent.uri;
       this.uri = segments.length ? [base.replace(/\/$/, ''), ...segments].join('/') : base;
     }
-    get exists() { return mockFiles.has(this.uri); }
-    get size() { return mockFiles.get(this.uri) || 0; }
+    get exists() { mockFileChecks.add(this.uri); return mockFiles.has(this.uri); }
+    get size() { mockFileChecks.add(this.uri); return mockFiles.get(this.uri) || 0; }
     get name() { return this.uri.split('/').pop() || ''; }
     delete() { mockFiles.delete(this.uri); }
     async copy(destination: MockFile) { mockFiles.set(destination.uri, this.size); }
@@ -66,6 +67,7 @@ jest.mock('expo-file-system', () => {
 });
 
 jest.mock('../cache/nativeSnapshotStorage', () => ({
+  hasEncryptedNativeSnapshot: jest.fn(async (scope: string, userId: number) => mockManifests.has(`${scope}:${userId}`)),
   writeEncryptedNativeSnapshot: jest.fn(async (scope: string, userId: number, value: string) => {
     mockManifests.set(`${scope}:${userId}`, value);
     return true;
@@ -89,6 +91,7 @@ const readyFile: MyFileRecord = {
 
 beforeEach(() => {
   mockFiles.clear();
+  mockFileChecks.clear();
   mockDirectories.clear();
   mockManifests.clear();
   mockAvailableDiskSpace = 8 * 1024 ** 3;
@@ -115,14 +118,19 @@ it('removes only the local offline copy without touching the source file', async
   await expect(getNativeMyFilesOfflineFile(7, readyFile)).resolves.toBeNull();
 });
 
-it('keeps valid offline copies when the current server list is partial', async () => {
-  const secondFile = { ...readyFile, id: 'f-2', original_file_name: 'second.pdf' };
+it('checks only visible files and keeps another folder when pruning a stale visible copy', async () => {
+  const secondFile = { ...readyFile, id: 'f-2', folder_id: 'other', original_file_name: 'second.pdf' };
   mockFiles.set('file:///cache/report.pdf', 1024);
   mockFiles.set('file:///cache/second.pdf', 1024);
-  await pinNativeMyFileOffline(7, readyFile, new File('file:///cache/report.pdf'));
+  const pinned = await pinNativeMyFileOffline(7, readyFile, new File('file:///cache/report.pdf'));
   await pinNativeMyFileOffline(7, secondFile, new File('file:///cache/second.pdf'));
 
+  mockFileChecks.clear();
   await expect(getNativeMyFilesOfflineIds(7, [readyFile])).resolves.toEqual(new Set(['f-1']));
+  await expect(getNativeMyFilesOfflineIds(7, [{ ...readyFile, updated_at: '2026-09-03T10:00:00Z' }]))
+    .resolves.toEqual(new Set());
+  expect(mockFileChecks).toEqual(new Set([pinned.uri]));
+  expect(mockFiles.has(pinned.uri)).toBe(false);
   await expect(getNativeMyFilesOfflineFile(7, secondFile)).resolves.toMatchObject({
     uri: expect.stringContaining('/user-7/f-2-'),
   });
@@ -157,14 +165,25 @@ it('lists pinned records without requiring a cached folder and isolates owners',
  mockManifests.set('my-files-offline-manifest:7',JSON.stringify(manifest));
  await expect(listNativeMyFilesOffline(7)).resolves.toEqual([expect.objectContaining({id:readyFile.id,download_file_name:'report.pdf',original_size_bytes:1024})]);
 });
-it('excludes missing, wrong-sized and expired pinned files from the local list',async()=>{
- mockFiles.set('file:///cache/report.pdf',1024);
- const file=await pinNativeMyFileOffline(7,readyFile,new File('file:///cache/report.pdf'));
- mockFiles.set(file.uri,1); await expect(listNativeMyFilesOffline(7)).resolves.toEqual([]);
- mockFiles.delete(file.uri); await expect(listNativeMyFilesOffline(7)).resolves.toEqual([]);
- mockFiles.set(file.uri,1024);
- const manifest=JSON.parse(mockManifests.get('my-files-offline-manifest:7')!);
- manifest.entries[0].expiresAt='2000-01-01T00:00:00Z';
- mockManifests.set('my-files-offline-manifest:7',JSON.stringify(manifest));
- await expect(listNativeMyFilesOffline(7)).resolves.toEqual([]);
+it('cleans missing, wrong-sized and expired pins on full traversal, not on another folder lookup', async () => {
+  const source = new File('file:///cache/report.pdf');
+  mockFiles.set(source.uri, 1024);
+  await pinNativeMyFileOffline(7, readyFile, source);
+  const missing = await pinNativeMyFileOffline(7, { ...readyFile, id: 'missing' }, source);
+  const damaged = await pinNativeMyFileOffline(7, { ...readyFile, id: 'damaged' }, source);
+  const expired = await pinNativeMyFileOffline(7, { ...readyFile, id: 'expired' }, source);
+  mockFiles.delete(missing.uri);
+  mockFiles.set(damaged.uri, 1);
+  const key = 'my-files-offline-manifest:7';
+  const manifest = JSON.parse(mockManifests.get(key)!);
+  manifest.entries[0].expiresAt = '2000-01-01T00:00:00Z';
+  mockManifests.set(key, JSON.stringify(manifest));
+
+  await expect(getNativeMyFilesOfflineIds(7, [readyFile])).resolves.toEqual(new Set([readyFile.id]));
+  expect(mockFiles.has(damaged.uri)).toBe(true);
+  expect(mockFiles.has(expired.uri)).toBe(true);
+  await expect(listNativeMyFilesOffline(7)).resolves.toEqual([expect.objectContaining({ id: readyFile.id })]);
+  expect(mockFiles.has(damaged.uri)).toBe(false);
+  expect(mockFiles.has(expired.uri)).toBe(false);
+  expect(JSON.parse(mockManifests.get(key)!).entries).toEqual([expect.objectContaining({ fileId: readyFile.id })]);
 });

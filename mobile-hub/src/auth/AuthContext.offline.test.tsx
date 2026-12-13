@@ -5,7 +5,7 @@ import * as authApi from '../api/authApi';
 import * as nativeConnectivity from '../network/nativeConnectivity';
 import * as biometricAuth from './biometricAuth';
 import * as tokenStore from './tokenStore';
-import { AuthProvider, useAuth } from './AuthContext';
+import { AuthProvider, useAuth, useServerCheck, type ServerCheck } from './AuthContext';
 import { AppLockGate } from './AppLockGate';
 import { endMobileSession } from './logout';
 
@@ -336,24 +336,49 @@ describe('AuthProvider offline session', () => {
     expect(view.getByTestId('conn-offline').props.children).toBe('online');
   });
 
-  it('«Проверить связь» снимает офлайн, как только сервер ответил', async () => {
+  it('«Проверить связь» (checkServerNow) обновляет useAuth только при выходе из офлайна', async () => {
+    jest.useFakeTimers();
     jest.mocked(nativeConnectivity.getNativeConnectivitySnapshot).mockResolvedValue(OFFLINE_SNAPSHOT);
     jest.mocked(authApi.fetchMe).mockRejectedValue(TRANSPORT_ERROR);
-    const view = await render(<AuthProvider><Probe /></AuthProvider>);
-    await waitFor(() => expect(view.getByText('mobile-test')).toBeTruthy());
+    const authRenders: boolean[] = [];
+    const checkRenders: (ServerCheck | null)[] = [];
+    const AuthConsumer = React.memo(function AuthConsumer() {
+      authRenders.push(useAuth().offlineMode);
+      return null;
+    });
+    const CheckConsumer = React.memo(function CheckConsumer() {
+      checkRenders.push(useServerCheck());
+      return null;
+    });
+    const view = await render(<AuthProvider><Probe /><AuthConsumer /><CheckConsumer /></AuthProvider>);
+    await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+    expect(view.getByText('mobile-test')).toBeTruthy();
     expect(view.getByTestId('offline-mode').props.children).toBe('offline');
 
-    let answered = true;
-    await act(async () => { answered = await currentAuth!.checkServerNow(); });
-    expect(answered).toBe(false);
-    expect(currentAuth?.serverCheck).toEqual(expect.objectContaining({ ok: false }));
+    async function check(ok: boolean) {
+      authRenders.length = 0;
+      checkRenders.length = 0;
+      jest.mocked(authApi.fetchMe).mockImplementationOnce(async () => {
+        jest.advanceTimersByTime(17);
+        if (!ok) throw TRANSPORT_ERROR;
+        return cachedUser;
+      });
+      await act(async () => { await expect(currentAuth!.checkServerNow()).resolves.toBe(ok); });
+      expect(checkRenders).toEqual([{ at: Date.now(), ok, ms: 17 }]);
+      return authRenders.slice();
+    }
+
+    const offlineFailure = await check(false);
     expect(view.getByTestId('offline-mode').props.children).toBe('offline');
 
-    jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
-    await act(async () => { answered = await currentAuth!.checkServerNow(); });
-    expect(answered).toBe(true);
-    expect(currentAuth?.serverCheck).toEqual(expect.objectContaining({ ok: true }));
+    const recovery = await check(true);
     expect(view.getByTestId('offline-mode').props.children).toBe('online');
+    const onlineSuccess = await check(true);
+    const onlineFailure = await check(false);
+    expect(view.getByTestId('offline-mode').props.children).toBe('online');
+    expect({ offlineFailure, recovery, onlineSuccess, onlineFailure }).toEqual({
+      offlineFailure: [], recovery: [false], onlineSuccess: [], onlineFailure: [],
+    });
   });
 
   it('keeps retrying once a minute after the short backoff is exhausted', async () => {
@@ -731,4 +756,95 @@ describe('AuthProvider offline session', () => {
     expect(tokenStore.clearTokens).toHaveBeenCalledTimes(1);
     expect(authApi.fetchMe).toHaveBeenCalledTimes(1);
   });
+  it('ignores a late foreground connectivity read when a newer offline event already applied', async () => {
+    jest.useFakeTimers();
+    jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
+    const view = await render(<AuthProvider><Probe /></AuthProvider>);
+    await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+    expect(view.getByTestId('conn-offline').props.children).toBe('online');
+
+    // Move beyond the recent-success grace so the next drop applies at once.
+    await act(async () => { await jest.advanceTimersByTimeAsync(9_000); });
+
+    // The network really is down already: probes fail from here on.
+    jest.mocked(authApi.fetchMe).mockRejectedValue(TRANSPORT_ERROR);
+
+    // The foreground re-read is slow: its answer describes the pre-offline world.
+    let resolveRead!: (snapshot: ConnectivitySnapshot) => void;
+    jest.mocked(nativeConnectivity.getNativeConnectivitySnapshot).mockImplementation(
+      () => new Promise((resolve) => { resolveRead = resolve; }),
+    );
+    await act(async () => emitAppState('background'));
+    await act(async () => emitAppState('active'));
+
+    // While the read is still in flight the drop event arrives and applies.
+    await act(async () => emitConnectivity({ ...OFFLINE_SNAPSHOT, changedAtMs: 60 }));
+    expect(view.getByTestId('conn-offline').props.children).toBe('offline');
+
+    await act(async () => {
+      resolveRead({ ...WIFI_SNAPSHOT, changedAtMs: 61 });
+      await jest.advanceTimersByTimeAsync(0);
+    });
+    // The stale «online» answer must not undo the newer offline event.
+    expect(view.getByTestId('conn-offline').props.children).toBe('offline');
+
+    // Only a fresh network signal reconnects the app.
+    jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
+    jest.mocked(nativeConnectivity.getNativeConnectivitySnapshot).mockResolvedValue({
+      ...WIFI_SNAPSHOT,
+      changedAtMs: 62,
+    });
+    await act(async () => emitConnectivity({ ...WIFI_SNAPSHOT, changedAtMs: 63 }));
+    expect(view.getByTestId('conn-offline').props.children).toBe('online');
+  });
+
+  it('does not probe the network for connectivity events while the app is in the background', async () => {
+    jest.useFakeTimers();
+    jest.mocked(authApi.fetchMe).mockRejectedValue(TRANSPORT_ERROR);
+    const view = await render(<AuthProvider><Probe /></AuthProvider>);
+    await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+    expect(view.getByText('mobile-test')).toBeTruthy();
+    expect(authApi.fetchMe).toHaveBeenCalledTimes(1);
+
+    await act(async () => emitAppState('background'));
+    jest.mocked(authApi.fetchMe).mockClear();
+
+    await act(async () => emitConnectivity({ ...WIFI_SNAPSHOT, changedAtMs: 70 }));
+    await act(async () => { await jest.advanceTimersByTimeAsync(5_000); });
+    expect(authApi.fetchMe).not.toHaveBeenCalled();
+
+    await act(async () => emitAppState('active'));
+    await waitFor(() => expect(authApi.fetchMe).toHaveBeenCalled());
+  });
+
+  it('stays offline when Wi-Fi returns but the server is still unreachable, until a probe succeeds', async () => {
+    jest.useFakeTimers();
+    jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
+    const view = await render(<AuthProvider><Probe /></AuthProvider>);
+    await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+    expect(view.getByTestId('offline-mode').props.children).toBe('online');
+
+    // Confirmed physical drop after the grace window: the session latches offline.
+    await act(async () => { await jest.advanceTimersByTimeAsync(9_000); });
+    jest.mocked(authApi.fetchMe).mockRejectedValue(TRANSPORT_ERROR);
+    await act(async () => emitConnectivity({ ...OFFLINE_SNAPSHOT, changedAtMs: 60 }));
+    expect(view.getByTestId('conn-offline').props.children).toBe('offline');
+    expect(view.getByTestId('offline-mode').props.children).toBe('offline');
+    await act(async () => { await jest.advanceTimersByTimeAsync(2_500); });
+
+    // Wi-Fi is back but every server call still fails: the user must not
+    // toggle back online just from the physical layer.
+    await act(async () => emitConnectivity({ ...WIFI_SNAPSHOT, changedAtMs: 61 }));
+    await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+    expect(view.getByTestId('conn-offline').props.children).toBe('online');
+    expect(view.getByTestId('offline-mode').props.children).toBe('offline');
+    await act(async () => { await jest.advanceTimersByTimeAsync(30_000); });
+    expect(view.getByTestId('offline-mode').props.children).toBe('offline');
+
+    // Only a validated session answer clears the offline mode.
+    jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
+    await act(async () => emitConnectivity({ ...WIFI_SNAPSHOT, changedAtMs: 62 }));
+    await waitFor(() => expect(view.getByTestId('offline-mode').props.children).toBe('online'));
+  });
+
 });

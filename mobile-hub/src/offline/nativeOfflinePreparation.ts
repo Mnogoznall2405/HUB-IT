@@ -18,6 +18,7 @@ import {
 } from '../api/notificationApi';
 import { getConversationPage, getMessagesPage, listChatFolders } from '../api/chatApi';
 import { getTasksPage } from '../api/taskApi';
+import { nativeTaskInboxRequest } from '../tasks/nativeTaskInboxRequest';
 import { getDocflowProfile, listDocflowTasks } from '../api/docflowApi';
 import { getCompleteAddressBook } from '../api/addressBookApi';
 import { listFeedPosts } from '../api/feedApi';
@@ -49,7 +50,6 @@ import {
 } from './nativeOfflineCoverage';
 
 const FEED_PAGE_SIZE = 200;
-const TASK_PAGE_SIZE = 200;
 const CHAT_PAGE_SIZE = 200;
 const CHAT_THREAD_PREPARE_LIMIT = 12;
 const CHAT_THREAD_MESSAGE_LIMIT = 80;
@@ -58,6 +58,7 @@ const DOCFLOW_PAGE_SIZE = 100;
 
 export type PreparationOptions = {
   userId: number;
+  signal?: AbortSignal;
   isAdmin: boolean;
   dashboard: boolean;
   feed: boolean;
@@ -163,7 +164,7 @@ class PreparationCheckpoint {
   private pending: CollectionWrite | null = null;
   persisted = 0;
   failed = false;
-  constructor(private readonly assertCurrent: () => void) {}
+  constructor(readonly assertCurrent: () => void) {}
   write = async (...args: CollectionWrite): Promise<boolean> => {
     this.assertCurrent();
     this.pending = args;
@@ -185,13 +186,14 @@ class PreparationCheckpoint {
     return true;
   }
 }
-const preparationFlights = new Map<string, Promise<PreparationMetric>>();
+const preparationFlights = new Map<string, { signal?: AbortSignal; request: Promise<PreparationMetric> }>();
 
-async function prepareDashboard(userId: number, assertCurrent: () => void): Promise<PreparationMetric> {
+async function prepareDashboard(userId: number, includeMail: boolean, assertCurrent: () => void): Promise<PreparationMetric> {
   const previous = await readNativeSnapshot<DashboardSnapshot>('dashboard', userId);
+  assertCurrent();
   const [payload, mailUnread] = await Promise.all([
     getHubDashboard(),
-    getMailUnreadSnapshot().catch(() => null),
+    includeMail ? getMailUnreadSnapshot().catch(() => null) : Promise.resolve(null),
   ]);
   assertCurrent();
   const stored = await writeNativeSnapshot<DashboardSnapshot>('dashboard', userId, {
@@ -234,6 +236,7 @@ async function prepareFeed(userId: number, checkpoint: PreparationCheckpoint): P
   let nextOffset = Math.max(0, Number(page.offset || 0)) + page.items.length;
   while (items.length < page.total && page.items.length > 0) {
     const requestedOffset = nextOffset;
+    checkpoint.assertCurrent();
     const nextPage = await listFeedPosts({ ...request, offset: requestedOffset });
     const nextItems = uniqueByKey([...items, ...nextPage.items], (item) => String(item.id || ''));
     if (nextItems.length <= items.length) break;
@@ -255,23 +258,7 @@ async function prepareFeed(userId: number, checkpoint: PreparationCheckpoint): P
 
 async function prepareTasks(userId: number, isAdmin: boolean, checkpoint: PreparationCheckpoint): Promise<PreparationMetric> {
   const viewMode = isAdmin ? 'all' : 'assignee';
-  const request = {
-    q: '',
-    status: '',
-    focus_mode: '' as const,
-    scope: isAdmin ? 'all' as const : 'my' as const,
-    role_scope: isAdmin ? 'both' as const : 'assignee' as const,
-    due_state: '' as const,
-    department_id: '',
-    controller_user_id: undefined,
-    assignee_user_id: undefined,
-    has_attachments: false,
-    unread_comments_only: false,
-    sort_by: 'updated_at' as const,
-    sort_dir: 'desc' as const,
-    limit: TASK_PAGE_SIZE,
-    offset: 0,
-  };
+  const request = nativeTaskInboxRequest(isAdmin);
   let page = await getTasksPage(request);
   const signature = nativeCollectionSignature(request);
   let items = uniqueByKey(page.items, (item) => String(item.id || ''));
@@ -284,6 +271,7 @@ async function prepareTasks(userId: number, isAdmin: boolean, checkpoint: Prepar
   let nextOffset = Math.max(0, Number(page.offset || 0)) + page.items.length;
   while (items.length < page.total && page.items.length > 0) {
     const requestedOffset = nextOffset;
+    checkpoint.assertCurrent();
     const nextPage = await getTasksPage({ ...request, offset: requestedOffset });
     const nextItems = uniqueByKey([...items, ...nextPage.items], (item) => String(item.id || ''));
     if (nextItems.length <= items.length) break;
@@ -301,7 +289,7 @@ async function prepareTasks(userId: number, isAdmin: boolean, checkpoint: Prepar
   return { loaded: items.length, total: page.total, unit: 'задач', complete: items.length >= page.total };
 }
 
-async function prepareChat(userId: number): Promise<PreparationMetric> {
+async function prepareChat(userId: number, isCurrent: () => boolean): Promise<PreparationMetric> {
   // Capture ownership before network I/O; a late response must not recreate
   // thread history after logout has invalidated the session generation.
   const historyGeneration = getNativeChatThreadHistoryGeneration();
@@ -309,38 +297,60 @@ async function prepareChat(userId: number): Promise<PreparationMetric> {
     getConversationPage({ limit: CHAT_PAGE_SIZE }),
     listChatFolders(),
   ]);
+  if (!isCurrent()) throw new Error('Offline preparation session expired');
+  let hasCompleteCatalog = false;
+  const writeOptions = { isCurrent, onMergeWithComplete: () => { hasCompleteCatalog = true; } };
   let page = {
     ...firstPage,
     items: uniqueByKey(firstPage.items, (item) => String(item.id || '')),
   };
-  let [inboxStored, foldersStored] = await Promise.all([
-    writeNativeChatInboxSnapshot(userId, page),
+  const [inboxStored, foldersStored] = await Promise.all([
+    writeNativeChatInboxSnapshot(userId, page, writeOptions),
     writeNativeSnapshot('chat-folders', userId, folders),
   ]);
   if (!inboxStored || !foldersStored) {
     throw new Error('Не удалось сохранить диалоги для автономного режима');
   }
-  const seenCursors = new Set<string>();
-  while (page.has_more && page.next_cursor) {
-    const cursor = String(page.next_cursor);
-    if (seenCursors.has(cursor)) break;
-    seenCursors.add(cursor);
-    const nextPage = await getConversationPage({ cursor, limit: CHAT_PAGE_SIZE });
-    const nextItems = uniqueByKey([...page.items, ...nextPage.items], (item) => String(item.id || ''));
-    if (nextItems.length <= page.items.length) break;
-    const candidate = { ...nextPage, items: nextItems };
-    inboxStored = await writeNativeChatInboxSnapshot(userId, candidate);
-    if (!inboxStored) break;
+  // Keep `page` at the last successful checkpoint for coverage and thread history.
+  // Once a merge has preserved a complete catalog, defer further rewrites to the final flush.
+  const byId = new Map(page.items.map(item => [item.id, item]));
+  let pending: typeof page | null = null;
+  const flush = async () => {
+    if (!pending || !isCurrent()) return true;
+    const candidate = { ...pending, items: [...byId.values()] };
+    pending = null;
+    if (!await writeNativeChatInboxSnapshot(userId, candidate, writeOptions)) return false;
     page = candidate;
-    await yieldToEventLoop();
+    return true;
+  };
+  const seenCursors = new Set<string>();
+  let cursor = page.has_more ? page.next_cursor : null;
+  try {
+    while (cursor && !seenCursors.has(cursor) && isCurrent()) {
+      seenCursors.add(cursor);
+      const nextPage = await getConversationPage({ cursor, limit: CHAT_PAGE_SIZE });
+      if (!isCurrent()) break;
+      const previousSize = byId.size;
+      for (const item of nextPage.items) {
+        if (item.id && !byId.has(item.id)) byId.set(item.id, item);
+      }
+      if (byId.size === previousSize) break;
+      pending = nextPage;
+      cursor = nextPage.has_more ? nextPage.next_cursor : null;
+      if (!hasCompleteCatalog && byId.size >= page.items.length * 2 && !await flush()) break;
+      await yieldToEventLoop();
+    }
+  } finally {
+    await flush();
   }
   // Limited recent-thread history: catalog readiness is not thread readiness (OFF-08).
   for (const conversation of page.items.slice(0, CHAT_THREAD_PREPARE_LIMIT)) {
-    if (historyGeneration !== getNativeChatThreadHistoryGeneration()) break;
+    if (!isCurrent() || historyGeneration !== getNativeChatThreadHistoryGeneration()) break;
     const conversationId = String(conversation.id || '').trim();
     if (!conversationId) continue;
     try {
       const messagesPage = await getMessagesPage(conversationId, { limit: CHAT_THREAD_MESSAGE_LIMIT });
+      if (!isCurrent() || historyGeneration !== getNativeChatThreadHistoryGeneration()) break;
       // Preparation is another history producer, not an authoritative replacement
       // of all previously visited pages. Share the same serialized merge writer.
       await scheduleNativeChatThreadSnapshotWrite(userId, conversationId, {
@@ -435,6 +445,7 @@ async function prepareMail(userId: number, checkpoint: PreparationCheckpoint): P
   while (page.has_more && page.items.length > 0) {
     const requestedOffset = nextOffset;
     if (!Number.isInteger(requestedOffset) || requestedOffset <= 0) break;
+    checkpoint.assertCurrent();
     const nextPage = await getMailMessages({ ...filters, offset: requestedOffset });
     const nextItems = uniqueByKey([
       ...items,
@@ -471,6 +482,7 @@ async function prepareDocflow(userId: number, checkpoint: PreparationCheckpoint)
   const profile = await getDocflowProfile();
   if (!profile.configured) throw new Error('Учётная запись 1С ДО не настроена');
   const signature = JSON.stringify({ scope: 'inbox', query: '' });
+  checkpoint.assertCurrent();
   let page = await listDocflowTasks({ scope: 'inbox', q: '', limit: DOCFLOW_PAGE_SIZE, offset: 0 });
   let items = uniqueByKey(page.items, (item) => String(item.ref || ''));
   const snapshot = () => ({
@@ -490,6 +502,7 @@ async function prepareDocflow(userId: number, checkpoint: PreparationCheckpoint)
     const nextOffset = Number(page.next_offset);
     if (!Number.isInteger(nextOffset) || nextOffset <= 0 || seenOffsets.has(nextOffset)) break;
     seenOffsets.add(nextOffset);
+    checkpoint.assertCurrent();
     const nextPage = await listDocflowTasks({ scope: 'inbox', q: '', limit: DOCFLOW_PAGE_SIZE, offset: nextOffset });
     const nextItems = uniqueByKey([...items, ...nextPage.items], (item) => String(item.ref || ''));
     if (nextItems.length <= items.length) break;
@@ -611,15 +624,16 @@ export async function prepareNativeOfflineData(
   const userId = Number(options.userId || 0);
   if (!Number.isInteger(userId) || userId <= 0) throw new Error('Authenticated user is required');
   const generation = getSessionGeneration();
+  const isCurrent = () => !options.signal?.aborted && generation === getSessionGeneration();
   const assertCurrent = () => {
-    if (generation !== getSessionGeneration()) throw new Error('Offline preparation session expired');
+    if (!isCurrent()) throw new Error('Offline preparation session expired');
   };
   let checkpoint = new PreparationCheckpoint(assertCurrent);
   const requested = [
-    options.dashboard ? ['dashboard', () => prepareDashboard(userId, assertCurrent)] as const : null,
+    options.dashboard ? ['dashboard', () => prepareDashboard(userId, options.mail, assertCurrent)] as const : null,
     options.feed ? ['feed', () => prepareFeed(userId, checkpoint)] as const : null,
     options.tasks ? ['tasks', () => prepareTasks(userId, options.isAdmin, checkpoint)] as const : null,
-    options.chat ? ['chat', () => prepareChat(userId)] as const : null,
+    options.chat ? ['chat', () => prepareChat(userId, isCurrent)] as const : null,
     options.notifications ? ['notifications', () => prepareNotifications(userId, options.mail, assertCurrent)] as const : null,
     options.mail ? ['mail', () => prepareMail(userId, checkpoint)] as const : null,
     options.docflow ? ['docflow', () => prepareDocflow(userId, checkpoint)] as const : null,
@@ -643,10 +657,10 @@ export async function prepareNativeOfflineData(
     });
     try {
       assertCurrent();
-      const flightKey = JSON.stringify([generation, userId, key, options.isAdmin, key === 'notifications' && options.mail]);
-      let flight = key === 'chat' ? undefined : preparationFlights.get(flightKey);
-      if (!flight) {
-        flight = (async () => {
+      const usesMail = (key === 'notifications' || key === 'dashboard') && options.mail;
+      const flightKey = JSON.stringify([generation, userId, key, options.isAdmin, usesMail]);
+      const start = () => {
+        const flight = (async () => {
           try {
             const metric = await prepare();
             if (['feed', 'tasks', 'mail', 'docflow'].includes(key)) {
@@ -660,12 +674,21 @@ export async function prepareNativeOfflineData(
           }
         })();
         if (key !== 'chat') {
-          preparationFlights.set(flightKey, flight);
-          const release = () => { if (preparationFlights.get(flightKey) === flight) preparationFlights.delete(flightKey); };
+          preparationFlights.set(flightKey, { signal: options.signal, request: flight });
+          const release = () => { if (preparationFlights.get(flightKey)?.request === flight) preparationFlights.delete(flightKey); };
           void flight.then(release, release);
         }
-      }
-      const metric = await flight;
+        return flight;
+      };
+      const pending = key === 'chat' ? undefined : preparationFlights.get(flightKey);
+      const metric = await (pending && !pending.signal?.aborted
+        ? pending.request.catch(error => {
+          // A manual preparation may outlive the automatic pass it joined.
+          // Retry only cancellation, never a network or storage failure.
+          if (!pending.signal?.aborted || !isCurrent()) throw error;
+          return preparationFlights.get(flightKey)?.request ?? start();
+        })
+        : start());
       assertCurrent();
       const coverageStored = await recordNativeOfflineCoverageSuccess(userId, key, {
         status: metric.complete === false ? 'partial' : 'complete',
@@ -673,6 +696,7 @@ export async function prepareNativeOfflineData(
         total: metric.total ?? null,
         unit: metric.unit,
       });
+      assertCurrent();
       if (!coverageStored) {
         await recordSnapshotFailure('offline-coverage-manifest', 'coverage-write', new Error('Offline coverage manifest write failed'));
         throw new OfflinePreparationStageError(`${key}-coverage`, 'Данные сохранены, но статус автономной готовности записать не удалось');
@@ -688,11 +712,11 @@ export async function prepareNativeOfflineData(
       });
       result.preparedModules.push(MODULE_LABELS[key]);
     } catch (error) {
-      if (generation !== getSessionGeneration()) {
+      if (isCurrent()) await recordSnapshotFailure(key, 'prepare', error);
+      if (!isCurrent()) {
         result.failedModules.push(MODULE_LABELS[key]);
         break;
       }
-      await recordSnapshotFailure(key, 'prepare', error);
       completedModules += 1;
       const failure = error instanceof OfflinePreparationStageError
         ? error

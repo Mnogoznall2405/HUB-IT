@@ -10,6 +10,7 @@ export const NativePhotoRotatePreviewModal = memo(function NativePhotoRotatePrev
   uri,
   busy,
   tokens,
+  offline = false,
   onRotate,
   onCancel,
   onConfirm,
@@ -17,6 +18,8 @@ export const NativePhotoRotatePreviewModal = memo(function NativePhotoRotatePrev
   uri: string | null;
   busy: boolean;
   tokens: FluentTokens;
+  /** Офлайн: снимок сохраняется на устройство и уйдёт при связи. */
+  offline?: boolean;
   onRotate: (degrees: number) => void;
   onCancel: () => void;
   onConfirm: () => void;
@@ -63,12 +66,12 @@ export const NativePhotoRotatePreviewModal = memo(function NativePhotoRotatePrev
           <Pressable
             testID="native-photo-rotate-confirm"
             accessibilityRole="button"
-            accessibilityLabel="Загрузить снимок"
+            accessibilityLabel={offline ? 'Сохранить снимок на устройство' : 'Загрузить снимок'}
             disabled={busy}
             onPress={onConfirm}
             style={[styles.confirm, { backgroundColor: tokens.primary, opacity: busy ? 0.6 : 1 }]}
           >
-            <Text style={styles.confirmLabel}>Загрузить</Text>
+            <Text style={styles.confirmLabel}>{offline ? 'Сохранить' : 'Загрузить'}</Text>
           </Pressable>
         </View>
       </View>
@@ -81,7 +84,7 @@ const styles = StyleSheet.create({
   body: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   image: { width: '100%', height: '100%' },
   busy: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.35)' },
-  bar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 24 },
+  bar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 24 },
   iconButton: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.14)' },
   spacer: { flex: 1 },
   textButton: { minHeight: 46, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },

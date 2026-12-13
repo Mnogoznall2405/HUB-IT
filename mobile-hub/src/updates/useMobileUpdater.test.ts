@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react-native';
-import { Platform } from 'react-native';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 
 const mockFetchMobileUpdateFeed = jest.fn();
 const mockDownloadAndInstall = jest.fn();
@@ -8,6 +8,9 @@ const mockInspectDownload = jest.fn();
 const mockInstallPrepared = jest.fn();
 const mockPauseDownload = jest.fn();
 const mockClearDownload = jest.fn();
+const mockStartBackground = jest.fn();
+const mockInspectBackground = jest.fn();
+const mockHasBackgroundSupport = jest.fn();
 
 jest.mock('expo-application', () => ({
   applicationId: 'ru.zsgp.hubit.mobile',
@@ -30,6 +33,9 @@ jest.mock('./mobileUpdateInstaller', () => ({
   installPreparedMobileUpdate: (...args: unknown[]) => mockInstallPrepared(...args),
   pauseMobileUpdateDownload: (...args: unknown[]) => mockPauseDownload(...args),
   clearMobileUpdateDownload: (...args: unknown[]) => mockClearDownload(...args),
+  startBackgroundMobileUpdate: (...args: unknown[]) => mockStartBackground(...args),
+  inspectBackgroundWork: (...args: unknown[]) => mockInspectBackground(...args),
+  hasBackgroundUpdateSupport: () => mockHasBackgroundSupport(),
 }));
 
 import { MobileUpdateError, parseMobileUpdateManifest } from './mobileUpdate';
@@ -63,6 +69,11 @@ describe('useMobileUpdater', () => {
     mockInstallPrepared.mockReset();
     mockPauseDownload.mockReset();
     mockClearDownload.mockReset();
+    mockStartBackground.mockReset();
+    mockInspectBackground.mockReset();
+    mockInspectBackground.mockResolvedValue(null);
+    mockHasBackgroundSupport.mockReset();
+    mockHasBackgroundSupport.mockReturnValue(false);
     mockFetchMobileUpdateFeed.mockResolvedValue(feed);
     mockInspectDownload.mockResolvedValue({ kind: 'empty', bytesWritten: 0, totalBytes: feed.sizeBytes });
     mockDownloadAndInstall.mockImplementation(async (_feed, onProgress) => {
@@ -157,4 +168,280 @@ describe('useMobileUpdater', () => {
     expect(mockInstallPrepared).toHaveBeenCalledWith(feed, expect.any(Function));
     expect(mockDownloadAndInstall).not.toHaveBeenCalled();
   });
+  it('runs only one download for two simultaneous install taps', async () => {
+    const { result } = await renderHook(() => useMobileUpdaterController());
+    await act(async () => {
+      await result.current.checkForUpdate();
+    });
+    expect(result.current.state.status).toBe('available');
+    // Defer the progress callbacks past the first tick: the busy state must be
+    // latched synchronously, before the installer even starts reporting.
+    mockDownloadAndInstall.mockImplementationOnce(async (_feed, onProgress) => {
+      await Promise.resolve();
+      onProgress({ phase: 'downloading', progress: 0.5, bytesWritten: 50, totalBytes: 100 });
+      onProgress({ phase: 'installing', progress: 1, bytesWritten: 100, totalBytes: 100 });
+    });
+
+    await act(async () => {
+      const first = result.current.installUpdate();
+      const second = result.current.installUpdate();
+      await Promise.all([first, second]);
+    });
+
+    expect(mockDownloadAndInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues native background work without invoking the foreground installer', async () => {
+    mockHasBackgroundSupport.mockReturnValue(true);
+    mockStartBackground.mockResolvedValue({
+      kind: 'queued',
+      bytesWritten: 0,
+      totalBytes: feed.sizeBytes,
+    });
+    mockInspectBackground.mockResolvedValue({
+      kind: 'queued',
+      bytesWritten: 0,
+      totalBytes: feed.sizeBytes,
+    });
+    const { result } = await renderHook(() => useMobileUpdaterController());
+    await act(async () => {
+      await result.current.checkForUpdate();
+    });
+
+    await act(async () => {
+      await result.current.installUpdate();
+    });
+
+    expect(mockStartBackground).toHaveBeenCalledTimes(1);
+    expect(mockStartBackground).toHaveBeenCalledWith(feed);
+    expect(mockDownloadAndInstall).not.toHaveBeenCalled();
+    expect(mockInstallPrepared).not.toHaveBeenCalled();
+    expect(result.current.state.status).toBe('downloading');
+    expect(result.current.state.backgroundState).toBe('queued');
+    expect(result.current.state.message).toContain('свернуть');
+  });
+
+  it('marks a completed background download ready and installs only after a fresh tap', async () => {
+    jest.useFakeTimers();
+    const originalCurrentState = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
+    try {
+      mockHasBackgroundSupport.mockReturnValue(true);
+      mockStartBackground.mockResolvedValue({
+        kind: 'running',
+        bytesWritten: 10,
+        totalBytes: feed.sizeBytes,
+      });
+      const { result } = await renderHook(() => useMobileUpdaterController());
+      await act(async () => {
+        await result.current.checkForUpdate();
+      });
+      // The work only exists after the install tap enqueues it: before that
+      // point the inspect mock must keep reporting an empty download.
+      mockInspectBackground.mockResolvedValue({
+        kind: 'running',
+        bytesWritten: 10,
+        totalBytes: feed.sizeBytes,
+      });
+      await act(async () => {
+        await result.current.installUpdate();
+      });
+      expect(result.current.state.status).toBe('downloading');
+
+      mockInspectBackground.mockResolvedValue({
+        kind: 'ready',
+        bytesWritten: feed.sizeBytes,
+        totalBytes: feed.sizeBytes,
+      });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(1_600);
+      });
+
+      expect(result.current.state.status).toBe('ready');
+      expect(result.current.state.message).toContain('Нажмите «Установить»');
+      expect(mockInstallPrepared).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await result.current.installUpdate();
+      });
+      expect(mockInstallPrepared).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalCurrentState) Object.defineProperty(AppState, 'currentState', originalCurrentState);
+      jest.useRealTimers();
+    }
+  });
+
+  it('suspends background polling while the app is not active and resyncs on return', async () => {
+    jest.useFakeTimers();
+    const originalCurrentState = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    const appStateListeners: Array<(state: AppStateStatus) => void> = [];
+    const addEventListenerSpy = jest.spyOn(AppState, 'addEventListener').mockImplementation((type, listener) => {
+      if (type === 'change') appStateListeners.push(listener);
+      return { remove: jest.fn() };
+    });
+    try {
+      Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
+      mockHasBackgroundSupport.mockReturnValue(true);
+      mockStartBackground.mockResolvedValue({
+        kind: 'running',
+        bytesWritten: 10,
+        totalBytes: feed.sizeBytes,
+      });
+      mockInspectBackground.mockResolvedValue({
+        kind: 'running',
+        bytesWritten: 10,
+        totalBytes: feed.sizeBytes,
+      });
+      const { result } = await renderHook(() => useMobileUpdaterController());
+      await act(async () => {
+        await result.current.checkForUpdate();
+      });
+      await act(async () => {
+        await result.current.installUpdate();
+      });
+      expect(result.current.state.status).toBe('downloading');
+
+      mockInspectBackground.mockClear();
+      Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'background' });
+      await act(async () => {
+        appStateListeners.forEach((listener) => listener('background'));
+      });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(6_000);
+      });
+      expect(mockInspectBackground).not.toHaveBeenCalled();
+
+      Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
+      await act(async () => {
+        appStateListeners.forEach((listener) => listener('active'));
+      });
+      expect(mockInspectBackground).toHaveBeenCalled();
+    } finally {
+      addEventListenerSpy.mockRestore();
+      if (originalCurrentState) Object.defineProperty(AppState, 'currentState', originalCurrentState);
+      jest.useRealTimers();
+    }
+  });
+
+  it('attaches to already running background work on check without re-enqueueing', async () => {
+    mockHasBackgroundSupport.mockReturnValue(true);
+    mockInspectDownload.mockResolvedValue({
+      kind: 'running',
+      bytesWritten: 40,
+      totalBytes: feed.sizeBytes,
+    });
+    mockInspectBackground.mockResolvedValue({
+      kind: 'running',
+      bytesWritten: 40,
+      totalBytes: feed.sizeBytes,
+    });
+    const { result } = await renderHook(() => useMobileUpdaterController());
+    await act(async () => {
+      await result.current.checkForUpdate();
+    });
+
+    expect(result.current.state.status).toBe('downloading');
+    expect(result.current.state.backgroundState).toBe('running');
+    expect(result.current.state.bytesWritten).toBe(40);
+    expect(mockStartBackground).not.toHaveBeenCalled();
+    expect(mockDownloadAndInstall).not.toHaveBeenCalled();
+  });
+
+  it('leaves an explicit retryable state when background work cannot start', async () => {
+    mockHasBackgroundSupport.mockReturnValue(true);
+    mockStartBackground.mockRejectedValueOnce(new Error('work manager unavailable'));
+    const { result } = await renderHook(() => useMobileUpdaterController());
+    await act(async () => {
+      await result.current.checkForUpdate();
+    });
+
+    await act(async () => {
+      await result.current.installUpdate();
+    });
+    expect(result.current.state.status).toBe('error');
+    expect(mockDownloadAndInstall).not.toHaveBeenCalled();
+
+    mockStartBackground.mockResolvedValue({
+      kind: 'queued',
+      bytesWritten: 0,
+      totalBytes: feed.sizeBytes,
+    });
+    mockInspectBackground.mockResolvedValue({
+      kind: 'queued',
+      bytesWritten: 0,
+      totalBytes: feed.sizeBytes,
+    });
+    await act(async () => {
+      await result.current.installUpdate();
+    });
+    expect(mockStartBackground).toHaveBeenCalledTimes(2);
+    expect(result.current.state.status).toBe('downloading');
+  });
+
+  it('ignores an install tap while a feed check is in flight', async () => {
+    mockHasBackgroundSupport.mockReturnValue(true);
+    mockInspectDownload.mockResolvedValue({ kind: 'empty', bytesWritten: 0, totalBytes: feed.sizeBytes });
+    let resolveFeed!: (value: typeof feed) => void;
+    mockFetchMobileUpdateFeed.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFeed = resolve; }),
+    );
+    const { result } = await renderHook(() => useMobileUpdaterController());
+    let check!: Promise<unknown>;
+    await act(async () => {
+      check = result.current.checkForUpdate();
+    });
+    expect(result.current.state.status).toBe('checking');
+
+    await act(async () => {
+      await result.current.installUpdate(feed);
+    });
+    expect(mockStartBackground).not.toHaveBeenCalled();
+    expect(mockDownloadAndInstall).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveFeed(feed);
+      await check;
+    });
+    expect(result.current.state.status).toBe('available');
+  });
+
+  it('surfaces a digest mismatch from polling as a retryable error instead of looping', async () => {
+    jest.useFakeTimers();
+    const originalCurrentState = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
+    try {
+      mockHasBackgroundSupport.mockReturnValue(true);
+      mockStartBackground.mockResolvedValue({
+        kind: 'running',
+        bytesWritten: 10,
+        totalBytes: feed.sizeBytes,
+      });
+      mockInspectBackground.mockResolvedValue({
+        kind: 'running',
+        bytesWritten: 10,
+        totalBytes: feed.sizeBytes,
+      });
+      const { result } = await renderHook(() => useMobileUpdaterController());
+      await act(async () => {
+        await result.current.checkForUpdate();
+      });
+      await act(async () => {
+        await result.current.installUpdate();
+      });
+      expect(result.current.state.status).toBe('downloading');
+
+      mockInspectBackground.mockRejectedValue(new MobileUpdateError('download_hash'));
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(1_600);
+      });
+
+      expect(result.current.state.status).toBe('error');
+      expect(result.current.state.backgroundState).toBeUndefined();
+      expect(result.current.state.message).toContain('Проверка APK не пройдена');
+    } finally {
+      if (originalCurrentState) Object.defineProperty(AppState, 'currentState', originalCurrentState);
+      jest.useRealTimers();
+    }
+  });
+
 });

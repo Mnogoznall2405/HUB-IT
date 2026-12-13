@@ -10,9 +10,10 @@ export function useNativeChatDraftAutosave(
   userId: number,
   conversationId: string,
   text: string,
-  enabled: boolean,
+  hydrated: boolean,
   onResult: (error: unknown | null) => void,
   context?: NativeChatDraftContext,
+  composerRevision?: number,
 ) {
   const contextKey = JSON.stringify(context ?? null);
   const stableContext = useMemo(() => context, [contextKey]); // Context values, not render identity, define a revision.
@@ -29,6 +30,19 @@ export function useNativeChatDraftAutosave(
     unpin: [] as Array<() => void>,
     fileUris: new Set<string>(),
   }), [userId, conversationId]);
+  const [heldRevision, setHeldRevision] = useState<number | null>(null);
+  const enabled = hydrated && heldRevision !== composerRevision;
+  const holdForSend = useCallback((revision: number) => {
+    // Only the optimistic clear is synthetic. A real edit (including a manual
+    // clear) must autosave even while the outbox is still copying files.
+    setHeldRevision(revision);
+    return () => {
+      // Until durable enqueue, unmount can still flush the pre-send draft.
+      // Retire it synchronously before clearing storage, not on the next render.
+      editor.pending = null;
+      setHeldRevision(null);
+    };
+  }, [editor]);
   useLayoutEffect(() => {
     const files = stableContext?.files || [];
     if (files.length) {
@@ -103,5 +117,5 @@ export function useNativeChatDraftAutosave(
     }, 350);
     return () => { clearTimeout(timer); editor.revision += 1; };
   }, [editor, enabled, text, userId, saveNow, stableContext]);
-  return { saveNow, saved: saved?.editor === editor && saved.fingerprint === fingerprint && saved.revision === editor.revision };
+  return { saveNow, holdForSend, saved: saved?.editor === editor && saved.fingerprint === fingerprint && saved.revision === editor.revision };
 }

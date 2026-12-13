@@ -26,6 +26,7 @@ import {
   type TaskUploadFile,
 } from '../../api/taskApi';
 import { useAuth } from '../../auth/AuthContext';
+import { readNativeSnapshot, writeNativeSnapshot } from '../../cache/nativeSnapshotCache';
 import { HubTextField, type HubTextFieldHandle } from '../../components/ui/HubTextField';
 import { NativeSegmentedControl } from '../../components/ui/NativeFilterControls';
 import { usePreferences } from '../../preferences/PreferencesContext';
@@ -60,17 +61,17 @@ const EMAIL_REMINDER_OPTIONS = [
 ] as const;
 type EmailReminderValue = typeof EMAIL_REMINDER_OPTIONS[number]['value'];
 
-function useDebouncedValue(value: string): string {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [value]);
-  return debounced;
-}
-
 function assigneeLabel(item: TaskAssignee): string {
   return String(item.full_name || item.username || '').trim() || `Пользователь ${item.id}`;
+}
+
+function savedAssignees(items: TaskAssignee[] | undefined): TaskAssignee[] {
+  if (!Array.isArray(items)) return [];
+  const text = (value: unknown) => typeof value === 'string' ? value : null;
+  return items.filter(item => Number.isSafeInteger(item?.id) && item.id > 0).map(item => ({
+    id: item.id, full_name: text(item.full_name), username: text(item.username),
+    department: text(item.department), job_title: text(item.job_title),
+  }));
 }
 
 function findDefaultProject(items: TaskProject[]): TaskProject | null {
@@ -110,7 +111,14 @@ function diffTaskCreatePayload(
   return patch;
 }
 
-export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: { parentTaskId?: string; parentTitle?: string } = {}) {
+type CreateScreenProps = { parentTaskId?: string; parentTitle?: string };
+
+export function NativeTaskCreateScreen(props: CreateScreenProps = {}) {
+  const { user } = useAuth();
+  return <TaskCreateForm key={`${user?.id}:${props.parentTaskId || ''}`} {...props} />;
+}
+
+function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenProps) {
   const { user, hasPermission, offlineMode } = useAuth();
   // Подзадачу создаёт участник родителя, даже без tasks.create: доступ проверяет сервер.
   const isSubtask = Boolean(parentTaskId);
@@ -120,14 +128,16 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
   const canReadDepartments = hasPermission('settings.read') || hasPermission('departments.manage');
   const canCreateObject = hasPermission('tasks.write');
   const titleRef = useRef<HubTextFieldHandle>(null);
-  const assigneeRequestRef = useRef(0);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [emailReminder, setEmailReminder] = useState<EmailReminderValue>('default');
   const [priority, setPriority] = useState<TaskCreatePayload['priority']>('normal');
   const [assigneeQuery, setAssigneeQuery] = useState('');
-  const [assignees, setAssignees] = useState<TaskAssignee[]>([]);
+  const [initialAssignees, setInitialAssignees] = useState<TaskAssignee[]>([]);
+  const loadedAssignees = useRef(false);
+  const [searchPage, setSearchPage] = useState<{ query: string; items: TaskAssignee[] } | null>(null);
+  const [chosenPeople, setChosenPeople] = useState<Map<number, TaskAssignee>>(new Map());
   const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<number[]>([]);
   const [assignmentMode, setAssignmentMode] = useState<TaskAssignmentMode>('shared');
   const [projects, setProjects] = useState<TaskProject[]>([]);
@@ -150,6 +160,7 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
   const [loadingRefs, setLoadingRefs] = useState(true);
   const [assigneesLoading, setAssigneesLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
   const [error, setError] = useState('');
   const defaultProjectRef = useRef('');
   const dirty = Boolean(title || description || dueDate || checklistText || checklistItems.length
@@ -165,7 +176,33 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
     onLeaveError: (cause) => setError(cause instanceof Error ? cause.message : 'Не удалось сохранить черновик. Форма остаётся открытой.'),
   });
   const incomingShareAppliedRef = useRef(false);
-  const debouncedAssigneeQuery = useDebouncedValue(assigneeQuery);
+  const term = assigneeQuery.trim();
+  // The address book uses employee codes, not task user IDs. Use only
+  // server-approved task candidates from this form, never infer an ID.
+  const people = useMemo(() => {
+    const byId = new Map<number, TaskAssignee>();
+    for (const person of initialAssignees) byId.set(Number(person.id), person);
+    for (const [id, person] of chosenPeople) {
+      if (selectedAssigneeIds.includes(id) && !byId.has(id)) byId.set(id, person);
+    }
+    for (const person of searchPage?.items || []) byId.set(Number(person.id), person);
+    return byId;
+  }, [chosenPeople, initialAssignees, searchPage, selectedAssigneeIds]);
+  const assignees = useMemo(() => {
+    if (!term && !offlineMode) {
+      const visible = new Set(initialAssignees.map(item => Number(item.id)));
+      const extra = selectedAssigneeIds.flatMap(id => {
+        const person = people.get(id);
+        return !visible.has(id) && person ? [person] : [];
+      });
+      return extra.length ? [...initialAssignees, ...extra] : initialAssignees;
+    }
+    if (term && searchPage?.query === term) return searchPage.items;
+    const needle = term.toLowerCase();
+    return [...people.values()].filter(person => !needle || [
+      person.full_name, person.username, person.department, person.job_title,
+    ].some(value => value?.toLowerCase().includes(needle)));
+  }, [initialAssignees, offlineMode, people, searchPage, selectedAssigneeIds, term]);
   const [protocolDate, setProtocolDate] = useState(() => todayProtocolDate());
   const [uploadRecovery, setUploadRecovery] = useState<{
     taskIds: string[];
@@ -177,8 +214,27 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
     /** Assignees stayed in the form after a partial failure — still need tasks. */
     needsCreate?: boolean;
   } | null>(null);
-  const localState = { title, description, dueDate, emailReminder, priority, selectedAssigneeIds, assignmentMode, projectId, controllerId, observerIds, objectId, departmentId, visibility, checklistText, checklistItems, files, protocolDate, newProjectName, newObjectName, uploadRecovery };
-  const draft = useNativeFormDraft({ userId: Number(user?.id || 0), scope: isSubtask ? `task-subtask-${parentTaskId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96)}` : 'task-create', state: localState, ready: allowed && !loadingRefs, paused: saving, restore: (saved) => { if (incomingShareAppliedRef.current) return; setTitle(saved.title); setDescription(saved.description); setDueDate(saved.dueDate); setEmailReminder(saved.emailReminder); setPriority(saved.priority); setSelectedAssigneeIds(saved.selectedAssigneeIds); setAssignmentMode(saved.assignmentMode === 'separate' ? 'separate' : 'shared'); setProjectId(saved.projectId); setControllerId(saved.controllerId); setObserverIds(saved.observerIds); setObjectId(saved.objectId); setDepartmentId(saved.departmentId); setVisibility(saved.visibility); setChecklistText(saved.checklistText); setChecklistItems(saved.checklistItems); setFiles(saved.files); setProtocolDate(saved.protocolDate); setNewProjectName(saved.newProjectName); setNewObjectName(saved.newObjectName); setUploadRecovery(saved.uploadRecovery); } });
+  const selectedPeople = useMemo(() => savedAssignees(
+    selectedAssigneeIds.flatMap(id => people.get(id) ?? []),
+  ), [people, selectedAssigneeIds]);
+  const localState = { title, description, dueDate, emailReminder, priority, selectedAssigneeIds, selectedPeople, assignmentMode, projectId, controllerId, observerIds, objectId, departmentId, visibility, checklistText, checklistItems, files, protocolDate, newProjectName, newObjectName, uploadRecovery };
+  const draft = useNativeFormDraft({
+    userId: Number(user?.id || 0),
+    scope: isSubtask ? `task-subtask-${parentTaskId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96)}` : 'task-create',
+    state: localState, ready: allowed && !loadingRefs, paused: saving,
+    restore: (saved) => {
+      if (incomingShareAppliedRef.current) return;
+      setChosenPeople(new Map(savedAssignees(saved.selectedPeople).map(person => [person.id, person])));
+      setTitle(saved.title); setDescription(saved.description); setDueDate(saved.dueDate);
+      setEmailReminder(saved.emailReminder); setPriority(saved.priority); setSelectedAssigneeIds(saved.selectedAssigneeIds);
+      setAssignmentMode(saved.assignmentMode === 'separate' ? 'separate' : 'shared');
+      setProjectId(saved.projectId); setControllerId(saved.controllerId); setObserverIds(saved.observerIds);
+      setObjectId(saved.objectId); setDepartmentId(saved.departmentId); setVisibility(saved.visibility);
+      setChecklistText(saved.checklistText); setChecklistItems(saved.checklistItems); setFiles(saved.files);
+      setProtocolDate(saved.protocolDate); setNewProjectName(saved.newProjectName);
+      setNewObjectName(saved.newObjectName); setUploadRecovery(saved.uploadRecovery);
+    },
+  });
   const visibleObjects = useMemo(
     () => objects.filter((item) => String(item.project_id) === projectId),
     [objects, projectId],
@@ -207,10 +263,26 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
   }, [requestLeave]);
 
   useEffect(() => {
-    if (!allowed) return;
-    if (offlineMode) { setLoadingRefs(false); return; }
+    if (!allowed) {
+      loadedAssignees.current = false;
+      setInitialAssignees([]);
+      setSearchPage(null);
+      setChosenPeople(new Map());
+      return;
+    }
     let active = true;
-    setLoadingRefs(true);
+    const owner = Number(user?.id || 0);
+    if (offlineMode) {
+      setLoadingRefs(false);
+      // A subtask can be created with parent-only access. Do not expose
+      // the general picker under that narrower permission.
+      if (!isSubtask && owner && !loadedAssignees.current) {
+        void readNativeSnapshot<TaskAssignee[]>('task-assignees', owner).then(snapshot => {
+          if (active && snapshot) setInitialAssignees(savedAssignees(snapshot.data));
+        });
+      }
+      return () => { active = false; };
+    }
     if (isSubtask) {
       Promise.all([
         searchTaskAssignees('', 50),
@@ -218,7 +290,7 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
       ])
         .then(([nextAssignees, nextControllers]) => {
           if (!active) return;
-          setAssignees(nextAssignees);
+          setInitialAssignees(nextAssignees);
           setControllers(nextControllers);
         })
         .catch((cause) => {
@@ -229,19 +301,24 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
         });
       return () => { active = false; };
     }
+    const firstPage = searchTaskAssignees('', 50).then(items => {
+      if (!active) return;
+      loadedAssignees.current = true;
+      setInitialAssignees(items);
+      if (owner) void writeNativeSnapshot('task-assignees', owner, savedAssignees(items));
+    });
     Promise.all([
       getTaskProjects(),
-      searchTaskAssignees('', 50),
       searchTaskControllers('', 50),
       getTaskObjects(),
       canReadDepartments ? listDepartments() : Promise.resolve([]),
+      firstPage,
     ])
-      .then(([nextProjects, nextAssignees, nextControllers, nextObjects, nextDepartments]) => {
+      .then(([nextProjects, nextControllers, nextObjects, nextDepartments]) => {
         if (!active) return;
         setProjects(nextProjects);
         defaultProjectRef.current = String(findDefaultProject(nextProjects)?.id || '');
         setProjectId((current) => current || defaultProjectRef.current);
-        setAssignees(nextAssignees);
         setControllers(nextControllers);
         setObjects(nextObjects);
         setDepartments(nextDepartments);
@@ -253,33 +330,38 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
         if (active) setLoadingRefs(false);
       });
     return () => { active = false; };
-  }, [allowed, canReadDepartments, isSubtask, offlineMode]);
+  }, [allowed, canReadDepartments, isSubtask, offlineMode, user?.id]);
 
   useEffect(() => {
-    if (!allowed || loadingRefs || offlineMode) return;
-    const requestId = ++assigneeRequestRef.current;
+    if (!allowed || loadingRefs || offlineMode || !term) {
+      setAssigneesLoading(false);
+      return;
+    }
+    let active = true;
     setAssigneesLoading(true);
-    void searchTaskAssignees(debouncedAssigneeQuery, 50)
-      .then((items) => {
-        if (requestId === assigneeRequestRef.current) setAssignees(items);
-      })
-      .catch((cause) => {
-        if (requestId === assigneeRequestRef.current) {
-          setError(formatApiError(cause, 'Не удалось найти исполнителей.'));
-        }
-      })
-      .finally(() => {
-        if (requestId === assigneeRequestRef.current) setAssigneesLoading(false);
-      });
-  }, [allowed, debouncedAssigneeQuery, loadingRefs, offlineMode]);
+    const timer = setTimeout(() => {
+      void searchTaskAssignees(term, 50)
+        .then(items => { if (active) setSearchPage({ query: term, items }); })
+        .catch(cause => { if (active) setError(formatApiError(cause, 'Не удалось найти исполнителей.')); })
+        .finally(() => { if (active) setAssigneesLoading(false); });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => { active = false; clearTimeout(timer); };
+  }, [allowed, loadingRefs, offlineMode, term]);
 
-  const toggleAssignee = useCallback((userId: number) => {
+  const toggleAssignee = useCallback((person: TaskAssignee) => {
+    const userId = Number(person.id);
+    setChosenPeople(current => {
+      const next = new Map(current);
+      if (selectedAssigneeIds.includes(userId)) next.delete(userId);
+      else next.set(userId, person);
+      return next;
+    });
     setSelectedAssigneeIds((current) => (
       current.includes(userId)
         ? current.filter((id) => id !== userId)
         : [...current, userId]
     ));
-  }, []);
+  }, [selectedAssigneeIds]);
 
   const toggleObserver = useCallback((userId: number) => {
     setObserverIds((current) => current.includes(userId) ? current.filter((id) => id !== userId) : [...current, userId]);
@@ -372,7 +454,7 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
   const multipleAssignees = !isSubtask && selectedAssigneeIds.length >= 2;
 
   const submit = useCallback(async () => {
-    if (saving || offlineMode || !draft.restored) return;
+    if (submitting.current || saving || offlineMode || !draft.restored || uploadRecovery?.creating) return;
     const normalizedTitle = title.trim();
     if (normalizedTitle.length < 3) {
       setError('Название должно содержать не меньше трёх символов.');
@@ -396,10 +478,13 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
       return;
     }
 
+    submitting.current = true;
     setSaving(true);
     setError('');
     try {
-      const savedDraft = await draft.write();
+      let savedDraft = await draft.write();
+      // A submit can beat autosave. Keep the durable URIs used in upload keys on retry.
+      setFiles(savedDraft.files);
       let recovery = savedDraft.uploadRecovery;
       if (recovery?.creating) throw new Error('Ответ о создании задачи не получен. Проверьте список задач перед новой отправкой. Локальная копия сохранена.');
       const fileKey = (file: TaskUploadFile) => `${file.uri}:${file.name}`;
@@ -420,18 +505,8 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
         controller_user_id: controllerId,
         checklist_items: checklistItems,
       };
+      let partialError = '';
       if (recovery) {
-        // Rebuild the retry list from the CURRENT form files: a file the user
-        // removed stops blocking the retry, a newly added file is scheduled,
-        // and files already uploaded for a task are not sent a second time.
-        // Drafts saved before `uploaded` existed retry every current file once.
-        const uploadedKeys = new Set(recovery.uploaded || []);
-        recovery = {
-          ...recovery,
-          uploaded: recovery.uploaded || [],
-          pending: recovery.taskIds.flatMap((taskId) =>
-            savedDraft.files.filter((file) => !uploadedKeys.has(uploadKey(taskId, file))).map((file) => ({ taskId, file }))),
-        };
         // Edits made after creation must reach the created tasks too: diff the
         // stored payload snapshot against the current form and patch.
         const patch = diffTaskCreatePayload(recovery.payload, common);
@@ -442,43 +517,13 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
             await updateTask(taskId, patch);
           }
           recovery = { ...recovery, payload: { ...common } };
-          await draft.write({ ...savedDraft, uploadRecovery: recovery });
-        }
-        // A previous partial failure left assignees without tasks: create
-        // them now and extend the upload list before touching attachments.
-        if (recovery.needsCreate) {
-          const created: TaskCreateResult = isSubtask
-            ? [await createSubtask(parentTaskId, common)]
-            : await createTask({
-              ...common,
-              project_id: projectId,
-              department_id: departmentId || null,
-              visibility_scope: departmentId ? visibility : 'private',
-              object_id: objectId || null,
-              ...(multipleAssignees ? { assignment_mode: assignmentMode } : {}),
-            });
-          const failed = created.failed ?? [];
-          const newIds = created.map((task) => String(task.id || '').trim()).filter(Boolean);
-          recovery = {
-            ...recovery,
-            taskIds: [...recovery.taskIds, ...newIds],
-            pending: [
-              ...recovery.pending,
-              ...newIds.flatMap((taskId) => savedDraft.files.map((file) => ({ taskId, file }))),
-            ],
-            needsCreate: failed.length > 0,
-          };
-          setUploadRecovery(recovery);
-          await draft.write({ ...savedDraft, uploadRecovery: recovery });
-          if (failed.length) {
-            setError(`Не удалось создать задачи для ${failed.length} исполнителей — повторите отправку.`);
-            return;
-          }
         }
       }
-      if (!recovery) {
-        await draft.write({ ...savedDraft, uploadRecovery: { taskIds: [], pending: [], creating: true } });
-        setUploadRecovery({ taskIds: [], pending: [], creating: true });
+      if (!recovery || recovery.needsCreate) {
+        // A retry for the remaining assignees is just as non-idempotent as the first create.
+        const creating = { ...(recovery ?? { taskIds: [], pending: [] }), creating: true };
+        await draft.write({ ...savedDraft, uploadRecovery: creating });
+        setUploadRecovery(creating);
         const created: TaskCreateResult = isSubtask
           ? [await createSubtask(parentTaskId, common)]
           : await createTask({
@@ -489,49 +534,40 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
             object_id: objectId || null,
             ...(multipleAssignees ? { assignment_mode: assignmentMode } : {}),
           });
-        const failed = created.failed ?? [];
-        if (failed.length) {
-          // Часть задач создана: оставляем в форме только тех, кому задача не досталась,
-          // чтобы повторная отправка не задублировала уже созданные.
-          const failedIds = failed.map((item) => Number(item.assignee_user_id)).filter((id) => selectedAssigneeIds.includes(id));
-          let notUploaded = 0;
-          const uploadedKeys: string[] = [];
-          for (const task of created) {
-            for (const file of savedDraft.files) {
-              try {
-                await uploadTaskAttachment(String(task.id), file);
-                uploadedKeys.push(uploadKey(String(task.id), file));
-              } catch { notUploaded += 1; }
-            }
-          }
-          const taskIds = created.map((task) => String(task.id || '').trim()).filter(Boolean);
-          const uploadedSet = new Set(uploadedKeys);
-          const pendingRecovery = taskIds.length ? {
-            taskIds,
-            pending: taskIds.flatMap((taskId) => savedDraft.files
-              .filter((file) => !uploadedSet.has(uploadKey(taskId, file)))
-              .map((file) => ({ taskId, file }))),
-            uploaded: uploadedKeys,
-            payload: { ...common },
-            needsCreate: failedIds.length > 0,
-          } : null;
+        const failed = new Set((created.failed ?? []).map((item) => Number(item.assignee_user_id)));
+        const failedIds = selectedAssigneeIds.filter((id) => failed.has(id));
+        const newIds = created.map((task) => String(task.id || '').trim()).filter(Boolean);
+        recovery = {
+          taskIds: [...new Set([...creating.taskIds, ...newIds])],
+          pending: [],
+          uploaded: recovery?.uploaded || [],
+          payload: { ...common },
+          needsCreate: failedIds.length > 0,
+        };
+        if (failedIds.length) {
           const nextMode: TaskAssignmentMode = failedIds.length >= 2 ? assignmentMode : 'shared';
-          await draft.write({ ...savedDraft, selectedAssigneeIds: failedIds, assignmentMode: nextMode, uploadRecovery: pendingRecovery });
-          setUploadRecovery(pendingRecovery);
+          savedDraft = {
+            ...savedDraft, selectedAssigneeIds: failedIds, assignmentMode: nextMode,
+            selectedPeople: savedDraft.selectedPeople.filter(person => failed.has(person.id)),
+          };
           setSelectedAssigneeIds(failedIds);
           setAssignmentMode(nextMode);
           const names = failedIds.map((id) => {
-            const person = assignees.find((item) => Number(item.id) === id);
+            const person = people.get(id);
             return person ? assigneeLabel(person) : String(id);
           }).join(', ');
-          setError(`Создано ${created.length} из ${selectedAssigneeIds.length} задач. Не удалось создать для: ${names}. Исполнители оставлены в форме — повторите отправку.${notUploaded ? ` Не загружено вложений: ${notUploaded}.` : ''}`);
-          return;
+          partialError = `Создано ${created.length} из ${selectedAssigneeIds.length} задач. Не удалось создать для: ${names}. Исполнители оставлены в форме — повторите отправку.`;
         }
-        const taskIds = created.map((task) => String(task.id || '').trim()).filter(Boolean);
-        recovery = { taskIds, pending: taskIds.flatMap((taskId) => savedDraft.files.map((file) => ({ taskId, file }))), uploaded: [], payload: { ...common } };
-        setUploadRecovery(recovery);
-        await draft.write({ ...savedDraft, uploadRecovery: recovery });
       }
+      // Reconcile added/removed files for both old and new tasks before the first upload.
+      const uploadedKeys = new Set(recovery.uploaded || []);
+      recovery = {
+        ...recovery,
+        pending: recovery.taskIds.flatMap((taskId) =>
+          savedDraft.files.filter((file) => !uploadedKeys.has(uploadKey(taskId, file))).map((file) => ({ taskId, file }))),
+      };
+      setUploadRecovery(recovery);
+      await draft.write({ ...savedDraft, uploadRecovery: recovery });
       for (const item of [...recovery.pending]) {
         try { await uploadTaskAttachment(item.taskId, item.file); }
         catch { continue; }
@@ -542,6 +578,10 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
         };
         setUploadRecovery(recovery);
         await draft.write({ ...savedDraft, uploadRecovery: recovery });
+      }
+      if (partialError) {
+        setError(`${partialError}${recovery.pending.length ? ` Не загружено вложений: ${recovery.pending.length}.` : ''}`);
+        return;
       }
       if (recovery.pending.length) {
         setError(`Задачи созданы. Не загружено вложений: ${recovery.pending.length}. Нажмите «Повторить загрузку»; задачи повторно создаваться не будут.`);
@@ -566,9 +606,10 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
     } catch (cause) {
       setError(formatApiError(cause, 'Не удалось создать задачу.'));
     } finally {
+      submitting.current = false;
       setSaving(false);
     }
-  }, [draft, uploadRecovery, leaveSaved, isSubtask, parentTaskId, checklistItems, controllerId, departmentId, description, dueDate, emailReminder, files, objectId, observerIds, offlineMode, priority, projectId, protocolDate, saving, selectedAssigneeIds, assignmentMode, multipleAssignees, assignees, title, visibility]);
+  }, [draft, uploadRecovery, leaveSaved, isSubtask, parentTaskId, checklistItems, controllerId, departmentId, description, dueDate, emailReminder, files, objectId, observerIds, offlineMode, priority, projectId, protocolDate, saving, selectedAssigneeIds, assignmentMode, multipleAssignees, people, title, visibility]);
 
   if (!allowed) {
     return (
@@ -579,6 +620,16 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
           description="Нужно право tasks.create или tasks.write."
         >
           {null}
+        </AccountSectionCard>
+      </AccountScreenScaffold>
+    );
+  }
+
+  if (draft.readFailed) {
+    return (
+      <AccountScreenScaffold title={isSubtask ? 'Новая подзадача' : 'Новая задача'} tokens={tokens} onBack={goBack}>
+        <AccountSectionCard tokens={tokens} title="Не удалось прочитать черновик" description="Сохранённые данные не изменены.">
+          <AccountSecondaryButton tokens={tokens} label="Повторить чтение" onPress={draft.retryRead} />
         </AccountSectionCard>
       </AccountScreenScaffold>
     );
@@ -598,13 +649,14 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
       onBack={goBack}
     >
       {draft.status ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>{draft.status}</Text> : null}
-      {uploadRecovery?.creating ? <AccountSectionCard tokens={tokens} title="Результат создания неизвестен" description="Сервер мог создать задачу. Сначала проверьте список; повторная отправка автоматически не выполняется.">
+      {!saving && uploadRecovery?.creating ? <AccountSectionCard tokens={tokens} title="Результат создания неизвестен" description="Сервер мог создать задачу. Сначала проверьте список; повторная отправка автоматически не выполняется.">
         <AccountSecondaryButton tokens={tokens} label="Проверить список задач" onPress={() => { leaveSaved(() => router.replace('/(shell)/tasks' as never)); }} />
         <AccountSecondaryButton tokens={tokens} label="Проверил — задача не создана" onPress={() => {
           Alert.alert('Разрешить новую попытку?', 'Повторная отправка может создать дубликат, если задача уже появилась на сервере.', [
             { text: 'Отмена', style: 'cancel' },
             { text: 'Задачи нет — повторить позже', onPress: () => {
-              void draft.write({ ...localState, uploadRecovery: null }).then(() => setUploadRecovery(null)).catch(() => setError('Не удалось сохранить решение на устройстве.'));
+              const retry = uploadRecovery.needsCreate ? { ...uploadRecovery, creating: false } : null;
+              void draft.write({ ...localState, uploadRecovery: retry }).then(() => setUploadRecovery(retry)).catch(() => setError('Не удалось сохранить решение на устройстве.'));
             } },
           ]);
         }} />
@@ -652,11 +704,14 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
           onChangeText={setAssigneeQuery}
           autoCapitalize="words"
         />
+        {offlineMode && people.size > 0 ? (
+          <Text style={{ color: tokens.textSecondary }}>Поиск только среди загруженных исполнителей.</Text>
+        ) : null}
         {assigneesLoading ? <ActivityIndicator color={tokens.primary} style={styles.inlineLoader} /> : null}
         {selectedAssigneeIds.length ? (
           <Text testID="native-task-assignees-selected" style={[styles.selectedSummary, { color: tokens.textSecondary }]}>
             Выбрано: {selectedAssigneeIds.map((id) => {
-              const person = assignees.find((item) => Number(item.id) === id);
+              const person = people.get(id);
               return person ? assigneeLabel(person) : `№${id}`;
             }).join(', ')}
           </Text>
@@ -677,14 +732,16 @@ export function NativeTaskCreateScreen({ parentTaskId = '', parentTitle = '' }: 
         ) : null}
         <View style={styles.peopleList}>
           {assignees.length === 0 && !assigneesLoading ? (
-            <Text style={{ color: tokens.textSecondary }}>Исполнители не найдены.</Text>
+            <Text style={{ color: tokens.textSecondary }}>
+              {offlineMode && !people.size ? 'Подключитесь к сети, чтобы загрузить исполнителей.' : 'Исполнители не найдены.'}
+            </Text>
           ) : assignees.map((item) => {
             const selected = selectedAssigneeIds.includes(Number(item.id));
             return (
               <Pressable
                 key={String(item.id)}
                 testID={`native-task-assignee-${item.id}`}
-                onPress={() => toggleAssignee(Number(item.id))}
+                onPress={() => toggleAssignee(item)}
                 accessibilityRole="checkbox"
                 accessibilityState={{ checked: selected }}
                 style={[

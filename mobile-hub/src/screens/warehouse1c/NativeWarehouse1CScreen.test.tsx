@@ -1,5 +1,7 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { useLocalSearchParams } from 'expo-router';
+import { useEffect } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 import * as warehouseApi from '../../api/warehouse1cApi';
 import { NativeWarehouse1CScreen } from './NativeWarehouse1CScreen';
 
@@ -40,6 +42,18 @@ jest.mock('../../files/nativeAttachmentDownloads', () => ({
 }));
 
 const mockedParams = useLocalSearchParams as jest.Mock;
+const initialAppState = AppState.currentState;
+
+afterEach(() => {
+  AppState.currentState = initialAppState;
+  jest.restoreAllMocks();
+});
+
+function deferNext(request: jest.Mock) {
+  let finish!: (result: unknown) => void;
+  request.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  return finish;
+}
 
 const status: warehouseApi.Warehouse1CCatalogStatus = {
   status: 'ok',
@@ -64,6 +78,11 @@ const balance: warehouseApi.Warehouse1CBalance = {
   torg12Number: '', torg12Date: '', invoiceNumber: '', invoiceDate: '',
 };
 
+const movementMeta: warehouseApi.Warehouse1CListMeta = {
+  status: 'ok', returned: 1, total: 1, hasMore: false, truncated: false,
+  asOf: '', source: 'live_1c', incompleteReason: '', nextCursor: '', ambiguousWarehouses: null,
+};
+
 const movement: warehouseApi.Warehouse1CMovement = {
   registrarRef: 'reg-1', registrarName: 'Перемещение товаров', registrarNumber: '77',
   registrarDate: '2026-09-01T00:00:00Z', period: '2026-09-01T00:00:00Z',
@@ -78,6 +97,7 @@ const movement: warehouseApi.Warehouse1CMovement = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  AppState.currentState = 'active';
   mockPermissions = ['warehouse_1c.read'];
   mockOfflineMode = false;
   mockUser = { role: 'user' };
@@ -93,7 +113,7 @@ beforeEach(() => {
   });
   (warehouseApi.getWarehouse1CMovements as jest.Mock).mockResolvedValue({
     items: [movement],
-    meta: { status: 'ok', returned: 1, total: 1, hasMore: false, truncated: false, asOf: '', source: 'live_1c', incompleteReason: '', nextCursor: '', ambiguousWarehouses: null },
+    meta: movementMeta,
   });
   (warehouseApi.getWarehouse1CDismissedWarehouses as jest.Mock).mockResolvedValue({
     items: [],
@@ -140,13 +160,102 @@ it('moves from a balance row to the movements segment and queries movements', as
   await fireEvent.changeText(view.getByTestId('native-warehouse-1c-balances-query'), 'монитор');
   await fireEvent.press(view.getByTestId('native-warehouse-1c-balances-search'));
   await waitFor(() => expect(view.getByLabelText(/Показать детали/)).toBeTruthy());
+  expect(view.getByText('Монитор').props.numberOfLines).toBe(1);
   await fireEvent.press(view.getByLabelText(/Показать детали/));
   await waitFor(() => expect(view.getByText('Движения по позиции')).toBeTruthy());
+  expect(view.getByText('Монитор').props.numberOfLines).toBeUndefined();
+  expect(view.getByText('Монитор').props.selectable).toBe(true);
   await fireEvent.press(view.getByText('Движения по позиции'));
   await waitFor(() => expect(warehouseApi.getWarehouse1CMovements).toHaveBeenCalledWith(expect.objectContaining({
     nomenclatureRef: 'nom-1', warehouseRef: 'wh-1',
   })));
   await waitFor(() => expect(view.getByText(/Перемещение товаров|№ 77/)).toBeTruthy());
+  expect(warehouseApi.getWarehouse1CMovements).toHaveBeenCalledTimes(1);
+  await view.unmount();
+});
+
+it.each(['позиция', 'склад', 'период'])('drops rows and a late next page when changing %s', async (filter) => {
+  mockedParams.mockReturnValue({ tab: 'movements', nomenclatureRef: 'nom-1', warehouseRef: 'wh-1' });
+  const request = warehouseApi.getWarehouse1CMovements as jest.Mock;
+  const page = { items: [movement], meta: { ...movementMeta, total: 2, hasMore: true, nextCursor: 'old-cursor' } };
+  request.mockResolvedValueOnce(page);
+  const finish = deferNext(request);
+  const view = await render(<NativeWarehouse1CScreen />);
+  await fireEvent.press(await view.findByTestId('native-warehouse-1c-movements-more'));
+  expect(request.mock.calls[1][0].cursor).toBe('old-cursor');
+  if (filter === 'период') {
+    await fireEvent.press(view.getByTestId('native-warehouse-1c-movements-filters'));
+    await fireEvent.press(view.getByTestId('native-warehouse-1c-period-30'));
+    request.mockResolvedValueOnce({ items: [{ ...movement, registrarNumber: '78' }], meta: movementMeta });
+    await fireEvent.press(view.getByTestId('native-warehouse-1c-filters-apply'));
+    await view.findByText(/№ 78/);
+    expect(request.mock.calls[2][0].cursor).toBe('');
+  } else {
+    await fireEvent.press(view.getByLabelText(`Сбросить ${filter}`));
+  }
+  expect(request.mock.calls[1][0].signal.aborted).toBe(true);
+  expect(view.queryByText(/№ 77/)).toBeNull();
+  await act(async () => { finish(page); });
+  expect(view.queryByText(/№ 77/)).toBeNull();
+  expect(view.queryByTestId('native-warehouse-1c-movements-more')).toBeNull();
+  expect(request).toHaveBeenCalledTimes(filter === 'период' ? 3 : 2);
+  await view.unmount();
+});
+
+it.each([
+  { tab: 'balances', api: warehouseApi.getWarehouse1CBalances, result: /Склад Иванов/ },
+  { tab: 'movements', api: warehouseApi.getWarehouse1CMovements, result: /№ 77/ },
+  { tab: 'dismissed', api: warehouseApi.getWarehouse1CDismissedWarehouses, result: /Склады уволенных сотрудников не найдены/ },
+])('resumes only interrupted $tab requests in the active, focused screen', async ({ tab, api, result }) => {
+  let focused = true;
+  const router = jest.requireMock<typeof import('expo-router')>('expo-router');
+  jest.spyOn(router, 'useFocusEffect').mockImplementation(function useTestFocus(callback) {
+    useEffect(() => focused ? callback() : undefined, [callback, focused]);
+  });
+  const listener = jest.spyOn(AppState, 'addEventListener');
+  mockedParams.mockReturnValue(tab === 'movements' ? { tab, nomenclatureRef: 'nom-1' } : { tab });
+  const request = api as jest.Mock;
+  const finish = deferNext(request);
+  const view = await render(<NativeWarehouse1CScreen />);
+  if (tab === 'balances') {
+    await fireEvent.changeText(view.getByTestId('native-warehouse-1c-balances-query'), 'монитор');
+    await fireEvent.press(view.getByTestId('native-warehouse-1c-balances-search'));
+  }
+  const change = listener.mock.calls.find(([event]) => event === 'change')![1] as (state: AppStateStatus) => void;
+  expect(request).toHaveBeenCalledTimes(1);
+  await act(async () => { change('background'); });
+  expect(request.mock.calls[0][0].signal.aborted).toBe(true);
+  focused = false;
+  await view.rerender(<NativeWarehouse1CScreen />);
+  await act(async () => { change('active'); });
+  expect(request).toHaveBeenCalledTimes(1);
+  focused = true;
+  await view.rerender(<NativeWarehouse1CScreen />);
+  await view.findByText(result);
+  if (tab === 'balances') expect(request.mock.calls[1][0].query).toBe('монитор');
+  await act(async () => { finish({ items: [], meta: null }); });
+  await act(async () => { change('background'); });
+  await act(async () => { change('active'); });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(view.getByText(result)).toBeTruthy();
+  await view.unmount();
+});
+
+it('disables offline refresh and loads dismissed on the first reconnect', async () => {
+  mockedParams.mockReturnValue({ tab: 'movements', nomenclatureRef: 'nom-1' });
+  const view = await render(<NativeWarehouse1CScreen />);
+  await view.findByText(/№ 77/);
+  mockOfflineMode = true;
+  await view.rerender(<NativeWarehouse1CScreen />);
+  expect(view.getByTestId('native-warehouse-1c-movements-list').props.refreshControl).toBeFalsy();
+  await fireEvent.press(view.getByTestId('native-warehouse-1c-tab-current'));
+  await fireEvent.press(view.getByTestId('native-warehouse-1c-tab-dismissed'));
+  expect(view.getByTestId('native-warehouse-1c-dismissed-list').props.refreshControl).toBeFalsy();
+  expect(warehouseApi.getWarehouse1CDismissedWarehouses).not.toHaveBeenCalled();
+  mockOfflineMode = false;
+  await view.rerender(<NativeWarehouse1CScreen />);
+  await waitFor(() => expect(warehouseApi.getWarehouse1CDismissedWarehouses).toHaveBeenCalledTimes(1));
+  expect(warehouseApi.getWarehouse1CMovements).toHaveBeenCalledTimes(1);
   await view.unmount();
 });
 

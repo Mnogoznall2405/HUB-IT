@@ -655,12 +655,14 @@ function NativeAdminUsersScreenContent() {
       }} />
       <Text style={[styles.resultMeta, { color: tokens.textSecondary }]}>Показано: {users.length} из {usersTotal}</Text>
         </View>}
-        ListEmptyComponent={<>{loading ? <AccountLoading tokens={tokens} /> : null}
-
-      {!loading && users.length === 0 ? (
-        <Text style={[styles.delegateHint, { color: tokens.textSecondary }]}>Пользователи не найдены.</Text>
-      ) : null}
-        </>}
+        ListEmptyComponent={(
+          <View>
+            {loading ? <AccountLoading tokens={tokens} /> : null}
+            {!loading && users.length === 0 ? (
+              <Text style={[styles.delegateHint, { color: tokens.textSecondary }]}>Пользователи не найдены.</Text>
+            ) : null}
+          </View>
+        )}
         renderItem={({ item }) => (
         <Pressable
           key={item.id}

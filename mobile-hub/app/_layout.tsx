@@ -18,6 +18,7 @@ import { MobileUpdateProvider } from '../src/updates/useMobileUpdater';
 import { DiagnosticsErrorBoundary } from '../src/diagnostics/DiagnosticsErrorBoundary';
 import { ReleaseHealthTracker } from '../src/diagnostics/ReleaseHealthTracker';
 import { IncomingShareGate } from '../src/share/IncomingShareGate';
+import { EquipmentPhotoQueueProvider } from '../src/database/EquipmentPhotoQueue';
 import { AppPrivacyShield } from '../src/privacy/AppPrivacyShield';
 import { AndroidSystemUi } from '../src/lifecycle/AndroidSystemUi';
 import { ScreenSheetHost } from '../src/components/chat/ScreenSheet';
@@ -55,12 +56,14 @@ function ThemedRoot() {
         <DiagnosticsErrorBoundary>
           <AppLifecycle />
           <AppPrivacyShield />
-          <Stack
-            screenOptions={{ animation: reduceMotion ? 'none' : 'slide_from_right',
-              headerShown: false,
-              contentStyle: { backgroundColor: tokens.pageBg },
-            }}
-          />
+          <EquipmentPhotoQueueProvider>
+            <Stack
+              screenOptions={{ animation: reduceMotion ? 'none' : 'slide_from_right',
+                headerShown: false,
+                contentStyle: { backgroundColor: tokens.pageBg },
+              }}
+            />
+          </EquipmentPhotoQueueProvider>
         </DiagnosticsErrorBoundary>
         </ScreenSheetHost>
         <AppLockGate />

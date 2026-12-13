@@ -1,5 +1,5 @@
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react';
 import {
   getMailConversations,
   getMailFolderSummary,
@@ -19,6 +19,7 @@ import { formatApiError } from '../api/formatError';
 import { listMailboxes, type MailMailbox } from '../api/mailMailboxesApi';
 import { nativeCollectionSignature, readNativeCollectionSnapshot, writeNativeCollectionSnapshot } from '../cache/nativeSnapshotCache';
 import { hubRealtimeSocket } from '../realtime/hubRealtimeSocket';
+import { useFocusedRealtimeRefresh } from '../realtime/useFocusedRealtimeRefresh';
 import { applyPendingMailReadOverrides } from './nativeMailReadOverrides';
 import { parseNativeMailSearchQuery } from './nativeMailModel';
 import {
@@ -64,6 +65,20 @@ export type NativeMailInboxSnapshot = {
 
 export type MailViewMode = 'messages' | 'conversations';
 
+// Page and metadata requests can finish between a local action and React's
+// next render. Keep the same latest value for merges, rendering and snapshots.
+function useListState<T>(initial: T) {
+  const [value, setValue] = useState(initial);
+  const latest = useRef(initial);
+  const update = useCallback((action: SetStateAction<T>) => {
+    latest.current = typeof action === 'function'
+      ? (action as (current: T) => T)(latest.current)
+      : action;
+    setValue(latest.current);
+  }, []);
+  return [value, update, latest] as const;
+}
+
 export function useMailList(options: {
   allowed: boolean;
   offlineMode: boolean;
@@ -90,16 +105,16 @@ export function useMailList(options: {
     advancedFilters,
     onScopeReset,
   } = options;
-  const [items, setItems] = useState<MailListItem[]>([]);
+  const [items, setItems, itemsRef] = useListState<MailListItem[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
-  const [summary, setSummary] = useState<MailFolderSummary>({});
-  const [folderTree, setFolderTree] = useState<MailFolderNode[]>([]);
-  const [mailboxes, setMailboxes] = useState<MailMailbox[]>([]);
+  const [summary, setSummary, summaryRef] = useListState<MailFolderSummary>({});
+  const [folderTree, setFolderTree, folderTreeRef] = useListState<MailFolderNode[]>([]);
+  const [mailboxes, setMailboxes, mailboxesRef] = useListState<MailMailbox[]>([]);
   const [mailViewPreferences, setMailViewPreferences] = useState<NativeMailPreferences>(DEFAULT_NATIVE_MAIL_PREFERENCES);
   const requestRef = useRef(0);
   const unreadSourceRef = useRef<symbol>(Symbol('mail-list'));
@@ -225,12 +240,13 @@ export function useMailList(options: {
         ? (pageResult.items as MailConversationPreview[]).map((value) => ({ kind: 'conversation' as const, key: `c:${value.conversation_id}`, value }))
         : applyPendingMailReadOverrides(pageResult.items as MailMessagePreview[], mailboxId)
           .map((value) => ({ kind: 'message' as const, key: `m:${value.id}`, value }));
-      const cachedItems = reset
-        ? nextItems
-        : [...items, ...nextItems.filter((item) => !items.some((old) => old.key === item.key))];
       nextOffsetRef.current = Number(pageResult.next_offset ?? offset + nextItems.length);
       loadedScopeRef.current = dataScope;
-      setItems(cachedItems);
+      setItems((current) => {
+        if (reset) return nextItems;
+        const existingKeys = new Set(current.map((item) => item.key));
+        return [...current, ...nextItems.filter((item) => !existingKeys.has(item.key))];
+      });
       setTotal(pageResult.total);
       setHasMore(pageResult.has_more);
       setLoading(false);
@@ -242,13 +258,8 @@ export function useMailList(options: {
       // refreshes only the tree ref, preferences only the preferences ref.
       if (folderTreeResult) folderTreeFreshRef.current = { scope: metadataScope, savedAt: Date.now() };
       if (viewPreferencesResult) metadataFreshRef.current = { scope: metadataScope, savedAt: Date.now() };
-      const nextSummary = summaryResult
-        ? applyPendingUnreadToSummary(mailboxId, summaryResult)
-        : summary;
-      const nextFolderTree = folderTreeResult
-        ? applyPendingUnreadToFolderTree(mailboxId, folderTreeResult.items)
-        : folderTree;
       if (summaryResult) {
+        const nextSummary = applyPendingUnreadToSummary(mailboxId, summaryResult);
         setSummary(nextSummary);
         if (mailboxId) {
           const inboxUnread = Math.max(0, Number(nextSummary.inbox?.unread || 0));
@@ -257,13 +268,10 @@ export function useMailList(options: {
             : mailbox));
         }
       }
-      if (folderTreeResult) setFolderTree(nextFolderTree);
+      if (folderTreeResult) setFolderTree(applyPendingUnreadToFolderTree(mailboxId, folderTreeResult.items));
       if (viewPreferencesResult) setMailViewPreferences(viewPreferencesResult);
-      const nextMailboxes = mailboxesResult
-        ? applyPendingUnreadToMailboxes(mailboxesResult.filter((item) => item.is_active !== false))
-        : mailboxes;
       if (mailboxesResult) {
-        setMailboxes(nextMailboxes);
+        setMailboxes(applyPendingUnreadToMailboxes(mailboxesResult.filter((item) => item.is_active !== false)));
       }
       if (pageResult.search_limited) warnings.push('Поиск выполнен по ограниченному окну писем. Уточните запрос.');
       if (Number(pageResult.skipped_folders || 0) > 0) warnings.push('Часть папок недоступна — результаты могут быть неполными.');
@@ -271,13 +279,13 @@ export function useMailList(options: {
       if (owner) {
         void writeNativeCollectionSnapshot<NativeMailInboxSnapshot>('mail-inbox', owner, signature, {
           signature,
-          items: cachedItems,
+          items: itemsRef.current,
           total: pageResult.total,
           hasMore: pageResult.has_more,
           nextOffset: nextOffsetRef.current,
-          summary: nextSummary,
-          folderTree: nextFolderTree,
-          mailboxes: nextMailboxes,
+          summary: summaryRef.current,
+          folderTree: folderTreeRef.current,
+          mailboxes: mailboxesRef.current,
           preferences: viewPreferencesResult || mailViewPreferences,
         });
       }
@@ -286,7 +294,6 @@ export function useMailList(options: {
       setError(cached
         ? 'Нет подключения. Показана сохранённая почта.'
         : formatApiError(cause, 'Не удалось загрузить почту.'));
-      if (reset && !cached && items.length === 0) setItems([]);
     } finally {
       if (requestId === requestRef.current) {
         setLoading(false);
@@ -294,7 +301,11 @@ export function useMailList(options: {
         setLoadingMore(false);
       }
     }
-  }, [advancedFilters, debouncedQuery, folder, folderTree, hasAttachments, items.length, mailboxId, mailViewPreferences, mailboxes, offlineMode, summary, unreadOnly, userId, view]);
+  }, [
+    advancedFilters, debouncedQuery, folder, folderTreeRef, hasAttachments, itemsRef, mailboxId,
+    mailViewPreferences, mailboxes.length, mailboxesRef, offlineMode, setFolderTree, setItems,
+    setMailboxes, setSummary, summaryRef, unreadOnly, userId, view,
+  ]);
 
   // Only real navigation focus (or a user/mailbox switch) invalidates the
   // metadata TTLs — a search typing change must not refetch tree/preferences.
@@ -318,25 +329,12 @@ export function useMailList(options: {
     return () => { requestRef.current += 1; lastFocusLoadRef.current = null; };
   }, [advancedFilters, allowed, debouncedQuery, folder, hasAttachments, mailboxId, unreadOnly, view, offlineMode, userId])); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    if (!allowed || offlineMode) return undefined;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const refresh = () => {
-      if (timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        void load({ reset: true, silent: true });
-      }, 100);
-    };
-    const releases = [
-      hubRealtimeSocket.onMailChanged(refresh),
-      hubRealtimeSocket.on('hub.realtime.connected', refresh),
-    ];
-    return () => {
-      if (timer) clearTimeout(timer);
-      releases.forEach((release) => release());
-    };
-  }, [allowed, load, offlineMode]);
+  useFocusedRealtimeRefresh({
+    enabled: allowed && !offlineMode,
+    loadsOnFocus: true,
+    refresh: () => { void load({ reset: true, silent: true }); },
+    subscribe: useCallback((refresh: () => void) => [hubRealtimeSocket.onMailChanged(refresh)], []),
+  });
 
   // summary/folderTree show counters of THIS mailbox only: a delta belonging
   // to another mailbox (e.g. marked read on a different account's screen)
@@ -362,7 +360,7 @@ export function useMailList(options: {
         ? { ...mailbox, unread_count: Math.max(0, Number(mailbox.unread_count || 0) + delta) }
         : mailbox));
     }
-  }, [isCurrentMailboxScope]);
+  }, [isCurrentMailboxScope, setFolderTree, setMailboxes, setSummary]);
 
   const applyUnreadAbsoluteLocal = useCallback((targetFolder: string, scopedMailboxId: string, value: number) => {
     const unread = Math.max(0, Math.trunc(Number(value)) || 0);
@@ -378,7 +376,7 @@ export function useMailList(options: {
         ? { ...mailbox, unread_count: unread }
         : mailbox));
     }
-  }, [isCurrentMailboxScope]);
+  }, [isCurrentMailboxScope, setFolderTree, setMailboxes, setSummary]);
 
   const applyUnreadDelta = useCallback((delta: number, scopedMailboxId: string, targetFolder?: string) => {
     if (!delta) return;
@@ -458,5 +456,3 @@ function mapMailFolderTreeUnread(nodes: MailFolderNode[], folderId: string, upda
     };
   });
 }
-
-

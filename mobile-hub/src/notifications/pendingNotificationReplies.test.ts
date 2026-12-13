@@ -29,6 +29,14 @@ function networkError() {
 }
 
 describe('pending notification replies', () => {
+  it('keeps an interrupted quick reply for retry with its original client id', async () => {
+    await queuePendingChatReply(item());
+    jest.mocked(chatApi.sendTextMessage).mockRejectedValueOnce({ code: 'ERR_CANCELED', isAxiosError: true });
+    await expect(drainPendingChatReplies(7)).resolves.toMatchObject({ remaining: 1, discarded: [] });
+    await expect(drainPendingChatReplies(7)).resolves.toMatchObject({ remaining: 0, sent: [expect.objectContaining({ id: item().id })] });
+    expect(chatApi.sendTextMessage).toHaveBeenLastCalledWith(item().conversationId, item().body, expect.objectContaining({ clientMessageId: item().id }));
+  });
+
   it('preserves concurrent enqueues', async () => {
     await Promise.all([
       queuePendingChatReply({ ...item(), id: 'one' }),

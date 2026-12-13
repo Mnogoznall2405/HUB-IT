@@ -1,6 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useMemo, useState, type ReactNode } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { MailAttachment, MailMessageDetail } from '../../api/mailApi';
 import { getNativeMailAttachmentImageSource, getNativeMailAttachmentVisual } from '../../mail/nativeMailAttachmentVisual';
 import { getVisibleNativeMailAttachments } from '../../mail/nativeMailAttachments';
@@ -9,19 +9,7 @@ import { mailByteLabel, mailDateLabel, mailPreviewSender, mailSubject, nativeMai
 import type { FluentTokens } from '../../theme/fluentTokens';
 import { NativeMailHtmlBody } from './NativeMailHtmlBody';
 
-export function NativeMailMessageCard({
-  message,
-  tokens,
-  compact = false,
-  reader = false,
-  readerAccessory,
-  busyAttachment,
-  ownEmails,
-  onOpenAttachment,
-  onShareAttachment,
-  onPreviewAttachment,
-  onSaveAllAttachments,
-}: {
+type MailCardProps = {
   message: MailMessageDetail;
   tokens: FluentTokens;
   /** Адреса собственных ящиков пользователя — для «Кому: мне» в шапке читателя. */
@@ -30,12 +18,34 @@ export function NativeMailMessageCard({
   reader?: boolean;
   readerAccessory?: ReactNode;
   busyAttachment?: string;
+  offline?: boolean;
   onOpenAttachment?: (attachment: MailAttachment) => void;
   onShareAttachment?: (attachment: MailAttachment) => void;
   onPreviewAttachment?: (attachment: MailAttachment) => void;
   onSaveAllAttachments?: (attachments: MailAttachment[]) => void;
-}) {
+};
+
+export function NativeMailMessageCard(props: MailCardProps) {
+  return <MailCardContent key={JSON.stringify([props.message.mailbox_id, props.message.id])} {...props} />;
+}
+
+function MailCardContent({
+  message,
+  tokens,
+  compact = false,
+  reader = false,
+  readerAccessory,
+  busyAttachment,
+  offline = false,
+  ownEmails,
+  onOpenAttachment,
+  onShareAttachment,
+  onPreviewAttachment,
+  onSaveAllAttachments,
+}: MailCardProps) {
   const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const { width, fontScale } = useWindowDimensions();
+  const narrow = width / fontScale < 360;
   const ownFolder = ['sent', 'drafts'].includes(String(message.folder || '').trim().toLowerCase());
   const recipientGroups = useMemo(() => [
     { label: 'Кому', values: mergeRecipientLabels(message.to_people, message.to) },
@@ -64,16 +74,17 @@ export function NativeMailMessageCard({
         : [styles.card, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}
     >
       <View style={[styles.header, showFlatReader ? styles.readerHeader : null]}>
-        <View style={[styles.avatar, showFlatReader ? styles.readerAvatar : null, { backgroundColor: message.is_read === false ? tokens.primary : tokens.panelInset }]}>
-          <Text style={[styles.avatarText, showFlatReader ? styles.readerAvatarText : null, { color: message.is_read === false ? '#fff' : tokens.textSecondary }]}>
+        <View style={[styles.avatar, showFlatReader ? (narrow ? styles.readerAvatarCompact : styles.readerAvatar) : null, { backgroundColor: message.is_read === false ? tokens.primary : tokens.panelInset }]}>
+          <Text maxFontSizeMultiplier={1.15} style={[styles.avatarText, showFlatReader && !narrow ? styles.readerAvatarText : null, { color: message.is_read === false ? '#fff' : tokens.textSecondary }]}>
             {sender.slice(0, 1).toUpperCase() || 'П'}
           </Text>
         </View>
         <View style={styles.headerBody}>
           <View style={styles.senderRow}>
-            <Text numberOfLines={1} style={[styles.sender, showFlatReader ? styles.readerSender : null, { color: tokens.textPrimary }]}>{sender}</Text>
-            {!showFlatReader ? <Text style={[styles.date, { color: tokens.textTertiary }]}>{mailDateLabel(message.received_at)}</Text> : null}
+            <Text numberOfLines={2} style={[styles.sender, showFlatReader ? styles.readerSender : null, { color: tokens.textPrimary }]}>{sender}</Text>
+            {!showFlatReader && !narrow ? <Text style={[styles.date, { color: tokens.textTertiary }]}>{mailDateLabel(message.received_at)}</Text> : null}
           </View>
+          {!showFlatReader && narrow ? <Text style={[styles.date, { color: tokens.textTertiary }]}>{mailDateLabel(message.received_at)}</Text> : null}
           {!showFlatReader && senderEmail && senderEmail.toLocaleLowerCase() !== sender.toLocaleLowerCase() ? (
             <Text numberOfLines={1} style={[styles.senderEmail, { color: tokens.textSecondary }]}>{senderEmail}</Text>
           ) : null}
@@ -86,33 +97,27 @@ export function NativeMailMessageCard({
             style={[styles.recipientSummary, showFlatReader ? styles.readerRecipientSummary : null]}
           >
             {showFlatReader ? (
-              <>
-                <Text numberOfLines={1} style={[styles.readerDate, { color: tokens.textSecondary }]}>{mailReaderDateLabel(message.received_at)}</Text>
+              <View style={styles.recipientSummaryBody}>
+                <Text style={[styles.readerDate, { color: tokens.textSecondary }]}>{mailReaderDateLabel(message.received_at)}</Text>
                 {toSummary.text ? (
-                  <>
-                    <Text accessibilityElementsHidden style={[styles.readerMetaDot, { color: tokens.textTertiary }]}>•</Text>
-                    <Text
-                      numberOfLines={1}
-                      testID="native-mail-recipient-summary"
-                      style={[styles.readerParticipantCount, { color: tokens.textSecondary }]}
-                    >
-                      Кому: {toSummary.text}
-                    </Text>
-                  </>
+                  <Text
+                    numberOfLines={2}
+                    testID="native-mail-recipient-summary"
+                    style={[styles.readerParticipantCount, { color: tokens.textSecondary }]}
+                  >
+                    Кому: {toSummary.text}
+                  </Text>
                 ) : null}
                 {ccSummary.text ? (
-                  <>
-                    <Text accessibilityElementsHidden style={[styles.readerMetaDot, { color: tokens.textTertiary }]}>•</Text>
-                    <Text
-                      numberOfLines={1}
-                      testID="native-mail-cc-summary"
-                      style={[styles.readerParticipantCount, { color: tokens.textSecondary }]}
-                    >
-                      Копия: {ccSummary.text}
-                    </Text>
-                  </>
+                  <Text
+                    numberOfLines={2}
+                    testID="native-mail-cc-summary"
+                    style={[styles.readerParticipantCount, { color: tokens.textSecondary }]}
+                  >
+                    Копия: {ccSummary.text}
+                  </Text>
                 ) : null}
-              </>
+              </View>
             ) : (
               <View style={styles.recipientSummaryBody}>
                 <Text numberOfLines={1} style={[styles.recipients, { color: tokens.textSecondary }]}> 
@@ -148,6 +153,7 @@ export function NativeMailMessageCard({
         attachments={attachments}
         tokens={tokens}
         busyAttachment={busyAttachment}
+        offline={offline}
         onOpenAttachment={onOpenAttachment}
         onShareAttachment={onShareAttachment}
         onPreviewAttachment={onPreviewAttachment}
@@ -177,6 +183,7 @@ function NativeMailAttachmentSection({
   attachments,
   tokens,
   busyAttachment,
+  offline = false,
   onOpenAttachment,
   onShareAttachment,
   onPreviewAttachment,
@@ -185,6 +192,7 @@ function NativeMailAttachmentSection({
   attachments: MailAttachment[];
   tokens: FluentTokens;
   busyAttachment?: string;
+  offline?: boolean;
   onOpenAttachment?: (attachment: MailAttachment) => void;
   onShareAttachment?: (attachment: MailAttachment) => void;
   onPreviewAttachment?: (attachment: MailAttachment) => void;
@@ -193,6 +201,9 @@ function NativeMailAttachmentSection({
   if (!attachments.length) return null;
   const downloadable = attachments.filter((attachment) => attachment.downloadable !== false);
   const savingAll = busyAttachment === '__all__';
+  const locked = Boolean(busyAttachment);
+  const saveAllDisabled = locked || offline || !downloadable.length;
+  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   return (
     <View testID="native-mail-attachments" style={styles.attachments}>
       <View style={styles.attachmentsHeader}>
@@ -202,33 +213,39 @@ function NativeMailAttachmentSection({
             testID="native-mail-save-all-attachments"
             accessibilityRole="button"
             accessibilityLabel="Сохранить все вложения"
-            accessibilityState={{ disabled: savingAll || !downloadable.length, busy: savingAll }}
-            disabled={savingAll || !downloadable.length}
+            accessibilityState={{ disabled: saveAllDisabled, busy: savingAll }}
+            disabled={saveAllDisabled}
             onPress={() => onSaveAllAttachments(downloadable)}
-            style={({ pressed }) => [styles.saveAllAction, pressed ? styles.pressed : null, savingAll || !downloadable.length ? styles.disabled : null]}
+            style={({ pressed }) => [styles.saveAllAction, pressed ? styles.pressed : null, saveAllDisabled ? styles.disabled : null]}
           >
-            <MaterialCommunityIcons name={savingAll ? 'progress-download' : 'download-multiple'} size={19} color={tokens.primary} />
-            <Text style={[styles.saveAllText, { color: tokens.primary }]}>{savingAll ? 'Сохраняю…' : 'Сохранить все'}</Text>
+            <MaterialCommunityIcons name={savingAll ? 'progress-download' : 'download-multiple'} size={19} color={accent} />
+            <Text style={[styles.saveAllText, { color: accent }]}>{savingAll ? 'Сохраняю…' : 'Сохранить все'}</Text>
           </Pressable>
         ) : null}
       </View>
+      {offline ? <Text accessibilityLiveRegion="polite" style={[styles.offlineAttachments, { color: tokens.textSecondary }]}>Без сети доступны только сохранённые файлы.</Text> : null}
       {attachments.map((attachment, index) => {
         const ref = String(attachment.download_token || attachment.id || index);
-        const busy = savingAll || busyAttachment === ref;
+        const unavailable = attachment.downloadable === false;
+        const busy = savingAll || busyAttachment === String(attachment.download_token || attachment.id || 'file');
+        const disabled = locked || unavailable;
         const visual = getNativeMailAttachmentVisual(attachment);
         const imageSource = getNativeMailAttachmentImageSource(attachment);
         const sizeLabel = mailByteLabel(attachment.size);
+        const openDisabled = disabled || !onOpenAttachment;
+        const previewDisabled = disabled || offline || !onPreviewAttachment;
+        const shareDisabled = disabled || !onShareAttachment;
         return (
           <View key={ref} testID={`native-mail-attachment-${index}`} style={[styles.attachmentCard, { borderColor: tokens.borderSoft, backgroundColor: tokens.panelMuted }]}>
             {imageSource ? (
               <Pressable
                 testID={`native-mail-attachment-image-${index}`}
                 onPress={() => onOpenAttachment?.(attachment)}
-                disabled={busy || attachment.downloadable === false}
+                disabled={openDisabled}
                 accessibilityRole="imagebutton"
                 accessibilityLabel={`Просмотреть изображение ${attachment.name || 'без названия'}`}
-                accessibilityState={{ disabled: busy || attachment.downloadable === false, busy }}
-                style={({ pressed }) => [styles.imagePreviewButton, pressed ? styles.pressed : null]}
+                accessibilityState={{ disabled: openDisabled, busy }}
+                style={({ pressed }) => [styles.imagePreviewButton, pressed ? styles.pressed : null, openDisabled ? styles.disabled : null]}
               >
                 <Image source={{ uri: imageSource }} resizeMode="contain" style={[styles.imagePreview, { backgroundColor: tokens.panelSolid }]} />
               </Pressable>
@@ -239,42 +256,45 @@ function NativeMailAttachmentSection({
               </View>
               <View style={styles.attachmentText}>
                 <Text numberOfLines={2} style={[styles.attachmentName, { color: tokens.textPrimary }]}>{attachment.name || 'Вложение'}</Text>
-                <Text style={[styles.attachmentSize, { color: tokens.textTertiary }]}>{sizeLabel ? `${visual.label} · ${sizeLabel}` : visual.label}</Text>
+                <Text style={[styles.attachmentSize, { color: unavailable ? tokens.error : tokens.textTertiary }]}>{unavailable ? 'Недоступно для скачивания' : busy ? 'Обработка…' : sizeLabel ? `${visual.label} · ${sizeLabel}` : visual.label}</Text>
               </View>
             </View>
             <View style={styles.attachmentActions}>
               <Pressable
                 onPress={() => onOpenAttachment?.(attachment)}
-                disabled={busy || attachment.downloadable === false}
+                disabled={openDisabled}
                 accessibilityRole="button"
                 accessibilityLabel={`Открыть ${visual.label.toLocaleLowerCase()} ${attachment.name || ''}`.trim()}
-                accessibilityState={{ disabled: busy || attachment.downloadable === false, busy }}
-                style={({ pressed }) => [styles.attachmentAction, pressed ? styles.pressed : null]}
+                accessibilityState={{ disabled: openDisabled, busy }}
+                style={({ pressed }) => [styles.openAttachmentAction, { backgroundColor: tokens.accentSoft }, pressed ? styles.pressed : null, openDisabled ? styles.disabled : null]}
               >
-                <MaterialCommunityIcons name={busy ? 'progress-download' : 'open-in-new'} size={20} color={tokens.primary} />
+                <MaterialCommunityIcons name={busy ? 'progress-download' : 'open-in-new'} size={18} color={accent} />
+                <Text style={[styles.openAttachmentText, { color: accent }]}>Открыть</Text>
               </Pressable>
-              {canPreviewMailAttachment(attachment) && onPreviewAttachment ? (
+              <View style={styles.secondaryAttachmentActions}>
+                {canPreviewMailAttachment(attachment) && onPreviewAttachment ? (
+                  <Pressable
+                    onPress={() => onPreviewAttachment(attachment)}
+                    disabled={previewDisabled}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Открыть PDF-предпросмотр ${attachment.name}`}
+                    accessibilityState={{ disabled: previewDisabled, busy }}
+                    style={({ pressed }) => [styles.attachmentAction, pressed ? styles.pressed : null, previewDisabled ? styles.disabled : null]}
+                  >
+                    <MaterialCommunityIcons name="file-eye-outline" size={20} color={accent} />
+                  </Pressable>
+                ) : null}
                 <Pressable
-                  onPress={() => onPreviewAttachment(attachment)}
-                  disabled={busy || attachment.downloadable === false}
+                  onPress={() => onShareAttachment?.(attachment)}
+                  disabled={shareDisabled}
                   accessibilityRole="button"
-                  accessibilityLabel={`Открыть PDF-предпросмотр ${attachment.name}`}
-                  accessibilityState={{ disabled: busy || attachment.downloadable === false, busy }}
-                  style={({ pressed }) => [styles.attachmentAction, pressed ? styles.pressed : null]}
+                  accessibilityLabel={`Поделиться ${attachment.name}`}
+                  accessibilityState={{ disabled: shareDisabled, busy }}
+                  style={({ pressed }) => [styles.attachmentAction, pressed ? styles.pressed : null, shareDisabled ? styles.disabled : null]}
                 >
-                  <MaterialCommunityIcons name="file-eye-outline" size={20} color={tokens.primary} />
+                  <MaterialCommunityIcons name="share-variant-outline" size={20} color={accent} />
                 </Pressable>
-              ) : null}
-              <Pressable
-                onPress={() => onShareAttachment?.(attachment)}
-                disabled={busy || attachment.downloadable === false}
-                accessibilityRole="button"
-                accessibilityLabel={`Поделиться ${attachment.name}`}
-                accessibilityState={{ disabled: busy || attachment.downloadable === false, busy }}
-                style={({ pressed }) => [styles.attachmentAction, pressed ? styles.pressed : null]}
-              >
-                <MaterialCommunityIcons name="share-variant-outline" size={20} color={tokens.primary} />
-              </Pressable>
+              </View>
             </View>
           </View>
         );
@@ -290,6 +310,7 @@ const styles = StyleSheet.create({
   readerHeader: { gap: 14, alignItems: 'center' },
   avatar: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   readerAvatar: { width: 54, height: 54, borderRadius: 27 },
+  readerAvatarCompact: { width: 44, height: 44, borderRadius: 22 },
   avatarText: { fontSize: 16, fontWeight: '900' },
   readerAvatarText: { fontSize: 22 },
   headerBody: { flex: 1, minWidth: 0 },
@@ -302,9 +323,9 @@ const styles = StyleSheet.create({
   recipientSummaryBody: { flex: 1, minWidth: 0 },
   readerRecipientSummary: { alignSelf: 'stretch', flexWrap: 'wrap', gap: 5, marginTop: 1, paddingRight: 6 },
   recipients: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 17 },
-  readerDate: { maxWidth: 190, fontSize: 15, lineHeight: 21 },
+  readerDate: { fontSize: 13, lineHeight: 18 },
   readerMetaDot: { fontSize: 13 },
-  readerParticipantCount: { fontSize: 15, lineHeight: 21 },
+  readerParticipantCount: { fontSize: 14, lineHeight: 19 },
   recipientDetails: { marginTop: 10, marginLeft: 0, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, gap: 7 },
   readerRecipientDetails: { marginLeft: 0, marginTop: 12 },
   recipientDetailRow: { gap: 2 },
@@ -316,8 +337,8 @@ const styles = StyleSheet.create({
   attachments: { marginTop: 20, gap: 8 },
   attachmentsHeader: { minHeight: 44, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   attachmentsTitle: { fontSize: 13, lineHeight: 18, fontWeight: '800' },
-  saveAllAction: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 8 },
-  saveAllText: { fontSize: 12, lineHeight: 17, fontWeight: '800' },
+  saveAllAction: { minHeight: 44, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 8 },
+  saveAllText: { flexShrink: 1, fontSize: 12, lineHeight: 17, fontWeight: '800' },
   attachmentCard: { overflow: 'hidden', borderWidth: 1, borderRadius: 12 },
   imagePreviewButton: { width: '100%' },
   imagePreview: { width: '100%', height: 190 },
@@ -326,8 +347,12 @@ const styles = StyleSheet.create({
   attachmentText: { flex: 1, minWidth: 0 },
   attachmentName: { fontSize: 13, fontWeight: '800' },
   attachmentSize: { marginTop: 2, fontSize: 11 },
-  attachmentActions: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', paddingHorizontal: 6, gap: 8 },
-  attachmentAction: { width: 44, height: 52, alignItems: 'center', justifyContent: 'center' },
+  offlineAttachments: { fontSize: 13, lineHeight: 18 },
+  attachmentActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', paddingHorizontal: 6, paddingTop: 4, paddingBottom: 6, gap: 8 },
+  openAttachmentAction: { minWidth: 44, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, borderRadius: 10, paddingHorizontal: 10 },
+  openAttachmentText: { flexShrink: 1, fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  secondaryAttachmentActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8 },
+  attachmentAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   pressed: { transform: [{ scale: 0.96 }], opacity: 0.84 },
   disabled: { opacity: 0.48 },
 });

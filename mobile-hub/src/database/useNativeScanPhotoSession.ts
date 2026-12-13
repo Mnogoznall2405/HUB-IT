@@ -1,31 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState } from 'react-native';
 import type { EquipmentPhotoFile, EquipmentRecord } from '../api/databaseApi';
 import type { InventoryQrPayload } from './nativeDatabaseModel';
-import { logChatDevice } from '../diagnostics/chatDeviceLog';
-import { loadPendingPhotos, persistPendingPhoto, removePendingPhoto } from './pendingPhotoStore';
+import { matchesEquipmentRecord } from './nativeDatabaseSnapshot';
+import {
+  equipmentPhotoTargetKey,
+  normalizeEquipmentInvNo,
+  useEquipmentPhotoQueue,
+} from './EquipmentPhotoQueue';
 
 export type ScanPhotoTarget = {
   invNo: string;
   databaseId: string;
   itemId: number;
   title: string;
-};
-
-export type ScanPhotoJobStatus = 'queued' | 'uploading' | 'failed';
-
-export type ScanPhotoJob = {
-  id: number;
-  invNo: string;
-  itemId: number;
-  databaseId: string;
-  file: EquipmentPhotoFile;
-  status: ScanPhotoJobStatus;
-  error: string;
-  /** Сервер отказал по существу (4xx): повтор без правки ничего не изменит. */
-  permanent?: boolean;
-  /** Запись в дисковой очереди: снимок переживёт закрытие приложения. */
-  pendingId?: string;
+  /** Отложенное связывание: строка офлайн-каталога без id — itemId выясняется при первой сети. */
+  serialNo?: string;
+  resolveOnReconnect?: boolean;
 };
 
 export type ScanPhotoSelectResult =
@@ -38,242 +28,138 @@ export type ScanPhotoSelectResult =
   | { kind: 'error' }
   | { kind: 'cancelled' };
 
-const normalizeInvNo = (value: string) => String(value || '').trim().toLocaleUpperCase('ru-RU');
-
-// Быстрые фото по QR: сканируем технику, снимаем серию кадров, каждый кадр уходит
-// на сервер фоном (по одному — FILE_NO на сервере берётся как MAX+1), сканируем
-// следующую технику. Очередь переживает смену цели и закрытие сканера.
+// Быстрые фото по QR: сканируем технику, снимаем серию кадров. Сами снимки
+// хранит и отправляет корневая очередь EquipmentPhotoQueue — закрытие сканера
+// или перезапуск приложения их не теряет. Этот хук держит только выбор цели.
 export function useNativeScanPhotoSession({
   databaseId,
-  userId,
   offlineMode,
   resolveEquipment,
-  uploadPhoto,
 }: {
   databaseId: string;
-  userId: number;
   offlineMode: boolean;
   resolveEquipment: (invNo: string, databaseId: string) => Promise<EquipmentRecord | null>;
-  uploadPhoto: (itemId: number, file: EquipmentPhotoFile, databaseId?: string) => Promise<unknown>;
 }) {
+  const queue = useEquipmentPhotoQueue();
   const [active, setActive] = useState(false);
   const [target, setTarget] = useState<ScanPhotoTarget | null>(null);
-  const [jobs, setJobs] = useState<ScanPhotoJob[]>([]);
-  const [doneByInvNo, setDoneByInvNo] = useState<Record<string, number>>({});
 
-  const jobsRef = useRef<ScanPhotoJob[]>([]);
   const targetRef = useRef<ScanPhotoTarget | null>(null);
-  const pumpingRef = useRef(false);
-  const idRef = useRef(0);
   const selectTokenRef = useRef(0);
   const mountedRef = useRef(true);
   const resolveRef = useRef(resolveEquipment);
-  const uploadRef = useRef(uploadPhoto);
-  const persistRef = useRef<Map<string, Promise<unknown>>>(new Map());
 
   useEffect(() => { resolveRef.current = resolveEquipment; }, [resolveEquipment]);
-  useEffect(() => { uploadRef.current = uploadPhoto; }, [uploadPhoto]);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
 
-  const commitJobs = useCallback((next: ScanPhotoJob[]) => {
-    jobsRef.current = next;
-    if (mountedRef.current) setJobs(next);
-  }, []);
-
-  // Снимок дошёл до сервера (или отброшен): копию на диске можно удалить.
-  const forgetPending = useCallback((pendingId?: string) => {
-    if (!pendingId) return;
-    const writing = persistRef.current.get(pendingId) || Promise.resolve();
-    persistRef.current.delete(pendingId);
-    void writing.then(() => removePendingPhoto(pendingId));
-  }, []);
-
-  const pump = useCallback(async () => {
-    if (pumpingRef.current) return;
-    pumpingRef.current = true;
-    try {
-      for (;;) {
-        const job = jobsRef.current.find((entry) => entry.status === 'queued');
-        if (!job) return;
-        commitJobs(jobsRef.current.map((entry) => (entry.id === job.id ? { ...entry, status: 'uploading' } : entry)));
-        const startedAt = Date.now();
-        try {
-          await uploadRef.current(job.itemId, job.file, job.databaseId || undefined);
-          logChatDevice('photo_upload_ok', { ms: Date.now() - startedAt });
-          commitJobs(jobsRef.current.filter((entry) => entry.id !== job.id));
-          forgetPending(job.pendingId);
-          if (mountedRef.current) {
-            const key = normalizeInvNo(job.invNo);
-            setDoneByInvNo((current) => ({ ...current, [key]: (current[key] || 0) + 1 }));
-          }
-        } catch (cause) {
-          const message = cause instanceof Error && cause.message ? cause.message : 'Не удалось загрузить фото';
-          const status = Number((cause as { response?: { status?: unknown } })?.response?.status || 0);
-          const code = String((cause as { code?: unknown })?.code || 'none').replace(/[^a-zA-Z0-9_.:+-]/g, '').slice(0, 32);
-          logChatDevice('photo_upload_fail', { ms: Date.now() - startedAt, http: status, code: code || 'none' });
-          const permanent = status >= 400 && status < 500 && ![408, 409, 429].includes(status);
-          commitJobs(jobsRef.current.map((entry) => (
-            entry.id === job.id ? { ...entry, status: 'failed', error: message, permanent } : entry
-          )));
-        }
-      }
-    } finally {
-      pumpingRef.current = false;
-    }
-  }, [commitJobs, forgetPending]);
-
   const start = useCallback(() => { setActive(true); }, []);
 
-  // Выход из режима: цель сбрасывается, фото в очереди дозагружаются.
+  // Выход из режима: сбрасывается только выбор цели. Снимки в очереди — включая
+  // неудавшиеся — продолжают ждать сети: закрытие сканера ничего не отбрасывает.
   const stop = useCallback(() => {
     selectTokenRef.current += 1;
     targetRef.current = null;
     setActive(false);
     setTarget(null);
-    setDoneByInvNo({});
+  }, []);
+
+  const clearTarget = useCallback(() => {
+    selectTokenRef.current += 1;
+    targetRef.current = null;
+    setTarget(null);
   }, []);
 
   const selectTarget = useCallback(async (payload: InventoryQrPayload): Promise<ScanPhotoSelectResult> => {
-    if (payload.kind === 'consumable') return { kind: 'consumable' };
+    if (payload.kind === 'consumable') {
+      // Расходник — не цель для фото: прежняя цель не должна остаться под затвором.
+      clearTarget();
+      return { kind: 'consumable' };
+    }
     const invNo = payload.inventoryNumber.trim();
-    if (!invNo) return { kind: 'invalid' };
-    if (offlineMode) return { kind: 'offline' };
+    if (!invNo) {
+      clearTarget();
+      return { kind: 'invalid' };
+    }
     const targetDatabaseId = String(payload.databaseId || databaseId || '').trim();
     const current = targetRef.current;
-    if (current && normalizeInvNo(current.invNo) === normalizeInvNo(invNo) && current.databaseId === targetDatabaseId) {
+    if (current && normalizeEquipmentInvNo(current.invNo) === normalizeEquipmentInvNo(invNo) && current.databaseId === targetDatabaseId) {
       return { kind: 'same', target: current };
     }
+    // Цель меняется: старую снимаем ДО ожидания разрешения — затвор в этот момент
+    // не должен привязывать кадр к прежней технике.
+    targetRef.current = null;
+    setTarget(null);
     const token = ++selectTokenRef.current;
     let equipment: EquipmentRecord | null;
     try {
       equipment = await resolveRef.current(invNo, targetDatabaseId);
     } catch {
-      return { kind: token === selectTokenRef.current ? 'error' : 'cancelled' };
+      if (token !== selectTokenRef.current) return { kind: 'cancelled' };
+      clearTarget();
+      return { kind: 'error' };
     }
     // Пока шёл запрос, отсканировали другую технику или вышли из режима.
     if (token !== selectTokenRef.current || !mountedRef.current) return { kind: 'cancelled' };
-    const itemId = Number(equipment?.id);
-    if (!equipment || !Number.isFinite(itemId) || itemId <= 0) return { kind: 'missing', invNo };
+    // Строго та база и тот инвентарный номер: «похожая» техника из другой базы —
+    // не цель для фото. Любой промах снимает прежнюю цель, чтобы затвор не снимал в никуда.
+    if (!targetDatabaseId || !matchesEquipmentRecord(equipment ?? undefined, targetDatabaseId, invNo)) {
+      clearTarget();
+      return { kind: 'missing', invNo };
+    }
+    const itemId = Number(equipment!.id);
+    const validId = Number.isSafeInteger(itemId) && itemId > 0;
+    let deferred = false;
+    if (!validId) {
+      // Офлайн-каталог не хранит id: разрешаем снимок с отложенным связыванием —
+      // настоящий itemId очередь выяснит при первой сети. Онлайн id обязателен.
+      if (!offlineMode) {
+        clearTarget();
+        return { kind: 'missing', invNo };
+      }
+      deferred = true;
+    }
     const next: ScanPhotoTarget = {
-      invNo: equipment.inv_no || invNo,
+      invNo: equipment!.inv_no || invNo,
       databaseId: targetDatabaseId,
-      itemId,
-      title: [equipment.type_name, equipment.model_name].filter(Boolean).join(' · ') || equipment.inv_no || invNo,
+      itemId: deferred ? 0 : itemId,
+      title: [equipment!.type_name, equipment!.model_name].filter(Boolean).join(' · ') || equipment!.inv_no || invNo,
+      serialNo: deferred ? String(equipment!.serial_no || '') : undefined,
+      resolveOnReconnect: deferred || undefined,
     };
     targetRef.current = next;
     setTarget(next);
     return { kind: 'selected', target: next };
-  }, [databaseId, offlineMode]);
+  }, [clearTarget, databaseId, offlineMode]);
 
   // forTarget — цель на момент нажатия затвора: пока кадр сохранялся, могли
   // отсканировать другую технику. false — снимать некуда (цель не выбрана).
   const enqueue = useCallback((file: EquipmentPhotoFile, forTarget?: ScanPhotoTarget | null): boolean => {
     const current = forTarget || targetRef.current;
-    if (!current) return false;
-    idRef.current += 1;
-    const pendingId = `ph-${Date.now().toString(36)}-${idRef.current}-${Math.random().toString(36).slice(2, 8)}`;
-    persistRef.current.set(pendingId, persistPendingPhoto({
-      id: pendingId,
-      userId,
-      itemId: current.itemId,
-      databaseId: current.databaseId,
-      invNo: current.invNo,
-      file,
-    }));
-    commitJobs([
-      ...jobsRef.current,
-      {
-        id: idRef.current,
-        invNo: current.invNo,
-        itemId: current.itemId,
-        databaseId: current.databaseId,
-        // Ключ тот же, что у копии на диске: после перезапуска повтор не создаст второе фото.
-        file: { ...file, uploadKey: pendingId },
-        status: 'queued',
-        error: '',
-        pendingId,
-      },
-    ]);
-    void pump();
-    return true;
-  }, [commitJobs, pump, userId]);
+    if (!current || !queue) return false;
+    return queue.enqueue(file, current);
+  }, [queue]);
 
-  // После перезапуска приложения догружаем снимки, которые не успели уйти.
-  useEffect(() => {
-    let cancelled = false;
-    if (!(userId > 0)) return undefined;
-    void loadPendingPhotos(userId).then((entries) => {
-      if (cancelled || !mountedRef.current || !entries.length) return;
-      const known = new Set(jobsRef.current.map((job) => job.pendingId));
-      const restored = entries.filter((entry) => !known.has(entry.id)).map((entry): ScanPhotoJob => {
-        idRef.current += 1;
-        return {
-          id: idRef.current,
-          invNo: entry.invNo,
-          itemId: entry.itemId,
-          databaseId: entry.databaseId,
-          file: { ...entry.file, uploadKey: entry.id },
-          status: 'queued',
-          error: '',
-          pendingId: entry.id,
-        };
-      });
-      if (!restored.length) return;
-      commitJobs([...jobsRef.current, ...restored]);
-      void pump();
-    });
-    return () => { cancelled = true; };
-  }, [commitJobs, pump, userId]);
+  const retryFailed = useCallback((forTarget?: ScanPhotoTarget | null) => {
+    const current = forTarget || targetRef.current;
+    if (!current || !queue) return;
+    queue.retryFailed(current);
+  }, [queue]);
 
-  const retryFailed = useCallback(() => {
-    if (!jobsRef.current.some((entry) => entry.status === 'failed')) return;
-    commitJobs(jobsRef.current.map((entry) => (
-      entry.status === 'failed' ? { ...entry, status: 'queued', error: '', permanent: false } : entry
-    )));
-    void pump();
-  }, [commitJobs, pump]);
+  const discardFailed = useCallback((forTarget?: ScanPhotoTarget | null) => {
+    const current = forTarget || targetRef.current;
+    if (!current || !queue) return;
+    queue.discardFailed(current);
+  }, [queue]);
 
-  // Автоповтор: только то, что упало из-за связи. Отказ сервера (4xx) повторять без
-  // участия человека бессмысленно — такие снимки ждут кнопки «Повторить».
-  const retryRecoverable = useCallback((reason: string) => {
-    const recoverable = jobsRef.current.filter((entry) => entry.status === 'failed' && !entry.permanent);
-    if (!recoverable.length) return;
-    logChatDevice('photo_auto_retry', { n: recoverable.length, why: reason });
-    commitJobs(jobsRef.current.map((entry) => (
-      entry.status === 'failed' && !entry.permanent ? { ...entry, status: 'queued', error: '' } : entry
-    )));
-    void pump();
-  }, [commitJobs, pump]);
-
-  // Связь вернулась: снимки, упавшие из-за обрыва, уходят сами, без кнопки «Повторить».
-  const wasOfflineRef = useRef(offlineMode);
-  const offlineModeRef = useRef(offlineMode);
-  offlineModeRef.current = offlineMode;
-  useEffect(() => {
-    const wasOffline = wasOfflineRef.current;
-    wasOfflineRef.current = offlineMode;
-    if (!wasOffline || offlineMode) return;
-    retryRecoverable('online');
-  }, [offlineMode, retryRecoverable]);
-
-  // Возврат в приложение: упавшее на зависшем соединении (офлайн не включался) тоже уходит.
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active' && !offlineModeRef.current) retryRecoverable('foreground');
-    });
-    return () => subscription.remove();
-  }, [retryRecoverable]);
-
-  const discardFailed = useCallback(() => {
-    jobsRef.current.filter((entry) => entry.status === 'failed').forEach((entry) => forgetPending(entry.pendingId));
-    commitJobs(jobsRef.current.filter((entry) => entry.status !== 'failed'));
-  }, [commitJobs, forgetPending]);
-
-  const targetKey = target ? normalizeInvNo(target.invNo) : '';
-  const forTarget = jobs.filter((job) => normalizeInvNo(job.invNo) === targetKey);
+  const targetKey = target ? equipmentPhotoTargetKey(target.databaseId, target.invNo) : '';
+  const allJobs = queue?.jobs || [];
+  const forTargetJobs = targetKey
+    ? allJobs.filter((job) => equipmentPhotoTargetKey(job.databaseId, job.invNo) === targetKey)
+    : [];
+  const doneByTarget = queue?.doneByTarget || {};
 
   return {
     active,
@@ -284,13 +170,17 @@ export function useNativeScanPhotoSession({
     enqueue,
     retryFailed,
     discardFailed,
+    queueAvailable: Boolean(queue),
     // По выбранной технике — для панели.
-    uploadedCount: targetKey ? (doneByInvNo[targetKey] || 0) : 0,
-    pendingCount: forTarget.filter((job) => job.status !== 'failed').length,
-    failedCount: forTarget.filter((job) => job.status === 'failed').length,
+    uploadedCount: targetKey ? (doneByTarget[targetKey] || 0) : 0,
+    pendingCount: forTargetJobs.filter((job) => job.status !== 'failed').length,
+    savingCount: forTargetJobs.filter((job) => job.status === 'saving').length,
+    failedCount: forTargetJobs.filter((job) => job.status === 'failed').length,
+    diskErrorCount: forTargetJobs.filter((job) => job.status === 'failed' && job.diskError).length,
+    lastError: forTargetJobs.find((job) => job.status === 'failed')?.error || '',
     // По всей очереди — чтобы не потерять фото при закрытии сканера.
-    totalPending: jobs.filter((job) => job.status !== 'failed').length,
-    totalFailed: jobs.filter((job) => job.status === 'failed').length,
-    totalUploaded: Object.values(doneByInvNo).reduce((sum, value) => sum + value, 0),
+    totalPending: allJobs.filter((job) => job.status !== 'failed').length,
+    totalFailed: allJobs.filter((job) => job.status === 'failed').length,
+    totalUploaded: Object.values(doneByTarget).reduce((sum, value) => sum + value, 0),
   };
 }

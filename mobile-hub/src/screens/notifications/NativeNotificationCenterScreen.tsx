@@ -29,6 +29,7 @@ import {
 } from '../../notifications/notificationCenter';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { hubRealtimeSocket } from '../../realtime/hubRealtimeSocket';
+import { useFocusedRealtimeRefresh } from '../../realtime/useFocusedRealtimeRefresh';
 import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
@@ -244,27 +245,16 @@ function NotificationCenterContent() {
     return () => { loadGeneration.current += 1; };
   }, [load]));
 
-  useEffect(() => {
-    if (!canReadHub || offlineMode) return undefined;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const refresh = () => {
-      if (timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        void load(false, true);
-      }, 100);
-    };
-    const releases = [
-      hubRealtimeSocket.on('hub.realtime.connected', refresh),
+  useFocusedRealtimeRefresh({
+    enabled: canReadHub && !offlineMode,
+    loadsOnFocus: true,
+    refresh: () => { void load(false, true); },
+    subscribe: useCallback((refresh: () => void) => [
       hubRealtimeSocket.on('hub.notification.created', refresh),
       hubRealtimeSocket.onTaskChanged(refresh),
       hubRealtimeSocket.onMailChanged(refresh),
-    ];
-    return () => {
-      if (timer) clearTimeout(timer);
-      releases.forEach((release) => release());
-    };
-  }, [canReadHub, load, offlineMode]);
+    ], []),
+  });
 
   const items = useMemo(
     () => buildNotificationCenterItems(hubItems, mailItems).filter((item) => item.unread),

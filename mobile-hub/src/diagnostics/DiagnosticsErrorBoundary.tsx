@@ -1,5 +1,5 @@
 import { useSegments } from 'expo-router';
-import React, { useEffect } from 'react';
+import React, { useEffect, useLayoutEffect } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { HubButton } from '../components/ui/HubButton';
 import { officeTokens } from '../theme/officeTokens';
@@ -8,7 +8,7 @@ import { makeSnapshotDiagnostic } from './snapshotDiagnostic';
 import { setUiArea } from './uiTiming';
 import { useUiKeyTiming } from './uiOpenTiming';
 import { noteStartupReady } from './perfProbes';
-import { beginScreenLoadTrace } from './screenSettle';
+import { beginScreenLoadTrace, resetScreenLoadTrace } from './screenSettle';
 
 type State = { failed: boolean };
 
@@ -87,7 +87,11 @@ export function DiagnosticsErrorBoundary({ children }: React.PropsWithChildren) 
   const segments = useSegments();
   const { scope, stage } = renderFailureLocation(segments);
   const area = scope === 'chat' && stage === 'render-thread' ? 'chat-thread' : scope;
-  useEffect(() => { setUiArea(area); beginScreenLoadTrace(area); }, [area]);
+  useLayoutEffect(() => {
+    setUiArea(area);
+    beginScreenLoadTrace(area);
+    return resetScreenLoadTrace;
+  }, [area, stage]);
   useEffect(() => { noteStartupReady(); }, []);
   // TEMPORARY: time from a route change to the screen being painted.
   const screenKey = `screen:${area}`.slice(0, 32);

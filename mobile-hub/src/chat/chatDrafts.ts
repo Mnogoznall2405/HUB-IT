@@ -15,6 +15,7 @@ const MAX_TEXT_LENGTH = 10_000;
 const MAX_TOTAL_CHARACTERS = 64_000;
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 let generation = 0;
+const pendingCopies = new Map<string, symbol>();
 
 /** A mounted editor must not recreate drafts after explicit logout cleanup. */
 export function createNativeChatDraftWriter(userId: number, conversationId: string) {
@@ -170,6 +171,10 @@ export async function setNativeChatDraft(
   // covers the whole operation: while the metadata commit waits in the queue,
   // an overtaking file-reference check must not reclaim the fresh copies.
   const saveGeneration = generation;
+  const draftKey = `${normalizedUserId}:${normalizedConversationId}`;
+  const copy = context?.files?.length ? Symbol() : null;
+  if (copy) pendingCopies.set(draftKey, copy);
+  else pendingCopies.delete(draftKey);
   let unpinSource = context?.files?.length ? pinNativeChatDraftFiles(context.files) : null;
   let storedFiles: NativePickedFile[] | null = null;
   let unpinCopies: (() => void) | null = null;
@@ -180,7 +185,9 @@ export async function setNativeChatDraft(
     if (saveGeneration !== generation) throw new Error('Сеанс сохранения черновика завершён');
     if (storedFiles) unpinCopies = pinNativeChatDraftFiles(storedFiles);
     const storedContext = storedFiles ? { ...context, files: storedFiles } : context;
-    const committed = await mutateDrafts(async () => {
+    // A slow copy must not join (and coalesce) the queue after a newer edit or clear.
+    const superseded = copy && pendingCopies.get(draftKey) !== copy;
+    const committed = !superseded && await mutateDrafts(async () => {
       if (saveGeneration !== generation) return false;
       const stored = await loadDrafts();
       if (saveGeneration !== generation) return false;
@@ -204,7 +211,7 @@ export async function setNativeChatDraft(
       const removed = candidates.filter((uri) => !retained.has(uri));
       await deleteUnreferencedChatFiles(removed).catch(() => undefined);
       return true;
-    }, { lane: 'draft', coalesceKey: `${normalizedUserId}:${normalizedConversationId}` });
+    }, { lane: 'draft', coalesceKey: draftKey });
     if (committed !== true && storedFiles?.length) {
       // The commit was coalesced by a newer queued draft before it ran — the
       // copies it just made are unreferenced; reclaim them now, not at logout.
@@ -230,6 +237,7 @@ export async function setNativeChatDraft(
     }
     throw error;
   } finally {
+    if (copy && pendingCopies.get(draftKey) === copy) pendingCopies.delete(draftKey);
     unpinCopies?.();
     unpinSource?.();
   }
@@ -241,6 +249,7 @@ export async function clearNativeChatDraft(userId: number, conversationId: strin
 
 export async function clearAllNativeChatDrafts(): Promise<void> {
   generation += 1;
+  pendingCopies.clear();
   return mutateDrafts(async () => {
     await SecureStore.deleteItemAsync(STORAGE_KEY);
     clearNativeChatDraftFiles();

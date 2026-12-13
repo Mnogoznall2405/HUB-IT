@@ -209,7 +209,7 @@ export const ChatBubble = memo(function ChatBubble({
   const lastPhotoId = photoAttachments.length
     ? photoAttachments[photoAttachments.length - 1].id
     : null;
-  const hasText = Boolean(message.body_text) && !structuredCard;
+  const hasText = Boolean(album?.caption || message.body_text) && !structuredCard;
   const markdownBody = Boolean(
     message.body_text && !stickerOnly && !structuredCard && shouldRenderChatMarkdown(message),
   );
@@ -219,12 +219,14 @@ export const ChatBubble = memo(function ChatBubble({
     || hasDocumentAttachments
     || (!isDeleted && extractFirstChatUrl(message.body_text)),
   );
-  const metaMode = resolveChatBubbleMetaMode({
-    hasText,
-    hasPhoto: photoAttachments.length > 0,
-    isStickerOnly: stickerOnly,
-    hasTrailingBlock,
-  });
+  const metaMode = album
+    ? (album.caption ? 'row' : 'overlay')
+    : resolveChatBubbleMetaMode({
+      hasText,
+      hasPhoto: photoAttachments.length > 0,
+      isStickerOnly: stickerOnly,
+      hasTrailingBlock,
+    });
   const bleedMedia = shouldBleedBubbleMedia({
     hasText,
     hasPhoto: photoAttachments.length > 0,
@@ -233,13 +235,21 @@ export const ChatBubble = memo(function ChatBubble({
     hasForwardNote: Boolean(message.forward_preview),
     hasTrailingBlock,
   });
-  const photoWidth = resolveChatPhotoWidth(windowWidth);
+  const contentWidth = Math.max(
+    96,
+    Math.floor((windowWidth - 24) * 0.88)
+      - (showSenderAvatars && !isOwn ? CHAT_SENDER_AVATAR_SIZE + 6 : 0)
+      - (selected ? 30 : 0)
+      - (failed ? 44 : 0)
+      - (bleedMedia ? 4 : 24),
+  );
+  const photoWidth = Math.min(contentWidth, resolveChatPhotoWidth(windowWidth));
   // DEV-MEDIA-2: cap by screen height, not photoWidth/1.35 — portraits were
   // rendered ~114–150×184 dp, far smaller than Telegram's portrait frames.
   const photoMaxHeight = resolveChatPhotoMaxHeight(windowHeight);
   // DEV-MEDIA-1: 2-column mosaic; square cover cells keep the grid uniform.
-  const albumCellSize = Math.round((photoWidth - 4) / 2);
-  const documentWidth = Math.round(Math.max(160, Math.min(280, windowWidth * 0.72)));
+  const albumCellSize = Math.floor((photoWidth - 4) / 2);
+  const documentWidth = Math.min(contentWidth, 280);
   const avatarVisible = shouldShowSenderAvatar({ isOwn, showSenderAvatars, groupPosition });
   const timeLabel = message.created_at
     ? new Date(message.created_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
@@ -295,6 +305,7 @@ export const ChatBubble = memo(function ChatBubble({
     <View style={[
       styles.wrap,
       groupPosition === 'middle' || groupPosition === 'last' ? styles.wrapGrouped : null,
+      groupPosition === 'first' || groupPosition === 'middle' ? styles.wrapGroupedContinuation : null,
       isOwn ? styles.wrapOwn : styles.wrapOther,
     ]}>
       <View style={[styles.messageRow, isOwn && styles.messageRowOwn]}>
@@ -376,7 +387,7 @@ export const ChatBubble = memo(function ChatBubble({
               ? `Открыть профиль ${message.sender!.full_name || message.sender!.username}`
               : undefined}
           >
-            <Text style={styles.senderName} numberOfLines={1}>
+            <Text style={styles.senderName} numberOfLines={fontScale > 1.3 ? 2 : 1}>
               {message.sender!.full_name || message.sender!.username}
             </Text>
           </Pressable>
@@ -560,7 +571,7 @@ export const ChatBubble = memo(function ChatBubble({
             ) : null}
           </View>
         ) : null}
-        {message.body_text && !stickerOnly && !structuredCard ? (
+        {!album && message.body_text && !stickerOnly && !structuredCard ? (
           markdownBody ? (
             <ChatMarkdownBody value={message.body_text} isOwn={isOwn} deleted={isDeleted} />
           ) : (
@@ -572,12 +583,12 @@ export const ChatBubble = memo(function ChatBubble({
             </Text>
           )
         ) : null}
-        {!isDeleted && message.body_text && !stickerOnly && !structuredCard ? (
+        {!album && !isDeleted && message.body_text && !stickerOnly && !structuredCard ? (
           <ChatLinkPreviewCard text={message.body_text} isOwn={isOwn} />
         ) : null}
         {album ? (
           <View style={styles.albumWrap} testID="chat-media-album">
-            <View style={styles.albumGrid}>
+            <View style={[styles.albumGrid, { width: photoWidth }]}>
               {album.entries.map((entry, entryIndex) => {
                 const albumPreview = resolveAttachmentUrl(pickChatAttachmentPreviewUrl(entry.attachment))
                   || String(entry.attachment.local_uri || '').trim();
@@ -596,7 +607,10 @@ export const ChatBubble = memo(function ChatBubble({
                       ? `Воспроизвести видео ${entry.attachment.file_name || ''}`
                       : `Открыть фото ${entry.attachment.file_name || ''}`).trim()}
                     accessibilityHint="Открывает полноэкранный просмотр"
-                    style={[styles.albumCell, { width: albumCellSize, height: albumCellSize }]}
+                    style={[styles.albumCell, {
+                      width: entryIndex === album.entries.length - 1 && album.entries.length % 2 === 1 ? photoWidth : albumCellSize,
+                      height: albumCellSize,
+                    }]}
                   >
                     <ChatAuthenticatedImage
                       uri={albumPreview}
@@ -606,7 +620,7 @@ export const ChatBubble = memo(function ChatBubble({
                     />
                     {albumVideo ? (
                       <View pointerEvents="none" style={styles.albumVideoBadge}>
-                        <Text style={styles.albumVideoIcon}>▶</Text>
+                        <MaterialCommunityIcons name="play" size={15} color="#fff" />
                         {entry.attachment.duration_seconds
                           ? <Text style={styles.albumVideoDuration}>{formatVoiceDuration(entry.attachment.duration_seconds)}</Text>
                           : null}
@@ -618,9 +632,13 @@ export const ChatBubble = memo(function ChatBubble({
               {!album.caption ? overlayMeta : null}
             </View>
             {album.caption ? (
-              <Text style={[styles.text, styles.albumCaption, isOwn ? styles.textOwn : styles.textOther]}>{album.caption}</Text>
+              markdownBody ? (
+                <ChatMarkdownBody value={album.caption} isOwn={isOwn} deleted={isDeleted} />
+              ) : (
+                <Text style={[styles.text, isOwn ? styles.textOwn : styles.textOther]}>{album.caption}</Text>
+              )
             ) : null}
-            {album.caption ? <View style={[styles.metaRow, styles.albumCaption]}>{meta}</View> : null}
+            {!isDeleted && album.caption ? <ChatLinkPreviewCard text={album.caption} isOwn={isOwn} /> : null}
           </View>
         ) : attachments.map((attachment, attachmentIndex) => {
           const resolvedTransfer = attachmentTransfers?.[attachment.id]
@@ -652,6 +670,8 @@ export const ChatBubble = memo(function ChatBubble({
                 key={attachmentIndex}
                 attachment={attachment}
                 isOwn={isOwn}
+                offline={offline}
+                width={Math.min(contentWidth, 240)}
               />
             );
           }
@@ -674,7 +694,7 @@ export const ChatBubble = memo(function ChatBubble({
               >
                 {previewUrl ? <ChatAuthenticatedImage uri={previewUrl} style={StyleSheet.absoluteFill}
                   resizeMode="cover" accessible={false} /> : null}
-                <View pointerEvents="none" style={styles.videoPlay}><Text style={styles.videoPlayIcon}>▶</Text></View>
+                <View pointerEvents="none" style={styles.videoPlay}><MaterialCommunityIcons name="play" size={29} color="#fff" /></View>
                 <Text numberOfLines={1} style={styles.videoCaption}>
                   {attachment.duration_seconds ? formatVoiceDuration(attachment.duration_seconds) : 'Видео'}
                 </Text>
@@ -798,7 +818,6 @@ export const ChatBubble = memo(function ChatBubble({
           <Pressable
             onPress={handlePress}
             disabled={!pressHandler}
-            hitSlop={8}
             style={({ pressed }) => [styles.errorBadge, pressed && styles.errorBadgePressed]}
             accessibilityRole="button"
             accessibilityLabel={message.local_status === 'cancelled'
@@ -811,7 +830,11 @@ export const ChatBubble = memo(function ChatBubble({
         ) : null}
       </View>
       {!isDeleted && reactions.length > 0 ? (
-        <View style={styles.reactions}>
+        <View style={[
+          styles.reactions,
+          isOwn ? styles.reactionsOwn : styles.reactionsOther,
+          showSenderAvatars && !isOwn ? styles.reactionsAvatarInset : null,
+        ]}>
           {reactions.map((reaction) => (
             <ChatReactionButton
               key={reaction.emoji}
@@ -820,9 +843,11 @@ export const ChatBubble = memo(function ChatBubble({
                 ? () => onReactionLongPress(reaction.emoji, reaction.user_ids || [])
                 : undefined}
               style={[styles.reaction, reaction.reacted_by_me && styles.reactionOwn]}
+              selected={Boolean(reaction.reacted_by_me)}
+              count={reaction.count}
               label={`${reaction.reacted_by_me ? 'Убрать' : 'Добавить'} реакцию ${reaction.emoji}`}
             >
-              <Text style={styles.reactionText}>{reaction.emoji} {reaction.count}</Text>
+              <Text style={[styles.reactionText, reaction.reacted_by_me && styles.reactionTextOwn]}>{reaction.emoji} {reaction.count}</Text>
             </ChatReactionButton>
           ))}
         </View>
@@ -930,6 +955,7 @@ function BubbleMeta({
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   wrap: { marginVertical: 4, maxWidth: '88%' },
   wrapGrouped: { marginTop: 1 },
+  wrapGroupedContinuation: { marginBottom: 1 },
   wrapOwn: { alignSelf: 'flex-end' },
   wrapOther: { alignSelf: 'flex-start' },
   selectedMark: {
@@ -1103,13 +1129,9 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     borderRadius: 8,
     backgroundColor: 'rgba(0,0,0,0.55)',
   },
-  // Caption/meta sit inside the bleed-padded bubble, so restore padding.
-  albumCaption: { paddingHorizontal: 10 },
-  albumVideoIcon: { color: '#fff', fontSize: 11, fontWeight: '700' },
   albumVideoDuration: { color: '#fff', fontSize: 11, fontWeight: '700' },
   videoPreview: { alignSelf: 'flex-start', borderRadius: 10, overflow: 'hidden', backgroundColor: '#182229', alignItems: 'center', justifyContent: 'center' },
   videoPlay: { width: 48, height: 48, borderRadius: 24, backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center' },
-  videoPlayIcon: { color: '#fff', fontSize: 25, marginLeft: 3 },
   videoCaption: { position: 'absolute', left: 8, bottom: 8, color: '#fff', backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 5, paddingHorizontal: 6, paddingVertical: 2, fontSize: 12 },
   transferOverlay: {
     position: 'absolute',
@@ -1155,19 +1177,26 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   metaOther: { color: chatTokens.bubbleOtherMetaText },
   metaOverlay: { color: '#ffffff' },
   metaRead: { fontWeight: '700' },
-  errorBadge: { marginHorizontal: 5, marginBottom: 4, alignItems: 'center', justifyContent: 'center' },
+  errorBadge: { width: 44, height: 44, marginBottom: 4, alignItems: 'center', justifyContent: 'center' },
   errorBadgePressed: { transform: [{ scale: 0.92 }], opacity: 0.8 },
-  reactions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 4 },
+  reactions: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, rowGap: 0, marginTop: 4 },
+  reactionsOwn: { justifyContent: 'flex-end' },
+  reactionsOther: { justifyContent: 'flex-start' },
+  reactionsAvatarInset: { paddingLeft: CHAT_SENDER_AVATAR_SIZE + 6 },
   reaction: {
+    minWidth: 44,
+    minHeight: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: chatTokens.reactionBg,
-    borderRadius: 10,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
+    borderRadius: 15,
+    paddingHorizontal: 8,
   },
   reactionOwn: {
     borderWidth: 1,
     borderColor: chatTokens.composerActionBg,
     backgroundColor: chatTokens.reactionSelectedBg,
   },
-  reactionText: { fontSize: 12, color: chatTokens.textPrimary },
+  reactionText: { fontSize: 14, lineHeight: 19, fontWeight: '600', color: chatTokens.textPrimary },
+  reactionTextOwn: { color: chatTokens.accentText },
 });

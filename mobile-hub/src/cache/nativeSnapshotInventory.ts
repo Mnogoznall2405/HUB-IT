@@ -1,7 +1,7 @@
 import {
   NATIVE_SNAPSHOT_SCOPES,
   hasNativeCollectionSnapshotManifest,
-  readNativeCollectionSnapshots,
+  readNativeCollectionEntries,
   readNativeSnapshot,
   type NativeCollectionSnapshotScope,
   type NativeSnapshot,
@@ -196,7 +196,7 @@ export async function getNativeSnapshotInventory(
     const snapshot = await readVerifiedSnapshot(scope, owner);
     let payloads: Record<string, unknown>[];
     if (isCollectionScope(scope)) {
-      const collections = (await readNativeCollectionSnapshots<Record<string, unknown>>(scope, owner))
+      const collections = (await readNativeCollectionEntries<Record<string, unknown>>(scope, owner, snapshot))
         .map((entry) => entry.data)
         .filter((value): value is Record<string, unknown> => Boolean(value && typeof value === 'object'));
       payloads = collections.length > 0 || hasNativeCollectionSnapshotManifest(snapshot?.data)

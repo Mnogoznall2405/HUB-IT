@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { API_V1_BASE } from '../api/config';
 import { getSessionUserId } from '../auth/tokenStore';
 import { downloadAuthenticatedFile } from '../files/authenticatedFileDownload';
+import { isNativeOfflineReadOnly } from '../offline/nativeOfflinePolicy';
 import { fitNativeFileName, sanitizeNativeFileName } from '../files/filePolicy';
 
 function databaseCacheDirectory(): Directory {
@@ -36,7 +37,7 @@ export function getNativeDatabaseFileCacheSize(): number {
 
 export async function downloadEquipmentAct(
   docNo: number,
-  options: { itemId?: number | null; invNo?: string; fileName?: string; databaseId?: string } = {},
+  options: { itemId?: number | null; invNo?: string; fileName?: string; databaseId?: string; cacheOnly?: boolean } = {},
 ): Promise<File> {
   if (Platform.OS !== 'android' && Platform.OS !== 'ios') {
     throw new Error('Нативное скачивание доступно только в приложении');
@@ -50,6 +51,9 @@ export async function downloadEquipmentAct(
   const fileName = sanitizeNativeFileName(options.fileName || `act-${docNo}.pdf`);
   const destination = await databaseCacheFile(`${databaseCacheTag(options.databaseId)}${docNo}-${fileName}`);
   if (destination.exists && destination.size > 0) return destination;
+  if (options.cacheOnly || isNativeOfflineReadOnly()) {
+    throw new Error('Файл акта не сохранён на устройстве. Откройте его при наличии сети.');
+  }
   if (destination.exists) destination.delete();
 
   try {

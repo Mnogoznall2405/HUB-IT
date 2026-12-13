@@ -109,3 +109,19 @@ it('provides bounded button zoom and resets it on page change', async () => {
   await view.rerender(<NativeMailImageViewer {...props} currentKey="b" />);
   expect(view.getByText('100%')).toBeTruthy();
 });
+
+it('shows an actionable unavailable state when image decoding fails', async () => {
+  mockReduced.mockReturnValue(true);
+  const onChange = jest.fn();
+  const onClose = jest.fn();
+  const view = await render(<NativeMailImageViewer items={items} currentKey="a" onChange={onChange} onClose={onClose} />);
+
+  await fireEvent(view.getByTestId('native-mail-image-viewer-bitmap'), 'error');
+
+  expect(await view.findByText('Не удалось загрузить изображение.')).toBeTruthy();
+  expect(view.getByLabelText('Увеличить изображение').props.accessibilityState.disabled).toBe(true);
+  await fireEvent.press(view.getByLabelText('Следующее изображение'));
+  expect(onChange).toHaveBeenCalledWith('b');
+  await fireEvent.press(view.getByLabelText('Закрыть просмотр изображений'));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});

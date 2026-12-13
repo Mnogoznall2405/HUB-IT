@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type {
   Warehouse1CBalance,
@@ -66,12 +66,16 @@ export function NativeWarehouse1CBalanceCard({
   item,
   tokens,
   onMovements,
+  onExpand,
 }: {
   item: Warehouse1CBalance;
   tokens: FluentTokens;
   onMovements?: (item: Warehouse1CBalance) => void;
+  onExpand?: (rowBottom: number) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const detailsRef = useRef<View>(null);
+  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   const seriesLabel = item.seriesName || item.seriesNumber;
   const badges = [item.batchStatusName, item.costMethodName].filter(Boolean).join(' · ');
   const torg12 = docRequisite(item.torg12Number, item.torg12Date);
@@ -92,16 +96,21 @@ export function NativeWarehouse1CBalanceCard({
         style={({ pressed }) => [styles.balanceHead, pressed && { backgroundColor: tokens.panelInset }]}
       >
         <View style={styles.content}>
-          <Text numberOfLines={1} style={[styles.title, { color: tokens.textPrimary }]}>{item.nomenclatureName || 'Без названия'}</Text>
+          <Text selectable={expanded} numberOfLines={expanded ? undefined : 1} style={[styles.title, { color: tokens.textPrimary }]}>{item.nomenclatureName || 'Без названия'}</Text>
           <Text numberOfLines={1} style={[styles.meta, { color: tokens.textSecondary }]}>{headLine}</Text>
         </View>
         <View style={styles.qtyBlock}>
-          <Text style={[styles.qty, { color: tokens.primary }]}>{formatWarehouse1cNumber(item.qtyBalance)}</Text>
+          <Text style={[styles.qty, { color: accent }]}>{formatWarehouse1cNumber(item.qtyBalance)}</Text>
           <MaterialCommunityIcons name={expanded ? 'chevron-up' : 'chevron-down'} size={19} color={tokens.iconMuted} />
         </View>
       </Pressable>
       {expanded ? (
-        <View style={styles.balanceDetails}>
+        <View
+          ref={detailsRef}
+          collapsable={false}
+          onLayout={() => detailsRef.current?.measureInWindow((_x, y, _width, height) => onExpand?.(y + height))}
+          style={styles.balanceDetails}
+        >
           {item.characteristicName ? <Text numberOfLines={2} style={[styles.meta, { color: tokens.textSecondary }]}>Характеристика: {item.characteristicName}</Text> : null}
           {seriesLabel ? <Text numberOfLines={2} style={[styles.meta, { color: tokens.textSecondary }]}>Серия: {seriesLabel}</Text> : null}
           <Text numberOfLines={1} style={[styles.meta, { color: tokens.textSecondary }]}>Бух: {formatWarehouse1cNumber(item.costAccountingBalance)} · Ср. цена: {formatWarehouse1cNumber(item.avgPrice)}</Text>
@@ -112,10 +121,10 @@ export function NativeWarehouse1CBalanceCard({
               accessibilityRole="button"
               accessibilityLabel={`Движения по ${item.nomenclatureName}`}
               onPress={() => onMovements(item)}
-              style={({ pressed }) => [styles.linkRow, styles.linkRowCompact, pressed && styles.pressed]}
+              style={({ pressed }) => [styles.linkRow, pressed && styles.pressed]}
             >
-              <MaterialCommunityIcons name="swap-horizontal" size={18} color={tokens.primary} />
-              <Text style={[styles.linkText, { color: tokens.primary }]}>Движения по позиции</Text>
+              <MaterialCommunityIcons name="swap-horizontal" size={18} color={accent} />
+              <Text style={[styles.linkText, { color: accent }]}>Движения по позиции</Text>
             </Pressable>
           ) : null}
         </View>
@@ -243,7 +252,8 @@ const styles = StyleSheet.create({
   balanceDetails: { paddingBottom: 9, paddingTop: 2, paddingLeft: 2, gap: 3 },
   icon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   content: { flex: 1, minWidth: 0 },
-  title: { fontSize: 14, lineHeight: 19, fontWeight: '800' },
+  // Keep native line metrics scalable; fixed lineHeight clipped compact font-scale text.
+  title: { fontSize: 14, fontWeight: '800' },
   code: { marginTop: 3, fontSize: 11, lineHeight: 16, fontWeight: '700' },
   meta: { marginTop: 3, fontSize: 11, lineHeight: 16 },
   metaStrong: { marginTop: 3, fontSize: 12, lineHeight: 17, fontWeight: '700', flexShrink: 1 },
@@ -255,9 +265,8 @@ const styles = StyleSheet.create({
   movementTitle: { flex: 1, minWidth: 0 },
   movementDate: { fontSize: 11, lineHeight: 16, fontWeight: '700', fontVariant: ['tabular-nums'] },
   movementQty: { marginTop: 3, fontSize: 11, lineHeight: 16, fontWeight: '700' },
-  linkRow: { marginTop: 7, minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  linkRowCompact: { marginTop: 4, minHeight: 36 },
-  linkText: { fontSize: 12, lineHeight: 17, fontWeight: '800' },
+  linkRow: { marginTop: 4, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  linkText: { flexShrink: 1, fontSize: 12, fontWeight: '800' },
   dismissedHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
   dismissedBalances: { width: '100%', paddingTop: 8, paddingBottom: 9, borderTopWidth: StyleSheet.hairlineWidth, gap: 7 },
   dismissedBalanceRow: { gap: 2 },

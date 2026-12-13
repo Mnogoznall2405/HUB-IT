@@ -35,6 +35,7 @@ import {
 import { NativeTaskRow } from '../../components/tasks/NativeTaskRow';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { hubRealtimeSocket } from '../../realtime/hubRealtimeSocket';
+import { useFocusedRealtimeRefresh } from '../../realtime/useFocusedRealtimeRefresh';
 import { taskStatusLabel } from '../../tasks/taskActions';
 import { TASK_STATUS_OPTIONS } from '../../tasks/taskFormat';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
@@ -361,25 +362,11 @@ export function NativeTasksInboxScreen() {
     setPageMode(normalizeInboxPageMode(requestedTaskMode));
   }, [requestedTaskMode]);
 
-  useEffect(() => {
-    if (!allowed || offlineMode) return undefined;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const refresh = () => {
-      if (timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        void loadPage({ reset: true, silent: true });
-      }, 100);
-    };
-    const releases = [
-      hubRealtimeSocket.onTaskChanged(refresh),
-      hubRealtimeSocket.on('hub.realtime.connected', refresh),
-    ];
-    return () => {
-      if (timer) clearTimeout(timer);
-      releases.forEach((release) => release());
-    };
-  }, [allowed, loadPage, offlineMode]);
+  useFocusedRealtimeRefresh({
+    enabled: allowed && !offlineMode,
+    refresh: () => { void loadPage({ reset: true, silent: true }); },
+    subscribe: useCallback((refresh: () => void) => [hubRealtimeSocket.onTaskChanged(refresh)], []),
+  });
 
   // In-flight guard via ref: keeping `directoriesLoading` in deps would
   // retrigger the effect the moment the flag resets and loop requests while

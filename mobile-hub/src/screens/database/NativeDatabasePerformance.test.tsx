@@ -3,17 +3,22 @@ import * as databaseApi from '../../api/databaseApi';
 import type { ConsumableRecord, EquipmentAct, EquipmentRecord } from '../../api/databaseApi';
 import { NativeDatabaseScreen } from './NativeDatabaseScreen';
 
+const mockScreenRender = jest.fn();
 const mockEquipmentRowRender = jest.fn();
 const mockConsumableRowRender = jest.fn();
 const mockActCardRender = jest.fn();
-let mockParams: { mode?: string } = {};
+let mockParams: { mode?: string; q?: string } = {};
 let mockPermissions = ['database.read'];
 
 jest.mock('expo-router', () => {
   const React = require('react');
   return {
     router: { push: jest.fn() },
-    useLocalSearchParams: () => mockParams,
+    useLocalSearchParams: () => {
+      // Called by the screen once per render, not by its input or list rows.
+      mockScreenRender();
+      return mockParams;
+    },
     usePathname: () => '/database',
     useFocusEffect: (callback: () => void | (() => void)) => {
       React.useEffect(() => {
@@ -162,6 +167,61 @@ beforeEach(() => {
   mockedApi.listEquipment.mockResolvedValue({ equipment, total: equipment.length, page: 1, pages: 1 });
   mockedApi.listConsumables.mockResolvedValue({ consumables, total: consumables.length, truncated: false });
   mockedApi.searchEquipmentActs.mockResolvedValue({ acts, total: acts.length, truncated: false });
+});
+
+it('keeps typing local until 500 ms after the last inventory keystroke', async () => {
+  jest.useFakeTimers();
+  try {
+    const advance = async (ms: number) => {
+      await act(async () => { await jest.advanceTimersByTimeAsync(ms); });
+    };
+    mockedApi.searchEquipment.mockResolvedValueOnce({ equipment: [equipment[29]], total: 1, page: 1, pages: 1 });
+    const view = await render(<NativeDatabaseScreen />);
+    await waitFor(() => expect(view.getByText('Computer 00')).toBeTruthy());
+    await advance(500); // Settle mount timers before measuring just the typing burst.
+    mockScreenRender.mockClear();
+    mockedApi.listEquipment.mockClear();
+
+    const query = 'INV-29';
+    for (let i = 1; i <= query.length; i++) {
+      if (i > 1) await advance(100);
+      await fireEvent.changeText(view.getByTestId('native-database-search'), query.slice(0, i));
+    }
+    await advance(499);
+    expect(view.getByTestId('native-database-search').props.value).toBe(query);
+    expect(mockScreenRender).toHaveBeenCalledTimes(0);
+    expect(mockedApi.listEquipment).not.toHaveBeenCalled();
+    expect(mockedApi.searchEquipment).not.toHaveBeenCalled();
+
+    await advance(1);
+    expect(mockScreenRender).toHaveBeenCalled();
+    expect(mockedApi.searchEquipment).toHaveBeenCalledTimes(1);
+    expect(mockedApi.searchEquipment).toHaveBeenCalledWith(query, 1, 50, 'ITINVENT');
+    expect(view.getByText('Computer 29')).toBeTruthy();
+    expect(view.queryByText('Computer 00')).toBeNull();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('replaces a pending draft when a new inventory link changes the query', async () => {
+  jest.useFakeTimers();
+  try {
+    mockParams = { q: 'INV-1' };
+    mockedApi.searchEquipment.mockResolvedValue({ equipment: [equipment[1]], total: 1, page: 1, pages: 1 });
+    const view = await render(<NativeDatabaseScreen />);
+    await view.findByText('Computer 01');
+    await fireEvent.changeText(view.getByTestId('native-database-search'), 'stale draft');
+    mockParams = { q: 'INV-9' };
+    mockedApi.searchEquipment.mockResolvedValueOnce({ equipment: [equipment[9]], total: 1, page: 1, pages: 1 });
+    await view.rerender(<NativeDatabaseScreen />);
+    await act(async () => { await jest.advanceTimersByTimeAsync(1000); });
+    expect(mockedApi.searchEquipment.mock.calls.map(([q]) => q)).toEqual(['INV-1', 'INV-9']);
+    expect(view.getByTestId('native-database-search')).toHaveDisplayValue('INV-9');
+    expect(view.getByText('Computer 09')).toBeTruthy();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 it('does not rerender mounted inventory rows for a draft keystroke or refresh spinner', async () => {

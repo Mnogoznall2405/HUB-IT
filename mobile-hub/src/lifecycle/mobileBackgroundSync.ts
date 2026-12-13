@@ -22,25 +22,33 @@ export async function syncPendingNotificationReplies(userId: number): Promise<nu
 }
 
 export async function runMobileBackgroundSync(): Promise<BackgroundTask.BackgroundTaskResult> {
+  const generation = tokenStore.getSessionGeneration();
+  const stale = () => generation !== tokenStore.getSessionGeneration();
   const userId = await tokenStore.getSessionUserId();
-  if (!userId) return BackgroundTask.BackgroundTaskResult.Success;
+  if (!userId || stale()) return BackgroundTask.BackgroundTaskResult.Success;
   try {
     const cachedUser = await tokenStore.getCachedSessionUser().catch(() => null);
+    if (stale()) return BackgroundTask.BackgroundTaskResult.Success;
     await syncPendingNotificationReplies(userId);
+    if (stale()) return BackgroundTask.BackgroundTaskResult.Success;
     await drainOfflineCommandQueue(userId);
+    if (stale()) return BackgroundTask.BackgroundTaskResult.Success;
     // S8-C: drain the native chat outbox under the same wake. Permission is
     // taken from the cached session user; without it there is nothing to send.
     const permissions = cachedUser?.id === userId ? cachedUser.permissions || [] : [];
     if (NATIVE_CHAT_ENABLED && permissions.includes('chat.read') && permissions.includes('chat.write')) {
       await drainNativeChatOutboxInBackground(userId);
+      if (stale()) return BackgroundTask.BackgroundTaskResult.Success;
     }
     await syncNativePushToken({ requestPermission: false });
+    if (stale()) return BackgroundTask.BackgroundTaskResult.Success;
     await reconcileNativeBadge();
-    if (cachedUser?.id === userId) {
+    if (!stale() && cachedUser?.id === userId) {
       await refreshNativeReadCaches({
         userId,
         permissions: cachedUser.permissions || [],
       }).catch(() => undefined);
+      if (stale()) return BackgroundTask.BackgroundTaskResult.Success;
       await refreshStaleNativeOfflineData({
         userId,
         permissions: cachedUser.permissions || [],

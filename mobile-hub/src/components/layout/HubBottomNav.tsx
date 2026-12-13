@@ -20,17 +20,6 @@ import { hapticSelection } from '../../native/haptics';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import { hasPendingMobileUpdate, useMobileUpdater } from '../../updates/useMobileUpdater';
 
-const NAV_SURFACE_ALPHA = 0.92;
-
-function withAlpha(color: string, alpha: number): string {
-  const normalized = String(color || '').trim();
-  const hex = normalized.startsWith('#') ? normalized.slice(1) : normalized;
-  const expanded = hex.length === 3 ? hex.split('').map((char) => char + char).join('') : hex;
-  if (!/^[0-9a-fA-F]{6}$/.test(expanded)) return normalized;
-  const value = Math.round(Math.max(0, Math.min(1, alpha)) * 255);
-  return `#${expanded}${value.toString(16).padStart(2, '0')}`;
-}
-
 export function HubBottomNav({
   currentPath,
   hidden = false,
@@ -94,7 +83,7 @@ export function HubBottomNav({
       style={[
         styles.wrap,
         {
-          backgroundColor: withAlpha(tokens.navBg, NAV_SURFACE_ALPHA),
+          backgroundColor: tokens.navBg,
           borderColor: tokens.borderSoft,
           bottom: Math.max(insets.bottom, 9),
           shadowColor: tokens.scheme === 'dark' ? '#000' : '#0f172a',
@@ -148,6 +137,7 @@ function NavAction({
   const showBadge = mailBadge ? mailBadge.showBadge : badgeCount > 0;
   const badgeContent = mailBadge ? mailBadge.badgeContent : badgeCount;
   const badgeWarning = mailBadge?.needsAttention;
+  const activeColor = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   const showUpdateBadge = item.path === '/menu'
     && hasPendingMobileUpdate(updateState)
     && ['available', 'downloading', 'paused', 'verifying', 'ready', 'installing', 'error'].includes(updateState.status);
@@ -249,7 +239,7 @@ function NavAction({
         <MaterialCommunityIcons
           name={item.icon}
           size={24}
-          color={active ? tokens.primary : tokens.iconMuted}
+          color={active ? activeColor : tokens.iconMuted}
         />
         {showUpdateBadge ? (
           <Animated.View testID="hub-bottom-nav-update-badge" style={[styles.badge, styles.updateBadge, { backgroundColor: tokens.primary, transform: [{ scale: badgeScale }] }]}>
@@ -266,7 +256,7 @@ function NavAction({
               { backgroundColor: badgeWarning ? tokens.warning : tokens.error, transform: [{ scale: badgeScale }] },
             ]}
           >
-            <Text style={styles.badgeText}>
+            <Text style={[styles.badgeText, { color: tokens.pageBg }]}>
               {typeof badgeContent === 'number' && badgeContent > 99 ? '99+' : String(badgeContent)}
             </Text>
           </Animated.View>
@@ -277,7 +267,7 @@ function NavAction({
         style={[
           styles.label,
           {
-            color: active ? tokens.primaryLight : tokens.iconMuted,
+            color: active ? activeColor : tokens.iconMuted,
             fontWeight: active ? '800' : '700',
           },
         ]}
@@ -347,7 +337,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   badgeText: {
-    color: '#fff',
     fontSize: 10,
     fontWeight: '800',
     lineHeight: 12,

@@ -15,8 +15,8 @@ afterEach(() => {
 
 describe('screen load trace (temporary)', () => {
   it('records how long a screen kept loading after navigation, until the API went quiet', () => {
-    const first = {};
-    const second = {};
+    const first = { url: '/settings/notifications/preferences' };
+    const second = { url: '/settings/profile' };
     beginScreenLoadTrace('settings');
     jest.advanceTimersByTime(100);
     noteApiRequestStart(first);
@@ -36,14 +36,41 @@ describe('screen load trace (temporary)', () => {
     expect(getUiOpenSummary()['load:menu']).toBeUndefined();
   });
 
-  it('drops an unfinished trace when the user moves on to another screen', () => {
-    const request = {};
+  it('does not charge a previous screen response to the new screen', () => {
+    const request = { url: '/mail/messages' };
     beginScreenLoadTrace('mail');
     noteApiRequestStart(request);
     beginScreenLoadTrace('chat');
     noteApiRequestEnd(request);
     jest.advanceTimersByTime(2_000);
     expect(getUiOpenSummary()['load:mail']).toBeUndefined();
-    expect(getUiOpenSummary()['load:chat']).toBeDefined();
+    expect(getUiOpenSummary()['load:chat']).toBeUndefined();
+  });
+
+  it('measures only the task list, not a concurrent badge request or background sync', () => {
+    const task = { url: '/hub/tasks?limit=50' };
+    const background = { url: '/address-book/snapshot' };
+    const badge = { url: '/hub/notifications/unread-counts' };
+    beginScreenLoadTrace('tasks');
+    noteApiRequestStart(background);
+    noteApiRequestStart(task);
+    noteApiRequestStart(badge);
+    jest.advanceTimersByTime(120);
+    noteApiRequestEnd(task);
+    jest.advanceTimersByTime(2280);
+    noteApiRequestEnd(background);
+    noteApiRequestEnd(badge);
+    jest.advanceTimersByTime(600);
+    expect(getUiOpenSummary()['load:tasks']).toMatchObject({ count: 1, p50: 120 });
+  });
+
+  it('does not invent a load duration for cached mail during badge refresh', () => {
+    const badge = { url: '/mail/unread-count' };
+    beginScreenLoadTrace('mail');
+    noteApiRequestStart(badge);
+    jest.advanceTimersByTime(2400);
+    noteApiRequestEnd(badge);
+    jest.advanceTimersByTime(600);
+    expect(getUiOpenSummary()['load:mail']).toBeUndefined();
   });
 });
