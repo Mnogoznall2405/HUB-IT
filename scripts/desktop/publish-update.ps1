@@ -4,8 +4,8 @@ param(
     [string]$Configuration = 'Release',
     [Parameter(Mandatory)]
     [string]$IisUpdateRoot,
-    [string]$SigningCertificateThumbprint = '0A9CFEF49EB1E11819D81A351978BAFA05EF7CBE',
-    [string]$SigningKeyId = 'hubit-zsgp-ru-tls-2026-04',
+    [string]$SigningCertificateThumbprint = 'B3D1AF5755A8A337BB7E5F293F6411B152691348',
+    [string]$SigningKeyId = 'hubit-zsgp-ru-tls-2027-05',
     [ValidateCount(1, 10)]
     [string[]]$ReleaseNotes = @('Обновление HUB Desktop'),
     [ValidateSet('Tls', 'Dedicated')]
@@ -13,7 +13,8 @@ param(
     [switch]$AllowShortCertificateLifetime,
     [switch]$NoBuild,
     [switch]$NoRestore,
-    [switch]$ValidateSigningCertificateOnly
+    [switch]$ValidateSigningCertificateOnly,
+    [switch]$OnDemandAgent
 )
 
 Set-StrictMode -Version Latest
@@ -24,12 +25,14 @@ $projectPath = Join-Path $repoRoot 'desktop\Hub.Desktop\Hub.Desktop.csproj'
 $buildScript = Join-Path $repoRoot 'scripts\desktop\build-installer.ps1'
 $generateSbomScript = Join-Path $repoRoot 'scripts\desktop\generate-sbom.ps1'
 $validateReleaseScript = Join-Path $repoRoot 'scripts\desktop\validate-release.ps1'
+$verifyManifestScript = Join-Path $repoRoot 'scripts\desktop\verify-update-manifest.ps1'
 $payloadSignerScript = Join-Path $repoRoot 'scripts\desktop\sign-update-payload.ps1'
 $projectDocument = [xml](Get-Content -Raw -LiteralPath $projectPath)
 $version = $projectDocument.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
 $targetFramework = $projectDocument.SelectSingleNode('/Project/PropertyGroup/TargetFramework').InnerText
 $runtimeIdentifier = 'win-x64'
-$packageDirectory = Join-Path (Split-Path -Parent $projectPath) "bin\$Configuration\$targetFramework\$runtimeIdentifier\package"
+$outputRoot = Join-Path (Split-Path -Parent $projectPath) "bin\$Configuration\$targetFramework\$runtimeIdentifier"
+$packageDirectory = Join-Path $outputRoot 'package'
 $setupName = "HUB-Desktop-Setup-$version-$runtimeIdentifier.exe"
 $setupPath = Join-Path $packageDirectory $setupName
 $channel = 'stable'
@@ -47,6 +50,55 @@ function Assert-ChildPath([string]$Parent, [string]$Path) {
         [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "Unsafe child path: $fullPath"
     }
+}
+
+function Assert-RuntimePackageFiles([string]$Path, $Descriptor) {
+    foreach ($file in @($Path, "$Path.sha256")) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or
+            ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Missing or invalid runtime package file: $file"
+        }
+    }
+    $expectedLine = "$($Descriptor.sha256)  $($Descriptor.fileName)"
+    if ((Get-Item -LiteralPath $Path).Length -ne $Descriptor.sizeBytes -or
+        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Descriptor.sha256 -or
+        [IO.File]::ReadAllText("$Path.sha256").TrimEnd([char[]]"`r`n") -cne $expectedLine) {
+        throw "Runtime package size, SHA-256 or sidecar mismatch: $Path"
+    }
+}
+
+function Publish-RuntimePackage([string]$Component, $Descriptor, [string]$StagingPath) {
+    $fileName = "HUB-$Component-$($Descriptor.kitId)-$runtimeIdentifier.zip"
+    if ($Descriptor.schemaVersion -ne 1 -or
+        [string]$Descriptor.kitId -cnotmatch '^kit-[0-9]{8}-[0-9]{6}-[a-f0-9]{8}\z' -or
+        $fileName -cne $Descriptor.fileName -or $Descriptor.sizeBytes -le 0 -or
+        [string]$Descriptor.sha256 -cnotmatch '^[a-f0-9]{64}\z') {
+        throw "Invalid $Component package descriptor."
+    }
+
+    $agentsRoot = Join-Path (Get-Item -LiteralPath $IisUpdateRoot).FullName 'agents'
+    $destination = Join-Path $agentsRoot $fileName
+    Assert-ChildPath $agentsRoot $destination
+    [void][IO.Directory]::CreateDirectory($agentsRoot)
+    if ([IO.File]::GetAttributes($agentsRoot) -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Runtime package directory must not be a reparse point: $agentsRoot"
+    }
+    if ((Test-Path -LiteralPath $destination) -or (Test-Path -LiteralPath "$destination.sha256")) {
+        # A retry may reuse a complete, identical pair, never repair or replace it.
+        Assert-RuntimePackageFiles $destination $Descriptor
+        return
+    }
+
+    $source = Join-Path $packageDirectory $fileName
+    $staged = Join-Path (Get-Item -LiteralPath $StagingPath).FullName $fileName
+    [IO.File]::Copy($source, $staged)
+    [IO.File]::Copy("$source.sha256", "$staged.sha256")
+    Assert-RuntimePackageFiles $staged $Descriptor
+
+    # Same-volume, no-overwrite renames: expose the ZIP only after its sidecar.
+    [IO.File]::Move("$staged.sha256", "$destination.sha256")
+    [IO.File]::Move($staged, $destination)
+    Assert-RuntimePackageFiles $destination $Descriptor
 }
 
 function Get-ValidatedSigningCertificate {
@@ -194,18 +246,22 @@ if ($ValidateSigningCertificateOnly) {
 }
 
 if (-not $NoBuild) {
-    if ($NoRestore) {
-        & $buildScript -NoRestore
-    } else {
-        & $buildScript
-    }
+    & $buildScript -NoRestore:$NoRestore -OnDemandAgent:$OnDemandAgent
     if ($LASTEXITCODE -ne 0) {
         throw "Desktop installer build failed with exit code $LASTEXITCODE"
     }
 }
 
 & $generateSbomScript -Configuration $Configuration
-& $validateReleaseScript -Configuration $Configuration
+& $validateReleaseScript -Configuration $Configuration -OnDemandAgent:$OnDemandAgent
+if ($OnDemandAgent) {
+    $openCodeRoot = Join-Path $outputRoot 'publish\opencode'
+    $agentDescriptor = Get-Content -LiteralPath (Join-Path $openCodeRoot 'agent-package.json') -Raw -Encoding utf8 | ConvertFrom-Json
+    $ocrDescriptor = Get-Content -LiteralPath (Join-Path $openCodeRoot 'ocr-package.json') -Raw -Encoding utf8 | ConvertFrom-Json
+    if ($agentDescriptor.kitId -cne $ocrDescriptor.kitId) {
+        throw 'Agent and OCR packages must belong to the same OpenCode kit.'
+    }
+}
 
 if (-not (Test-Path -LiteralPath $setupPath -PathType Leaf)) {
     throw "Desktop Setup is missing: $setupPath"
@@ -272,12 +328,22 @@ $setup = Get-Item -LiteralPath $setupPath
 
     New-Item -ItemType Directory -Path $stagingDirectory -Force | Out-Null
     try {
-        Copy-Item -LiteralPath $setupPath -Destination (Join-Path $stagingDirectory $setupName)
+        $stagedSetup = Join-Path $stagingDirectory $setupName
+        $stagedManifest = Join-Path $stagingDirectory 'manifest.json'
+        Copy-Item -LiteralPath $setupPath -Destination $stagedSetup
         [IO.File]::WriteAllText(
-            (Join-Path $stagingDirectory 'manifest.json'),
+            $stagedManifest,
             $manifestJson,
             [Text.UTF8Encoding]::new($false))
 
+        # Validate the bytes on the share with the client's trust list, not just the signer's certificate.
+        & $verifyManifestScript -Configuration $Configuration -NoBuild:$NoBuild `
+            -ManifestPath $stagedManifest -SetupPath $stagedSetup | Out-Host
+
+        if ($OnDemandAgent) {
+            Publish-RuntimePackage 'Agent' $agentDescriptor $stagingDirectory
+            Publish-RuntimePackage 'OCR' $ocrDescriptor $stagingDirectory
+        }
         New-Item -ItemType Directory -Path $stableRoot -Force | Out-Null
         Move-Item -LiteralPath $stagingDirectory -Destination $finalVersionDirectory
         $latestTemporaryPath = Join-Path $stableRoot 'latest.json.tmp'

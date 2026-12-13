@@ -35,7 +35,7 @@ def captured_cards(monkeypatch):
 @pytest.fixture()
 def equipment_rows(monkeypatch):
     rows = {
-        "157613": {"INV_NO": 157613.0, "MODEL_NAME": "Panasonic KX-TRA60RU", "FIO": "Тенин Сергей"},
+        "157613": {"ID": 17, "INV_NO": 157613.0, "MODEL_NAME": "Panasonic KX-TRA60RU", "FIO": "Тенин Сергей"},
     }
     monkeypatch.setattr(action_cards.queries, "get_equipment_by_inv", lambda inv, db: rows.get(str(inv)))
     return rows
@@ -94,7 +94,7 @@ def test_location_draft_resolves_branch_and_location(monkeypatch, captured_cards
     monkeypatch.setattr(
         action_cards.queries,
         "get_all_locations",
-        lambda db: [{"loc_no": 1, "loc_name": "Склад"}],
+        lambda db, branch_no: [{"loc_no": 1, "loc_name": "Склад"}],
     )
     monkeypatch.setattr(action_cards.queries, "get_branch_by_no", lambda no, db: {"BRANCH_NO": no})
     monkeypatch.setattr(action_cards.queries, "get_location_by_no", lambda no, db: {"loc_no": no})
@@ -108,6 +108,18 @@ def test_location_draft_resolves_branch_and_location(monkeypatch, captured_cards
     payload = captured_cards[0]["payload"]
     assert payload["new_branch_no"] == 6
     assert payload["new_location_no"] == 1
+
+
+def test_location_draft_requires_room_number_for_duplicate_names_in_one_branch(monkeypatch, captured_cards, equipment_rows):
+    monkeypatch.setattr(action_cards.queries, "get_branch_by_no", lambda no, db: {"BRANCH_NO": no, "BRANCH_NAME": "Юг"})
+    monkeypatch.setattr(action_cards.queries, "get_all_locations", lambda db, branch_no: [
+        {"loc_no": 1, "loc_name": "Склад"}, {"loc_no": 2, "loc_name": "Склад"},
+    ])
+    with pytest.raises(ValueError, match="not resolved exactly"):
+        action_cards.build_location_change_draft(
+            **_draft_kwargs({"inv_nos": ["157613"], "new_branch_no": 6, "new_location": "Склад"})
+        )
+    assert not captured_cards
 
 
 def test_location_draft_rejects_location_outside_branch(monkeypatch, captured_cards, equipment_rows):
@@ -141,14 +153,14 @@ def test_consumable_resolver_matches_float_inventory_numbers(monkeypatch):
     monkeypatch.setattr(
         action_cards.queries,
         "get_consumables_lookup",
-        lambda db_id, limit: [{"ID": 4247, "INV_NO": 157526.0, "QTY": 8}],
+        lambda **kwargs: [{"ID": 4247, "INV_NO": 157526.0, "QTY": 8}],
     )
     row = action_cards._resolve_consumable_item(database_id="ITINVENT", payload={"inv_no": "157526"})
     assert row["ID"] == 4247
 
 
 def test_consumable_resolver_raises_for_unknown_item(monkeypatch):
-    monkeypatch.setattr(action_cards.queries, "get_consumables_lookup", lambda db_id, limit: [])
+    monkeypatch.setattr(action_cards.queries, "get_consumables_lookup", lambda **kwargs: [])
     with pytest.raises(ValueError, match="not found"):
         action_cards._resolve_consumable_item(database_id="ITINVENT", payload={"inv_no": "157526"})
 
@@ -197,3 +209,131 @@ def test_dispatcher_covers_new_and_legacy_action_types():
     assert action_cards.LEGACY_ACTION_LOCATION_CHANGE in action_cards.ACTION_LOCATION_CHANGE_TYPES
     assert action_cards.ACTION_STATUS_CHANGE in action_cards.ACTION_STATUS_CHANGE_TYPES
     assert action_cards.ACTION_LOCATION_CHANGE in action_cards.ACTION_LOCATION_CHANGE_TYPES
+# ---------- works equipment resolution: exact serial, no fuzzy fallback ----------
+
+
+def _works_kwargs(payload):
+    return {
+        "action_type": action_cards.ACTION_WORKS_BATTERY,
+        "conversation_id": "conv-1",
+        "run_id": "run-1",
+        "requester_user_id": 1,
+        "database_id": "ITINVENT",
+        "payload": payload,
+    }
+
+
+def test_works_serial_exact_match_is_case_insensitive(monkeypatch, captured_cards):
+    rows = [
+        {"ID": 1, "INV_NO": 101.0, "SERIAL_NO": "test-101", "MODEL_NAME": "PC"},
+        {"ID": 2, "INV_NO": 102.0, "SERIAL_NO": "OTHER-1", "MODEL_NAME": "PC2"},
+    ]
+    monkeypatch.setattr(action_cards.queries, "get_work_equipment_candidates", lambda **kwargs: rows)
+
+    card = action_cards.build_works_draft(**_works_kwargs({"serial_number": "TEST-101"}))
+
+    assert card["action_type"] == action_cards.ACTION_WORKS_BATTERY
+    assert captured_cards[0]["payload"]["equipment_id"] == 1
+    assert captured_cards[0]["payload"]["serial_number"] == "test-101"
+
+
+def test_works_serial_fuzzy_match_rejected(monkeypatch, captured_cards):
+    rows = [{"ID": 1, "INV_NO": 101.0, "SERIAL_NO": "TEST-101-X", "MODEL_NAME": "PC"}]
+    monkeypatch.setattr(action_cards.queries, "get_work_equipment_candidates", lambda **kwargs: rows)
+
+    with pytest.raises(ValueError, match="not found by exact serial"):
+        action_cards.build_works_draft(**_works_kwargs({"serial_number": "TEST-101"}))
+    assert not captured_cards
+
+
+def test_works_serial_ambiguous_rejected(monkeypatch, captured_cards):
+    rows = [
+        {"ID": 1, "INV_NO": 101.0, "SERIAL_NO": "TEST-101", "MODEL_NAME": "PC"},
+        {"ID": 2, "INV_NO": 102.0, "SERIAL_NO": "test-101", "MODEL_NAME": "PC2"},
+    ]
+    monkeypatch.setattr(action_cards.queries, "get_work_equipment_candidates", lambda **kwargs: rows)
+
+    with pytest.raises(ValueError, match="Ambiguous equipment serial"):
+        action_cards.build_works_draft(**_works_kwargs({"serial_number": "TEST-101"}))
+    assert not captured_cards
+
+
+def test_works_inv_lookup_conflicting_serial_rejected(monkeypatch, captured_cards):
+    monkeypatch.setattr(
+        action_cards.queries,
+        "get_work_equipment_candidates",
+        lambda **kwargs: [{"ID": 1, "INV_NO": 101.0, "SERIAL_NO": "REAL-1", "MODEL_NAME": "PC"}],
+    )
+
+    with pytest.raises(ValueError, match="identifiers do not match"):
+        action_cards.build_works_draft(**_works_kwargs({"inv_no": "101", "serial_number": "OTHER-9"}))
+    assert not captured_cards
+
+
+def test_works_battery_missing_serial_rejected_before_commit(monkeypatch, captured_cards):
+    monkeypatch.setattr(
+        action_cards.queries,
+        "get_work_equipment_candidates",
+        lambda **kwargs: [{"ID": 1, "INV_NO": 101.0, "MODEL_NAME": "PC"}],
+    )
+
+    with pytest.raises(ValueError, match="serial_number"):
+        action_cards.build_works_draft(**_works_kwargs({"inv_no": "101"}))
+    assert not captured_cards
+
+
+# ---------- consumable selector resolution and zero-quantity fidelity ----------
+
+
+def _consumable_kwargs(action_type, payload):
+    return {
+        "action_type": action_type,
+        "conversation_id": "conv-1",
+        "run_id": "run-1",
+        "requester_user_id": 1,
+        "database_id": "ITINVENT",
+        "payload": payload,
+    }
+
+
+def _stock_rows():
+    return [
+        {"ID": 7, "INV_NO": "C-7", "QTY": 3, "TYPE_NAME": "Toner"},
+        {"ID": 8, "INV_NO": "C-8", "QTY": 0, "TYPE_NAME": "Drum"},
+    ]
+
+
+def test_consumable_conflicting_selectors_never_match(monkeypatch, captured_cards):
+    monkeypatch.setattr(action_cards.queries, "get_consumables_lookup", lambda **kwargs: _stock_rows())
+
+    with pytest.raises(ValueError, match="not found"):
+        action_cards.build_consumable_draft(
+            **_consumable_kwargs(action_cards.ACTION_CONSUMABLE_CONSUME, {"item_id": 7, "inv_no": "C-8", "qty": 1})
+        )
+    assert not captured_cards
+
+
+def test_consumable_matching_selectors_same_row_resolves(monkeypatch, captured_cards):
+    monkeypatch.setattr(action_cards.queries, "get_consumables_lookup", lambda **kwargs: _stock_rows())
+
+    card = action_cards.build_consumable_draft(
+        **_consumable_kwargs(action_cards.ACTION_CONSUMABLE_CONSUME, {"item_id": 7, "inv_no": "C-7", "qty": 1})
+    )
+
+    assert card["action_type"] == action_cards.ACTION_CONSUMABLE_CONSUME
+    assert captured_cards[0]["payload"]["item_id"] == 7
+
+
+def test_consumable_zero_stock_and_zero_qty_preview_preserved(monkeypatch, captured_cards):
+    monkeypatch.setattr(action_cards.queries, "get_consumables_lookup", lambda **kwargs: _stock_rows())
+
+    card = action_cards.build_consumable_draft(
+        **_consumable_kwargs(action_cards.ACTION_CONSUMABLE_QTY, {"item_id": 8, "qty": 0})
+    )
+
+    payload = captured_cards[0]["payload"]
+    assert payload["qty"] == 0
+    preview = captured_cards[0]["preview"]
+    assert preview["item"]["qty_current"] == 0  # QTY=0 must survive, not fall through to qty/None
+    assert preview["item"]["qty_next"] == 0
+    assert preview["qty"] == 0

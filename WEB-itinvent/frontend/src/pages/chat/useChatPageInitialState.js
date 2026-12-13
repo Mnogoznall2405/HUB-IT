@@ -72,6 +72,7 @@ function useChatMessageTextState(latestMessageTextRef) {
 export default function useChatPageInitialState({
   conversationIdOverride = '',
   messageIdOverride = '',
+  ignoreChatQuery = false,
 } = {}) {
   const theme = useTheme();
   // Д2-5 (п. 5): граница «телефон ↔ две колонки» — 700 px вместо стандартных md≈900.
@@ -106,7 +107,10 @@ export default function useChatPageInitialState({
     pwaInstalled,
   });
   const navigate = useNavigate();
-  const location = useLocation();
+  const route = useLocation();
+  // /ai-agent resolves its own conversation. Chat links and compose prefills
+  // belong to /chat and must not change the assistant's thread or recipient.
+  const location = useMemo(() => (ignoreChatQuery ? { ...route, search: '' } : route), [ignoreChatQuery, route]);
   const { user, hasPermission } = useAuth();
   const { notifyApiError, notifyInfo, notifyWarning } = useNotification();
   const { closeDrawer } = useMainLayoutShell();
@@ -177,7 +181,6 @@ export default function useChatPageInitialState({
   const [aiBotsError, setAiBotsError] = useState('');
   const [openingAiBotId, setOpeningAiBotId] = useState('');
   const [aiStatusByConversation, setAiStatusByConversation] = useState({});
-  const [sidebarWorkspace, setSidebarWorkspace] = useState('chats');
   const [activeConversationId, setActiveConversationId] = useState(initialConversationId);
   const [mobileView, setMobileView] = useState(() => (
     isMobile && requestedConversationId
@@ -262,8 +265,6 @@ export default function useChatPageInitialState({
     setOpeningAiBotId,
     aiStatusByConversation,
     setAiStatusByConversation,
-    sidebarWorkspace,
-    setSidebarWorkspace,
     activeConversationId,
     setActiveConversationId,
     mobileView,

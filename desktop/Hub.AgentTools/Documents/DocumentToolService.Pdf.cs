@@ -366,7 +366,7 @@ public sealed partial class DocumentToolService
     private static readonly object PdfFontResolverSync = new();
     private static EmbeddedUnicodeFontResolver? _pdfFontResolver;
 
-    private static XFont CreatePdfFont(double size, bool bold = false)
+    internal static XFont CreatePdfFont(double size, bool bold = false)
     {
         EnsurePdfFontResolver();
         var style = bold ? XFontStyleEx.Bold : XFontStyleEx.Regular;

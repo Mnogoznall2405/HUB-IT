@@ -4,6 +4,8 @@ import { CHAT_SWR_STALE_TIME_MS } from './chatPageConstants';
 
 export default function useChatPageCoreBridge({
   activeConversationId,
+  linkedCardId,
+  resolvingLink,
   refs,
   initialConversationId,
   initialThreadCache,
@@ -84,6 +86,8 @@ export default function useChatPageCoreBridge({
   } = useChatPageController({
     thread: {
       activeConversationId,
+      linkedCardId,
+      resolvingLink,
       activeConversationIdRef,
       autoScrollMetaRef,
       autoScrollRef,

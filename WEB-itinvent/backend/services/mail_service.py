@@ -3551,10 +3551,11 @@ class MailService:
             "item": item,
         }
 
-    def get_message(self, *, user_id: int, mailbox_id: str | None = None, message_id: str) -> dict[str, Any]:
+    def get_message(self, *, user_id: int, mailbox_id: str | None = None, message_id: str,
+                    fresh: bool = False) -> dict[str, Any]:
         resolved_mailbox_id = self._resolve_mailbox_id_from_message(mailbox_id=mailbox_id, message_id=message_id)
         self._set_request_metric("singleflight_hit", 0)
-        cached = self._cached_message_detail(
+        cached = None if fresh else self._cached_message_detail(
             user_id=int(user_id),
             mailbox_id=resolved_mailbox_id,
             message_id=message_id,
@@ -3615,6 +3616,8 @@ class MailService:
                 include_inline_data_urls=True,
                 inline_embed_budget=self._INLINE_ATTACHMENT_EMBED_TOTAL_MAX,
             )
+            if fresh:
+                return detail
             return self._cache_set(
                 user_id=int(user_id),
                 bucket="message_detail",
@@ -3624,6 +3627,9 @@ class MailService:
                 mailbox_scope=detail_mailbox_id,
             )
 
+        # Confirmation must not join a read that started before the user reviewed the card.
+        if fresh:
+            return _produce()
         return self._run_singleflight(key=singleflight_key, producer=_produce)
 
     def _find_conversation_items(
@@ -4080,6 +4086,91 @@ class MailService:
             )
         except MailMessageContentError as exc:
             raise MailServiceError(str(exc)) from exc
+
+    def forward_attachments(
+        self, *, user_id: int, mailbox_id: str, message_id: str, message: dict,
+    ) -> tuple[list[dict], list[tuple[str, bytes]]]:
+        """Pin the exact regular files read for a plain-text assistant forward."""
+        mailbox_id = _normalize_text(mailbox_id)
+        encoded_mailbox = self._resolve_mailbox_id_from_message(message_id=message_id)
+        if (
+            not mailbox_id or mailbox_id != message.get("mailbox_id")
+            or (encoded_mailbox and encoded_mailbox != mailbox_id)
+            or not message_id or message_id != message.get("id")
+        ):
+            raise MailServiceError("Forward source message or mailbox mismatch")
+
+        details = message.get("attachments")
+        if not isinstance(details, list) or any(not isinstance(part, dict) for part in details):
+            raise MailServiceError("Invalid forward attachment list")
+        files = [part for part in details if not part.get("is_inline")]
+        if not files:
+            return [], []
+        if any(not part.get("downloadable") for part in files):
+            raise MailServiceError("Unsupported forward attachment")
+        # Bound the work before requesting content; EWS sizes are not authoritative.
+        sizes = [part.get("size") for part in files]
+        if any(not isinstance(size, int) or size < 0 for size in sizes):
+            raise MailServiceError("Invalid forward attachment size")
+        if (
+            len(files) > self.max_mail_files or max(sizes) > self.max_mail_file_size
+            or sum(sizes) > self.max_mail_total_size
+        ):
+            raise MailPayloadTooLargeError("Forward attachments exceed mail limits")
+
+        context = self._get_message_context(
+            user_id=user_id, mailbox_id=mailbox_id, message_id=message_id, only_fields=("attachments", "body"),
+        )
+        item = context["item"]
+        if (
+            context["profile"].get("mailbox_id") != mailbox_id
+            or context["exchange_id"] != message.get("exchange_id")
+            or getattr(item, "id", None) != context["exchange_id"]
+        ):
+            raise MailServiceError("Forward source message or mailbox mismatch")
+
+        # Match by EWS ID, never by filename or list position. A stray Content-ID
+        # alone does not make a regular file inline (see serialize_message_detail).
+        parts = getattr(item, "attachments", None) or []
+        by_id = {self._extract_attachment_raw_id(part): part for part in parts}
+        if (
+            len(parts) != len(details) or len(by_id) != len(parts)
+            or "" in by_id or by_id.keys() != {part.get("id") for part in details}
+        ):
+            raise MailServiceError("Forward attachment list changed")
+        referenced = referenced_inline_content_ids(getattr(item, "body", None))
+        for detail in details:
+            part = by_id[detail["id"]]
+            cid = self._normalize_attachment_content_id(getattr(part, "content_id", None))
+            inline = bool(getattr(part, "is_inline", False) or cid in referenced)
+            if (
+                inline != detail.get("is_inline") or cid != detail.get("content_id")
+                or _normalize_text(getattr(part, "name", "attachment.bin")) != detail.get("name")
+                or _normalize_text(getattr(part, "content_type", "")) != detail.get("content_type")
+                or int(getattr(part, "size", 0) or 0) != detail.get("size")
+            ):
+                raise MailServiceError("Forward attachment metadata changed")
+
+        pins, pairs = [], []
+        for detail in files:
+            part = by_id[detail["id"]]
+            try:
+                payload = self._build_attachment_download_payload(attachment=part, account=context["account"])
+            except Exception as exc:
+                raise MailServiceError("Cannot read forward attachment") from exc
+            if payload is None or (detail["size"] and not payload[2]):
+                raise MailServiceError("Cannot read forward attachment")
+            filename, mime, content = payload
+            pairs.append((filename, content))
+            self._validate_outgoing_attachments_dynamic(pairs)
+            pins.append({
+                "attachment_id": detail["id"],
+                "file_name": filename,
+                "mime": mime or "application/octet-stream",
+                "size_bytes": len(content),
+                "sha256": hashlib.sha256(content).hexdigest(),
+            })
+        return pins, pairs
 
     def _collect_forwarded_attachments(
         self,

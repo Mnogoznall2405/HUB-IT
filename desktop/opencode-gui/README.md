@@ -15,7 +15,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File desktop/opencode-gui/build-o
 3. применяет перечисленные в манифесте патчи и копирует overlay; актуальная серия лежит в `upstream-patches/v2.4.5/`; каталог `v2.4.2` сохраняется как историческая запись происхождения набора;
 4. устанавливает зависимости Bun 1.4.4 (`--frozen-lockfile --ignore-scripts`);
 5. собирает только `packages/app/hub.html` через `packages/app/vite.hub.config.ts`;
-6. публикует generated static assets в `WEB-itinvent/frontend/public/opencode-gui/`.
+6. публикует generated static assets в `WEB-itinvent/frontend/public/opencode-gui/`;
+7. записывает контрольные суммы манифеста, overlay и всего дерева GUI в `artifacts/opencode-gui/provenance.json` для проверки при упаковке Desktop. С `-PreviewOutputRoot` запись сохраняется отдельно в `run-*-provenance.json` и не заменяет сведения о штатной сборке.
 
 Каталог `WEB-itinvent/frontend/public/opencode-gui/` является generated artifact и не коммитится. Промежуточные зависимости и build workspace лежат в игнорируемом `artifacts/opencode-gui/`.
 
@@ -44,6 +45,13 @@ Patch `0006-employee-lockdown-ui.patch` добавляет модуль `package
 Lockdown — UX hardening, а не security boundary: enforcing capabilities принадлежит host/pipe broker.
 
 ## Хранение и sandbox
+
+В версии 2.4.5 патчи `0016` и `0021` работают вместе. При переходе из
+черновика в беседу Solid может приостановить отрисовку. Если отложенная
+запись сработала до завершения перехода, она увидит прежнее состояние.
+После завершения перехода `0021` заново планирует запись изменённого
+хранилища, только если таймера уже нет. Проверка в `persist.test.ts`
+воспроизводит этот порядок событий через `Suspense` без ожидания по таймеру.
 
 Есть два разных embedding mode:
 
@@ -76,13 +84,12 @@ Legacy unscoped canonical keys/databases не мигрируются: до per-u
 
 React host находится в `WEB-itinvent/frontend/src/pages/AiAgent.jsx`:
 
-- route `/ai-agent`, lazy loader, fullscreen `hubBare` layout;
-- permission gate `chat.ai.sandbox` (на текущей role matrix это admin-only experimental permission);
-- menu item «AI-агент OpenCode» с той же permission;
-- WebView2 iframe использует canonical origin и `sandbox="allow-scripts allow-downloads allow-same-origin"`; browser fallback остаётся `sandbox="allow-scripts allow-downloads"` без `allow-same-origin`;
-- iframe query содержит per-load `hubBridgeToken`; canonical WebView2 URL дополнительно содержит stable `hubUserKey=u<hubUserId>` без volatile session generation;
-- iframe query всегда содержит `color-scheme=dark|light` — resolved тема портала. Patch `0017-boot-color-scheme-query-param.patch` делает этот параметр приоритетным над stored scheme при boot GUI (это единственный канал, достигающий cross-origin canonical frame), а overlay `oc-theme-preload.js` теперь подключён в `hub.html` и красит первый кадр тем же правилом. Переключение темы портала пересоздаёт frame с новым параметром; в same-origin browser embedding React дополнительно пишет `opencode-color-scheme` в portal storage как defense-in-depth;
-- in-frame mock backend и `hubTransport` удалены; видимая плашка показывает состояние реального bridge.
+- маршрут `/ai-agent` загружается лениво в оболочке портала с навигацией и встроенным заголовком;
+- единый пункт «HUB Assistant» и маршрут используют `canOpenAssistant`. Локальный OpenCode требует WebView2 и `chat.ai.sandbox`;
+- в браузере и без права на локальный режим доступна серверная беседа `corp-assistant`, если включён чат и есть `chat.read` и `chat.ai.use`. Это не iframe и не локальная история Desktop;
+- WebView2 открывает `https://hub-opencode.local/opencode-gui/` с `sandbox="allow-scripts allow-same-origin"`. Сохранение документа выполняется через HUB, не через загрузки iframe;
+- параметры iframe: новый `hubBridgeToken` на каждое открытие, стабильный `hubUserKey=u<hubUserId>` и `color-scheme=dark|light`. При переключении темы портал пересоздаёт iframe; patch `0017-boot-color-scheme-query-param.patch` и `oc-theme-preload.js` применяют тему до первого кадра;
+- при ошибке подключения интерфейс показывает состояние моста без подмены ответов тестовой моделью.
 
 ## Frame bridge protocol v1
 
@@ -138,9 +145,9 @@ Bridge собирает chunks в настоящий `Response` с `ReadableStre
 
 ## Известные ограничения прототипа
 
-- Это UI embedding и narrow transport milestone, а не production agent: document context, real OpenCode runtime authorization model и backend proxy зависят от отдельной host/Pipe Broker интеграции.
+- Запуск с серверной проверкой гранта и изолированным runtime реализован через DesktopBridgeHost и OpenCodeBrokerHost. Проверки на локальном стенде не подтверждают доступность production-интеграций.
 - Employee lockdown в GUI — UX hardening поверх policy enforcements host/pipe broker; он не заменяет server-side mediation провайдеров и моделей. Runtime QA lockdown-сценариев (direct URLs, shell-mode ввод, model chip, command palette, server dialogs) ещё не выполнялся в живом WebView2.
 - Lifetime server-side sessions/transcript принадлежит isolated runtime/host broker; reload iframe всегда пересоздаёт frame bridge token, но не является сам по себе механизмом wipe runtime data.
 - Статический bundle всё ещё содержит часть unused upstream assets/chunks. Они не должны загружаться без соответствующих actions, но увеличивают generated output. Bundle optimization — отдельная задача.
-- Browser fallback хранит настройки/routing только в memory; canonical WebView2 сохраняет клиентские settings/routing/drafts per HUB user без миграции legacy unscoped state.
-- C# WebView2 host adapter к Pipe Broker реализуется отдельно; до его готовности bridge mode обязан оставаться явно unavailable и не переходить на mock.
+- В WebView2 настройки, вкладки и черновики привязаны к пользователю HUB. Веб-беседа не переносит локальную историю.
+- Проверки реального WebView2 с тестовыми ответами модели и их ограничения описаны в [инструкции QA](../../documentation/hub-assistant/DESKTOP-PROFILE-RUNBOOK.md).

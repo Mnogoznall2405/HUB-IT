@@ -11,3 +11,5 @@
 0009-adapt-environment-host-v245.patch
 0010-effect4-runtime-api-completion.patch
 0011-prune-stock-provider-plugins.patch
+0012-hub-session-prompt-automations.patch
+0013-hub-admitted-input-correlation.patch

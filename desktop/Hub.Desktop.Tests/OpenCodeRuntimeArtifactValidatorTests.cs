@@ -50,6 +50,22 @@ public sealed class OpenCodeRuntimeArtifactValidatorTests
     }
 
     [Fact]
+    public void ValidationRechecksThePartialTailOfALargeFileOnEveryBind()
+    {
+        using var fixture = new RuntimeTreeFixture();
+        var bytes = new byte[128 * 1024 + 37];
+        bytes[^1] = 1;
+        fixture.WriteExactTree(bytes);
+        OpenCodeRuntimeArtifactValidator.Validate(fixture.Root, fixture.ManifestPath);
+
+        bytes[^1] = 2;
+        File.WriteAllBytes(Path.Combine(fixture.Root, "bun.exe"), bytes);
+
+        var exception = Assert.Throws<InvalidOperationException>(() => OpenCodeRuntimeArtifactValidator.Validate(fixture.Root, fixture.ManifestPath));
+        Assert.Contains("SHA256 mismatch", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ParallelValidationRejectsAMissingFile()
     {
         using var fixture = new RuntimeTreeFixture();
@@ -142,7 +158,7 @@ public sealed class OpenCodeRuntimeArtifactValidatorTests
 
         public string ManifestPath { get; }
 
-        public void WriteExactTree()
+        public void WriteExactTree(byte[]? bun = null)
         {
             var bin = Path.Combine(Root, "bin");
             Directory.CreateDirectory(bin);
@@ -159,7 +175,7 @@ public sealed class OpenCodeRuntimeArtifactValidatorTests
                 });
             }
 
-            Write("bun.exe", Encoding.UTF8.GetBytes("bun-binary"));
+            Write("bun.exe", bun ?? Encoding.UTF8.GetBytes("bun-binary"));
             Write("pipe-shim.js", Encoding.UTF8.GetBytes("shim-source"));
             for (var index = 0; index < FileCount - 2; index++)
             {

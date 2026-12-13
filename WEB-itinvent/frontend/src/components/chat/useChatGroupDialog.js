@@ -4,6 +4,7 @@ import { chatAPI } from '../../api/client';
 import { getChatConfigCached } from '../../api/chatConfig';
 import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
 import { matchesPersonQuery, sortByName } from './chatHelpers';
+import { visibleChatPeople } from './chatFolderUtils';
 
 const DEFAULT_SEARCH_DEBOUNCE_MS = 250;
 
@@ -89,7 +90,7 @@ export default function useChatGroupDialog({
       // Обновляем в фоне без спиннера
       chatAPI.getUsers({ q: '', limit: 200 })
         .then((data) => {
-          const sorted = sortByName(Array.isArray(data?.items) ? data.items : []);
+          const sorted = sortByName(visibleChatPeople(data?.items));
           _cachedUsers = sorted;
           _cacheTs = Date.now();
           setGroupUsers(sorted);
@@ -100,7 +101,7 @@ export default function useChatGroupDialog({
     setGroupUsersLoading(true);
     try {
       const data = await chatAPI.getUsers({ q: query, limit: 200 });
-      let sorted = sortByName(Array.isArray(data?.items) ? data.items : []);
+      let sorted = sortByName(visibleChatPeople(data?.items));
       // Д2-9: сервер ищет по ФИО/логину/почте; подмешиваем локальные совпадения
       // по должности/подразделению/городу из кеша полного списка.
       if (!isEmptyQuery && Array.isArray(_cachedUsers) && _cachedUsers.length) {

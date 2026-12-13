@@ -114,8 +114,8 @@ index 49a8d751..dc9cc454 100644
 +      toolId: tool.id,
 +    }),
 +  )
-+  const normalizedFinalText = finalText.toLowerCase()
-+  const mentioned = files.filter((file) => normalizedFinalText.includes(file.name.toLowerCase()))
++  const names = new Set(finalText.toLowerCase().match(/(?<![\p{L}\p{N}_.-])[a-z0-9][a-z0-9_-]{0,94}\.[a-z]{3,4}(?!\.?[\p{L}\p{N}_-])/gu) ?? [])
++  const mentioned = files.filter((file) => names.has(file.name.toLowerCase()))
 +  const visible = mentioned.length
 +    ? mentioned
 +    : files.filter((file) => !consumed.has(`output/${file.name.toLowerCase()}`))
@@ -404,4 +404,3 @@ index d6c5a1ef..a0bd6d77 100644
          </Index>
 -- 
 2.56.0.windows.4
-

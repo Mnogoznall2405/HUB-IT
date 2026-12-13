@@ -14,6 +14,15 @@ public sealed partial class DocumentToolService
     private const long MaxEmailAttachmentBytesTotal = 16L * 1024 * 1024;
     private static readonly Regex PlaceholderNamePattern = new("^[A-Za-zА-Яа-яЁё0-9_. -]{1,80}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex UnresolvedPlaceholderPattern = new(@"\{\{[A-Za-zА-Яа-яЁё0-9_. -]{1,80}\}\}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex StyledEmailTag = new(
+        """<(?<tag>p|div|span|table|thead|tbody|tfoot|tr|th|td|ul|ol|li|h[1-6])\s+style\s*=\s*(?:"(?<css>[a-z0-9#%.,:; \t-]+)"|'(?<css>[a-z0-9#%.,:; \t-]+)')\s*>""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly HashSet<string> PresentationProperties = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "font", "font-family", "font-size", "font-weight", "font-style", "color", "background-color",
+        "text-align", "vertical-align", "line-height", "width", "height", "padding", "margin",
+        "border", "border-collapse", "border-spacing", "border-color", "border-width", "border-style",
+    };
     private static readonly IReadOnlySet<string> EmlOutputExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".eml" };
     private static readonly IReadOnlySet<string> AllowedEmailAttachmentExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -140,8 +149,18 @@ public sealed partial class DocumentToolService
             ValidateNoUnresolvedEmailPlaceholders(subject, textBody, htmlBody);
         }
 
+        var simplified = false;
         if (htmlBody is not null)
         {
+            // Only simplify generated presentation. Never rewrite an imported template
+            // or treat the simplifier as the validator of the resulting MIME part.
+            if (string.IsNullOrWhiteSpace(templatePath))
+            {
+                var normalized = StyledEmailTag.Replace(htmlBody, SimplifyEmailTag)
+                    .Replace("&nbsp;", "\u00a0", StringComparison.Ordinal);
+                simplified = normalized != htmlBody;
+                htmlBody = normalized;
+            }
             ValidatePassiveEmailHtml(htmlBody);
         }
 
@@ -199,14 +218,29 @@ public sealed partial class DocumentToolService
         using var stream = new MemoryStream();
         message.WriteTo(stream);
         var output = await _workspace.WriteNewFileAsync(path, EmlOutputExtensions, stream.ToArray(), cancellationToken);
-        return await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+        var result = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+        return simplified
+            ? result with { Warnings = result.Warnings.Append("EML formatting simplified to passive HTML.").ToArray() }
+            : result;
+    }
+
+    private static string SimplifyEmailTag(Match match)
+    {
+        foreach (var declaration in match.Groups["css"].Value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var colon = declaration.IndexOf(':');
+            if (colon <= 0 || colon != declaration.LastIndexOf(':') || !PresentationProperties.Contains(declaration[..colon].Trim()))
+                return match.Value;
+        }
+
+        return $"<{match.Groups["tag"].Value}>";
     }
 
     private static void ValidatePassiveEmailHtml(string html)
     {
         if (!OpenCodePassiveArtifactValidation.IsPassiveEmailHtml(html))
         {
-            throw new DocumentToolException("EML HTML must use passive formatting only; scripts, event handlers, forms, embedded or remote resources are rejected.");
+            throw new DocumentToolException("EML HTML must use passive formatting only. For a new local EML, use the complete plain text in textBody and omit htmlBody. Do not use CSS, HTML entities, scripts, event handlers, forms, embedded or remote resources.");
         }
     }
 

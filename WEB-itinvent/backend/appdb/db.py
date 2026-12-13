@@ -167,6 +167,13 @@ def _build_engine(database_url: str):
     if database_url.startswith("sqlite"):
         engine_kwargs["connect_args"] = {"check_same_thread": False}
         engine = create_engine(database_url, **engine_kwargs)
+
+        @event.listens_for(engine, "connect")
+        def _unicode_lower(connection, _record):
+            # SQLite's built-in LOWER is ASCII-only. Match the local HubService
+            # connection and PostgreSQL for Cyrillic task and directory searches.
+            connection.create_function("lower", 1, lambda s: str(s).lower() if s is not None else None, deterministic=True)
+
         attach_slow_sql_logging(engine, source="app")
         engine = engine.execution_options(
             schema_translate_map={

@@ -658,8 +658,9 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                     File.Delete(saved);
                     await using var manualSave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
                         JsonSerializer.SerializeToUtf8Bytes(new { messageId = target.Value.MessageId, toolId = target.Value.ToolId, action = "save" }));
-                    Assert.Equal(204, (await manualSave.ResponseStart.WaitAsync(token)).Status);
-                    await ReadResponseBody(manualSave);
+                    Assert.Equal(200, (await manualSave.ResponseStart.WaitAsync(token)).Status);
+                    using (JsonDocument feedback = JsonDocument.Parse(await ReadResponseBody(manualSave)))
+                        Assert.Equal(saved, feedback.RootElement.GetProperty("path").GetString());
                     Assert.True(File.Exists(saved));
                     Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(working, "output", "export-report.docx"), token), await File.ReadAllBytesAsync(saved, token));
 
@@ -677,8 +678,9 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                     File.Delete(saved);
                     await using var unpublishedSave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
                         JsonSerializer.SerializeToUtf8Bytes(new { messageId = target.Value.MessageId, toolId = target.Value.ToolId, action = "save" }));
-                    Assert.Equal(204, (await unpublishedSave.ResponseStart.WaitAsync(token)).Status);
-                    await ReadResponseBody(unpublishedSave);
+                    Assert.Equal(200, (await unpublishedSave.ResponseStart.WaitAsync(token)).Status);
+                    using (JsonDocument feedback = JsonDocument.Parse(await ReadResponseBody(unpublishedSave)))
+                        Assert.Equal(saved, feedback.RootElement.GetProperty("path").GetString());
                     Assert.True(File.Exists(saved));
                 }
 
@@ -707,8 +709,9 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 manualOnlyResult = manualTarget;
                 await using var manualOnlySave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
                     JsonSerializer.SerializeToUtf8Bytes(new { messageId = manualTarget.Value.MessageId, toolId = manualTarget.Value.ToolId, action = "save" }));
-                Assert.Equal(204, (await manualOnlySave.ResponseStart.WaitAsync(token)).Status);
-                await ReadResponseBody(manualOnlySave);
+                Assert.Equal(200, (await manualOnlySave.ResponseStart.WaitAsync(token)).Status);
+                using (JsonDocument feedback = JsonDocument.Parse(await ReadResponseBody(manualOnlySave)))
+                    Assert.Equal(manualSaved, feedback.RootElement.GetProperty("path").GetString());
                 Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(working, "output", "manual-report.docx"), token), await File.ReadAllBytesAsync(manualSaved, token));
 
                 eventText.Clear();
@@ -744,8 +747,9 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 File.Delete(manualSaved);
                 await using var ownerlessManualSave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
                     JsonSerializer.SerializeToUtf8Bytes(new { messageId = manualOnlyResult.Value.MessageId, toolId = manualOnlyResult.Value.ToolId, action = "save" }));
-                Assert.Equal(204, (await ownerlessManualSave.ResponseStart.WaitAsync(token)).Status);
-                await ReadResponseBody(ownerlessManualSave);
+                Assert.Equal(200, (await ownerlessManualSave.ResponseStart.WaitAsync(token)).Status);
+                using (JsonDocument feedback = JsonDocument.Parse(await ReadResponseBody(ownerlessManualSave)))
+                    Assert.Equal(manualSaved, feedback.RootElement.GetProperty("path").GetString());
                 Assert.Equal(
                     await File.ReadAllBytesAsync(Path.Combine(working, "output", "manual-report.docx"), token),
                     await File.ReadAllBytesAsync(manualSaved, token));

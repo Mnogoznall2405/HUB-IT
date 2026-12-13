@@ -7,6 +7,7 @@ export const mailComposeAPI = {
   searchContacts: async (q, options = {}) => {
     const response = await apiClient.get('/mail/contacts', {
       params: withMailboxQuery({ q }, options?.mailboxId),
+      signal: options?.signal,
     });
     return response.data?.items || [];
   },

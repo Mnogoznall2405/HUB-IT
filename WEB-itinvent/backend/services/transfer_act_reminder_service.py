@@ -389,6 +389,7 @@ class TransferActReminderService:
         new_employee_no: Optional[Any],
         new_employee_name: str,
         actor_user: Any,
+        expected_controller_id: int | None = None,
     ) -> dict[str, Any]:
         if not acts:
             return {
@@ -415,6 +416,8 @@ class TransferActReminderService:
         controller_resolution = app_settings_service.resolve_transfer_act_reminder_controller()
         resolved_controller = controller_resolution.get("resolved_controller") or {}
         controller_user_id = int(resolved_controller.get("id") or 0)
+        if expected_controller_id is not None and controller_user_id != expected_controller_id:
+            return {"created": False, "warning": "Контролёр изменился. Задача о загрузке акта не создана."}
         if controller_user_id <= 0:
             return {
                 "created": False,

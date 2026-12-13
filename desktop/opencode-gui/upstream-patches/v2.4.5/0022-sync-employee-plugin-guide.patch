@@ -1,0 +1,26 @@
+diff --git a/packages/gui-plugins/README.md b/packages/gui-plugins/README.md
+--- a/packages/gui-plugins/README.md
++++ b/packages/gui-plugins/README.md
+@@ -859,18 +859,15 @@
+ /** Built-in plugins with their window entries, by id. The only place host builds name built-ins. */
++// HUB employee lockdown: debug, terminal, review, pairing, updater, ssh and wsl are unconditional
++// non-employable capabilities (shell/PTY, diagnostics, pairing, self-update, remote hosts), so the
++// corporate embedding does not even register them. This list is belt-and-braces behind the HUB
++// overlay, which empties the app-side builtins re-export entirely.
+ export const builtins = compose({
+   context: { ...context, windowEntry: eager(contextRenderer) },
+   btw: { ...btw, windowEntry: eager(btwRenderer) },
+-  debug: { ...debug, windowEntry: eager(debugRenderer) },
+-  terminal: { ...terminal, windowEntry: eager(terminalRenderer) },
+   file: { ...file, windowEntry: eager(fileRenderer) },
+-  review: { ...review, windowEntry: eager(reviewRenderer) },
+   details: { ...details, windowEntry: eager(detailsRenderer) },
+   browser: { ...browser, windowEntry: eager(browserRenderer) },
+-  pairing: { ...pairing, windowEntry: eager(pairingRenderer) },
+-  updater: { ...updater, windowEntry: eager(updaterRenderer) },
+-  ssh: { ...ssh, windowEntry: eager(sshRenderer) },
+-  wsl: { ...wsl, windowEntry: eager(wslRenderer) },
+   "microsoft-office": { ...microsoftOffice, windowEntry: eager(microsoftOfficeRenderer) },
+   sources: { ...sources, windowEntry: eager(sourcesRenderer) },
+   goal: { ...goal, windowEntry: eager(goalRenderer) },
+ })

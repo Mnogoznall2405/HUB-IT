@@ -5,6 +5,7 @@ import { invalidateSWRCacheByPrefix } from '../../lib/swrCache';
 import { patchTaskConversationFromTask } from './chatConversationModel';
 import { persistChatTaskPanelCollapsed, readStoredChatTaskPanelCollapsed } from './chatRightPanelLayout';
 import { buildTaskDetailPath } from '../../lib/taskNavigation';
+import { isAiConversation } from '../../components/chat/chatFolderUtils';
 
 export const CONTEXT_PANEL_ENTER_MS = 220;
 export const CONTEXT_PANEL_EXIT_MS = 180;
@@ -81,7 +82,7 @@ export default function useChatPanelsController({
     () => computePanelVisibility({
       isMobile,
       isWideDesktop,
-      contextPanelOpen,
+      contextPanelOpen: contextPanelOpen && !isAiConversation(activeConversation),
       taskPanelOpen,
       taskPanelTaskId,
       hasActiveConversation: Boolean(activeConversation),
@@ -246,7 +247,7 @@ export default function useChatPanelsController({
   }, []);
 
   return {
-    infoOpen,
+    infoOpen: infoOpen && !isAiConversation(activeConversation),
     setInfoOpen,
     contextPanelOpen,
     setContextPanelOpen,

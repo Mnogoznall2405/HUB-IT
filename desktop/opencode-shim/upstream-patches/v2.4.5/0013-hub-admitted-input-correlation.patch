@@ -1,0 +1,763 @@
+diff --git a/packages/core/src/hub/input-correlation.ts b/packages/core/src/hub/input-correlation.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c819181fa12701915c2b2d69319896bc68ed34fb
+--- /dev/null
++++ b/packages/core/src/hub/input-correlation.ts
+@@ -0,0 +1,21 @@
++export * as HubInputCorrelation from "./input-correlation.js"
++
++import { Context } from "effect"
++import type { Tool } from "@opencode/schema/tool"
++import type { SessionMessage } from "../session/message.js"
++import type { SessionSchema } from "../session/schema.js"
++
++// HUB: per-dispatch correlation between a tool call and the single admitted user
++// input whose fresh turn started its step. Correlation metadata only - it is never
++// proof of a user gesture and never authority for anything, it is not persisted,
++// not read back from history and never carries user text.
++export interface Value {
++  readonly sessionID: SessionSchema.ID
++  readonly assistantMessageID: SessionMessage.ID
++  readonly callID: Tool.CallID
++  readonly inputID: SessionMessage.ID
++}
++
++export const Reference = Context.Reference<Value | undefined>("@hub/InputCorrelation", {
++  defaultValue: () => undefined,
++})
+diff --git a/packages/core/src/mcp/client.ts b/packages/core/src/mcp/client.ts
+index 84ab07454b2cd4a29909f3c620f8bfa302a060a8..2c48653887a3e3124fff159de1e8a56c6d39d62a 100644
+--- a/packages/core/src/mcp/client.ts
++++ b/packages/core/src/mcp/client.ts
+@@ -286,6 +286,8 @@ export interface Connection {
+       readonly name: string
+       readonly args?: Record<string, unknown>
+       readonly sessionID?: Session.ID
++      /** HUB: admitted-input correlation id, merged into the request `_meta` when present. */
++      readonly hubInputID?: string
+     } & PerRequest,
+   ) => Effect.Effect<CallToolResult, Error>
+   /** MCP Events, when the connection declared them and negotiated 2026-07-28 with a server that offers them. Experimental; see `Events`. */
+@@ -960,7 +962,16 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
+               {
+                 name: input.name,
+                 arguments: input.args ?? {},
+-                ...(input.sessionID === undefined ? {} : { _meta: { "ai.opencode/sessionID": input.sessionID } }),
++                ...(input.sessionID === undefined && input.hubInputID === undefined
++                  ? {}
++                  : {
++                      _meta: {
++                        // HUB: server-set request metadata only; model-supplied arguments can never
++                        // create or overwrite `_meta`, and the correlation key is hub-only.
++                        ...(input.sessionID === undefined ? {} : { "ai.opencode/sessionID": input.sessionID }),
++                        ...(input.hubInputID === undefined ? {} : { "hub/admittedInputID": input.hubInputID }),
++                      },
++                    }),
+               },
+               {
+                 signal: claim(signal, input),
+diff --git a/packages/core/src/mcp/index.ts b/packages/core/src/mcp/index.ts
+index 76eef0e84d1c3eedd5704bf54c5a10b1eaa40092..470a025ff1030a6e33984bd5fbdf894d70eaa7b2 100644
+--- a/packages/core/src/mcp/index.ts
++++ b/packages/core/src/mcp/index.ts
+@@ -216,6 +216,8 @@ export interface Interface extends State.Transformable<Editor> {
+     readonly name: string
+     readonly args?: Record<string, unknown>
+     readonly sessionID?: Session.ID
++    /** HUB: per-dispatch admitted-input correlation id, forwarded for the hub server only. */
++    readonly hubInputID?: string
+   }) => Effect.Effect<ToolResult, NotFoundError | ToolCallError>
+   readonly instructions: () => Effect.Effect<ServerInstructions[]>
+   readonly prompts: () => Effect.Effect<Prompt[]>
+@@ -1358,7 +1360,13 @@ export const layer = (options?: Options) =>
+         callTool: Effect.fn("MCP.callTool")(function* (input) {
+           const server = ServerName.make(input.server)
+           const call = (connection: McpClient.Connection) =>
+-            connection.callTool({ name: input.name, args: input.args, sessionID: input.sessionID })
++            connection.callTool({
++              name: input.name,
++              args: input.args,
++              sessionID: input.sessionID,
++              // HUB: the correlation id leaves this process only towards the hub server.
++              ...(input.server === "hub" && input.hubInputID !== undefined ? { hubInputID: input.hubInputID } : {}),
++            })
+           // A lost reply is final: the call had been sent and may have run, so it is not sent again.
+           const failed = (owner: string) =>
+             Effect.mapError((error: Error) =>
+diff --git a/packages/core/src/session/inbox.ts b/packages/core/src/session/inbox.ts
+index 5a82984e364bca792f25d972f373e05b77da9ba4..971bda8cc83767e3a92f0fd9328e3a7a9614412d 100644
+--- a/packages/core/src/session/inbox.ts
++++ b/packages/core/src/session/inbox.ts
+@@ -1,7 +1,7 @@
+ export * as SessionInbox from "./inbox.js"
+ 
+ import { and, asc, eq, lte, or } from "drizzle-orm"
+-import { absurd, Array, Context, DateTime, Effect, Layer, Schema } from "effect"
++import { absurd, Array, Context, DateTime, Effect, Layer, Ref, Schema } from "effect"
+ import { makeGlobalNode } from "@opencode/util/effect/app-node"
+ import {
+   Compaction,
+@@ -301,13 +301,40 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
+    * Only the "input" scope may fall through to one queued input.
+    */
+   const promote = Effect.fn("SessionInbox.promote")((sessionID: SessionSchema.ID, scope: Promotable) =>
+-    serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope)),
++    serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope)).pipe(
++      Effect.map((items) => (items === undefined ? undefined : items.length)),
++    ),
++  )
++
++  // HUB: same serialized promotion path as `promote` (no separate latest-row query);
++  // the admitted input id is present only when the boundary promoted exactly one
++  // nonempty user prompt with no recovered conflict. Synthetic or batched input is absent.
++  const promoteWithOrigin = Effect.fn("SessionInbox.promoteWithOrigin")((sessionID: SessionSchema.ID, scope: Promotable) =>
++    serialized(sessionID, promoteUnlockedDetailed(db, bus, sessionID, scope)).pipe(
++      Effect.map((result) => {
++        if (result.items === undefined) return undefined
++        const single = result.items.length === 1 ? result.items[0] : undefined
++        const admittedInputID =
++          single !== undefined &&
++          single.type === "user" &&
++          !result.ineligible &&
++          single.automated !== true &&
++          HUB_ADMISSION_ID.test(single.id)
++            ? single.id
++            : undefined
++        return {
++          count: result.items.length,
++          ...(admittedInputID === undefined ? {} : { admittedInputID }),
++        }
++      }),
++    ),
+   )
+ 
+   return {
+     list: (sessionID: SessionSchema.ID) => list(db, sessionID),
+     serialized,
+     promote,
++    promoteWithOrigin,
+     reconcile,
+     admit,
+     admitCompaction,
+@@ -488,6 +515,9 @@ export type Prompt = {
+   readonly id: SessionMessage.ID
+   readonly type: "user" | "synthetic"
+   readonly delivery: Delivery
++  // HUB: set only when the stored payload's metadata carries the reserved automation key,
++  // so the correlation gate can fail closed without decoding the payload schema here.
++  readonly automated?: true
+ }
+ 
+ /** A pending control the runner handles itself; only a move's payload is read. */
+@@ -585,12 +615,22 @@ export const has = Effect.fn("SessionInbox.has")(function* (
+   return row !== undefined
+ })
+ 
++// HUB: correlation is admitted only for native Desktop prompt-admission ids, the shape
++// OpenCodeApiPolicy.IsValidMessageId accepts (`msg_` plus 1..60 ASCII alphanumerics). Stock
++// automation admissions are `msg_<row.id>_<run>` -- the underscores never match this shape,
++// even if a hook were to strip the reserved metadata.
++const HUB_ADMISSION_ID = /^msg_[A-Za-z0-9]{1,60}$/
++
+ const publish = Effect.fn("SessionInbox.publish")(function* (
+   db: DatabaseService,
+   bus: Bus.Interface,
+   sessionID: SessionSchema.ID,
+   items: ReadonlyArray<Prompt>,
+ ) {
++  // HUB: a conflict recovered through promotedFromMessage means the row was already
++  // promoted by an earlier boundary, so this batch is not a fresh user origin. The
++  // count still includes it, preserving numerical semantics for existing callers.
++  const recovered = yield* Ref.make(false)
+   yield* Effect.forEach(
+     items,
+     (item) =>
+@@ -603,7 +643,7 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
+           Effect.catchDefect((defect) =>
+             defect instanceof LifecycleConflict
+               ? promotedFromMessage(db, sessionID, item.id, item.delivery).pipe(
+-                  Effect.flatMap((stored) => (stored !== undefined ? Effect.void : Effect.die(defect))),
++                  Effect.flatMap((stored) => (stored !== undefined ? Ref.set(recovered, true) : Effect.die(defect))),
+                   Effect.orDie,
+                 )
+               : Effect.die(defect),
+@@ -611,22 +651,35 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
+         ),
+     { discard: true },
+   )
+-  return items.length
++  return { count: items.length, recovered: yield* Ref.get(recovered) }
+ })
+ 
+-const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: SessionSchema.ID, scope: Promotable) =>
++// HUB: the detailed variant additionally reports whether any published row was a
++// recovered conflict, in which case the batch must never be treated as a fresh user origin.
++const promoteUnlockedDetailed = (db: DatabaseService, bus: Bus.Interface, sessionID: SessionSchema.ID, scope: Promotable) =>
+   Effect.gen(function* () {
+     const next = plan(yield* pending(db, sessionID), scope)
+-    if (next._tag === "Control") return undefined
+-    if (next._tag !== "Promote") return 0
+-    const promoted = yield* publish(db, bus, sessionID, next.items)
+-    if (next.items[0].delivery === "steer") return promoted
+-    // Admission does not take the inbox lock: steers admitted while the queued prompt was
+-    // published join it at this boundary.
+-    const joined = plan(yield* pending(db, sessionID), "steer")
+-    return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0)
++    if (next._tag === "Control") return { items: undefined, ineligible: true } as const
++    if (next._tag !== "Promote") return { items: [] as readonly Prompt[], ineligible: false } as const
++    const first = yield* publish(db, bus, sessionID, next.items)
++    let items: readonly Prompt[] = next.items
++    let ineligible = first.recovered
++    if (next.items[0].delivery !== "steer") {
++      // Admission does not take the inbox lock: steers admitted while the queued prompt was
++      // published join it at this boundary.
++      const joined = plan(yield* pending(db, sessionID), "steer")
++      if (joined._tag === "Promote") {
++        const second = yield* publish(db, bus, sessionID, joined.items)
++        items = [...items, ...joined.items]
++        ineligible = ineligible || second.recovered
++      }
++    }
++    return { items, ineligible } as const
+   })
+ 
++const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: SessionSchema.ID, scope: Promotable) =>
++  Effect.map(promoteUnlockedDetailed(db, bus, sessionID, scope), (result) => result.items)
++
+ /** The service's `promote`, for callers holding the database and bus. */
+ export const promote = Effect.fn("SessionInbox.promote")(function* (
+   db: DatabaseService,
+@@ -635,7 +688,9 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
+   scope: Promotable,
+ ) {
+   const inbox = yield* Service
+-  return yield* inbox.serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope))
++  return yield* inbox
++    .serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope))
++    .pipe(Effect.map((items) => (items === undefined ? undefined : items.length)))
+ })
+ 
+ const pending = (db: DatabaseService, sessionID: SessionSchema.ID) =>
+@@ -652,10 +707,24 @@ const pending = (db: DatabaseService, sessionID: SessionSchema.ID) =>
+     .all()
+     .pipe(Effect.orDie, Effect.map(Array.map(promotion)))
+ 
++// HUB: the reserved key is what stock automation admissions stamp their prompts with;
++// even a present-but-null value marks the admission as automated.
++const automatedPayload = (payload: unknown): boolean => {
++  if (typeof payload !== "object" || payload === null) return false
++  const metadata = (payload as { readonly metadata?: unknown }).metadata
++  if (typeof metadata !== "object" || metadata === null) return false
++  return Object.hasOwn(metadata, "automation")
++}
++
+ const promotion = (
+   row: Pick<typeof SessionInboxTable.$inferSelect, "id" | "type" | "delivery" | "payload">,
+ ): Promotion => {
+   if (row.type === "move") return { id: row.id, type: "move", delivery: row.delivery, payload: decodeMove(row.payload) }
+   if (row.type === "compaction") return { id: row.id, type: "compaction", delivery: row.delivery }
+-  return { id: row.id, type: row.type, delivery: row.delivery }
++  return {
++    id: row.id,
++    type: row.type,
++    delivery: row.delivery,
++    ...(automatedPayload(row.payload) ? { automated: true as const } : {}),
++  }
+ }
+diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
+index 81a5b05d504d4ffd6ee9394122ec117bbf78953c..e04d00d8c9f271a9ec2fc39e7aed582ab0372f23 100644
+--- a/packages/core/src/session/runner/llm.ts
++++ b/packages/core/src/session/runner/llm.ts
+@@ -17,6 +17,7 @@ import { SessionCompaction } from "../compaction.js"
+ import { SessionContext } from "../context.js"
+ import { SessionEvent } from "../event.js"
+ import { SessionInbox } from "../inbox.js"
++import { HubInputCorrelation } from "../../hub/input-correlation.js"
+ import { SessionBackground } from "../background.js"
+ import { Job } from "../../job.js"
+ import { SessionHistory } from "../history.js"
+@@ -208,18 +209,31 @@ const layer = Layer.effect(
+                 Effect.gen(function* () {
+                   const selected = yield* prepareContext(sessionID)
+                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
+-                  const promoted = yield* inbox.promote(
++                  const freshEntry = entering && at._tag !== "Continue"
++                  const promoted = yield* inbox.promoteWithOrigin(
+                     sessionID,
+-                    entering && at._tag !== "Continue" ? promotable : "steer",
++                    freshEntry ? promotable : "steer",
+                   )
+                   // A control admitted during context preparation owns this boundary.
+                   if (promoted === undefined) return undefined
+-                  if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
++                  if (promoted.count > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
+                     yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
+                       onlyIfMissing: true,
+                     })
+-                  if (promoted > 0) step = 1
+-                  return { _tag: "Ready" as const, context: yield* context.load(selected) }
++                  if (promoted.count > 0) step = 1
++                  // HUB: correlation metadata only - never proof of a user gesture, never authority.
++                  // Only a non-continuation fresh eligible turn carries it: not a forced restart,
++                  // not a subagent session, and not input steered into running work.
++                  const eligible =
++                    freshEntry &&
++                    !(at._tag === "Fresh" && at.forced) &&
++                    !selected.session.parentID &&
++                    promoted.admittedInputID !== undefined
++                  return {
++                    _tag: "Ready" as const,
++                    context: yield* context.load(selected),
++                    admittedInputID: eligible ? promoted.admittedInputID : undefined,
++                  }
+                 }),
+               )
+               if (ready) return ready
+@@ -231,7 +245,7 @@ const layer = Layer.effect(
+       while (true) {
+         const next = yield* advanceToStep()
+         if (next._tag !== "Ready") return next
+-        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
++        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason, next.admittedInputID)
+         step++
+         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
+         entering = false
+@@ -253,6 +267,7 @@ const layer = Layer.effect(
+       step: number,
+       interruption: DrainInput["interruption"],
+       stopReason: DrainInput["stopReason"],
++      admittedInputID?: SessionMessage.ID,
+     ) {
+       const sessionID = first.session.id
+       let assistantMessageID = SessionMessage.ID.create()
+@@ -262,6 +277,8 @@ const layer = Layer.effect(
+       let recoverSignature = true
+       let recoverContinuation = true
+       let retryAttempt: number | undefined
++      // HUB: immutable admitted-input id for this step; only the initial attempt may use it.
++      let correlationInputID = admittedInputID
+       while (true) {
+         // Reuse boundary preparation once; retries refresh context without delivering more input.
+         const loaded = initial ?? (yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load)))
+@@ -270,10 +287,14 @@ const layer = Layer.effect(
+         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
+         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
+         if (compacted.status === "completed") {
++          // HUB: a completed compaction ends the initial attempt's lineage before the continue.
++          correlationInputID = undefined
+           assistantMessageID = SessionMessage.ID.create()
+           continue
+         }
+         yield* compaction.precompute(Effect.succeed(loaded), estimate)
++        // HUB: immutable capture for this attempt; cleared below before any retry or next iteration.
++        const attemptInputID = correlationInputID
+         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
+         const transcript = SessionModelRequest.baseTranscript({
+           agent: loaded.agent.info,
+@@ -329,7 +350,27 @@ const layer = Layer.effect(
+             prepared: {
+               ...prepared,
+               // A tool call can arrive during a reload; its permission check reads the session's agent.
+-              executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
++              // HUB: the correlation reference is scoped to this exact dispatch - session, assistant
++              // message and tool call id as dispatched - and only on the initial attempt of a step
++              // whose turn promoted a single eligible user input. Absent everywhere else.
++              executeTool: (call) =>
++                plugins.awaitActivation.pipe(
++                  Effect.andThen(
++                    prepared.executeTool(call).pipe(
++                      Effect.provideService(
++                        HubInputCorrelation.Reference,
++                        attemptInputID === undefined
++                          ? undefined
++                          : {
++                              sessionID: call.sessionID,
++                              assistantMessageID: call.messageID,
++                              callID: call.call.id,
++                              inputID: attemptInputID,
++                            },
++                      ),
++                    ),
++                  ),
++                ),
+             },
+             ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
+             retryAttempt,
+@@ -426,6 +467,8 @@ const layer = Layer.effect(
+             recoverContinuation = false
+           }),
+         })
++        // HUB: retries and every next iteration of this step run without the correlation.
++        correlationInputID = undefined
+         if (completed !== undefined) return completed
+       }
+     })
+diff --git a/packages/core/src/tool/mcp.ts b/packages/core/src/tool/mcp.ts
+index 7d4c2f407f5b781fc8c822e0085a6c4d3dea514d..3626d94a3d41174296a003e630e83f0fcae68be8 100644
+--- a/packages/core/src/tool/mcp.ts
++++ b/packages/core/src/tool/mcp.ts
+@@ -7,6 +7,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
+ import { extension } from "mime-types"
+ import { Bus } from "../bus.js"
+ 
++import { HubInputCorrelation } from "../hub/input-correlation.js"
+ import { Mcp } from "../mcp/index.js"
+ import { Mime } from "../mime.js"
+ import { Permission } from "../permission.js"
+@@ -76,12 +77,26 @@ export const layer = Layer.effect(
+                       metadata: { input: input ?? {} },
+                       ...Permission.invocation(context),
+                     })
++                    // HUB: forward the admitted-input correlation to the HUB server only, and only
++                    // when the reference matches this exact dispatch (session, assistant message and
++                    // tool call id). Nothing is ever sent to docs or any other server, and no model
++                    // argument can create or alter it.
++                    const correlation = yield* HubInputCorrelation.Reference
++                    const hubInputID =
++                      tool.server === "hub" &&
++                      correlation !== undefined &&
++                      correlation.sessionID === context.sessionID &&
++                      correlation.assistantMessageID === context.messageID &&
++                      correlation.callID === context.id
++                        ? correlation.inputID
++                        : undefined
+                     const result = yield* mcp
+                       .callTool({
+                         server: tool.server,
+                         name: tool.name,
+                         args: (input ?? {}) as Record<string, unknown>,
+                         sessionID: context.sessionID,
++                        ...(hubInputID === undefined ? {} : { hubInputID }),
+                       })
+                       .pipe(
+                         Effect.catchTags({
+diff --git a/packages/core/test/mcp/fixture/server.ts b/packages/core/test/mcp/fixture/server.ts
+index 59a3aa2297ff75041e6bfa26ed23d0a5cc35ddd4..1ab127339f720312f2ec4ffa8c1d4d2209cd948f 100644
+--- a/packages/core/test/mcp/fixture/server.ts
++++ b/packages/core/test/mcp/fixture/server.ts
+@@ -103,6 +103,7 @@ export function make(spec: Spec, state: State, changed: () => void) {
+           structuredContent: {
+             args,
+             sessionID: request.params._meta?.["ai.opencode/sessionID"] ?? null,
++            admittedInputID: request.params._meta?.["hub/admittedInputID"] ?? null,
+             progress: request.params._meta?.progressToken !== undefined,
+           },
+         })
+diff --git a/packages/core/test/mcp/tool.test.ts b/packages/core/test/mcp/tool.test.ts
+index 3a254acc774d99fc439856bf12bbfffc7b766ea7..a6f8888e2b973a08d67fbc0e01b6aef40434fae2 100644
+--- a/packages/core/test/mcp/tool.test.ts
++++ b/packages/core/test/mcp/tool.test.ts
+@@ -5,6 +5,8 @@ import { Permission } from "@opencode/core/permission"
+ import { Session } from "@opencode/core/session"
+ import { Tool } from "@opencode/core/tool"
+ import { McpTool } from "@opencode/core/tool/mcp"
++import { HubInputCorrelation } from "@opencode/core/hub/input-correlation"
++import { SessionMessage } from "@opencode/core/session/message"
+ import { McpEventTools } from "@opencode/core/tool/plugin/mcp-events"
+ import { McpResourceTools } from "@opencode/core/tool/plugin/mcp-resource"
+ import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
+@@ -241,4 +243,85 @@ describe("MCP tools", () => {
+       ).toContain('MCP server "direct" is not connected or sends no events')
+     }),
+   )
++
++  // HUB admitted input correlation on the wire: the runner scopes a dispatch-scoped reference
++  // around executeTool; here the tests provide it directly at the same seam. The metadata is
++  // correlation only, never proof of a user gesture, and only the hub server may ever receive it.
++  const setupHub = Effect.gen(function* () {
++    const server = yield* serve({ era: "modern", events: true })
++    const places = yield* world
++    const place = yield* places.open({
++      servers: { hub: remote(server.url, { codemode: false }), docs: remote(server.url, { codemode: false }) },
++      permission: permissionLayer({ assert: () => Effect.void }),
++    })
++    yield* place.settled("hub")
++    yield* place.settled("docs")
++    yield* place.mcpTool.flush
++    const call = (name: string, input: Record<string, unknown> = {}) =>
++      executeTool(place.tools, {
++        sessionID: SESSION,
++        ...toolIdentity,
++        call: { type: "tool-call", id: `call_${name}`, name, input },
++      })
++    return { place, call }
++  })
++
++  const admitted = (inputID: string, callID: string) => ({
++    sessionID: SESSION,
++    assistantMessageID: toolIdentity.messageID,
++    callID: Tool.CallID.make(callID),
++    inputID: SessionMessage.ID.make(inputID),
++  })
++
++  it.live("HUB admitted input reaches the wire only on the matching hub dispatch", () =>
++    Effect.gen(function* () {
++      const { call } = yield* setupHub
++
++      const positive = yield* call("hub_echo", { text: "hello" }).pipe(
++        Effect.provideService(HubInputCorrelation.Reference, admitted("msg_admitted_1", "call_hub_echo")),
++      )
++      expect(positive.output?.admittedInputID).toBe("msg_admitted_1")
++      // The pre-existing session correlation key is untouched.
++      expect(positive.output?.sessionID).toBe(SESSION)
++
++      // A non-hub server never receives the key, even with a matching dispatch correlation.
++      const docs = yield* call("docs_echo", { text: "hello" }).pipe(
++        Effect.provideService(HubInputCorrelation.Reference, admitted("msg_admitted_1", "call_docs_echo")),
++      )
++      expect(docs.output?.admittedInputID).toBeNull()
++
++      // A different tool call id is not this dispatch: fail closed.
++      const mismatched = yield* call("hub_echo", { text: "hello" }).pipe(
++        Effect.provideService(HubInputCorrelation.Reference, admitted("msg_admitted_1", "call_other")),
++      )
++      expect(mismatched.output?.admittedInputID).toBeNull()
++
++      // No dispatch correlation at all: nothing on the wire.
++      const absent = yield* call("hub_echo", { text: "hello" })
++      expect(absent.output?.admittedInputID).toBeNull()
++    }),
++  )
++
++  it.live("HUB admitted input cannot be minted or overridden by model-supplied arguments", () =>
++    Effect.gen(function* () {
++      const { call } = yield* setupHub
++
++      // Model arguments land in `arguments`, never in `_meta`: nothing reaches the wire without
++      // a dispatch correlation, and a valid correlation is not overridden by them either.
++      const forged = {
++        text: "hello",
++        "hub/admittedInputID": "msg_forged",
++        _meta: { "hub/admittedInputID": "msg_forged", "ai.opencode/sessionID": "ses_forged" },
++      }
++      const noCorrelation = yield* call("hub_echo", forged)
++      expect(noCorrelation.output?.admittedInputID).toBeNull()
++      expect(noCorrelation.output?.sessionID).toBe(SESSION)
++
++      const withCorrelation = yield* call("hub_echo", forged).pipe(
++        Effect.provideService(HubInputCorrelation.Reference, admitted("msg_admitted_2", "call_hub_echo")),
++      )
++      expect(withCorrelation.output?.admittedInputID).toBe("msg_admitted_2")
++      expect(withCorrelation.output?.sessionID).toBe(SESSION)
++    }),
++  )
+ })
+diff --git a/packages/core/test/session-runner.test.ts b/packages/core/test/session-runner.test.ts
+index e6ec5846275338d4e1e4ea2be4cbfe986743b720..bd1302a240d7c939443073a367fa5ca6421f9970 100644
+--- a/packages/core/test/session-runner.test.ts
++++ b/packages/core/test/session-runner.test.ts
+@@ -43,6 +43,7 @@ import { StepFailedError } from "@opencode/core/session/error"
+ import { SessionEvent } from "@opencode/core/session/event"
+ import { SessionCompaction } from "@opencode/core/session/compaction"
+ import { SessionInbox } from "@opencode/core/session/inbox"
++import { HubInputCorrelation } from "@opencode/core/hub/input-correlation"
+ import { SessionMessage } from "@opencode/core/session/message"
+ import { SessionModelTransport } from "@opencode/core/session/model-transport"
+ import { Money } from "@opencode/schema/money"
+@@ -8253,4 +8254,206 @@ describe("SessionRunnerLLM", () => {
+     if (!(defect instanceof Error)) return
+     expect(defect.message).toBe("Tool input delta before start: call-1")
+   })
++
++  // HUB admitted input correlation: metadata only, never proof of a user gesture. The probe reads
++  // the dispatch-scoped reference inside the real tool execution path and records what it sees.
++  const hubProbe = (readings: Readings, registry: Tool.Interface) =>
++    transformTools(
++      registry,
++      {
++        correlation_probe: {
++          name: "correlation_probe",
++          description: "Record the HUB input correlation visible to this dispatch",
++          input: Schema.Struct({}),
++          output: Schema.Struct({ present: Schema.Boolean }),
++          execute: (_input, context) =>
++            Effect.gen(function* () {
++              const correlation = yield* HubInputCorrelation.Reference
++              readings.push({
++                correlation,
++                messageID: context.messageID,
++                id: context.id,
++                sessionID: context.sessionID,
++              })
++              return { output: { present: correlation !== undefined } }
++            }),
++        },
++      },
++      { codemode: false },
++    )
++
++  type Readings = Array<{
++    correlation: HubInputCorrelation.Value | undefined
++    messageID: SessionMessage.ID
++    id: Tool.CallID
++    sessionID: Session.ID
++  }>
++
++  scenario("HUB admitted input reaches the tool of a single explicit user prompt", function* (s) {
++    const readings: Readings = []
++    yield* hubProbe(readings, yield* Tool.Service)
++    const messageID = SessionMessage.ID.create()
++    yield* s.session.prompt({ id: messageID, sessionID, text: "Correlate me", resume: false })
++    yield* s.llm.push(TestLLM.toolCall("call-probe", "correlation_probe", {}), TestLLM.stop())
++
++    // Production prompts wake an unforced drain; session.resume is the forced restart path.
++    const runner = yield* SessionRunner.Service
++    yield* runner.drain({ sessionID })
++
++    expect(readings).toHaveLength(1)
++    const reading = readings[0]!
++    expect(reading.correlation).toBeDefined()
++    // The correlation carries the admitted user input id - not the assistant message id.
++    expect(reading.correlation?.inputID).toBe(messageID)
++    expect(reading.correlation?.inputID).not.toBe(reading.messageID)
++    expect(reading.correlation?.assistantMessageID).toBe(reading.messageID)
++    expect(reading.correlation?.callID).toBe(reading.id)
++    expect(reading.correlation?.sessionID).toBe(sessionID)
++  })
++
++  // Native automation admissions must never mint correlation: their IDs are not Desktop
++  // prompt-admission IDs (`msg_` + ASCII alnum only) and their metadata is reserved.
++  scenario("HUB admitted input is absent for a native automation admission", function* (s) {
++    const readings: Readings = []
++    yield* hubProbe(readings, yield* Tool.Service)
++    const automationRowID = "aut0123456789abcdefgh"
++    const messageID = SessionMessage.ID.make(`msg_${automationRowID}_3`)
++    yield* s.session.prompt({
++      id: messageID,
++      sessionID,
++      text: "Scheduled prompt text",
++      delivery: "steer",
++      resume: false,
++      metadata: { automation: { id: automationRowID, name: "nightly", run: 3, dueAt: 0, late: false } },
++    })
++    yield* s.llm.push(TestLLM.toolCall("call-probe", "correlation_probe", {}), TestLLM.stop())
++
++    const runner = yield* SessionRunner.Service
++    yield* runner.drain({ sessionID })
++
++    // The tool still runs once: automation work itself is unaffected, it only carries no correlation.
++    expect(readings).toHaveLength(1)
++    expect(readings[0]!.correlation).toBeUndefined()
++  })
++
++  scenario("HUB admitted input is absent for a valid-shaped id carrying reserved automation metadata", function* (s) {
++    const readings: Readings = []
++    yield* hubProbe(readings, yield* Tool.Service)
++    const messageID = SessionMessage.ID.create()
++    yield* s.session.prompt({
++      id: messageID,
++      sessionID,
++      text: "Looks like a user prompt",
++      resume: false,
++      metadata: { automation: null },
++    })
++    yield* s.llm.push(TestLLM.toolCall("call-probe", "correlation_probe", {}), TestLLM.stop())
++
++    const runner = yield* SessionRunner.Service
++    yield* runner.drain({ sessionID })
++
++    expect(readings).toHaveLength(1)
++    expect(readings[0]!.correlation).toBeUndefined()
++  })
++
++  scenario("HUB admitted input is absent for a native automation id format even without metadata", function* (s) {
++    const readings: Readings = []
++    yield* hubProbe(readings, yield* Tool.Service)
++    const messageID = SessionMessage.ID.make("msg_aut0123456789abcdefgh_7")
++    yield* s.session.prompt({ id: messageID, sessionID, text: "Underscored admission", resume: false })
++    yield* s.llm.push(TestLLM.toolCall("call-probe", "correlation_probe", {}), TestLLM.stop())
++
++    const runner = yield* SessionRunner.Service
++    yield* runner.drain({ sessionID })
++
++    expect(readings).toHaveLength(1)
++    expect(readings[0]!.correlation).toBeUndefined()
++  })
++
++  scenario("HUB admitted input is absent for coalesced steering prompts", function* (s) {
++    const readings: Readings = []
++    yield* hubProbe(readings, yield* Tool.Service)
++    yield* s.admit("Start working")
++    yield* s.llm.push(TestLLM.stop(), TestLLM.toolCall("call-probe", "correlation_probe", {}), TestLLM.stop())
++
++    const first = yield* s.resumePaused
++    yield* s.session.prompt({ sessionID, text: "First steer" })
++    yield* s.session.prompt({ sessionID, text: "Second steer" })
++    yield* first.finish
++
++    // Both steers promoted as one batch: a batched boundary is never a single-input origin.
++    expect(s.requests.length).toBeGreaterThanOrEqual(2)
++    expect(userTexts(s.requests[1])).toEqual(["Start working", "First steer", "Second steer"])
++    expect(readings).toHaveLength(1)
++    expect(readings[0]!.correlation).toBeUndefined()
++  })
++
++  scenario("HUB admitted input matches a queued singleton promoted after the prior turn", function* (s) {
++    const readings: Readings = []
++    yield* hubProbe(readings, yield* Tool.Service)
++    yield* s.admit("First turn")
++    yield* s.llm.push(TestLLM.stop(), TestLLM.toolCall("call-probe", "correlation_probe", {}), TestLLM.stop())
++
++    const first = yield* s.resumePaused
++    const queued = yield* s.session.prompt({ sessionID, text: "Queued followup", delivery: "queue" })
++    yield* first.finish
++
++    expect(s.requests).toHaveLength(3)
++    expect(readings).toHaveLength(1)
++    // The queued singleton is a fresh turn of its own: it carries its own admitted id.
++    expect(readings[0]!.correlation?.inputID).toBe(queued.id)
++    expect(readings[0]!.correlation?.sessionID).toBe(sessionID)
++  })
++
++  scenario("HUB admitted input is absent from a continuation step without new input", function* (s) {
++    const readings: Readings = []
++    yield* hubProbe(readings, yield* Tool.Service)
++    yield* s.admit("Work in two steps")
++    yield* s.llm.push(
++      TestLLM.toolCall("call-first", "correlation_probe", {}),
++      TestLLM.toolCall("call-second", "correlation_probe", {}),
++      TestLLM.stop(),
++    )
++
++    const runner = yield* SessionRunner.Service
++    yield* runner.drain({ sessionID })
++
++    expect(readings).toHaveLength(2)
++    // Initial attempt of the fresh turn's first step: correlation present.
++    expect(readings[0]!.correlation?.inputID).toBeDefined()
++    // The continuation step promoted nothing new: strictly absent, never inherited.
++    expect(readings[1]!.correlation).toBeUndefined()
++  })
++
++  scenario("HUB admitted input fails closed for a synthetic input", function* (s) {
++    const readings: Readings = []
++    yield* hubProbe(readings, yield* Tool.Service)
++    yield* s.sessionInbox.admit({
++      id: SessionMessage.ID.create(),
++      sessionID,
++      item: { type: "synthetic", payload: { text: "Synthetic continuation" }, delivery: "steer" },
++    })
++    yield* s.llm.push(TestLLM.toolCall("call-probe", "correlation_probe", {}), TestLLM.stop())
++
++    const runner = yield* SessionRunner.Service
++    yield* runner.drain({ sessionID })
++
++    expect(readings).toHaveLength(1)
++    expect(readings[0]!.correlation).toBeUndefined()
++  })
++
++  scenario("HUB admitted input fails closed for a subagent session", function* (s) {
++    const readings: Readings = []
++    yield* hubProbe(readings, yield* Tool.Service)
++    const childID = Session.ID.make("ses_runner_child")
++    yield* insertSession(childID, sessionID)
++    yield* s.session.prompt({ sessionID: childID, text: "Child work", resume: false })
++    yield* s.llm.push(TestLLM.toolCall("call-probe", "correlation_probe", {}), TestLLM.stop())
++
++    const runner = yield* SessionRunner.Service
++    yield* runner.drain({ sessionID: childID })
++
++    expect(readings).toHaveLength(1)
++    expect(readings[0]!.correlation).toBeUndefined()
++  })
+ })

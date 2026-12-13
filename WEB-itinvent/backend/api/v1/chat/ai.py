@@ -6,9 +6,12 @@ import asyncio
 from backend.api.v1.chat._shim import chat_api
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 
-from backend.api.deps import ensure_user_permission, require_permission
+from backend.api.deps import ensure_user_permission, get_current_session_id, require_permission
+from backend.ai_chat import desktop_templates
+from backend.ai_chat.desktop_scope import OPENCODE_SESSION
+from backend.assistant_gateway.grants import assistant_binding_id, assistant_session_generation
 from backend.ai_chat.schemas import (
     AiBotListResponse,
     AiConversationStatusResponse,
@@ -17,10 +20,14 @@ from backend.ai_chat.schemas import (
     AiMemoryListResponse,
     AiMemorySettingsRequest,
     AiMemoryUpdateRequest,
+    DesktopMailDraftRequest,
+    PendingActionPage,
+    SavedDocumentChatDraftRequest,
+    SavedDocumentMailDraftRequest,
 )
 from backend.chat.schemas import ChatConversationSummary
 from backend.models.auth import User
-from backend.services.authorization_service import PERM_CHAT_AI_USE, PERM_CHAT_READ
+from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX, PERM_CHAT_AI_USE, PERM_CHAT_READ, PERM_CHAT_WRITE, PERM_KB_READ, PERM_MAIL_ACCESS, PERM_MY_FILES_READ
 
 router = APIRouter()
 
@@ -322,6 +329,204 @@ def _after_choice_reply(card: dict[str, Any], current_user: User) -> None:
         message_id=message_id,
         conversation_kind="ai",
     )
+
+
+@router.post("/ai/actions/saved-document/mail-draft")
+async def create_saved_document_mail_draft(
+    request: SavedDocumentMailDraftRequest,
+    current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
+):
+    """Portal-only entry point: draft a mail carrying a verified saved-document copy.
+
+    Not part of any MCP/tool surface — the model cannot invoke it, and the wire
+    contract carries no filename, path or owner: the server re-reads everything
+    under the requesting owner.
+    """
+    ensure_user_permission(current_user, PERM_MAIL_ACCESS)
+    ensure_user_permission(current_user, PERM_MY_FILES_READ)
+    from backend.ai_chat.act_surface import prepare_saved_document_mail_draft
+    from backend.ai_chat.action_cards import SavedDocumentUnavailableError
+
+    try:
+        result = await chat_api()._run_chat_call(
+            prepare_saved_document_mail_draft,
+            current_user=current_user,
+            request=request,
+        )
+        return {
+            "id": result["id"],
+            "status": result["status"],
+            "conversation_id": result["conversation_id"],
+            "message_id": result["message_id"],
+        }
+    except SavedDocumentUnavailableError:
+        raise HTTPException(
+            status_code=409,
+            detail="Файл ещё не готов, изменён или недоступен. Проверьте его в Моих файлах.",
+        )
+    except Exception as exc:
+        chat_api()._raise_chat_http_error(exc)
+
+
+@router.post("/ai/actions/saved-document/chat-draft")
+async def create_saved_document_chat_draft(
+    request: SavedDocumentChatDraftRequest,
+    current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
+):
+    """Portal-only entry point: draft a Hub chat message carrying a verified
+    saved-document copy. Same contract as the mail sibling — the model cannot
+    invoke it, no filename/path/owner on the wire, and nothing is sent here:
+    delivery requires the explicit portal confirmation of the card.
+    """
+    ensure_user_permission(current_user, PERM_CHAT_READ)
+    ensure_user_permission(current_user, PERM_CHAT_WRITE)
+    ensure_user_permission(current_user, PERM_MY_FILES_READ)
+    from backend.ai_chat.act_surface import prepare_saved_document_chat_draft
+    from backend.ai_chat.action_cards import SavedDocumentUnavailableError
+
+    try:
+        result = await chat_api()._run_chat_call(
+            prepare_saved_document_chat_draft,
+            current_user=current_user,
+            request=request,
+        )
+        return {
+            "id": result["id"],
+            "status": result["status"],
+            "conversation_id": result["conversation_id"],
+            "message_id": result["message_id"],
+        }
+    except SavedDocumentUnavailableError:
+        raise HTTPException(
+            status_code=409,
+            detail="Файл ещё не готов, изменён или недоступен. Проверьте его в Моих файлах.",
+        )
+    except Exception as exc:
+        chat_api()._raise_chat_http_error(exc)
+
+
+@router.get("/ai/actions/pending", response_model=PendingActionPage)
+async def list_pending_ai_actions(
+    response: Response,
+    limit: int = Query(20, ge=1, le=50),
+    cursor: str | None = Query(None, min_length=1, max_length=64),
+    current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
+):
+    ensure_user_permission(current_user, PERM_CHAT_READ)
+    from backend.ai_chat.action_inbox import list_pending_action_links
+
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await chat_api()._run_chat_read_call(
+            list_pending_action_links, current_user=current_user, limit=limit, cursor=cursor,
+        )
+    except Exception as exc:
+        chat_api()._raise_chat_http_error(exc)
+
+
+def _desktop_generation(current_user: User, session_id: str | None, binding_id: str) -> int:
+    ensure_user_permission(current_user, PERM_CHAT_READ)
+    ensure_user_permission(current_user, PERM_CHAT_AI_SANDBOX)
+    if not session_id:
+        raise HTTPException(status_code=401, detail="Session required")
+    generation = assistant_session_generation(session_id)
+    if binding_id != assistant_binding_id(current_user.id, generation):
+        raise HTTPException(status_code=409, detail="Assistant session changed")
+    return generation
+
+
+def _desktop_template_viewer(
+    binding_id: str = Query(..., min_length=1, max_length=64),
+    current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
+    session_id: str | None = Depends(get_current_session_id),
+) -> dict:
+    _desktop_generation(current_user, session_id, binding_id)
+    ensure_user_permission(current_user, PERM_KB_READ)
+    return current_user.model_dump(include={"id", "username", "role", "department", "permissions"})
+
+
+@router.get("/ai/desktop/templates")
+async def desktop_template_catalog(
+    response: Response, q: str = Query("", max_length=200), viewer: dict = Depends(_desktop_template_viewer),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    items = await chat_api()._run_chat_read_call(desktop_templates.search_templates, viewer, q)
+    return {"items": items}
+
+
+@router.get("/ai/desktop/template")
+async def desktop_template_copy(
+    response: Response,
+    article_id: str = Query(..., min_length=1, max_length=200),
+    attachment_id: str = Query(..., min_length=1, max_length=200),
+    revision: str | None = Query(None, pattern="^[0-9a-f]{64}$"),
+    viewer: dict = Depends(_desktop_template_viewer),
+):
+    try:
+        preview, data = await chat_api()._run_chat_read_call(
+            desktop_templates.read_template, viewer, article_id, attachment_id,
+        )
+    except desktop_templates.TemplateUnavailable as exc:
+        raise HTTPException(status_code=404, detail="Бланк недоступен.") from exc
+    response.headers["Cache-Control"] = "private, no-store"
+    if not revision:
+        return preview
+    if revision != preview["revision"]:
+        raise HTTPException(status_code=409, detail="Бланк изменился. Выберите его заново.")
+    return Response(data, media_type="application/octet-stream", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })
+
+
+@router.post("/ai/actions/desktop/mail-draft")
+async def create_desktop_mail_draft(
+    request: DesktopMailDraftRequest,
+    response: Response,
+    current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
+    session_id: str | None = Depends(get_current_session_id),
+):
+    from backend.ai_chat.act_surface import DesktopMailSourceUnavailable, prepare_desktop_mail_draft
+    from backend.assistant_gateway.mail_intent import mail_intent_enabled
+
+    generation = _desktop_generation(current_user, session_id, request.binding_id)
+    ensure_user_permission(current_user, PERM_MAIL_ACCESS)
+    if not mail_intent_enabled():
+        raise HTTPException(status_code=403, detail="Подготовка писем в Desktop отключена.")
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await chat_api()._run_chat_call(
+            prepare_desktop_mail_draft, user_id=int(current_user.id), generation=generation, request=request,
+        )
+    except DesktopMailSourceUnavailable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        chat_api()._raise_chat_http_error(exc)
+
+
+@router.get("/ai/actions/desktop", response_model=PendingActionPage)
+async def list_desktop_ai_actions(
+    response: Response,
+    binding_id: str = Query(..., min_length=1, max_length=64),
+    preferred_id: str | None = Query(None, min_length=1, max_length=64),
+    opencode_session_id: str | None = Query(None, pattern=OPENCODE_SESSION),
+    current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
+    session_id: str | None = Depends(get_current_session_id),
+):
+    """Only offer drafts from the current authenticated HUB session to the Desktop host."""
+    from backend.ai_chat.action_inbox import list_pending_action_links
+
+    generation = _desktop_generation(current_user, session_id, binding_id)
+    if opencode_session_id is not None:
+        response.headers["X-Hub-Action-Scope"] = "opencode"
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await chat_api()._run_chat_read_call(
+            list_pending_action_links, current_user=current_user, limit=20, cursor=None,
+            desktop_generation=generation, preferred_id=preferred_id,
+            opencode_session_id=opencode_session_id,
+        )
+    except Exception as exc:
+        chat_api()._raise_chat_http_error(exc)
 
 
 @router.post("/ai/actions/{action_id}/confirm")
@@ -698,5 +903,3 @@ async def get_ai_assistant_capabilities(
         "group_permissions": group_permissions,
         "source": source,
     }
-
-

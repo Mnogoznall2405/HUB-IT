@@ -9,8 +9,8 @@ namespace Hub.Desktop.OpenCode;
 /// Deferred broker-side OCR provisioning. The expensive part of OCR provisioning (copying the
 /// ~422 MiB payload into a session-scoped scratch profile and rehashing the copy against the
 /// pinned manifest) does not need to happen on the broker bind critical path: the payload is
-/// already integrity-validated in place by the whole-tree artifact validation, and the copy is
-/// re-verified against the manifest whenever provisioning runs, so deferring it to the first
+/// structurally validated and pinned at bind, and the copy is verified against those pins
+/// whenever provisioning runs, so deferring it to the first
 /// actual OCR invocation does not weaken any validation invariant. Sessions that never invoke
 /// OCR — the common case — skip the copy and rehash entirely.
 ///

@@ -180,6 +180,9 @@ class TestMailSendDraftGrounding:
 
 class TestMailReplyDraftGrounding:
     def _open_mail(self, p: AiDraftPolicy, mid="m-1", sender="client@partner.invalid"):
+        _observe(p, "office.mail.search", {"items": [
+            {"id": mid, "sender": sender, "subject": "Договор", "received_at": "2026-05-01T10:00:00Z"},
+        ]})
         _observe(p, "office.mail.get_message",
                  {"id": mid, "sender": f"Клиент <{sender}>", "subject": "Договор"})
 
@@ -776,6 +779,228 @@ class TestReplyDraftEditing:
                 "to": ["boss@corp.local"], "cc": ["ivan@corp.local"],
                 "subject": "s", "body": "b", "replace_action_id": "a1",
             })
+
+
+class TestCrossTurnDestinationContamination:
+    """A recipient/name grounded only by OLDER user messages (previous turns) is not
+    evidence for the current request: verified addresses and trusted target text come
+    from the current prompt plus this run's tool calls only."""
+
+    STALE = "petrov@corp.local"
+    CURRENT = "ivanov@corp.local"
+    HISTORY = ["В прошлый раз отправь отчёт на petrov@corp.local", "Отправь письмо на ivanov@corp.local с отчётом"]
+
+    @pytest.mark.parametrize("field", ["to", "cc", "bcc"])
+    def test_stale_recipient_history_rejected(self, field):
+        p = _policy("Отправь письмо на ivanov@corp.local с отчётом", user_messages=list(self.HISTORY))
+        args = {"to": [self.CURRENT], "subject": "s", "body": "b"}
+        if field == "to":
+            args["to"] = [self.STALE]
+        else:
+            args[field] = [self.STALE]
+        with pytest.raises(AiToolValidationError):
+            _prepare(p, MAIL_DRAFT, args)
+        assert "не подтвержд" in p.rejection
+
+    def test_reply_stale_cc_from_history_rejected(self):
+        p = _policy("Ответь на последнее письмо клиента",
+                    user_messages=["В прошлый раз копию ставь на petrov@corp.local",
+                                   "Ответь на последнее письмо клиента"])
+        _observe(p, "office.mail.get_message",
+                 {"id": "m-1", "sender": "Клиент <client@partner.invalid>", "subject": "Договор"})
+        with pytest.raises(AiToolValidationError):
+            _prepare(p, MAIL_REPLY_DRAFT, {
+                "to": ["client@partner.invalid"], "cc": [self.STALE], "subject": "s", "body": "b",
+                "reply_to_message_id": "m-1",
+            })
+
+    def test_chat_stale_peer_from_history_rejected(self):
+        """Current request names Мария; the model searched and resolved Светлану from an
+        old turn instead — the old name must not ground her id."""
+        p = _policy("Напиши Марии Сидоровой в чат, что отчёт готов",
+                    user_messages=["Напиши Светлане в чат про график",
+                                   "Напиши Марии Сидоровой в чат, что отчёт готов"])
+        _observe(p, "chat.users.search",
+                 {"items": [{"id": 55, "full_name": "Светлана Орлова"}]})
+        with pytest.raises(AiToolValidationError):
+            _prepare(p, CHAT_DRAFT, {"text": "Отчёт готов", "peer_user_id": 55})
+
+    def test_chat_stale_group_from_history_rejected(self):
+        p = _policy("Скинь ссылку в чат Проект Атлас",
+                    user_messages=["Скинь файл в чат Витязь",
+                                   "Скинь ссылку в чат Проект Атлас"])
+        _observe(p, "chat.conversations.search",
+                 {"items": [{"id": "conv-old", "title": "Витязь"}]})
+        with pytest.raises(AiToolValidationError):
+            _prepare(p, CHAT_DRAFT, {"text": "link", "conversation_id": "conv-old"})
+
+    def test_chat_current_target_despite_other_history_allowed(self):
+        """The actually requested target still grounds when it is in the CURRENT prompt."""
+        p = _policy("Напиши Марии Сидоровой в чат, что отчёт готов",
+                    user_messages=["Напиши Светлане в чат про график",
+                                   "Напиши Марии Сидоровой в чат, что отчёт готов"])
+        _observe(p, "chat.users.search",
+                 {"items": [{"id": 77, "full_name": "Мария Сидорова"}]})
+        _prepare(p, CHAT_DRAFT, {"text": "Отчёт готов", "peer_user_id": 77})
+        assert not p.rejection
+
+    def test_employee_email_in_body_valid_with_history_provenance(self):
+        """The address being recorded lives only in the body of an employee-email request:
+        history remains content evidence for that narrow check while the recipient
+        itself is grounded by the current prompt."""
+        p = _policy("Отправь письмо на ivanov@corp.local и укажи в тексте электронный адрес сотрудника",
+                    user_messages=["Электронный адрес Петрова — petrov@corp.local, запомни",
+                                   "Отправь письмо на ivanov@corp.local и укажи в тексте электронный адрес сотрудника"])
+        _prepare(p, MAIL_DRAFT, {
+            "to": ["ivanov@corp.local"], "subject": "s",
+            "body": "Электронный адрес сотрудника: petrov@corp.local",
+        })
+        assert not p.rejection
+
+    def test_edit_subject_only_same_recipients_allowed(self):
+        p = _policy("исправь тему письма",
+                    user_messages=["Отправь письмо на ivanov@corp.local с отчётом", "исправь тему письма"])
+        p.previous_action = {
+            "id": "a1", "action_type": "office.mail.send",
+            "payload": {"to": ["ivanov@corp.local"], "cc": [], "bcc": [], "subject": "old", "body": "b"},
+        }
+        _prepare(p, MAIL_DRAFT, {
+            "to": ["ivanov@corp.local"], "subject": "new subject", "body": "b",
+            "replace_action_id": "a1",
+        })
+        assert not p.rejection
+
+
+class TestAddressedDestinationPin:
+    """An unambiguous addressed header («подготовь письмо на a@b») pins the exact
+    destination: the draft must carry exactly that one mailbox and nothing else."""
+
+    PIN = "ivanov@corp.local"
+
+    def test_parser_accepts_positive_example(self):
+        from backend.ai_chat import draft_policy
+        assert draft_policy.explicit_mail_recipient(
+            "Подготовь письмо на ivanov@corp.local: в тексте укажи petrov@corp.local"
+        ) == "ivanov@corp.local"
+
+    def test_parser_accepts_bare_and_polite_and_newline_forms(self):
+        from backend.ai_chat import draft_policy
+        assert draft_policy.explicit_mail_recipient("Напиши письмо для ivanov@corp.local") == self.PIN
+        assert draft_policy.explicit_mail_recipient("отправь письмо ivanov@corp.local.") == self.PIN
+        assert draft_policy.explicit_mail_recipient("составь письмо на ivanov@corp.local\nтело письма") == self.PIN
+        assert draft_policy.explicit_mail_recipient("пожалуйста, напиши письмо на ivanov@corp.local") == self.PIN
+
+    def test_parser_accepts_na_adres_and_strict_valid_forms(self):
+        from backend.ai_chat import draft_policy
+        assert draft_policy.explicit_mail_recipient("Напиши письмо на адрес ivanov@corp.local") == self.PIN
+        assert draft_policy.explicit_mail_recipient("напиши письмо на ivan.petrov+tag@corp.local") == "ivan.petrov+tag@corp.local"
+
+    def test_parser_rejects_malformed_mailboxes(self):
+        """Lenient extraction elsewhere must never promote a malformed pin."""
+        from backend.ai_chat import draft_policy
+        assert draft_policy.explicit_mail_recipient("напиши письмо на a..b@corp.local") is None
+        assert draft_policy.explicit_mail_recipient("напиши письмо на a@-bad.local") is None
+        assert draft_policy.explicit_mail_recipient("напиши письмо на a@a..local") is None
+        assert draft_policy.explicit_mail_recipient("напиши письмо на a@corp.l") is None
+        assert draft_policy.explicit_mail_recipient("напиши письмо на " + "a" * 65 + "@corp.local") is None
+
+    def test_explicit_new_mail_rejects_reply_attempt(self):
+        """The pin is a NEW-mail instruction: replying to an unrelated observed
+        mail is a different action and must be rejected even though both are mail."""
+        p = _policy("Подготовь письмо на ivanov@corp.local: отчёт")
+        _observe(p, "office.mail.get_message",
+                 {"id": "m-1", "sender": "Клиент <client@partner.invalid>", "subject": "Договор"})
+        with pytest.raises(AiToolValidationError):
+            _prepare(p, MAIL_REPLY_DRAFT, {
+                "to": ["client@partner.invalid"], "subject": "s", "body": "b",
+                "reply_to_message_id": "m-1",
+            })
+        assert "новое письмо" in p.rejection
+
+    def test_explicit_new_mail_rejects_chat_attempt(self):
+        p = _policy("Подготовь письмо на ivanov@corp.local: отчёт")
+        with pytest.raises(AiToolValidationError):
+            _prepare(p, CHAT_DRAFT, {"conversation_id": "c-1", "text": "hi"})
+
+    def test_parser_rejects_quoted_negated_malformed_and_multi(self):
+        from backend.ai_chat import draft_policy
+        assert draft_policy.explicit_mail_recipient('Он просил "напиши письмо на ivanov@corp.local"') is None
+        assert draft_policy.explicit_mail_recipient("Не отправь письмо на ivanov@corp.local") is None
+        assert draft_policy.explicit_mail_recipient("инструкция: напиши письмо на ivanov@corp.local") is None
+        assert draft_policy.explicit_mail_recipient("напиши письмо на ivanov@corp") is None
+        assert draft_policy.explicit_mail_recipient("напиши письмо на ivanov@corp.local!") is None
+        assert draft_policy.explicit_mail_recipient("напиши письмо на ivanov@corp.local evil@corp.local") is None
+        assert draft_policy.explicit_mail_recipient("напиши письмо на ivanov@corp.local, petrov@corp.local") is None
+
+    def test_explicit_to_allowed_with_unrelated_body_address(self):
+        p = _policy("Подготовь письмо на ivanov@corp.local: в тексте укажи petrov@corp.local")
+        _prepare(p, MAIL_DRAFT, {
+            "to": ["ivanov@corp.local"], "subject": "s",
+            "body": "В тексте укажи petrov@corp.local как контакт",
+        })
+        assert not p.rejection
+
+    def test_explicit_contact_only_no_separator_allowed(self):
+        p = _policy("Напиши письмо для ivanov@corp.local")
+        _prepare(p, MAIL_DRAFT, {"to": ["ivanov@corp.local"], "subject": "s", "body": "b"})
+        assert not p.rejection
+
+    def test_explicit_casefold_and_trailing_dot_allowed(self):
+        p = _policy("Отправь письмо на Ivanov@Corp.Local.")
+        _prepare(p, MAIL_DRAFT, {"to": ["ivanov@corp.local"], "subject": "s", "body": "b"})
+        assert not p.rejection
+
+    def test_to_substitution_rejected(self):
+        p = _policy("Подготовь письмо на ivanov@corp.local: отчёт")
+        with pytest.raises(AiToolValidationError):
+            _prepare(p, MAIL_DRAFT, {"to": ["petrov@corp.local"], "subject": "s", "body": "b"})
+        assert "не совпадает с поручением" in p.rejection
+
+    def test_to_addition_rejected(self):
+        """petrov is grounded by the current body text, so only the pin can forbid him."""
+        p = _policy("Подготовь письмо на ivanov@corp.local: в тексте упомяни petrov@corp.local")
+        with pytest.raises(AiToolValidationError):
+            _prepare(p, MAIL_DRAFT, {
+                "to": ["ivanov@corp.local", "petrov@corp.local"], "subject": "s",
+                "body": "упомяни petrov@corp.local",
+            })
+
+    @pytest.mark.parametrize("field", ["cc", "bcc"])
+    def test_extra_recipient_roles_rejected(self, field):
+        p = _policy("Подготовь письмо на ivanov@corp.local: отчёт")
+        with pytest.raises(AiToolValidationError):
+            _prepare(p, MAIL_DRAFT, {
+                "to": ["ivanov@corp.local"], field: ["ivanov@corp.local"], "subject": "s", "body": "b",
+            })
+
+    def test_verified_alternate_address_still_rejected(self):
+        """Even a server-resolved (verified) contact may not replace the pinned one."""
+        p = _policy("Подготовь письмо на ivanov@corp.local: отчёт")
+        _observe(p, "office.mail.contacts.resolve",
+                 {"items": [{"email": "olga@corp.local", "name": "Ольга"}]})
+        with pytest.raises(AiToolValidationError):
+            _prepare(p, MAIL_DRAFT, {"to": ["olga@corp.local"], "subject": "s", "body": "b"})
+
+    def test_multi_address_header_stays_on_existing_path(self):
+        """A multi-recipient header is outside the narrow rule: the existing behaviour
+        (addresses in the current prompt ground themselves) is unchanged."""
+        p = _policy("Напиши письмо на ivanov@corp.local, petrov@corp.local про график")
+        _prepare(p, MAIL_DRAFT, {
+            "to": ["ivanov@corp.local", "petrov@corp.local"], "subject": "s", "body": "b",
+        })
+        assert not p.rejection
+
+    def test_no_explicit_header_edit_flow_unchanged(self):
+        p = _policy("исправь тему письма",
+                    user_messages=["Отправь письмо на ivanov@corp.local с отчётом", "исправь тему письма"])
+        p.previous_action = {
+            "id": "a1", "action_type": "office.mail.send",
+            "payload": {"to": ["ivanov@corp.local"], "cc": [], "bcc": [], "subject": "old", "body": "b"},
+        }
+        _prepare(p, MAIL_DRAFT, {
+            "to": ["ivanov@corp.local"], "subject": "new", "body": "b", "replace_action_id": "a1",
+        })
+        assert not p.rejection
 
 
 class TestEndToEndReviewCycle3:

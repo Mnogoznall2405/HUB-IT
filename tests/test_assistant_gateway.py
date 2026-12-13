@@ -514,6 +514,83 @@ def test_deepseek_max_reasoning_reaches_provider(assistant_runtime, monkeypatch,
         assert "reasoning_effort" not in requests[0]
 
 
+@pytest.mark.parametrize(("text", "expected"), [
+    ("В каком кабинете сидит Иванов Пётр?", {"hub_hub_directory_people_search", "question"}),
+    ("Какой отдел у Петрова Дмитрия?", {"hub_hub_directory_people_search", "question"}),
+    ("Какой внутренний телефон у Анны Соколовой?", {"hub_hub_directory_people_search", "question"}),
+    ("Найди рабочую почту: Петрова-Орлова Анна. Не создавай письмо.",
+     {"hub_hub_directory_people_search", "hub_hub_office_mail_contacts_resolve", "question"}),
+    ("Какой логин в чате у Александра Белова?", {"hub_hub_chat_users_search", "question"}),
+    ("Какой серийный номер у ноутбука IT-4509?",
+     {"hub_hub_itinvent_equipment_get_card", "hub_hub_itinvent_equipment_search", "question"}),
+    ("Найди инвентарный номер по серийному номеру CN23XY609",
+     {"hub_hub_itinvent_equipment_get_card", "hub_hub_itinvent_equipment_search", "question"}),
+    ("Сколько тонера осталось в принтере № 00567?",
+     {"hub_hub_mfu_device_status", "hub_hub_itinvent_equipment_get_card", "question"}),
+    ("Какая техника за мной числится?", {"hub_hub_me_equipment", "question"}),
+    ("Кто прислал письмо «График отпусков»?", {"hub_hub_office_mail_search", "hub_hub_office_mail_get_message", "question"}),
+    ("Какая техника за мной числится? Отправь список в чат.", None),
+    ("В каком кабинете сидит Иванов и кто его начальник?", None),
+    ("Какой отдел у автора письма?", None),
+    ("Какая должность у исполнителя задачи?", None),
+    ("В каком кабинете сидит мой руководитель?", None),
+    ("Какой отдел у него?", None),
+    ("Какая должность у Исполнителя?", None),
+    ("Какой отдел у Автора Письма?", None),
+    ("Какой отдел у директора филиала?", None),
+    ("Найди рабочую почту Иванова и отправь отчёт.", None),
+    ("Сколько тонера осталось в принтере бухгалтерии?", None),
+    ("Сколько тонера осталось в принтере HP4050?", None),
+    ("Какой серийный номер у ноутбука моего руководителя?", None),
+    ("Какой серийный номер у техники INV-999? Перемести её в отдел ИТ.", None),
+    ("В каком кабинете сидит Иванов?\nПрикреплён файл: input/note.txt", None),
+    ("Кто прислал письмо «Протокол»? Поставь ему задачу", None),
+    ("Найди договор в моих файлах и передай в работу.", None),
+    ("Какая техника за мной числится?\nПришли список по почте.", None),
+    ("В каком кабинете сидит Иванов? Запомни это.", None),
+    ("Где он?", None),
+])
+def test_completion_focuses_only_standalone_lookups(assistant_runtime, monkeypatch, text, expected):
+    selected = []
+
+    def stream(**kwargs):
+        selected.append([tool["function"]["name"] for tool in kwargs["tools"]])
+        yield {"id": "reply", "choices": [{"delta": {"content": "ok"}}]}
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream)
+    names = ["question", "hub_hub_directory_people_search", "hub_hub_me_equipment",
+             "hub_hub_office_mail_contacts_resolve", "hub_hub_chat_users_search",
+             "hub_hub_itinvent_equipment_get_card", "hub_hub_itinvent_equipment_search",
+             "hub_hub_mfu_device_status",
+             "hub_hub_office_mail_search", "hub_hub_office_mail_get_message", "docs_create_docx",
+             "hub_hub_office_action_task_create_draft"]
+    tools = [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}} for name in names]
+    request = {"role": "user", "content": text}
+    previous = [{"role": "user", "content": "Найди задачу"}, {"role": "assistant", "content": "Какую?"}]
+    other_tool = [
+        {"role": "assistant", "content": "", "tool_calls": [{
+            "id": "call_1", "type": "function", "function": {"name": "docs_create_docx", "arguments": "{}"},
+        }]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+    ]
+    for messages, offered, choice, wanted in [
+        ([request], tools, "auto", [name for name in names if not expected or name in expected]),
+        (previous + [request], tools, "auto", names),
+        ([request, *other_tool], tools, "auto", names),
+        ([request], tools, {"type": "function", "function": {"name": "docs_create_docx"}}, names),
+        ([request], tools, "required", names),
+        ([request], [tools[0], tools[-1]], "auto", [names[0], names[-1]]),
+    ]:
+        response = assistant_runtime.client.post(
+            "/api/v1/assistant/llm/v1/chat/completions",
+            json=_chat_payload(messages=messages, tools=offered, tool_choice=choice),
+            headers=_grant_headers(assistant_runtime),
+        )
+        assert response.status_code == 200
+        assert selected[-1] == wanted
+
+
 def test_streaming_completion_uses_server_model_and_rewrites_chunks_to_bare_alias(
     assistant_runtime,
     monkeypatch,

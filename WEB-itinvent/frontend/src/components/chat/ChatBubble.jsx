@@ -28,6 +28,9 @@ import ThumbUpOutlinedIcon from '@mui/icons-material/ThumbUpOutlined';
 import { useReducedMotion } from 'framer-motion';
 
 import { AiConversationAvatar, AttachmentCard, PresenceAvatar, TaskShareCard } from './ChatCommon';
+import { formatFileSize } from '../../lib/myFilesPreview';
+import { formatPinnedSavedDocument } from '../../lib/pinnedSavedDocument';
+import { priorityOptions } from '../../pages/tasks/taskConstants';
 import ChatLinkPreview, { extractFirstUrl } from './ChatLinkPreview';
 import { ChatContactCard, ChatLocationCard, ChatPollCard } from './ChatStructuredCards';
 import { renderChatPlainTextBody } from './chatPlainText';
@@ -494,7 +497,81 @@ function AiResponseControls({ body, onRetry, ui, theme, compactMobile }) {
   );
 }
 
-function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirmAction, onCancelAction, onEditAction }) {
+const taskConfirmLabels = {
+  'helpdesk.request.create': 'Создать заявку',
+  'office.task.create': 'Создать задачу',
+  'office.task.update': 'Сохранить изменения',
+  'office.task.comment': 'Добавить комментарий',
+  'office.task.status': 'Изменить статус',
+};
+
+function TaskActionDetails({ task, actionType, ui }) {
+  const isHelpdesk = actionType === 'helpdesk.request.create';
+  const person = (name, id) => [name, id && `№${id}`].filter(Boolean).join(' · ');
+  const fields = [
+    ['Новое название', actionType === 'office.task.update' && task.title],
+    [isHelpdesk ? 'Диспетчер' : 'Исполнитель', person(task.assignee_name, task.assignee_user_id)],
+    ['Контролёр', person(task.controller_name, task.controller_user_id)],
+    ['Проект', task.project_name || task.project_id],
+    ['Объект', task.object_id],
+    ['Дата протокола', task.protocol_date],
+    ['Срок', task.due_at && (formatFullDate(task.due_at) || task.due_at)],
+    ['Приоритет', priorityOptions.find((option) => option.value === task.priority)?.label || task.priority],
+  ];
+  const text = task.description_preview || task.body_preview || task.comment;
+  return (
+    <Stack spacing={0.5} sx={{ overflowWrap: 'anywhere' }}>
+      {fields.filter(([, value]) => value).map(([label, value]) => (
+        <Typography key={label} variant="body2">
+          <Box component="span" sx={{ color: ui.textSecondary }}>{label}: </Box>
+          {String(value)}
+        </Typography>
+      ))}
+      {text && (
+        <Typography variant="body2" component="div" tabIndex={0} role="region"
+          aria-label={isHelpdesk ? 'Описание заявки' : task.description_preview ? 'Описание задачи' : 'Комментарий к задаче'}
+          sx={{ whiteSpace: 'pre-wrap', maxHeight: 200, overflowY: 'auto', py: 0.5 }}>
+          {String(text)}
+        </Typography>
+      )}
+    </Stack>
+  );
+}
+
+export const ForwardedMailSource = memo(function ForwardedMailSource({ source }) {
+  const files = Array.isArray(source?.attachments) ? source.attachments : [];
+  return (
+    <Stack spacing={0.5} sx={{ minWidth: 0, overflowWrap: 'anywhere', borderTop: '1px solid', borderColor: 'divider', pt: 1 }}>
+      <Typography variant="body2" fontWeight={700}>Исходное письмо: {source?.subject || 'без темы'}</Typography>
+      <Typography variant="body2">Отправитель: {source?.sender || 'не указан'}</Typography>
+      <Typography
+        component="blockquote" variant="body2" role="region" tabIndex={0} aria-label="Цитата исходного письма"
+        sx={{
+          m: 0, pl: 1, borderLeft: '2px solid', borderColor: 'divider', whiteSpace: 'pre-wrap',
+          maxHeight: 240, overflowY: 'auto', overflowWrap: 'anywhere', userSelect: 'text',
+        }}
+      >
+        {source?.quote || 'Нет текста'}
+      </Typography>
+      <Typography variant="body2" fontWeight={700}>Вложения: {files.length || 'нет'}</Typography>
+      {files.length > 0 && (
+        <Stack component="ul" spacing={0.5} sx={{ m: 0, pl: 2 }}>
+          {files.map((file, index) => (
+            <Typography component="li" variant="body2" key={`${file.sha256}:${index}`}>
+              <bdi>{file.file_name}</bdi> · {file.size_bytes} байт
+              {file.size_bytes >= 1024 && ` (${formatFileSize(file.size_bytes)})`}
+              {file.sha256 && (
+                <Typography component="div" variant="caption" color="text.secondary">SHA-256: {file.sha256}</Typography>
+              )}
+            </Typography>
+          ))}
+        </Stack>
+      )}
+    </Stack>
+  );
+});
+
+export function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirmAction, onCancelAction, onEditAction, embedded = false }) {
   const [busy, setBusy] = useState('');
   const [menuAnchorEl, setMenuAnchorEl] = useState(null);
   const [now, setNow] = useState(Date.now);
@@ -525,22 +602,55 @@ function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirm
   const item = preview.item && typeof preview.item === 'object' ? preview.item : null;
   const equipment = preview.equipment && typeof preview.equipment === 'object' ? preview.equipment : null;
   const target = preview.target && typeof preview.target === 'object' ? preview.target : null;
+  const pinnedChatDocument = preview.saved_document && typeof preview.saved_document === 'object' && preview.saved_document.file_name
+    ? preview.saved_document
+    : null;
   const mail = preview.mail && typeof preview.mail === 'object' ? preview.mail : null;
   const warnings = Array.isArray(preview.warnings) ? preview.warnings.filter(Boolean) : [];
   const effects = Array.isArray(preview.effects) ? preview.effects.filter(Boolean) : [];
   const isOfficeMail = actionType.startsWith('office.mail.');
+  const isForward = actionType === 'office.mail.forward';
+  const mailBody = isForward ? mail?.body : mail?.body || mail?.body_preview;
   const mailOutcomeUnknown = isOfficeMail && card.result?.send_outcome === 'unknown';
   const isChatMessage = actionType === 'chat.message.send';
+  const isStatusChange = actionType === 'itinvent.status_change' || actionType === 'itinvent.action.status_change_draft';
+  const isLocationChange = actionType === 'itinvent.location_change' || actionType === 'itinvent.action.location_change_draft';
+  const isTransfer = actionType === 'itinvent.transfer';
+  const isEquipmentChange = isStatusChange || isLocationChange || isTransfer;
+  const isConsume = actionType === 'itinvent.consumable.consume';
+  const isStock = isConsume || actionType === 'itinvent.consumable.qty';
+  const isWork = actionType.startsWith('itinvent.works.');
+  const isInventory = isEquipmentChange || isStock || isWork;
+  const inventoryOutcomeUnknown = isInventory && card.result?.outcome === 'unknown';
+  const changeResult = isEquipmentChange && Number.isInteger(card.result?.success_count) ? card.result : null;
+  const failedNumbers = Array.isArray(changeResult?.failed) ? changeResult.failed.map((row) => row.inv_no).filter(Boolean) : [];
+  const changedNumbers = Array.isArray(changeResult?.transferred) ? changeResult.transferred.map((row) => row.inv_no).filter(Boolean) : [];
   const isSandboxPermission = actionType === 'ai.sandbox.permission';
   const isTaskAction = actionType.includes('task') || Boolean(preview.task);
+  const taskOutcomeUnknown = status === 'failed' && card.result?.outcome === 'unknown'
+    && (actionType === 'office.task.create' || actionType === 'helpdesk.request.create');
   const confirmLabel = isSandboxPermission
     ? 'Разрешить один раз'
     : isOfficeMail || isChatMessage
     ? 'Подтвердить и отправить'
-    : isTaskAction
-      ? 'Создать'
-      : 'Подтвердить';
+    : isStatusChange ? 'Изменить статус'
+    : isLocationChange ? 'Переместить'
+    : isTransfer ? 'Передать оборудование'
+    : isConsume ? `Списать ${preview.qty} шт.`
+    : isStock ? 'Установить остаток'
+    : isWork ? 'Записать в журнал'
+    : taskConfirmLabels[actionType] || 'Подтвердить';
   let resultUrl = String(card.result_url || preview.open_url || preview.url || '').trim();
+  if (taskOutcomeUnknown) resultUrl = '/tasks';
+  if (status === 'confirmed' && isTransfer && changeResult?.upload_reminder_task_id) {
+    resultUrl = `/tasks?${new URLSearchParams({ task: changeResult.upload_reminder_task_id })}`;
+  }
+  if (status === 'confirmed' && isTaskAction && card.result?.task_id) {
+    resultUrl = `/tasks?task=${encodeURIComponent(card.result.task_id)}`;
+  }
+  if (status === 'confirmed' && isChatMessage && card.result?.conversation_id && card.result?.message?.id) {
+    resultUrl = `/chat?${new URLSearchParams({ conversation: card.result.conversation_id, message: card.result.message.id })}`;
+  }
   if ((status === 'confirmed' || mailOutcomeUnknown) && isOfficeMail) {
     const result = card.result && typeof card.result === 'object' ? card.result : {};
     const query = new URLSearchParams({ folder: 'sent' });
@@ -588,7 +698,9 @@ function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirm
     confirmed: isOfficeMail ? 'Письмо отправлено' : 'Выполнено',
     cancelled: 'Отменено',
     expired: 'Истекло',
-    failed: 'Ошибка',
+    failed: isWork && card.result?.work_recorded ? 'В журнале, проверьте отметку'
+      : inventoryOutcomeUnknown || taskOutcomeUnknown ? 'Результат неизвестен' : changeResult?.act_generation_failed
+      ? 'Передано без акта' : changeResult?.success_count ? 'Выполнено частично' : 'Ошибка',
   }[status] || status;
   const runAction = async (kind) => {
     const handler = kind === 'confirm' ? onConfirmAction : onCancelAction;
@@ -648,15 +760,16 @@ function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirm
         border: '1px solid',
         borderColor: status === 'failed' ? alpha(theme.palette.error.main, 0.35) : ui.borderSoft,
         bgcolor: alpha(ui.surfaceStrong || theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.24 : 0.7),
+        ...(embedded && { m: 0, p: 0.5, border: 0, bgcolor: 'transparent' }),
       }}
     >
       <Stack spacing={0.7}>
-        <Stack direction="row" spacing={0.8} alignItems="flex-start" justifyContent="space-between">
+        <Stack direction={compactMobile && (isTaskAction || isOfficeMail || isInventory || isChatMessage) ? 'column' : 'row'} spacing={0.8} alignItems="flex-start" justifyContent="space-between">
           <Box sx={{ minWidth: 0 }}>
             <Typography sx={{ fontSize: 14, lineHeight: 1.2, fontWeight: 800, color: 'inherit' }}>
               {title}
             </Typography>
-            {summary ? (
+            {summary && !isStock && !isWork && !(isEquipmentChange && target) && !(mail?.subject && mail?.to?.length) && !(isChatMessage && preview.text_preview) ? (
               <Typography sx={{ mt: 0.25, fontSize: 13, lineHeight: 1.25, color: ui.textSecondary }}>
                 {summary}
               </Typography>
@@ -703,14 +816,110 @@ function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirm
             {docConvert.summary || `Страниц: ${Number(docConvert.page_count || 0)} · Таблиц: ${Number(docConvert.table_count || 0)}`}
           </Typography>
         ) : null}
-        {equipment ? (
+        {isWork && equipment ? (
+          <Stack spacing={0.5} sx={{ overflowWrap: 'anywhere' }}>
+            <Typography variant="body2" sx={{ fontWeight: 700 }}>{equipment.model}</Typography>
+            <Typography variant="body2">
+              {[equipment.inv_no && `Инв. №${equipment.inv_no}`, equipment.serial_no && `Сер. №${equipment.serial_no}`].filter(Boolean).join(' · ')}
+            </Typography>
+            <Typography variant="body2">
+              {[equipment.branch, equipment.location, equipment.employee].filter(Boolean).join(' · ')}
+            </Typography>
+            {[
+              ['Тип', preview.details?.component_type],
+              ['Комплектующая', preview.details?.component_name],
+              ['Модель', preview.details?.component_model || preview.details?.cartridge_model],
+              ['Цвет картриджа', preview.details?.cartridge_color],
+              ['Цвет компонента', preview.details?.component_color !== preview.details?.cartridge_color && preview.details?.component_color],
+              ['Комментарий', preview.comment],
+            ].map(([label, value]) => value && (
+              <Typography variant="body2" key={label} sx={{ whiteSpace: 'pre-wrap' }}>{label}: {value}</Typography>
+            ))}
+            <Typography variant="body2" role="status" sx={{ fontWeight: 700 }}>
+              {card.result?.note_status === 'updated' ? 'Работа в журнале. Отметка в ITinvent обновлена.'
+                : isPending ? 'Без списания со склада' : null}
+            </Typography>
+          </Stack>
+        ) : equipment ? (
           <Typography sx={{ fontSize: 12.5, lineHeight: 1.25, color: 'inherit' }}>
             {['Оборудование', equipment.inv_no, equipment.model || equipment.name, equipment.branch, equipment.location, equipment.employee]
               .filter(Boolean)
               .join(' · ')}
           </Typography>
         ) : null}
-        {items.length > 0 ? (
+        {isEquipmentChange && items.length ? (
+          <Stack spacing={1} sx={{ overflowWrap: 'anywhere' }}>
+            {target && isTransfer ? (
+              <Stack spacing={0.5}>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  Получатель: {target.name} (№{target.owner_no})
+                </Typography>
+                {target.department && <Typography variant="body2">Подразделение: {target.department}</Typography>}
+                <Typography variant="body2">
+                  {target.branch_no != null || target.loc_no != null
+                    ? `Куда: ${target.branch_no != null ? `${target.branch_name} (№${target.branch_no})` : 'тот же филиал'}, ${target.loc_no != null ? `${target.location_name} (№${target.loc_no})` : 'то же помещение'}`
+                    : 'Место не изменится'}
+                </Typography>
+                {preview.controller?.id ? (
+                  <Typography variant="body2">
+                    Ваша задача: загрузить подписанный акт. Контролёр: {preview.controller.name} (№{preview.controller.id})
+                  </Typography>
+                ) : (
+                  <Typography variant="body2">Контролёр не назначен. Задача не будет создана.</Typography>
+                )}
+              </Stack>
+            ) : target && (
+              <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                {isStatusChange
+                  ? `Новый статус: ${target.name} (№${target.status_no})`
+                  : `Куда: ${target.branch_name} (№${target.branch_no}), ${target.location_name} (№${target.location_no})`}
+              </Typography>
+            )}
+            <Typography variant="caption">Оборудование: {items.length} поз. · До изменения</Typography>
+            <Stack role="region" aria-label="Оборудование" tabIndex={0} spacing={1}
+              sx={{ maxHeight: 218, overflowY: 'auto', '&:focus-visible': { outline: '2px solid currentColor' } }}>
+              {items.map((row) => (
+                <Box key={row.inv_no}>
+                  <Typography sx={{ fontSize: 13, fontWeight: 700 }}>
+                    {[row.inv_no, row.name, row.serial_no].filter(Boolean).join(' · ')}
+                  </Typography>
+                  <Typography sx={{ fontSize: 12.5 }}>
+                    {[row.owner, row.status, row.branch, row.location].filter(Boolean).join(' · ')}
+                  </Typography>
+                </Box>
+              ))}
+            </Stack>
+            {preview.comment && (
+              <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>Комментарий: {preview.comment}</Typography>
+            )}
+            {changeResult && (
+              <Box role="status">
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  {inventoryOutcomeUnknown ? 'Подтверждено изменений' : isTransfer ? 'Передано' : 'Изменено'}: {changeResult.success_count} из {items.length}
+                </Typography>
+                {failedNumbers.length > 0 && changedNumbers.length > 0 && (
+                  <Typography variant="body2">Изменено: {changedNumbers.join(', ')}</Typography>
+                )}
+                {failedNumbers.length > 0 && (
+                  <Typography variant="body2">Не подтверждено: {failedNumbers.join(', ')}</Typography>
+                )}
+                {isTransfer && !changeResult.act_generation_failed && (
+                  <Typography variant="body2">
+                    {changeResult.acts?.length
+                      ? `Актов в беседе: ${changeResult.chat_act_delivery?.sent_count ?? 0}`
+                      : 'Акт не сформирован.'}
+                  </Typography>
+                )}
+                {isTransfer && changeResult.chat_act_delivery?.warning && (
+                  <Typography variant="body2">{changeResult.chat_act_delivery.warning}</Typography>
+                )}
+                {isTransfer && changeResult.upload_reminder_warning && (
+                  <Typography variant="body2">{changeResult.upload_reminder_warning}</Typography>
+                )}
+              </Box>
+            )}
+          </Stack>
+        ) : items.length > 0 ? (
           <Stack spacing={0.35}>
             {items.slice(0, 4).map((row, index) => (
               <Typography key={`${row?.inv_no || index}`} sx={{ fontSize: 12.5, lineHeight: 1.25, color: 'inherit' }}>
@@ -721,6 +930,22 @@ function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirm
               <Typography sx={{ fontSize: 12, color: ui.textSecondary }}>{`Еще ${items.length - 4} поз.`}</Typography>
             ) : null}
           </Stack>
+        ) : isStock && item ? (
+          <Stack spacing={0.5} sx={{ overflowWrap: 'anywhere' }}>
+            <Typography variant="body2" sx={{ fontWeight: 700 }}>
+              {[item.type, item.model, item.part_no].filter(Boolean).join(' · ')}
+            </Typography>
+            <Typography variant="body2">
+              {[item.inv_no && `Инв. №${item.inv_no}`, `Запись №${item.item_id}`].filter(Boolean).join(' · ')}
+            </Typography>
+            <Typography variant="body2">{[item.branch, item.location].filter(Boolean).join(' · ')}</Typography>
+            {preview.reason && <Typography variant="body2">Причина: {preview.reason}</Typography>}
+            <Typography variant="body2" role="status" sx={{ fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+              {status === 'confirmed' && card.result?.qty_new != null
+                ? `Остаток после операции: ${card.result.qty_new} шт.`
+                : `${status === 'pending' ? 'Остаток' : 'По карточке'}: ${item.qty_current} → ${item.qty_next} шт.`}
+            </Typography>
+          </Stack>
         ) : item ? (
           <Typography sx={{ fontSize: 12.5, lineHeight: 1.25, color: 'inherit' }}>
             {[item.inv_no, item.model, item.branch, item.location].filter(Boolean).join(' · ')}
@@ -728,13 +953,28 @@ function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirm
             {item.qty_next !== undefined && item.qty_next !== null ? ` → ${item.qty_next}` : ''}
           </Typography>
         ) : null}
-        {target?.name ? (
+        {target?.name && !isEquipmentChange ? (
           <Typography sx={{ fontSize: 12.5, color: 'inherit' }}>
             Получатель: {target.name}{target.department ? ` · ${target.department}` : ''}
           </Typography>
         ) : null}
+        {(actionType.startsWith('office.task.') || actionType === 'helpdesk.request.create') && preview.task && (
+          <TaskActionDetails task={preview.task} actionType={actionType} ui={ui} />
+        )}
         {mail ? (
-          <Stack spacing={0.35}>
+          <Stack spacing={0.35} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+            {isForward && (
+              <Typography variant="body2">С ящика: {mail.forward_source?.mailbox_email || mail.mailbox_id || 'не указан'}</Typography>
+            )}
+            {mail.reply_source && (
+              <Stack spacing={0.25} sx={{ pb: 0.75, color: ui.textSecondary }}>
+                <Typography variant="caption">Исходное письмо: {mail.reply_source.subject || 'без темы'}</Typography>
+                <Typography variant="caption">Отправитель: {mail.reply_source.sender || 'не указан'}</Typography>
+                {mail.reply_source.mailbox_email && (
+                  <Typography variant="caption">С ящика: {mail.reply_source.mailbox_email}</Typography>
+                )}
+              </Stack>
+            )}
             <Typography sx={{ fontSize: 12.5, color: 'inherit' }}>
               Кому: {(Array.isArray(mail.to) ? mail.to : []).join(', ') || 'не указано'}
             </Typography>
@@ -743,27 +983,49 @@ function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirm
                 Копия: {mail.cc.join(', ')}
               </Typography>
             ) : null}
-            {Number(mail.bcc_count || 0) > 0 ? (
+            {Number(mail.bcc_count || 0) > 0 || (isForward && Array.isArray(mail.bcc) && mail.bcc.length > 0) ? (
               <Typography sx={{ fontSize: 12.5, color: ui.textSecondary }}>
-                Скрытая копия: {Number(mail.bcc_count || 0)}
+                Скрытая копия: {Array.isArray(mail.bcc) && mail.bcc.length ? mail.bcc.join(', ') : Number(mail.bcc_count)}
               </Typography>
             ) : null}
             <Typography sx={{ fontSize: 12.5, color: 'inherit' }}>
               Тема: {mail.subject || 'без темы'}
             </Typography>
-            {mail.body || mail.body_preview ? (
-              <Typography aria-label="Текст письма" sx={{ fontSize: 12.5, lineHeight: 1.4, color: ui.textSecondary, whiteSpace: 'pre-wrap', maxHeight: 240, overflowY: 'auto', overflowWrap: 'anywhere' }}>
-                {mail.body || mail.body_preview}
+            {isForward && <Typography variant="body2">{mailBody ? 'Комментарий:' : 'Без комментария'}</Typography>}
+            {mailBody ? (
+              <Typography component="div" role="region" tabIndex={0} aria-label={isForward ? 'Комментарий' : 'Текст письма'} sx={{ fontSize: 12.5, lineHeight: 1.4, color: 'inherit', whiteSpace: 'pre-wrap', maxHeight: 240, overflowY: 'auto', overflowWrap: 'anywhere' }}>
+                {mailBody}
               </Typography>
             ) : null}
-            {Number(mail.attachment_count || 0) > 0 ? (
+            {isForward ? <ForwardedMailSource source={mail.forward_source} /> : Number(mail.attachment_count || 0) > 0 ? (
               <Typography sx={{ fontSize: 12.5, color: ui.textSecondary }}>
                 Вложения: {Number(mail.attachment_count || 0)}
               </Typography>
             ) : null}
+            {mail.saved_document && typeof mail.saved_document === 'object' && mail.saved_document.file_name ? (
+              <Typography aria-label="Закреплённый документ" sx={{ fontSize: 12.5, color: ui.textSecondary, overflowWrap: 'anywhere' }}>
+                {`Вложение из Моих файлов: ${formatPinnedSavedDocument(mail.saved_document)}`}
+              </Typography>
+            ) : null}
           </Stack>
         ) : null}
-        {effects.length > 0 ? (
+        {isChatMessage && target?.label ? (
+          <Typography sx={{ fontSize: 12.5, color: 'inherit', overflowWrap: 'anywhere' }}>
+            {`Куда: ${target.label}`}
+          </Typography>
+        ) : null}
+        {isChatMessage && preview.text_preview ? (
+          <Typography component="div" variant="body2" role="region" aria-label="Текст сообщения" tabIndex={0}
+            sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 240, overflowY: 'auto' }}>
+            {preview.text_preview}
+          </Typography>
+        ) : null}
+        {pinnedChatDocument ? (
+          <Typography aria-label="Закреплённый документ" sx={{ fontSize: 12.5, color: ui.textSecondary, overflowWrap: 'anywhere' }}>
+            {`Вложение из Моих файлов: ${formatPinnedSavedDocument(pinnedChatDocument)}`}
+          </Typography>
+        ) : null}
+        {effects.length > 0 && (!isWork || isPending) ? (
           <Typography sx={{ fontSize: 12, color: ui.textSecondary }}>
             {effects.join(' · ')}
           </Typography>
@@ -778,7 +1040,7 @@ function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirm
           </Stack>
         ) : null}
         {card.error_text ? (
-          <Typography sx={{ fontSize: 12.5, color: theme.palette.error.main }}>
+          <Typography role="alert" sx={{ fontSize: 12.5, color: theme.palette.error.main }}>
             {card.error_text}
           </Typography>
         ) : null}
@@ -868,7 +1130,7 @@ function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirm
                 >
                   {busy === 'cancel' ? 'Отмена...' : 'Отменить'}
                 </Button>
-                {!isOfficeMail ? <>
+                {!isOfficeMail && !isTaskAction && !isChatMessage && !isInventory ? <>
                 <IconButton
                   size="small"
                   aria-label="Действия карточки"
@@ -925,7 +1187,7 @@ function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirm
             </Button>
             ) : null}
           </Stack>
-        ) : (status === 'confirmed' || mailOutcomeUnknown) && !isSandboxPermission && !isAiChoice ? (
+        ) : (status === 'confirmed' || mailOutcomeUnknown || taskOutcomeUnknown) && !isSandboxPermission && !isAiChoice && (resultUrl || (!isEquipmentChange && onEditAction)) ? (
           <Stack direction="row" spacing={0.8} useFlexGap flexWrap="wrap" sx={{ pt: 0.35 }}>
             <Button
               size="small"
@@ -933,7 +1195,7 @@ function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirm
               onClick={openResult}
               sx={{ borderRadius: 1.2, textTransform: 'none', fontWeight: 800 }}
             >
-              {mailOutcomeUnknown ? 'Проверить в почте' : isOfficeMail ? 'Открыть в почте' : isTaskAction ? 'Открыть задачу' : 'Открыть'}
+              {taskOutcomeUnknown ? 'Проверить список задач' : mailOutcomeUnknown ? 'Проверить в почте' : isOfficeMail ? 'Открыть в почте' : isTaskAction || isTransfer ? 'Открыть задачу' : 'Открыть'}
             </Button>
           </Stack>
         ) : null}

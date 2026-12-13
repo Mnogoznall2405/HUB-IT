@@ -78,7 +78,7 @@ public sealed class OpenCodeAssistantRuntimeTests
         var root = document.RootElement;
         Assert.Equal("disable", root.GetProperty("update").GetString());
         Assert.Equal("disabled", root.GetProperty("share").GetString());
-        Assert.False(root.GetProperty("automations").GetBoolean());
+        Assert.True(root.GetProperty("automations").GetBoolean());
         Assert.False(root.GetProperty("snapshots").GetBoolean());
         Assert.Empty(root.GetProperty("plugins").EnumerateArray());
         Assert.Empty(root.GetProperty("instructions").EnumerateArray());

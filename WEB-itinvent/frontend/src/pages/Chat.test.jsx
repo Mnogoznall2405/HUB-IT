@@ -331,10 +331,25 @@ describe('Chat page AI helpers', () => {
     }));
   });
 
+  const enabledTransport = { chatFeatureEnabled: true, chatWsEnabled: true };
+
+  it('does not poll or report a live transport when chat is disabled', () => {
+    const disabled = {
+      activeConversationId: 'ai-conv-1', chatFeatureEnabled: false, chatWsEnabled: true,
+      socketStatus: 'connected', lastSocketActivityAt: Date.now(),
+    };
+    expect(resolveActiveThreadTransportState(disabled)).toBe('offline');
+    expect(shouldPollActiveThreadIncrementally({ ...disabled, transportState: 'offline' })).toBe(false);
+    expect(shouldPollActiveAiThread({
+      ...disabled, activeConversationKind: 'ai', aiStatus: { status: 'running' }, canUseAiChat: true,
+    })).toBe(false);
+  });
+
   it('marks the active thread transport healthy only when websocket activity is recent', () => {
     const now = Date.now();
 
     expect(resolveActiveThreadTransportState({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       socketStatus: 'connected',
       lastSocketActivityAt: now,
@@ -342,6 +357,7 @@ describe('Chat page AI helpers', () => {
     })).toBe('healthy');
 
     expect(resolveActiveThreadTransportState({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       socketStatus: 'connected',
       lastSocketActivityAt: now - 120_000,
@@ -349,6 +365,7 @@ describe('Chat page AI helpers', () => {
     })).toBe('degraded');
 
     expect(resolveActiveThreadTransportState({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       socketStatus: 'reconnecting',
       lastSocketActivityAt: now,
@@ -356,6 +373,7 @@ describe('Chat page AI helpers', () => {
     })).toBe('degraded');
 
     expect(resolveActiveThreadTransportState({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       socketStatus: 'disconnected',
       lastSocketActivityAt: now,
@@ -365,16 +383,19 @@ describe('Chat page AI helpers', () => {
 
   it('polls the active thread only when transport is degraded or offline', () => {
     expect(shouldPollActiveThreadIncrementally({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       transportState: 'healthy',
     })).toBe(false);
 
     expect(shouldPollActiveThreadIncrementally({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       transportState: 'degraded',
     })).toBe(true);
 
     expect(shouldPollActiveThreadIncrementally({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       transportState: 'offline',
     })).toBe(true);
@@ -382,6 +403,7 @@ describe('Chat page AI helpers', () => {
 
   it('enables AI status polling only while the run is active or transport is unhealthy', () => {
     expect(shouldPollActiveAiThread({
+      ...enabledTransport,
       activeConversationId: 'ai-conv-1',
       activeConversationKind: 'ai',
       aiStatus: { status: 'running' },
@@ -391,6 +413,7 @@ describe('Chat page AI helpers', () => {
     })).toBe(true);
 
     expect(shouldPollActiveAiThread({
+      ...enabledTransport,
       activeConversationId: 'ai-conv-1',
       activeConversationKind: 'ai',
       aiStatus: { status: 'completed' },
@@ -400,6 +423,7 @@ describe('Chat page AI helpers', () => {
     })).toBe(true);
 
     expect(shouldPollActiveAiThread({
+      ...enabledTransport,
       activeConversationId: 'ai-conv-1',
       activeConversationKind: 'ai',
       aiStatus: { status: 'completed' },
@@ -409,6 +433,7 @@ describe('Chat page AI helpers', () => {
     })).toBe(false);
 
     expect(shouldPollActiveAiThread({
+      ...enabledTransport,
       activeConversationId: 'direct-1',
       activeConversationKind: 'direct',
       aiStatus: { status: 'running' },
@@ -416,6 +441,19 @@ describe('Chat page AI helpers', () => {
       transportState: 'offline',
       socketStatus: 'disconnected',
     })).toBe(false);
+  });
+
+  it('keeps retired AI accounts out of Personal but preserves support, namesakes and notes', () => {
+    const conversations = [
+      { id: 'old', kind: 'direct', direct_peer: { username: ' __AI_BOT__docs ' }, unread_count: 7 },
+      { id: 'support', kind: 'direct', direct_peer: { username: 'support', is_bot: true }, unread_count: 2 },
+      { id: 'person', kind: 'direct', direct_peer: { username: 'anna', full_name: 'HUB Assistant' } },
+      { id: 'notes', kind: 'notes' },
+      { id: 'archived', kind: 'direct', is_archived: true },
+    ];
+    expect(filterSidebarConversations(conversations, 'personal').map((item) => item.id))
+      .toEqual(['support', 'person', 'notes']);
+    expect(buildConversationFilterCounts(conversations).personal).toBe(2);
   });
 
   it('keeps AI in a separate counter while notes stay in personal folder counters', () => {

@@ -695,6 +695,7 @@ export const resolveDirectConversationId = (peerUserId, sources = {}) => {
 };
 
 export const HUB_ASSISTANT_TITLE = 'HUB Ассистент';
+export const HUB_CONFIRMATIONS_TITLE = 'Подтверждения HUB';
 
 export const getAiConversationStatusLine = (conversation, aiStatus) => {
   const status = String(aiStatus?.status || conversation?.ai_status || '').trim().toLowerCase();

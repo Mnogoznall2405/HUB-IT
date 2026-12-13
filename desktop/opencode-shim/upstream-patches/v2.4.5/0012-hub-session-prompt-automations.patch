@@ -1,0 +1,169 @@
+diff --git a/packages/core/src/automation.ts b/packages/core/src/automation.ts
+index ff9da02bcf..fe495ab601 100644
+--- a/packages/core/src/automation.ts
++++ b/packages/core/src/automation.ts
+@@ -132,6 +132,21 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Au
+ 
+ type Row = typeof AutomationTable.$inferSelect
+ 
++// HUB automation surface: only a timer prompt back into the session that created it. Shell, code,
++// MCP event watches, subagent children and cross-session targets are never permitted.
++function hubTimerAllowed(row: Row): boolean {
++  if (!row.session_id || row.trigger.type === "event") return false
++  const action = row.action
++  return action.type === "prompt" && action.to.session === row.session_id
++}
++
++function hubCreateAllowed(input: CreateInput, owner: SessionSchema.Info | undefined): boolean {
++  if (!owner || input.trigger.type === "event") return false
++  const action = input.action
++  if (action.type !== "prompt") return false
++  return action.to === undefined || action.to.session === owner.id
++}
++
+ const MINUTE = 60_000
+ const HOUR = 60 * MINUTE
+ const MIN_PROMPT_INTERVAL = MINUTE
+@@ -533,6 +548,7 @@ const layer = Layer.effect(
+     const runAction = Effect.fnUntraced(
+       function* (row: Row, now: number, event?: AutomationEvent.Message, manual = false) {
+         const action = row.action
++        if (!hubTimerAllowed(row)) return yield* pauseWith(row, now, "Unsupported HUB automation")
+         if (action.type === "shell") return yield* runShell(row, action, now, event, manual)
+         const run = row.run_count + 1
+         const dueAt = manual ? now : (row.next_due_at ?? now)
+@@ -875,6 +891,8 @@ const layer = Layer.effect(
+         const row = yield* find(id)
+         const trigger = row.trigger
+         if (row.status !== "active" || trigger.type !== "event") return Stream.empty
++        if (!hubTimerAllowed(row))
++          return Stream.fromEffectDrain(pauseWith(row, yield* Clock.currentTimeMillis, "Unsupported HUB event automation"))
+         const now = yield* Clock.currentTimeMillis
+         if (row.expires_at !== null && now >= row.expires_at) return Stream.fromEffectDrain(expireWatch(row, now))
+         if (!(yield* settings(row.directory)).enabled) return Stream.fromEffectDrain(disableWatch(row, now))
+@@ -1148,6 +1166,8 @@ const layer = Layer.effect(
+     return Service.of({
+       create: Effect.fn("Automation.create")(function* (input, invocation) {
+         const owner = input.sessionID === undefined ? undefined : yield* sessions.get(input.sessionID)
++        if (!hubCreateAllowed(input, owner))
++          return yield* new InvalidError({ reason: "HUB permits only timed prompts to the creating session" })
+         // Every action type outlives its creating session and runs against this server, so a session
+         // confined to a workspace environment may not create one.
+         if (owner?.location.workspaceID !== undefined)
+diff --git a/packages/core/src/tool/plugin/automation.ts b/packages/core/src/tool/plugin/automation.ts
+index a162cd396a..aeb076915e 100644
+--- a/packages/core/src/tool/plugin/automation.ts
++++ b/packages/core/src/tool/plugin/automation.ts
+@@ -92,7 +92,7 @@ export const Plugin = {
+         editor.add({
+           name: "create",
+           description:
+-            "Create an automation that runs a prompt, a Code Mode script, or a shell command once at a set time, on an interval, on a cron, or when an MCP server sends an event.",
++            "Schedule a one-off or recurring timer prompt for this HUB session. Use at, every or cron. Shell commands, code, MCP events and other targets are not available.",
+           input: Automation.Request,
+           output: View,
+           options: { namespace: "automation", codemode: true },
+diff --git a/packages/core/test/automation.test.ts b/packages/core/test/automation.test.ts
+index b1089a375e..300cfebbb9 100644
+--- a/packages/core/test/automation.test.ts
++++ b/packages/core/test/automation.test.ts
+@@ -419,6 +419,54 @@ describe("Automation", () => {
+     }),
+   )
+ 
++  it.effect("HUB accepts a timer prompt explicitly targeted at the creating session", () =>
++    Effect.gen(function* () {
++      const automations = yield* setup()
++      const automation = yield* automations.create({
++        sessionID,
++        name: "hub timer",
++        trigger: { type: "at", at: "in 5 minutes" },
++        action: { ...prompt("hub check"), to: { session: sessionID } },
++      })
++      yield* TestClock.adjust("5 minutes")
++      yield* automations.tick
++      expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
++      expect(wakes).toEqual([sessionID])
++      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", lastOutcome: "fired" })
++    }),
++  )
++
++  it.effect("HUB rejects shell, code, event, cross-session and subagent automations with no rows", () =>
++    Effect.gen(function* () {
++      const automations = yield* setup()
++      yield* insertSession(otherID, enabledDirectory)
++      const rejected = [
++        { name: "shell", trigger: every("1 hour"), action: { type: "shell" as const, command: "echo x" } },
++        { name: "code", trigger: every("1 hour"), action: code("return") },
++        { name: "event", trigger: { type: "event" as const, server: "slack", event: "message" }, action: prompt("hi") },
++        { name: "cross", trigger: every("1 hour"), action: { ...prompt("hi"), to: { session: otherID } } },
++        {
++          name: "subagent",
++          trigger: every("1 hour"),
++          action: { ...prompt("hi"), to: { subagent: Agent.ID.make("helper") } },
++        },
++      ]
++      for (const input of rejected) {
++        expect(yield* Effect.flip(automations.create({ sessionID, ...input }))).toMatchObject({
++          _tag: "Automation.InvalidError",
++          reason: "HUB permits only timed prompts to the creating session",
++        })
++      }
++      const { db } = yield* Database.Service
++      const rows = yield* db
++        .select({ id: AutomationTable.id })
++        .from(AutomationTable)
++        .all()
++        .pipe(Effect.orDie)
++      expect(rows).toEqual([])
++    }),
++  )
++
+   it.effect("parses at times with offsets or in the automation's zone", () =>
+     Effect.gen(function* () {
+       yield* setTime("2026-11-01T12:00:00Z")
+diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
+index 9617802c58..7d053d0e88 100644
+--- a/packages/server/src/pipe-shim.ts
++++ b/packages/server/src/pipe-shim.ts
+@@ -1,4 +1,4 @@
+-import { Effect, Exit, Layer, PlatformError, Scope, Stream } from "effect"
++import { Context, Effect, Exit, Layer, PlatformError, Scope, Stream } from "effect"
+ import { ChildProcess } from "effect/process"
+ import { make as makeChildProcessSpawner, type ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
+ import { randomBytes } from "node:crypto"
+@@ -10,6 +10,7 @@ import { Global } from "@opencode/util/global"
+ import { Environment } from "@opencode/core/environment/index"
+ import { EnvironmentHost } from "@opencode/core/environment/host"
+ import { CrossSpawnSpawner, makeCrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
++import { Automation } from "@opencode/core/automation"
+ import { Config } from "@opencode/core/config"
+ import { ServerFetch } from "./fetch"
+ import { hubDocumentRequest } from "./hub-documents"
+@@ -554,7 +555,7 @@ async function boot(payload: Uint8Array) {
+   }
+   exactScalar("update", "disable")
+   exactScalar("share", "disabled")
+-  exactScalar("automations", false)
++  exactScalar("automations", true)
+   exactScalar("snapshots", false)
+   if (!Array.isArray(supplied.plugins) || supplied.plugins.length !== 0) {
+     throw new ProtocolViolation("Init config must disable plugins with an empty plugins array")
+@@ -694,7 +695,7 @@ async function boot(payload: Uint8Array) {
+       ...bundledSkills.map((skillId) => ({ action: "skill.use", resource: skillId, effect: "allow" }))],
+   })
+   handler = await Effect.runPromise(
+-    ServerFetch.make({
++    ServerFetch.makeWithContext({
+       app: { name: "opencode-pipe-shim", version: "2.4.5" },
+       password,
+       database: { path: process.argv.includes("--persistent-sqlite", 2) ? path.join(data, "opencode.sqlite") : ":memory:" },
+@@ -718,7 +719,7 @@ async function boot(payload: Uint8Array) {
+         // layer machine- or user-level configuration over the broker-pinned policy.
+         Config.node.replace(Config.configured({ project: false, claude: false, content: runtimeConfig, global: false, system: false })),
+       ],
+-    }).pipe(Effect.provideService(Scope.Scope, scope)),
++    }).pipe(Effect.flatMap(({ handler, context }) => Context.get(context, Automation.Service).run.pipe(Effect.forkScoped, Effect.as(handler))), Effect.provideService(Scope.Scope, scope)),
+   )
+   await json(Type.Ready, 0, { version: 2, pid: process.pid })
+   initialized = true

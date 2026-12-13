@@ -155,6 +155,12 @@ OpenAPI в dev: `http://localhost:8001/docs`
 | Entry point | `WEB-itinvent/backend/chat_main.py` |
 | Chat domain | `WEB-itinvent/backend/chat/` |
 | AI chat domain | `WEB-itinvent/backend/ai_chat/` |
+| HUB Assistant: веб, Desktop, подтверждения | `WEB-itinvent/frontend/src/pages/AiAgent.jsx`, `WEB-itinvent/frontend/src/pages/chat/ChatActionInbox.jsx`, `WEB-itinvent/backend/assistant_gateway/`, `desktop/Hub.Desktop/OpenCode/`, [границы клиентов](../hub-assistant/UNIFIED_ASSISTANT.md) |
+| Ответ и пересылка письма из Desktop | `WEB-itinvent/frontend/src/components/aiAgent/DesktopMailSource.jsx`, `WEB-itinvent/backend/api/v1/chat/ai.py`, `WEB-itinvent/backend/ai_chat/act_surface.py`, `tests/test_desktop_source_mail.py` |
+| Заполнение корпоративного бланка в серверной беседе | `WEB-itinvent/backend/ai_chat/template_fill.py`, `WEB-itinvent/backend/ai_chat/template_docx.py`, `WEB-itinvent/backend/ai_chat/service.py`, `tests/test_ai_template_fill_chat.py` |
+| Бланки из базы знаний в Desktop OpenCode | `WEB-itinvent/backend/ai_chat/desktop_templates.py`, `WEB-itinvent/backend/api/v1/chat/ai.py`, `WEB-itinvent/frontend/src/components/aiAgent/DesktopTemplateSource.jsx`, `WEB-itinvent/frontend/src/lib/opencodeTemplatePrompt.js`, `tests/test_desktop_templates.py`, `scripts/benchmark/harness/template_handoff.py` |
+| Напоминания Desktop: проверка ZIP и перезапуска OpenCode | `scripts/benchmark/harness/reminder_restart.py`, `desktop/opencode-shim/acceptance/README.md`, `desktop/Hub.Desktop.Tests/OpenCodePipeBrokerProcessTests.cs` |
+| Ожидающие действия по всем ИИ-беседам | `WEB-itinvent/backend/ai_chat/action_inbox.py`, `WEB-itinvent/backend/api/v1/chat/ai.py`, `WEB-itinvent/frontend/src/pages/chat/ChatPendingActionsEntry.jsx` |
 | Single-node port | `8002` |
 | Scale ports | `8002` и `8004`, только при подготовленном IIS WebSocket upstream |
 | PM2 | `scripts/pm2/ecosystem.backend.config.js`, `scripts/pm2/ecosystem.chat.scale.config.js` |

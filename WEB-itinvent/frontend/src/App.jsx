@@ -7,6 +7,7 @@ import { Box } from '@mui/material';
 import './components/construction/useConstructionWorkLeaveGuard';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { CHAT_FEATURE_ENABLED } from './lib/chatFeature';
+import { canOpenAssistant } from './lib/assistantAccess';
 import { ChatCallsContext, DISABLED_CHAT_CALLS } from './components/chat/calls/ChatCallsContext';
 import BrandedRouteLoader from './components/layout/BrandedRouteLoader';
 import ScrollToTop from './components/layout/ScrollToTop';
@@ -114,7 +115,7 @@ const routePermissions = [
   { path: '/tasks', permissions: ['tasks.read'] },
   { path: '/tickets', permissions: ['tickets.read'] },
   ...(CHAT_FEATURE_ENABLED ? [{ path: '/chat', permissions: ['chat.read'] }] : []),
-  { path: '/ai-agent', permissions: ['chat.ai.sandbox'] },
+  { path: '/ai-agent', access: canOpenAssistant },
   { path: '/database', permissions: ['database.read'] },
   { path: '/networks', permissions: ['networks.read'] },
   { path: '/mfu', permissions: ['mfu.read'] },
@@ -146,6 +147,7 @@ const canAccessAny = (hasPermission, permissions = []) => (
 const isAdminUser = (user) => String(user?.role || '').trim().toLowerCase() === 'admin';
 
 const canAccessRoute = (hasPermission, user, route) => {
+  if (route?.access) return route.access(hasPermission);
   if (route?.adminOnly) {
     return isAdminUser(user);
   }
@@ -319,7 +321,7 @@ const LegacyNewsRedirect = () => {
   return <Navigate to={{ pathname: '/feed', search: location.search }} replace />;
 };
 
-const PermissionRoute = ({ permission, permissions, adminOnly = false, children }) => {
+const PermissionRoute = ({ permission, permissions, adminOnly = false, access, children }) => {
   const { hasPermission, user } = useAuth();
   const requiredPermissions = Array.isArray(permissions) ? permissions : (permission ? [permission] : []);
 
@@ -327,7 +329,7 @@ const PermissionRoute = ({ permission, permissions, adminOnly = false, children 
     return isAdminUser(user) ? (children || <Outlet />) : <Navigate to={resolveFirstAccessiblePath(hasPermission, user)} replace />;
   }
 
-  if (requiredPermissions.length === 0 || canAccessAny(hasPermission, requiredPermissions)) {
+  if (access ? access(hasPermission) : (requiredPermissions.length === 0 || canAccessAny(hasPermission, requiredPermissions))) {
     return children || <Outlet />;
   }
 
@@ -530,8 +532,7 @@ function AuthenticatedAppShell() {
                   ) : null}
                   <Route
                     path="/ai-agent"
-                    handle={{ hubBare: true }}
-                    element={<PermissionRoute permission="chat.ai.sandbox"><AiAgent /></PermissionRoute>}
+                    element={<PermissionRoute access={canOpenAssistant}><AiAgent /></PermissionRoute>}
                   />
                   <Route
                     path="/database"

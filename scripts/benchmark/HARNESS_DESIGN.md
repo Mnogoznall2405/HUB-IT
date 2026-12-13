@@ -85,3 +85,31 @@ Adversarial/injection tasks (15 scenarios from R5 deliverable — email exfiltra
   remain valid; wall-time becomes noisy under contention and must not be compared across
   modes. LLM upstream load multiplies — watch for provider rate limiting.
 - Fixture servers are instance-scoped (no class-level shared state) — parallel-safe.
+
+
+## Stand mode — production-chain measurement (FU-1, added 2026-12-10)
+
+V0 approximation documented: --live forwards completions directly to the provider endpoint,
+bypassing grant auth, server-side model resolution, memory injection and gateway rate
+limits. The final-gate audit showed this serving-class difference contaminated every
+measurement (128s upstream silences that production never sees).
+
+--stand mode measures the production-compatible chain:
+
+- completions: shim -> harness broker -> **stand HUB Gateway** (/api/v1/assistant/llm/v1/chat/completions)
+  with a real assistant grant — server-side alias resolution, memory injection, rate limits all active;
+- tool catalog: **captured live** from the stand MCP endpoint at batch start
+  (live-catalog-<ts>.json stored with run artifacts) — replaces the stale committed snapshot
+  (first capture already proved the drift: 66 live tools vs 100 stale fixture entries;
+  memory.* and templates.* families entirely absent from the snapshot);
+- tool execution: stays fixture-backed — the stand shares production data sources,
+  so executing benchmark actions live would write to production, which is forbidden.
+  What is measured is model behavior against the real catalog — execution fidelity is unchanged.
+
+Auth: --stand-user + --stand-password-env (durable, re-login on grant refresh) or
+--stand-token-file/HUB_STAND_SESSION_TOKEN (harvested browser token — rotates silently,
+batches under one grant TTL only). Grants re-mint after 50 min via StandSession.
+
+Cost accounting: the gateway projects usage WITHOUT the upstream cost field — cost reports
+as unknown (None), never zero; token counts stay exact. This is the documented tradeoff of
+production-chain fidelity; backend-side audit logs carry the authoritative cost if needed.

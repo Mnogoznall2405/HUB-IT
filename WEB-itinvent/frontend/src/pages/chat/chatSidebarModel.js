@@ -3,9 +3,7 @@ import {
   filterSidebarConversationsByFolder,
 } from '../../components/chat/chatFolderUtils';
 
-export const isRegularSidebarConversation = (item) => (
-  Boolean(item) && String(item?.kind || '').trim() !== 'ai'
-);
+export { isRegularSidebarConversation } from '../../components/chat/chatFolderUtils';
 
 export const buildConversationFilterCounts = (conversations) => (
   buildFolderUnreadCounts(conversations, [], {})

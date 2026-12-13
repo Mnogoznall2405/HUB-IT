@@ -23,7 +23,7 @@
     <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
     <AssemblyName>HUB.Desktop</AssemblyName>
     <RootNamespace>Hub.Desktop</RootNamespace>
-    <Version>0.1.54</Version>
+    <Version>0.1.56</Version>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'PerfBench'">
@@ -38,7 +38,7 @@
     <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="1.8.260709000" />
     <PackageReference Include="MimeKit" Version="[4.18.2]" />
     <PackageReference Include="PdfPig" Version="[0.1.17-alpha-202611100027-21de1]" />
-    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="[10.0.13]" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="[10.0.16]" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(OpenCodeKitId)' != ''">

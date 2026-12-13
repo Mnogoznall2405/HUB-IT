@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using Hub.Desktop.Diagnostics;
 using Microsoft.Win32.SafeHandles;
 
 namespace Hub.Desktop.OpenCode;
@@ -131,6 +132,14 @@ internal sealed class OpenCodeExportDirectory : IDisposable
 
     internal static string ResolveDocuments()
     {
+#if PERF_BENCH
+        if (DesktopPerfBench.IsEnabled)
+        {
+            if (!DesktopPerfBench.TryGetIsolatedRoot(out var root))
+                throw new IOException("PerfBench requires an isolated document root.");
+            return Path.Combine(root, "QA-Documents");
+        }
+#endif
         var folderId = new Guid("FDD39AD0-238F-46AF-ADB4-6C85480369C7");
         Marshal.ThrowExceptionForHR(SHGetKnownFolderPath(in folderId, 0, IntPtr.Zero, out var pointer));
         try

@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from backend.appdb.db import app_session, ensure_app_schema_initialized
-from backend.appdb.models import AppMyFile, AppMyFileAudit, AppMyFileBlob, AppMyFileDownloadGrant, AppMyFileFolder, AppMyFilePreview, AppUser
+from backend.appdb.models import AppMyFile, AppMyFileAudit, AppMyFileBlob, AppMyFileCollaborator, AppMyFileDownloadGrant, AppMyFileFolder, AppMyFilePreview, AppUser
 from backend.models.auth import User
 from backend.services import my_files_service as mfs
 from backend.services.my_files_service import (
@@ -2100,3 +2100,71 @@ def test_list_files_paginates_with_server_sort_filters_and_total(tmp_path):
     recent = service.list_files(user_id=7, limit=10, date_filter="30d")
     assert recent["total"] == 3
     assert service.list_files(user_id=7, limit=10, date_filter="year")["total"] == 3
+def test_get_download_owner_only_excludes_collaborator(tmp_path):
+    """owner_only=True restricts delivery to the owner; plain get_download still honors sharing."""
+    service = _new_service(tmp_path)
+    url = _sqlite_url(tmp_path / "app.db")
+    with app_session(url) as session:
+        session.add(AppUser(id=7, username="user-7"))
+        session.add(AppUser(id=8, username="user-8"))
+    spool_path = _stage_upload(service, "shared.txt", b"shared-content")
+    created = service.create_pending_upload(
+        actor=_user(),
+        original_file_name="shared.txt",
+        mime_type="text/plain",
+        spool_path=spool_path,
+        original_size_bytes=spool_path.stat().st_size,
+        retention_days=1,
+    )
+    service.process_file(created["id"])
+    with app_session(url) as session:
+        session.add(AppMyFileCollaborator(file_id=created["id"], user_id=8, added_by_user_id=7, role="edit"))
+        session.commit()
+
+    shared = service.get_download(file_id=created["id"], user_id=8)
+    assert shared.file_name == "shared.txt"
+    with pytest.raises(MyFilesNotFoundError):
+        service.get_download(file_id=created["id"], user_id=8, owner_only=True)
+    owned = service.get_download(file_id=created["id"], user_id=7, owner_only=True)
+    assert owned.file_name == "shared.txt"
+    assert owned.blob_id
+def _write_mode_payload(tmp_path: Path, mode: str, content: bytes, declared: int) -> "mfs.DownloadPayload":
+    if mode == STORAGE_ZSTD:
+        import zstandard as zstd
+
+        blob_path = tmp_path / "blob.zst"
+        blob_path.write_bytes(zstd.ZstdCompressor().compress(content))
+    else:
+        blob_path = tmp_path / "blob.bin"
+        blob_path.write_bytes(content)
+    return mfs.DownloadPayload(
+        blob_path,
+        mode,
+        "file.bin",
+        "application/octet-stream",
+        declared,
+    )
+
+
+@pytest.mark.parametrize("mode", ["stored", STORAGE_ZSTD])
+@pytest.mark.parametrize("case", ["exact", "shorter", "longer"])
+def test_read_bounded_download_validates_exact_length(tmp_path, mode, case):
+    """Bounded delivery reader returns exact declared bytes and rejects any length drift."""
+    content = b"pin-me-" * 200
+    declared = len(content)
+    if case == "shorter":
+        declared = len(content) + 10  # storage shorter than declared
+    elif case == "longer":
+        declared = len(content) - 10  # storage longer than declared
+    service = _new_service(tmp_path)
+    payload = _write_mode_payload(tmp_path, mode, content, declared)
+    if case == "exact":
+        assert service.read_bounded_download(payload, limit=len(content)) == content
+    else:
+        with pytest.raises(ValueError):
+            service.read_bounded_download(payload, limit=len(content) + 64)
+
+    # Over-limit declarations are rejected before any read.
+    exact_payload = _write_mode_payload(tmp_path, mode, content, len(content))
+    with pytest.raises(ValueError):
+        service.read_bounded_download(exact_payload, limit=len(content) - 1)

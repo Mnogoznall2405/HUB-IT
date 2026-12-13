@@ -26,8 +26,11 @@ from backend.models.auth import User
 from backend.services.auth_runtime_store_service import auth_runtime_store_service
 from backend.services.authorization_service import (
     PERM_CHAT_AI_SANDBOX,
+    PERM_CHAT_AI_USE,
     PERM_CHAT_AI_WEBFETCH,
     PERM_CHAT_AI_WEBSEARCH,
+    PERM_CHAT_READ,
+    PERM_MAIL_ACCESS,
 )
 from backend.services.session_auth_context_service import session_auth_context_service
 from backend.services.session_service import session_service
@@ -47,6 +50,7 @@ from shared.llm.openai_gateway import (
 from backend.ai_chat.memory_notes import build_memory_injection
 from backend.ai_chat.untrusted_context import UNTRUSTED_MEMORY, UntrustedContextSerializer
 
+from .mail_intent import mail_intent_enabled
 from .grants import (
     AssistantGrantClaims,
     AssistantGrantError,
@@ -66,6 +70,7 @@ from .profile import (
     build_assistant_profile,
     resolve_assistant_models,
 )
+from .tool_selection import focus_lookup_tools
 
 
 logger = logging.getLogger(__name__)
@@ -337,6 +342,19 @@ async def get_assistant_session_binding(
     )
 
 
+def _mail_draft_intent_profile_entry(user: User) -> dict[str, bool]:
+    """Additive unsigned capability hint for the trusted desktop host.
+
+    Presentation only — authorization stays server-side in the signed grant and
+    the per-request revalidation. The key is omitted entirely when the feature
+    is off or the employee lacks either permission.
+    """
+    permissions = set(user.permissions or [])
+    if mail_intent_enabled() and PERM_MAIL_ACCESS in permissions and PERM_CHAT_AI_USE in permissions:
+        return {"mail_draft_intent": True}
+    return {}
+
+
 @router.post("/grant")
 async def create_assistant_grant(
     request: Request,
@@ -371,6 +389,11 @@ async def create_assistant_grant(
         user_id=int(current_user.id),
         session_id=session_id,
     )
+    mail_capability = _mail_draft_intent_profile_entry(current_user)
+    from .mcp import _act_draft_enabled
+    inline_actions = (mail_capability or _act_draft_enabled()) and {
+        PERM_CHAT_READ, PERM_CHAT_AI_USE,
+    }.issubset(current_user.permissions or [])
     return JSONResponse(
         {
             "grant": grant,
@@ -378,6 +401,9 @@ async def create_assistant_grant(
             "binding_id": expected_binding,
             "session_generation": session_generation,
             "profile": build_assistant_profile(),
+            **mail_capability,
+            **({"inline_actions": True} if inline_actions else {}),
+            **({"mail_send_preview": True} if mail_capability else {}),
             # Additive, unsigned presentation/personalization context. Authorization remains
             # server-side in the signed grant and session-binding revalidation; desktop treats
             # these fields as bounded display facts, not as an authority override.
@@ -423,6 +449,7 @@ async def get_assistant_grant_profile(
     web["websearch_enabled"] = bool(web.get("websearch_enabled")) and PERM_CHAT_AI_WEBSEARCH in permissions
     web["webfetch_enabled"] = bool(web.get("webfetch_enabled")) and PERM_CHAT_AI_WEBFETCH in permissions
     payload["web"] = web
+    payload.update(_mail_draft_intent_profile_entry(user))
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
@@ -523,13 +550,16 @@ async def assistant_chat_completions(
 
         try:
             def normalize_payload():
-                return normalize_gateway_request(
+                result = normalize_gateway_request(
                     payload,
                     forced_model=resolved_model,
                     maximum_output_tokens=assistant_max_output_tokens(),
                     allow_non_streaming=True,
                     vision_policy=vision_policy,
                 )
+                if not has_image_parts:
+                    focus_lookup_tools(result)
+                return result
 
             if has_image_parts:
                 async with _vision_normalization_semaphore:

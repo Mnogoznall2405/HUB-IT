@@ -88,10 +88,15 @@ export function resolveChatMessageNotificationPlan(envelope = {}, context = {}) 
   const previewText = isAiReply
     ? buildAiReplyNotificationPreview(getMessagePreview(message))
     : getMessagePreview(message);
+  // Older events and push payloads without a card discriminator must keep their exact chat link.
+  const webReply = isAiReply && context.canUseWebAssistant === true && context.isDesktopRuntime === false
+    && message.action_card === null && !message.is_deleted
+    && String(message.client_message_id || '').startsWith('ai-run:');
   const navigateTo = buildChatNotificationRoute({
     conversationId,
     messageId,
     conversationKind: message?.conversation_kind,
+    webReply,
     taskId: message?.task_id,
   });
 
@@ -127,6 +132,7 @@ export function resolveChatMessageNotificationPlan(envelope = {}, context = {}) 
       body: previewText,
       conversationId,
       conversationKind: message?.conversation_kind,
+      webReply,
       taskId: message?.task_id,
       navigateTo,
     };

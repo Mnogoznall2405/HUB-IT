@@ -415,7 +415,7 @@ $provenance = [ordered]@{
             files = $ocrPayload.Files
             sizeBytes = $ocrPayload.Bytes
             runtimePath = "ocr"
-            featureFlag = "HUB_DOCUMENTS_OCR_ENABLED (disabled by default)"
+            featureFlag = "HUB_DOCUMENTS_OCR_ENABLED (on for stamped Desktop kits; 0 disables)"
             layout = "worker + models/ppocrv5-cyrillic + models/structure + wordlists + tessdata-fast/best + licenses"
         }
     } else { $null }

@@ -226,6 +226,7 @@ class ChatThreadHydrateItem(BaseModel):
     delivery_status: Optional[str] = None
     reactions: list[ChatReactionSummary] = Field(default_factory=list)
     action_card: Optional[dict[str, Any]] = None
+    is_ai_run_reply: bool = False
 
 
 class ChatThreadHydrateResponse(BaseModel):

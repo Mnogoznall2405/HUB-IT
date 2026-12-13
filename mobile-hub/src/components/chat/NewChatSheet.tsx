@@ -8,40 +8,30 @@ import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { ScreenSheet } from './ScreenSheet';
 import { type SheetCloseReason, useSheetDeviceLog } from './sheetDeviceLog';
 
-type AiBot = { id: string; name: string };
-
 export function NewChatSheet({
   visible,
   ownerId,
   offline = false,
   users,
-  bots,
-  variant = 'chats',
   onClose,
   onDirect,
   onSearchUsers,
   onGroup,
-  onBot,
-  onGeneralAi,
 }: {
   visible: boolean;
   ownerId: number;
   offline?: boolean;
   users: ChatUserSummary[];
-  bots: AiBot[];
-  variant?: 'chats' | 'ai';
   onClose: () => void;
   onDirect: (userId: number) => void | Promise<void>;
   onSearchUsers?: (query: string) => Promise<ChatUserSummary[]>;
   onGroup: (title: string, memberIds: number[], clearSubmitted: () => Promise<void>) => Promise<void>;
-  onBot: (botId: string) => void | Promise<void>;
-  onGeneralAi?: () => void | Promise<void>;
 }) {
   const { chatTokens, styles } = useChatStyles(createStyles);
   const [mode, setMode] = useState<'direct' | 'group'>('direct');
   const [query, setQuery] = useState('');
   const restoreGroup = useCallback(() => setMode('group'), []);
-  const draft = useNewGroupDraft(visible && variant === 'chats' ? ownerId : 0, restoreGroup);
+  const draft = useNewGroupDraft(visible ? ownerId : 0, restoreGroup);
   const { title: groupTitle, members } = draft.group;
   const selected = useMemo(() => members.map(member => member.id), [members]);
   const creating = useRef(false);
@@ -53,7 +43,7 @@ export function NewChatSheet({
   const wasVisible = useRef(false);
 
   useEffect(() => {
-    if (visible && !wasVisible.current && offline && variant === 'chats') setMode('group');
+    if (visible && !wasVisible.current && offline) setMode('group');
     wasVisible.current = visible;
     if (visible) return;
     setMode('direct');
@@ -62,11 +52,11 @@ export function NewChatSheet({
     setRemoteUsers(null);
     setSearchingUsers(false);
     setUserSearchError('');
-  }, [visible, offline, variant]);
+  }, [visible, offline]);
 
   useEffect(() => {
     const normalizedQuery = query.trim();
-    if (!visible || offline || variant !== 'chats' || !normalizedQuery || !onSearchUsers) {
+    if (!visible || offline || !normalizedQuery || !onSearchUsers) {
       setSearchingUsers(false);
       setUserSearchError('');
       return;
@@ -93,7 +83,7 @@ export function NewChatSheet({
       active = false;
       clearTimeout(timer);
     };
-  }, [offline, onSearchUsers, query, variant, visible]);
+  }, [offline, onSearchUsers, query, visible]);
 
   const candidates = useMemo(() => {
     const known = new Map(users.map(user => [user.id, user]));
@@ -154,54 +144,8 @@ export function NewChatSheet({
       sheetStyle={styles.card}
     >
         <View accessibilityViewIsModal>
-          <Text style={styles.title}>{variant === 'ai' ? 'Новый AI-чат' : 'Новый диалог'}</Text>
-          {offline ? (
-            <Text accessibilityLiveRegion="polite" style={styles.busy}>
-              {variant === 'ai' ? 'Для создания чата нужна сеть.' : 'Без сети можно сохранить черновик группы. Для создания диалога нужна сеть.'}
-            </Text>
-          ) : null}
-          {variant === 'ai' ? (
-            <>
-              <Text style={styles.aiHint}>
-                Выберите помощника. Для каждого нового чата создаётся отдельная история.
-              </Text>
-              <ScrollView style={styles.list}>
-                {onGeneralAi ? (
-                  <Pressable
-                    disabled={busy || offline}
-                    onPress={() => { void runCreate(onGeneralAi); }}
-                    style={[styles.userRow, (busy || offline) && styles.disabled]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Открыть HUB Ассистент"
-                    accessibilityState={{ disabled: busy || offline }}
-                  >
-                    <Text style={styles.userName}>HUB Ассистент</Text>
-                    <Text style={styles.userMeta}>Общение, база знаний, файлы и документы</Text>
-                  </Pressable>
-                ) : null}
-                {bots.map((bot) => (
-                  <Pressable
-                    key={bot.id}
-                    disabled={busy || offline}
-                    onPress={() => { void runCreate(() => onBot(bot.id)); }}
-                    style={[styles.userRow, (busy || offline) && styles.disabled]}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Открыть диалог с ботом ${bot.name}`}
-                    accessibilityState={{ disabled: busy || offline }}
-                  >
-                    <Text style={styles.userName}>{bot.name}</Text>
-                    <Text style={styles.userMeta}>Корпоративный помощник HUB</Text>
-                  </Pressable>
-                ))}
-                {!bots.length ? (
-                  <Text style={styles.empty}>Корпоративные помощники пока недоступны.</Text>
-                ) : null}
-              </ScrollView>
-              {busy ? <Text accessibilityLiveRegion="polite" style={styles.busy}>Открываем диалог…</Text> : null}
-              <Button disabled={busy} onPress={() => closeBy('button')}>Закрыть</Button>
-            </>
-          ) : (
-            <>
+          <Text style={styles.title}>Новый диалог</Text>
+          {offline ? <Text accessibilityLiveRegion="polite" style={styles.busy}>Без сети можно сохранить черновик группы. Для создания диалога нужна сеть.</Text> : null}
           <View style={styles.modeRow}>
             {(['direct', 'group'] as const).map((m) => (
               <Pressable
@@ -303,8 +247,7 @@ export function NewChatSheet({
             <Text accessibilityLiveRegion="polite" style={styles.busy}>Создаём диалог…</Text>
           ) : null}
           <Button disabled={busy} onPress={() => closeBy('button')}>Закрыть</Button>
-            </>
-          )}
+
         </View>
     </ScreenSheet>
   );
@@ -316,7 +259,6 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     maxHeight: '88%',
   },
   title: { fontSize: 20, fontWeight: '700', color: chatTokens.textPrimary, marginBottom: 12 },
-  aiHint: { color: chatTokens.textSecondary, fontSize: 14, lineHeight: 20, marginBottom: 10 },
   modeRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
   modeBtn: {
     flex: 1,

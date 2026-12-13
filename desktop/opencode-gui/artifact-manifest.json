@@ -85,8 +85,8 @@
     {
       "path": "upstream-patches/v2.4.5/0013-hub-saved-document-actions.patch",
       "appliesTo": "packages/session-ui/src/message/current-message.tsx, packages/session-ui/src/timeline/session-timeline-row.tsx, packages/session-ui/src/tools/tool-renderer.tsx, packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css, packages/app/src/runtime/i18n/en.ts",
-      "sha256": "221E9896BA6BDF5BE4E25C5AC00E87440899E30BDE8899709AE2B093DD9E2DD2",
-      "sizeBytes": 16256
+      "sha256": "DFEE8FD15420ABB8DE268A353555C7DF735FF8774343DE93AE84C89485EC6859",
+      "sizeBytes": 16326
     },
     {
       "path": "upstream-patches/v2.4.5/0014-host-web-permission-actions.patch",
@@ -123,6 +123,30 @@
       "appliesTo": "packages/app/src/runtime/i18n/language.tsx, packages/app/src/runtime/i18n/en.ts, packages/app/src/runtime/i18n/ru.ts, packages/app/src/composer/attachments/destination.ts, packages/ui/src/i18n/ru.ts",
       "sha256": "AB341277B2E22C38C10B32D99135354A7B47DDD155218D8DECC0E8AB8977DBB5",
       "sizeBytes": 19467
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0019-hub-save-path-feedback.patch",
+      "appliesTo": "packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css",
+      "sha256": "D9B9C5FB92DDEA92083F8EA6B7093BF6869B61B059A9D6C4019A14D375A05DA2",
+      "sizeBytes": 3021
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0020-hub-reminder-origin.patch",
+      "appliesTo": "packages/session-ui/src/message/message-content.tsx, packages/session-ui/src/components/message-part.css, packages/ui/src/i18n/en.ts",
+      "sha256": "F8D27C72D784540751045E86A6E94BB37FFA4BAE51F226F87CFF2B0AA4513206",
+      "sizeBytes": 3749
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0021-rearm-persistence-after-transition.patch",
+      "appliesTo": "packages/app/src/runtime/persistence/persist.ts, packages/app/src/runtime/persistence/persist.test.ts",
+      "sha256": "D4E508D1ABC3EC7457F8F391D9FF5C617BFE076CEF871AF2AA9EBC34C71C3B79",
+      "sizeBytes": 2958
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0022-sync-employee-plugin-guide.patch",
+      "appliesTo": "packages/gui-plugins/README.md",
+      "sha256": "8B89CA2A9A4C3D45F2CE28996B483276A9AEDCDBF93AD3BE581ADF165ADAF871",
+      "sizeBytes": 1623
     }
   ],
   "packageOverlay": "upstream-package/v2.4.5",

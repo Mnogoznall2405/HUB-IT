@@ -15,7 +15,9 @@ import {
 } from '@mui/material';
 
 import { mailAPI } from '../../api/client';
+import { ForwardedMailSource } from '../../components/chat/ChatBubble';
 import { sanitizeMailHtmlFragment } from '../../components/mail/mailHtmlContent';
+import { formatPinnedSavedDocument } from '../../lib/pinnedSavedDocument';
 
 const splitMailRecipients = (value) => (
   String(value || '')
@@ -48,13 +50,21 @@ export default function AiMailActionEditDialog({
 }) {
   const preview = actionCard?.preview && typeof actionCard.preview === 'object' ? actionCard.preview : {};
   const mail = preview.mail && typeof preview.mail === 'object' ? preview.mail : {};
+  const isForward = actionCard?.action_type === 'office.mail.forward';
+  const pinnedDelivery = isForward || mail.delivery_pinned === true;
+  const mailboxEmail = isForward ? mail.forward_source?.mailbox_email || mail.mailbox_id : mail.reply_source?.mailbox_email;
+  // A forward's body is only the optional comment. Never copy a preview into it.
+  const initialBody = String((isForward ? mail.body : mail.body || mail.body_preview) || '');
+  const pinnedDocument = mail.saved_document && typeof mail.saved_document === 'object' && mail.saved_document.file_name
+    ? mail.saved_document
+    : null;
   const [draft, setDraft] = useState(() => ({
     mailbox_id: String(mail.mailbox_id || ''),
     to: joinMailRecipients(mail.to),
     cc: joinMailRecipients(mail.cc),
     bcc: joinMailRecipients(mail.bcc),
     subject: String(mail.subject || ''),
-    body: String(mail.body || mail.body_preview || ''),
+    body: initialBody,
     attachment_refs: normalizeMailAttachmentRefs(mail.attachment_refs),
   }));
   const [signatureHtml, setSignatureHtml] = useState('');
@@ -69,11 +79,11 @@ export default function AiMailActionEditDialog({
       cc: joinMailRecipients(mail.cc),
       bcc: joinMailRecipients(mail.bcc),
       subject: String(mail.subject || ''),
-      body: String(mail.body || mail.body_preview || ''),
+      body: initialBody,
       attachment_refs: normalizeMailAttachmentRefs(mail.attachment_refs),
     });
     setErrorText('');
-  }, [open, mail.body, mail.body_preview, mail.mailbox_id, mail.subject]);
+  }, [open, isForward, mail.body, mail.body_preview, mail.mailbox_id, mail.subject]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -127,21 +137,23 @@ export default function AiMailActionEditDialog({
       // Поле — plain textarea: is_html=true для обычного текста теряло бы
       // переносы строк при интерпретации как HTML (FE-0076).
       is_html: /<[a-z][\s\S]*>/i.test(String(draft.body || '')),
-      attachment_refs: normalizeMailAttachmentRefs(draft.attachment_refs),
     };
+    // Pinned documents and delivery details (including forwarded files) are server-owned.
+    if (!pinnedDocument && !pinnedDelivery) payload.attachment_refs = normalizeMailAttachmentRefs(draft.attachment_refs);
     if (mail.reply_to_message_id) payload.reply_to_message_id = String(mail.reply_to_message_id || '');
     if (payload.to.length === 0) {
       setErrorText('Укажите хотя бы одного получателя.');
       return;
     }
-    if (!payload.body.trim()) {
+    if (!isForward && !payload.body.trim()) {
       setErrorText('Текст письма не должен быть пустым.');
       return;
     }
     setSending(true);
     setErrorText('');
     try {
-      await onSubmit?.(payload);
+      // Preserve the exact server-selected recipients, format and attachments.
+      await onSubmit?.(pinnedDelivery ? { subject: payload.subject, body: payload.body } : payload);
     } catch (error) {
       setErrorText(error?.response?.data?.detail || error?.message || 'Не удалось отправить письмо.');
       setSending(false);
@@ -152,16 +164,37 @@ export default function AiMailActionEditDialog({
 
   return (
     <Dialog open={Boolean(open)} onClose={sending ? undefined : onClose} maxWidth="md" fullWidth>
-      <DialogTitle>Редактировать письмо</DialogTitle>
+      <DialogTitle>{isForward ? 'Пересылка письма' : 'Редактировать письмо'}</DialogTitle>
       <DialogContent dividers>
         <Stack component="fieldset" disabled={sending} spacing={1.4} sx={{ border: 0, m: 0, p: 0, pt: 0.5, minWidth: 0 }}>
           {errorText ? <Alert severity="error">{errorText}</Alert> : null}
-          <TextField size="small" label="Mailbox" value={draft.mailbox_id} onChange={(event) => setDraft((current) => ({ ...current, mailbox_id: event.target.value }))} fullWidth />
-          <TextField size="small" label="Кому" value={draft.to} onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))} fullWidth />
-          <TextField size="small" label="Копия" value={draft.cc} onChange={(event) => setDraft((current) => ({ ...current, cc: event.target.value }))} fullWidth />
-          <TextField size="small" label="Скрытая копия" value={draft.bcc} onChange={(event) => setDraft((current) => ({ ...current, bcc: event.target.value }))} fullWidth />
+          {pinnedDelivery ? (
+            <Stack spacing={0.5} sx={{ overflowWrap: 'anywhere' }}>
+              {mailboxEmail && (
+                <Typography variant="body2">С ящика: {mailboxEmail}</Typography>
+              )}
+              <Typography variant="body2">Кому: {draft.to}</Typography>
+              {draft.cc && <Typography variant="body2">Копия: {draft.cc}</Typography>}
+              {draft.bcc && <Typography variant="body2">Скрытая копия: {draft.bcc}</Typography>}
+              <Typography variant="caption" color="text.secondary">
+                {isForward ? 'Можно изменить только тему и комментарий. Комментарий необязателен.' : 'Можно изменить только тему и текст письма.'}
+              </Typography>
+            </Stack>
+          ) : (
+            <>
+              <TextField size="small" label="Mailbox" value={draft.mailbox_id} onChange={(event) => setDraft((current) => ({ ...current, mailbox_id: event.target.value }))} fullWidth />
+              <TextField size="small" label="Кому" value={draft.to} onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))} fullWidth />
+              <TextField size="small" label="Копия" value={draft.cc} onChange={(event) => setDraft((current) => ({ ...current, cc: event.target.value }))} fullWidth />
+              <TextField size="small" label="Скрытая копия" value={draft.bcc} onChange={(event) => setDraft((current) => ({ ...current, bcc: event.target.value }))} fullWidth />
+            </>
+          )}
           <TextField size="small" label="Тема" value={draft.subject} onChange={(event) => setDraft((current) => ({ ...current, subject: event.target.value }))} fullWidth />
-          <TextField label="Текст" value={draft.body} onChange={(event) => setDraft((current) => ({ ...current, body: event.target.value }))} fullWidth multiline minRows={7} />
+          <TextField label={isForward ? 'Комментарий' : 'Текст'} value={draft.body} onChange={(event) => setDraft((current) => ({ ...current, body: event.target.value }))} fullWidth multiline minRows={isForward ? 3 : 7} />
+          {isForward ? <ForwardedMailSource source={mail.forward_source} /> : pinnedDocument ? (
+            <Alert severity="info" sx={{ overflowWrap: 'anywhere' }}>
+              {`Вложение закреплено и не может быть изменено: ${formatPinnedSavedDocument(pinnedDocument)}`}
+            </Alert>
+          ) : pinnedDelivery ? null : (
           <Box>
             <Typography sx={{ fontSize: 13, fontWeight: 800, mb: 0.5 }}>Вложения из чата</Typography>
             {availableAttachments.length > 0 ? (
@@ -181,6 +214,7 @@ export default function AiMailActionEditDialog({
               <Typography sx={{ fontSize: 13, color: 'text.secondary' }}>В этой беседе нет файлов для вложения.</Typography>
             )}
           </Box>
+          )}
           <Alert severity="info">Подпись будет добавлена автоматически при отправке.</Alert>
           {safeSignatureHtml ? (
             <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.2 }}>

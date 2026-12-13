@@ -250,10 +250,68 @@ public sealed class DocumentToolServiceTests
         Assert.True(created.Valid, string.Join(" | ", created.Errors.Select(error => error.Description)));
         Assert.True(created.ReopenedOk);
         Assert.Equal(64, created.Sha256.Length);
+        // The structure echo is measured on the reopened artifact: it is the evidence the agent
+        // uses to confirm its batched input landed without any inspect/read-back pass.
+        Assert.NotNull(created.Structure);
+        var structure = created.Structure!;
+        Assert.Equal(1, structure.Tables);
+        Assert.Equal(2, structure.TableRows);
+        Assert.True(structure.Paragraphs >= 2, $"expected title + body paragraphs, got {structure.Paragraphs}");
         var readBack = await service.ReadDocumentAsync("output/act.docx");
         Assert.Contains("Synthetic act", readBack.Text);
         Assert.Contains("Laptop", readBack.Text);
         Assert.Equal(1, readBack.TablesCount);
+    }
+
+    [Fact]
+    public async Task CreateDocx_Unknown_table_keys_surface_as_warnings()
+    {
+        using var fixture = new TestWorkspace();
+        var service = CreateService(fixture);
+
+        var table = new DocumentTableInput(
+        [
+            new[] { "Equipment", "Count" },
+            new[] { "Laptop", "2" },
+        ])
+        {
+            AdditionalProperties = new Dictionary<string, System.Text.Json.JsonElement>
+            {
+                ["rows2"] = System.Text.Json.JsonDocument.Parse("[]").RootElement.Clone(),
+            },
+        };
+
+        var created = await service.CreateDocxAsync(
+            "output/act.docx",
+            "Synthetic act",
+            paragraphs: ["Body."],
+            tables: [table]);
+
+        Assert.True(created.Valid, string.Join(" | ", created.Errors.Select(error => error.Description)));
+        var warning = Assert.Single(created.Warnings, text => text.Contains("rows2", StringComparison.Ordinal));
+        Assert.Contains("ignored", warning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DocumentTableInput_Deserialization_captures_unknown_keys()
+    {
+        // Production anomaly observed live: the model emitted {"rows":[...],"rows2":[...]} and the
+        // extra key was silently dropped, which then forced a verification inspect. The capture
+        // channel must survive the exact System.Text.Json deserialization the MCP layer performs.
+        // The MCP layer talks camelCase on the wire (observed in production tool results).
+        var options = new System.Text.Json.JsonSerializerOptions
+        {
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+        };
+        var input = System.Text.Json.JsonSerializer.Deserialize<DocumentTableInput>(
+            """{"rows":[["a"]],"rows2":[["b"]]}""", options);
+
+        Assert.NotNull(input?.Rows);
+
+        Assert.NotNull(input?.AdditionalProperties);
+        var extra = input!.AdditionalProperties!;
+        Assert.True(extra.ContainsKey("rows2"));
+        Assert.False(extra.ContainsKey("rows"));
     }
 
     [Fact]
@@ -274,6 +332,10 @@ public sealed class DocumentToolServiceTests
 
         Assert.True(created.Valid, string.Join(" | ", created.Errors.Select(error => error.Description)));
         Assert.True(created.ReopenedOk);
+        Assert.NotNull(created.Structure);
+        var structure = created.Structure!;
+        Assert.Equal(1, structure.Sheets);
+        Assert.Equal(2, structure.Rows);
         var tables = await service.ExtractTablesAsync("output/report.xlsx");
         Assert.Equal("=not-a-formula", tables.Tables[0].Rows[1][2]);
 

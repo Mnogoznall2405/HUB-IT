@@ -2,7 +2,11 @@
 param(
     [switch]$NoRestore,
     [switch]$SkipFrontend,
-    [switch]$SkipInstaller
+    [switch]$SkipInstaller,
+    [ValidateSet('Stable', 'Offline')]
+    [string]$Distribution = 'Stable',
+    [string]$OpenCodeArtifactRoot,
+    [switch]$OnDemandAgent
 )
 
 Set-StrictMode -Version Latest
@@ -48,6 +52,8 @@ if (-not $SkipFrontend) {
             'src/pages/account/AccountWorkspace.test.jsx',
             'src/contexts/AuthContext.test.jsx',
             'src/lib/desktopInstallerFeed.test.js',
+            'src/lib/opencodeFrameBridge.test.js',
+            'src/pages/AiAgent.test.jsx',
             'src/components/desktop/DesktopInstallerDownload.test.jsx',
             'src/lib/desktopBridge.test.js',
             'src/lib/chatSocket.test.js',
@@ -65,7 +71,8 @@ if (-not $SkipFrontend) {
             'src/components/documentPreview/DocumentPreviewDialog.test.jsx'
         )
         Invoke-Checked { & npx vitest run @tests } 'Desktop frontend regression'
-        Invoke-Checked { & npm run build } 'Frontend production build'
+        $trialOutput = Join-Path $repoRoot ('.codex_tmp\desktop-frontend-' + [guid]::NewGuid().ToString('N'))
+        Invoke-Checked { & npm run build -- --outDir $trialOutput } 'Frontend production build'
     }
     finally {
         Pop-Location
@@ -73,17 +80,28 @@ if (-not $SkipFrontend) {
 }
 
 if (-not $SkipInstaller) {
-    if ($NoRestore) {
-        Invoke-Checked { & $buildInstaller -NoRestore } 'Desktop installer build'
-    }
-    else {
-        Invoke-Checked { & $buildInstaller } 'Desktop installer build'
-    }
+    $installerOptions = @{ NoRestore = $NoRestore.IsPresent; OnDemandAgent = $OnDemandAgent.IsPresent }
+    if ($OpenCodeArtifactRoot) { $installerOptions.OpenCodeArtifactRoot = $OpenCodeArtifactRoot }
+    Invoke-Checked { & $buildInstaller @installerOptions } 'Desktop installer build'
     & $generateSbom
-    & $validateRelease
+    $validation = & $validateRelease -Distribution $Distribution -OnDemandAgent:$OnDemandAgent
+    $validation
+    if ($OnDemandAgent) {
+        $previousOutput = $env:HUB_TEST_SPLIT_RELEASE
+        try {
+            $env:HUB_TEST_SPLIT_RELEASE = Split-Path -Parent (Split-Path -Parent $validation.MSI)
+            Invoke-Checked {
+                & $dotnet test $testProject -c Release --no-build --filter 'FullyQualifiedName~ReleasePackagesStartAssistantWithoutOcrThenReadScannedPdfFromSeparateDownload'
+            } 'Standalone assistant and separate OCR release packages'
+        } finally {
+            $env:HUB_TEST_SPLIT_RELEASE = $previousOutput
+        }
+    }
 }
 
 [pscustomobject]@{
+    Distribution = $Distribution
+    OnDemandAgent = $OnDemandAgent.IsPresent
     DesktopTests = 'Passed'
     DesktopBuild = 'Passed'
     Frontend = if ($SkipFrontend) { 'Skipped' } else { 'Passed' }

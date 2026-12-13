@@ -52,6 +52,7 @@ import apiClient, { chatAPI, mailAPI, settingsAPI } from '../../api/client';
 import { databaseAPI } from '../../api/database';
 import { safeLocalGetItem, safeLocalSetItem } from '../../lib/safeStorage';
 import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
+import { canUseWebAssistant } from '../../lib/assistantAccess';
 import { buildOfficeUiTokens, getOfficeEmptyStateSx, getOfficePanelSx, getOfficeQuietActionSx } from '../../theme/officeUiTokens';
 import BrandedRouteLoader from './BrandedRouteLoader';
 import DesktopShellSync from './DesktopShellSync';
@@ -336,10 +337,12 @@ export function MainLayoutInner({
   const hasDashboardPermission = hasPermission('dashboard.read');
   const hasTasksPermission = hasPermission('tasks.read');
   const hasChatPermission = CHAT_FEATURE_ENABLED && hasPermission('chat.read');
+  const webAssistantAllowed = canUseWebAssistant(hasPermission);
   const hasMailPermission = hasPermission('mail.access');
   const hasHubNotificationPermission = hasDashboardPermission || hasTasksPermission || hasChatPermission;
   const isAdmin = String(user?.role || '').trim().toLowerCase() === 'admin';
   const showAdminArea = canAccessAdminArea({ user, hasPermission });
+  const isAiAgentRoute = /^\/ai-agent\/?$/i.test(location.pathname);
   const activeChatConversationIdFromUrl = useMemo(
     () => String(new URLSearchParams(location.search).get('conversation') || '').trim(),
     [location.search],
@@ -356,7 +359,8 @@ export function MainLayoutInner({
       window.removeEventListener('chat-active-conversation-changed', handleActiveConversationChanged);
     };
   }, []);
-  const activeChatConversationId = activeChatConversationIdFromChat || activeChatConversationIdFromUrl;
+  // The web assistant gets its conversation from the server, never from chat query parameters.
+  const activeChatConversationId = activeChatConversationIdFromChat || (isAiAgentRoute ? '' : activeChatConversationIdFromUrl);
 
   useEffect(() => {
     const syncActiveChatToServiceWorker = () => {
@@ -375,6 +379,7 @@ export function MainLayoutInner({
   }, [activeChatConversationId]);
 
   const isChatRoute = location.pathname.startsWith('/chat');
+  const hasChatThread = isChatRoute || (isAiAgentRoute && Boolean(activeChatConversationIdFromChat));
   // Read inside long-lived callbacks (unread polling) without re-creating them on every navigation.
   const locationPathnameRef = useRef(location.pathname);
   locationPathnameRef.current = location.pathname;
@@ -385,9 +390,7 @@ export function MainLayoutInner({
   const isDocflowRoute = location.pathname.startsWith('/docflow');
   const isDlpRoute = location.pathname.startsWith('/dlp') || location.pathname.startsWith('/file-egress');
   const isAddressBookRoute = location.pathname.startsWith('/address-book');
-  // The embedded OpenCode GUI scrolls inside its iframe and docks the composer to the bottom edge, so the page
-  // must fit below the shell header; a viewport-tall page here pushed the send controls below the fold.
-  const isAiAgentRoute = location.pathname.startsWith('/ai-agent');
+  // OpenCode owns the tab bar and composer. Keep the portal navigation, not a second header.
   const isFixedHeightRoute = isChatRoute || isMailRoute || isDocflowRoute || isDlpRoute || isAddressBookRoute
     || isAiAgentRoute;
   const isMobileChatRoute = isPhone && isChatRoute;
@@ -397,7 +400,7 @@ export function MainLayoutInner({
   // на 600–900 px показывались полное меню 215 px и AppBar).
   const integratedChatHeader = isDesktopChatRoute
     && taskDiscussionRouteParams.get('task_layout') !== 'split';
-  const integratedPageHeader = !isPhone && headerMode === 'integrated';
+  const integratedPageHeader = !isPhone && (headerMode === 'integrated' || isAiAgentRoute);
   // Полная навигация открывается поверх по кнопке ☰ в шапке списка чатов.
   // Закреплённое меню: полная навигация всегда на экране, в том числе на страницах
   // со встроенной шапкой (там без закрепления — узкая полоса и меню поверх по ☰).
@@ -408,7 +411,7 @@ export function MainLayoutInner({
   const chatPortalRail = (integratedChatHeader || integratedPageHeader) && !pinnedSidebar;
   const effectiveSidebarCollapsed = pinnedSidebar ? false : (sidebarCollapsed || chatPortalRail);
   const isEdgeToEdgeMobileContent = isPhone && contentMode === 'edge-to-edge-mobile';
-  const isEdgeToEdgeContent = contentMode === 'edge-to-edge' || isEdgeToEdgeMobileContent;
+  const isEdgeToEdgeContent = isAiAgentRoute || contentMode === 'edge-to-edge' || isEdgeToEdgeMobileContent;
   const notificationsOnlyHeader = headerMode === 'notifications-only';
   const hiddenHeader = headerMode === 'hidden' || isPhone || integratedChatHeader || integratedPageHeader;
   const minimalHeader = isPhone && headerMode === 'minimal';
@@ -795,7 +798,7 @@ export function MainLayoutInner({
   const showForegroundPushToast = useCallback((detail = {}) => {
     const decision = resolveForegroundPushDecision(detail, {
       activeChatConversationId,
-      isChatRoute,
+      isChatRoute: hasChatThread,
       isMobileChatRoute,
       isDesktopChatRoute,
       isTaskDiscussionRoute,
@@ -808,7 +811,7 @@ export function MainLayoutInner({
     }
     if (decision.kind === 'claim-chat' && !claimChatMessageNotification(decision.messageId)) return;
     notifyInfoRef.current?.(decision.body, decision.options);
-  }, [activeChatConversationId, isChatRoute, isMobileChatRoute, isDesktopChatRoute, isTaskDiscussionRoute]);
+  }, [activeChatConversationId, hasChatThread, isMobileChatRoute, isDesktopChatRoute, isTaskDiscussionRoute]);
 
   useEffect(() => {
     const handleForegroundPushNotification = (event) => {
@@ -949,8 +952,9 @@ export function MainLayoutInner({
       const conversationId = String(envelope?.conversation_id || message?.conversation_id || '').trim();
       const plan = resolveChatMessageNotificationPlan(envelope, {
         userId: user?.id,
+        canUseWebAssistant: webAssistantAllowed,
         isConversationMuted: isChatConversationMuted(conversationId),
-        isChatRoute,
+        isChatRoute: hasChatThread,
         isTaskDiscussionRoute,
         isMobileChatRoute,
         activeChatConversationId,
@@ -1021,7 +1025,8 @@ export function MainLayoutInner({
   }, [
     activeChatConversationId,
     hasChatPermission,
-    isChatRoute,
+    webAssistantAllowed,
+    hasChatThread,
     isDesktopChatRoute,
     isMobileChatRoute,
     isTaskDiscussionRoute,

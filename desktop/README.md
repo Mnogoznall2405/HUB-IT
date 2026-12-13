@@ -50,7 +50,7 @@ Windows desktop-shell для корпоративного портала HUB. К
 
 - Windows 10/11;
 - .NET 8 SDK для сборки;
-- Microsoft Edge WebView2 Evergreen Runtime на компьютере пользователя (рекомендуемый Setup содержит автономный x64 installer);
+- Microsoft Edge WebView2 Evergreen Runtime на компьютере пользователя (Setup содержит загрузчик, а не автономный установщик);
 - Microsoft Windows App SDK 1.8 встроен в клиент (servicing-версия `1.8.260710003`); Setup устанавливает системный Singleton-компонент для app notifications;
 - Microsoft Visual C++ Redistributable x64 для unpackaged Windows App SDK runtime.
 
@@ -106,13 +106,13 @@ desktop\Hub.Desktop\bin\Release\net8.0-windows10.0.17763.0\win-x64\publish\
 
 Для запуска нужна вся папка, а не только `HUB.Desktop.exe`.
 
-Скрипт `scripts/desktop/publish.ps1` дополнительно создаёт версионированный ZIP и файл SHA-256 в соседнем каталоге `package`. Без `-NoRestore` скрипт сначала выполняет штатный restore через `dotnet publish`. Перед сборкой release/installer payload нужен воспроизведённый `artifacts\opencode\runtime`, точно соответствующий `desktop\opencode-shim\artifact-manifest.json` (см. `desktop\opencode-shim\build-opencode-shim.ps1`); publish проверяет размеры и SHA-256 всего runtime дерева, копирует его в `opencode\` и создаёт `manifests\payload-manifest.json` с SHA-256/Authenticode-инвентаризацией payload.
+Скрипт `scripts/desktop/publish.ps1` дополнительно создаёт версионированный ZIP и файл SHA-256 в соседнем каталоге `package`. Без `-NoRestore` скрипт сначала выполняет штатный restore через `dotnet publish`. Перед упаковкой нужен комплект из `desktop/build-assistant-kit.ps1`: runtime по манифесту и GUI с локальной записью сборки. По умолчанию runtime копируется в `opencode\`, а с `-OnDemandAgent` агент и OCR попадают только в отдельные архивы. В обоих случаях проверяются контрольные суммы и создаётся `manifests\payload-manifest.json`. См. [порядок сборки и проверки](../documentation/technical/HUB_DESKTOP_RELEASE_RUNBOOK.md).
 
 ## Установщик
 
 `scripts/desktop/build-installer.ps1` собирает два артефакта:
 
-- `HUB-Desktop-Setup-<version>-win-x64.exe` — рекомендуемый полностью offline-установщик с WebView2 Evergreen Standalone x64, Windows App SDK Runtime 1.8 x64 и Microsoft Visual C++ Redistributable x64;
+- `HUB-Desktop-Setup-<version>-win-x64.exe` — установщик с загрузчиком WebView2 Evergreen, Windows App SDK Runtime 1.8 x64 и Microsoft Visual C++ Redistributable x64. Если WebView2 ещё не установлен, загрузчику требуется сеть;
 - `HUB-Desktop-<version>-win-x64.msi` — только приложение, для компьютеров, где системные зависимости уже развёрнуты отдельно.
 
 Оба файла и их `.sha256` создаются в:

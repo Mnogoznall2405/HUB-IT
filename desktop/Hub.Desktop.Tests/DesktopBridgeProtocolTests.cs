@@ -1038,6 +1038,16 @@ public sealed class DesktopBridgeProtocolTests
 
         const string invalid = "{\"type\":\"opencode.grant\",\"version\":1,\"requestId\":\"grant_0123456789abcdef0123456789abcdef\",\"instanceId\":\"0123456789abcdef0123456789abcdef\",\"grant\":\"Bearer secret\",\"expiresAt\":\"2099-01-01T00:00:00Z\"}";
         Assert.False(DesktopBridgeProtocol.TryParseInbound(invalid, out _));
+
+        static string InstallOcr(string json) => json.Replace("opencode.grant", "opencode.installOcr", StringComparison.Ordinal)
+            .Replace("grant_", "ocr_", StringComparison.Ordinal);
+        var ocr = InstallOcr(valid);
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(ocr, out var install));
+        Assert.Equal(DesktopInboundMessageType.OpenCodeInstallOcr, install.Type);
+        Assert.Equal("hubag1.nextclaims.nextsignature", install.OpenCodeGrant!.Grant);
+        Assert.True(DesktopBridgeHost.IsOpenCodeInstanceMessage(install.Type));
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(InstallOcr(invalid), out _));
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(ocr.Replace("ocr_", "req_", StringComparison.Ordinal), out _));
     }
 
     [Fact]
@@ -1150,6 +1160,14 @@ public sealed class DesktopBridgeProtocolTests
         Assert.NotNull(bind.AssistantGrant);
         Assert.Equal("auto", bind.AssistantGrant!.DefaultModel);
         Assert.Equal("ivan.petrov", bind.AssistantGrant.Employee!.Username);
+        Assert.Null(bind.InstallPackage);
+        foreach (var component in new[] { "agent", "ocr" })
+        {
+            var install = json.Insert(1, $"\"installPackage\":\"{component}\",");
+            Assert.True(DesktopBridgeProtocol.TryParseInbound(install, out var request));
+            Assert.Equal(component, request.OpenCodeBind!.InstallPackage);
+        }
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(json.Insert(1, "\"installPackage\":\"all\","), out _));
     }
 
     [Theory]

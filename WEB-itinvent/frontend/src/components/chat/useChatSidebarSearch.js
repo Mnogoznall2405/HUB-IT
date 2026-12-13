@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { chatAPI } from '../../api/client';
 import { sortByName } from './chatHelpers';
+import { isRegularSidebarConversation, visibleChatPeople } from './chatFolderUtils';
 
 export default function useChatSidebarSearch({
   notifyApiError,
@@ -63,8 +64,9 @@ export default function useChatSidebarSearch({
         chatAPI.getConversations({ q: normalizedQuery, limit: 20 }),
       ]);
       if (searchVersionRef.current !== searchVersion) return;
-      setSearchPeople(sortByName(Array.isArray(usersResponse?.items) ? usersResponse.items : []));
-      setSearchChats(Array.isArray(conversationsResponse?.items) ? conversationsResponse.items : []);
+      setSearchPeople(sortByName(visibleChatPeople(usersResponse?.items)));
+      setSearchChats(Array.isArray(conversationsResponse?.items)
+        ? conversationsResponse.items.filter(isRegularSidebarConversation) : []);
     } catch (error) {
       if (searchVersionRef.current !== searchVersion) return;
       notifyApiError?.(error, 'Не удалось выполнить поиск по людям и чатам.');

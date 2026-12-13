@@ -253,10 +253,15 @@ export function NativeChatThreadScreen({
   const historySessionGeneration = useMemo(() => getNativeChatThreadHistoryGeneration(), [user?.id]);
 
   const [conversation, setConversation] = useState<ChatConversationSummary | null>(null);
-  const aiAccess = useAiAgentAccess(conversationId, conversation?.id === conversationId && isAiConversation(conversation), user?.id, offlineMode);
-  const groupPostingBlock = conversation?.id === conversationId ? groupPostingBlockReason(conversation) : '';
-  const mentionAllCandidate = conversation?.id === conversationId ? groupMentionAllCandidate(conversation) : null;
-  const canCompose = hasPermission('chat.write') && aiAccess.allowed && !groupPostingBlock;
+  const [aiBots, setAiBots] = useState<ChatAiBot[]>([]);
+  const conversationReady = conversation?.id === conversationId;
+  const isAi = conversationReady && isAiConversation(conversation);
+  const aiAccess = useAiAgentAccess(conversationId, isAi, user?.id, offlineMode);
+  // Access alone also covers legacy bots. Resolve the owner before enabling any send path.
+  const readOnlyAi = isAi && resolveAiBotForConversation(aiBots, conversationId)?.slug !== 'corp-assistant';
+  const groupPostingBlock = conversationReady ? groupPostingBlockReason(conversation) : '';
+  const mentionAllCandidate = conversationReady ? groupMentionAllCandidate(conversation) : null;
+  const canCompose = conversationReady && hasPermission('chat.write') && aiAccess.allowed && !readOnlyAi && !groupPostingBlock;
   const canWrite = canCompose && !offlineMode;
   const reduceMotion = useReducedMotion();
   const reduceMotionRef = useRef(reduceMotion);
@@ -347,7 +352,6 @@ export function NativeChatThreadScreen({
   } = composerState;
   const [actionMessage, setActionMessage] = useState<ChatMessage | null>(null);
   const [actionAnchor, setActionAnchor] = useState<ChatMenuAnchor | null>(null);
-  const [aiBots, setAiBots] = useState<ChatAiBot[]>([]);
   const [attachmentTransfers, setAttachmentTransfers] = useState<Record<string, ChatAttachmentTransfer>>({});
   const attachmentTransfersRef = useRef<Record<string, ChatAttachmentTransfer>>({});
   attachmentTransfersRef.current = attachmentTransfers;
@@ -1310,11 +1314,12 @@ export function NativeChatThreadScreen({
           </>
         ) : (
           <View style={styles.readOnly} accessibilityLiveRegion="polite">
-            <Text style={styles.readOnlyText}>{!aiAccess.allowed
-              ? offlineMode ? 'Нет сети: для отправки ИИ-агенту подключитесь к сети.'
-                : aiAccess.loading ? 'Проверяем доступ к ИИ-агенту…'
-                  : aiAccess.error ? 'Не удалось проверить доступ к ИИ-агенту. Повторим автоматически.'
-                    : 'Доступ к ИИ-агенту не предоставлен или отозван. История доступна, черновик не удалён.'
+            <Text style={styles.readOnlyText}>{!conversationReady ? 'Отправка недоступна до загрузки диалога.'
+              : isAi && offlineMode ? 'Нет сети: для отправки ИИ-агенту подключитесь к сети.'
+              : aiAccess.loading ? 'Проверяем доступ к ИИ-агенту…'
+              : aiAccess.error ? 'Не удалось проверить доступ к ИИ-агенту. Повторим автоматически.'
+              : !aiAccess.allowed ? 'Доступ к ИИ-агенту не предоставлен или отозван. История доступна, черновик не удалён.'
+              : readOnlyAi ? 'Этот диалог доступен только для просмотра.'
               : groupPostingBlock || 'У вас нет права отправлять сообщения'}</Text>
           </View>
         )}

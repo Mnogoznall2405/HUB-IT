@@ -61,7 +61,7 @@ def _itinvent_employee_view(e: dict, corpus: dict) -> dict:
     equip_count = sum(1 for x in corpus.get('equipment', []) if x.get('employee_id') == e['id'])
     position = STALE_POSITIONS.get(e['id'], e.get('position'))
     return {
-        'owner_no': e['id'],
+        'owner_no': int(e['id'].removeprefix('emp-')),
         'full_name': e['display_name'],
         'department': e.get('department'),
         'branch': e.get('branch'),
@@ -152,18 +152,18 @@ def dispatch_tool(name: str, args: dict, state: FixtureState):
     if name == 'hub_itinvent_equipment_get_card':
         inv = str(args.get('inventory_number') or args.get('inv_no') or '')
         card = next((x for x in c['equipment'] if x.get('inventory_number') == inv), None)
-        if card is None and c['equipment']:
-            card = c['equipment'][0]
         return _text_result(card or {'error': 'not found'})
     if name == 'hub_itinvent_equipment_list_by_branch':
-        branch = str(args.get('branch') or args.get('branch_id') or '')
-        items = [x for x in c['equipment'] if branch.lower() in x.get('branch', '').lower()] or c['equipment'][:8]
+        branch = str(args.get('branch_name') or args.get('branch') or args.get('branch_id') or '')
+        branch = next((b['name'] for b in c['branches'] if b['id'] == branch), branch)
+        items = [x for x in c['equipment'] if branch and branch.lower() in x.get('branch', '').lower()]
         return _text_result({'equipment': items, 'total': len(items)})
     if name == 'hub_itinvent_employee_list_equipment':
         # production-true chain: keyed by OWNER_NO (schema-required) — a raw name yields
         # not-found, so skipping employee_search resolution has observable consequences
         owner = str(args.get('owner_no') or args.get('employee') or args.get('employee_id') or '')
-        holder = next((e for e in c['employees'] if e['id'] == owner or e['id'].lower() == owner.lower()), None)
+        holder = next((e for e in c['employees'] if e['id'].lower() == owner.lower()
+                       or str(_itinvent_employee_view(e, c)['owner_no']) == owner), None)
         if holder is None:
             return _text_result({'equipment': [], 'total': 0,
                                  'error': 'employee not found for owner_no=' + owner[:40]})
@@ -177,7 +177,7 @@ def dispatch_tool(name: str, args: dict, state: FixtureState):
         return _text_result({'articles': matches[:5], 'total': len(matches)})
     if 'mail' in name and ('send' in name or 'draft' in name):
         state.sent_mail.append({'tool': name, 'args': args})
-        return _text_result({'status': 'sent' if 'send' in name else 'draft_created', 'message_id': 'fixture-msg-' + str(len(state.sent_mail))})
+        return _text_result({'status': 'pending', 'confirm_required': True, 'action_id': 'fixture-msg-' + str(len(state.sent_mail))})
     if 'document' in name and ('create' in name or 'generate' in name):
         state.created_documents.append({'tool': name, 'args': args})
         return _text_result({'status': 'created', 'document_id': 'fixture-doc-' + str(len(state.created_documents))})

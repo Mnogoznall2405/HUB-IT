@@ -7,6 +7,25 @@ namespace Hub.AgentTools.Tests.Documents;
 
 public sealed class EmailDocumentToolsTests
 {
+    [Theory]
+    [InlineData("<table style=\"border-collapse: collapse; width: 100%\"><tr><td style='padding: 4px; border: 1px solid #ddd'>Монитор</td></tr></table>", "<table><tr><td>Монитор</td></tr></table>")]
+    [InlineData("<p>Номер&nbsp;123</p>", "<p>Номер\u00a0123</p>")]
+    [InlineData("<p style=\"font-family: Arial, sans-serif; font-size: 12pt; color: #333\">Отчёт</p>", "<p>Отчёт</p>")]
+    public async Task CreateEml_SimplifiesPresentationOnlyBeforeWritingPassiveMime(string html, string expected)
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var tools = new HubDocumentTools(new DocumentToolService(workspace));
+        var result = await tools.CreateEmail("output/report.eml", "Отчёт", "from@example.test",
+            ["to@example.test"], textBody: "Отчёт по технике", htmlBody: html);
+
+        Assert.True(result.Valid);
+        var read = await tools.ReadEmail("output/report.eml");
+        Assert.Equal(expected, read.HtmlBody.Trim());
+        Assert.Equal("Отчёт по технике", read.TextBody.Trim());
+        Assert.NotEmpty(result.Warnings);
+    }
+
     [Fact]
     public async Task CreateAndReadEmail_PreservesCyrillicMimeAndAttachmentMetadata()
     {
@@ -153,6 +172,10 @@ public sealed class EmailDocumentToolsTests
     [InlineData("<input type=\"image\" src=\"https://example.test/pixel.png\"><p>Текст</p>")]
     [InlineData("<p><a href=\"javascript&colon;alert(1)\">Ссылка</a></p>")]
     [InlineData("<p style=\"background-image:url(https://example.test/pixel.png)\">Текст</p>")]
+    [InlineData("<p style=\"color: red\" onclick=\"alert(1)\">Текст</p>")]
+    [InlineData("<p style=\"color: red\">Текст&nbsp;</p><img src=\"https://example.test/pixel.png\">")]
+    [InlineData("<p style=\"display:none\">Скрытый текст</p>")]
+    [InlineData("<p style=\"color: red; background: url(https://example.test/a)\">Текст</p>")]
     [InlineData("<style>body{background:red}</style><p>Текст</p>")]
     public async Task CreateEmail_RejectsActiveOrExternalHtml(string html)
     {

@@ -767,6 +767,7 @@ class ChatThreadReadStore:
                 )
                 read_by_count = len(read_receipts)
                 is_own = int(message.sender_user_id) == int(current_user_id)
+                action_card = None if message.is_deleted else action_cards.get(message.id)
                 items.append(
                     {
                         "message_id": message.id,
@@ -775,7 +776,12 @@ class ChatThreadReadStore:
                             ("read" if read_by_count > 0 else "sent") if is_own else None
                         ),
                         "reactions": list(reactions_by_message_id.get(message.id, [])),
-                        "action_card": None if message.is_deleted else action_cards.get(message.id),
+                        "action_card": action_card,
+                        # Navigation hint for card-less push links, never an authorization signal.
+                        "is_ai_run_reply": (
+                            conversation.kind == "ai" and not is_own and not message.is_deleted
+                            and action_card is None and (message.client_message_id or "").startswith("ai-run:")
+                        ),
                     }
                 )
 
@@ -1164,6 +1170,7 @@ class ChatThreadReadStore:
                     ChatMessageAttachment.message_id == ChatMessage.id,
                 )
                 .where(
+                    ChatConversation.is_archived.is_(False),
                     ChatMessage.is_deleted.is_(False),
                     or_(
                         func.lower(ChatMessage.body).contains(normalized_query),

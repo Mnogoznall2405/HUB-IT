@@ -16,6 +16,8 @@ export function shouldInvalidateThreadCacheFromNotification(requestedConversatio
 
 export default function useChatActiveConversationThreadBootstrap({
   activeConversationId,
+  linkedCardId,
+  resolvingLink,
   activeConversationIdRef,
   applyLatestThreadPayload,
   cancelPendingInitialAnchorRef,
@@ -56,7 +58,9 @@ export default function useChatActiveConversationThreadBootstrap({
   }, [activeConversationIdRef, hydratedThreadConversationIdRef, lastHandledThreadLayoutKeyRef]);
 
   useLayoutEffect(() => {
-    const layoutKey = buildActiveConversationThreadLayoutKey(userCacheId, activeConversationId);
+    if (resolvingLink) return;
+    const threadKey = buildActiveConversationThreadLayoutKey(userCacheId, activeConversationId);
+    const layoutKey = linkedCardId ? `${threadKey}:card:${linkedCardId}` : threadKey;
     if (lastHandledThreadLayoutKeyRef.current === layoutKey) return;
     lastHandledThreadLayoutKeyRef.current = layoutKey;
 
@@ -170,6 +174,7 @@ export default function useChatActiveConversationThreadBootstrap({
     }
 
     startColdThreadLoad();
+    if (linkedCardId) return;
     const positionCleanup = scheduleInitialThreadPosition();
     const focusCleanup = scheduleFocusComposer();
     return () => {
@@ -186,6 +191,7 @@ export default function useChatActiveConversationThreadBootstrap({
     hydratedThreadConversationIdRef,
     isMobile,
     lastHandledThreadLayoutKeyRef,
+    linkedCardId,
     loadThreadBootstrap,
     logChatDebugRef,
     messagesLoadingRequestSeqRef,
@@ -193,6 +199,7 @@ export default function useChatActiveConversationThreadBootstrap({
     olderHistoryExhaustedRef,
     queueInitialThreadPositionRef,
     requestedConversationId,
+    resolvingLink,
     resetMessageSearch,
     resolvePendingInitialAnchorFromPayload,
     setEditingMessage,

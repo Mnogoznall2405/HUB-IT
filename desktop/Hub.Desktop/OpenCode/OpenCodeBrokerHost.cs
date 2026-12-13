@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Text.Json;
 using Hub.AgentIsolation;
 using Hub.Desktop.Diagnostics;
@@ -22,6 +22,8 @@ public sealed record OpenCodeBrokerBindResult(
     string? ErrorMessage,
     string? WorkingDirectory)
 {
+    internal bool SeparateOcrInstalled { get; init; }
+
     public static OpenCodeBrokerBindResult Success(string workingDirectory) =>
         new(true, OpenCodeBrokerHostState.Running, null, null, workingDirectory);
 
@@ -89,6 +91,8 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
     public string? WorkingDirectory { get; private set; }
     internal string SessionErrorOutputForDiagnostics => (_session as OpenCodeBrokerSession)?.ErrorOutputForDiagnostics ?? string.Empty;
     internal string SessionRuntimeDiagnosticsForTests => (_session as OpenCodeBrokerSession)?.RuntimeDiagnosticsForTests ?? string.Empty;
+    internal OpenCodeAgentDownload? AgentPackage => (_artifactProvider as OpenCodeRuntimeArtifactProvider)?.AgentPackage;
+    internal OpenCodeAgentDownload? OcrPackage => (_artifactProvider as OpenCodeRuntimeArtifactProvider)?.OcrPackage;
 
     public bool TryValidateBindingEvidence(OpenCodeUserBindingEvidence evidence, out OpenCodeUserBinding? binding, out string? errorCode)
     {
@@ -178,7 +182,10 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
                 _session = session;
                 WorkingDirectory = session.WorkingDirectory;
                 State = OpenCodeBrokerHostState.Running;
-                return OpenCodeBrokerBindResult.Success(session.WorkingDirectory);
+                return OpenCodeBrokerBindResult.Success(session.WorkingDirectory) with
+                {
+                    SeparateOcrInstalled = artifacts.SeparateOcrRoot is not null,
+                };
             }
             catch (OpenCodeKitCompatibilityException exception)
             {

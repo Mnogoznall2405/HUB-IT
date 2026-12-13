@@ -57,6 +57,9 @@ public interface IOpenCodeBrokerSessionFactory
 /// </summary>
 public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
 {
+    internal static bool IsOcrEnabled(string? setting, bool packaged) =>
+        setting is null ? packaged : setting == "1" || setting.Equals("true", StringComparison.OrdinalIgnoreCase);
+
     // top-level runtime directories validated in place and granted read-only instead of being
     // copied into every session profile — see the seal call in Create
     // OrdinalIgnoreCase: artifact validation accepts the tree case-insensitively (Windows
@@ -168,14 +171,18 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             DesktopPerfBench.Mark("opencode_bind_appcontainer_start");
             container = AppContainerSession.Create();
             DesktopPerfBench.Mark("opencode_bind_appcontainer_end");
-            // the OCR payload (466+ MiB of models/tessdata) is integrity-validated in place by
-            // the whole-tree manifest validation and is consumed only by the trusted broker-side
+            // The OCR payload is pinned at bind and verified on first use by the broker-side
             // executor. It must not be copied into or ACL-granted to the outer assistant container:
             // keeping it excluded preserves the pre-OCR provisioning cost and, more importantly,
             // prevents the in-container document host from reaching worker/model bytes directly.
             phaseErrorMark = "opencode_bind_copy_seal_error";
             DesktopPerfBench.Mark("opencode_bind_copy_seal_start");
             var runtime = container.SealRuntimeCopyReadExecute(artifacts.RuntimeRoot, SessionCopyExcludedTopLevelDirectories);
+            if (artifacts.DownloadManifestPath is { } manifestPath)
+            {
+                // The per-user download cache is writable. Validate the actual session copy before launch.
+                OpenCodeRuntimeArtifactValidator.ValidateDownloadedSessionCopy(runtime.RootPath, manifestPath);
+            }
             DesktopPerfBench.Mark("opencode_bind_copy_seal_end");
             phaseErrorMark = "opencode_bind_session_error";
             if (effectiveOptions.AssistantRuntime is { } assistantRuntime)
@@ -208,24 +215,22 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
 
             // Variant A broker-mediated OCR: the in-container document host never receives worker,
             // model, tessdata or manifest paths and never receives an ACL grant to that payload.
-            // When OCR is explicitly enabled, the trusted broker exposes exactly one fixed-shape
+            // With OCR enabled, the trusted broker exposes exactly one fixed-shape
             // invocation operation over a session ACL-restricted named pipe. The pipe carries input
             // bytes and page/profile parameters only; this executor alone owns worker paths, model
             // grants and argv construction, and launches every worker in a fresh sibling AppContainer.
             // If the pinned broker-side payload is incomplete or fails validation there is no direct
             // in-container fallback: OCR remains unavailable/fail-closed for this session.
-            var ocrRoot = Path.Combine(artifacts.RuntimeRoot, "ocr");
-            var ocrEnabled = System.Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_ENABLED");
-            var ocrExplicitlyEnabled = string.Equals(ocrEnabled, "1", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(ocrEnabled, "true", StringComparison.OrdinalIgnoreCase);
-            if (ocrExplicitlyEnabled)
+            var ocrRoot = artifacts.DownloadManifestPath is null
+                ? Path.Combine(artifacts.RuntimeRoot, "ocr")
+                : artifacts.SeparateOcrRoot;
+            var ocrSetting = System.Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_ENABLED");
+            if (ocrRoot is not null && IsOcrEnabled(ocrSetting, OpenCodeKitIdentity.ExpectedKitId.Length > 0))
             {
-                environment["HUB_DOCUMENTS_OCR_ENABLED"] = "1";
                 phaseErrorMark = "opencode_bind_ocr_error";
                 DesktopPerfBench.Mark("opencode_bind_ocr_start");
-                // Deferred provisioning: the payload is already integrity-validated in place by the
-                // whole-tree artifact validation above, so the ~422 MiB scratch copy and its
-                // manifest rehash move off the bind critical path to the first OCR invocation.
+                // Bind pins the manifest. The first OCR invocation copies and verifies the
+                // worker tree, keeping that cost off the ordinary assistant startup path.
                 // Provisioning remains fail-closed for OCR only, with no direct in-container
                 // fallback; the copy is still re-verified against the pinned manifest whenever it
                 // runs. A structurally absent payload exposes no pipe at all, exactly as before.
@@ -234,6 +239,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 {
                     ocrExecutor = lazyOcrExecutor;
                     ocrPipeServer = BrokeredOcrPipeServer.Create(container, lazyOcrExecutor.ExecuteAsync);
+                    environment["HUB_DOCUMENTS_OCR_ENABLED"] = "1";
                     environment["HUB_DOCUMENTS_OCR_BROKER_PIPE"] = ocrPipeServer.PipeName;
                 }
 
@@ -339,6 +345,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                     WebSearchEndpoint = effectiveOptions.AssistantRuntime?.WebSearchEndpoint is { } endpoint ? new Uri(endpoint) : null,
                     EnableWebfetch = effectiveOptions.AssistantRuntime?.WebProfile is { Enabled: true, WebfetchEnabled: true },
                     EgressAuditCallback = OpenCodeWebfetchAuditClient.Create(effectiveOptions.AssistantRuntime),
+                    BindMailIntentAsync = effectiveOptions.AssistantRuntime?.MailIntents is { } mailIntents ? mailIntents.BindAsync : null,
                 });
             var session = new OpenCodeBrokerSession(
                 effectiveOptions,
@@ -425,10 +432,10 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         {
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _exportLifetime!.Token);
             var token = cancellation.Token;
-            var status = Task.Run(() => _documentExport.RunAction(_broker, sessionId, action, token), token);
-            _ = status.ContinueWith(_ => cancellation.Dispose(), CancellationToken.None,
+            var outcome = Task.Run(() => _documentExport.RunAction(_broker, sessionId, action, token), token);
+            _ = outcome.ContinueWith(_ => cancellation.Dispose(), CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            return ValueTask.FromResult(OpenCodePipeBroker.CreateDocumentActionResponse(status, () =>
+            return ValueTask.FromResult(OpenCodePipeBroker.CreateDocumentActionResponse(outcome, () =>
             {
                 try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
             }));
@@ -457,6 +464,10 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         {
             using var shutdownCancellation = new CancellationTokenSource(_options.ShutdownTimeout);
             await _broker.ShutdownAsync().WaitAsync(shutdownCancellation.Token).ConfigureAwait(false);
+            // ShutdownAsync only writes the frame. Give the shim its bounded cleanup window to
+            // release the scheduler lease before disposing the job forcibly stops the process.
+            if (_broker.State == OpenCodePipeBrokerState.Shutdown)
+                await _process.WaitForExitAsync(TimeSpan.FromMilliseconds(1500), shutdownCancellation.Token).ConfigureAwait(false);
         }
         catch (Exception exception)
         {

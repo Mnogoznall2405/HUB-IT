@@ -3,7 +3,10 @@ param(
     [ValidateSet('Release')]
     [string]$Configuration = 'Release',
     [ValidateSet('NotSigned', 'Valid')]
-    [string]$ExpectedAuthenticodeStatus = 'NotSigned'
+    [string]$ExpectedAuthenticodeStatus = 'NotSigned',
+    [ValidateSet('Stable', 'Offline')]
+    [string]$Distribution = 'Stable',
+    [switch]$OnDemandAgent
 )
 
 Set-StrictMode -Version Latest
@@ -62,6 +65,80 @@ function Assert-Sha256Sidecar([string]$Path) {
     return $actual
 }
 
+function Assert-RuntimePackage([string]$Component, [string]$KitId, [object[]]$RuntimeFiles) {
+    $descriptorPath = Join-Path $publishDirectory "opencode\$($Component.ToLowerInvariant())-package.json"
+    Assert-File $descriptorPath
+    $descriptor = Get-Content -LiteralPath $descriptorPath -Raw -Encoding utf8 | ConvertFrom-Json
+    $fileName = "HUB-$Component-$KitId-$runtimeIdentifier.zip"
+    if ($KitId -cnotmatch '^kit-\d{8}-\d{6}-[a-f0-9]{8}$' -or
+        ($descriptor.schemaVersion -isnot [int] -and $descriptor.schemaVersion -isnot [long]) -or
+        $descriptor.schemaVersion -ne 1 -or $KitId -cne $descriptor.kitId -or
+        $fileName -cne $descriptor.fileName -or
+        ($descriptor.sizeBytes -isnot [int] -and $descriptor.sizeBytes -isnot [long])) {
+        throw "$Component package descriptor does not match the selected kit."
+    }
+
+    $path = Join-Path $packageDirectory $fileName
+    Assert-File $path
+    $size = (Get-Item -LiteralPath $path).Length
+    if ($size -le 0 -or $size -gt 1GB -or $size -ne $descriptor.sizeBytes -or
+        (Assert-Sha256Sidecar $path) -ne $descriptor.sha256) {
+        throw "$Component package size or SHA-256 mismatch: $path"
+    }
+
+    Assert-ArchivePayload $Component $path $RuntimeFiles
+}
+
+function Assert-ArchivePayload([string]$Component, [string]$Path, [object[]]$RuntimeFiles, [string]$Prefix = '') {
+    $directories = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $remaining = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in $RuntimeFiles) {
+        $remaining.Add($file.path, $file)
+        if ($Prefix) {
+            $directory = $Prefix + $file.path
+            while ($directory.LastIndexOf('/') -ge 0) {
+                $directory = $directory.Substring(0, $directory.LastIndexOf('/'))
+                if (!$directories.Add($directory + '/')) { break }
+            }
+        }
+    }
+    $archive = [IO.Compression.ZipFile]::OpenRead($path)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $name = $entry.FullName
+            # Compress-Archive emits optional parent directories and Windows separators.
+            # Agent and OCR packages have no prefix and still require exact file names.
+            if ($Prefix) {
+                $name = $name.Replace('\', '/')
+                if ($entry.Length -eq 0 -and $directories.Remove($name)) { continue }
+                if (!$name.StartsWith($Prefix, [StringComparison]::Ordinal)) {
+                    throw "Unexpected Desktop ZIP root: $name"
+                }
+                $name = $name.Substring($Prefix.Length)
+            }
+            $expected = $remaining[$name]
+            if (!$entry.Name -or !$expected -or $name -cne $expected.path) {
+                throw "Unexpected or duplicate $Component ZIP entry: $name"
+            }
+            [void]$remaining.Remove($name)
+            if ($entry.Length -ne $expected.sizeBytes) {
+                throw "$Component ZIP entry size mismatch: $name"
+            }
+            $stream = $entry.Open()
+            try {
+                if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $expected.sha256) {
+                    throw "$Component ZIP entry SHA-256 mismatch: $name"
+                }
+            }
+            finally { $stream.Dispose() }
+        }
+        if ($remaining.Count) {
+            throw "$Component ZIP is missing files: $($remaining.Keys -join ', ')"
+        }
+    }
+    finally { $archive.Dispose() }
+}
+
 function Assert-AuthenticodeStatus([string]$Path) {
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
     if (-not $signature.Status.ToString().Equals(
@@ -110,8 +187,11 @@ foreach ($prerequisite in $prerequisites) {
 }
 
 $setupInfo = Get-Item -LiteralPath $setupPath
-if ($setupInfo.Length -le 0 -or $setupInfo.Length -gt 480MB) {
-    throw "Desktop Setup size is outside the release limit of 480 MiB: $($setupInfo.Length)"
+# Installed clients cap update manifests at 500 MiB. Offline validation is
+# explicitly separate and never changes what publish-update.ps1 can publish.
+$setupLimit = if ($Distribution -eq 'Offline') { 1GB } else { 480MB }
+if ($setupInfo.Length -le 0 -or $setupInfo.Length -gt $setupLimit) {
+    throw "Desktop Setup size is outside the $Distribution limit of $($setupLimit / 1MB) MiB: $($setupInfo.Length)"
 }
 
 $setupSha256 = Assert-Sha256Sidecar $setupPath
@@ -190,47 +270,126 @@ $selfReferentialManifestPaths = @(
     'manifests/payload-manifest.json',
     'manifests/payload-manifest.json.sha256'
 )
-$actualPayloadPaths = @(Get-ChildItem -LiteralPath $publishDirectory -File -Recurse | ForEach-Object {
-    $_.FullName.Substring($publishDirectory.Length + 1).Replace('\', '/')
-} | Where-Object { $selfReferentialManifestPaths -notcontains $_ })
-if ($actualPayloadPaths.Count -ne $manifestPathSet.Count) {
-    throw "Payload manifest file count mismatch: manifest=$($manifestPathSet.Count), publish=$($actualPayloadPaths.Count)"
+$payloadByPath = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+foreach ($entry in $manifestEntries) { $payloadByPath.Add($entry.path, $entry) }
+$actualPayloadFiles = @(Get-ChildItem -LiteralPath $publishDirectory -File -Recurse -Force)
+if ($actualPayloadFiles.Count -ne ($manifestEntries.Count + $selfReferentialManifestPaths.Count)) {
+    throw 'Payload manifest file count does not match publish directory.'
 }
-foreach ($actualPayloadPath in $actualPayloadPaths) {
-    if ($manifestPathSet -notcontains $actualPayloadPath) {
-        throw "Payload manifest does not inventory publish file: $actualPayloadPath"
+foreach ($file in $actualPayloadFiles) {
+    $relative = $file.FullName.Substring($publishDirectory.Length + 1).Replace('\', '/')
+    if ($selfReferentialManifestPaths -ccontains $relative) { continue }
+    $entry = $payloadByPath[$relative]
+    if (!$entry -or $file.Length -ne $entry.sizeBytes -or
+        (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $entry.sha256) {
+        throw "Published file does not match payload manifest: $relative"
     }
 }
-foreach ($requiredManifestedPayload in @(
-    'opencode/artifact-manifest.json',
-    'opencode/runtime/bun.exe',
-    'opencode/runtime/pipe-shim.js',
-    'opencode/runtime/photon_rs_bg-bq08arze.wasm',
-    'opencode/runtime/node_modules/@opencode/pty-win32-x64/package.json',
-    'opencode/runtime/agent-tools/Hub.AgentTools.exe'
-)) {
-    if ($manifestPathSet -notcontains $requiredManifestedPayload) {
-        throw "Payload manifest is missing required OpenCode payload file: $requiredManifestedPayload"
+if ($OnDemandAgent) {
+    # A consistent ZIP and sidecar can still belong to a different build of this version.
+    $extras = foreach ($relative in ($selfReferentialManifestPaths + 'README.txt')) {
+        $extraRoot = if ($relative -eq 'README.txt') { Join-Path $repoRoot 'desktop\package' } else { $publishDirectory }
+        $file = Get-Item -LiteralPath (Join-Path $extraRoot $relative)
+        [pscustomobject]@{ path = $relative; sizeBytes = $file.Length; sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash }
     }
+    $prefix = [IO.Path]::GetFileNameWithoutExtension($archivePath) + '/'
+    Assert-ArchivePayload 'Desktop' $archivePath ($manifestEntries + $extras) $prefix
 }
-
 $msi = & $inspectMsiScript -Path $msiPath
 $msiFileNames = @($msi.Files | ForEach-Object {
     $parts = ([string]$_).Split('|', 2)
     $parts[$parts.Count - 1]
 })
-foreach ($requiredMsiFile in @(
+# MSI FileName contains basenames, not paths. Check multiplicity as well:
+# both fast and best language packs include a file named rus.traineddata.
+$msiCounts = @{}
+foreach ($name in $msiFileNames) { $msiCounts[$name]++ }
+$kitManifest = Join-Path $repoRoot 'desktop\opencode-shim\artifact-manifest.json'
+. (Join-Path $repoRoot 'desktop\opencode-gui\gui-integrity.ps1')
+Assert-OpenCodeGuiBuild $repoRoot (Join-Path $publishDirectory 'opencode-public\opencode-gui')
+if ((Get-FileHash -LiteralPath $kitManifest).Hash -ne
+    (Get-FileHash -LiteralPath (Join-Path $publishDirectory 'opencode\artifact-manifest.json')).Hash) {
+    throw 'Published OpenCode manifest does not match the selected kit.'
+}
+$kit = Get-Content -LiteralPath $kitManifest -Raw -Encoding utf8 | ConvertFrom-Json
+$ocrFiles = @($kit.runtimeFiles | Where-Object { $_.path -like 'ocr/*' })
+if (!$ocrFiles.Count) { throw 'The selected kit has no OCR payload.' }
+$requiredRuntimeFiles = @(
+    'bun.exe',
+    'pipe-shim.js',
+    'photon_rs_bg-bq08arze.wasm',
+    'node_modules/@opencode/pty-win32-x64/package.json',
+    'agent-tools/Hub.AgentTools.exe',
+    'ocr/MANIFEST.json',
+    'ocr/worker/Hub.Documents.Worker.exe',
+    'ocr/worker/Hub.Documents.Worker.dll',
+    'ocr/tessdata-fast/rus.traineddata',
+    'ocr/tessdata-best/rus.traineddata',
+    'ocr/models/ppocrv5-cyrillic/cyrillic_PP-OCRv5_mobile_rec.onnx'
+)
+$requiredOpenCodeFiles = @('opencode/artifact-manifest.json')
+if ($OnDemandAgent) {
+    $requiredOpenCodeFiles += @(
+        'opencode/agent-package.json',
+        'opencode/ocr-package.json',
+        'opencode-public/opencode-gui/index.html'
+    )
+    if ((Test-Path -LiteralPath (Join-Path $publishDirectory 'opencode\runtime')) -or
+        ($manifestPathSet -like 'opencode/runtime/*')) {
+        throw 'On-demand release must not include an embedded OpenCode runtime.'
+    }
+    foreach ($relative in $requiredRuntimeFiles) {
+        if ($kit.runtimeFiles.path -cnotcontains $relative) {
+            throw "Selected kit is missing required runtime file: $relative"
+        }
+    }
+    # Some runtime DLLs also ship with Desktop. Compare the full inventory
+    # with multiplicities rather than forbidding those basenames outright.
+    $expectedMsiPaths = $manifestPathSet + $selfReferentialManifestPaths
+    if ($msiFileNames.Count -ne $expectedMsiPaths.Count) {
+        throw 'On-demand MSI file count does not match the publish inventory.'
+    }
+    foreach ($relative in $expectedMsiPaths) {
+        $leaf = [IO.Path]::GetFileName($relative)
+        if ($msiCounts[$leaf] -lt 1) { throw "Missing on-demand MSI file: $relative" }
+        $msiCounts[$leaf]--
+    }
+    $agentFiles = @($kit.runtimeFiles | Where-Object { $_.path -notlike 'ocr/*' })
+    Assert-RuntimePackage 'Agent' $kit.kit.kitId $agentFiles
+    Assert-RuntimePackage 'OCR' $kit.kit.kitId $ocrFiles
+}
+else {
+    $requiredOpenCodeFiles += @($requiredRuntimeFiles | ForEach-Object { "opencode/runtime/$_" })
+    foreach ($entry in $ocrFiles) {
+        $relative = 'opencode/runtime/' + $entry.path
+        $leaf = [IO.Path]::GetFileName($relative)
+        if ($manifestPathSet -notcontains $relative -or $msiCounts[$leaf] -lt 1) {
+            throw "Missing OCR component in release inventory: $relative"
+        }
+        $msiCounts[$leaf]--
+        if ((Get-FileHash -LiteralPath (Join-Path $publishDirectory $relative)).Hash -ne $entry.sha256) {
+            throw "OCR payload checksum mismatch: $relative"
+        }
+    }
+}
+foreach ($relative in $requiredOpenCodeFiles) {
+    if ($manifestPathSet -notcontains $relative) {
+        throw "Payload manifest is missing required OpenCode payload file: $relative"
+    }
+    Assert-File (Join-Path $publishDirectory $relative)
+}
+$requiredMsiFiles = @(
     'HUB.Desktop.exe',
     'Microsoft.WindowsAppRuntime.dll',
     'Microsoft.WindowsAppRuntime.pri',
     'artifact-manifest.json',
-    'bun.exe',
-    'pipe-shim.js',
-    'photon_rs_bg-bq08arze.wasm',
-    'Hub.AgentTools.exe',
     'payload-manifest.json',
     'payload-manifest.json.sha256'
-)) {
+)
+if (-not $OnDemandAgent) {
+    $requiredMsiFiles += @('bun.exe', 'pipe-shim.js', 'photon_rs_bg-bq08arze.wasm', 'Hub.AgentTools.exe')
+}
+foreach ($requiredMsiFile in $requiredMsiFiles) {
     if ($msiFileNames -notcontains $requiredMsiFile) {
         throw "MSI payload is missing $requiredMsiFile"
     }
@@ -253,12 +412,6 @@ $requiredPublishFiles = @(
     'WebView2Loader.dll',
     'Microsoft.WindowsAppRuntime.dll',
     'Microsoft.WindowsAppRuntime.pri',
-    'opencode\artifact-manifest.json',
-    'opencode\runtime\bun.exe',
-    'opencode\runtime\pipe-shim.js',
-    'opencode\runtime\photon_rs_bg-bq08arze.wasm',
-    'opencode\runtime\node_modules\@opencode\pty-win32-x64\package.json',
-    'opencode\runtime\agent-tools\Hub.AgentTools.exe',
     'manifests\payload-manifest.json',
     'manifests\payload-manifest.json.sha256'
 )
@@ -277,6 +430,10 @@ if ($forbiddenFiles.Count -gt 0) {
 
 [pscustomobject]@{
     Version = $version
+    Distribution = $Distribution
+    OnDemandAgent = $OnDemandAgent.IsPresent
+    SetupWithinStableLimit = $setupInfo.Length -le 480MB
+    OcrFiles = $ocrFiles.Count
     Authenticode = $ExpectedAuthenticodeStatus
     Setup = $setupPath
     SetupSHA256 = $setupSha256

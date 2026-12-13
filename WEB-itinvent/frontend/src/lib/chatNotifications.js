@@ -522,6 +522,7 @@ export function buildChatNotificationRoute({
   conversationId,
   messageId,
   conversationKind,
+  webReply = false,
   taskId,
 } = {}) {
   const normalizedConversationId = String(conversationId || '').trim();
@@ -533,6 +534,10 @@ export function buildChatNotificationRoute({
       view: 'discussion',
       message: normalizedMessageId,
     });
+  }
+  if (webReply && normalizedConversationKind === 'ai' && normalizedConversationId && normalizedMessageId) {
+    const target = new URLSearchParams({ replyConversation: normalizedConversationId, replyMessage: normalizedMessageId });
+    return `/ai-agent?${target.toString()}`;
   }
   if (!normalizedConversationId) return '/chat';
   const query = new URLSearchParams();
@@ -593,6 +598,7 @@ export function createChatSystemNotification({
   body,
   conversationId,
   conversationKind,
+  webReply = false,
   taskId,
   onNavigate,
   channel = 'chat',
@@ -620,6 +626,7 @@ export function createChatSystemNotification({
     conversationId: normalizedConversationId,
     messageId: normalizedMessageId,
     conversationKind,
+    webReply,
     taskId,
   });
   const normalizedChannel = channel === 'mention' ? 'mention' : 'chat';

@@ -389,6 +389,7 @@ class MailMessageSerializer:
         received_iso = received.isoformat() if received else None
         body_html = _normalize_text(getattr(item, "body", None))
         body_text = _normalize_text(getattr(item, "text_body", None))
+        body_text_from_html = bool(not body_text and body_html)
         if not body_text and body_html:
             body_text = _normalize_text(re.sub(r"<[^>]+>", " ", body_html))
 
@@ -482,6 +483,7 @@ class MailMessageSerializer:
             "is_read": bool(getattr(item, "is_read", False)),
             "body_html": body_html,
             "body_text": body_text,
+            **({"body_text_from_html": True} if body_text_from_html else {}),
             "importance": item_importance(item),
             "categories": categories,
             "is_flagged": MAIL_FLAG_CATEGORY in categories,
