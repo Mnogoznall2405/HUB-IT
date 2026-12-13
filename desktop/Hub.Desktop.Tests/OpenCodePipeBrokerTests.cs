@@ -447,8 +447,11 @@ public sealed class OpenCodePipeBrokerTests
         var peer = new FakeShimPeer(duplex);
         var options = new OpenCodePipeBrokerOptions { MaxApiResponseBufferedFrames = 1 };
         await using var broker = await StartBrokerAsync(duplex, peer, options: options);
-        var overflowing = await broker.StartApiRequestAsync(ApiRequest(path: "/api/session")).AsTask();
-        var surviving = await broker.StartApiRequestAsync(ApiRequest(path: "/api/session")).AsTask();
+        // POST starts a session observer that races this test to drain the bounded
+        // channel. GET leaves the channel unread until we check the overflow.
+        var request = new OpenCodeApiRequestMetadata("GET", "/api/session", []);
+        var overflowing = await broker.StartApiRequestAsync(request).AsTask();
+        var surviving = await broker.StartApiRequestAsync(request).AsTask();
         _ = await peer.ReadFrameAsync();
         _ = await peer.ReadFrameAsync();
 
@@ -1633,13 +1636,14 @@ public sealed class OpenCodePipeBrokerTests
     private sealed class ControlledHttpMessageHandler : HttpMessageHandler, IOpenCodeControlledEgressTransport
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage>? _response;
+        private int _calls;
 
         public ControlledHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage>? response = null)
         {
             _response = response;
         }
 
-        public int Calls { get; private set; }
+        public int Calls => Volatile.Read(ref _calls);
         public string? Method { get; private set; }
         public string? Url { get; private set; }
         public string? RequestBody { get; private set; }
@@ -1665,7 +1669,7 @@ public sealed class OpenCodePipeBrokerTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Calls++;
+            Interlocked.Increment(ref _calls);
             Request = request;
             Method = request.Method.Method;
             Url = request.RequestUri?.ToString();

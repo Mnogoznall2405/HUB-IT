@@ -1544,9 +1544,6 @@ function ChatThread({
         compactMobile={compactMobile}
         fullWidth
         activeConversation={activeConversation}
-        activeAiBot={activeAiBot}
-        aiStatus={aiStatus}
-        navigate={navigate}
         headerSubtitle={headerSubtitle}
         typingLine={typingLine}
         socketStatus={socketStatus}

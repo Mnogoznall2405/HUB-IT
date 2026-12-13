@@ -368,6 +368,7 @@ export const AI_OFFICE_TOOL_OPTIONS = [
 export const AI_OFFICE_ACTION_TOOL_OPTIONS = [
   { id: 'office.action.mail_send_draft', label: 'Черновик нового письма' },
   { id: 'office.action.mail_reply_draft', label: 'Черновик ответа на письмо' },
+  { id: 'office.action.mail_forward_draft', label: 'Черновик пересылки письма' },
   { id: 'office.action.task_create_draft', label: 'Черновик новой задачи' },
   { id: 'office.action.task_comment_draft', label: 'Черновик комментария к задаче' },
   { id: 'office.action.task_status_draft', label: 'Черновик смены статуса задачи' },

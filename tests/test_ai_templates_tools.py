@@ -283,7 +283,8 @@ def test_list_limit_is_bounded(kb):
 
 
 def _attach_file(monkeypatch, path: Path):
-    def fake_get_attachment(*, article_id, attachment_id):
+    def fake_get_attachment(*, article_id, attachment_id, current_user):
+        assert current_user["id"] == 7
         return {
             "id": attachment_id,
             "file_name": path.name,
@@ -294,6 +295,17 @@ def _attach_file(monkeypatch, path: Path):
         }
 
     monkeypatch.setattr(kb_service_module.kb_service, "get_attachment", fake_get_attachment)
+
+
+@pytest.mark.parametrize("missing", [None, {}])
+def test_get_missing_attachment_keeps_catalog_card_but_flags_unavailable_preview(kb, monkeypatch, missing):
+    monkeypatch.setattr(kb_service_module.kb_service, "get_attachment", lambda **kwargs: missing)
+    tool = templates_module.TemplatesGetTool()
+    result = tool.execute(context=_ctx(), args=tool.validate_args({"article_id": "art-memo"}))
+    assert result.ok and result.data["article_id"] == "art-memo"
+    assert result.data["text_preview"] is None
+    assert result.data["preview_error"] is True
+    assert result.data["fill_support"] == templates_module.FILL_SUPPORT_UNSUPPORTED
 
 
 def test_get_extracts_slots_from_marked_up_docx(kb, monkeypatch, tmp_path):
@@ -355,8 +367,32 @@ def test_get_corrupt_docx_degrades_without_exception(kb, monkeypatch, tmp_path):
     result = tool.execute(context=_ctx(), args=tool.validate_args({"article_id": "art-memo"}))
     assert result.ok, result.error
     assert result.data["slots"] == []
-    # No slots discovered -> anchored edit, never a crash or a half-report.
-    assert result.data["fill_support"] == templates_module.FILL_SUPPORT_ANCHORED_EDIT
+    assert result.data["fill_support"] == templates_module.FILL_SUPPORT_UNSUPPORTED
+    assert result.data["preview_error"] is True
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("<w:p><w:r><w:t>Отдел</w:t></w:r></w:p>", []),
+    ("<w:p><w:r><w:t>{{Фа</w:t></w:r><w:r><w:t>милия}}</w:t></w:r></w:p>", ["Фамилия"]),
+    ("<w:p><w:r><w:t>{{Фа</w:t></w:r></w:p><w:p><w:r><w:t>милия}}</w:t></w:r></w:p>", []),
+    ("<w:p><w:r><w:t>{{Фамилия}}</w:t>", None),
+])
+def test_get_distinguishes_a_plain_form_from_incomplete_markup(kb, monkeypatch, tmp_path, body, expected):
+    path = tmp_path / "memo.docx"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        archive.writestr("word/document.xml",
+                         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                         f"<w:body>{body}</w:body></w:document>")
+    _attach_file(monkeypatch, path)
+    tool = templates_module.TemplatesGetTool()
+    result = tool.execute(context=_ctx(), args=tool.validate_args({"article_id": "art-memo"}))
+    assert result.ok
+    assert [slot["name"] for slot in result.data["slots"]] == (expected or [])
+    # Plain text placeholders are not confirmed scalar controls.
+    assert result.data["fill_support"] == (
+        templates_module.FILL_SUPPORT_UNSUPPORTED if expected is None else templates_module.FILL_SUPPORT_ANCHORED_EDIT
+    )
 
 
 def test_get_oversized_docx_is_not_scanned(kb, monkeypatch, tmp_path):
@@ -369,6 +405,8 @@ def test_get_oversized_docx_is_not_scanned(kb, monkeypatch, tmp_path):
     result = tool.execute(context=_ctx(), args=tool.validate_args({"article_id": "art-memo"}))
     assert result.ok, result.error
     assert result.data["slots"] == []
+    assert result.data["fill_support"] == templates_module.FILL_SUPPORT_UNSUPPORTED
+    assert result.data["preview_error"] is True
 
 
 def test_get_hidden_article_is_not_found(kb, monkeypatch, tmp_path):
@@ -416,3 +454,31 @@ def test_intent_keys_cover_owner_scenario():
     assert "remote_work" in templates_module._intent_keys("заявление на дистанционную работу")
     assert "vacation" in templates_module._intent_keys("отпуск за свой счёт")
     assert not templates_module._intent_keys("просто привет")
+def test_list_paginates_stably_with_next_offset(kb):
+    tool = templates_module.TemplatesListTool()
+    first = tool.execute(context=_ctx(), args=tool.validate_args({"limit": 2}))
+    assert first.ok
+    assert first.data["count"] == 2
+    assert first.data["total"] == 3
+    assert first.data["offset"] == 0
+    assert first.data["truncated"] is True
+    assert first.data["next_offset"] == 2
+    first_ids = [item["article_id"] for item in first.data["items"]]
+
+    second = tool.execute(context=_ctx(), args=tool.validate_args({"limit": 2, "offset": first.data["next_offset"]}))
+    assert second.ok
+    assert second.data["count"] == 1
+    assert second.data["total"] == 3
+    assert second.data["truncated"] is False
+    assert second.data["next_offset"] is None
+    second_ids = [item["article_id"] for item in second.data["items"]]
+
+    assert not set(first_ids) & set(second_ids)
+    assert sorted(first_ids + second_ids) == sorted(["art-remote", "art-vacation", "art-memo"])
+
+    beyond = tool.execute(context=_ctx(), args=tool.validate_args({"limit": 2, "offset": 3}))
+    assert beyond.ok
+    assert beyond.data["count"] == 0
+    assert beyond.data["items"] == []
+    assert beyond.data["truncated"] is False
+    assert beyond.data["next_offset"] is None

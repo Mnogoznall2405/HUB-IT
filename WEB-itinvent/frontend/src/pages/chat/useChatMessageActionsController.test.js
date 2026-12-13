@@ -100,8 +100,9 @@ describe('useChatMessageActionsController', () => {
       ...baseArgs,
       conversations: [
         { id: 'c1', title: 'Active chat' },
-        { id: 'c2', title: 'Support desk' },
+        { id: 'c2', title: 'Support desk', kind: 'direct', direct_peer: { is_bot: true } },
         { id: 'c3', title: 'Archive', is_archived: true },
+        { id: 'c4', title: 'Support AI', kind: 'ai' },
       ],
     }));
 

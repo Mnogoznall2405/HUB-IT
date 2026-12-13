@@ -10,12 +10,15 @@ TEMPLATES_INTEGRATION_DESIGN.md).
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from backend.ai_chat.template_docx import PLACEHOLDER_RE
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
     AiToolExecutionContext,
@@ -48,9 +51,7 @@ FILL_SUPPORT_PRINT_ONLY = "print_only"
 FILL_SUPPORT_CONVERT_FIRST = "convert_first"
 FILL_SUPPORT_UNSUPPORTED = "unsupported"
 
-_PLACEHOLDER_RE = re.compile(r"\{\{([A-Za-zА-Яа-яЁё0-9_.\- ]{1,80})\}\}")
-_CONTENT_CONTROL_TAG_RE = re.compile(r"<w:tag\s+w:val=\"([^\"]{1,120})\"")
-_XML_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _DOCX_SLOT_PARTS_RE = re.compile(r"\Aword/(document\.xml|header\d*\.xml|footer\d*\.xml)\Z")
 
 # Intent synonym groups: stem -> canonical intent key. Stems are matched as
@@ -179,73 +180,72 @@ def _fill_support(extension: str, slots_count: int) -> str:
 
 _FILL_NOTES = {
     FILL_SUPPORT_TEMPLATE_SLOTS: (
-        "Template has bindable slots; in the Desktop assistant inspect it with inspect_template "
-        "and fill with fill_template after the user confirms every value."
+        "Possible fields found. Confirm bindable slots with inspect_template before fill_template. "
+        "Plain {{markers}} are hints, not confirmed scalar slots. Ask the user to confirm values."
     ),
     FILL_SUPPORT_ANCHORED_EDIT: (
-        "No slot markup: in the Desktop assistant inspect the document first and edit by exact "
-        "anchors, or compose new content on it as a letterhead templatePath; never reconstruct "
-        "formatting from plain text."
+        "No confirmed scalar fields in the catalog. Inspect the actual copy in Desktop first. "
+        "Use only verified slots or unique text anchors and check the exported copy. "
+        "Never reconstruct formatting from plain text."
     ),
     FILL_SUPPORT_PRINT_ONLY: (
-        "Flat PDF form without fillable fields: today the assistant can only deliver the blank "
-        "form (kb.attachments.send) and explain what to write; automated filling is a planned capability."
+        "PDF filling is not supported here. Explain how to complete the blank form; "
+        "the catalog does not place a copy in the user's workspace."
     ),
     FILL_SUPPORT_CONVERT_FIRST: (
         "Legacy binary Office format: needs conversion to DOCX/XLSX before template tooling; "
         "layout may shift, verify against the original."
     ),
-    FILL_SUPPORT_UNSUPPORTED: "Format is not supported by the template tooling.",
+    FILL_SUPPORT_UNSUPPORTED: "File unavailable, incomplete or unsupported. Do not claim it can be filled.",
 }
 
 
-def _scan_docx_slots(path: Path) -> list[dict[str, Any]]:
-    """Extract {{placeholder}} markers and content-control tags from a DOCX package.
-
-    Bounded and fail-closed: non-zip, oversize or unreadable input yields an empty
-    list, never an exception escaping into the tool result.
-    """
+def _scan_docx_slots(path: Path) -> list[dict[str, Any]] | None:
+    """None means inspection failed; only a complete scan may report zero slots."""
     slots: dict[str, dict[str, Any]] = {}
-    try:
-        size = path.stat().st_size
-    except OSError:
-        return []
-    if size <= 0 or size > _SLOT_SCAN_MAX_FILE_BYTES or not zipfile.is_zipfile(path):
-        return []
 
     def _add(name: str, kind: str) -> None:
         normalized = _normalize_text(name)
-        if not normalized or len(slots) >= _SLOT_SCAN_MAX_SLOTS or normalized in slots:
+        if not normalized or len(normalized) > 120:
             return
-        slots[normalized] = {"name": normalized[:120], "kind": kind}
+        if normalized in slots and kind == "placeholder":
+            return
+        if normalized not in slots and len(slots) >= _SLOT_SCAN_MAX_SLOTS:
+            raise ValueError("Template field limit exceeded")
+        slots[normalized] = {"name": normalized, "kind": kind}
 
     try:
+        if not 0 < path.stat().st_size <= _SLOT_SCAN_MAX_FILE_BYTES:
+            return None
         with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            if "word/document.xml" not in names or "[Content_Types].xml" not in names or len(names) != len(set(names)):
+                return None
             total_read = 0
             for info in archive.infolist():
-                if not _DOCX_SLOT_PARTS_RE.match(str(info.filename or "")):
+                if not _DOCX_SLOT_PARTS_RE.match(info.filename):
                     continue
-                if info.file_size > _SLOT_SCAN_MAX_PART_BYTES:
-                    continue
-                if total_read + info.file_size > _SLOT_SCAN_MAX_TOTAL_BYTES:
-                    break
-                try:
-                    raw = archive.read(info)[: _SLOT_SCAN_MAX_PART_BYTES]
-                except Exception:
-                    continue
-                total_read += len(raw)
-                xml = raw.decode("utf-8", errors="ignore")
-                for tag in _CONTENT_CONTROL_TAG_RE.findall(xml):
-                    _add(tag, "content_control")
-                # {{markers}} may be split across runs in real documents; the
-                # tag-stripped text recovers the contiguous case, which is what
-                # prepared templates use.
-                text_only = _XML_TAG_STRIP_RE.sub("", xml)
-                for match in _PLACEHOLDER_RE.findall(text_only):
-                    _add(match, "placeholder")
-    except Exception:
-        return []
-    return [slots[name] for name in sorted(slots)][: _SLOT_SCAN_MAX_SLOTS]
+                total_read += info.file_size
+                if info.file_size > _SLOT_SCAN_MAX_PART_BYTES or total_read > _SLOT_SCAN_MAX_TOTAL_BYTES:
+                    return None
+                xml = archive.read(info).decode("utf-8-sig")
+                if "<!DOCTYPE" in xml or "\x00" in xml:
+                    return None
+                root = ET.fromstring(xml)
+                if info.filename == "word/document.xml" and (
+                    root.tag != _WORD + "document" or root.find(_WORD + "body") is None
+                ):
+                    return None
+                for tag in root.iterfind(f".//{_WORD}sdtPr/{_WORD}tag"):
+                    _add(tag.get(_WORD + "val", ""), "content_control")
+                # A field can span formatting runs, never paragraph or cell boundaries.
+                for paragraph in root.iter(_WORD + "p"):
+                    text = "".join(node.text or "" for node in paragraph.iter(_WORD + "t"))
+                    for match in PLACEHOLDER_RE.findall(text):
+                        _add(match, "placeholder")
+    except (OSError, EOFError, ValueError, RuntimeError, ET.ParseError, zipfile.BadZipFile, zlib.error):
+        return None
+    return [slots[name] for name in sorted(slots)]
 
 
 def _template_card(row: dict[str, Any], attachment: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -330,6 +330,7 @@ class TemplatesSearchArgs(BaseModel):
 
 class TemplatesListArgs(BaseModel):
     limit: int = Field(default=30, ge=1, le=MAX_LIMIT)
+    offset: int = Field(default=0, ge=0)
 
 
 class TemplatesGetArgs(BaseModel):
@@ -401,20 +402,25 @@ class TemplatesListTool(AiTool):
         user = _tool_user(context)
         rows = _template_rows(user)
         cards = []
-        for row in sorted(rows, key=lambda item: str(item.get("title") or "").lower()):
+        for row in sorted(rows, key=lambda item: (str(item.get("title") or "").casefold(), str(item.get("id") or ""))):
             attachment = _pick_attachment(row)
             if attachment is None:
                 continue
             cards.append(_template_card(row, attachment))
         limit = max(1, min(MAX_LIMIT, int(args.limit or 30)))
+        page = cards[args.offset : args.offset + limit]
+        end = args.offset + len(page)
+        truncated = end < len(cards)
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             data={
-                "count": min(len(cards), limit),
+                "count": len(page),
                 "total": len(cards),
-                "truncated": len(cards) > limit,
-                "items": cards[:limit],
+                "offset": args.offset,
+                "truncated": truncated,
+                "next_offset": end if truncated else None,
+                "items": page,
             },
         )
 
@@ -425,7 +431,7 @@ class TemplatesGetTool(AiTool):
         "Open one corporate form/blank template by article_id: what data the form needs (slots when the "
         "template is marked up, otherwise a bounded text preview to infer the fields), fill support and "
         "usage notes. Ask the user for the missing values; never invent names, dates or document numbers. "
-        "Attachment bytes are not returned: the blank form itself is delivered with kb.attachments.send."
+        "This returns catalog metadata, not a workspace file. For Desktop editing, the user must first supply the selected template in the workspace."
     )
     input_model = TemplatesGetArgs
     stage = "checking_kb"
@@ -454,15 +460,22 @@ class TemplatesGetTool(AiTool):
             resolved = kb_service.get_attachment(
                 article_id=args.article_id,
                 attachment_id=_normalize_text(attachment.get("id")),
+                current_user=user,
             )
             if isinstance(resolved, dict):
                 attachment_path = _normalize_text(resolved.get("path"))
         except Exception:
             attachment_path = ""
 
-        if attachment_path:
-            if extension == ".docx":
-                slots = _scan_docx_slots(Path(attachment_path))
+        if attachment_path and extension == ".docx":
+            inspected = _scan_docx_slots(Path(attachment_path))
+            if inspected is None:
+                preview_error = True
+            else:
+                slots = inspected
+
+        inspection_failed = not attachment_path or preview_error
+        if not inspection_failed:
             try:
                 from backend.ai_chat.document_extractors import extract_text_from_path
 
@@ -476,8 +489,11 @@ class TemplatesGetTool(AiTool):
                     text_preview = extracted[:MAX_TEXT_PREVIEW_CHARS]
             except Exception:
                 preview_error = True
+        else:
+            preview_error = True
 
-        support = _fill_support(extension, len(slots))
+        controls = sum(slot["kind"] == "content_control" for slot in slots)
+        support = FILL_SUPPORT_UNSUPPORTED if inspection_failed else _fill_support(extension, controls)
         content = article.get("content") if isinstance(article.get("content"), dict) else {}
         return AiToolResult(
             tool_id=self.tool_id,

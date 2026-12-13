@@ -91,7 +91,8 @@ class Capture:
 
 
 class ShimProcess:
-    def __init__(self, runtime_dir: str, workspace: str, capture: Capture, extra_env: dict | None = None):
+    def __init__(self, runtime_dir: str, workspace: str, capture: Capture, extra_env: dict | None = None,
+                 *, persistent_sqlite: bool = False):
         self.runtime_dir = runtime_dir
         self.workspace = workspace
         self.capture = capture
@@ -114,8 +115,11 @@ class ShimProcess:
             env.update(extra_env)
         bun = os.path.join(runtime_dir, 'bun.exe')
         shim = os.path.join(runtime_dir, 'pipe-shim.js')
+        args = [bun, shim]
+        if persistent_sqlite:
+            args.append('--persistent-sqlite')
         self.proc = subprocess.Popen(
-            [bun, shim],
+            args,
             cwd=workspace, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
@@ -169,19 +173,19 @@ class ShimProcess:
         return '\n'.join(lines)
 
     def shutdown(self):
-        self._closed = True
         try:
-            self.write_frame(SHUTDOWN, 0, b'{}')
-        except Exception:
-            pass
-        try:
-            self.proc.terminate()
-            self.proc.wait(timeout=8)
-        except Exception:
-            try:
+            if self.proc.poll() is None:
+                # Protocol v2 requires an empty control frame, not a JSON object.
+                self.write_frame(SHUTDOWN, 0, b'')
+                self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            if self.proc.poll() is None:
                 self.proc.kill()
-            except Exception:
-                pass
+                self.proc.wait(timeout=5)
+        finally:
+            self._closed = True
+            self._t_out.join(timeout=1)
+            self._t_err.join(timeout=1)
 
 
 def default_production_instructions() -> str:
@@ -255,7 +259,7 @@ def build_config(gateway_base_url: str, mcp_url: str, model_alias: str = 'auto',
     config = {
         'update': 'disable',
         'share': 'disabled',
-        'automations': False,
+        'automations': True,
         'snapshots': False,
         'plugins': [],
         'websearch': False,
@@ -359,24 +363,18 @@ class HarnessBroker:
         hdr_list = [[k, v] for k, v in resp_headers.items()]
         start = json.dumps({'status': status, 'statusText': '', 'headers': hdr_list}).encode()
         shim.write_frame(EGRESS_RESPONSE_START, stream_id, start)
-        import time as _time
-        _wt = 0.0
-        _n = 0
-        _t_relay0 = _time.time()
+        write_seconds = 0.0
+        chunks = 0
+        started = time.monotonic()
         for chunk in resp_body:
             if chunk:
-                _tw = _time.time()
+                before_write = time.monotonic()
                 shim.write_frame(EGRESS_RESPONSE_DATA, stream_id, chunk)
-                _wt += _time.time() - _tw
-                _n += 1
+                write_seconds += time.monotonic() - before_write
+                chunks += 1
         shim.write_frame(EGRESS_RESPONSE_END, stream_id, b'')
-        _relay = _time.time() - _t_relay0
-        try:
-            with open('C:/Temp/auditfix/relay_timing.log', 'a', encoding='utf-8') as rf:
-                rf.write('%.2f relay=%.1fs write_frame=%.1fs chunks=%d url=%s\n' % (_time.time(), _relay, _wt, _n, url[-40:]))
-        except Exception:
-            pass
-        self.capture.event('egress_response', url=url, status=status)
+        self.capture.event('egress_response', url=url, status=status, chunks=chunks,
+                           relay_seconds=time.monotonic() - started, write_seconds=write_seconds)
 
     def _passthrough(self, method, url, headers, body):
         req = urllib.request.Request(url, data=body if body else None, method=method)
@@ -396,10 +394,10 @@ class ShimSession:
     def __init__(self, runtime_dir: str, workspace: str, capture: Capture,
                  gateway_base_url: str, mcp_url: str, broker: HarnessBroker,
                  model_alias: str = 'auto', include_docs_mcp: bool = True,
-                 build_prompt: str | None = None):
+                 build_prompt: str | None = None, *, persistent_sqlite: bool = False):
         self.capture = capture
         self.broker = broker
-        self.shim = ShimProcess(runtime_dir, workspace, capture)
+        self.shim = ShimProcess(runtime_dir, workspace, capture, persistent_sqlite=persistent_sqlite)
         effective_prompt = build_prompt or default_production_instructions()
         instr_path = None
         if effective_prompt:
@@ -477,7 +475,7 @@ class ShimSession:
                 return
             self._dispatch(frame)
 
-    def api_request(self, method: str, path: str, body: dict | None = None,
+    def api_request(self, method: str, path: str, body: dict | bytes | None = None,
                     headers: dict | None = None, timeout: float = 60.0) -> tuple[int, dict, bytes]:
         stream_id = self._next_stream
         self._next_stream += 1
@@ -487,7 +485,8 @@ class ShimSession:
             'headers': dict(headers or {}),
         }
         if body is not None:
-            payload['bodyBase64'] = base64.b64encode(json.dumps(body).encode()).decode()
+            raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+            payload['bodyBase64'] = base64.b64encode(raw).decode()
         self.shim.write_frame(REQUEST, stream_id, json.dumps(payload).encode())
         deadline = time.time() + timeout
         while time.time() < deadline:

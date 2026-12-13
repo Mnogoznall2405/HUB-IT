@@ -22,6 +22,8 @@ $outputRoot = if ($PreviewOutputRoot) {
     Join-Path $repoRoot "WEB-itinvent\frontend\public\opencode-gui"
 }
 $manifestPath = Join-Path $guiRoot "artifact-manifest.json"
+. (Join-Path $guiRoot 'gui-integrity.ps1')
+$manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
 $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
 
 function Get-Sha256Hex([string]$Path) {
@@ -103,6 +105,7 @@ foreach ($patchInfo in $manifest.patches) {
 
 $overlay = Join-Path $guiRoot ($manifest.packageOverlay -replace '/', '\')
 if (-not (Test-Path $overlay -PathType Container)) { throw "Missing package overlay: $overlay" }
+$overlayHash = Get-OpenCodeGuiTreeHash $overlay
 Copy-Item (Join-Path $overlay "*") $workspace -Recurse -Force
 
 foreach ($relative in @($manifest.build.htmlEntry, $manifest.build.appEntry, $manifest.build.viteConfig)) {
@@ -174,7 +177,10 @@ $webConfig = @'
 $webConfig | Set-Content (Join-Path $outputRoot "web.config") -Encoding UTF8
 
 $provenance = [ordered]@{
-    schemaVersion = 1
+    schemaVersion = 2
+    manifestSha256 = $manifestHash
+    overlaySha256 = $overlayHash
+    outputSha256 = Get-OpenCodeGuiTreeHash $outputRoot
     generatedUtc = [DateTime]::UtcNow.ToString("o")
     upstreamCommit = $head
     bunVersion = $bunVersion
@@ -185,7 +191,8 @@ $provenance = [ordered]@{
     serviceWorker = $false
     mockBackend = $false
 }
-$provenance | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $artifactRoot "provenance.json") -Encoding UTF8
+$receipt = if ($PreviewOutputRoot) { "$(Split-Path $runRoot -Leaf)-provenance.json" } else { 'provenance.json' }
+$provenance | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $artifactRoot $receipt) -Encoding UTF8
 
 # The upstream/node_modules workspace is a multi-GB throwaway build input. Keep it
 # only for explicit diagnostics; successful reproducible builds must not accumulate

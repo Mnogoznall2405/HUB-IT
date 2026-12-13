@@ -1,8 +1,11 @@
 """Tests for Main API / Chat API process split (runtime roles)."""
 from __future__ import annotations
 
+import json
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -45,16 +48,17 @@ def test_main_app_skips_chat_router_when_api_role(monkeypatch):
 
 
 def test_chat_main_module_exports_app(monkeypatch):
+    from backend.config import config
+
     monkeypatch.setenv("HUBIT_RUNTIME_ROLE", "chat")
-    monkeypatch.setenv("CHAT_ENABLED", os.getenv("CHAT_ENABLED", "1"))
-    try:
-        from backend import chat_main
-    except Exception as exc:
-        pytest.skip(f"chat_main import skipped: {exc}")
+    monkeypatch.setattr(config.chat, "enabled", True)
+    from backend import chat_main
+
     assert hasattr(chat_main, "app")
     paths = {getattr(r, "path", None) for r in chat_main.app.routes}
     assert "/health" in paths
     assert "/health/pools" in paths
+    assert "/api/v1/chat/ai/actions/pending" in paths
     has_ws = any(getattr(r, "path", None) in {"/ws", "/api/v1/chat/ws"} for r in chat_main.app.routes)
     has_ws_route = any("WebSocket" in type(r).__name__ for r in chat_main.app.routes)
     assert has_ws or has_ws_route
@@ -151,37 +155,28 @@ def test_enable_postgres_dual_node_is_validate_by_default_and_has_rollback():
 
 def test_chat_scale_pool_capacity_matches_cluster_budget():
     root = Path(__file__).resolve().parents[1]
-    source = (root / "scripts" / "pm2" / "ecosystem.chat.scale.config.js").read_text(
-        encoding="utf-8"
+    # Load the composed values from db-pools.js without starting PM2 or any app.
+    result = subprocess.run(
+        ["node", "-e", """
+            const { apps } = require('./scripts/pm2/ecosystem.chat.scale.config.js');
+            const nodes = apps.filter(app => app.env.HUBIT_RUNTIME_ROLE === 'chat');
+            console.log(JSON.stringify(nodes.map(({env}) => ({
+                count: +env.CHAT_PROCESS_COUNT, budget: +env.CHAT_DB_CONNECTION_BUDGET,
+                read: +env.CHAT_DB_READ_POOL_SIZE + +env.CHAT_DB_READ_MAX_OVERFLOW,
+                write: +env.CHAT_DB_WRITE_POOL_SIZE + +env.CHAT_DB_WRITE_MAX_OVERFLOW,
+                dedicated: +env.CHAT_POSTGRES_REALTIME_DEDICATED_CONNECTIONS,
+            }))));
+        """],
+        cwd=root, env={**os.environ, "PM2_PYTHON": sys.executable},
+        check=True, capture_output=True, text=True, timeout=15,
     )
-
-    def _env_int(name: str) -> int:
-        match = re.search(rf"\b{re.escape(name)}:\s*'(\d+)'", source)
-        assert match is not None, f"missing {name}"
-        return int(match.group(1))
-
-    write_capacity = _env_int("CHAT_DB_WRITE_POOL_SIZE") + _env_int(
-        "CHAT_DB_WRITE_MAX_OVERFLOW"
-    )
-    read_capacity = _env_int("CHAT_DB_READ_POOL_SIZE") + _env_int(
-        "CHAT_DB_READ_MAX_OVERFLOW"
-    )
-    process_count = _env_int("CHAT_PROCESS_COUNT")
-    cluster_budget = _env_int("CHAT_DB_CONNECTION_BUDGET")
-
-    # Each node also owns dedicated PostgreSQL publisher, LISTEN and presence
-    # connections outside the SQLAlchemy data pools.
-    realtime_connections_per_node = _env_int(
-        "CHAT_POSTGRES_REALTIME_DEDICATED_CONNECTIONS"
-    )
-    effective_cluster_capacity = process_count * (
-        write_capacity + read_capacity + realtime_connections_per_node
-    )
-
-    assert write_capacity + read_capacity <= 14
-    assert process_count == 2
-    assert cluster_budget <= 32
-    assert effective_cluster_capacity == cluster_budget
+    nodes = json.loads(result.stdout)
+    assert len(nodes) == 2
+    capacity = sum(node["write"] + node["read"] + node["dedicated"] for node in nodes)
+    for node in nodes:
+        assert node["write"] + node["read"] <= 14
+        assert node["count"] == len(nodes)
+        assert node["budget"] == capacity <= 32
 
 
 def test_postgres_scale_restart_is_rolling_and_cannot_activate_cluster():

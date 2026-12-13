@@ -354,7 +354,11 @@ public partial class ChatView : UserControl
             _scrollFractions[id] = scroller.VerticalOffset / scroller.ScrollableHeight;
         }
 
-        if (e.VerticalChange < 0 && e.ExtentHeightChange == 0 && e.ViewportHeightChange == 0)
+        // Virtualized rows can change the estimated extent during a real scroll.
+        // Ignore offset clamping from a shorter list, not the user's extra movement.
+        if (e.VerticalChange < Math.Min(0, e.ExtentHeightChange)
+            && e.ViewportHeightChange == 0
+            && scroller.VerticalOffset < scroller.ScrollableHeight)
         {
             QueueOlderHistory(scroller);
         }

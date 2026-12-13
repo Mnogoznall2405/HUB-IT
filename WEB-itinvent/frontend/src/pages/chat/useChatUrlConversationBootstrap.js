@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { isAiConversation } from '../../components/chat/chatFolderUtils';
 
 import {
   conversationExistsInList,
@@ -211,7 +212,7 @@ export default function useChatUrlConversationBootstrap({
 
       if (restoredConversationId) {
         if (restoredExists) {
-          if (getTaskConversationTaskId(restoredConversation)) {
+          if (getTaskConversationTaskId(restoredConversation) || isAiConversation(restoredConversation)) {
             clearStoredConversationState({ conversationId: restoredConversationId });
             invalidConversationRef.current = '';
             applyingRequestedConversationRef.current = '';

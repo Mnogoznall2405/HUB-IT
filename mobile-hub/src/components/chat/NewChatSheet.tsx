@@ -7,30 +7,20 @@ import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { ScreenSheet } from './ScreenSheet';
 import { type SheetCloseReason, useSheetDeviceLog } from './sheetDeviceLog';
 
-type AiBot = { id: string; name: string };
-
 export function NewChatSheet({
   visible,
   users,
-  bots,
-  variant = 'chats',
   onClose,
   onDirect,
   onSearchUsers,
   onGroup,
-  onBot,
-  onGeneralAi,
 }: {
   visible: boolean;
   users: ChatUserSummary[];
-  bots: AiBot[];
-  variant?: 'chats' | 'ai';
   onClose: () => void;
   onDirect: (userId: number) => void | Promise<void>;
   onSearchUsers?: (query: string) => Promise<ChatUserSummary[]>;
   onGroup: (title: string, memberIds: number[]) => void | Promise<void>;
-  onBot: (botId: string) => void | Promise<void>;
-  onGeneralAi?: () => void | Promise<void>;
 }) {
   const { chatTokens, styles } = useChatStyles(createStyles);
   const [mode, setMode] = useState<'direct' | 'group'>('direct');
@@ -57,7 +47,7 @@ export function NewChatSheet({
 
   useEffect(() => {
     const normalizedQuery = query.trim();
-    if (!visible || variant !== 'chats' || !normalizedQuery || !onSearchUsers) {
+    if (!visible || !normalizedQuery || !onSearchUsers) {
       setRemoteUsers(null);
       setSearchingUsers(false);
       setUserSearchError('');
@@ -86,7 +76,7 @@ export function NewChatSheet({
       active = false;
       clearTimeout(timer);
     };
-  }, [onSearchUsers, query, variant, visible]);
+  }, [onSearchUsers, query, visible]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -140,49 +130,7 @@ export function NewChatSheet({
       sheetStyle={styles.card}
     >
         <View accessibilityViewIsModal>
-          <Text style={styles.title}>{variant === 'ai' ? 'Новый AI-чат' : 'Новый диалог'}</Text>
-          {variant === 'ai' ? (
-            <>
-              <Text style={styles.aiHint}>
-                Выберите помощника. Для каждого нового чата создаётся отдельная история.
-              </Text>
-              <ScrollView style={styles.list}>
-                {onGeneralAi ? (
-                  <Pressable
-                    disabled={busy}
-                    onPress={() => { void runCreate(onGeneralAi); }}
-                    style={[styles.userRow, busy && styles.disabled]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Открыть HUB Ассистент"
-                    accessibilityState={{ disabled: busy }}
-                  >
-                    <Text style={styles.userName}>HUB Ассистент</Text>
-                    <Text style={styles.userMeta}>Общение, база знаний, файлы и документы</Text>
-                  </Pressable>
-                ) : null}
-                {bots.map((bot) => (
-                  <Pressable
-                    key={bot.id}
-                    disabled={busy}
-                    onPress={() => { void runCreate(() => onBot(bot.id)); }}
-                    style={[styles.userRow, busy && styles.disabled]}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Открыть диалог с ботом ${bot.name}`}
-                    accessibilityState={{ disabled: busy }}
-                  >
-                    <Text style={styles.userName}>{bot.name}</Text>
-                    <Text style={styles.userMeta}>Корпоративный помощник HUB</Text>
-                  </Pressable>
-                ))}
-                {!bots.length ? (
-                  <Text style={styles.empty}>Корпоративные помощники пока недоступны.</Text>
-                ) : null}
-              </ScrollView>
-              {busy ? <Text accessibilityLiveRegion="polite" style={styles.busy}>Открываем диалог…</Text> : null}
-              <Button disabled={busy} onPress={() => closeBy('button')}>Закрыть</Button>
-            </>
-          ) : (
-            <>
+          <Text style={styles.title}>Новый диалог</Text>
           <View style={styles.modeRow}>
             {(['direct', 'group'] as const).map((m) => (
               <Pressable
@@ -280,8 +228,6 @@ export function NewChatSheet({
             <Text accessibilityLiveRegion="polite" style={styles.busy}>Создаём диалог…</Text>
           ) : null}
           <Button disabled={busy} onPress={() => closeBy('button')}>Закрыть</Button>
-            </>
-          )}
         </View>
     </ScreenSheet>
   );
@@ -293,7 +239,6 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     maxHeight: '88%',
   },
   title: { fontSize: 20, fontWeight: '700', color: chatTokens.textPrimary, marginBottom: 12 },
-  aiHint: { color: chatTokens.textSecondary, fontSize: 14, lineHeight: 20, marginBottom: 10 },
   modeRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
   modeBtn: {
     flex: 1,

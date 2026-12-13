@@ -9,6 +9,7 @@ import useChatThreadController from './useChatThreadController';
 vi.mock('../../api/client', () => ({
   chatAPI: {
     getThreadBootstrap: vi.fn(),
+    hydrateThreadMessages: vi.fn(),
     getMessages: vi.fn(),
   },
 }));
@@ -29,6 +30,7 @@ vi.mock('../../lib/swrCache', () => ({
 
 function Harness({
   onReady,
+  linkedCardId,
   initialThreadCache = null,
   initialConversationId = 'conv-1',
   activeConversationId = 'conv-1',
@@ -63,6 +65,7 @@ function Harness({
 
   const controller = useChatThreadController({
     activeConversationId,
+    linkedCardId,
     activeConversationIdRef,
     autoScrollMetaRef,
     autoScrollRef,
@@ -102,6 +105,7 @@ function Harness({
 describe('useChatThreadController', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    chatAPI.hydrateThreadMessages.mockResolvedValue({ items: [] });
     peekSWRCache.mockReturnValue(null);
     getOrFetchSWR.mockResolvedValue({
       data: {
@@ -122,6 +126,34 @@ describe('useChatThreadController', () => {
       has_more: false,
       has_newer: false,
     });
+  });
+
+  it('isolates linked approvals from incremental polling, late responses and stale retries', async () => {
+    let api;
+    const show = (linkedCardId) => React.createElement(Harness, {
+      linkedCardId, onReady: (value) => { api = value; },
+    });
+    const response = (message_id) => ({
+      items: [{ message_id, action_card: { id: `action-${message_id}`, message_id, conversation_id: 'conv-1' } }],
+    });
+    let finish;
+    chatAPI.hydrateThreadMessages.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(response('second'));
+    const { rerender } = render(show('first'));
+    let first;
+    act(() => { first = api.loadThreadBootstrap('conv-1'); });
+    rerender(show('second'));
+    await act(async () => { await api.loadThreadBootstrap('conv-1'); });
+    await act(async () => {
+      finish(response('first'));
+      await first;
+      await api.loadMessages('conv-1', { silent: true, afterMessageId: 'second' });
+      await api.loadMessages('conv-1', { silent: true, force: true });
+    });
+    expect(chatAPI.getMessages).not.toHaveBeenCalled();
+    expect(chatAPI.hydrateThreadMessages).toHaveBeenCalledTimes(2);
+    expect(api.messages.map((m) => m.action_card.id)).toEqual(['action-second']);
+    expect(api.olderHistoryExhaustedRef.current.has('conv-1')).toBe(false);
   });
 
   it('hydrates initial thread cache into messages state', async () => {

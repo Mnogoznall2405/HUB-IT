@@ -54,7 +54,7 @@ class SelfIdentity:
         return self.owner_no is not None
 
 
-def resolve_self_identity(context: Any) -> SelfIdentity:
+def resolve_self_identity(context: Any, *, lookup_owner: bool = True) -> SelfIdentity:
     from backend.services.user_service import user_service
 
     user_id = int(getattr(context, "user_id", 0) or 0)
@@ -81,7 +81,7 @@ def resolve_self_identity(context: Any) -> SelfIdentity:
 
     owner_no: Optional[int] = None
     owner_match = OWNER_MATCH_NONE
-    if database_id and (emails or full_name):
+    if lookup_owner and database_id and (emails or full_name):
         try:
             owner_no, owner_match = _match_owner(emails=emails, full_name=full_name, database_id=database_id)
         except Exception as exc:

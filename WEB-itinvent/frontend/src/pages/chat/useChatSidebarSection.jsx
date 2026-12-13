@@ -23,8 +23,6 @@ export default function useChatSidebarSection(ctx) {
     openingPeerId,
     handleOpenPeer,
     activeConversationId,
-    workspace,
-    onWorkspaceChange,
     openConversation,
     prefetchThreadBootstrap,
     conversationsLoading,
@@ -46,16 +44,6 @@ export default function useChatSidebarSection(ctx) {
     requestDeleteConversation,
     requestLeaveConversation,
     conversationActionPendingId,
-    aiSidebarRows,
-    aiBots,
-    aiBotsLoading,
-    aiBotsError,
-    canUseAiChat,
-    handleOpenAiBot,
-    handleCreateAiBotConversation,
-    handleCreateAiConversation,
-    renameAiConversation,
-    openingAiBotId,
     skipRowEnterAnimation,
   } = sidebar;
 
@@ -99,8 +87,6 @@ export default function useChatSidebarSection(ctx) {
         openingPeerId={openingPeerId}
         onOpenPeer={handleOpenPeer}
         activeConversationId={activeConversationId}
-        workspace={workspace}
-        onWorkspaceChange={onWorkspaceChange}
         onOpenConversation={openConversation}
         onPrefetchConversation={prefetchThreadBootstrap}
         conversationsLoading={conversationsLoading}
@@ -122,30 +108,13 @@ export default function useChatSidebarSection(ctx) {
         onRequestDeleteConversation={requestDeleteConversation}
         onRequestLeaveConversation={requestLeaveConversation}
         conversationActionPendingId={conversationActionPendingId}
-        aiBots={aiSidebarRows}
-        aiAgents={aiBots}
-        aiBotsLoading={aiBotsLoading}
-        aiBotsError={aiBotsError}
-        showAiSection={canUseAiChat}
-        onOpenAiBot={handleOpenAiBot}
-        onCreateAiBotConversation={handleCreateAiBotConversation}
-        onCreateAiConversation={handleCreateAiConversation}
-        onRenameAiConversation={renameAiConversation}
-        openingAiBotId={openingAiBotId}
         skipRowEnterAnimation={skipRowEnterAnimation}
-        // Д2: плавающая кнопка «новый чат» внизу колонки — существующие потоки
-        // (групповой диалог в «Чаты», выбор помощника в «ИИ»).
         composeFab={{}}
         supportEntry={supportEntry}
       />
     ),
     [
       supportEntry,
-      aiBotsError,
-      aiBotsLoading,
-      aiBots,
-      aiSidebarRows,
-      canUseAiChat,
       conversationActionPendingId,
       conversationFilter,
       conversationFilterCounts,
@@ -155,10 +124,6 @@ export default function useChatSidebarSection(ctx) {
       draftsByConversation,
       filteredConversations,
       handleActiveFolderChange,
-      handleOpenAiBot,
-      handleCreateAiBotConversation,
-      handleCreateAiConversation,
-      renameAiConversation,
       handleOpenArchiveFolder,
       handleOpenFolderManager,
       handleOpenPeer,
@@ -167,7 +132,6 @@ export default function useChatSidebarSection(ctx) {
       isMobile,
       isPhone,
       mobileMotionDisabled,
-      openingAiBotId,
       openingPeerId,
       openConversation,
       skipRowEnterAnimation,
@@ -191,8 +155,6 @@ export default function useChatSidebarSection(ctx) {
       updateConversationSettings,
       user,
       activeConversationId,
-      workspace,
-      onWorkspaceChange,
     ],
   );
 }

@@ -221,14 +221,14 @@ public sealed class HubDocumentTools
         return _service.ReadEmailAsync(path, cancellationToken);
     }
 
-    [McpServerTool(Name = "create_eml", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new standards-based MIME EML artifact below output/ with correct Unicode headers/body, optional HTML/text alternatives and validated allowed document attachments. Optionally read an existing EML as a formatting sample and replace {{placeholder}} values. This tool never sends mail and never creates server drafts. " + ArtifactCompletionContract)]
+    [McpServerTool(Name = "create_eml", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Only for a requested local MIME .eml file below output/, not for sending mail or preparing a HUB draft. Prefer textBody alone. Supports Unicode, validated document attachments and {{placeholder}} replacement in a passive EML template. " + ArtifactCompletionContract)]
     public Task<CreateArtifactResult> CreateEmail(
         [Description("New workspace-relative output path below output/, for example 'output/letter.eml'.")] string path,
         [Description("Email subject. When using a template, pass the final subject or repeat the template subject.")] string subject,
         [Description("Sender email address or display-name address.")] string from,
         [Description("Recipient email addresses.")] IReadOnlyList<string> to,
         [Description("Optional plain-text body. If omitted with templatePath, the template text body is used.")] string? textBody = null,
-        [Description("Optional HTML body. If omitted with templatePath, the template HTML body is used.")] string? htmlBody = null,
+        [Description("Omit by default. Only passive HTML fragments such as <p> or <table> without attributes, CSS, entities, images or links. Use literal Unicode. If omitted with templatePath, the template HTML body is used.")] string? htmlBody = null,
         [Description("Optional CC recipient email addresses.")] IReadOnlyList<string>? cc = null,
         [Description("Optional workspace-relative validated attachments: DOCX/XLSX/PPTX/PDF/TXT/CSV/TSV only, maximum 10 files and 16 MiB total.")] IReadOnlyList<string>? attachmentPaths = null,
         [Description("Optional workspace-relative EML template/sample path. It is only read.")] string? templatePath = null,

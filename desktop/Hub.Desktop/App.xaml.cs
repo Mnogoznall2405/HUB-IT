@@ -95,7 +95,11 @@ public partial class App : Application
             var elevationKnown = ProcessElevation.TryGetIsElevated(
                 out var isElevated,
                 out var elevationError);
-            if (!elevationKnown)
+            if (DesktopPerfBench.IsEnabled)
+            {
+                DesktopPerfBench.MarkOnce("notifications_register_skipped");
+            }
+            else if (!elevationKnown)
             {
                 DesktopLog.Warning(
                     $"Process elevation could not be determined; error={elevationError}. " +
@@ -238,7 +242,9 @@ public partial class App : Application
                 Dispatcher.BeginInvoke(() => HandleLaunchRequest(window, eventArgs.Request));
             _singleInstance.StartListening();
 
-            new DesktopShellIntegrationService().EnsureIntegration(executablePath);
+            // A disposable QA client must not take over the installed client's shell shortcuts.
+            if (!DesktopPerfBench.IsEnabled)
+                new DesktopShellIntegrationService().EnsureIntegration(executablePath);
 
             // Only show window if not starting in background (autostart with hidden tray)
             if (!startInBackground && !launchRequest.OpenNativeHub)

@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react';
 
 import { chatAPI } from '../../api/client';
+import { visibleChatPeople } from '../../components/chat/chatFolderUtils';
 import {
   buildMentionCandidates,
   mergeActiveConversation,
@@ -46,7 +47,7 @@ export default function useChatActiveConversation({
     const normalizedQuery = String(query || '').trim().replace(/^@+/, '');
     if (!normalizedQuery) return [];
     const response = await chatAPI.getUsers({ q: normalizedQuery, limit: 8 });
-    return Array.isArray(response?.items) ? response.items : [];
+    return visibleChatPeople(response?.items);
   }, []);
 
   return {

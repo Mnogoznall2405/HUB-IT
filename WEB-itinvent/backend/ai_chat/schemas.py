@@ -2,7 +2,53 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+
+from backend.ai_chat.desktop_scope import OPENCODE_SESSION
+
+
+class PendingActionLink(BaseModel):
+    id: str
+    conversation_id: str
+    message_id: str
+    action_type: str
+    title: str
+    created_at: str
+    expires_at: str
+
+
+class PendingActionPage(BaseModel):
+    items: list[PendingActionLink]
+    next_cursor: str | None = None
+
+
+class DesktopMailDraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    binding_id: str = Field(min_length=1, max_length=64)
+    opencode_session_id: str | None = Field(default=None, pattern=OPENCODE_SESSION)
+    kind: Literal["reply", "forward"]
+    mailbox_id: str = Field(min_length=1, max_length=128)
+    message_id: str = Field(min_length=1, max_length=2048)
+    body: str = Field(default="", max_length=12000)
+    recipient: EmailStr | None = None
+    include_attachments: bool = False
+
+    @field_validator("recipient", mode="before")
+    @classmethod
+    def _plain_address(cls, value):
+        if isinstance(value, str) and any(char in value for char in "<>\r\n"):
+            raise ValueError("expected a single plain email address")
+        return value
+
+    @model_validator(mode="after")
+    def _check_destination(self):
+        if self.kind == "reply":
+            if not self.body or self.model_fields_set.intersection({"recipient", "include_attachments"}):
+                raise ValueError("Replies require text and derive their recipient from the original message")
+        elif not self.recipient:
+            raise ValueError("A forward needs one recipient")
+        return self
 
 
 class AiBotSummaryResponse(BaseModel):
@@ -174,3 +220,44 @@ class AiMemoryListResponse(BaseModel):
     enabled: bool = True
     items: list[AiMemoryItemResponse] = Field(default_factory=list)
     limits: dict[str, int] = Field(default_factory=lambda: {"max_facts": 20, "max_tokens": 4000})
+
+class SavedDocumentPinRequest(BaseModel):
+    """Shared pinned-file identity for the portal-only saved-document draft flows.
+
+    The client pins only the file identity and the digest it verified; the server
+    re-reads metadata and bytes under the owner. No filename, path or owner fields
+    are ever accepted here.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    file_id: str = Field(..., min_length=1, max_length=64)
+    sha256: str = Field(..., pattern=r"^[0-9A-Fa-f]{64}$")
+
+
+class SavedDocumentMailDraftRequest(SavedDocumentPinRequest):
+    """Portal-only draft of a mail carrying a verified saved-document copy."""
+
+    to: EmailStr
+    subject: str = Field(..., min_length=1, max_length=500)
+    body: str = Field(..., min_length=1, max_length=12000)
+
+    @field_validator("to", mode="before")
+    @classmethod
+    def _reject_composite_address(cls, value):
+        # Defense in depth: a display-name/composite address must never pass even if
+        # the email validator accepted one — the recipient is exactly one mailbox.
+        if isinstance(value, str) and ("<" in value or ">" in value):
+            raise ValueError("expected a plain email address without a display name")
+        return value
+
+
+class SavedDocumentChatDraftRequest(SavedDocumentPinRequest):
+    """Portal-only draft of a Hub chat message carrying a verified saved-document copy.
+
+    The target is one exact conversation id picked server-side-validated in the
+    portal; legacy name/fuzzy selectors are not part of this flow.
+    """
+
+    conversation_id: str = Field(..., min_length=1, max_length=64)
+    text: str = Field(..., min_length=1, max_length=4000)

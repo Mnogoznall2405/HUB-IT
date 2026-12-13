@@ -85,6 +85,7 @@ import {
   sortByName,
 } from './chatHelpers';
 import { isChatDocumentPreviewableAttachment } from './chatAttachmentPreview';
+import { visibleChatPeople } from './chatFolderUtils';
 
 // Вспомогательная функция для получения расширения файла
 const getFileExtension = (fileName) => {
@@ -2001,7 +2002,7 @@ export default function ChatContextPanel({
     try {
       const data = await chatAPI.getUsers({ q: query, limit: 200 });
       if (requestSeq !== addMembersRequestSeqRef.current) return;
-      setAddMembersUsers(sortByName(Array.isArray(data?.items) ? data.items : []));
+      setAddMembersUsers(sortByName(visibleChatPeople(data?.items)));
     } catch {
       if (requestSeq === addMembersRequestSeqRef.current) setAddMembersUsers([]);
     } finally {

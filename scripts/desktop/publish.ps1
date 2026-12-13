@@ -10,11 +10,17 @@ param(
 
     [switch]$SkipOpenCodeRuntime,
 
-    [switch]$NoRestore
+    [switch]$NoRestore,
+
+    [switch]$OnDemandAgent
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($OnDemandAgent -and $SkipOpenCodeRuntime) {
+    throw 'OnDemandAgent requires a validated runtime and cannot be combined with SkipOpenCodeRuntime.'
+}
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $projectPath = Join-Path $repoRoot 'desktop\Hub.Desktop\Hub.Desktop.csproj'
@@ -265,13 +271,88 @@ function Test-OpenCodeRuntimeTree(
     return $manifest
 }
 
-function Copy-OpenCodeRuntimeToPublish {
+function New-OpenCodeRuntimePackage([string]$Component, [object[]]$Files) {
+    if ($Files.Count -eq 0) { throw "OpenCode manifest has no files for the $Component package." }
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $fileName = "HUB-$Component-$openCodeKitId-$runtimeIdentifier.zip"
+    $destination = Join-Path $packageDirectory $fileName
+    $temporary = "$destination.$([guid]::NewGuid().ToString('N')).partial"
+    Assert-PackageChildPath $destination
+    Assert-PackageChildPath $temporary
+    New-Item -ItemType Directory -Path $packageDirectory -Force | Out-Null
+
+    # Both ZIPs are relative to the runtime root, including the ocr/ prefix.
+    try {
+        $zip = [IO.Compression.ZipFile]::Open($temporary, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($file in $Files) {
+                $name = Get-NormalizedOpenCodeRelativePath $file.path
+                if ([IO.Path]::GetExtension($name) -in @('.pdb', '.pfx', '.p12', '.key', '.pem', '.partial', '.tmp')) {
+                    throw "Forbidden file in $Component package: $name"
+                }
+                $entry = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+                # Keep the package hash independent of local file timestamps.
+                $entry.LastWriteTime = [DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+                $source = [IO.File]::OpenRead((Join-Path $openCodeRuntimeSource $name))
+                try {
+                    $target = $entry.Open()
+                    try { $source.CopyTo($target) } finally { $target.Dispose() }
+                } finally { $source.Dispose() }
+            }
+        } finally { $zip.Dispose() }
+
+        # Verify the actual compressed payload, including changes since source validation.
+        $zip = [IO.Compression.ZipFile]::OpenRead($temporary)
+        try {
+            if ($zip.Entries.Count -ne $Files.Count) { throw "$Component package entry count mismatch." }
+            foreach ($file in $Files) {
+                $name = Get-NormalizedOpenCodeRelativePath $file.path
+                $entry = $zip.GetEntry($name)
+                if ($null -eq $entry -or $entry.Length -ne [int64]$file.sizeBytes) {
+                    throw "Missing or incorrectly sized $Component package entry: $name"
+                }
+                $stream = $entry.Open()
+                try {
+                    $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+                } finally { $stream.Dispose() }
+                if ($hash -ne $file.sha256) { throw "$Component package SHA256 mismatch: $name" }
+            }
+        } finally { $zip.Dispose() }
+
+        $metadata = [ordered]@{
+            schemaVersion = 1
+            kitId = $openCodeKitId
+            fileName = $fileName
+            sizeBytes = (Get-Item -LiteralPath $temporary).Length
+            sha256 = (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        Move-Item -LiteralPath $temporary -Destination $destination -Force
+        "$($metadata.sha256)  $fileName" | Set-Content -LiteralPath "$destination.sha256" -Encoding ascii
+        [IO.File]::WriteAllText(
+            (Join-Path $publishDirectory "opencode\$($Component.ToLowerInvariant())-package.json"),
+            ($metadata | ConvertTo-Json),
+            [Text.UTF8Encoding]::new($false))
+    } finally {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+    }
+}
+
+function Copy-OpenCodePayloadToPublish {
     $openCodeTarget = Join-Path $publishDirectory 'opencode'
     $runtimeTarget = Join-Path $openCodeTarget 'runtime'
     $manifestTarget = Join-Path $openCodeTarget 'artifact-manifest.json'
 
-    New-Item -ItemType Directory -Path $runtimeTarget -Force | Out-Null
+    New-Item -ItemType Directory -Path $openCodeTarget -Force | Out-Null
     Copy-Item -LiteralPath $openCodeManifestSource -Destination $manifestTarget -Force
+    if ($OnDemandAgent) {
+        if (Test-Path -LiteralPath $runtimeTarget) {
+            throw 'On-demand Desktop payload must not contain opencode/runtime.'
+        }
+        return (Test-OpenCodeRuntimeTree -RuntimeRoot $openCodeRuntimeSource -ManifestPath $manifestTarget)
+    }
+
+    New-Item -ItemType Directory -Path $runtimeTarget -Force | Out-Null
     foreach ($child in Get-ChildItem -LiteralPath $openCodeRuntimeSource -Force) {
         Copy-Item -LiteralPath $child.FullName -Destination $runtimeTarget -Recurse -Force
     }
@@ -282,6 +363,8 @@ function Copy-OpenCodeRuntimeToPublish {
 $openCodeIncluded = -not $SkipOpenCodeRuntime
 $openCodeKitId = $null
 if ($openCodeIncluded) {
+    . (Join-Path $repoRoot 'desktop\opencode-gui\gui-integrity.ps1')
+    Assert-OpenCodeGuiBuild $repoRoot $openCodeGuiSource
     $sourceManifest = Test-OpenCodeRuntimeTree -RuntimeRoot $openCodeRuntimeSource -ManifestPath $openCodeManifestSource
     if (-not $sourceManifest.PSObject.Properties['kit'] -or
         -not $sourceManifest.kit -or -not $sourceManifest.kit.PSObject.Properties['kitId'] -or
@@ -385,7 +468,7 @@ if ($isDiagnostic) {
 }
 
 if ($openCodeIncluded) {
-    $publishedManifest = Copy-OpenCodeRuntimeToPublish
+    $publishedManifest = Copy-OpenCodePayloadToPublish
     # AssemblyMetadata stores UTF-8 serialized strings in the custom attribute blob.
     # Read the blob marker without loading a .NET 8 assembly into Windows PowerShell.
     $expectedKitAttribute = [string][char]1 + [char]0 + [char]13 + 'OpenCodeKitId' +
@@ -396,11 +479,18 @@ if ($openCodeIncluded) {
         -not $desktopMetadata.Contains($expectedKitAttribute)) {
         throw 'Published OpenCode manifest kit does not match the desktop publish input.'
     }
+    if ($OnDemandAgent) {
+        $agentFiles = @($publishedManifest.runtimeFiles | Where-Object { $_.path.Replace('\', '/') -notlike 'ocr/*' })
+        $ocrFiles = @($publishedManifest.runtimeFiles | Where-Object { $_.path.Replace('\', '/') -like 'ocr/*' })
+        New-OpenCodeRuntimePackage 'Agent' $agentFiles
+        New-OpenCodeRuntimePackage 'OCR' $ocrFiles
+    }
     $openCodeGuiTarget = Join-Path $publishDirectory 'opencode-public\opencode-gui'
     New-Item -ItemType Directory -Path $openCodeGuiTarget -Force | Out-Null
     foreach ($child in Get-ChildItem -LiteralPath $openCodeGuiSource -Force) {
         Copy-Item -LiteralPath $child.FullName -Destination $openCodeGuiTarget -Recurse -Force
     }
+    Assert-OpenCodeGuiBuild $repoRoot $openCodeGuiTarget
 }
 
 $requiredFiles = @(
@@ -419,12 +509,16 @@ if (-not $isDiagnostic) {
     )
 }
 if ($openCodeIncluded) {
-    $requiredFiles += @(
+    $openCodeFiles = @(
         'opencode\artifact-manifest.json',
-        'opencode\runtime\bun.exe',
-        'opencode\runtime\pipe-shim.js',
         'opencode-public\opencode-gui\index.html'
     )
+    if ($OnDemandAgent) {
+        $openCodeFiles += @('opencode\agent-package.json', 'opencode\ocr-package.json')
+    } else {
+        $openCodeFiles += @('opencode\runtime\bun.exe', 'opencode\runtime\pipe-shim.js')
+    }
+    $requiredFiles += $openCodeFiles
 }
 if ($isDiagnostic) {
     $requiredFiles += 'diagnostics\HUBIT.Assistant.Preflight.exe'
@@ -499,12 +593,12 @@ try {
         )
     }
     if ($openCodeIncluded) {
-        $requiredArchiveEntries += @(
-            "$packageName/opencode/artifact-manifest.json",
-            "$packageName/opencode/runtime/bun.exe",
-            "$packageName/opencode/runtime/pipe-shim.js",
-            "$packageName/opencode-public/opencode-gui/index.html"
-        )
+        foreach ($file in $openCodeFiles) {
+            $requiredArchiveEntries += "$packageName/$($file.Replace('\', '/'))"
+        }
+        if ($OnDemandAgent -and ($archiveEntries -like "$packageName/opencode/runtime/*")) {
+            throw 'On-demand Desktop archive must not contain opencode/runtime.'
+        }
     }
     if ($isDiagnostic) {
         $requiredArchiveEntries += "$packageName/diagnostics/HUBIT.Assistant.Preflight.exe"

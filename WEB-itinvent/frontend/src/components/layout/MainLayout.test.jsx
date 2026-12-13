@@ -1161,6 +1161,43 @@ describe('MainLayout hub Windows notifications', () => {
     expect(mockCreateChatSystemNotification).not.toHaveBeenCalled();
   });
 
+  it('silences only the visible web assistant conversation, never a stale URL or background chat', async () => {
+    visibilityState = 'visible';
+    mockLocation.pathname = '/ai-agent';
+    mockLocation.search = '?conversation=stale';
+    render(<MainLayout><div>Web assistant</div></MainLayout>);
+    const activate = (conversationId) => act(async () => {
+      window.dispatchEvent(new CustomEvent('chat-active-conversation-changed', { detail: { conversationId } }));
+    });
+    const answer = (conversationId, id) => act(async () => {
+      window.dispatchEvent(new CustomEvent('chat-ws-message-created', { detail: {
+        conversation_id: conversationId, payload: { id, body: 'Ответ', conversation_kind: 'ai' },
+      } }));
+    });
+    const push = (conversationId, id) => act(async () => {
+      window.dispatchEvent(new CustomEvent('itinvent:push-foreground-notification', { detail: {
+        channel: 'chat', data: { conversation_id: conversationId, message_id: id, conversation_kind: 'ai' },
+      } }));
+    });
+    await activate('current');
+    await answer('current', 'm1');
+    await push('current', 'm2');
+    expect(mockNotifyInfo).not.toHaveBeenCalled();
+    expect(mockPlayChatMessageSound).not.toHaveBeenCalled();
+    expect(mockCreateChatSystemNotification).not.toHaveBeenCalled();
+    await answer('other', 'm3');
+    await push('other', 'm4');
+    expect(mockNotifyInfo).toHaveBeenCalledTimes(2);
+    expect(mockPlayChatMessageSound).toHaveBeenCalledTimes(1);
+    visibilityState = 'hidden';
+    await answer('current', 'm5');
+    expect(mockCreateChatSystemNotification).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'm5' }));
+    visibilityState = 'visible';
+    await activate('');
+    await answer('stale', 'm6');
+    expect(mockNotifyInfo).toHaveBeenCalledTimes(3);
+  });
+
   it('suppresses browser and HUB Desktop notifications for a disabled chat category', async () => {
     visibilityState = 'visible';
     mockGetNotificationPreferences.mockResolvedValue({
@@ -2222,9 +2259,7 @@ describe('MainLayout hub Windows notifications', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/mail?folder=inbox&message=mail-1');
   });
 
-  it('fits the embedded OpenCode agent page below the header so its docked composer stays on screen', async () => {
-    // B-09: a viewport-tall /ai-agent page under the header spacer pushed the composer's send button below the
-    // fold, so a second prompt could be typed but never submitted.
+  it('gives OpenCode the full content height without the portal header or spacer', async () => {
     mockLocation.pathname = '/ai-agent';
     render(
       <MainLayout>
@@ -2238,6 +2273,9 @@ describe('MainLayout hub Windows notifications', () => {
     });
 
     expect(screen.getByTestId('main-layout-shell')).toHaveStyle({ height: '100dvh', overflow: 'hidden' });
+    expect(screen.queryByTestId('main-layout-app-bar')).toBeNull();
+    expect(screen.queryByTestId('main-layout-top-spacer')).toBeNull();
+    expect(screen.getByTestId('main-layout-sidebar-dashboard')).toBeInTheDocument();
     expect(screen.getByTestId('main-layout-content')).toHaveStyle({
       display: 'flex',
       flexDirection: 'column',

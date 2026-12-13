@@ -1,6 +1,41 @@
 import apiClient from './http';
 
 export const chatAiActionsAPI = {
+  searchDesktopTemplates: async (bindingId, q, signal) => {
+    const response = await apiClient.get('/chat/ai/desktop/templates', { params: { binding_id: bindingId, q }, signal });
+    return response.data.items;
+  },
+
+  readDesktopTemplate: async (bindingId, item, signal) => {
+    const { article_id, attachment_id, revision } = item;
+    const response = await apiClient.get('/chat/ai/desktop/template', {
+      params: { binding_id: bindingId, article_id, attachment_id, revision },
+      responseType: revision ? 'arraybuffer' : 'json', signal,
+    });
+    return response.data;
+  },
+
+  prepareDesktopMailDraft: async (payload, signal) => {
+    const response = await apiClient.post('/chat/ai/actions/desktop/mail-draft', payload, { signal });
+    return response.data;
+  },
+
+  listDesktopActions: async (bindingId, signal, preferredId, activeSessionId) => {
+    const params = { binding_id: bindingId, ...(preferredId ? { preferred_id: preferredId } : {}) };
+    if (activeSessionId !== undefined) params.opencode_session_id = activeSessionId;
+    const response = await apiClient.get('/chat/ai/actions/desktop', { params, signal });
+    if (activeSessionId !== undefined && response.headers?.['x-hub-action-scope'] !== 'opencode') throw new Error('Scoped Desktop actions unavailable');
+    return response.data;
+  },
+
+  listPendingAiActions: async ({ cursor, signal } = {}) => {
+    const response = await apiClient.get('/chat/ai/actions/pending', {
+      params: { limit: 20, ...(cursor ? { cursor } : {}) },
+      signal,
+    });
+    return response.data;
+  },
+
   getConversationAiStatus: async (conversationId) => {
     const response = await apiClient.get(`/chat/conversations/${encodeURIComponent(conversationId)}/ai-status`);
     return response.data;

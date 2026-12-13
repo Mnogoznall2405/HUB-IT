@@ -9,7 +9,7 @@ import { buildChatUiTokens } from './chatUiTokens';
 const theme = createTheme();
 const ui = buildChatUiTokens(theme);
 
-const renderHeader = (socketStatus) => (
+const renderHeader = (socketStatus, props = {}) => (
   <ThemeProvider theme={theme}>
     <ChatThreadHeader
       theme={theme}
@@ -22,6 +22,7 @@ const renderHeader = (socketStatus) => (
       onOpenInfo={vi.fn()}
       onOpenSearch={vi.fn()}
       onOpenMenu={vi.fn()}
+      {...props}
     />
   </ThemeProvider>
 );
@@ -64,49 +65,71 @@ describe('ChatThreadHeader connection label', () => {
   });
 });
 
-describe('AiAssistantSelect (Д7)', () => {
-  const renderAiHeader = (extra = {}) => render(
-    <ThemeProvider theme={theme}>
-      <ChatThreadHeader
-        theme={theme}
-        ui={ui}
-        isMobile={false}
-        compactMobile={false}
-        activeConversation={{ id: 'conv-ai-1', kind: 'ai', title: 'HUB Ассистент' }}
-        socketStatus="connected"
-        navigate={vi.fn()}
-        onOpenDrawer={vi.fn()}
-        onOpenInfo={vi.fn()}
-        onOpenSearch={vi.fn()}
-        onOpenMenu={vi.fn()}
-        {...extra}
-      />
-    </ThemeProvider>,
-  );
+describe('ChatThreadHeader actions', () => {
+  const assistant = { id: 'conv-ai-1', kind: 'ai', title: 'Старая беседа' };
 
-  it('renders the assistant selector only for AI conversations', () => {
-    render(renderHeader('connected'));
-    expect(screen.queryByTestId('chat-ai-assistant-select')).not.toBeInTheDocument();
+  it.each([false, true])('keeps the assistant title passive and search available (compact: %s)', (compactMobile) => {
+    const onBack = vi.fn();
+    const onOpenSearch = vi.fn();
+    const onOpenInfo = vi.fn();
+    render(renderHeader('connected', {
+      activeConversation: assistant,
+      isMobile: compactMobile,
+      compactMobile,
+      onBack,
+      onOpenSearch,
+      onOpenInfo,
+    }));
 
-    renderAiHeader();
-    expect(screen.getByTestId('chat-ai-assistant-select')).toBeInTheDocument();
+    expect(screen.queryByText(assistant.title)).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button')).toHaveLength(compactMobile ? 2 : 1);
+    fireEvent.click(screen.getByText('HUB Ассистент'));
+    expect(onOpenInfo).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Поиск по сообщениям' }));
+    expect(onOpenSearch).toHaveBeenCalledOnce();
+    if (compactMobile) {
+      fireEvent.click(screen.getByRole('button', { name: 'Назад к чатам' }));
+      expect(onBack).toHaveBeenCalledOnce();
+    }
   });
 
-  it('opens the assistant menu and offers a new chat action', async () => {
-    const { chatAPI } = await import('../../api/client');
-    const openConversation = vi.spyOn(chatAPI, 'openAiBotConversation').mockResolvedValue({ id: 'conv-ai-9' });
-    const listBots = vi.spyOn(chatAPI, 'listAiBots').mockResolvedValue({ items: [{ id: 'bot-2', title: 'Документы' }] });
-    const navigate = vi.fn();
-    try {
-      renderAiHeader({ navigate });
-      fireEvent.click(screen.getByTestId('chat-ai-assistant-select'));
-      await screen.findByText('Документы');
-      fireEvent.click(screen.getByText('Документы'));
-      await vi.waitFor(() => expect(openConversation).toHaveBeenCalledWith('bot-2'));
-      await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/chat?conversation=conv-ai-9'));
-    } finally {
-      openConversation.mockRestore();
-      listBots.mockRestore();
-    }
+  it('keeps the selection count without exposing assistant chat actions', () => {
+    render(renderHeader('connected', {
+      activeConversation: assistant,
+      selectionMode: true,
+      selectedMessageCount: 2,
+    }));
+    expect(screen.getByText('2')).toBeInTheDocument();
+    expect(screen.getByText('HUB Ассистент')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('lets mobile users copy selected assistant messages and leave selection mode', () => {
+    const onCopySelectedMessages = vi.fn();
+    const onClearMessageSelection = vi.fn();
+    render(renderHeader('connected', {
+      activeConversation: assistant,
+      isMobile: true,
+      compactMobile: true,
+      selectionMode: true,
+      selectedMessageCount: 2,
+      canCopySelectedMessages: true,
+      onCopySelectedMessages,
+      onClearMessageSelection,
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Копировать' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Отменить выделение' }));
+    expect(onCopySelectedMessages).toHaveBeenCalledOnce();
+    expect(onClearMessageSelection).toHaveBeenCalledOnce();
+  });
+
+  it('keeps direct chat info and actions accessible', () => {
+    const onOpenInfo = vi.fn();
+    const onOpenMenu = vi.fn();
+    render(renderHeader('connected', { onOpenInfo, onOpenMenu }));
+    fireEvent.click(screen.getByRole('button', { name: 'Информация о чате' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Действия чата' }));
+    expect(onOpenInfo).toHaveBeenCalledOnce();
+    expect(onOpenMenu).toHaveBeenCalledOnce();
   });
 });

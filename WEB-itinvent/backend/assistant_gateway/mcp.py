@@ -39,6 +39,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import threading
 import time
@@ -48,12 +49,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response, status
+from pydantic import ValidationError
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from backend.ai_chat.tool_permissions import filter_tools_for_user, user_can_use_tool
 from backend.ai_chat.untrusted_context import UNTRUSTED_TOOL_RESULT, UntrustedContextSerializer
-from backend.ai_chat.tools.base import AiToolValidationError
+from backend.ai_chat.desktop_scope import desktop_run_id, source_session
+from backend.ai_chat.draft_policy import MAIL_DRAFT
+from backend.ai_chat.tools.base import AiToolResult, AiToolValidationError
 from backend.ai_chat.tools.context import (
     TOOL_EFFECT_ACTION,
     TOOL_EFFECT_READ,
@@ -66,6 +70,7 @@ from backend.ai_chat.tools.registry import ai_tool_registry
 from backend.api.deps import ensure_admin_ip_allowed
 from backend.models.auth import User
 from backend.services.auth_runtime_store_service import auth_runtime_store_service
+from backend.services.authorization_service import PERM_CHAT_AI_USE, PERM_MAIL_ACCESS
 from backend.utils.rate_limit_guard import enforce_rate_limit
 from backend.utils.upload_limits import read_body_limited
 from starlette.requests import ClientDisconnect
@@ -74,7 +79,18 @@ from backend.utils.request_network import build_request_network_context
 # Importing the registry package registers the built-in tool set (side effect).
 from backend.ai_chat import tools as _registered_tools  # noqa: F401
 
-from .grants import AssistantGrantError, verify_assistant_grant
+from .grants import AssistantGrantError, assistant_session_generation, verify_assistant_grant
+from .mail_intent import (
+    MailIntentClaim,
+    MailIntentDenied,
+    MailIntentRequest,
+    claim_mail_intent,
+    finish_mail_intent,
+    issue_mail_intent,
+    mail_intent_enabled,
+    mail_intent_tool_entry,
+    replay_mail_intent,
+)
 from .router import _bearer_token, _load_user_for_grant, _unauthorized
 
 
@@ -128,7 +144,8 @@ MCP_INSTRUCTIONS = (
     "Use search/resolve tools before opening details: directory people and departments, "
     "Hub tasks and announcements, mail, chat conversations, personal files, knowledge base, "
     "voice meetings, IT-invent inventory/computers/MFU, 1C warehouse, network inventory and AD status. "
-    "Pass only identifiers returned by a previous search; never invent internal ids. "
+    "For read tools use exact identifiers explicitly provided by the employee or returned by search; "
+    "never invent internal ids. If search already gives the answer, skip details. "
     "Task status values: new, in_progress, review, done; use due_state 'overdue' for overdue tasks. "
     "List results may be paginated or bounded by the tool; when mcp_output.truncated is true, "
     "narrow the query or use a detail tool instead of repeatedly requesting broad lists. "
@@ -260,6 +277,72 @@ MCP_EXPOSED_TOOL_IDS: tuple[str, ...] = (
 # stays classified ACTION; anything else must remain pure read.
 MCP_MEMORY_WRITE_TOOL_IDS: frozenset[str] = frozenset({"memory.save", "memory.forget"})
 
+# --- ACT draft tools (phase 1 of the MCP ACT contract) -------------------------
+# The contract (MCP_ACT_CONTRACT.md) allows draft-only creation for non-communication
+# actions once the blockers are resolved: server-computed dedupe_key (blocker 3, done),
+# working status/location executors (blocker 4, done), and the portal-visible surface
+# service in ai_chat/act_surface.py (blocker 1, done here). Communication drafts stay
+# hard-excluded until a trusted intent channel exists (blocker 2): even an operator
+# explicitly listing them in MCP_ACT_DRAFT_TOOL_IDS cannot enable them, because the
+# exclusion is enforced in code rather than configuration.
+MCP_ACT_COMMUNICATION_TOOL_IDS: frozenset[str] = frozenset({
+    "office.action.mail_send_draft",
+    "office.action.mail_reply_draft",
+    "office.action.mail_forward_draft",
+    "chat.action.message_send_draft",
+})
+MCP_ACT_DEFAULT_DRAFT_TOOL_IDS: frozenset[str] = frozenset({
+    # Hub office task lifecycle drafts.
+    "office.action.task_create_draft",
+    "office.action.task_comment_draft",
+    "office.action.task_status_draft",
+    "office.action.task_update_draft",
+    # Helpdesk intake draft.
+    "helpdesk.request_draft",
+    # Confirmed IT Invent operations — the owner-approved core of the program.
+    "itinvent.action.transfer_draft",
+    "itinvent.action.status_change_draft",
+    "itinvent.action.location_change_draft",
+    "itinvent.action.consumable_consume_draft",
+    "itinvent.action.consumable_qty_draft",
+    "itinvent.action.cartridge_replacement_draft",
+    "itinvent.action.battery_replacement_draft",
+    "itinvent.action.component_replacement_draft",
+    "itinvent.action.pc_cleaning_draft",
+})
+
+
+def _act_draft_enabled(environ: Any = None) -> bool:
+    values = os.environ if environ is None else environ
+    return str(values.get("MCP_ACT_DRAFT_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _act_draft_tool_ids(environ: Any = None) -> frozenset[str]:
+    """Effective act-draft allowlist: env override or the curated default, minus
+    communication drafts unconditionally (blocker 2 is a code invariant, not a
+    configuration hint). Unknown/typo ids are dropped at exposure time because the
+    registry lookup fails closed."""
+    values = os.environ if environ is None else environ
+    raw = str(values.get("MCP_ACT_DRAFT_TOOL_IDS", "") or "").strip()
+    if raw:
+        configured = {item.strip() for item in raw.split(",") if item.strip()}
+    else:
+        configured = set(MCP_ACT_DEFAULT_DRAFT_TOOL_IDS)
+    return frozenset(configured & (MCP_ACT_DEFAULT_DRAFT_TOOL_IDS | {"ad.action.unlock_draft", "network.action.wol_draft"}) - MCP_ACT_COMMUNICATION_TOOL_IDS)
+
+
+def _act_draft_exposable(tool_id: str, *, environ: Any = None) -> bool:
+    """Whether a tools/call for this id may take the act-draft path right now."""
+    if not _act_draft_enabled(environ):
+        return False
+    if tool_id in MCP_ACT_COMMUNICATION_TOOL_IDS:
+        return False
+    if tool_id not in _act_draft_tool_ids(environ):
+        return False
+    # Pinned to ACTION exactly like the memory carve-out: if a future edit
+    # reclassifies the tool, the draft path fails closed instead of widening.
+    return tool_effect(tool_id) == TOOL_EFFECT_ACTION
+
 
 def _mcp_effect_exposable(tool_id: str) -> bool:
     """Whether the tool's effect classification allows MCP exposure.
@@ -353,9 +436,17 @@ def _user_payload(user: User) -> dict[str, Any]:
 
 
 def _exposed_tool_ids_for_user(user_payload: dict[str, Any]) -> list[str]:
-    """Starter allowlist ∩ user's portal permissions ∩ READ classification."""
+    """Starter allowlist ∩ user's portal permissions ∩ READ classification.
+
+    When MCP_ACT_DRAFT_ENABLED is on, non-communication act-draft tools join the
+    exposure through the same permission filter; classification is enforced by
+    ``_act_draft_exposable`` (ACTION-pinned, communication ids code-excluded).
+    """
     allowed = filter_tools_for_user(MCP_EXPOSED_TOOL_IDS, user_payload)
-    return [tool_id for tool_id in allowed if _mcp_effect_exposable(tool_id)]
+    exposed = [tool_id for tool_id in allowed if _mcp_effect_exposable(tool_id)]
+    act_allowed = filter_tools_for_user(sorted(_act_draft_tool_ids()), user_payload)
+    exposed.extend(tool_id for tool_id in act_allowed if tool_id not in exposed and _act_draft_exposable(tool_id))
+    return exposed
 
 
 def _build_tool_context(
@@ -718,9 +809,11 @@ _MCP_PARAMETER_DESCRIPTIONS = {
     "article_id": "Knowledge base article id returned by kb.articles.search.",
     "attachment_id": "Knowledge base attachment id returned by kb.articles.get.",
     "request_ref": "1C IT purchase request reference returned by warehouse.it_requests.search.",
-    "task_id": "Hub task id returned by office.tasks.search.",
+    "task_id": "Exact Hub task id supplied by the employee or returned by office.tasks.search. Do not search by title when the id is already known.",
+    "project_id": "Exact id from office.tasks.projects. When provided, omit project_query entirely.",
+    "project_query": "Project name for server lookup only if project_id is unknown. Never supply both.",
     "message_id": "Mail message id returned by office.mail.search.",
-    "base_filename": "Voice meeting base_filename returned by voice.meetings.search.",
+    "base_filename": "Exact meeting base_filename supplied by the employee or returned by voice.meetings.search.",
     "mac_address": "Computer MAC address returned by a computer search, preferred over hostname.",
     "hostname": "Exact computer network hostname returned by inventory data.",
     "file_id": "My files file id returned by me.files.search.",
@@ -730,7 +823,12 @@ _MCP_PARAMETER_DESCRIPTIONS = {
 
 def _strip_schema_titles(value: Any) -> Any:
     if isinstance(value, dict):
-        return {key: _strip_schema_titles(child) for key, child in value.items() if key != "title"}
+        # JSON Schema annotations are strings; properties.title is a field schema.
+        return {
+            key: _strip_schema_titles(child)
+            for key, child in value.items()
+            if key != "title" or not isinstance(child, str)
+        }
     if isinstance(value, list):
         return [_strip_schema_titles(child) for child in value]
     return value
@@ -753,9 +851,26 @@ def _enrich_mcp_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 _MCP_DESCRIPTION_OVERRIDES = {
+    "voice.meeting.get": (
+        "Open one meeting protocol by exact base_filename for its summary, topics, decisions, actions or reports. "
+        "When the recording filename is given, call directly. Otherwise use voice.meetings.search first."
+    ),
+    "templates.list": (
+        "List corporate templates visible to the employee with format and fill-support metadata. "
+        "For a catalog request return the list; only open templates.get for a requested template's details."
+    ),
+    "office.mail.search": (
+        "Search the user's mailboxes by sender, recipient, subject, body, folder, unread state or attachments. "
+        "Results include sender, subject, received_at and body_preview. For a sender address already in sender, "
+        "answer directly; get_message is only for details missing from this result."
+    ),
+    "office.action.task_comment_draft": (
+        "Prepare a confirmation card for a comment. With an explicit task id and comment, call directly: "
+        "the tool checks task visibility. Never guess an id. Search first only when the id is missing."
+    ),
     "chat.users.search": "Find Hub users (colleagues) by name, username or department. Returns ids and safe directory fields for reference in answers.",
     "chat.conversations.search": "Search Hub chat conversations the current user belongs to by title. Returns conversation ids and titles for reference in answers.",
-    "me.files.search": "Search the asking employee's own 'My files' storage by file or folder name. Returns file ids, names, folders, sizes and dates.",
+    "me.files.search": "Search the asking employee's own 'My files' storage by file or folder name. Use one distinctive filename fragment, not several parallel variants. Returns file ids, names, folders, sizes and dates.",
     "ad.user.password_status": "Find an Active Directory user by name, surname, login or email and return password expiry status. If several candidates match, ask the user for a more exact login or name.",
 }
 
@@ -771,9 +886,12 @@ _MCP_TOOL_ENTRY_CACHE_LOCK = threading.Lock()
 
 
 def _mcp_tool_list_entry(tool_id: str, tool: Any) -> dict[str, Any]:
+    act_draft = _act_draft_exposable(tool_id)
     with _MCP_TOOL_ENTRY_CACHE_LOCK:
         cached = _MCP_TOOL_ENTRY_CACHE.get(tool_id)
-        if cached is not None and cached[0] is tool:
+        # Act-draft annotations depend on runtime flag state; only the read/memory
+        # variants are safe to serve from the object-identity cache.
+        if not act_draft and cached is not None and cached[0] is tool:
             return cached[1]
     spec = tool.to_prompt_spec()
     schema = spec.get("input_schema") if isinstance(spec.get("input_schema"), dict) else {}
@@ -782,7 +900,17 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any) -> dict[str, Any]:
     if "additionalProperties" not in schema:
         schema["additionalProperties"] = False
     schema = _strip_schema_titles(_enrich_mcp_input_schema(schema))
-    if tool_id in MCP_MEMORY_WRITE_TOOL_IDS:
+    if act_draft:
+        annotations = {
+            # A draft writes a pending-action row, but no business data changes
+            # before the user's portal confirmation; cancellation is always safe.
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            # server-computed dedupe_key makes creation retries return the same card.
+            "idempotentHint": True,
+            "openWorldHint": False,
+        }
+    elif tool_id in MCP_MEMORY_WRITE_TOOL_IDS:
         annotations = {
             "readOnlyHint": False,
             # memory.forget deletes a note; memory.save is additive/idempotent.
@@ -797,14 +925,22 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any) -> dict[str, Any]:
             "idempotentHint": True,
             "openWorldHint": False,
         }
+    description = _MCP_DESCRIPTION_OVERRIDES.get(tool_id, str(spec.get("description") or ""))
+    if act_draft:
+        description = (
+            description
+            + " The draft is NOT executed by this call: it appears as a confirmation card "
+            "in the user's HUB assistant chat and only the user's explicit portal confirmation executes it."
+        )
     entry = {
         "name": mcp_tool_name(tool_id),
-        "description": _MCP_DESCRIPTION_OVERRIDES.get(tool_id, str(spec.get("description") or "")),
+        "description": description,
         "inputSchema": schema,
         "annotations": annotations,
     }
-    with _MCP_TOOL_ENTRY_CACHE_LOCK:
-        _MCP_TOOL_ENTRY_CACHE[tool_id] = (tool, entry)
+    if not act_draft:
+        with _MCP_TOOL_ENTRY_CACHE_LOCK:
+            _MCP_TOOL_ENTRY_CACHE[tool_id] = (tool, entry)
     return entry
 
 
@@ -1860,6 +1996,139 @@ def _shape_tool_call_result(result, *, tool_id: str) -> dict[str, Any]:
     raise _ToolOutputLimitExceeded
 
 
+def _build_act_tool_context(
+    *,
+    claims,
+    user: User,
+    user_payload: dict[str, Any],
+    surface: dict[str, Any],
+    deadline_monotonic: float | None = None,
+    cancellation_event: threading.Event | None = None,
+    opencode_session_id: str | None = None,
+) -> AiToolExecutionContext:
+    """Context for act-draft creation: the REAL main-assistant conversation instead
+    of the synthetic per-grant one, so the pending action is portal-visible and
+    confirmable through the existing portal flow (MCP ACT contract blocker 1)."""
+    try:
+        effective_database_id = resolve_effective_database_id(user_payload=user_payload)
+    except Exception:
+        effective_database_id = None
+    enabled = _exposed_tool_ids_for_user(user_payload)
+    return AiToolExecutionContext(
+        bot_id="hub-assistant-mcp",
+        bot_title=MCP_SERVER_TITLE,
+        conversation_id=str(surface["conversation_id"]),
+        run_id=desktop_run_id("mcpact", assistant_session_generation(claims.session_id), opencode_session_id),
+        user_id=int(user.id),
+        user_payload=user_payload,
+        effective_database_id=effective_database_id,
+        enabled_tools=enabled,
+        tool_settings={
+            "multi_db_mode": "single",
+            "allowed_databases": [],
+            "max_tool_rounds": 1,
+            "max_tool_calls_per_round": 1,
+        },
+        allow_generated_artifacts=False,
+        allow_kb_document_delivery=False,
+        run_allowed_tools=frozenset(enabled),
+        intent_mode="act_draft",
+        deadline_monotonic=deadline_monotonic,
+        cancellation_event=cancellation_event,
+    )
+
+
+def _act_wire_card(card: dict[str, Any], *, message_id: str) -> dict[str, Any]:
+    """Contract wire shape for draft creation (MCP_ACT_CONTRACT): identifiers, status
+    and a minimized preview — the model supplied the content itself, so full bodies
+    are never echoed back; the portal card carries the complete preview."""
+    preview = card.get("preview") if isinstance(card.get("preview"), dict) else {}
+    minimized: dict[str, Any] = {}
+    for key, value in list(preview.items())[:24]:
+        if isinstance(value, str):
+            minimized[key] = value[:300] + ("…" if len(value) > 300 else "")
+        elif isinstance(value, (int, float, bool)) or value is None:
+            minimized[key] = value
+        elif isinstance(value, list):
+            minimized[key] = f"[{len(value)} items]"
+        elif isinstance(value, dict):
+            minimized[key] = "{…}"
+    title = str(preview.get("title") or preview.get("summary") or "").strip()[:300]
+    if not title:
+        title = str(card.get("action_type") or "").strip()
+    if str(card.get("action_type") or "") in {"office.mail.send", "office.mail.reply"}:
+        # Intent-pinned mail: the model supplied the content itself, and the
+        # encrypted payload must never round-trip — static summary, empty preview.
+        title = "Черновик письма"
+        minimized = {}
+    wire = {
+        "pending_action_id": card.get("id"),
+        "action_type": card.get("action_type"),
+        "status": card.get("status"),
+        "expires_at": card.get("expires_at"),
+        "summary": title,
+        "preview": minimized,
+        "confirm_required": True,
+        "confirm_surface": "portal_assistant_chat",
+        "surface_message_id": message_id,
+    }
+    if card.get("dedupe_replayed"):
+        wire["dedupe_replayed"] = True
+    return wire
+
+
+def _act_draft_surface_text(*, card: dict[str, Any]) -> str:
+    preview = card.get("preview") if isinstance(card.get("preview"), dict) else {}
+    title = str(preview.get("title") or "").strip()
+    if title:
+        return f"Подготовлен черновик: {title[:200]}. Проверьте карточку и подтвердите выполнение."
+    return "Подготовлен черновик действия. Проверьте карточку и подтвердите выполнение."
+
+
+def _finalize_act_draft_result(result, *, tool_id: str, surface: dict[str, Any]) -> dict[str, Any]:
+    """Materialize the portal-visible card message for a successfully created draft,
+    reshape the wire payload to the ACT contract and degrade safely on failure:
+    a draft that cannot be displayed is cancelled rather than left confirmable-
+    invisible (the orphan-card invariant)."""
+    from backend.ai_chat.act_surface import cancel_orphaned_draft, materialize_draft_card_message
+
+    data = result.data if isinstance(result.data, dict) else {}
+    card = data.get("action_card") if isinstance(data.get("action_card"), dict) else None
+    if result.ok and card and card.get("id"):
+        try:
+            message_id = materialize_draft_card_message(
+                bot_user_id=int(surface["bot_user_id"]),
+                conversation_id=str(surface["conversation_id"]),
+                action_id=str(card["id"]),
+                body=_act_draft_surface_text(card=card),
+            )
+        except Exception as exc:
+            cancel_orphaned_draft(action_id=str(card["id"]), reason=str(exc))
+            logger.exception(
+                "assistant_mcp_act_materialization_failed tool_id=%s action_id=%s",
+                tool_id,
+                str(card.get("id"))[:64],
+            )
+            return _tool_error_result(
+                "Черновик был создан, но не удалось показать карточку в чате ассистента; "
+                "черновик отменён. Действие не выполнялось — повторите запрос.",
+                error_code="act_surface_materialization_failed",
+            )
+        shaped_data = dict(data)
+        shaped_data["action_card"] = _act_wire_card(card, message_id=message_id)
+        result.data = shaped_data
+    return _shape_tool_call_result(result, tool_id=tool_id)
+
+
+def _prepare_act_surface_or_error(*, user: User, tool_id: str) -> dict[str, Any] | None:
+    """Resolve the portal surface before any draft creation; None result means the
+    surface is unavailable and the caller must return the error result without
+    creating anything."""
+    from backend.ai_chat.act_surface import ensure_act_surface
+
+    return ensure_act_surface(user_id=int(user.id))
+
+
 def _execute_tool_call(
     *,
     claims,
@@ -1867,9 +2136,23 @@ def _execute_tool_call(
     user_payload: dict[str, Any],
     tool_id: str,
     arguments: dict[str, Any],
+    opencode_session_id: str | None = None,
 ) -> dict[str, Any]:
     """Synchronous execution body retained for compatibility and direct tests."""
-    context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
+    act_draft = _act_draft_exposable(tool_id)
+    surface = None
+    if act_draft:
+        try:
+            surface = _prepare_act_surface_or_error(user=user, tool_id=tool_id)
+        except Exception:
+            logger.exception("assistant_mcp_act_surface_unavailable tool_id=%s user_id=%s", tool_id, int(user.id))
+            return _tool_error_result(
+                "Чат ассистента недоступен, черновик не создан. Действие не выполнялось.",
+                error_code="act_surface_unavailable",
+            )
+        context = _build_act_tool_context(claims=claims, user=user, user_payload=user_payload, surface=surface, opencode_session_id=opencode_session_id)
+    else:
+        context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
     requested_database_id = str(arguments.get("database_id") or "").strip()
     if requested_database_id and (
         normalize_database_id(requested_database_id) is None
@@ -1885,7 +2168,44 @@ def _execute_tool_call(
         raw_args=arguments,
         context=context,
     )
+    if act_draft:
+        return _finalize_act_draft_result(result, tool_id=tool_id, surface=surface)
     return _shape_tool_call_result(result, tool_id=tool_id)
+
+
+def _mail_intent_capability_allowed(user_payload: dict[str, Any]) -> bool:
+    """Exact effective-permission gate shared by every mail intent path.
+
+    ``_user_payload`` carries the effective public permissions of the
+    authenticated user, so membership must be exact: a role fallback must not
+    resurrect mail capability after an explicit permission set removed it.
+    """
+    permissions = user_payload.get("permissions") or []
+    return (
+        PERM_CHAT_AI_USE in permissions
+        and PERM_MAIL_ACCESS in permissions
+        and user_can_use_tool(MAIL_DRAFT, user_payload)
+    )
+
+
+async def _mail_intent_still_valid(claims, claim: MailIntentClaim) -> bool:
+    """Re-validate the live grant and intent lifetime immediately before use.
+
+    ``_load_user_for_grant`` re-checks revocation, session activity and user
+    state; the permission re-check keeps a revoked mail capability from
+    materializing even if the handle was legitimately claimed moments earlier.
+    """
+    try:
+        live_user = await run_in_threadpool(_load_user_for_grant, claims)
+        live_payload = _user_payload(live_user)
+        return (
+            mail_intent_enabled()
+            and int(time.time()) < min(int(claim.expires), int(claims.expires_at))
+            and int(live_user.id) == int(claims.user_id)
+            and _mail_intent_capability_allowed(live_payload)
+        )
+    except (AssistantGrantError, HTTPException):
+        return False
 
 
 async def _execute_tool_call_async(
@@ -1899,6 +2219,8 @@ async def _execute_tool_call_async(
     cancellation_event: threading.Event | None = None,
     cancellation_key: tuple[int, str, str] | None = None,
     slot_lease: _UserToolSlotLease | None = None,
+    mail_claim: MailIntentClaim | None = None,
+    opencode_session_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute through the existing ai-tool executor without a second blocked thread.
 
@@ -1908,14 +2230,53 @@ async def _execute_tool_call_async(
     duration of the call. A trusted batch deadline narrows both the registry
     wait and the context visible to cooperative services.
     """
-    context = await run_in_threadpool(
-        _build_tool_context,
+    act_draft = _act_draft_exposable(tool_id)
+    mail_intent_path = mail_claim is not None and tool_id == MAIL_DRAFT
+    use_act_surface = act_draft or mail_intent_path
+    surface = None
+    if use_act_surface:
+        try:
+            surface = await run_in_threadpool(_prepare_act_surface_or_error, user=user, tool_id=tool_id)
+        except Exception:
+            logger.exception("assistant_mcp_act_surface_unavailable tool_id=%s user_id=%s", tool_id, int(user.id))
+            return _tool_error_result(
+                "Чат ассистента недоступен, черновик не создан. Действие не выполнялось.",
+                error_code="act_surface_unavailable",
+            )
+    if mail_intent_path and mail_claim.action_id is not None:
+        # A finished handle replays the existing card and never recreates it;
+        # the grant/intent validity is re-checked immediately before the access.
+        if not await _mail_intent_still_valid(claims, mail_claim):
+            return _tool_error_result(_ACT_UNAVAILABLE_TEXT)
+        try:
+            card = await run_in_threadpool(
+                replay_mail_intent,
+                mail_claim,
+                user_id=int(user.id),
+                conversation_id=str(surface["conversation_id"]),
+            )
+        except Exception:
+            return _tool_error_result(_ACT_UNAVAILABLE_TEXT)
+        replay_result = AiToolResult(tool_id=tool_id, ok=True, database_id=None, data={"action_card": card})
+        return await run_in_threadpool(_finalize_act_draft_result, replay_result, tool_id=tool_id, surface=surface)
+    context_builder = _build_act_tool_context if use_act_surface else _build_tool_context
+    context_kwargs: dict[str, Any] = dict(
         claims=claims,
         user=user,
         user_payload=user_payload,
         deadline_monotonic=deadline_monotonic,
         cancellation_event=cancellation_event,
     )
+    if use_act_surface:
+        context_kwargs["surface"] = surface
+        context_kwargs["opencode_session_id"] = opencode_session_id
+    context = await run_in_threadpool(context_builder, **context_kwargs)
+    if mail_intent_path:
+        # The registry execution is constrained to exactly this one draft tool;
+        # the capability itself never enters tool arguments or the context.
+        context.enabled_tools = [tool_id]
+        context.run_allowed_tools = frozenset({tool_id})
+        context.run_id = desktop_run_id("mcpmail", assistant_session_generation(claims.session_id), opencode_session_id)
     requested_database_id = str(arguments.get("database_id") or "").strip()
     if requested_database_id and (
         normalize_database_id(requested_database_id) is None
@@ -1935,6 +2296,10 @@ async def _execute_tool_call_async(
                 "Операция гарантированно не выполнялась.",
                 error_code="tool_deadline_exceeded",
             )
+    if mail_intent_path and not await _mail_intent_still_valid(claims, mail_claim):
+        # Final gate before submission: revocation/expiry observed after the
+        # claim was made must stop materialization, not just the initial claim.
+        return _tool_error_result(_ACT_UNAVAILABLE_TEXT)
     if slot_lease is not None:
         # From this point normal completion is signalled by the registry future
         # callback. For outcomes that are known to be finished we cancel the
@@ -1946,7 +2311,7 @@ async def _execute_tool_call_async(
         cancellation_handle_callback = lambda future: _bind_mcp_cancel_future(cancellation_key, future)
     result, _audit_row = await ai_tool_registry.execute_bounded_async(
         tool_id=tool_id,
-        raw_args=arguments,
+        raw_args=mail_claim.arguments if mail_intent_path else arguments,
         context=context,
         max_wait_sec=remaining_wait_sec,
         completion_callback=(lambda lease=slot_lease: _release_slot_off_event_loop(lease)) if slot_lease is not None else None,
@@ -1958,6 +2323,27 @@ async def _execute_tool_call_async(
     may_still_run = diagnostic.get("error_code") == "tool_timeout"
     if slot_lease is not None and not may_still_run:
         slot_lease.cancel_deferral()
+    if use_act_surface:
+        # Capture the durable card id BEFORE finalization rewrites the action_card
+        # payload into the minimized wire shape (which deliberately drops "id").
+        intent_card_id = None
+        if mail_intent_path and result.ok and isinstance(result.data, dict):
+            card = result.data.get("action_card")
+            if isinstance(card, dict) and card.get("id"):
+                intent_card_id = str(card["id"])
+        finalized = await run_in_threadpool(_finalize_act_draft_result, result, tool_id=tool_id, surface=surface)
+        if intent_card_id and not (isinstance(finalized, dict) and finalized.get("isError")):
+            # Only a successfully materialized card is bound to the handle; the CAS
+            # uses the remaining TTL and a failure never unlocks the claim. The card
+            # already exists for the user, so a binding failure is logged, never
+            # surfaced as a tool failure.
+            try:
+                bound = await run_in_threadpool(finish_mail_intent, mail_claim, intent_card_id)
+            except Exception:
+                bound = False
+            if not bound:
+                logger.warning("assistant_mail_intent_replay_unavailable action_id=%s", intent_card_id[:64])
+        return finalized
     return await run_in_threadpool(_shape_tool_call_result, result, tool_id=tool_id)
 
 
@@ -1967,6 +2353,7 @@ class _PreparedToolCall:
     arguments: dict[str, Any]
     early_result: dict[str, Any] | None
     slot_acquired: bool
+    mail_claim: MailIntentClaim | None = None
 
 
 def _prepare_tools_call(
@@ -1974,6 +2361,7 @@ def _prepare_tools_call(
     claims,
     user_payload: dict[str, Any],
     params: dict[str, Any],
+    mail_handle: str | None = None,
 ) -> _PreparedToolCall:
     """Validate a tools/call before per-user slot acquisition.
 
@@ -1998,11 +2386,22 @@ def _prepare_tools_call(
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, f"Unknown tool: {name.strip()}")
 
     effect = tool_effect(tool_id)
-    if tool_id not in MCP_EXPOSED_TOOL_IDS:
+    act_draft = _act_draft_exposable(tool_id)
+    # Private one-input mail intent: the ONLY way a communication draft may be
+    # prepared through this gateway. Exposure/listing stays unchanged — the tool
+    # is never advertised; the capability is validated server-side below.
+    intent_candidate = (
+        bool(mail_handle)
+        and tool_id == MAIL_DRAFT
+        and mail_intent_enabled()
+        and effect == TOOL_EFFECT_ACTION
+        and _mail_intent_capability_allowed(user_payload)
+    )
+    if tool_id not in MCP_EXPOSED_TOOL_IDS and not act_draft and not intent_candidate:
         if effect == TOOL_EFFECT_ACTION:
             return _PreparedToolCall(None, arguments, _tool_error_result(_ACT_UNAVAILABLE_TEXT), False)
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, f"Unknown tool: {name.strip()}")
-    if not _mcp_effect_exposable(tool_id):
+    if tool_id in MCP_EXPOSED_TOOL_IDS and not _mcp_effect_exposable(tool_id):
         logger.error("assistant_mcp_allowlist_bad_effect tool_id=%s effect=%s", tool_id, effect)
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, f"Unknown tool: {name.strip()}")
 
@@ -2017,9 +2416,10 @@ def _prepare_tools_call(
             ),
             False,
         )
-    argument_error = _validate_mcp_arguments(tool_id, arguments)
-    if argument_error:
-        raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, argument_error)
+    if not intent_candidate:
+        argument_error = _validate_mcp_arguments(tool_id, arguments)
+        if argument_error:
+            raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, argument_error)
 
     enforce_rate_limit(
         namespace="assistant_mcp_tool",
@@ -2029,6 +2429,20 @@ def _prepare_tools_call(
         allow_internal_bypass=False,
         share_counter_across_zones=True,
     )
+    if intent_candidate:
+        # Unknown/malformed arguments must not echo back here: the strict private
+        # validator inside claim_mail_intent is the only arbiter, and every failure
+        # is the same opaque unavailability result.
+        try:
+            claim = claim_mail_intent(
+                claims=claims,
+                handle=str(mail_handle or ""),
+                meta=params.get("_meta") if isinstance(params, dict) else None,
+                arguments=arguments,
+            )
+        except MailIntentDenied:
+            return _PreparedToolCall(None, arguments, _tool_error_result(_ACT_UNAVAILABLE_TEXT), False)
+        return _PreparedToolCall(tool_id, claim.arguments, None, False, claim)
     # Slot acquisition is deliberately outside this threadpool preparation:
     # it is an in-memory non-blocking operation and must happen atomically in
     # the caller immediately before execution ownership is established.
@@ -2084,6 +2498,7 @@ def _handle_tools_call(
                 user_payload=user_payload,
                 tool_id=prepared.tool_id,
                 arguments=prepared.arguments,
+                **({"opencode_session_id": session} if (session := source_session(params)) else {}),
             ),
         )
     finally:
@@ -2099,6 +2514,7 @@ async def _handle_tools_call_async(
     deadline_monotonic: float | None = None,
     cancellation_event: threading.Event | None = None,
     cancellation_key: tuple[int, str, str] | None = None,
+    mail_handle: str | None = None,
 ) -> dict[str, Any]:
     """Async production tools/call path used by the MCP endpoint."""
     prepared = await run_in_threadpool(
@@ -2106,6 +2522,7 @@ async def _handle_tools_call_async(
         claims=claims,
         user_payload=user_payload,
         params=params,
+        **({"mail_handle": mail_handle} if mail_handle else {}),
     )
     if prepared.early_result is not None:
         return prepared.early_result
@@ -2128,10 +2545,12 @@ async def _handle_tools_call_async(
                 user_payload=user_payload,
                 tool_id=prepared.tool_id,
                 arguments=prepared.arguments,
+                **({"opencode_session_id": session} if (session := source_session(params)) else {}),
                 deadline_monotonic=deadline_monotonic,
                 cancellation_event=cancellation_event,
                 cancellation_key=cancellation_key,
                 slot_lease=lease,
+                **({"mail_claim": prepared.mail_claim} if prepared.mail_claim is not None else {}),
             )
 
         # asyncio.except* cannot be factored into the sync helper directly, so
@@ -2282,6 +2701,7 @@ async def _dispatch_request_async(
     deadline_monotonic: float | None = None,
     cancellation_event: threading.Event | None = None,
     cancellation_key: tuple[int, str, str] | None = None,
+    mail_handle: str | None = None,
 ) -> Any:
     if method == "initialize":
         return _handle_initialize(params if isinstance(params, dict) else {})
@@ -2299,6 +2719,7 @@ async def _dispatch_request_async(
             deadline_monotonic=deadline_monotonic,
             cancellation_event=cancellation_event,
             cancellation_key=cancellation_key,
+            **({"mail_handle": mail_handle} if mail_handle else {}),
         )
     raise _JsonRpcFailure(_JSONRPC_METHOD_NOT_FOUND, "Method not found")
 
@@ -2332,6 +2753,7 @@ async def _process_message_async(
     deadline_monotonic: float | None = None,
     request: Request | None = None,
     cancel_registration=None,
+    mail_handle: str | None = None,
 ) -> dict[str, Any] | None:
     """Async variant of _process_message for the production MCP endpoint."""
     if not isinstance(message, dict):
@@ -2384,7 +2806,25 @@ async def _process_message_async(
             deadline_monotonic=deadline_monotonic,
             cancellation_event=cancellation_event,
             cancellation_key=cancel_key,
+            **({"mail_handle": mail_handle} if mail_handle else {}),
         )
+        if (
+            method == "tools/list"
+            and request is not None
+            and isinstance(result, dict)
+            and request.headers.getlist("x-hub-mail-client") == ["desktop-v1"]
+            and mail_intent_enabled()
+            and _mail_intent_capability_allowed(user_payload)
+            and ai_tool_registry.get(MAIL_DRAFT) is not None
+            and tool_effect(MAIL_DRAFT) == TOOL_EFFECT_ACTION
+        ):
+            # Trusted desktop transport marker only (never an authorization signal):
+            # exactly one narrowed entry is appended to a COPY of the stock list.
+            narrowed = list(result.get("tools") or [])
+            entry = mail_intent_tool_entry(mcp_tool_name(MAIL_DRAFT))
+            entry["inputSchema"] = _strip_schema_titles(entry["inputSchema"])
+            narrowed.append(entry)
+            result = {**result, "tools": narrowed}
         if method == "tools/call":
             if isinstance(result, dict) and result.get("isError"):
                 outcome = "tool_error"
@@ -2484,6 +2924,53 @@ def _ensure_mcp_admin_ip_allowed(user: User, request: Request) -> None:
     )
 
 
+@router.post("/mail-intents", include_in_schema=False)
+async def assistant_mail_intent_post(
+    request: Request,
+    authorization: str | None = Header(default=None),
+):
+    """Private issuer for the trusted desktop host boundary.
+
+    Not an allowed egress path of the sandbox: only the host-side capture may
+    call it, once per exact approved prompt. Every failure shape is generic —
+    no input text, handle or header value is echoed in responses or logs.
+    """
+    if not mail_intent_enabled():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+    claims, user = await run_in_threadpool(_authenticate_grant_user, authorization)
+    await run_in_threadpool(_ensure_mcp_admin_ip_allowed, user, request)
+    user_payload = _user_payload(user)
+    if not _mail_intent_capability_allowed(user_payload):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
+    await run_in_threadpool(
+        enforce_rate_limit,
+        namespace="assistant_mail_intent",
+        key=str(int(claims.user_id)),
+        limit=30,
+        window_seconds=60,
+        allow_internal_bypass=False,
+        share_counter_across_zones=True,
+    )
+    try:
+        body = await read_body_limited(
+            request,
+            100 * 1024,
+            too_large=lambda: HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Mail intent request is too large"),
+            idle_timeout_sec=10.0,
+        )
+    except (TimeoutError, ClientDisconnect) as exc:
+        raise HTTPException(status_code=status.HTTP_408_REQUEST_TIMEOUT, detail="Mail intent request body was not completely received") from exc
+    try:
+        intent = MailIntentRequest.model_validate_json(body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid mail intent request") from exc
+    try:
+        handle = await run_in_threadpool(issue_mail_intent, claims=claims, **intent.model_dump())
+    except MailIntentDenied as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Mail intent is not available") from exc
+    return JSONResponse({"handle": handle}, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/mcp", include_in_schema=False)
 async def assistant_mcp_post(
     request: Request,
@@ -2558,6 +3045,21 @@ async def assistant_mcp_post(
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
         request_id_keys.add(id_key)
+
+    # Private host-only mail intent capability: accepted only for a single (non-batch)
+    # JSON-RPC request with a non-null id and exactly one header instance. Anything
+    # else silently carries no capability, so a batch or a notification can never
+    # smuggle it into an unintended call.
+    mail_handle: str | None = None
+    if not isinstance(payload, list):
+        intent_headers = request.headers.getlist("x-hub-mail-intent")
+        if (
+            len(intent_headers) == 1
+            and isinstance(payload, dict)
+            and "id" in payload
+            and payload.get("id") is not None
+        ):
+            mail_handle = intent_headers[0]
 
     responses = []
     tool_output_bytes = 0
@@ -2636,6 +3138,7 @@ async def assistant_mcp_post(
                     cancel_registration=preregistered_cancellations.get(
                         _jsonrpc_id_key(message.get("id"))
                     ) if is_tool_call else None,
+                    **({"mail_handle": mail_handle} if mail_handle and is_tool_call else {}),
                 )
 
             if is_tool_call and time.monotonic() - batch_started_at > MCP_BATCH_DEADLINE_SEC:

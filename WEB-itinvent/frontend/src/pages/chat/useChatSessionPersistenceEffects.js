@@ -102,6 +102,7 @@ export function syncLastMobileViewSessionStorage(
 
 export default function useChatSessionPersistenceEffects({
   activeConversationId,
+  linkedCardId,
   aiBots,
   aiBotsCacheHydratedRef,
   aiBotsCacheKeyParts,
@@ -132,7 +133,7 @@ export default function useChatSessionPersistenceEffects({
   }, [aiBots, aiBotsCacheHydratedRef, aiBotsCacheKeyParts, canUseAiChat]);
 
   useEffect(() => {
-    if (!shouldSyncActiveThreadCache(activeConversationId, hydratedThreadConversationIdRef)) return;
+    if (linkedCardId || !shouldSyncActiveThreadCache(activeConversationId, hydratedThreadConversationIdRef)) return;
     const normalizedConversationId = String(activeConversationId || '').trim();
     setSWRCache(
       buildChatThreadCacheKeyParts(userCacheId, normalizedConversationId),
@@ -147,6 +148,7 @@ export default function useChatSessionPersistenceEffects({
   }, [
     activeConversationId,
     hydratedThreadConversationIdRef,
+    linkedCardId,
     messages,
     messagesHasMore,
     messagesHasNewer,

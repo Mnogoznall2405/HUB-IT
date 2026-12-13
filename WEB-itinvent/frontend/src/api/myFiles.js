@@ -1,7 +1,7 @@
 import apiClient, { API_V1_BASE } from './http';
+import { myFilesRetentionOptions } from './myFilesRetention';
 import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession } from '../lib/browserAccountSession';
 
-const RETENTION_OPTIONS = [1, 3, 7, 10, 30, 0];
 /** Transient network blips on multi‑hundred‑MB uploads need more than two short retries. */
 const UPLOAD_RETRY_DELAYS_MS = [1000, 2500, 5000, 10000, 20000];
 /** Очередь на пользователя ограничена: сессию повторяем, пока воркер освобождает слот. */
@@ -125,12 +125,10 @@ const clearUploadResume = (file, folderId, account, fileId) => {
 const normalizeRetentionDays = (value) => {
   if (value === null || value === undefined || value === '') return null;
   const days = Number(value);
-  return RETENTION_OPTIONS.includes(days) ? days : null;
+  return myFilesRetentionOptions.includes(days) ? days : null;
 };
 
-export const formatMyFilesRetentionLabel = (days) => (
-  Number(days) === 0 ? 'Навсегда' : `${days} дн.`
-);
+export { myFilesRetentionOptions, formatMyFilesRetentionLabel } from './myFilesRetention';
 
 const buildPublicPath = (token) => {
   const rawBase = String(import.meta.env.BASE_URL || '/');
@@ -275,7 +273,7 @@ const createUploadSessionWithCapacityRetry = async ({ file, retentionDays, folde
   }
 };
 
-export const myFilesRetentionOptions = RETENTION_OPTIONS;
+
 
 export const myFilesAPI = {
   listFiles: async ({
@@ -468,12 +466,13 @@ export const myFilesAPI = {
     const response = await apiClient.get('/my-files/quota', { signal });
     return response.data;
   },
-  createUploadSession: async ({ file, retentionDays, folderId = null, libraryId = null, signal } = {}) => {
+  createUploadSession: async ({ file, retentionDays, folderId = null, libraryId = null, exclusive = false, signal } = {}) => {
     const response = await apiClient.post('/my-files/upload-sessions', {
       file_name: String(file?.name || 'file.bin'),
       file_size: Number(file?.size || 0),
       retention_days: normalizeRetentionDays(retentionDays),
       mime_type: file?.type || 'application/octet-stream',
+      ...(exclusive ? { exclusive: true } : {}),
       folder_id: folderId || null,
       library_id: libraryId || null,
     }, { signal });
@@ -518,7 +517,10 @@ export const myFilesAPI = {
     );
     return response.data;
   },
-  uploadFile: async ({ file, retentionDays, folderId = null, libraryId = null, onUploadProgress, signal: outerSignal, parallelChunks = UPLOAD_PARALLEL_CHUNKS, accountSession = captureBrowserAccountSession() } = {}) => {
+  uploadFile: async ({
+    file, retentionDays, folderId = null, libraryId = null, onUploadProgress, signal: outerSignal,
+    parallelChunks = UPLOAD_PARALLEL_CHUNKS, accountSession = captureBrowserAccountSession(), exclusive = false,
+  } = {}) => {
     if (!accountSession.isCurrent()) throw sessionChangedError();
     const chosenRetention = normalizeRetentionDays(retentionDays);
     if (chosenRetention === null) throw new Error('Выберите допустимый срок хранения файла');
@@ -542,23 +544,39 @@ export const myFilesAPI = {
     // A resumable session belongs to the place it uploads into: a folder, or the root of a shared library.
     const resumeScope = folderId || (libraryId ? `library:${libraryId}` : null);
     let fileId = '';
+    let completing = false;
     emitUploadProgress(onUploadProgress, 0, totalBytes);
     try {
-      const session = (await findResumableSession({ file, folderId: resumeScope, retentionDays: chosenRetention, signal, account: accountSession, assertCurrent }))
-        || await createUploadSessionWithCapacityRetry({ file, retentionDays: chosenRetention, folderId, libraryId, signal, assertCurrent });
       assertCurrent();
+      // For a pinned revision, wait for the reservation id even on cancel so we
+      // can release it. An account change still interrupts every request.
+      const session = exclusive
+        ? await myFilesAPI.createUploadSession({
+          file, retentionDays: chosenRetention, folderId, libraryId, exclusive, signal: accountController.signal,
+        })
+        : (await findResumableSession({ file, folderId: resumeScope, retentionDays: chosenRetention, signal, account: accountSession, assertCurrent }))
+          || await createUploadSessionWithCapacityRetry({ file, retentionDays: chosenRetention, folderId, libraryId, signal, assertCurrent });
+      if (exclusive && session?.exclusive !== true) {
+        // A previous server could have returned someone else's ongoing upload.
+        throw uploadProtocolError('Сервер не подтвердил отдельную загрузку документа.');
+      }
       // The session id is read before any echo validation: every protocol
       // failure below must still cancel the reservation it came from — otherwise
       // it leaks server-side until the reservation TTL expires two hours later.
       fileId = String(session?.file_id || '').trim();
+      assertCurrent();
+      if (exclusive && (session.file_size_bytes !== totalBytes || session.uploaded_bytes !== 0
+        || !Array.isArray(session.ranges) || session.ranges.length || session.complete !== false)) {
+        throw uploadProtocolError('Сервер не подтвердил пустую сессию загрузки.');
+      }
       if (session?.retention_days !== chosenRetention) {
         throw uploadProtocolError('Сервер не подтвердил выбранный срок хранения. Обновите приложение и повторите загрузку.');
       }
       const chunkSizeBytes = Number(session?.chunk_size_bytes || 0);
-      if (!fileId || !Number.isFinite(chunkSizeBytes) || chunkSizeBytes <= 0) {
+      if (!fileId || !Number.isSafeInteger(chunkSizeBytes) || chunkSizeBytes <= 0) {
         throw uploadProtocolError('My files upload session response is invalid');
       }
-      saveUploadResume(file, resumeScope, fileId, accountSession);
+      if (!exclusive) saveUploadResume(file, resumeScope, fileId, accountSession);
 
       const coveredRanges = normalizeUploadRanges(session?.ranges, totalBytes)
         || (Number(session?.uploaded_bytes || 0) > 0
@@ -634,7 +652,7 @@ export const myFilesAPI = {
           } catch (error) {
             assertCurrent();
             inFlight.delete(taskIndex);
-            if (signal?.aborted) throw error;
+            if (signal?.aborted || exclusive) throw error;
             try {
               const status = await myFilesAPI.getUploadSession(fileId, { signal });
               assertCurrent();
@@ -670,17 +688,19 @@ export const myFilesAPI = {
       await Promise.all(workers);
 
       assertCurrent();
+      completing = true;
       const completed = await myFilesAPI.completeUploadSession(fileId, { signal });
       assertCurrent();
+      if (exclusive && completed?.id !== fileId) throw uploadProtocolError('Сервер вернул другой документ.');
       emitUploadProgress(onUploadProgress, totalBytes, totalBytes);
-      clearUploadResume(file, resumeScope, accountSession, fileId);
+      if (!exclusive) clearUploadResume(file, resumeScope, accountSession, fileId);
       return completed;
     } catch (error) {
       if (!accountSession.isCurrent()) throw sessionChangedError();
       const aborted = Boolean(signal?.aborted) || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED';
-      if (fileId && (aborted || !isRetriableUploadError(error))) {
-        // Отменяем только точные провалы; сетевые сбои оставляем на resume в течение TTL сессии.
-        clearUploadResume(file, resumeScope, accountSession, fileId);
+      if (fileId && (exclusive || aborted || !isRetriableUploadError(error))) {
+        // Only ordinary uploads retain a resumable reservation after network failures.
+        if (!exclusive) clearUploadResume(file, resumeScope, accountSession, fileId);
         try {
           await myFilesAPI.cancelUploadSession(fileId, {
             reason: describeUploadFailure(error, { aborted }),
@@ -688,6 +708,10 @@ export const myFilesAPI = {
           });
         } catch {
           // The server expires incomplete reservations if cleanup is unavailable.
+          throw error;
+        }
+        if (exclusive && aborted && !completing && accountSession.isCurrent()) {
+          throw Object.assign(new Error('Загрузка отменена.'), { code: 'ERR_UPLOAD_CANCELLED' });
         }
       }
       throw error;

@@ -93,6 +93,18 @@
       "appliesTo": "packages/core/src/plugin/provider.ts",
       "sha256": "CE2B26F611FD56B7FF72F7B3E56A517AD75D77F8B864CCD9D6AA87D1392682D6",
       "sizeBytes": 3989
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0012-hub-session-prompt-automations.patch",
+      "appliesTo": "packages/core/src/automation.ts;packages/core/src/tool/plugin/automation.ts;packages/core/test/automation.test.ts;packages/server/src/pipe-shim.ts",
+      "sha256": "9B25B222AEC5D492CBB150024CC2F936932FCC6AF62E144FFAFD35FDB335EC0F",
+      "sizeBytes": 8923
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0013-hub-admitted-input-correlation.patch",
+      "appliesTo": "packages/core/src/hub/input-correlation.ts;packages/core/src/session/inbox.ts;packages/core/src/session/runner/llm.ts;packages/core/src/tool/mcp.ts;packages/core/src/mcp/index.ts;packages/core/src/mcp/client.ts;packages/core/test/session-runner.test.ts;packages/core/test/mcp/tool.test.ts;packages/core/test/mcp/fixture/server.ts",
+      "sha256": "3C75CF4038183733333FA44E9ED08E932616615D61E642AD97D43520BC2100FD",
+      "sizeBytes": 37844
     }
   ],
   "pty": {
@@ -110,9 +122,9 @@
     "toolSha256": "F425A4AB50FF8B5B90C7ADC8B56FED952A69F766DCBF2E8649940E55889CE655"
   },
   "kit": {
-    "kitId": "kit-20261210-192912-4043d0d4",
-    "hubitSha": "4043d0d48bc935a25dcdb7049b3c747609c365ad",
-    "generatedUtc": "2026-12-10T19:33:16.0598616Z",
+    "kitId": "kit-20261212-084037-5400c6c7",
+    "hubitSha": "5400c6c7ccd6ef36f2c5c6c235c174b7fc99c7e2",
+    "generatedUtc": "2026-12-12T08:40:37.3264634Z",
     "protocols": {
       "frame": 1,
       "pipe": 2
@@ -131,8 +143,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "72F94B5F6D6FA833BF9EDD5533D23BC847077AE57B2C53A4EEBDCBB6C40A4281",
-      "sizeBytes": 7188185
+      "sha256": "029ABE1A70A27559AEC486D5991D75A9C7E1BBA5C8CD4A93EC4C1569F511F56D",
+      "sizeBytes": 7190435
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -146,8 +158,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "77AB615BC69BDD844B93F5BD1558648BE63AE9A8AB07F2DF68A8B6D0239A1BE5",
-      "sizeBytes": 52444545
+      "sha256": "4CDE80B6BC013370041EDC0CC8C22A88589B13E63A842B6BB9AF0077378057F5",
+      "sizeBytes": 52445497
     },
     {
       "path": "agent-tools/rg.exe",

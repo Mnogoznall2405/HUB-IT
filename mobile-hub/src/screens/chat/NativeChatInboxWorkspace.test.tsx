@@ -1,13 +1,8 @@
-import { act, render, waitFor } from '@testing-library/react-native';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import * as chatApi from '../../api/chatApi';
-import {
-  getChatActiveWorkspace,
-  setChatActiveWorkspace,
-} from '../../chat/chatActiveWorkspace';
+import { setChatActiveWorkspace } from '../../chat/chatActiveWorkspace';
 import { NativeChatInboxScreen } from './NativeChatInboxScreen';
-import type { ChatWorkspaceKey } from '../../chat/chatAiWorkspace';
 
-const mockWorkspaceTabs = jest.fn();
 const mockFolderTabs = jest.fn();
 const mockAuth = { user: { id: 1, username: 'mobile-user', role: 'user' }, offlineMode: false };
 
@@ -21,6 +16,7 @@ jest.mock('expo-router', () => {
 
 jest.mock('../../api/chatApi', () => ({
   getConversationPage: jest.fn(),
+  listAllConversations: jest.fn(),
   listChatFolders: jest.fn(),
   searchMessagesGlobal: jest.fn(),
 }));
@@ -81,9 +77,6 @@ jest.mock('../../components/chat/ChatFolderManagerSheet', () => ({ ChatFolderMan
 jest.mock('../../components/chat/ChatFolderTabs', () => ({
   ChatFolderTabs: (props: unknown) => { mockFolderTabs(props); return null; },
 }));
-jest.mock('../../components/chat/ChatWorkspaceTabs', () => ({
-  ChatWorkspaceTabs: (props: unknown) => { mockWorkspaceTabs(props); return null; },
-}));
 jest.mock('../../components/chat/NewChatSheet', () => ({ NewChatSheet: () => null }));
 jest.mock('../../components/chat/FolderSwipeHost', () => ({
   FolderSwipeHost: ({ children }: { children: React.ReactNode }) => children,
@@ -94,18 +87,13 @@ jest.mock('../../navigation/useNativeBottomNavInset', () => ({ useNativeBottomNa
 const page = {
   items: [
     { id: 'c1', kind: 'direct' as const, title: 'Chat one', last_message_seq: 1, unread_count: 2 },
-    { id: 'ai1', kind: 'ai' as const, title: 'HUB Ассистент', last_message_seq: 1, unread_count: 5 },
+    { id: 'ai1', kind: 'ai' as const, title: 'Chat legacy', last_message_seq: 1, unread_count: 5 },
   ],
   has_more: false,
   next_cursor: null,
 };
 const api = chatApi as jest.Mocked<typeof chatApi>;
 
-const lastWorkspaceProps = () => mockWorkspaceTabs.mock.calls.at(-1)?.[0] as {
-  workspace: ChatWorkspaceKey;
-  aiUnreadCount: number;
-  onChange: (next: ChatWorkspaceKey) => void;
-};
 const lastFolderProps = () => mockFolderTabs.mock.calls.at(-1)?.[0] as {
   unreadCounts: Record<string, number>;
 };
@@ -123,61 +111,45 @@ beforeEach(() => {
   api.searchMessagesGlobal.mockResolvedValue([]);
 });
 
-it('keeps AI unread on the ИИ tab only and out of chat folder badges', async () => {
+it('keeps AI history and its unread count out of chat folders', async () => {
   const view = await render(<NativeChatInboxScreen />);
   await waitFor(() => expect(view.getByText('Chat one')).toBeTruthy());
-  await waitFor(() => expect(lastWorkspaceProps().workspace).toBe('chats'));
-  expect(lastWorkspaceProps().aiUnreadCount).toBe(5);
   expect(lastFolderProps().unreadCounts.personal).toBe(2);
   expect(lastFolderProps().unreadCounts.unread).toBe(2);
-  expect(view.queryByText('HUB Ассистент')).toBeNull();
+  expect(view.queryByText('Chat legacy')).toBeNull();
 });
 
-it('defaults to chats when nothing was saved for the user', async () => {
-  await render(<NativeChatInboxScreen />);
-  await waitFor(() => expect(lastWorkspaceProps().workspace).toBe('chats'));
-});
-
-it('restores the saved workspace after a reopen', async () => {
+it.each([undefined, 'ai'] as const)('ignores a saved AI tab and old workspace links (%s)', async (requestedWorkspace) => {
   await setChatActiveWorkspace(1, 'ai');
-  const view = await render(<NativeChatInboxScreen />);
-  await waitFor(() => expect(lastWorkspaceProps().workspace).toBe('ai'));
-  await waitFor(() => expect(view.getByText('HUB Ассистент')).toBeTruthy());
-  await view.unmount();
-  const reopened = await render(<NativeChatInboxScreen />);
-  await waitFor(() => expect(lastWorkspaceProps().workspace).toBe('ai'));
-  await waitFor(() => expect(reopened.getByText('HUB Ассистент')).toBeTruthy());
+  const view = await render(<NativeChatInboxScreen requestedWorkspace={requestedWorkspace} />);
+  expect(await view.findByText('Chat one')).toBeTruthy();
+  expect(view.queryByText('Chat legacy')).toBeNull();
+  expect(view.queryByLabelText('ИИ')).toBeNull();
+  expect(view.getAllByLabelText('Открыть HUB Ассистент')).toHaveLength(1);
 });
 
-it('persists a manual workspace switch and restores it on the next mount', async () => {
+it('excludes AI chats and message hits from local and server search without hiding regular results', async () => {
+  api.listAllConversations.mockResolvedValue([{ id: 'ai2', kind: 'ai', title: 'Chat remote' }]);
+  api.searchMessagesGlobal.mockResolvedValue([
+    { conversation_id: 'ai1', conversation_title: 'Chat legacy', message_id: 'm1', preview: 'Old match' },
+    { conversation_id: 'ai3', conversation_title: 'Other', conversation_kind: 'ai', message_id: 'm2', preview: 'Bot match' },
+    { conversation_id: 'c1', conversation_title: 'Chat one', message_id: 'm3', preview: 'Regular match' },
+  ]);
   const view = await render(<NativeChatInboxScreen />);
-  await waitFor(() => expect(lastWorkspaceProps().workspace).toBe('chats'));
-  await act(async () => lastWorkspaceProps().onChange('ai'));
-  await waitFor(() => expect(lastWorkspaceProps().workspace).toBe('ai'));
-  await waitFor(async () => expect(await getChatActiveWorkspace(1)).toBe('ai'));
-  await view.unmount();
-  await render(<NativeChatInboxScreen />);
-  await waitFor(() => expect(lastWorkspaceProps().workspace).toBe('ai'));
+  expect(await view.findByText('Chat one')).toBeTruthy();
+  await fireEvent.changeText(view.getByLabelText('Поиск чатов'), 'Chat');
+  expect(view.queryByText('Chat legacy')).toBeNull();
+  expect(await view.findByText(/Regular match/)).toBeTruthy();
+  expect(view.queryByText(/Chat legacy|Chat remote|Old match|Bot match/)).toBeNull();
 });
 
-it('prefers requestedWorkspace over the saved one and stores it as the last section', async () => {
-  await setChatActiveWorkspace(1, 'ai');
-  await render(<NativeChatInboxScreen requestedWorkspace="chats" />);
-  await waitFor(() => expect(lastWorkspaceProps().workspace).toBe('chats'));
-  await waitFor(async () => expect(await getChatActiveWorkspace(1)).toBe('chats'));
-
-  await render(<NativeChatInboxScreen requestedWorkspace="ai" />);
-  await waitFor(() => expect(lastWorkspaceProps().workspace).toBe('ai'));
-  await waitFor(async () => expect(await getChatActiveWorkspace(1)).toBe('ai'));
-});
-
-it('resets to the new account saved workspace instead of keeping the previous one', async () => {
-  await setChatActiveWorkspace(1, 'ai');
+it('keeps regular chats accessible while the assistant is offline', async () => {
+  mockAuth.offlineMode = true;
   const view = await render(<NativeChatInboxScreen />);
-  await waitFor(() => expect(lastWorkspaceProps().workspace).toBe('ai'));
-  await setChatActiveWorkspace(2, 'chats');
-  mockAuth.user.id = 2;
+  expect(view.getByLabelText('Открыть HUB Ассистент')).toBeDisabled();
+  expect(view.getByText('Для открытия HUB Ассистента подключитесь к сети.')).toBeTruthy();
+  expect(view.getByLabelText('Поиск чатов')).toBeTruthy();
+  mockAuth.offlineMode = false;
   await view.rerender(<NativeChatInboxScreen />);
-  await waitFor(() => expect(lastWorkspaceProps().workspace).toBe('chats'));
-  expect(await getChatActiveWorkspace(1)).toBe('ai');
+  expect(view.getByLabelText('Открыть HUB Ассистент')).toBeEnabled();
 });

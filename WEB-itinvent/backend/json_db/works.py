@@ -12,7 +12,7 @@ Handles operations for equipment maintenance works:
 
 import logging
 import re
-from typing import Dict, List, Optional, Any, Literal
+from typing import Callable, Dict, List, Optional, Any, Literal
 from datetime import datetime, timedelta
 
 from backend.json_db.manager import JSONDataManager
@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 # Work type constants
 WorkType = Literal['cartridge', 'battery', 'component', 'cleaning']
+
+
+class WorkJournalWriteError(RuntimeError):
+    """The journal did not acknowledge persistence; a retry may duplicate the entry."""
 
 
 class WorksManager:
@@ -101,21 +105,28 @@ class WorksManager:
         "fan",
     )
 
-    def __init__(self, data_manager: Optional[JSONDataManager] = None):
+    def __init__(self, data_manager: Optional[JSONDataManager] = None, *,
+                 note_writer: Optional[Callable[[Callable[[str], str]], None]] = None):
         """
         Initialize the works manager.
 
         Args:
             data_manager: Optional JSONDataManager instance
+            note_writer: Apply a maintenance note to the current reviewed SQL record.
         """
         self.data_manager = data_manager or JSONDataManager()
+        self._note_writer = note_writer
 
     # ========== Cartridge Replacements ==========
 
     def _append_record(self, file_name: str, record) -> None:
         """Append a record; a failed write must not look like a successful operation."""
-        if self.data_manager.append_to_json(file_name, record) is False:
-            raise RuntimeError(f"Failed to persist record to {file_name}")
+        try:
+            saved = self.data_manager.append_to_json(file_name, record)
+        except Exception as exc:
+            raise WorkJournalWriteError(f"Failed to persist record to {file_name}") from exc
+        if saved is False:
+            raise WorkJournalWriteError(f"Failed to persist record to {file_name}")
 
     def add_cartridge_replacement(
         self,
@@ -187,7 +198,8 @@ class WorksManager:
                     resolved_detection_source = "database"
                 if printer_is_color is None:
                     resolved_printer_is_color = bool(compatibility.is_color)
-                if not resolved_cartridge_model:
+                # Compatibility does not establish which cartridge was actually installed.
+                if not resolved_cartridge_model and resolved_detection_source != "ai_chat":
                     compatible_models = getattr(compatibility, "compatible_models", []) or []
                     lowered_color = normalized_color.lower()
                     color_matches = [
@@ -652,6 +664,8 @@ class WorksManager:
                 'employee': (employee or "").strip(),
                 'inv_no': (inv_no or "").strip(),
             }
+            if additional_data:
+                printer_record["additional_data"] = additional_data
             self._append_record(self.CARTRIDGE_FILE, printer_record)
             logger.info(
                 "Added printer component replacement to cartridge file: "
@@ -824,7 +838,8 @@ class WorksManager:
             'timestamp': datetime.now().isoformat(),
         }
 
-        # Save to JSON
+        if additional_data:
+            record["additional_data"] = additional_data
         self._append_record(self.CLEANING_FILE, record)
         logger.info(f"Added PC cleaning: {serial_number} - {employee}")
 
@@ -853,7 +868,7 @@ class WorksManager:
         """Replace existing note line if present, otherwise append a new line."""
         existing_description = current_description or ""
         if existing_description and re.search(note_pattern, existing_description):
-            return re.sub(note_pattern, note_line, existing_description)
+            return re.sub(note_pattern, lambda _: note_line, existing_description)
         if existing_description:
             separator = "\r\n" if not existing_description.endswith(("\r\n", "\n")) else ""
             return existing_description + separator + note_line
@@ -904,6 +919,9 @@ class WorksManager:
             note_pattern: Regex pattern to replace existing note
             operation_label: Log label for operation context
         """
+        if self._note_writer is not None:
+            self._note_writer(lambda current: self._merge_description_note(current, note_line, note_pattern))
+            return
         try:
             from backend.database.connection import get_db
 

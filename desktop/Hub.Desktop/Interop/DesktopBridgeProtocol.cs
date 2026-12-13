@@ -46,6 +46,8 @@ public enum DesktopInboundMessageType
     OpenCodeCancel,
     OpenCodeGrant,
     OpenCodePermissionReply,
+    OpenCodeReadSaved,
+    OpenCodeInstallOcr,
 }
 
 public enum DesktopThemeMode
@@ -138,7 +140,8 @@ public sealed record OpenCodeBindCommand(
     long HubUserId,
     string HubUsername,
     long? SessionGeneration,
-    OpenCodeAssistantGrantEvidence? AssistantGrant = null);
+    OpenCodeAssistantGrantEvidence? AssistantGrant = null,
+    string? InstallPackage = null);
 public sealed record OpenCodeGrantCommand(string RequestId, string InstanceId, string Grant, string ExpiresAt);
 public sealed record OpenCodeApiRequestCommand(
     string RequestId,
@@ -146,8 +149,13 @@ public sealed record OpenCodeApiRequestCommand(
     string Method,
     string Path,
     IReadOnlyList<KeyValuePair<string, string>> Headers,
-    byte[]? Body);
+    byte[]? Body)
+{
+    /// <summary>Trusted top-level approve marker for the one-input mail intent; never accepted from frames.</summary>
+    public bool MailDraftOnce { get; init; }
+}
 public sealed record OpenCodeCancelCommand(string RequestId, string InstanceId, string TargetRequestId);
+public sealed record OpenCodeReadSavedCommand(string RequestId, string InstanceId, string ReceiptId);
 public sealed record OpenCodePermissionReplyCommand(
     string RequestId, string InstanceId, string SessionId, string PermissionRequestId, string Action, string Target, string Decision);
 
@@ -174,7 +182,8 @@ public sealed record DesktopInboundMessage(
     OpenCodeApiRequestCommand? OpenCodeApi = null,
     OpenCodeCancelCommand? OpenCodeCancel = null,
     OpenCodeGrantCommand? OpenCodeGrant = null,
-    OpenCodePermissionReplyCommand? OpenCodePermissionReply = null);
+    OpenCodePermissionReplyCommand? OpenCodePermissionReply = null,
+    OpenCodeReadSavedCommand? OpenCodeReadSaved = null);
 
 public static class DesktopBridgeProtocol
 {
@@ -362,7 +371,9 @@ public static class DesktopBridgeProtocol
                 OpenCodeApiRequestMessageType => TryParseOpenCodeApiRequest(root, out message, out rejectionReason),
                 OpenCodeCancelMessageType => TryParseOpenCodeCancel(root, out message, out rejectionReason),
                 "opencode.permissionReply" => TryParseOpenCodePermissionReply(root, out message, out rejectionReason),
-                OpenCodeGrantMessageType => TryParseOpenCodeGrant(root, out message, out rejectionReason),
+                "opencode.readSaved" => TryParseOpenCodeReadSaved(root, out message),
+                OpenCodeGrantMessageType => TryParseOpenCodeGrant(root, DesktopInboundMessageType.OpenCodeGrant, out message, out rejectionReason),
+                "opencode.installOcr" => TryParseOpenCodeGrant(root, DesktopInboundMessageType.OpenCodeInstallOcr, out message, out rejectionReason),
                 _ => RejectUnknownMessageType(out rejectionReason),
             };
             if (!parsed)
@@ -1645,9 +1656,21 @@ public static class DesktopBridgeProtocol
             return false;
         }
 
+        string? installPackage = null;
+        if (root.TryGetProperty("installPackage", out var component))
+        {
+            if (type != DesktopInboundMessageType.OpenCodeOpen || assistantGrant is null ||
+                component.ValueKind != JsonValueKind.String || component.GetString() is not ("agent" or "ocr"))
+            {
+                rejectionReason = "Invalid assistant component request";
+                return false;
+            }
+            installPackage = component.GetString();
+        }
+
         message = new DesktopInboundMessage(
             type,
-            OpenCodeBind: new OpenCodeBindCommand(requestId, instanceId, hubUserId, username, generation, assistantGrant),
+            OpenCodeBind: new OpenCodeBindCommand(requestId, instanceId, hubUserId, username, generation, assistantGrant, installPackage),
             RequestId: requestId);
         return true;
     }
@@ -1866,6 +1889,20 @@ public static class DesktopBridgeProtocol
             && parts.Skip(1).All(part => part.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_'));
     }
 
+    private static bool TryParseOpenCodeReadSaved(JsonElement root, out DesktopInboundMessage message)
+    {
+        message = default!;
+        if (!HasExactProperties(root, "type", "version", "requestId", "instanceId", "receiptId")
+            || !TryGetBoundedString(root, "requestId", 64, out var requestId) || !IsValidRequestId(requestId)
+            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId) || !IsValidOpenCodeInstanceId(instanceId)
+            || !TryGetBoundedString(root, "receiptId", 32, out var receiptId) || !Guid.TryParseExact(receiptId, "N", out _))
+            return false;
+
+        message = new(DesktopInboundMessageType.OpenCodeReadSaved, RequestId: requestId,
+            OpenCodeReadSaved: new(requestId, instanceId, receiptId));
+        return true;
+    }
+
     private static bool TryParseOpenCodePermissionReply(
         JsonElement root,
         out DesktopInboundMessage message,
@@ -1873,7 +1910,7 @@ public static class DesktopBridgeProtocol
     {
         message = default!;
         rejectionReason = null;
-        // Это единственное сообщение моста, где точная форма ключей сохранена намеренно:
+        // Точная форма ключей сохранена намеренно:
         // решение о согласии пользователя не должно игнорировать неизвестные ключи — в
         // кросс-версионной паре проигнорированное ограничение могло бы незаметно расширить
         // выданное разрешение, а отказ fail-closed (решение не засчитано) безопаснее.
@@ -2021,15 +2058,54 @@ public static class DesktopBridgeProtocol
             }
         }
 
+        var mailDraftOnce = false;
+        var mailDraftSeen = false;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, "mailDraftOnce", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (mailDraftSeen || property.Value.ValueKind != JsonValueKind.True)
+            {
+                rejectionReason = "mailDraftOnce must be a single JSON true";
+                return false;
+            }
+
+            mailDraftSeen = true;
+            mailDraftOnce = true;
+        }
+
+        if (mailDraftOnce)
+        {
+            // The approve marker is meaningful only on the exact stock composer prompt route.
+            var pathOnly = path.Split('?', 2)[0];
+            const string promptPrefix = "/api/session/";
+            const string promptSuffix = "/prompt";
+            var sessionPart = pathOnly.StartsWith(promptPrefix, StringComparison.Ordinal)
+                && pathOnly.EndsWith(promptSuffix, StringComparison.Ordinal)
+                && pathOnly.Length >= promptPrefix.Length + promptSuffix.Length
+                ? pathOnly[promptPrefix.Length..^promptSuffix.Length]
+                : string.Empty;
+            if (!string.Equals(method, "POST", StringComparison.Ordinal)
+                || !OpenCodeApiPolicy.IsValidSessionId(sessionPart))
+            {
+                rejectionReason = "mailDraftOnce is only valid on POST /api/session/{id}/prompt";
+                return false;
+            }
+        }
+
         message = new DesktopInboundMessage(
             DesktopInboundMessageType.OpenCodeApiRequest,
-            OpenCodeApi: new OpenCodeApiRequestCommand(requestId, instanceId, method, path, headers, body),
+            OpenCodeApi: new OpenCodeApiRequestCommand(requestId, instanceId, method, path, headers, body) { MailDraftOnce = mailDraftOnce },
             RequestId: requestId);
         return true;
     }
 
     private static bool TryParseOpenCodeGrant(
         JsonElement root,
+        DesktopInboundMessageType type,
         out DesktopInboundMessage message,
         out string? rejectionReason)
     {
@@ -2042,7 +2118,10 @@ public static class DesktopBridgeProtocol
         }
 
         if (!TryGetBoundedString(root, "requestId", 64, out var requestId)
-            || !IsValidRequestId(requestId))
+            || !IsValidRequestId(requestId)
+            || (type == DesktopInboundMessageType.OpenCodeInstallOcr
+                && (!requestId.StartsWith("ocr_", StringComparison.Ordinal) || requestId.Length != 36
+                    || !IsValidOpenCodeInstanceId(requestId[4..]))))
         {
             rejectionReason = "requestId is missing, oversized or has invalid characters";
             return false;
@@ -2070,7 +2149,7 @@ public static class DesktopBridgeProtocol
         }
 
         message = new DesktopInboundMessage(
-            DesktopInboundMessageType.OpenCodeGrant,
+            type,
             OpenCodeGrant: new OpenCodeGrantCommand(requestId, instanceId, grant, expiresAt),
             RequestId: requestId);
         return true;

@@ -15,7 +15,7 @@ from backend.ai_chat.tool_permissions import (
     tool_required_permissions,
     user_can_use_tool,
 )
-from backend.ai_chat.tools.base import AiTool, AiToolResult
+from backend.ai_chat.tools.base import AiTool, AiToolResult, AiToolValidationError
 from backend.ai_chat.tools.context import AiToolExecutionContext
 from backend.ai_chat.tools.registry import AiToolRegistry
 from backend.ai_chat import tools  # noqa: F401  # populate the global registry
@@ -74,6 +74,7 @@ def test_required_permissions_mapping():
     assert tool_required_permissions("network.action.wol_draft") == ["networks.write"]
     assert tool_required_permissions("office.mail.search") == ["mail.access"]
     assert tool_required_permissions("office.action.mail_send_draft") == ["mail.access"]
+    assert tool_required_permissions("office.action.mail_forward_draft") == ["mail.access"]
     assert tool_required_permissions("office.tasks.search") == ["tasks.read"]
     assert tool_required_permissions("office.action.task_create_draft") == ["tasks.create"]
     assert tool_required_permissions("office.action.task_comment_draft") == ["tasks.write"]
@@ -161,6 +162,18 @@ def test_registry_execute_blocks_action_draft_without_write_permission():
     context = _context(_custom("networks.read"), ["network.action.wol_draft"])
     with pytest.raises(PermissionError, match="networks.write"):
         registry.execute(tool_id="network.action.wol_draft", raw_args={}, context=context)
+
+
+def test_registry_mail_forward_requires_separate_bot_enablement():
+    from backend.ai_chat.tools.registry import ai_tool_registry
+
+    reply = "office.action.mail_reply_draft"
+    forward = "office.action.mail_forward_draft"
+    permitted = filter_tools_for_user([reply, forward], VIEWER)
+    assert {spec["tool_id"] for spec in ai_tool_registry.list_specs(tool_ids=permitted)} == {reply, forward}
+    assert [spec["tool_id"] for spec in ai_tool_registry.list_specs(tool_ids=[reply])] == [reply]
+    with pytest.raises(AiToolValidationError, match="disabled for this bot"):
+        ai_tool_registry.execute(tool_id=forward, raw_args={}, context=_context(VIEWER, [reply]))
 
 
 def test_specs_for_model_only_contain_permitted_tools():

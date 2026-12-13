@@ -29,6 +29,7 @@ import RecordVoiceOverOutlinedIcon from '@mui/icons-material/RecordVoiceOverOutl
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
 import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+import { canShowAssistantInNavigation } from '../../lib/assistantAccess';
 import { INVENTORY_SECTION_LABEL } from '../../lib/appBranding';
 import { DEFAULT_MOBILE_BOTTOM_NAV_ITEMS } from '../../lib/mobileNavigationPreferences';
 
@@ -48,9 +49,9 @@ export const navigationItems = [
   {
     path: '/ai-agent',
     label: 'HUB Assistant',
-    shortLabel: 'AI-агент',
+    shortLabel: 'Ассистент',
     icon: <SmartToyOutlinedIcon />,
-    permission: 'chat.ai.sandbox',
+    access: canShowAssistantInNavigation,
     group: 'main',
   },
   { path: '/mail', label: 'Почта', shortLabel: 'Почта', icon: <MailOutlineIcon />, permission: 'mail.access', group: 'main' },
@@ -93,6 +94,7 @@ export function isAdminUser(user) {
 export function canAccessNavigationItem(item, { user, hasPermission }) {
   if (!item) return false;
   if (item.adminOnly) return isAdminUser(user);
+  if (item.access) return item.access(hasPermission);
   const required = Array.isArray(item.permissions) ? item.permissions : (item.permission ? [item.permission] : []);
   return required.length === 0 || required.some((permission) => hasPermission(permission));
 }

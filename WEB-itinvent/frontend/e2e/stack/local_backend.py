@@ -439,6 +439,12 @@ def main() -> None:
     if os.environ.get("E2E_AI_RELIABILITY") == "1":
         from ai_reliability_seed import seed_ai_reliability
         seed_ai_reliability(STATE_DIR)
+    elif os.environ.get("E2E_DESKTOP_TEMPLATE") == "1":
+        from ai_reliability_seed import seed_desktop_template, seed_document_delivery
+        order = WEB_ROOT.parent / "desktop/opencode-shim/acceptance/fixtures/template-order.docx"
+        seed_desktop_template(STATE_DIR, order, "Приказ на командировку", "Приказ.docx")
+        if os.environ.get("E2E_DESKTOP_DOCUMENT_DELIVERY") == "1":
+            seed_document_delivery(STATE_DIR)
     if os.environ.get("E2E_MONITORING_SEED") == "1":
         from monitoring_seed import seed_monitoring
         seed_monitoring()

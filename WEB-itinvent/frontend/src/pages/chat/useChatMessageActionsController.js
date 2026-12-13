@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { chatAPI } from '../../api/client';
+import { isRegularSidebarConversation } from '../../components/chat/chatFolderUtils';
 import { classifyMailSendError, MAIL_SEND_OUTCOME, MAIL_SEND_MAYBE_SENT_MESSAGE } from '../../components/mail/mailSendOutcome';
 import { CHAT_SOCKET_AI_SANDBOX_UPDATED_EVENT } from '../../lib/chatSocket';
 import { buildSandboxPermissionCard } from '../../components/chat/sandboxPermissionCard';
@@ -87,31 +88,48 @@ export default function useChatMessageActionsController({
   }, [activeConversationId, patchThreadMessage]);
 
   const confirmingAiActionIdsRef = useRef(new Set());
-  const reconcileMailConfirmationError = useCallback(async (card, message, error) => {
-    if (!String(card?.action_type || '').startsWith('office.mail.')
-      || classifyMailSendError(error) !== MAIL_SEND_OUTCOME.MAYBE_SENT) return false;
-    setMailActionEditor((current) => current?.actionCard?.id === card.id ? null : current);
+  useEffect(() => {
+    if (!mailActionEditor) return;
+    const { message, actionCard } = mailActionEditor;
+    const current = messages.find((item) => item.id === message.id && item.conversation_id === activeConversationId);
+    if (current?.is_deleted || current?.action_card?.id !== actionCard.id || current.action_card.status !== 'pending') {
+      setMailActionEditor(null);
+    }
+  }, [activeConversationId, mailActionEditor, messages]);
+
+  const reconcileConfirmationError = useCallback(async (card, message, error) => {
+    const mail = String(card?.action_type || '').startsWith('office.mail.');
+    const task = ['office.task.create', 'helpdesk.request.create'].includes(card?.action_type);
+    const statusCode = Number(error?.response?.status || 0);
+    if (mail) {
+      if (classifyMailSendError(error) !== MAIL_SEND_OUTCOME.MAYBE_SENT) return false;
+      setMailActionEditor((current) => current?.actionCard?.id === card.id ? null : current);
+    } else if (!task || (statusCode && statusCode < 500 && statusCode !== 408)) return false;
     const conversationId = String(message?.conversation_id || card.conversation_id || '').trim();
     try {
       if (conversationId && message?.id && typeof chatAPI.hydrateThreadMessages === 'function') {
         const data = await chatAPI.hydrateThreadMessages(conversationId, [message.id]);
+        if (activeConversationIdRef.current !== conversationId) return true;
         const fresh = data?.items?.find((item) => item.message_id === message.id)?.action_card;
-        if (fresh?.id === card.id) {
+        if (fresh?.id === card.id && fresh.action_type === card.action_type) {
           patchAiActionCard(message.id, fresh);
           if (fresh.status !== 'confirmed') notifyApiError(new Error(fresh.error_text || 'Подтверждение не завершено. Проверьте состояние карточки.'));
           return true;
         }
       }
     } catch { /* Keep the outcome unknown until an authoritative read succeeds. */ }
+    if (conversationId && activeConversationIdRef.current !== conversationId) return true;
     const latest = latestMessagesRef.current?.find((item) => item.id === message?.id)?.action_card;
     if (latest?.id === card.id && latest.status === 'confirmed') return true;
+    const warning = mail ? MAIL_SEND_MAYBE_SENT_MESSAGE
+      : 'Задача могла быть создана. Проверьте список задач. Не повторяйте создание до проверки.';
     if (!latest || latest.id === card.id) {
       patchAiActionCard(message?.id, { ...card, status: 'failed',
-        result: { ...(card.result || {}), send_outcome: 'unknown' }, error_text: MAIL_SEND_MAYBE_SENT_MESSAGE });
+        result: { ...(card.result || {}), [mail ? 'send_outcome' : 'outcome']: 'unknown' }, error_text: warning });
     }
-    notifyApiError(new Error(MAIL_SEND_MAYBE_SENT_MESSAGE));
+    notifyApiError(new Error(warning));
     return true;
-  }, [notifyApiError, patchAiActionCard]);
+  }, [activeConversationIdRef, notifyApiError, patchAiActionCard]);
   const confirmAiAction = useCallback(async (actionCard, message, payloadOverrides = undefined) => {
     const actionId = String(actionCard?.id || '').trim();
     // A repeated call for the same card (double click, re-render race) must not send twice.
@@ -123,15 +141,20 @@ export default function useChatMessageActionsController({
       if (String(updated?.status || '').trim() === 'expired') {
         notifyApiError(new Error('Срок действия карточки истек.'), 'Действие не выполнено.');
       } else if (String(updated?.status || '').trim() === 'failed') {
-        notifyApiError(new Error(updated?.error_text || 'Ошибка выполнения.'), 'Действие не выполнено.');
+        const partial = updated?.result?.success_count > 0 && updated?.result?.failed_count > 0;
+        const title = updated?.result?.outcome === 'unknown' ? 'Не удалось подтвердить результат.'
+          : updated?.result?.act_generation_failed ? 'Передано без акта.'
+          : updated?.result?.work_recorded ? 'Работа записана. Проверьте отметку в ITinvent.'
+          : partial ? 'Выполнено частично. Проверьте список в карточке.' : 'Действие не выполнено.';
+        notifyApiError(new Error(updated?.error_text || 'Ошибка выполнения.'), title);
       }
     } catch (error) {
-      if (await reconcileMailConfirmationError(actionCard, message, error)) return;
-      notifyApiError(error, 'Не удалось подтвердить действие ITinvent.');
+      if (await reconcileConfirmationError(actionCard, message, error)) return;
+      notifyApiError(error, 'Не удалось подтвердить действие.');
     } finally {
       confirmingAiActionIdsRef.current.delete(actionId);
     }
-  }, [notifyApiError, patchAiActionCard, reconcileMailConfirmationError]);
+  }, [notifyApiError, patchAiActionCard, reconcileConfirmationError]);
 
   const editAiAction = useCallback((actionCard, message) => {
     if (!String(actionCard?.action_type || '').startsWith('office.mail.')) return;
@@ -170,12 +193,12 @@ export default function useChatMessageActionsController({
       }
       setMailActionEditor(null);
     } catch (error) {
-      if (!confirmationReceived && await reconcileMailConfirmationError(actionCard, message, error)) return;
+      if (!confirmationReceived && await reconcileConfirmationError(actionCard, message, error)) return;
       throw error;
     } finally {
       confirmingAiActionIdsRef.current.delete(actionId);
     }
-  }, [mailActionEditor, patchAiActionCard, notifyApiError, reconcileMailConfirmationError]);
+  }, [mailActionEditor, patchAiActionCard, notifyApiError, reconcileConfirmationError]);
 
   const cancelAiAction = useCallback(async (actionCard, message) => {
     const actionId = String(actionCard?.id || '').trim();
@@ -323,8 +346,7 @@ export default function useChatMessageActionsController({
   const forwardTargets = useMemo(() => {
     const normalizedQuery = String(forwardConversationQuery || '').trim().toLowerCase();
     return conversations.filter((item) => {
-      if (!item || item?.is_archived) return false;
-      if (item.kind === 'ai' && String(item.id) === String(activeConversationId)) return false;
+      if (!isRegularSidebarConversation(item) || item.is_archived) return false;
       if (!normalizedQuery) return true;
       const haystack = [
         item?.title,
@@ -337,7 +359,7 @@ export default function useChatMessageActionsController({
         .join(' ');
       return haystack.includes(normalizedQuery);
     });
-  }, [activeConversationId, conversations, forwardConversationQuery]);
+  }, [conversations, forwardConversationQuery]);
 
   return {
     cancelAiAction,

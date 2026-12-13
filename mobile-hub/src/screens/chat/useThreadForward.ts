@@ -4,6 +4,7 @@ import type { ChatConversationSummary, ChatMessage } from '../../api/types';
 import { formatApiError } from '../../api/formatError';
 import { showNativeToast } from '../../components/nativeToast';
 import { mergeMessages } from '../../chat/chatState';
+import { isRegularSidebarConversation } from '../../chat/chatFolders';
 import { createChatClientMessageId } from '../../chat/chatModels';
 import type { ChatListAnchorReason } from '../../chat/chatListAnchor';
 
@@ -52,7 +53,7 @@ export function useThreadForward({
     try {
       const conversations = await chatApi.listAllConversations();
       if (!isCurrentSendScope()) return;
-      setForwardConversations(conversations);
+      setForwardConversations(conversations.filter(isRegularSidebarConversation));
       setForwardProgress(null);
       setForwardError('');
       const queue = Array.isArray(message) ? message : [message];

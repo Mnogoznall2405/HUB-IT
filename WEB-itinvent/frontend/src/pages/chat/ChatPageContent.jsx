@@ -4,6 +4,8 @@ import { chatAPI } from '../../api/client';
 
 import useReadReceipts from '../../components/chat/useReadReceipts';
 import useChatSidebarSearch from '../../components/chat/useChatSidebarSearch';
+import { isAiConversation } from '../../components/chat/chatFolderUtils';
+import { HUB_ASSISTANT_TITLE } from '../../components/chat/chatHelpers';
 import useChatTaskSharing from '../../components/chat/useChatTaskSharing';
 import useChatPageComposerStack from './useChatPageComposerStack';
 import useChatPageAnchorScrollBridge from './useChatPageAnchorScrollBridge';
@@ -95,18 +97,23 @@ import { persistChatRightPanelWidth, readStoredChatRightPanelWidth } from './cha
 import { resolveActiveThreadRenderState } from './chatThreadMessages';
 import { buildTaskDetailPath } from '../../lib/taskNavigation';
 import { TASK_DISCUSSION_CHAT_ENABLED } from '../../lib/chatFeature';
+import { buildChatNotificationRoute } from '../../lib/chatNotifications';
+import { isNativeShellRuntime } from '../../lib/platform';
 
 export function ChatPageContent({
   embedded = false,
+  embeddedAssistant = false,
   embeddedTaskId = '',
   embeddedConversationId = '',
   embeddedMessageId = '',
+  onEmbeddedMessageUnavailable,
   embeddedBackLabel = 'К задаче',
   onEmbeddedBack,
 } = {}) {
   const pageState = useChatPageInitialState({
     conversationIdOverride: embedded ? embeddedConversationId : '',
     messageIdOverride: embedded ? embeddedMessageId : '',
+    ignoreChatQuery: embedded && embeddedAssistant,
   });
   const {
     theme,
@@ -174,8 +181,6 @@ export function ChatPageContent({
     setOpeningAiBotId,
     aiStatusByConversation,
     setAiStatusByConversation,
-    sidebarWorkspace,
-    setSidebarWorkspace,
     activeConversationId,
     setActiveConversationId,
     mobileView,
@@ -292,8 +297,27 @@ export function ChatPageContent({
     searchDebounceMs: CHAT_SEARCH_DEBOUNCE_MS,
   });
 
+  const {
+    activeConversation,
+    mentionCandidates,
+    searchMentionPeople,
+  } = useChatActiveConversation({
+    activeConversationId,
+    conversationDetailsById,
+    conversations,
+    searchChats,
+    searchPeople,
+    userId: user?.id,
+  });
+  const linkedMessageId = !embedded && requestedConversationId === activeConversationId
+    ? requestedMessageId : '';
+  const linkedCardId = activeConversation?.kind === 'ai' ? linkedMessageId : '';
+  const resolvingLink = Boolean(linkedMessageId && !activeConversation?.kind);
+
   const core = useChatPageCoreBridge({
     activeConversationId,
+    linkedCardId,
+    resolvingLink,
     refs,
     initialConversationId,
     initialThreadCache,
@@ -433,24 +457,6 @@ export function ChatPageContent({
   useChatBottomInstantFrameCleanup({ bottomInstantSettleFrameRef });
 
   const {
-    activeConversation,
-    mentionCandidates,
-    searchMentionPeople,
-  } = useChatActiveConversation({
-    activeConversationId,
-    conversationDetailsById,
-    conversations,
-    searchChats,
-    searchPeople,
-    userId: user?.id,
-  });
-
-  useEffect(() => {
-    if (!String(activeConversationId || '').trim() || !String(activeConversation?.kind || '').trim()) return;
-    setSidebarWorkspace(String(activeConversation?.kind || '').trim() === 'ai' ? 'ai' : 'chats');
-  }, [activeConversation?.kind, activeConversationId, setSidebarWorkspace]);
-
-  const {
     canCopySelectedMessages,
     canDeleteSelectedMessages,
     selectedMessageCount,
@@ -477,6 +483,21 @@ export function ChatPageContent({
     aiStatusByConversation,
     setAiStatusByConversation,
   });
+
+  const { linkedReply } = core;
+  useEffect(() => {
+    if (!linkedCardId || !canUseAiChat || isNativeShellRuntime() || activeThreadMessagesLoading
+      || activeConversation?.is_archived || activeConversation?.id !== activeConversationId
+      || linkedReply?.conversationId !== activeConversationId || linkedReply?.messageId !== linkedCardId
+      || linkedReply?.userCacheId !== userCacheId || activeAiBot?.slug !== 'corp-assistant'
+      || activeAiBot.is_enabled === false || activeAiBot.placement === 'hidden'
+      || !(activeAiBot.conversation_id === activeConversationId
+        || (Array.isArray(activeAiBot.conversation_ids) && activeAiBot.conversation_ids.includes(activeConversationId)))) return;
+    navigate(buildChatNotificationRoute({
+      conversationKind: 'ai', conversationId: activeConversationId, messageId: linkedCardId, webReply: true,
+    }), { replace: true });
+  }, [activeAiBot, activeConversation, activeConversationId, activeThreadMessagesLoading, canUseAiChat,
+    linkedCardId, linkedReply, navigate, userCacheId]);
 
   // R30: повтор и остановка сериализуются — двойной клик не должен
   // порождать второй POST /retry до ответа сервера.
@@ -530,7 +551,6 @@ export function ChatPageContent({
   });
 
   const {
-    aiSidebarRows,
     conversationFilterCounts,
     draftsByConversation,
     filteredConversations,
@@ -540,7 +560,6 @@ export function ChatPageContent({
   } = useChatSidebarDerivedState({
     activeConversation,
     activeConversationId,
-    aiBots,
     conversationFilter,
     conversationIdsByFolder,
     folderUnreadCounts,
@@ -789,6 +808,7 @@ export function ChatPageContent({
 
   useChatSessionPersistenceEffects({
     activeConversationId,
+    linkedCardId,
     aiBots,
     aiBotsCacheHydratedRef,
     aiBotsCacheKeyParts,
@@ -803,7 +823,8 @@ export function ChatPageContent({
     messagesHasMore,
     messagesHasNewer,
     mobileView,
-    syncSessionState: !embedded,
+    // A legacy action link must not replace the employee's last ordinary conversation.
+    syncSessionState: !embedded && (!activeConversationId || (Boolean(activeConversation?.kind) && !isAiConversation(activeConversation))),
     userCacheId,
     viewerLastReadAt,
     viewerLastReadMessageId,
@@ -1080,6 +1101,8 @@ export function ChatPageContent({
 
   useChatActiveConversationThreadBootstrap({
     activeConversationId,
+    linkedCardId,
+    resolvingLink,
     activeConversationIdRef,
     applyLatestThreadPayload,
     cancelPendingInitialAnchorRef,
@@ -1110,17 +1133,27 @@ export function ChatPageContent({
     userCacheId,
   });
 
+  const handleReplyReveal = useCallback((id, found) => {
+    const message = found && messagesRef.current.find((item) => item.id === id);
+    if (!message || message.is_deleted || message.is_own) onEmbeddedMessageUnavailable?.();
+  }, [messagesRef, onEmbeddedMessageUnavailable]);
+
   useChatActiveConversationLifecycleEffects({
     activeConversationId,
     activeConversationIdRef,
     closeAttachmentPreview,
     closeDocumentPreview,
     locationSearch: location.search,
-    messagesLength: activeThreadMessages.length,
-    messagesLoading: activeThreadMessagesLoading,
+    // The assistant loads the conversation and history independently. ChatThread
+    // mounts the message list only once both have arrived. Paging is handled by revealMessage.
+    messagesLength: embeddedAssistant ? 0 : activeThreadMessages.length,
+    messagesLoading: activeThreadMessagesLoading || resolvingLink
+      || (embeddedAssistant && activeConversation?.id !== requestedConversationId),
     navigate,
+    notifyInfo,
     requestedConversationId,
-    requestedMessageId,
+    // Card links are resolved by ID. Only regular messages need a history search.
+    requestedMessageId: linkedCardId || (!embedded && getTaskConversationTaskId(activeConversation)) ? '' : requestedMessageId,
     requestedMessageRevealKeyRef,
     revealMessageRef,
     setMessageMenuAnchor,
@@ -1128,6 +1161,7 @@ export function ChatPageContent({
     setSelectedMessageIds,
     setThreadMenuAnchor,
     syncMessageInUrl: !embedded,
+    onEmbeddedMessageReveal: embedded && embeddedAssistant ? handleReplyReveal : undefined,
   });
 
   useChatConversationDraftRestore({
@@ -1744,13 +1778,12 @@ export function ChatPageContent({
         theme, ui, isMobile, isPhone, mobileMotionDisabled,
         health, user, unreadTotal, sidebarQuery, setSidebarQuery, sidebarSearchActive, searchingSidebar,
         searchPeople, searchChats, searchResultEmpty, openingPeerId, handleOpenPeer, activeConversationId,
-        sidebarWorkspace, setSidebarWorkspace,
         openConversation: openConversationFromSidebar, prefetchThreadBootstrap, conversationsLoading, filteredConversations, openGroupDialog,
         compose: composeFlowBag,
         sidebarScrollRef, handleSidebarScroll, conversationFilter, handleActiveFolderChange: core.handleActiveFolderChange, customFolders, conversationFilterCounts,
         conversationIdsByFolder, handleOpenFolderManager, handleOpenArchiveFolder, handleToggleConversationInFolder,
         draftsByConversation, updateConversationSettings, requestDeleteConversation, requestLeaveConversation,
-        conversationActionPendingId, aiSidebarRows, aiBots, aiBotsLoading, aiBotsError, canUseAiChat, handleOpenAiBot,
+        conversationActionPendingId, aiBots, aiBotsLoading, aiBotsError, canUseAiChat, handleOpenAiBot,
         handleCreateAiBotConversation, handleCreateAiConversation,
         renameAiConversation,
         openingAiBotId, skipRowEnterAnimation, activeConversation, navigate: navigateFromChat, threadWallpaperSx,
@@ -1802,13 +1835,12 @@ export function ChatPageContent({
         theme, ui, isMobile, isPhone, mobileMotionDisabled,
         health, user, unreadTotal, sidebarQuery, setSidebarQuery, sidebarSearchActive, searchingSidebar,
         searchPeople, searchChats, searchResultEmpty, openingPeerId, handleOpenPeer, activeConversationId,
-        sidebarWorkspace, setSidebarWorkspace,
         openConversationFromSidebar, prefetchThreadBootstrap, conversationsLoading, filteredConversations, openGroupDialog,
         composeFlowBag,
         sidebarScrollRef, handleSidebarScroll, conversationFilter, core.handleActiveFolderChange, customFolders, conversationFilterCounts,
         conversationIdsByFolder, handleOpenFolderManager, handleOpenArchiveFolder, handleToggleConversationInFolder,
         draftsByConversation, updateConversationSettings, requestDeleteConversation, requestLeaveConversation,
-        conversationActionPendingId, aiSidebarRows, aiBots, aiBotsLoading, aiBotsError, canUseAiChat, handleOpenAiBot,
+        conversationActionPendingId, aiBots, aiBotsLoading, aiBotsError, canUseAiChat, handleOpenAiBot,
         handleCreateAiBotConversation, handleCreateAiConversation,
         renameAiConversation,
         openingAiBotId, skipRowEnterAnimation, activeConversation, navigateFromChat, threadWallpaperSx,
@@ -1864,7 +1896,11 @@ export function ChatPageContent({
     threadPane,
     desktopRightPanelContent,
     chatPageDialogsLayerProps,
-  } = useChatPageLayoutInputs(pageLayoutCtx);
+  } = useChatPageLayoutInputs(
+    pageLayoutCtx,
+    embedded && embeddedAssistant ? embeddedConversationId : '',
+    !embedded && requestedConversationId ? requestedMessageId : '',
+  );
   const showDirectProfileDialog = !embedded && showContextPanel && !showTaskPanel && activeConversation?.kind === 'direct';
   const showSidebarSearch = !isMobile && !embedded && searchOpen && Boolean(activeConversation)
     && activeConversation?.kind !== 'ai' && !(taskSplitLayout && showTaskPanel);
@@ -1874,8 +1910,8 @@ export function ChatPageContent({
       embedded={embedded}
       headerMode={isPhone ? 'hidden' : 'default'}
       pageTitle={
-        sidebarWorkspace === 'ai' || String(activeConversation?.kind || '').trim() === 'ai'
-          ? 'HUB Ассистент'
+        String(activeConversation?.kind || '').trim() === 'ai'
+          ? HUB_ASSISTANT_TITLE
           : String(activeConversation?.kind || '').trim() === 'task'
             ? 'Задачи'
             : 'Чаты'

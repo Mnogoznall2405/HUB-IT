@@ -1748,6 +1748,31 @@ class ChatService:
                 current_user_id=int(current_user_id),
             )
 
+    def enforce_file_posting_allowed(
+        self,
+        *,
+        current_user_id: int,
+        conversation_id: str,
+    ) -> None:
+        """Membership + group posting/files ACL for a planned file message.
+
+        Slow mode is deliberately not checked: it throttles live human sending, not
+        the confirmation of a draft the user already reviewed. Raises PermissionError/
+        LookupError exactly like the native upload path.
+        """
+        self._ensure_available()
+        from backend.chat.chat_group_permissions import enforce_files_allowed
+        from backend.chat.chat_group_settings import enforce_group_posting_policy
+
+        with chat_session() as session:
+            conversation = self._require_membership(
+                session=session,
+                conversation_id=conversation_id,
+                current_user_id=int(current_user_id),
+            )
+            enforce_group_posting_policy(session, conversation, int(current_user_id), check_slow_mode=False)
+            enforce_files_allowed(session, conversation, int(current_user_id))
+
     def get_conversation_summaries_for_users(
         self,
         *,

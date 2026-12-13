@@ -7,6 +7,7 @@ from typing import Any, Callable, Optional
 
 from backend.database import queries
 from backend.database.equipment_db import invalidate_equipment_cache
+from backend.services.app_settings_service import app_settings_service
 from backend.services.transfer_act_reminder_service import transfer_act_reminder_service
 from backend.services.transfer_service import (
     TransferActGenerationError,
@@ -26,6 +27,7 @@ from shared.transfer_command import normalize_transfer_item_ids, run_transfer_co
 
 
 logger = logging.getLogger(__name__)
+_UNCONFIRMED_WRITE = "Результат неизвестен. Проверьте историю в ITinvent, прежде чем повторять действие."
 
 
 class EquipmentTransferExecutionError(Exception):
@@ -85,6 +87,35 @@ def _default_reminder_result() -> dict[str, Any]:
     }
 
 
+def transfer_controller() -> dict:
+    resolved = app_settings_service.resolve_transfer_act_reminder_controller().get("resolved_controller") or {}
+    return {
+        "id": int(resolved.get("id") or 0),
+        "name": str(resolved.get("full_name") or resolved.get("username") or "").strip(),
+    }
+
+
+def reviewed_transfer_location(branch_no, loc_no, items: dict, db_id: str) -> dict:
+    """An omitted branch or room stays unchanged for each equipment record."""
+    if branch_no is None and loc_no is None:
+        return {}
+    branch = queries.get_branch_by_no(branch_no, db_id) if branch_no is not None else {}
+    room = queries.get_location_by_no(loc_no, db_id) if loc_no is not None else {}
+    if (not branch and branch_no is not None) or (not room and loc_no is not None):
+        raise ValueError("Не найден филиал или помещение для передачи.")
+    pairs = {
+        (branch_no if branch_no is not None else item["branch_no"], loc_no if loc_no is not None else item["loc_no"])
+        for item in items.values()
+    }
+    for branch_id, room_id in pairs:
+        if room_id is not None and not queries.is_location_in_branch(room_id, branch_id, db_id):
+            raise ValueError("Помещение не относится к выбранному филиалу.")
+    return {
+        "branch_name": str(branch.get("BRANCH_NAME") or branch.get("branch_name") or "").strip(),
+        "location_name": str(room.get("LOC_NAME") or room.get("loc_name") or "").strip(),
+    }
+
+
 def execute_equipment_transfer(
     *,
     payload: Any,
@@ -101,8 +132,10 @@ def execute_equipment_transfer(
     target_employee_name = str(_payload_value(payload, "new_employee", "") or "").strip()
     target_employee_dept_input = str(_payload_value(payload, "new_employee_dept", "") or "").strip()
     target_employee_no = _to_int(_payload_value(payload, "new_employee_no"))
+    expected = _payload_value(payload, "expected_items")
+    reviewed_owner = _payload_value(payload, "expected_owner")
 
-    if target_employee_no is None and not allow_create_owner:
+    if target_employee_no is None and (not allow_create_owner or expected is not None):
         raise EquipmentTransferExecutionError(400, "new_employee_no is required")
 
     if len(target_employee_name) < 2 and target_employee_no is None:
@@ -112,6 +145,8 @@ def execute_equipment_transfer(
         owner_row = queries.get_owner_by_no(target_employee_no, db_id)
         if not owner_row:
             raise EquipmentTransferExecutionError(400, "Invalid new_employee_no")
+        if expected is not None and queries.transfer_owner_snapshot(owner_row) != reviewed_owner:
+            raise EquipmentTransferExecutionError(409, "Получатель изменился. Подготовьте новую карточку.")
         target_employee_name = str(
             owner_row.get("OWNER_DISPLAY_NAME")
             or owner_row.get("owner_display_name")
@@ -133,7 +168,7 @@ def execute_equipment_transfer(
                 raise EquipmentTransferExecutionError(500, "Failed to resolve or create target employee")
             raise EquipmentTransferExecutionError(400, "Target employee is not resolved")
 
-    target_owner = queries.get_owner_by_no(target_employee_no, db_id) or {}
+    target_owner = owner_row if expected is not None else queries.get_owner_by_no(target_employee_no, db_id) or {}
     target_employee_dept = (
         target_owner.get("OWNER_DEPT")
         or target_owner.get("owner_dept")
@@ -141,19 +176,28 @@ def execute_equipment_transfer(
         or target_employee_dept_input
         or ""
     )
-    target_employee_email = queries.get_owner_email_by_no(target_employee_no, db_id)
+    target_employee_email = reviewed_owner["owner_email"] if expected is not None else queries.get_owner_email_by_no(target_employee_no, db_id)
 
     target_branch_no = _payload_value(payload, "branch_no")
     target_loc_no = _payload_value(payload, "loc_no")
 
-    if target_branch_no is not None and not queries.get_branch_by_no(target_branch_no, db_id):
-        raise EquipmentTransferExecutionError(400, "Invalid branch_no")
-
-    if target_loc_no is not None and not queries.get_location_by_no(target_loc_no, db_id):
-        raise EquipmentTransferExecutionError(400, "Invalid loc_no")
+    if expected is not None:
+        controller = transfer_controller()
+        if controller != _payload_value(payload, "expected_controller"):
+            raise EquipmentTransferExecutionError(409, "Контролёр изменился. Подготовьте новую карточку.")
+        location = reviewed_transfer_location(target_branch_no, target_loc_no, expected, db_id)
+        if location != _payload_value(payload, "expected_location"):
+            raise EquipmentTransferExecutionError(409, "Место передачи изменилось. Подготовьте новую карточку.")
+    else:
+        if target_branch_no is not None and not queries.get_branch_by_no(target_branch_no, db_id):
+            raise EquipmentTransferExecutionError(400, "Invalid branch_no")
+        if target_loc_no is not None and not queries.get_location_by_no(target_loc_no, db_id):
+            raise EquipmentTransferExecutionError(400, "Invalid loc_no")
 
     changed_by = str(_user_attr(current_user, "username", "") or "").strip() or "IT-WEB"
     operation_id = str(_payload_value(payload, "operation_id", "") or "").strip()
+
+    unknown_inv_nos = []
 
     def _execute_inventory_item(_raw_item: str, inv_no: str) -> dict[str, Any]:
         try:
@@ -167,9 +211,13 @@ def execute_equipment_transfer(
                 comment=_payload_value(payload, "comment"),
                 operation_id=operation_id or None,
                 db_id=db_id,
+                **({"expected_item": expected[inv_no], "expected_owner": reviewed_owner} if expected is not None else {}),
             )
         except Exception as exc:
             logger.exception("Inventory transfer failed inv_no=%s", inv_no)
+            if expected is not None:
+                unknown_inv_nos.append(inv_no)
+                return {"success": False, "message": _UNCONFIRMED_WRITE, "retryable": False}
             # An exception does not prove the database rejected the item.  Do
             # not offer it for automatic retry; the operation id must be
             # inspected/recovered first.
@@ -194,7 +242,12 @@ def execute_equipment_transfer(
         old_employee_no = transfer_result.get("old_employee_no")
         old_email = None
         if old_employee_no is not None:
-            old_email = queries.get_owner_email_by_no(int(old_employee_no), db_id)
+            try:
+                old_email = queries.get_owner_email_by_no(int(old_employee_no), db_id)
+            except Exception:
+                if expected is None:
+                    raise
+                logger.warning("Previous owner email unavailable after confirmed transfer")
         transfer_result["old_employee_email"] = old_email
         transferred.append(transfer_result)
     failed = command.failed
@@ -246,6 +299,14 @@ def execute_equipment_transfer(
                 created_by_user_id=_user_attr(current_user, "id"),
             )
         except TransferActGenerationError as exc:
+            if expected is not None:
+                return {
+                    "success": False, "success_count": len(transferred), "failed_count": 0,
+                    "transferred": transferred, "failed": [], "retry_inv_nos": [], "acts": [],
+                    "act_generation_failed": True, "upload_reminder_created": False,
+                    "one_c_sync_state": "not_requested",
+                    "message": "Оборудование передано, но PDF акта не создан. Не повторяйте передачу.",
+                }
             raise TransferActGenerationError(
                 "Перемещение выполнено, но не удалось создать PDF акта. Не повторяйте перемещение."
             ) from exc
@@ -288,11 +349,15 @@ def execute_equipment_transfer(
                     new_employee_no=target_employee_no,
                     new_employee_name=target_employee_name,
                     actor_user=current_user,
+                    **({"expected_controller_id": controller["id"]} if expected is not None else {}),
                 )
             except Exception as exc:
                 logger.exception("Failed to create transfer act upload reminder")
                 reminder_result = _default_reminder_result()
-                reminder_result["warning"] = f"Напоминание о загрузке акта не создано: {exc}"
+                reminder_result["warning"] = (
+                    "Не удалось подтвердить создание напоминания. Проверьте задачи HUB."
+                    if expected is not None else f"Напоминание о загрузке акта не создано: {exc}"
+                )
             if reminder_result.get("created") and checkpoint is not None:
                 checkpoint(
                     {
@@ -324,6 +389,7 @@ def execute_equipment_transfer(
         "transferred": transferred,
         "failed": failed,
         "retry_inv_nos": command.retry_item_ids,
+        **({"unknown_inv_nos": unknown_inv_nos, "outcome": "unknown"} if unknown_inv_nos else {}),
         "acts": acts,
         "upload_reminder_created": bool(reminder_result.get("created")),
         "upload_reminder_task_id": reminder_result.get("task_id"),
@@ -367,15 +433,25 @@ def execute_equipment_location_transfer(
 
     target_branch_no = _payload_value(payload, "branch_no")
     target_loc_no = _payload_value(payload, "loc_no")
-    if not queries.get_branch_by_no(target_branch_no, db_id):
+    branch = queries.get_branch_by_no(target_branch_no, db_id)
+    if not branch:
         raise EquipmentTransferExecutionError(400, "Invalid branch_no")
-    if not queries.get_location_by_no(target_loc_no, db_id):
+    location = queries.get_location_by_no(target_loc_no, db_id)
+    if not location:
         raise EquipmentTransferExecutionError(400, "Invalid loc_no")
     if not queries.is_location_in_branch(target_loc_no, target_branch_no, db_id):
         raise EquipmentTransferExecutionError(400, "loc_no does not belong to branch_no")
+    expected = _payload_value(payload, "expected_items")
+    if expected is not None and (
+        str(branch.get("BRANCH_NAME") or branch.get("branch_name") or "").strip() != _payload_value(payload, "new_branch")
+        or str(location.get("LOC_NAME") or location.get("loc_name") or "").strip() != _payload_value(payload, "new_location")
+    ):
+        raise EquipmentTransferExecutionError(409, "Филиал или помещение изменились. Подготовьте новую карточку.")
 
     changed_by = str(_user_attr(current_user, "username", "") or "").strip() or "IT-WEB"
     normalized_operation_id = str(operation_id or _payload_value(payload, "operation_id", "") or "").strip()
+
+    unknown_inv_nos = []
 
     def _execute_location_item(_raw_item: str, inv_no: str) -> dict[str, Any]:
         try:
@@ -387,11 +463,15 @@ def execute_equipment_location_transfer(
                 comment=_payload_value(payload, "comment"),
                 operation_id=normalized_operation_id or None,
                 db_id=db_id,
+                **({"expected_item": expected[inv_no]} if expected is not None else {}),
             )
         except Exception as exc:
             logger.exception("Location transfer failed inv_no=%s", inv_no)
             # A timeout/error does not prove that SQL rolled the change back.
             # Only a known adapter rejection is retryable.
+            if expected is not None:
+                unknown_inv_nos.append(inv_no)
+                return {"success": False, "message": _UNCONFIRMED_WRITE, "retryable": False}
             return {
                 "success": False,
                 "message": str(exc) or "Location transfer failed",
@@ -417,6 +497,7 @@ def execute_equipment_location_transfer(
         "transferred": transferred,
         "failed": command.failed,
         "retry_inv_nos": command.retry_item_ids,
+        **({"unknown_inv_nos": unknown_inv_nos, "outcome": "unknown"} if unknown_inv_nos else {}),
         "acts": [],
         "one_c_sync_state": "not_requested",
     }
@@ -444,11 +525,17 @@ def execute_equipment_status_change(
         target_status_no = int(target_status_no)
     except (TypeError, ValueError):
         raise EquipmentTransferExecutionError(400, "Invalid new_status_no")
-    if not queries.get_status_by_no(target_status_no, db_id):
+    status = queries.get_status_by_no(target_status_no, db_id)
+    if not status:
         raise EquipmentTransferExecutionError(400, "Invalid new_status_no")
+    expected = _payload_value(payload, "expected_items")
+    if expected is not None and str(status.get("STATUS_NAME") or status.get("status_name") or "").strip() != _payload_value(payload, "new_status"):
+        raise EquipmentTransferExecutionError(409, "Название статуса изменилось. Подготовьте новую карточку.")
 
     changed_by = str(_user_attr(current_user, "username", "") or "").strip() or "IT-WEB"
     normalized_operation_id = str(operation_id or _payload_value(payload, "operation_id", "") or "").strip()
+
+    unknown_inv_nos = []
 
     def _execute_status_item(_raw_item: str, inv_no: str) -> dict[str, Any]:
         try:
@@ -459,11 +546,15 @@ def execute_equipment_status_change(
                 comment=_payload_value(payload, "comment"),
                 operation_id=normalized_operation_id or None,
                 db_id=db_id,
+                **({"expected_item": expected[inv_no]} if expected is not None else {}),
             )
         except Exception as exc:
             logger.exception("Status change failed inv_no=%s", inv_no)
             # A timeout/error does not prove that SQL rolled the change back.
             # Only a known adapter rejection is retryable.
+            if expected is not None:
+                unknown_inv_nos.append(inv_no)
+                return {"success": False, "message": _UNCONFIRMED_WRITE, "retryable": False}
             return {
                 "success": False,
                 "message": str(exc) or "Status change failed",
@@ -489,6 +580,7 @@ def execute_equipment_status_change(
         "transferred": transferred,
         "failed": command.failed,
         "retry_inv_nos": command.retry_item_ids,
+        **({"unknown_inv_nos": unknown_inv_nos, "outcome": "unknown"} if unknown_inv_nos else {}),
         "acts": [],
         "one_c_sync_state": "not_requested",
     }

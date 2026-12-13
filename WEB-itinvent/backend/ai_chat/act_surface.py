@@ -1,0 +1,345 @@
+"""Portal-visible conversation surface for MCP-initiated action drafts (ACT phase 1).
+
+The MCP ACT contract blocker 1: ``AppAiPendingAction`` requires a real
+``conversation_id``/``run_id``; a synthetic MCP conversation would produce orphan cards
+the user can never see or confirm. This module materializes every MCP-initiated draft in
+the user's real main-assistant conversation: the same surface service creates (or
+reuses) the conversation, posts the bot message carrying the draft summary and attaches
+the pending-action card to that message, so the portal confirmation flow works
+unchanged — portal-only confirm, no MCP confirm.
+
+Ordering contract: the caller verifies the surface (conversation + bot user) *before*
+creating the draft; materialization happens after creation. If materialization fails,
+the caller cancels the orphaned draft best-effort — the card expiry backstop bounds the
+residual risk. Retried materialization is idempotent: dedupe returns the same card with
+the same run_id, and the chat layer dedupes the stable ``client_message_id``.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+from uuid import uuid4
+
+from backend.ai_chat.action_cards import (
+    ACTION_OFFICE_MAIL_FORWARD, ACTION_OFFICE_MAIL_REPLY, DESKTOP_MAIL_RUN_PREFIX,
+    attach_run_actions_to_message, build_office_mail_draft,
+)
+from backend.ai_chat.desktop_scope import desktop_run_id, desktop_run_prefix
+from backend.ai_chat.mail_forward import forward_identity, pin_forward_files
+from backend.ai_chat.mail_reply import reply_source, reply_targets
+from backend.ai_chat.schemas import DesktopMailDraftRequest
+from backend.ai_chat.tools.office import coerce_mail_recipients
+from backend.appdb.db import app_session
+from backend.appdb.models import AppAiBot, AppAiPendingAction
+from backend.services.mail_service import mail_service
+
+logger = logging.getLogger(__name__)
+
+
+def _normalize_text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def ensure_act_surface(*, user_id: int) -> dict[str, Any]:
+    """Find-or-create the user's main-assistant conversation and ensure the bot user.
+
+    Returns {"conversation_id", "bot_user_id", "bot_id"}. Raises LookupError/
+    PermissionError when the user cannot use the assistant — in that case no draft
+    may be created because no visible surface would exist for it.
+    """
+    from backend.ai_chat.service import ai_chat_service
+
+    bot = ai_chat_service.ensure_default_bot()
+    bot_id = _normalize_text(bot.get("id"))
+    if not bot_id:
+        raise LookupError("AI assistant surface is unavailable")
+    summary = ai_chat_service.open_bot_conversation(bot_id=bot_id, current_user_id=int(user_id))
+    conversation_id = _normalize_text(summary.get("id"))
+    if not conversation_id:
+        raise LookupError("AI assistant surface is unavailable")
+    with app_session() as session:
+        bot_row = session.get(AppAiBot, bot_id)
+        if bot_row is None:
+            raise LookupError("AI assistant surface is unavailable")
+        bot_user_id = int(ai_chat_service._ensure_bot_user(session=session, bot=bot_row) or 0)
+        if bot_user_id <= 0:
+            raise LookupError("AI assistant surface is unavailable")
+    return {"conversation_id": conversation_id, "bot_user_id": bot_user_id, "bot_id": bot_id}
+
+
+def materialize_draft_card_message(
+    *,
+    bot_user_id: int,
+    conversation_id: str,
+    action_id: str,
+    body: str,
+) -> str:
+    """Post the bot message for a freshly created draft and attach the card to it.
+
+    Idempotent across retries: the pending action row carries the run_id the card was
+    created with, and the stable ``client_message_id`` dedupes a repeated send in the
+    chat layer. Returns the message id.
+    """
+    from backend.ai_chat.service import ai_chat_service
+    from backend.chat.service import chat_service
+
+    with app_session() as session:
+        row = session.get(AppAiPendingAction, _normalize_text(action_id))
+        if row is None:
+            raise LookupError("Pending action not found")
+        run_id = _normalize_text(row.run_id)
+        existing_message_id = _normalize_text(row.message_id)
+    if existing_message_id:
+        return existing_message_id
+    message = chat_service.send_message(
+        current_user_id=int(bot_user_id),
+        conversation_id=_normalize_text(conversation_id),
+        body=_normalize_text(body) or "Подготовлен черновик действия. Проверьте карточку и подтвердите выполнение.",
+        client_message_id=f"mcp-act:{run_id}",
+        defer_push_notifications=True,
+    )
+    message_id = _normalize_text(message.get("id"))
+    if not message_id:
+        raise LookupError("Surface message was not created")
+    attach_run_actions_to_message(run_id=run_id, message_id=message_id)
+    ai_chat_service._enqueue_message_side_effects_after_send(
+        conversation_id=_normalize_text(conversation_id),
+        message_id=message_id,
+    )
+    return message_id
+
+
+def cancel_orphaned_draft(*, action_id: str, reason: str) -> None:
+    """Best-effort cancellation when materialization failed after creation.
+
+    A card that cannot be shown must not remain confirmable-invisible; cancelling keeps
+    the audit trail (the row stays, with the reason in error_text) and the expiry
+    backstop covers any failure of even this compensating write.
+    """
+    from datetime import datetime, timezone
+
+    try:
+        with app_session() as session:
+            row = session.get(AppAiPendingAction, _normalize_text(action_id))
+            if row is None or row.status != "pending" or row.message_id:
+                return
+            row.status = "cancelled"
+            row.error_text = f"surface materialization failed: {_normalize_text(reason)[:300]}"
+            row.updated_at = datetime.now(timezone.utc)
+    except Exception:
+        logger.exception("act_surface_cancel_orphan_failed action_id=%s", _normalize_text(action_id)[:64])
+
+
+class DesktopMailSourceUnavailable(Exception):
+    """The selected mailbox, original message or pending draft cannot be used."""
+
+
+def prepare_desktop_mail_draft(*, user_id: int, generation: int, request: DesktopMailDraftRequest) -> dict:
+    """Prepare, but never send, the reply or forward selected in the HUB host."""
+    lookup = dict(user_id=user_id, mailbox_id=request.mailbox_id, message_id=request.message_id)
+    try:
+        message = mail_service.get_message(**lookup, fresh=True)
+    except Exception as exc:
+        raise DesktopMailSourceUnavailable("Не удалось открыть письмо. Выберите его заново.") from exc
+    if (not isinstance(message, dict) or message.get("id") != request.message_id
+            or message.get("mailbox_id") != request.mailbox_id):
+        raise DesktopMailSourceUnavailable("Исходное письмо или почтовый ящик изменились.")
+
+    reply = request.kind == "reply"
+    action_type = ACTION_OFFICE_MAIL_REPLY if reply else ACTION_OFFICE_MAIL_FORWARD
+    context = (message.get("compose_context") or {}).get(request.kind) or {}
+    if not isinstance(context, dict):
+        raise DesktopMailSourceUnavailable("Не удалось прочитать сведения об исходном письме.")
+    subject = _normalize_text(context.get("subject"))
+    if not subject:
+        subject = f"{'Re' if reply else 'Fwd'}: {_normalize_text(message.get('subject')) or 'Без темы'}"
+    if len(subject) > 500 or "\r" in subject or "\n" in subject:
+        raise DesktopMailSourceUnavailable("Проверьте тему исходного письма в почте.")
+    payload = dict(mailbox_id=request.mailbox_id, body=request.body, is_html=False, subject=subject)
+    if reply:
+        if not isinstance(context.get("to"), list) or not 1 <= len(context["to"]) <= 50:
+            raise DesktopMailSourceUnavailable("У исходного письма нет проверенного адреса для ответа.")
+        source = reply_source(message)
+        recipients = reply_targets(source)
+        try:
+            # The normalizer can split composite addresses or strip surrounding prose.
+            # A server-selected reply must not acquire or lose recipients that way.
+            if coerce_mail_recipients(recipients) != recipients:
+                raise ValueError
+        except ValueError as exc:
+            raise DesktopMailSourceUnavailable("Проверьте адрес для ответа в почте.") from exc
+        payload.update(to=recipients, reply_to_message_id=request.message_id)
+    else:
+        try:
+            source = pin_forward_files(
+                mail=mail_service, lookup=lookup, message=message, source=forward_identity(message),
+                comment=request.body, include_files=request.include_attachments, require_files=request.include_attachments,
+            )
+        except ValueError as exc:
+            raise DesktopMailSourceUnavailable(str(exc)) from exc
+        payload.update(to=[str(request.recipient)], forward_message_id=request.message_id)
+
+    surface = ensure_act_surface(user_id=user_id)
+    kind = DESKTOP_MAIL_RUN_PREFIX.rstrip("-")
+    prefix = desktop_run_prefix(kind, generation, request.opencode_session_id)
+    card = build_office_mail_draft(
+        action_type=action_type, conversation_id=surface["conversation_id"], run_id=desktop_run_id(kind, generation, request.opencode_session_id),
+        requester_user_id=user_id, payload=payload, pin_delivery=True,
+        reply_source_pin=source if reply else None, forward_source_pin=None if reply else source,
+    )
+    if card.get("dedupe_replayed"):
+        # Dedupe spans the conversation. Never rebind or cancel a card from a different login.
+        with app_session() as session:
+            row = session.get(AppAiPendingAction, card["id"])
+            if not row or not _normalize_text(row.run_id).startswith(prefix) or row.status != "pending" or not row.message_id:
+                raise DesktopMailSourceUnavailable("Такой черновик уже подготовлен. Проверьте чат ассистента.")
+            message_id = row.message_id
+    else:
+        try:
+            message_id = materialize_draft_card_message(
+                bot_user_id=surface["bot_user_id"], conversation_id=surface["conversation_id"], action_id=card["id"],
+                body="Проверьте ответ на письмо." if reply else "Проверьте пересылку письма.",
+            )
+        except Exception:
+            cancel_orphaned_draft(action_id=card["id"], reason="desktop_mail_materialization_failed")
+            raise
+    return {"id": card["id"], "status": card["status"], "conversation_id": surface["conversation_id"],
+            "message_id": message_id, "action_type": action_type}
+
+
+def _prepare_pinned_saved_document_draft(
+    *,
+    current_user: Any,
+    file_id: str,
+    sha256: str,
+    permissions: tuple[str, ...],
+    run_id_prefix: str,
+    build_card: Any,
+    surface_body: str,
+) -> dict[str, Any]:
+    """Shared preparation pipeline for the portal-only saved-document draft flows.
+
+    Order is contractual: permission gate first, then the server-owned file
+    verification under the owner (raises SavedDocumentUnavailableError before any
+    row exists when the file is not ready, was replaced or is unreadable), then the
+    assistant surface, then the draft creation via the caller-supplied builder and
+    the card materialization with the orphan-cancellation backstop. Nothing is ever
+    delivered here: delivery requires the explicit portal confirmation.
+    """
+    from backend.ai_chat.action_cards import _load_checked_saved_document, _require_permission
+
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    for permission in permissions:
+        _require_permission(current_user, permission)
+    # Server-owned verification: the trusted name, storage revision, size and exact
+    # bytes come from the owner-scoped download pipeline; the client supplied only
+    # an identity and a digest.
+    _trusted_name, _checked_bytes, ref = _load_checked_saved_document(
+        current_user=current_user,
+        ref={"file_id": file_id, "sha256": sha256},
+    )
+    surface = ensure_act_surface(user_id=user_id)
+    card = build_card(surface=surface, ref=ref, run_id=f"{run_id_prefix}-{uuid4().hex}")
+    try:
+        message_id = materialize_draft_card_message(
+            bot_user_id=int(surface["bot_user_id"]),
+            conversation_id=surface["conversation_id"],
+            action_id=card["id"],
+            body=surface_body,
+        )
+    except Exception as exc:
+        cancel_orphaned_draft(action_id=str(card.get("id") or ""), reason=str(exc))
+        raise
+    return {
+        "id": str(card.get("id") or ""),
+        "status": str(card.get("status") or "pending"),
+        "conversation_id": str(surface["conversation_id"]),
+        "message_id": str(message_id),
+    }
+
+
+def prepare_saved_document_mail_draft(*, current_user: Any, request: Any) -> dict[str, Any]:
+    """Portal-only draft of a mail carrying a verified saved-document copy."""
+    from backend.ai_chat.action_cards import ACTION_OFFICE_MAIL_SEND
+    from backend.services.authorization_service import PERM_MAIL_ACCESS, PERM_MY_FILES_READ
+
+    user_id = int(getattr(current_user, "id", 0) or 0)
+
+    def build(*, surface: dict, ref: dict, run_id: str) -> dict:
+        return build_office_mail_draft(
+            action_type=ACTION_OFFICE_MAIL_SEND,
+            conversation_id=surface["conversation_id"],
+            run_id=run_id,
+            requester_user_id=user_id,
+            payload={
+                "to": [str(request.to)],
+                "subject": request.subject,
+                "body": request.body,
+                "is_html": False,
+            },
+            saved_document=ref,
+        )
+
+    return _prepare_pinned_saved_document_draft(
+        current_user=current_user,
+        file_id=request.file_id,
+        sha256=request.sha256,
+        permissions=(PERM_MAIL_ACCESS, PERM_MY_FILES_READ),
+        run_id_prefix="docmail",
+        build_card=build,
+        surface_body="Подготовлен черновик письма с сохранённым документом. Проверьте карточку и подтвердите отправку.",
+    )
+
+
+def prepare_saved_document_chat_draft(*, current_user: Any, request: Any) -> dict[str, Any]:
+    """Portal-only draft of a Hub chat message carrying a verified saved-document copy.
+
+    The target is validated server-side before anything is created: exact id match,
+    direct/group kind only, live membership plus the group posting/files ACL. The
+    conversation title in the card comes from the server, never from the client.
+    """
+    from backend.ai_chat.action_cards import build_chat_message_draft
+    from backend.chat.service import chat_service
+    from backend.services.authorization_service import PERM_CHAT_READ, PERM_CHAT_WRITE, PERM_MY_FILES_READ
+
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    target_id = str(request.conversation_id or "").strip()
+    # Raises PermissionError/LookupError for a missing conversation or a nonmember —
+    # before any draft row exists.
+    summary = chat_service.get_conversation_summary(
+        current_user_id=user_id,
+        conversation_id=target_id,
+    )
+    if str(summary.get("id") or "").strip() != target_id:
+        raise LookupError("Conversation is not resolved")
+    kind = str(summary.get("kind") or "").strip().lower()
+    if kind not in {"direct", "group"}:
+        raise ValueError("Saved-document chat drafts support direct and group conversations only")
+    chat_service.enforce_file_posting_allowed(
+        current_user_id=user_id,
+        conversation_id=target_id,
+    )
+    server_title = str(summary.get("title") or "").strip() or target_id
+
+    def build(*, surface: dict, ref: dict, run_id: str) -> dict:
+        return build_chat_message_draft(
+            conversation_id=surface["conversation_id"],
+            run_id=run_id,
+            requester_user_id=user_id,
+            payload={
+                "text": request.text,
+                "conversation_id": target_id,
+                "target_label": server_title,
+            },
+            saved_document=ref,
+        )
+
+    return _prepare_pinned_saved_document_draft(
+        current_user=current_user,
+        file_id=request.file_id,
+        sha256=request.sha256,
+        permissions=(PERM_CHAT_READ, PERM_CHAT_WRITE, PERM_MY_FILES_READ),
+        run_id_prefix="docchat",
+        build_card=build,
+        surface_body="Подготовлен черновик сообщения с сохранённым документом. Проверьте карточку и подтвердите отправку.",
+    )

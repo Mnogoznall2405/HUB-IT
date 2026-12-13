@@ -1,0 +1,101 @@
+diff --git a/packages/session-ui/src/message/message-content.tsx b/packages/session-ui/src/message/message-content.tsx
+--- a/packages/session-ui/src/message/message-content.tsx
++++ b/packages/session-ui/src/message/message-content.tsx
+@@ -17,4 +17,6 @@
+ import { createMediaQuery } from "@solid-primitives/media"
++import { isRecord } from "@opencode/util/record"
++import { Predicate } from "effect"
+ import { useData } from "../context"
+ import { useDialog } from "@opencode/ui/context/dialog"
+ import { useI18n } from "@opencode/ui/context/i18n"
+@@ -296,3 +298,24 @@
++  // Scheduled prompts are persisted as user messages. Never infer their origin from the text.
++  const reminder = createMemo(() => {
++    const event = props.message.metadata?.automation
++
++    if (!isRecord(event)) return
++
++    if (!Predicate.isString(event.id) || !event.id.startsWith("aut_")) return
++
++    if (!Predicate.isString(event.name) || !event.name.trim()) return
++
++    if (!Predicate.isNumber(event.dueAt) || !Number.isSafeInteger(event.dueAt)) return
++
++    const date = new Date(event.dueAt)
++
++    if (!Number.isFinite(date.getTime())) return
++
++    const time = new Intl.DateTimeFormat(i18n.locale(), { dateStyle: "short", timeStyle: "short" })
++
++    return { name: event.name, iso: date.toISOString(), label: time.format(date) }
++  })
++
+   const status = createMemo(() => props.actions?.pending?.status(props.message.id))
+   // A prompt still `sending` has no server row yet, so nothing can move, delete, revert or fork it.
+   const sending = createMemo(() => status() === "sending")
+@@ -624,3 +647,4 @@
+       data-component="user-message"
++      data-reminder={reminder() ? "" : undefined}
+       data-pending={waiting() ? "true" : undefined}
+       data-run-folded={folded() ? "" : undefined}
+@@ -638,3 +662,12 @@
+         <div data-slot="user-message-body" data-voice={props.voice ? "true" : undefined}>
++          <Show when={reminder()}>
++            {(item) => (
++              <div data-slot="reminder-origin" role="group" aria-label={i18n.t("ui.message.reminder")}>
++                <Icon name="clock" size="small" />
++                <bdi>{item().name}</bdi>
++                <time dateTime={item().iso}>{item().label}</time>
++              </div>
++            )}
++          </Show>
+           <Show when={props.voice}>
+             <div data-slot="user-message-voice" role="img" aria-label={i18n.t("ui.message.voice")}>
+diff --git a/packages/session-ui/src/components/message-part.css b/packages/session-ui/src/components/message-part.css
+--- a/packages/session-ui/src/components/message-part.css
++++ b/packages/session-ui/src/components/message-part.css
+@@ -118,3 +118,36 @@
++  &[data-reminder] {
++    align-items: flex-start;
++
++    [data-slot="user-message-body"] {
++      margin-inline-start: 0;
++      align-items: flex-start;
++      gap: 6px;
++    }
++
++    [data-slot="user-message-copy-wrapper"] {
++      justify-content: flex-start;
++    }
++  }
++
++  [data-slot="reminder-origin"] {
++    display: flex;
++    flex-wrap: wrap;
++    align-items: center;
++    max-width: 100%;
++    gap: 4px 8px;
++    overflow-wrap: anywhere;
++    font-size: var(--font-size-small);
++    line-height: var(--line-height-compact);
++
++    bdi {
++      font-weight: var(--font-weight-medium);
++    }
++
++    time {
++      color: var(--v2-text-text-muted);
++    }
++  }
++
+   [data-slot="user-message-body"] {
+     width: fit-content;
+     max-width: min(82%, 64ch);
+diff --git a/packages/ui/src/i18n/en.ts b/packages/ui/src/i18n/en.ts
+--- a/packages/ui/src/i18n/en.ts
++++ b/packages/ui/src/i18n/en.ts
+@@ -375,3 +375,4 @@
+   "ui.message.pending": "Pending",
++  "ui.message.reminder": "Reminder",
+   "ui.message.voice": "Voice",
+   "ui.message.deletePending": "Delete",

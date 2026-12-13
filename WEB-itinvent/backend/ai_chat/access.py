@@ -31,8 +31,8 @@ def _is_main_assistant(bot) -> bool:
     return str(getattr(bot, 'slug', '') or '').strip() == MAIN_ASSISTANT_BOT_SLUG
 
 
-def can_use_bot(db, bot, user_id: int) -> bool:
-    user = db.get(AppUser, int(user_id))
+def bot_access_without_grant(user, bot) -> bool | None:
+    """None means that the per-user grant decides access."""
     if user is None or not user.is_active:
         return False
     if user.role == 'admin' or (bot.slug == 'general-ai' and bot.surface == 'general'):
@@ -41,6 +41,13 @@ def can_use_bot(db, bot, user_id: int) -> bool:
         return False
     if _is_main_assistant(bot):
         return True
+    return None
+
+
+def can_use_bot(db, bot, user_id: int) -> bool:
+    decision = bot_access_without_grant(db.get(AppUser, int(user_id)), bot)
+    if decision is not None:
+        return decision
     grant = db.get(AppAiBotAccess, (bot.id, int(user_id)))
     return bool(grant and grant.allowed)
 

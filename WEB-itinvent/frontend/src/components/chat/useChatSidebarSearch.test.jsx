@@ -53,6 +53,24 @@ describe('useChatSidebarSearch', () => {
     vi.clearAllMocks();
   });
 
+  it('excludes AI conversations and reserved AI accounts, not ordinary bots or matching names', async () => {
+    chatAPI.getUsers.mockResolvedValueOnce({ items: [
+      { id: 1, username: 'support', is_bot: true, full_name: 'Поддержка' },
+      { id: 2, username: '__ai_bot__docs', full_name: 'Старый бот' },
+      { id: 3, username: 'ai', full_name: 'АИ' },
+    ] });
+    chatAPI.getConversations.mockResolvedValueOnce({ items: [
+      { id: 'ai', kind: 'ai', title: 'Старый чат' },
+      { id: 'group', kind: 'group', title: 'ИИ' },
+    ] });
+    render(<Harness />);
+    fireEvent.change(screen.getByLabelText('sidebar search'), { target: { value: 'и' } });
+    await waitFor(() => expect(screen.getByTestId('chats')).toHaveTextContent(/^ИИ$/));
+    expect(screen.getByTestId('people')).toHaveTextContent('Поддержка');
+    expect(screen.getByTestId('people')).toHaveTextContent('АИ');
+    expect(screen.getByTestId('people')).not.toHaveTextContent('Старый бот');
+  });
+
   it('searches people and conversations, then resets results', async () => {
     chatAPI.getUsers.mockResolvedValueOnce({
       items: [
