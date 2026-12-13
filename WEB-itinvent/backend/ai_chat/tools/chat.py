@@ -10,9 +10,13 @@ from backend.ai_chat.tools.context import (
     AiToolExecutionContext,
     CHAT_TOOL_ACTION_MESSAGE_SEND_DRAFT,
     CHAT_TOOL_CONVERSATIONS_SEARCH,
+    CHAT_TOOL_MESSAGES_LIST,
+    CHAT_TOOL_MESSAGES_SEARCH,
+    CHAT_TOOL_UNREAD_SUMMARY,
     CHAT_TOOL_USERS_SEARCH,
 )
 from backend.ai_chat.tools.registry import ai_tool_registry
+from backend.chat.db import ChatConfigurationError
 from backend.chat.service import chat_service
 from backend.services.user_service import user_service
 
@@ -204,9 +208,141 @@ class ChatMessageSendDraftTool(AiTool):
             return AiToolResult(tool_id=self.tool_id, ok=False, error=str(exc))
 
 
+class ChatMessagesSearchArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    q: str = Field(min_length=1, max_length=200)
+    conversation_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    limit: int = Field(default=8, ge=1, le=MAX_LIMIT)
+
+
+class ChatMessagesListArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    conversation_id: str = Field(min_length=1, max_length=200)
+    before_message_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    limit: int = Field(default=10, ge=1, le=MAX_LIMIT)
+
+
+class ChatUnreadSummaryArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+def _message_for_ai(item: dict) -> dict:
+    # Global search returns a preview; thread reads include a full nested sender.
+    if "message_id" in item and "preview" in item:
+        return {
+            "id": item["message_id"],
+            "conversation_id": item["conversation_id"],
+            "conversation_title": item["conversation_title"],
+            "sender_name": item["sender_name"],
+            "preview": item["preview"],
+            "created_at": item["created_at"],
+        }
+    sender = item.get("sender") or {}
+    body = item.get("body") or ""
+    return {
+        "id": item["id"],
+        "conversation_id": item["conversation_id"],
+        "created_at": item["created_at"],
+        "sender_name": sender.get("full_name") or sender.get("username"),
+        "body": body[:1000],
+        "body_truncated": len(body) > 1000,
+        "attachment_count": len(item.get("attachments") or []),
+    }
+
+
+class ChatMessagesSearchTool(AiTool):
+    tool_id = CHAT_TOOL_MESSAGES_SEARCH
+    description = "Search my Hub chats for q, optionally within one conversation_id. Global hits are previews."
+    input_model = ChatMessagesSearchArgs
+    stage = "checking_chat"
+
+    def execute(self, *, context: AiToolExecutionContext, args: ChatMessagesSearchArgs) -> AiToolResult:
+        user_id = int(context.user_id)
+        try:
+            if args.conversation_id:
+                page = chat_service.search_messages(
+                    current_user_id=user_id,
+                    conversation_id=args.conversation_id,
+                    q=args.q,
+                    limit=args.limit,
+                )
+            else:
+                page = chat_service.search_messages_global(current_user_id=user_id, q=args.q, limit=args.limit)
+        except (ValueError, PermissionError, LookupError, ChatConfigurationError):
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Chat unavailable")
+        items = [_message_for_ai(row) for row in page["items"] if not row.get("is_deleted")]
+        return AiToolResult(
+            tool_id=self.tool_id,
+            ok=True,
+            data={"items": items, "count": len(items), "has_more": bool(page["has_more"])},
+        )
+
+
+class ChatMessagesListTool(AiTool):
+    tool_id = CHAT_TOOL_MESSAGES_LIST
+    description = "Read one chat page oldest first. Page back with before_message_id, without marking read."
+    input_model = ChatMessagesListArgs
+    stage = "checking_chat"
+
+    def execute(self, *, context: AiToolExecutionContext, args: ChatMessagesListArgs) -> AiToolResult:
+        try:
+            # The latest page can come from a cache populated before membership changed.
+            if not args.before_message_id:
+                chat_service.verify_conversation_access(
+                    current_user_id=int(context.user_id),
+                    conversation_id=args.conversation_id,
+                )
+            page = chat_service.get_messages(
+                current_user_id=int(context.user_id),
+                conversation_id=args.conversation_id,
+                before_message_id=args.before_message_id,
+                limit=args.limit,
+            )
+        except (ValueError, PermissionError, LookupError, ChatConfigurationError):
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Chat unavailable")
+        items = [_message_for_ai(row) for row in page["items"] if not row.get("is_deleted")]
+        return AiToolResult(
+            tool_id=self.tool_id,
+            ok=True,
+            data={
+                "items": items,
+                "count": len(items),
+                "has_older": bool(page["has_older"]),
+                "older_cursor_message_id": page.get("older_cursor_message_id"),
+                "cursor_invalid": bool(page.get("cursor_invalid")),
+            },
+        )
+
+
+class ChatUnreadSummaryTool(AiTool):
+    tool_id = CHAT_TOOL_UNREAD_SUMMARY
+    description = "Count my unread Hub chat messages, conversations and mentions."
+    input_model = ChatUnreadSummaryArgs
+    stage = "checking_chat"
+
+    def execute(self, *, context: AiToolExecutionContext, args: ChatUnreadSummaryArgs) -> AiToolResult:
+        try:
+            summary = chat_service.get_unread_summary(current_user_id=int(context.user_id))
+        except (ValueError, PermissionError, LookupError, ChatConfigurationError):
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Chat unavailable")
+        return AiToolResult(
+            tool_id=self.tool_id,
+            ok=True,
+            data={
+                key: summary[key]
+                for key in ("messages_unread_total", "conversations_unread", "mentions_unread_total")
+            },
+        )
+
+
 for tool in [
     ChatUsersSearchTool(),
     ChatConversationsSearchTool(),
     ChatMessageSendDraftTool(),
+    ChatMessagesSearchTool(),
+    ChatMessagesListTool(),
+    ChatUnreadSummaryTool(),
 ]:
     ai_tool_registry.register(tool)

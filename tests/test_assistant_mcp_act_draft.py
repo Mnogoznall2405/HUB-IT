@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+from datetime import datetime, timezone
 import hashlib
 import importlib
 import json
@@ -2537,3 +2538,85 @@ def test_mail_intent_disabled_either_flag_blocks_issue_list_call(mail_intent_run
         ctx.delenv("MCP_ACT_MAIL_INTENT_ENABLED", raising=False)
         _mi_assert_denied(_mi_call(client, runtime, MI_ARGS, handle=handle, meta=_mi_meta(input_id="msg_flag2")))
     assert _mi_rows(runtime) == []
+
+
+def test_mcp_chat_reads_respect_membership_and_do_not_ack(saved_chat_runtime, mail_intent_runtime, monkeypatch):
+    rt = saved_chat_runtime
+    monkeypatch.setattr("backend.ai_chat.tools.chat.chat_service", rt.chat)
+    # The chat history tools recheck the portal chat.read permission live.
+    with app_session(rt.act.url) as db:
+        row = db.get(AppUser, 99)
+        row.custom_permissions_json = json.dumps(MI_PERMS + ["chat.read"])
+
+    # Peer 5 posts two real direct messages; a third lands in the outsider
+    # group the actor is not a member of.
+    first = rt.chat.send_message(current_user_id=5, conversation_id=rt.direct_id, body="topic first")
+    second = rt.chat.send_message(current_user_id=5, conversation_id=rt.direct_id, body="topic second")
+    rt.chat.send_message(current_user_id=5, conversation_id=rt.outsider_id, body="topic private")
+    rt.chat.send_message(current_user_id=5, conversation_id=rt.group_a_id, body="topic archived")
+    with chat_session() as db:
+        db.get(ChatConversation, rt.group_a_id).is_archived = True
+    first_id, second_id = str(first["id"]), str(second["id"])
+    # Unread counters materialize through the delivery-state apply step, exactly
+    # like the outbox worker performs it after commit.
+    for created in (first, second):
+        assert rt.chat.apply_delivery_state_for_message(message_id=str(created["id"])) is True
+
+    with _mi_client() as client:
+        def read(tool, **args):
+            result = _mi_call(client, mail_intent_runtime, args, tool="hub_chat_" + tool).json()["result"]
+            assert not result.get("isError")
+            assert result["content"][0]["text"].startswith("<<UNTRUSTED_tool_result")
+            return _payload(result)["data"]
+
+        before = read("unread_summary")
+        hits = read("messages_search", q="topic")["items"]
+        assert {h["preview"] for h in hits} == {"topic first", "topic second"}
+        assert {h["id"] for h in hits} == {first_id, second_id}
+
+        page = read("messages_list", conversation_id=rt.direct_id, limit=1)
+        assert page["items"][0]["body"] == "topic second" and page["has_older"]
+        older = read("messages_list", conversation_id=rt.direct_id, before_message_id=page["older_cursor_message_id"])
+        assert [m["id"] for m in older["items"]] == [first_id]
+
+        scoped = read("messages_search", q="first", conversation_id=rt.direct_id)["items"]
+        assert scoped[0]["body"] == "topic first" and scoped[0]["sender_name"]
+        assert not {"sender", "action_card", "attachments", "reply_preview"} & scoped[0].keys()
+
+        # Reads never acknowledge anything: unread counts are byte-identical.
+        assert read("unread_summary") == before and before["messages_unread_total"] >= 2
+
+        # Membership is enforced for both tools without leaking private text.
+        for tool, args in (
+            ("messages_list", {"conversation_id": rt.outsider_id}),
+            ("messages_search", {"q": "topic", "conversation_id": rt.outsider_id}),
+        ):
+            denied = _mi_call(client, mail_intent_runtime, args, tool="hub_chat_" + tool).json()["result"]
+            assert denied.get("isError") is True
+            assert "topic private" not in str(denied)
+
+        # A whitespace-only scope is rejected by validation, never broadened to global.
+        whitespace = _mi_call(
+            client, mail_intent_runtime, {"q": "topic", "conversation_id": "   "}, tool="hub_chat_messages_search"
+        ).json()
+        assert whitespace["error"]["code"] == -32602
+        assert "topic first" not in str(whitespace)
+
+        # An unknown cursor is an explicit empty page, never an error or a leak.
+        bad = read("messages_list", conversation_id=rt.direct_id, before_message_id="no-such-message")
+        assert bad["cursor_invalid"] is True and bad["items"] == []
+
+        # Membership revoked after the latest page was cached: the facade check
+        # still denies the read instead of serving cached content.
+        with chat_session() as db:
+            member = db.execute(
+                select(ChatMember).where(
+                    ChatMember.conversation_id == rt.direct_id,
+                    ChatMember.user_id == 99,
+                )
+            ).scalar_one()
+            member.left_at = datetime.now(timezone.utc)
+        denied = _mi_call(
+            client, mail_intent_runtime, {"conversation_id": rt.direct_id, "limit": 1}, tool="hub_chat_messages_list"
+        ).json()["result"]
+        assert denied["isError"] and "topic second" not in str(denied)

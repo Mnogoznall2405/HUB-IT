@@ -1170,6 +1170,7 @@ class ChatThreadReadStore:
                     ChatMessageAttachment.message_id == ChatMessage.id,
                 )
                 .where(
+                    ChatConversation.is_archived.is_(False),
                     ChatMessage.is_deleted.is_(False),
                     or_(
                         func.lower(ChatMessage.body).contains(normalized_query),
