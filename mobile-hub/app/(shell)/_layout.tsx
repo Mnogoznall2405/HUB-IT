@@ -1,7 +1,9 @@
 import { NativeChatDeliveryHost } from '../../src/chat/NativeChatDeliveryHost';
 import { Redirect, Tabs, usePathname } from 'expo-router';
-import { View } from 'react-native';
-import { useAuth } from '../../src/auth/AuthContext';
+import { memo } from 'react';
+import { Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth, useServerCheck } from '../../src/auth/AuthContext';
 import { resolveNativeAuthRedirect } from '../../src/auth/nativeAuthGuard';
 import { BrandedLoader } from '../../src/components/ui/BrandedLoader';
 import { HubBottomNav } from '../../src/components/layout/HubBottomNav';
@@ -12,18 +14,43 @@ import { resolveShellTabPath } from '../../src/navigation/nativeAccountRoutes';
 import { usePreferences } from '../../src/preferences/PreferencesContext';
 import { useFluentTokens } from '../../src/theme/fluentTokens';
 
-function ShellTabs() {
+function ShellNavigation() {
   const pathname = usePathname();
-  const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
   const hideBottomNav = isBottomNavHiddenPath(pathname);
   const activePath = resolveShellTabPath(pathname);
+  return <HubBottomNav currentPath={activePath} hidden={hideBottomNav} />;
+}
+
+function ShellConnectionStatus() {
+  const { offlineMode, connectivityOffline, sessionNetworkRestricted, vpnActive } = useAuth();
+  const check = useServerCheck();
+  const { preferences } = usePreferences();
+  const tokens = useFluentTokens(preferences.theme_mode);
+  const insets = useSafeAreaInsets();
+  if (!offlineMode || vpnActive || (!connectivityOffline && !sessionNetworkRestricted && check?.ok !== false)) return null;
+  const status = sessionNetworkRestricted
+    ? 'Доступ из этой сети запрещён'
+    : connectivityOffline ? 'Нет сети' : 'Нет связи с сервером';
+  return (
+    <Text
+      accessibilityLiveRegion="polite"
+      style={{ color: tokens.warning, backgroundColor: tokens.panelSolid, textAlign: 'center',
+        paddingHorizontal: 12, paddingTop: 5, paddingBottom: Math.max(5, insets.bottom), fontSize: 13 }}
+    >
+      {sessionNetworkRestricted ? status : `${status} · Переподключение…`}
+    </Text>
+  );
+}
+
+const ShellTabs = memo(function ShellTabs() {
+  const { preferences } = usePreferences();
+  const tokens = useFluentTokens(preferences.theme_mode);
 
   return (
     <View style={[styles.shell, { backgroundColor: tokens.navBg }]}>
       <View style={styles.content}>
         <Tabs
-            tabBar={() => <HubBottomNav currentPath={activePath} hidden={hideBottomNav} />}
+            tabBar={() => <ShellNavigation />}
             screenOptions={{
               headerShown: false,
               animation: 'none',
@@ -55,10 +82,11 @@ function ShellTabs() {
             <Tabs.Screen name="monitoring" options={{ title: 'Мониторинг', href: null }} />
         </Tabs>
       </View>
+      <ShellConnectionStatus />
       <HubVpnOfflineBanner />
     </View>
   );
-}
+});
 
 const styles = {
   shell: { flex: 1 },

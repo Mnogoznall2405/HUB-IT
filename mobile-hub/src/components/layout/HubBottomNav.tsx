@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, Easing, Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { bottomNavMetrics } from '../../navigation/bottomNavMetrics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -105,7 +105,6 @@ export function HubBottomNav({
             unreadCounts={unreadCounts}
             updateState={updateState}
             tokens={tokens}
-            onPress={() => openPortalPath(item.path)}
           />
         ))}
       </View>
@@ -113,14 +112,13 @@ export function HubBottomNav({
   );
 }
 
-function NavAction({
+const NavAction = memo(function NavAction({
   item,
   labelLines,
   active,
   unreadCounts,
   updateState,
   tokens,
-  onPress,
 }: {
   item: MobileNavItem;
   labelLines: number;
@@ -128,7 +126,6 @@ function NavAction({
   unreadCounts: Record<string, unknown>;
   updateState: ReturnType<typeof useMobileUpdater>['state'];
   tokens: ReturnType<typeof useFluentTokens>;
-  onPress: () => void;
 }) {
   const badgeCount = getNavigationBadgeCount(item.path, unreadCounts);
   const mailBadge = item.path === '/mail'
@@ -204,7 +201,7 @@ function NavAction({
 
   const handlePress = () => {
     if (!active) void hapticSelection();
-    onPress();
+    openPortalPath(item.path);
   };
 
   return (
@@ -276,7 +273,7 @@ function NavAction({
       </Text>
     </Pressable>
   );
-}
+});
 
 const styles = StyleSheet.create({
   wrap: {

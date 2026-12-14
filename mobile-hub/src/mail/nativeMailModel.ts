@@ -1,3 +1,4 @@
+import { russianDateFormat } from '../utils/formatTime';
 import type {
   MailActionResult,
   MailContact,
@@ -220,9 +221,9 @@ export function mailDateLabel(value: unknown, now = new Date()): string {
   const sameDay = date.getFullYear() === now.getFullYear()
     && date.getMonth() === now.getMonth()
     && date.getDate() === now.getDate();
-  if (sameDay) return new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' }).format(date);
+  if (sameDay) return russianDateFormat({ hour: '2-digit', minute: '2-digit' }).format(date);
   const sameYear = date.getFullYear() === now.getFullYear();
-  return new Intl.DateTimeFormat('ru-RU', sameYear
+  return russianDateFormat(sameYear
     ? { day: '2-digit', month: 'short' }
     : { day: '2-digit', month: 'short', year: 'numeric' }).format(date);
 }

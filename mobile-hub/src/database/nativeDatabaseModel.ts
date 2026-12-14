@@ -1,3 +1,4 @@
+import { russianDateFormat } from '../utils/formatTime';
 import type {
   ConsumableRecord,
   EquipmentAct,
@@ -223,7 +224,7 @@ export function formatDatabaseDate(value: unknown): string {
   if (!text) return '—';
   const date = new Date(text);
   if (Number.isNaN(date.getTime())) return text;
-  return new Intl.DateTimeFormat('ru-RU', {
+  return russianDateFormat({
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',

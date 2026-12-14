@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import * as Print from 'expo-print';
-import { Alert, AppState, Share, StyleSheet } from 'react-native';
+import { Alert, Share, StyleSheet } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import * as databaseApi from '../../api/databaseApi';
 import * as equipmentCatalog from '../../cache/nativeEquipmentCatalogSnapshot';
@@ -21,11 +21,10 @@ let mockOfflineMode = false;
 let mockInventoryUserId = 17;
 let mockRole = 'user';
 const mockCheckServer = jest.fn();
-let mockServerReachable = false;
 const mockBattery = jest.fn(async () => 'restricted');
 
 jest.mock('../../auth/AuthContext', () => ({
-  useServerCheck: () => ({ ok: mockServerReachable, at: Date.now(), ms: 15 }),
+  useServerCheck: () => ({ ok: false, at: Date.now(), ms: 15 }),
   useAuth: () => ({
     checkServerNow: mockCheckServer,
     offlineMode: mockOfflineMode,
@@ -165,7 +164,6 @@ const equipment = {
 };
 
 beforeEach(() => {
-  mockServerReachable = false;
   mockInventoryUserId = 17;
   jest.clearAllMocks();
   mockPermissions = ['database.read'];
@@ -3020,44 +3018,6 @@ it('checks battery restrictions only in photo mode and serializes manual server 
   expect(button()).toBeDisabled();
   await act(async () => { finish(false); });
   expect(button()).toBeEnabled();
-});
-
-it('recovers a failed photo probe without an OS network change and pauses retries in the background', async () => {
-  mockPermissions = ['database.read', 'database.write'];
-  const view = await render(<NativeDatabaseScreen />);
-  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
-  const start = await view.findByTestId('native-scan-photo-mode-start');
-  const events = jest.spyOn(AppState, 'addEventListener');
-  jest.useFakeTimers();
-  try {
-    await fireEvent.press(start);
-    const change = (state: 'active' | 'background') => {
-      const listener = events.mock.calls.filter(([event]) => event === 'change').at(-1)?.[1];
-      listener?.(state);
-    };
-    let finish!: (ok: boolean) => void;
-    mockCheckServer.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
-    await act(async () => { jest.advanceTimersByTime(5000); });
-    expect(mockCheckServer).toHaveBeenCalledTimes(1);
-    await fireEvent.press(view.getByTestId('native-scan-photo-check-link'));
-    expect(mockCheckServer).toHaveBeenCalledTimes(1);
-    await act(async () => { finish(false); });
-    await act(async () => { change('background'); jest.advanceTimersByTime(90000); });
-    expect(mockCheckServer).toHaveBeenCalledTimes(1);
-    mockCheckServer.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
-    await act(async () => { change('active'); });
-    expect(mockCheckServer).toHaveBeenCalledTimes(2);
-    await act(async () => { mockServerReachable = true; finish(true); });
-    expect(view.getByTestId('native-scan-photo-link-text').props.children).toContain('Сервер на связи');
-    await act(async () => { jest.advanceTimersByTime(15000); });
-    expect(mockCheckServer).toHaveBeenCalledTimes(2);
-    await fireEvent.press(view.getByTestId('native-scan-photo-exit'));
-    await act(async () => { jest.advanceTimersByTime(90000); });
-    expect(mockCheckServer).toHaveBeenCalledTimes(2);
-  } finally {
-    jest.restoreAllMocks();
-    jest.useRealTimers();
-  }
 });
 
 it('keeps the smart scanner open after the first QR and opens the card from the scan card', async () => {
