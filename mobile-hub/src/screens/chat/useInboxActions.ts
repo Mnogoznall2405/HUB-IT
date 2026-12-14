@@ -165,27 +165,37 @@ export function useInboxActions({
     void applyRowSwipe(item, 'pin');
   }, [applyRowSwipe]);
 
-  // F-INBOX-SWIPE: deep right swipe marks the conversation read (the server
-  // has no mark-as-unread; unread badge flip is optimistic).
-  // CHAT-INBOX-01: mark-read требует id последнего сообщения. Без него бейдж
-  // не обнуляем — запрос был бы отклонён сервером, а бейдж вернулся бы на refresh.
   const toggleReadConversation = useCallback(async (item: ChatConversationSummary) => {
     if (Number(item.unread_count || 0) <= 0) return;
-    const lastMessageId = String(item.last_message_id || '').trim();
-    if (!lastMessageId) return;
-    setItems((current) => current.map((row) => (
-      row.id === item.id ? { ...row, unread_count: 0 } : row
-    )));
+    const isCurrent = () => mountedRef.current && ownerRef.current === userId;
     try {
+      let lastMessageId = item.last_message_id?.trim();
+      // HTTP summaries carry only the sequence. Never mark a newer message
+      // read if it arrived after the user opened the actions sheet.
+      if (!lastMessageId) {
+        if (!item.last_message_seq) return;
+        const page = await chatApi.getMessagesPage(item.id, { limit: 1 });
+        if (!isCurrent()) return;
+        const latest = page.items[0];
+        if (!latest?.id || latest.conversation_id !== item.id || latest.conversation_seq !== item.last_message_seq) {
+          await load('silent');
+          if (isCurrent()) showNativeToast('Список сообщений изменился', 'Повторите попытку');
+          return;
+        }
+        lastMessageId = latest.id;
+      }
+      setItems((current) => current.map((row) => (
+        row.id === item.id && row.last_message_seq === item.last_message_seq ? { ...row, unread_count: 0 } : row
+      )));
       await chatApi.markConversationRead(item.id, lastMessageId);
-      if (!mountedRef.current) return;
+      if (isCurrent()) void loadFolders();
     } catch (cause) {
-      if (mountedRef.current) {
+      if (isCurrent()) {
         await load('silent');
-        showNativeToast('Не удалось отметить прочитанным', formatApiError(cause, 'Повторите попытку'));
+        if (isCurrent()) showNativeToast('Не удалось отметить прочитанным', formatApiError(cause, 'Повторите попытку'));
       }
     }
-  }, [load, mountedRef, setItems]);
+  }, [load, loadFolders, mountedRef, ownerRef, setItems, userId]);
 
   const refreshInbox = useCallback(() => {
     void load('refresh');

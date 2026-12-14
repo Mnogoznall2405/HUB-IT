@@ -118,7 +118,8 @@ export function ChatConversationActionsSheet({
     },
   ];
 
-  if (onMarkRead && Number(conversation.unread_count) > 0 && conversation.last_message_id) {
+  const hasReadTarget = conversation.last_message_id?.trim() || Number(conversation.last_message_seq) > 0;
+  if (onMarkRead && Number(conversation.unread_count) > 0 && hasReadTarget) {
     actions.unshift({
       icon: 'check-all',
       label: 'Отметить прочитанным',
