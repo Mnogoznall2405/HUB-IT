@@ -496,7 +496,7 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
       <ChatConversationActionsSheet
         conversation={actionConversation}
         onClose={() => setActionConversation(null)}
-        onMarkRead={(item) => {
+        onMarkRead={offlineMode ? undefined : (item) => {
           setActionConversation(null);
           void toggleReadConversation(item);
         }}
