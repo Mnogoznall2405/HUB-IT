@@ -49,7 +49,7 @@ export function ChatAttachmentDraftSheet({
   useUiOpenTiming('draft-sheet', visible);
   const progressText = progress == null ? '' : ` ${Math.round(progress * 100)}%`;
   const totalSize = formatChatFileSize(files.reduce((sum, file) => sum + file.size, 0));
-  const compact = maxHeight < 320;
+  const compact = maxHeight < 360;
   const header = (
     <View style={styles.header}>
       <Text style={styles.title} numberOfLines={2}>
@@ -74,12 +74,13 @@ export function ChatAttachmentDraftSheet({
       visible={visible}
       onClose={busy ? () => {} : onCancel}
       dismissAccessibilityLabel="Закрыть предпросмотр вложений"
-      sheetStyle={[styles.sheet, { maxHeight, paddingBottom: keyboard.isVisible ? 8 : Math.max(20, (insets?.bottom || 0) + 12) }]}
+      sheetStyle={[styles.sheet, compact && styles.compactSheet, {
+        maxHeight, paddingBottom: keyboard.isVisible ? 8 : Math.max(20, (insets?.bottom || 0) + 12),
+      }]}
       contentStyle={styles.content}
     >
           {!compact ? header : null}
           <ScrollView style={styles.body} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.files}>
-            {compact ? header : null}
             {replyContext}
             {files.map((file, index) => (
               <View key={`${file.uri}:${index}`} style={styles.fileCard}>
@@ -115,29 +116,50 @@ export function ChatAttachmentDraftSheet({
           </ScrollView>
 
           {mentions}
-          <TextInput
-            value={caption}
-            onChangeText={onChangeCaption}
-            editable={!busy}
-            multiline
-            maxLength={12000}
-            placeholder="Добавить подпись"
-            placeholderTextColor={chatTokens.textSecondary}
-            style={[styles.caption, maxHeight < 360 && styles.compactCaption]}
-            accessibilityLabel="Подпись к вложениям"
-          />
           {error ? <Text style={styles.error} accessibilityLiveRegion="polite">{error}</Text> : null}
-          <Pressable
-            disabled={busy || !files.length}
-            onPress={onSend}
-            style={({ pressed }) => [styles.send, pressed && styles.pressed, (busy || !files.length) && styles.disabled]}
-            accessibilityRole="button"
-            accessibilityLabel={error ? 'Повторить отправку вложений' : 'Отправить вложения'}
-          >
-            <Text style={styles.sendText}>
-              {busy ? `Отправляем${progressText}` : error ? 'Повторить' : ['Отправить', totalSize].filter(Boolean).join(' · ')}
-            </Text>
-          </Pressable>
+          <View style={compact && styles.compactFooter}>
+            {compact ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Отменить отправку вложений"
+                onPress={onCancel}
+                disabled={busy}
+                style={styles.fileAction}
+              >
+                <MaterialCommunityIcons name="close" size={24} color={chatTokens.textSecondary} />
+              </Pressable>
+            ) : null}
+            <TextInput
+              value={caption}
+              onChangeText={onChangeCaption}
+              editable={!busy}
+              multiline
+              maxLength={12000}
+              placeholder="Добавить подпись"
+              placeholderTextColor={chatTokens.textSecondary}
+              style={[styles.caption, compact && styles.compactCaption]}
+              accessibilityLabel="Подпись к вложениям"
+            />
+            <Pressable
+              disabled={busy || !files.length}
+              onPress={onSend}
+              style={({ pressed }) => [
+                styles.send, compact && styles.compactSend, pressed && styles.pressed,
+                (busy || !files.length) && styles.disabled,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel={error ? 'Повторить отправку вложений' : 'Отправить вложения'}
+              accessibilityState={{ busy, disabled: busy || !files.length }}
+            >
+              {compact ? (
+                <MaterialCommunityIcons name={busy ? 'dots-horizontal' : error ? 'refresh' : 'send'} size={22} color="#fff" />
+              ) : (
+                <Text style={styles.sendText}>
+                  {busy ? `Отправляем${progressText}` : error ? 'Повторить' : ['Отправить', totalSize].filter(Boolean).join(' · ')}
+                </Text>
+              )}
+            </Pressable>
+          </View>
     </ChatInlineSheet>
   );
 }
@@ -149,7 +171,10 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     paddingBottom: 20,
   },
   content: { flexShrink: 1 },
-  compactCaption: { maxHeight: 52 },
+  compactSheet: { paddingTop: 0, paddingHorizontal: 8 },
+  compactFooter: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
+  compactCaption: { flex: 1, maxHeight: 52, marginTop: 0 },
+  compactSend: { width: 48, marginTop: 0, borderRadius: 24 },
   body: { flexGrow: 0, flexShrink: 1 },
   header: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   title: { flexShrink: 1, color: chatTokens.textPrimary, fontSize: 17, fontWeight: '700' },
