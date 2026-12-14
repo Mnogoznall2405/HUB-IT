@@ -43,7 +43,7 @@ export function ChatMentionSuggestions({ users, query, onSelect }: {
 }
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
-  wrap: { maxHeight: 230, paddingHorizontal: 8, paddingTop: 6, backgroundColor: chatTokens.threadBg },
+  wrap: { flexShrink: 1, maxHeight: 230, paddingHorizontal: 8, paddingTop: 6, backgroundColor: chatTokens.threadBg },
   list: { borderRadius: 16, backgroundColor: chatTokens.panelBg, elevation: 5 },
   row: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 14 },
   name: { color: chatTokens.textPrimary, fontSize: 14, fontWeight: '600' },

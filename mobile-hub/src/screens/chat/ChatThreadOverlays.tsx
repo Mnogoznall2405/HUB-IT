@@ -43,6 +43,8 @@ type Selection = ReturnType<typeof useThreadSelection>;
 /** All thread overlay sheets rendered above the message list — pure view that
  * binds the extracted hook results to the existing sheet components. */
 export function ChatThreadOverlays({
+  attachmentMentions,
+  attachmentContext,
   conversationId,
   conversation,
   title,
@@ -64,6 +66,8 @@ export function ChatThreadOverlays({
   send,
   selection,
 }: {
+  attachmentMentions?: React.ReactNode;
+  attachmentContext?: React.ReactNode;
   conversationId: string;
   conversation: ChatConversationSummary | null;
   title: string;
@@ -333,6 +337,8 @@ export function ChatThreadOverlays({
       />
       {attachmentDraftFiles.length > 0 && !imageEditorFile ? <ChatAttachmentDraftSheet
         visible
+        mentions={attachmentMentions}
+        replyContext={attachmentContext}
         files={attachmentDraftFiles}
         caption={text}
         busy={composerBusy}

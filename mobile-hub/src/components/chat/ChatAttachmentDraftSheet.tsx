@@ -1,6 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useContext } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useContext, type ReactNode } from 'react';
+import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { useKeyboardState } from 'react-native-keyboard-controller';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { ChatInlineSheet } from './ChatInlineSheet';
 import type { NativePickedFile } from '../../files/nativeFilePicker';
@@ -12,6 +13,8 @@ import { formatChatFileSize, getChatFileExtension } from './ChatDocumentAttachme
 export function ChatAttachmentDraftSheet({
   visible,
   files,
+  replyContext,
+  mentions,
   caption,
   busy,
   progress,
@@ -24,6 +27,8 @@ export function ChatAttachmentDraftSheet({
 }: {
   visible: boolean;
   files: NativePickedFile[];
+  replyContext?: ReactNode;
+  mentions?: ReactNode;
   caption: string;
   busy: boolean;
   progress?: number | null;
@@ -36,9 +41,31 @@ export function ChatAttachmentDraftSheet({
 }) {
   const { chatTokens, styles } = useChatStyles(createStyles);
   const insets = useContext(SafeAreaInsetsContext);
+  const { height } = useWindowDimensions();
+  const keyboard = useKeyboardState();
+  // The thread header and the keyboard share the window with the inline sheet.
+  const available = height - (insets?.top || 0) - 64 - (keyboard.isVisible ? keyboard.height : 0);
+  const maxHeight = Math.min(height * 0.72, Math.max(220, available));
   useUiOpenTiming('draft-sheet', visible);
   const progressText = progress == null ? '' : ` ${Math.round(progress * 100)}%`;
   const totalSize = formatChatFileSize(files.reduce((sum, file) => sum + file.size, 0));
+  const compact = maxHeight < 320;
+  const header = (
+    <View style={styles.header}>
+      <Text style={styles.title} numberOfLines={2}>
+        {files.length > 1 ? `Выбрано файлов: ${files.length}` : 'Вложение'}
+      </Text>
+      <Pressable
+        disabled={busy}
+        onPress={onCancel}
+        style={styles.headerButton}
+        accessibilityRole="button"
+        accessibilityLabel="Отменить отправку вложений"
+      >
+        <Text style={styles.cancelText}>Отмена</Text>
+      </Pressable>
+    </View>
+  );
 
   return (
     // Inline (not a Modal window): a Modal sheet came out lifted above the
@@ -47,25 +74,13 @@ export function ChatAttachmentDraftSheet({
       visible={visible}
       onClose={busy ? () => {} : onCancel}
       dismissAccessibilityLabel="Закрыть предпросмотр вложений"
-      sheetStyle={[styles.sheet, { paddingBottom: Math.max(20, (insets?.bottom || 0) + 12) }]}
+      sheetStyle={[styles.sheet, { maxHeight, paddingBottom: keyboard.isVisible ? 8 : Math.max(20, (insets?.bottom || 0) + 12) }]}
       contentStyle={styles.content}
     >
-          <View style={styles.header}>
-            <Text style={styles.title} numberOfLines={2}>
-              {files.length > 1 ? `Выбрано файлов: ${files.length}` : 'Вложение'}
-            </Text>
-            <Pressable
-              disabled={busy}
-              onPress={onCancel}
-              style={styles.headerButton}
-              accessibilityRole="button"
-              accessibilityLabel="Отменить отправку вложений"
-            >
-              <Text style={styles.cancelText}>Отмена</Text>
-            </Pressable>
-          </View>
-
+          {!compact ? header : null}
           <ScrollView style={styles.body} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.files}>
+            {compact ? header : null}
+            {replyContext}
             {files.map((file, index) => (
               <View key={`${file.uri}:${index}`} style={styles.fileCard}>
                 {file.mimeType.startsWith('image/') ? (
@@ -99,6 +114,7 @@ export function ChatAttachmentDraftSheet({
             ))}
           </ScrollView>
 
+          {mentions}
           <TextInput
             value={caption}
             onChangeText={onChangeCaption}
@@ -107,7 +123,7 @@ export function ChatAttachmentDraftSheet({
             maxLength={12000}
             placeholder="Добавить подпись"
             placeholderTextColor={chatTokens.textSecondary}
-            style={styles.caption}
+            style={[styles.caption, maxHeight < 360 && styles.compactCaption]}
             accessibilityLabel="Подпись к вложениям"
           />
           {error ? <Text style={styles.error} accessibilityLiveRegion="polite">{error}</Text> : null}
@@ -128,12 +144,12 @@ export function ChatAttachmentDraftSheet({
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   sheet: {
-    maxHeight: '72%',
     paddingHorizontal: 16,
     paddingTop: 12,
     paddingBottom: 20,
   },
   content: { flexShrink: 1 },
+  compactCaption: { maxHeight: 52 },
   body: { flexGrow: 0, flexShrink: 1 },
   header: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   title: { flexShrink: 1, color: chatTokens.textPrimary, fontSize: 17, fontWeight: '700' },

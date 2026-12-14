@@ -1055,6 +1055,13 @@ export function NativeChatThreadScreen({
     ? `Ответ: ${composerMode.message.sender?.full_name || composerMode.message.sender?.username || 'сообщение'}`
     : undefined;
   const openComposerSource = composerMode ? () => { void focusMessageById(composerMode.message.id); } : undefined;
+  const mentionSuggestions = canCompose && mentionQuery !== null && composerMode?.type !== 'edit' ? (
+    <ChatMentionSuggestions
+      users={mentionAllCandidate ? [mentionAllCandidate, ...chatUsers] : chatUsers}
+      query={mentionQuery}
+      onSelect={(selectedUser) => setText((current) => replaceTrailingMention(current, selectedUser.username))}
+    />
+  ) : null;
   const headerSubtitle = typingLine
     || aiStatusLine
     || (conversation?.kind === 'group'
@@ -1274,13 +1281,7 @@ export function NativeChatThreadScreen({
               style={styles.draftRetry}
             ><Text style={styles.draftError}>Повторить сохранение</Text></Pressable> : null}
           </View> : null}
-          {mentionQuery !== null && composerMode?.type !== 'edit' ? (
-            <ChatMentionSuggestions
-              users={mentionAllCandidate ? [mentionAllCandidate, ...chatUsers] : chatUsers}
-              query={mentionQuery}
-              onSelect={(selectedUser) => setText((current) => replaceTrailingMention(current, selectedUser.username))}
-            />
-          ) : null}
+          {attachmentDraftFiles.length === 0 ? mentionSuggestions : null}
           {attachmentDraftFiles.length === 0 ? <NativeChatComposerDock
             onLayout={() => requestBottomAnchor('composer-layout')}
             value={text}
@@ -1322,16 +1323,7 @@ export function NativeChatThreadScreen({
             onSendVoiceFile={sendPickedFile}
             onRecordingChange={handleVoiceRecordingChange}
             cancelVoiceRef={cancelVoiceRef}
-          /> : (
-            <ChatComposerContext
-              mode={composerMode?.type ?? null}
-              label={replyLabel}
-              preview={composerMode?.message.body_text || undefined}
-              onOpen={openComposerSource}
-              onCancel={cancelComposerMode}
-              busy={composerBusy}
-            />
-          )}
+          /> : null}
           </>
         ) : (
           <View style={styles.readOnly} accessibilityLiveRegion="polite">
@@ -1346,6 +1338,17 @@ export function NativeChatThreadScreen({
         )}
         </KeyboardStickyView>
         <ChatThreadOverlays
+          attachmentMentions={mentionSuggestions}
+          attachmentContext={canCompose && composerMode ? (
+            <ChatComposerContext
+              mode={composerMode.type}
+              label={replyLabel}
+              preview={composerMode.message.body_text || undefined}
+              onOpen={openComposerSource}
+              onCancel={cancelComposerMode}
+              busy={composerBusy}
+            />
+          ) : null}
           conversationId={conversationId}
           conversation={conversation}
           title={title}
