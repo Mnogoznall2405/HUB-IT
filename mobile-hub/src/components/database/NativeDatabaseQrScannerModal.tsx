@@ -131,6 +131,11 @@ export function NativeDatabaseQrScannerModal({
           )}
         </View>
 
+        {permission?.granted && photoMode && error ? (
+          <View style={[styles.photoError, { backgroundColor: tokens.panelSolid }]}>
+            <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text>
+          </View>
+        ) : null}
         {!permission ? (
           <View style={styles.center}>
             <ActivityIndicator color="#fff" />
@@ -144,7 +149,7 @@ export function NativeDatabaseQrScannerModal({
             } : undefined}
           >
             {cameraPaused ? null : (
-              <View style={fitPhotoFrame ? [styles.photoFrame, { width: frameWidth }] : StyleSheet.absoluteFill}>
+              <View style={fitPhotoFrame ? [styles.photoFrame, frameWidth > 0 && { width: frameWidth }] : StyleSheet.absoluteFill}>
                 <CameraView
                   ref={cameraRef}
                   testID="native-database-qr-camera"
@@ -161,7 +166,7 @@ export function NativeDatabaseQrScannerModal({
               <View style={[styles.finder, photoMode && { width: finderSize }]} />
               {!photoMode ? <Text style={styles.help}>Наведите камеру на QR-код инвентарной карточки</Text> : null}
             </View>
-            {error ? (
+            {error && !photoMode ? (
               <View style={[styles.errorCard, continuous ? styles.errorCardTop : null, { backgroundColor: tokens.panelSolid }]}>
                 <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text>
                 {continuous ? null : (
@@ -213,7 +218,8 @@ const styles = StyleSheet.create({
   title: { flex: 1, color: '#fff', textAlign: 'center', fontSize: 16, fontWeight: '900' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 15 },
   cameraWrap: { flex: 1, overflow: 'hidden', justifyContent: 'center' },
-  photoFrame: { alignSelf: 'center', aspectRatio: 3 / 4, overflow: 'hidden' },
+  photoFrame: { alignSelf: 'center', width: '100%', aspectRatio: 3 / 4, overflow: 'hidden' },
+  photoError: { marginHorizontal: 12, marginBottom: 6, borderRadius: 12, padding: 10 },
   overlay: { position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 28 },
   finder: { width: '78%', maxWidth: 320, aspectRatio: 1, borderWidth: 3, borderRadius: 24, borderColor: '#fff', backgroundColor: 'transparent' },
   help: { marginTop: 16, color: '#fff', textAlign: 'center', fontSize: 14, lineHeight: 21, fontWeight: '700' },
