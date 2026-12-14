@@ -25,6 +25,7 @@ import { logChatDevice } from '../../diagnostics/chatDeviceLog';
  * reactions, typing, presence, plus the 15s HTTP fallback while disconnected. */
 export function useThreadRealtime({
   conversationId,
+  acknowledge,
   userId,
   offlineMode,
   hasNewer,
@@ -51,6 +52,7 @@ export function useThreadRealtime({
   setShowJumpToBottom,
 }: {
   conversationId: string;
+  acknowledge: (messages: ChatMessage[]) => Promise<void>;
   userId?: number;
   offlineMode: boolean;
   /** True while the loaded window is detached from the bottom of history
@@ -125,15 +127,17 @@ export function useThreadRealtime({
       if (connectedOnceRef.current) void syncLatestMessages();
       else connectedOnceRef.current = true;
     });
-    const applyMessage = (envelope: unknown, countAsNew = false) => {
+    const applyCreated = (envelope: unknown) => {
       const message = messageFromEnvelope(envelope);
       if (!message || message.conversation_id !== conversationId) return;
-      const isNew = !knownMessageIdsRef.current.has(message.id);
+      // A replayed create is the original lean snapshot, not an edit. It must
+      // not replace newer receipts or trigger a second read/scroll.
+      if (knownMessageIdsRef.current.has(message.id)) return;
+      // An own echo can be the only confirmation if the HTTP response is lost.
+      void acknowledge([message]).catch(() => undefined);
       if (
         messageAnimationReadyRef.current
         && nearBottomRef.current
-        && countAsNew
-        && isNew
         && resolveChatMessageIsOwn(message, userId) !== true
       ) {
         messageEnterMotionsRef.current.set(chatMessageMotionKey(message), 'incoming');
@@ -162,7 +166,7 @@ export function useThreadRealtime({
         requestBottomAnchor();
         markRead(message);
       }
-      else if (countAsNew && isNew) {
+      else {
         setNewMessageCount((current) => current + 1);
         setShowJumpToBottom(true);
       }
@@ -170,6 +174,8 @@ export function useThreadRealtime({
     const applyExisting = (envelope: unknown) => {
       const message = messageFromEnvelope(envelope);
       if (!message || message.conversation_id !== conversationId) return;
+      // Keep the newer version ahead of an in-flight lean HTTP ACK.
+      void acknowledge([message]).catch(() => undefined);
       // Edits/deletes only patch the loaded window: inserting a message the
       // user never loaded would place a stray bubble outside its page context.
       setMessages((current) => (
@@ -178,7 +184,7 @@ export function useThreadRealtime({
           : current
       ));
     };
-    const offCreated = chatSocket.on('chat.message.created', (envelope) => applyMessage(envelope, true));
+    const offCreated = chatSocket.on('chat.message.created', applyCreated);
     const offUpdated = chatSocket.on('chat.message.updated', applyExisting);
     const offDeleted = chatSocket.on('chat.message.deleted', applyExisting);
     const offReaction = chatSocket.on('chat.message.reaction', (envelope: unknown) => {
@@ -249,13 +255,17 @@ export function useThreadRealtime({
         // Presence frames for non-members must not allocate a new conversation
         // object — each one would re-render the whole thread screen.
         if (!current.members?.some((member) => member.user.id === parsed.userId)) return current;
+        const members = current.members.map((member) => (
+          member.user.id === parsed.userId
+            ? { ...member, user: { ...member.user, presence: parsed.presence } }
+            : member
+        ));
         return {
           ...current,
-          members: current.members.map((member) => (
-            member.user.id === parsed.userId
-              ? { ...member, user: { ...member.user, presence: parsed.presence } }
-              : member
-          )),
+          members,
+          online_member_count: members.length === current.member_count
+            ? members.filter(member => member.user.presence?.is_online).length
+            : current.online_member_count,
         };
       });
     });
@@ -290,7 +300,7 @@ export function useThreadRealtime({
       offPresence();
       chatSocket.unsubscribeConversation(conversationId);
     };
-  }, [conversationId, loadInitial, markRead, offlineMode, requestBottomAnchor, syncLatestMessages, userId]);
+  }, [acknowledge, conversationId, loadInitial, markRead, offlineMode, requestBottomAnchor, syncLatestMessages, userId]);
 
   // Focus-scoped: pushed-over thread screens stay mounted — without this gate
   // every stacked screen would keep its own 15s poller while disconnected.

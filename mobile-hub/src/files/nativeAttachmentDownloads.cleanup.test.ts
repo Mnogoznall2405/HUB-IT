@@ -421,3 +421,151 @@ it('keeps newer attachment bytes when an older competing transfer rejects afterw
   expect(mockFiles.get(newer.uri)?.size).toBe(2048);
   expect(mockedDownload).toHaveBeenCalledTimes(2);
 });
+
+describe('chat media 503 storage retry', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const flushMicrotasks = async (rounds = 12) => {
+    for (let index = 0; index < rounds; index += 1) await Promise.resolve();
+  };
+
+  const errorWithStatus = (status: number) => Object.assign(
+    new Error(`Network request failed: response has status: ${status}`),
+    { response: { status } },
+  );
+
+  const succeedDownload = () => {
+    mockedDownload.mockImplementation(async (_url, destination) => {
+      mockFiles.set(destination.uri, { size: 100, modifiedAt: Date.now() });
+      return destination;
+    });
+  };
+
+  it('retries an image preview once after 3s on 503 and coalesces shared callers', async () => {
+    succeedDownload();
+    // First attempt hits the storage outage, the retry succeeds. Plain Expo-style
+    // error without a response object: the status must be parsed from the message.
+    mockedDownload.mockImplementationOnce(() => Promise.reject(new Error('Download failed: response has status: 503')));
+
+    const first = downloadTrustedChatMedia('/api/v1/chat/messages/m/attachments/a-sticker/file', 'sticker-503.webp');
+    const second = downloadTrustedChatMedia('/api/v1/chat/messages/m/attachments/a-sticker/file', 'sticker-503.webp');
+    await flushMicrotasks();
+    expect(mockedDownload).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(2999);
+    await flushMicrotasks();
+    expect(mockedDownload).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(2);
+    await flushMicrotasks();
+    expect(mockedDownload).toHaveBeenCalledTimes(2);
+
+    const results = await Promise.all([first, second]);
+    expect(results[0].size).toBe(100);
+    expect(results[1].size).toBe(100);
+    // Both shared callers coalesced into a single transfer with one retry.
+    expect(mockedDownload).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses variant_urls.original as the last fallback for a voice attachment and retries 503 once', async () => {
+    mockedDownload.mockImplementationOnce(() => Promise.reject(errorWithStatus(503)));
+    succeedDownload();
+
+    const pending = downloadChatAttachment({
+      id: 'a-voice',
+      kind: 'voice',
+      file_name: 'voice.m4a',
+      mime_type: 'audio/mp4',
+      variant_urls: { original: '/api/v1/chat/messages/m-1/attachments/a-voice/file?variant=original' },
+    } as never);
+    await flushMicrotasks();
+    expect(mockedDownload).toHaveBeenCalledTimes(1);
+    expect(String(mockedDownload.mock.calls[0][0])).toContain('variant=original');
+
+    await jest.advanceTimersByTimeAsync(3000);
+    await flushMicrotasks();
+    const file = await pending;
+    expect(file.size).toBe(100);
+    expect(mockedDownload).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up after exactly one retry when 503 persists', async () => {
+    mockedDownload.mockImplementation(() => Promise.reject(errorWithStatus(503)));
+
+    const pending = downloadTrustedChatMedia('/api/v1/chat/messages/m/attachments/a-down/file', 'down-503.img');
+    const expectation = expect(pending).rejects.toThrow('503');
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(3000);
+    await flushMicrotasks();
+    await expectation;
+    expect(mockedDownload).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry when the caller aborts during the backoff', async () => {
+    mockedDownload.mockImplementationOnce(() => Promise.reject(errorWithStatus(503)));
+    succeedDownload();
+    const controller = new AbortController();
+
+    const pending = downloadTrustedChatMedia(
+      '/api/v1/chat/messages/m/attachments/a-abort/file',
+      'abort-503.img',
+      { signal: controller.signal },
+    );
+    const expectation = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await flushMicrotasks();
+    expect(mockedDownload).toHaveBeenCalledTimes(1);
+    controller.abort();
+    await jest.advanceTimersByTimeAsync(5000);
+    await flushMicrotasks();
+    await expectation;
+    expect(mockedDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry when the session generation changes during the backoff', async () => {
+    mockedDownload.mockImplementationOnce(() => Promise.reject(errorWithStatus(503)));
+    succeedDownload();
+
+    const pending = downloadTrustedChatMedia('/api/v1/chat/messages/m/attachments/a-gen/file', 'gen-503.img');
+    const expectation = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await flushMicrotasks();
+    expect(mockedDownload).toHaveBeenCalledTimes(1);
+    jest.mocked(getSessionGeneration).mockReturnValue(1);
+    await jest.advanceTimersByTimeAsync(5000);
+    await flushMicrotasks();
+    await expectation;
+    expect(mockedDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry when the device goes offline during the backoff', async () => {
+    mockedDownload.mockImplementationOnce(() => Promise.reject(errorWithStatus(503)));
+    succeedDownload();
+
+    const pending = downloadTrustedChatMedia('/api/v1/chat/messages/m/attachments/a-offline/file', 'offline-503.img');
+    const expectation = expect(pending).rejects.toThrow('Файл не сохранён на устройстве. Подключитесь к сети.');
+    await flushMicrotasks();
+    expect(mockedDownload).toHaveBeenCalledTimes(1);
+    setNativeOfflineReadOnly(true);
+    await jest.advanceTimersByTimeAsync(5000);
+    await flushMicrotasks();
+    await expectation;
+    expect(mockedDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it('never retries a 403 rejection', async () => {
+    mockedDownload.mockImplementation(() => Promise.reject(errorWithStatus(403)));
+
+    const pending = downloadTrustedChatMedia('/api/v1/chat/messages/m/attachments/a-forbidden/file', 'forbidden.img');
+    const expectation = expect(pending).rejects.toThrow('403');
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(10000);
+    await flushMicrotasks();
+    await expectation;
+    expect(mockedDownload).toHaveBeenCalledTimes(1);
+  });
+});

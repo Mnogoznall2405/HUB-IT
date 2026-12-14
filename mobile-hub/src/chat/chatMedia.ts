@@ -39,22 +39,16 @@ export function pickChatAttachmentPreviewUrl(attachment?: ChatAttachment | null)
     || attachment.variant_urls?.thumbnail
     || attachment.variant_urls?.thumb
     || attachment.preview_url
-    || attachment.original_url
-    || attachment.url
+    || pickChatAttachmentOriginalUrl(attachment)
     || '',
   ).trim() || null;
 }
 
 export function pickChatAttachmentPlaybackUrl(attachment?: ChatAttachment | null): string | null {
   if (!attachment) return null;
-  return String(
-    attachment.download_url
-    || attachment.original_url
-    || attachment.url
-    || attachment.variant_urls?.original
-    || pickChatAttachmentPreviewUrl(attachment)
-    || '',
-  ).trim() || null;
+  // Inline playback first: the transcoded variant when advertised, otherwise the
+  // original — never a poster/preview as the video source.
+  return String(attachment?.variant_urls?.playback || '').trim() || pickChatAttachmentOriginalUrl(attachment);
 }
 
 export function collectThreadMedia(messages: ChatMessage[]): ChatMediaItem[] {

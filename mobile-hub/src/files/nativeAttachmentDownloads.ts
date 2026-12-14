@@ -6,6 +6,7 @@ import type { ChatAttachment } from '../api/types';
 import { getSessionGeneration, getSessionUserId } from '../auth/tokenStore';
 import { isNativeOfflineReadOnly } from '../offline/nativeOfflinePolicy';
 import { downloadAuthenticatedFile } from './authenticatedFileDownload';
+import type { AuthenticatedFileDownloadOptions } from './authenticatedFileDownload';
 import {
   resolveTrustedAttachmentUrl,
   resolveTrustedChatMediaUrl,
@@ -114,6 +115,31 @@ function chatCacheMiss(): Error {
   );
 }
 
+// Expo Android surfaces a storage outage as 'response has status: 503' without
+// exposing Retry-After; 3s matches the storage contract. Exactly one retry,
+// inside the existing shared transfer so concurrent callers still coalesce.
+async function downloadChatFile(sourceUrl: string, destination: File, options: AuthenticatedFileDownloadOptions, assertCurrent: () => void): Promise<File> {
+  try {
+    return await downloadAuthenticatedFile(sourceUrl, destination, options);
+  } catch (error) {
+    const message = String((error as { message?: unknown })?.message || '');
+    if (!/(?:\bstatus(?: code)?[:\s]+|\bHTTP\s+)503\b/i.test(message) && (error as { response?: { status?: number } })?.response?.status !== 503) throw error;
+    assertCurrent();
+    if (isNativeOfflineReadOnly()) throw chatCacheMiss();
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => { clearTimeout(timer); reject(chatMediaAbortError()); };
+      const timer = setTimeout(() => {
+        options.signal?.removeEventListener('abort', abort);
+        resolve();
+      }, 3000);
+      options.signal?.addEventListener('abort', abort, { once: true });
+    });
+    assertCurrent();
+    if (isNativeOfflineReadOnly()) throw chatCacheMiss();
+    return downloadAuthenticatedFile(sourceUrl, destination, options);
+  }
+}
+
 function drainChatMediaDownloadQueue(): void {
   while (
     activeChatMediaDownloads < CHAT_MEDIA_MAX_PARALLEL_DOWNLOADS
@@ -194,7 +220,7 @@ export async function downloadChatAttachment(
     throw new Error('Нативное скачивание доступно только в приложении');
   }
   const sourceUrl = resolveTrustedAttachmentUrl(
-    attachment.download_url || attachment.url || attachment.original_url,
+    attachment.download_url || attachment.url || attachment.original_url || attachment.variant_urls?.original,
   );
   // Same fencing as trusted media: logout/clear while the download is in flight must not
   // leave the old session's plaintext file behind after the cache was wiped (DMOB-04).
@@ -221,7 +247,7 @@ export async function downloadChatAttachment(
   let responseTotalBytes: number | null = null;
   let published = false;
   try {
-    const downloaded = await downloadAuthenticatedFile(sourceUrl, destination, {
+    const downloaded = await downloadChatFile(sourceUrl, destination, {
       idempotent: true,
       signal: options.signal,
       preserveSessionOnAuthFailure: true,
@@ -234,7 +260,7 @@ export async function downloadChatAttachment(
           progress: total ? Math.max(0, Math.min(1, bytesWritten / total)) : null,
         });
       },
-    });
+    }, assertCurrent);
     published = true;
     assertCurrent();
     if (!isDownloadedAttachmentSizeValid(downloaded.size, responseTotalBytes)) {
@@ -358,11 +384,11 @@ export async function downloadTrustedChatMedia(
       if (destination.exists) destination.delete();
       maintainAttachmentCache();
       try {
-        const downloaded = await downloadAuthenticatedFile(sourceUrl, destination, {
+        const downloaded = await downloadChatFile(sourceUrl, destination, {
           idempotent: true,
           signal: sharedSignal,
           preserveSessionOnAuthFailure: true,
-        });
+        }, assertCurrent);
         assertCurrent();
         maintainAttachmentCache(downloaded.uri, downloaded.size);
         return downloaded;
@@ -380,11 +406,11 @@ export async function downloadTrustedChatMedia(
     }
     if (staging.exists) staging.delete();
     try {
-      const downloaded = await downloadAuthenticatedFile(sourceUrl, staging, {
+      const downloaded = await downloadChatFile(sourceUrl, staging, {
         idempotent: true,
         signal: sharedSignal,
         preserveSessionOnAuthFailure: true,
-      });
+      }, assertCurrent);
       assertCurrent();
       if (typeof downloaded.move === 'function') {
         await downloaded.move(destination, { overwrite: true });

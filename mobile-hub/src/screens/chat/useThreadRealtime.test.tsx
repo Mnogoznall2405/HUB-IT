@@ -39,6 +39,7 @@ jest.mock('../../chat/chatActiveConversation', () => ({
 // Effect dependencies must keep a stable identity across renders, exactly like
 // the screen's useCallback versions — otherwise every render re-subscribes.
 const loadInitial = jest.fn(async () => undefined);
+const acknowledge = jest.fn(async () => undefined);
 const syncLatestMessages = jest.fn(async () => undefined);
 const markRead = jest.fn();
 const requestBottomAnchor = jest.fn();
@@ -70,6 +71,7 @@ function useHarness(props: HarnessProps) {
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const realtime = useThreadRealtime({
     conversationId: props.conversationId,
+    acknowledge,
     userId: props.userId ?? 1,
     offlineMode: props.offlineMode ?? false,
     hasNewer: props.hasNewer ?? false,
@@ -144,6 +146,35 @@ it('merges a fresh socket message while the window is attached to the bottom', a
   expect(view.result.current.newMessageCount).toBe(0);
   expect(markRead).toHaveBeenCalledTimes(2);
   expect(requestBottomAnchor).toHaveBeenCalled();
+});
+
+it('keeps the read receipt when an own send from another device is replayed', async () => {
+  const view = await renderHook((props: HarnessProps) => useHarness(props), {
+    initialProps: { conversationId: 'conversation-1' },
+  });
+  const created = {
+    type: 'chat.message.created',
+    conversation_id: 'conversation-1',
+    payload: {
+      id: 'other-device', conversation_id: 'conversation-1', client_message_id: 'client-1',
+      sender: { id: 1, username: 'alice' }, body: 'sent elsewhere', conversation_seq: 1,
+      is_own: true, delivery_status: 'sent', read_by_count: 0, payload_mode: 'lean',
+      created_at: '2026-08-23T08:00:00Z',
+    },
+  };
+  await act(async () => emitSocket('chat.message.created', created));
+  expect(view.result.current.messages).toMatchObject([{ id: 'other-device', is_own: true }]);
+  await act(async () => emitSocket('chat.message.read', {
+    conversation_id: 'conversation-1',
+    payload: { message_id: 'other-device', reader_user_id: 2, read_by_count: 1, delivery_status: 'read' },
+  }));
+  expect(view.result.current.messages[0].delivery_status).toBe('read');
+  await act(async () => emitSocket('chat.message.created', created));
+  expect(view.result.current.messages).toMatchObject([
+    { id: 'other-device', is_own: true, delivery_status: 'read', read_by_count: 1 },
+  ]);
+  expect(requestBottomAnchor).toHaveBeenCalledTimes(1);
+  expect(view.result.current.newMessageCount).toBe(0);
 });
 
 // T4: in a detached history window (hasNewer — e.g. a mid-history slice reached

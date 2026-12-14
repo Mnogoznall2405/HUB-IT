@@ -235,6 +235,43 @@ it('falls back to a multipart send when the session endpoint is unavailable', as
   expect(uploadChatFileChunk).not.toHaveBeenCalled();
 });
 
+it('does not fall back to multipart when the storage backend is unavailable', async () => {
+  jest.mocked(createChatUploadSession).mockRejectedValue(Object.assign(new Error('storage down'), { response: { status: 503 } }));
+  await expect(deliverNativeChatUpload(entry(), { helpers: { patchUpload: jest.fn() } })).rejects.toThrow('storage down');
+  expect(sendFileMessage).not.toHaveBeenCalled();
+
+  jest.mocked(createChatUploadSession).mockRejectedValue(Object.assign(new Error('net'), { code: 'ERR_NETWORK' }));
+  await expect(deliverNativeChatUpload(entry(), { helpers: { patchUpload: jest.fn() } })).rejects.toThrow('net');
+  expect(sendFileMessage).not.toHaveBeenCalled();
+});
+
+it('does not retry a chunk in place on 503 and preserves the original error', async () => {
+  jest.mocked(createChatUploadSession).mockResolvedValue(session());
+  const storageError = Object.assign(new Error('storage down'), { response: { status: 503 } });
+  jest.mocked(uploadChatFileChunk).mockRejectedValue(storageError);
+
+  await expect(deliverNativeChatUpload(entry(), { helpers: { patchUpload: jest.fn() } })).rejects.toBe(storageError);
+
+  expect(uploadChatFileChunk).toHaveBeenCalledTimes(1);
+  expect(getChatUploadSession).not.toHaveBeenCalled();
+  expect(completeChatUploadSession).not.toHaveBeenCalled();
+});
+
+it('resumes the same session after a failed completion without resending chunks', async () => {
+  jest.mocked(getChatUploadSession).mockResolvedValue(session({
+    files: [{ ...session().files[0], received_bytes: 24, received_chunks: [0, 1, 2] }],
+  }));
+
+  const result = await deliverNativeChatUpload(entry({ sessionId: 'sess-1' }), {
+    helpers: { patchUpload: jest.fn() },
+  });
+
+  expect(result.id).toBe('server-1');
+  expect(createChatUploadSession).not.toHaveBeenCalled();
+  expect(uploadChatFileChunk).not.toHaveBeenCalled();
+  expect(completeChatUploadSession).toHaveBeenCalledWith('sess-1', expect.anything());
+});
+
 it('does not fall back on client rejection and reports aborts immediately', async () => {
   jest.mocked(createChatUploadSession).mockRejectedValue(Object.assign(new Error('forbidden'), { response: { status: 403 } }));
   await expect(deliverNativeChatUpload(entry(), { helpers: { patchUpload: jest.fn() } })).rejects.toThrow('forbidden');

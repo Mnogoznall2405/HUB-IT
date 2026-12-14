@@ -505,6 +505,7 @@ export function useThreadHistory({
         || historyNavigationRef.current !== navigation) return;
       const latestIds = new Set(page.items.map((message) => message.id));
       const latestWindow = mergeMessages([], page.items, userId);
+      void outbox.acknowledge(latestWindow).catch(() => undefined);
       const oldestLatest = latestWindow[latestWindow.length - 1];
       const olderWindowHead = previousWindow.find((message) => !latestIds.has(message.id));
       // A fresh WS message may already overlap the top of this REST page. Only
@@ -564,7 +565,7 @@ export function useThreadHistory({
     } finally {
       if (reconnectSyncRef.current === generation) reconnectSyncRef.current = null;
     }
-  }, [conversationId, markRead, mountedRef, nearBottomRef, offlineMode, requestBottomAnchor, userId]);
+  }, [conversationId, markRead, mountedRef, nearBottomRef, offlineMode, outbox, requestBottomAnchor, userId]);
 
   return {
     loading,

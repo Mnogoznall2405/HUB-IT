@@ -77,14 +77,14 @@ export function parsePollBody(body: string | null | undefined): PollPayload | nu
       })
       .filter((item: { text: string; votes: number } | null): item is { text: string; votes: number } => Boolean(item));
     if (!question || options.length < 2) return null;
-    const myIndex = Number(data.my_option_index);
+    const myIndex = data.my_option_index == null ? null : Number(data.my_option_index);
     return {
       question,
       options,
       anonymous: Boolean(data.anonymous),
       closed: Boolean(data.closed),
       total_voters: Number(data.total_voters) || 0,
-      my_option_index: Number.isInteger(myIndex) && myIndex >= 0 ? myIndex : null,
+      my_option_index: myIndex !== null && Number.isInteger(myIndex) && myIndex >= 0 ? myIndex : null,
     };
   } catch {
     return null;

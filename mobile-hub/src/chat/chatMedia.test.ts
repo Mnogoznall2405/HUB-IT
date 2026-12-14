@@ -27,6 +27,44 @@ describe('chat media helpers', () => {
       original_url: '/files/clip.mp4', download_url: '/files/download',
     })).toBeNull();
   });
+  it('prefers inline originals for playback and never uses a poster as the video source', () => {
+    expect(pickChatAttachmentPlaybackUrl({
+      id: 'v1', kind: 'video',
+      original_url: '/files/clip-original.mp4',
+      variant_urls: { original: '/files/clip-variant.mp4', poster: '/files/poster.jpg' },
+      download_url: '/files/clip-download',
+    })).toBe('/files/clip-original.mp4');
+    expect(pickChatAttachmentPlaybackUrl({
+      id: 'v2', kind: 'video',
+      variant_urls: { original: '/files/clip-variant.mp4', poster: '/files/poster.jpg' },
+      download_url: '/files/clip-download',
+    })).toBe('/files/clip-variant.mp4');
+    expect(pickChatAttachmentPlaybackUrl({
+      id: 'v3', kind: 'video',
+      variant_urls: { poster: '/files/poster.jpg' },
+      preview_url: '/files/poster.jpg',
+    })).toBeNull();
+  });
+
+  it('uses variant originals as image preview and keeps explicit preview priority', () => {
+    expect(pickChatAttachmentPreviewUrl({
+      id: 'img-variant', kind: 'image', mime_type: 'image/jpeg',
+      variant_urls: { original: '/files/photo-variant-original.jpg' },
+    })).toBe('/files/photo-variant-original.jpg');
+    expect(pickChatAttachmentPreviewUrl({
+      id: 'img-preview', kind: 'image', mime_type: 'image/jpeg',
+      variant_urls: { preview: '/files/photo-preview.jpg', original: '/files/photo-original.jpg' },
+    })).toBe('/files/photo-preview.jpg');
+  });
+
+  it('prefers the advertised playback variant for inline video playback', () => {
+    expect(pickChatAttachmentPlaybackUrl({
+      id: 'v-play', kind: 'video', mime_type: 'video/mp4',
+      original_url: '/files/clip-original.mp4',
+      variant_urls: { playback: '/files/clip-play720.mp4', original: '/files/clip-variant.mp4' },
+    })).toBe('/files/clip-play720.mp4');
+  });
+
   it('detects image and video attachments for the in-app viewer', () => {
     expect(isImageChatAttachment({ id: '1', kind: 'image', mime_type: 'image/jpeg' })).toBe(true);
     expect(isVideoChatAttachment({ id: '2', mime_type: 'video/mp4' })).toBe(true);

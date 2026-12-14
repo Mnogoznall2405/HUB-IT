@@ -20,6 +20,7 @@ export function shouldUseChatHttpFallback(status: ChatSocketStatus): boolean {
 
 const HEARTBEAT_MS = 25_000;
 const HEARTBEAT_TIMEOUT_MS = 60_000;
+const RESUME_PROBE_TIMEOUT_MS = 5_000;
 const CONNECT_TIMEOUT_MS = 15_000;
 const RECONNECT_DELAYS = [1000, 2000, 5000, 10000, 20000, 30000];
 const RECONNECT_JITTER_RATIO = 0.25;
@@ -58,6 +59,7 @@ export class ChatSocketClient {
   private socket: WebSocket | null = null;
   private handlers = new Map<string, Set<SocketHandler>>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private resumeProbeTimer: ReturnType<typeof setTimeout> | null = null;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private lastServerActivityAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -152,7 +154,8 @@ export class ChatSocketClient {
     this.lastServerActivityAt = Date.now();
     this.heartbeatTimer = setInterval(() => {
       const socket = this.socket;
-      if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      // An overdue tick after sleep must give the foreground probe time to answer.
+      if (!socket || socket.readyState !== WebSocket.OPEN || this.resumeProbeTimer !== null) return;
       if (Date.now() - this.lastServerActivityAt >= HEARTBEAT_TIMEOUT_MS) {
         this.abandonSocket(socket);
         return;
@@ -162,10 +165,17 @@ export class ChatSocketClient {
   }
 
   private stopHeartbeat() {
+    this.clearResumeProbe();
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+  }
+
+  private clearResumeProbe() {
+    if (this.resumeProbeTimer === null) return;
+    clearTimeout(this.resumeProbeTimer);
+    this.resumeProbeTimer = null;
   }
 
   private clearConnectWatchdog() {
@@ -347,6 +357,8 @@ export class ChatSocketClient {
         };
         const eventType = String(envelope?.type || '').trim();
         if (!eventType) return;
+        // Any valid frame on this socket proves liveness, even if the pong is delayed.
+        this.clearResumeProbe();
         noteRealtimeEvent(eventType);
         if (eventType === 'chat.pong' || eventType === 'chat.command.ok') return;
         if (eventType === 'chat.auth.required') {
@@ -405,12 +417,25 @@ export class ChatSocketClient {
   }
 
   async resume(): Promise<void> {
-    if (!this.suspended) return;
-    this.suspended = false;
-    // disconnect() clears `suspended`, so a suspended socket was never closed
-    // explicitly. connect() re-arms reconnect even when an earlier attempt
-    // stopped it because no access token was available.
-    await this.connect();
+    if (this.suspended) {
+      // Re-arm even after a missing token, but spread simultaneous wake-ups
+      // over the normal reconnect window. Explicit disconnect clears suspended.
+      this.suspended = false;
+      this.reconnectEnabled = true;
+      this.scheduleReconnect();
+      return;
+    }
+    // A brief background period keeps the socket, but OPEN may be a dead link.
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN || this.resumeProbeTimer !== null) return;
+    this.resumeProbeTimer = setTimeout(() => {
+      this.resumeProbeTimer = null;
+      this.abandonSocket(socket);
+    }, RESUME_PROBE_TIMEOUT_MS);
+    if (!this.send({ type: 'chat.ping', request_id: createPingRequestId() })) {
+      // A locally dropped best-effort ping (backpressure) is not a missed pong.
+      this.clearResumeProbe();
+    }
   }
 
   disconnect(options: { reconnect?: boolean; clearSubscriptions?: boolean } = {}) {

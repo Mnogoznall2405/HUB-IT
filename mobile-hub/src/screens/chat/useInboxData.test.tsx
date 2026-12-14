@@ -93,6 +93,28 @@ beforeEach(() => {
 });
 
 describe('CHAT-INBOX-02: inbox resubscription after reconnect', () => {
+  it('keeps the edited preview and unread count when a create is replayed', async () => {
+    api.getConversationPage.mockResolvedValue(pageOf([conv('c1')]));
+    const { view } = await setup();
+    await waitFor(() => expect(view.result.current.items[0]?.id).toBe('c1'));
+    const emit = async (type: string, body: string, seq = 2) => {
+      const payload = {
+        id: `m${seq}`, conversation_id: 'c1', conversation_seq: seq,
+        sender_user_id: 2, created_at: `2026-01-01T00:00:0${seq}Z`, body,
+      };
+      await act(async () => {
+        mockSocketHandlers.get(type)?.forEach((handler) => handler({ type, payload }));
+      });
+    };
+    await emit('chat.message.created', 'Original');
+    await emit('chat.message.updated', 'Edited');
+    expect(view.result.current.items[0]).toMatchObject({ last_message_preview: 'Edited', unread_count: 1 });
+    await emit('chat.message.created', 'Original');
+    expect(view.result.current.items[0]).toMatchObject({ last_message_preview: 'Edited', unread_count: 1 });
+    await emit('chat.message.created', 'Next', 3);
+    expect(view.result.current.items[0]).toMatchObject({ last_message_preview: 'Next', unread_count: 2 });
+  });
+
   it('re-arms subscribeInbox on every transition into connected', async () => {
     await setup();
     const subscribeInbox = jest.mocked(chatSocket.subscribeInbox);

@@ -123,9 +123,9 @@ function normalizeChatUser(value: unknown): ChatUserSummary | null {
     presence: item.presence && typeof item.presence === 'object'
       ? (() => {
         const presence = record(item.presence);
-        const isOnline = presence.is_online === true || optionalText(presence.status) === 'online';
+        const isOnline = typeof presence.is_online === 'boolean' ? presence.is_online : optionalText(presence.status) === 'online';
         return {
-          status: isOnline ? 'online' : (optionalText(presence.status) || 'offline'),
+          status: isOnline ? 'online' : 'offline',
           is_online: isOnline,
           last_seen_at: optionalText(presence.last_seen_at),
         };
