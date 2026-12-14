@@ -1202,6 +1202,31 @@ describe('native Chat screens', () => {
     expect(view.getByText('Сообщение из bootstrap')).toBeTruthy();
   });
 
+  it('restores the thread title and stops fallback polling when the socket reconnects before the API', async () => {
+    jest.useFakeTimers();
+    try {
+      const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await waitFor(() => expect(view.getByText('Первое сообщение')).toBeTruthy());
+      mockOfflineMode = true;
+      await view.rerender(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await act(async () => {
+        emitSocket('status', 'connected');
+        await jest.advanceTimersByTimeAsync(1500);
+      });
+      expect(view.getByText('Соединение…')).toBeTruthy();
+      mockOfflineMode = false;
+      await view.rerender(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await act(async () => { await jest.advanceTimersByTimeAsync(1500); });
+      expect(view.queryByText('Соединение…')).toBeNull();
+      expect(view.getByRole('header', { name: 'Мария Иванова' })).toBeTruthy();
+      mockedChatApi.getMessagesPage.mockClear();
+      await act(async () => { await jest.advanceTimersByTimeAsync(31_000); });
+      expect(mockedChatApi.getMessagesPage).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('catches up messages missed while the socket reconnects', async () => {
     const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
     await waitFor(() => expect(view.getByText('Первое сообщение')).toBeTruthy());
