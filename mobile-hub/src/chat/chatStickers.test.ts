@@ -73,6 +73,24 @@ describe('native chat sticker helpers', () => {
     });
   });
 
+  it('falls back to variant_urls.original for static files, playback and chat attachments', () => {
+    expect(pickStickerImageUrl({
+      mime_type: 'image/webp',
+      variant_urls: { original: '/api/v1/chat/messages/m1/attachments/a3/file?variant=original' },
+    })).toBe('/api/v1/chat/messages/m1/attachments/a3/file?variant=original');
+    expect(pickStickerPlaybackUrl({
+      mime_type: 'video/webm',
+      variant_urls: { original: '/api/v1/chat/messages/m1/attachments/a4/file?variant=original' },
+    })).toBe('/api/v1/chat/messages/m1/attachments/a4/file?variant=original');
+    expect(stickerFromChatAttachment({
+      id: 'a5',
+      kind: 'file',
+      media_kind: 'sticker',
+      file_name: 'sticker-variant.webp',
+      variant_urls: { original: '/files/sticker-original.webp' },
+    })).toMatchObject({ file_url: '/files/sticker-original.webp' });
+  });
+
   it('rebuilds the recent row from installed packs', () => {
     const packs = [{
       id: 'office',

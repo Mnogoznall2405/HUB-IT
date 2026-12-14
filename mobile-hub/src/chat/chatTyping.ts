@@ -100,7 +100,7 @@ export function isChatPresenceOnline(presence?: {
   is_online?: boolean;
   last_seen_at?: string | null;
 } | null): boolean {
-  return Boolean(presence?.is_online || presence?.status === 'online');
+  return presence?.is_online ?? (presence?.status === 'online');
 }
 
 export function formatChatPresenceText(presence?: {
@@ -115,6 +115,7 @@ export function formatChatPresenceText(presence?: {
   const date = new Date(raw);
   if (!Number.isFinite(date.getTime())) return 'Не в сети';
   const diffMs = Date.now() - date.getTime();
+  if (diffMs < -60_000) return 'Не в сети';
   if (diffMs < 60_000) return 'Был(а) только что';
   if (diffMs < 60 * 60 * 1000) return `Был(а) ${Math.max(1, Math.floor(diffMs / 60_000))} мин назад`;
   const now = new Date();
@@ -126,7 +127,7 @@ export function formatChatPresenceText(presence?: {
   if (date.toDateString() === yesterday.toDateString()) {
     return `Вчера в ${date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`;
   }
-  return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+  return date.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 export function formatPresenceSubtitle(presence?: {
@@ -135,13 +136,6 @@ export function formatPresenceSubtitle(presence?: {
   last_seen_at?: string | null;
 } | null): string {
   if (!presence) return '';
-  if (isChatPresenceOnline(presence)) return 'в сети';
-  const raw = String(presence.last_seen_at || '').trim();
-  if (!raw) return 'не в сети';
-  const date = new Date(raw);
-  if (!Number.isFinite(date.getTime())) return 'не в сети';
-  const diffMs = Date.now() - date.getTime();
-  if (diffMs < 60_000) return 'был(а) только что';
-  if (diffMs < 60 * 60 * 1000) return `был(а) ${Math.max(1, Math.floor(diffMs / 60_000))} мин назад`;
-  return 'не в сети';
+  const label = formatChatPresenceText(presence).toLocaleLowerCase('ru-RU');
+  return /^(в сети|не в сети|был)/.test(label) ? label : `был(а) ${label}`;
 }

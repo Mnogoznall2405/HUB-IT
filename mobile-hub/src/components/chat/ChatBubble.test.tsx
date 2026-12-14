@@ -7,6 +7,19 @@ describe('ChatBubble pending delivery', () => {
 
   afterEach(() => jest.useRealTimers());
 
+  it('does not show a first-option vote for a poll body with an explicit null choice', async () => {
+    const bubble = (choice: number | null) => (
+      <ChatBubble isOwn message={{
+        ...message, kind: 'poll',
+        body_text: JSON.stringify({ question: 'Lunch?', options: ['Yes', 'No'], my_option_index: choice }),
+      }} />
+    );
+    const view = await render(bubble(null));
+    expect(view.getByLabelText('Вариант Yes, голосов 0').props.accessibilityState.selected).toBe(false);
+    await view.rerender(bubble(0));
+    expect(view.getByLabelText('Вариант Yes, голосов 0').props.accessibilityState.selected).toBe(true);
+  });
+
   it('keeps fast online queue and sending transitions free of waiting text', async () => {
     jest.useFakeTimers();
     const view = await render(<ChatBubble isOwn awaitingConnection message={{ ...message, local_status: 'failed' }} />);

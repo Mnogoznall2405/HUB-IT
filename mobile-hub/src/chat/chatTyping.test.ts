@@ -44,7 +44,9 @@ describe('native chat typing', () => {
 
   it('formats a compact presence subtitle', () => {
     expect(formatPresenceSubtitle({ status: 'online' })).toBe('в сети');
+    expect(formatPresenceSubtitle({ is_online: false, status: 'online' })).toBe('не в сети');
     expect(formatPresenceSubtitle({ last_seen_at: new Date().toISOString() })).toBe('был(а) только что');
+    expect(formatPresenceSubtitle({ last_seen_at: new Date(Date.now() - 3 * 86400000).toISOString() })).toMatch(/^был\(а\).*\d\d:\d\d/);
     expect(formatPresenceSubtitle(null)).toBe('');
   });
 

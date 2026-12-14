@@ -91,13 +91,13 @@ export function pickStickerImageUrl(sticker?: StickerImageSource | null): string
   const derivedPreview = deriveStickerPreviewUrl(sticker?.file_url);
   if (derivedPreview) return derivedPreview;
   if (isAnimatedStickerSource(sticker)) return null;
-  return String(sticker?.file_url || sticker?.original_url || sticker?.download_url || sticker?.url || '').trim() || null;
+  return String(sticker?.file_url || sticker?.original_url || sticker?.variant_urls?.original || sticker?.download_url || sticker?.url || '').trim() || null;
 }
 
 export function pickStickerPlaybackUrl(sticker?: StickerImageSource | null): string | null {
   if (!isAnimatedStickerSource(sticker)) return null;
   return String(
-    sticker?.file_url || sticker?.original_url || sticker?.download_url || sticker?.url || '',
+    sticker?.file_url || sticker?.original_url || sticker?.variant_urls?.original || sticker?.download_url || sticker?.url || '',
   ).trim() || null;
 }
 
@@ -126,7 +126,7 @@ export function stickerFromChatAttachment(
       file_name: attachment.file_name,
     }),
     file_url: String(
-      attachment.original_url || attachment.download_url || attachment.url || '',
+      attachment.original_url || attachment.variant_urls?.original || attachment.download_url || attachment.url || '',
     ).trim() || undefined,
   };
 }

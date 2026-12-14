@@ -9,8 +9,11 @@ import type { NativeChatDeliveryHelpers, NativeChatOutboxEntry } from './nativeC
 // whole file. The durable outbox retry still owns the outer attempt budget.
 const CHUNK_RETRY_DELAYS_MS = [1000, 2500, 5000];
 const CHUNK_SIZE_FALLBACK_BYTES = 2 * 1024 * 1024;
-// Endpoint missing or down server-side → the old multipart path still works.
-const SESSION_FALLBACK_STATUSES = new Set([404, 405, 500, 501, 502, 503, 504]);
+// Only an endpoint that is missing or unsupported server-side falls back to
+// the old multipart path. 503/429 mean the storage backend is temporarily
+// unavailable or throttling: the error must reach the outbox (with Retry-After)
+// so the same session can be reused instead of restarting as multipart.
+const SESSION_FALLBACK_STATUSES = new Set([404, 405, 501]);
 
 export type NativeChatUploadOptions = {
   signal?: AbortSignal;
@@ -23,8 +26,7 @@ function errorStatus(error: unknown): number {
 }
 
 function shouldFallbackToMultipart(error: unknown): boolean {
-  const status = errorStatus(error);
-  return !status || SESSION_FALLBACK_STATUSES.has(status);
+  return SESSION_FALLBACK_STATUSES.has(errorStatus(error));
 }
 
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
@@ -191,7 +193,7 @@ export async function deliverNativeChatUpload(
             .forEach((item) => received.add(item));
           uploaded = true;
         } catch (error) {
-          if (options.signal?.aborted) throw error;
+          if (options.signal?.aborted || errorStatus(error) === 503 || errorStatus(error) === 429) throw error;
           // The chunk may have landed while the response was lost; refresh the
           // authoritative state before deciding whether to resend it.
           try {
@@ -199,7 +201,7 @@ export async function deliverNativeChatUpload(
             latest.files[index]?.received_chunks.forEach((item) => received.add(item));
             if (received.has(chunkIndex)) break;
           } catch (statusError) {
-            if (options.signal?.aborted) throw statusError;
+            if (options.signal?.aborted || errorStatus(statusError) === 503 || errorStatus(statusError) === 429) throw statusError;
           }
           if (attempt >= CHUNK_RETRY_DELAYS_MS.length) throw error;
           await wait(CHUNK_RETRY_DELAYS_MS[attempt], options.signal);

@@ -382,6 +382,12 @@ export function clearConversationUnread(
   return changed ? items : current;
 }
 
+// Only holes observed since the last inbox snapshot can be fresh late deliveries.
+// Keep ranges per immutable row, not per conversation id (different users/search views).
+type SequenceGap = [number, number];
+const pendingCreates = new WeakMap<ChatConversationSummary, SequenceGap[]>();
+const MAX_PENDING_GAPS = 64;
+
 export function applyConversationEnvelope(
   current: ChatConversationSummary[],
   envelope: unknown,
@@ -390,8 +396,9 @@ export function applyConversationEnvelope(
 ): { items: ChatConversationSummary[]; handled: boolean } {
   const event = envelope as { type?: string; payload?: Record<string, unknown> } | null;
   const payload = event?.payload || {};
-  const conversation = normalizeChatConversation(payload.conversation || payload.item);
-  const message = normalizeChatMessage(payload.message || payload);
+  const snapshot = (payload.conversation || payload.item) as Record<string, unknown> | undefined;
+  const conversation = normalizeChatConversation(snapshot);
+  const message = messageFromEnvelope(envelope);
   const conversationId = String(
     conversation?.id || payload.conversation_id || message?.conversation_id || '',
   ).trim();
@@ -401,38 +408,79 @@ export function applyConversationEnvelope(
   if (index < 0 && !conversation?.id) return { items: current, handled: false };
 
   const previous = index >= 0 ? current[index] : ({ id: conversationId } as ChatConversationSummary);
-  const next: ChatConversationSummary = {
-    ...previous,
-    ...(conversation || {}),
-  };
+  const previousSeq = Number(previous.last_message_seq || 0);
+  const next: ChatConversationSummary = { ...previous, ...(conversation || {}) };
+  // Partial snapshots only carry the fields they explicitly set; normalized
+  // defaults for absent keys must not clobber the existing row.
+  if (conversation && snapshot && index >= 0) {
+    for (const field of Object.keys(previous) as (keyof ChatConversationSummary)[]) {
+      if (!Object.prototype.hasOwnProperty.call(snapshot, field)) Object.assign(next, { [field]: previous[field] });
+    }
+    next.viewer_last_read_seq = Math.max(previous.viewer_last_read_seq || 0, next.viewer_last_read_seq || 0);
+  }
+  const isCreate = event?.type === 'chat.message.created';
+  const snapshotSeq = Number(conversation?.last_message_seq || 0);
+  const staleSnapshot = conversation && (
+    snapshotSeq < previousSeq || (isCreate && previousSeq > 0 && snapshotSeq === previousSeq)
+  );
+  if (staleSnapshot) {
+    next.last_message_id = previous.last_message_id;
+    next.last_message_seq = previous.last_message_seq;
+    next.last_message_preview = previous.last_message_preview;
+    next.last_message_at = previous.last_message_at;
+    next.unread_count = previous.unread_count;
+    next.unread_mention_count = previous.unread_mention_count;
+  }
   const isActiveConversation = String(activeConversationId || '').trim() === conversationId;
+  // Only an explicit numeric badge is authoritative. Partial metadata keeps the
+  // previous count and the hole tracking built since the last full snapshot.
+  const hasBadge = Boolean(conversation && !staleSnapshot && Number.isFinite(snapshot?.unread_count));
+  if (conversation && !hasBadge) next.unread_count = previous.unread_count || 0;
+  let gaps: SequenceGap[] = hasBadge ? [] : pendingCreates.get(previous) || [];
+  // A fresh snapshot already accounts for everything up to its own sequence;
+  // only holes above that coverage can be genuine late deliveries.
+  const coveredSeq = hasBadge ? Math.max(previousSeq, snapshotSeq) : previousSeq;
   if (message) {
-    const previousSeq = Number(previous.last_message_seq || 0);
     const incomingSeq = Number(message.conversation_seq || 0);
     const previousTime = timestamp(previous.last_message_at);
     const incomingTime = timestamp(message.created_at);
     const advancesConversation = incomingSeq > 0
       ? incomingSeq > previousSeq
       : incomingTime > previousTime;
-    // A replayed create must not undo a subsequent edit or deletion at the same sequence.
-    const updatesCurrentPreview = advancesConversation || (incomingSeq > 0 && incomingSeq === previousSeq
-      && (event?.type !== 'chat.message.created' || !previous.last_message_preview));
-    if (updatesCurrentPreview) {
-      next.last_message_preview = message.is_deleted
-        ? 'Сообщение удалено'
-        : message.body_text || (message.attachments?.length ? 'Вложение' : 'Новое сообщение');
+    // A replayed create must not undo a subsequent edit or deletion at the same sequence,
+    // and a newer authoritative snapshot keeps its own preview over an older embedded message.
+    const snapshotIsNewer = Boolean(conversation && !staleSnapshot && snapshotSeq > incomingSeq);
+    const updatesCurrentPreview = advancesConversation || (incomingSeq > 0 && incomingSeq === previousSeq && (!isCreate || !previous.last_message_preview));
+    if (updatesCurrentPreview && !snapshotIsNewer) {
+      next.last_message_id = message.id;
+      next.last_message_preview = message.is_deleted ? 'Сообщение удалено' : message.body_text || (message.attachments?.length ? 'Вложение' : 'Новое сообщение');
       next.last_message_at = message.created_at || next.last_message_at;
       next.last_message_seq = Math.max(previousSeq, incomingSeq);
+    }
+    const gapIndex = isCreate ? gaps.findIndex(([from, to]) => from <= incomingSeq && incomingSeq <= to) : -1;
+    if (gapIndex >= 0) {
+      const [from, to] = gaps[gapIndex];
+      gaps = gaps.filter((_, index) => index !== gapIndex);
+      if (from < incomingSeq) gaps.push([from, incomingSeq - 1]);
+      if (incomingSeq < to) gaps.push([incomingSeq + 1, to]);
+    } else if (isCreate && incomingSeq > coveredSeq + 1) {
+      gaps = [...gaps, [coveredSeq + 1, incomingSeq - 1]];
     }
     const isOwn = resolveChatMessageIsOwn(message, currentUserId) === true;
     if (isActiveConversation) {
       next.unread_count = 0;
-    } else if (advancesConversation && !isOwn && !message.is_deleted) {
-      next.unread_count = Number(previous.unread_count || 0) + 1;
+    } else if ((!hasBadge || snapshotSeq < incomingSeq)
+      && (isCreate || !event?.type)
+      && (advancesConversation || gapIndex >= 0)
+      && !isOwn && !message.is_deleted
+      && (!incomingSeq || incomingSeq > Number(next.viewer_last_read_seq || 0))) {
+      next.unread_count = Number(next.unread_count || 0) + 1;
     }
   } else if (isActiveConversation) {
     next.unread_count = 0;
   }
+  // A fresh server snapshot replaces these hints. Bound memory between snapshots.
+  if (!isActiveConversation && gaps.length) pendingCreates.set(next, gaps.slice(-MAX_PENDING_GAPS));
 
   const items = current.slice();
   const nextTime = timestamp(next.last_message_at);

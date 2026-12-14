@@ -73,4 +73,96 @@ describe('ChatVideoPlayer', () => {
       expect(view.getByTestId('chat-video-webview').props.source.headers.Authorization).toBe('Bearer new');
     });
   });
+
+  it('surfaces a storage 503 without auth refresh or blob fallback and allows manual retry', async () => {
+    const view = await render(
+      <ChatVideoPlayer attachment={{
+        id: 'video-3',
+        kind: 'video',
+        mime_type: 'video/mp4',
+        original_url: '/api/v1/chat/messages/m3/attachments/a3/file?inline=1',
+        variant_urls: { playback: '/api/v1/chat/messages/m3/attachments/a3/file?inline=1&variant=play720' },
+      }} />,
+    );
+
+    const play = await waitFor(() => view.getByLabelText('Воспроизвести видео'));
+    await fireEvent.press(play);
+    expect(view.getByTestId('chat-video-webview').props.source.uri).toContain('variant=play720');
+
+    mockedHeaders.mockClear();
+    await act(async () => {
+      fireEvent(view.getByTestId('chat-video-webview'), 'onHttpError', { nativeEvent: { statusCode: 503 } });
+    });
+    // Trailing events for the same failed load must not undo the 503 state.
+    await act(async () => {
+      fireEvent(view.getByTestId('chat-video-webview'), 'onLoadEnd', { nativeEvent: {} });
+      fireEvent(view.getByTestId('chat-video-webview'), 'onError', { nativeEvent: {} });
+    });
+
+    expect(view.getByText('Видео временно недоступно. Повторите позже.')).toBeTruthy();
+    expect(view.getByLabelText('Повторить воспроизведение видео')).toBeTruthy();
+    expect(mockedHeaders).not.toHaveBeenCalled();
+    expect(view.getByTestId('chat-video-webview').props.source.uri).toContain('variant=play720');
+
+    await act(async () => {
+      fireEvent.press(view.getByLabelText('Повторить воспроизведение видео'));
+    });
+    const replay = await waitFor(() => view.getByLabelText('Воспроизвести видео'));
+    await act(async () => {
+      fireEvent.press(replay);
+    });
+    expect(view.queryByText('Видео временно недоступно. Повторите позже.')).toBeNull();
+    expect(view.getByTestId('chat-video-webview').props.source).toHaveProperty('uri');
+  });
+
+
+  it('falls back to the original when the advertised playback variant is not transcoded yet', async () => {
+    const original = '/api/v1/chat/messages/m4/attachments/a4/file?inline=1';
+    const view = await render(
+      <ChatVideoPlayer attachment={{
+        id: 'video-4',
+        kind: 'video',
+        mime_type: 'video/mp4',
+        original_url: original,
+        variant_urls: { playback: `${original}&variant=play720` },
+      }} />,
+    );
+
+    const play = await waitFor(() => view.getByLabelText('Воспроизвести видео'));
+    await fireEvent.press(play);
+    const webview = view.getByTestId('chat-video-webview');
+    expect(webview.props.source.uri).toContain('variant=play720');
+    expect(webview.props.source.headers).toEqual({ Authorization: 'Bearer test' });
+    const trailingError = webview.props.onError;
+
+    mockedHeaders.mockClear();
+    await act(async () => {
+      fireEvent(webview, 'onHttpError', { nativeEvent: { statusCode: 404 } });
+    });
+    await act(async () => {
+      trailingError({ nativeEvent: {} });
+    });
+
+    const updated = view.getByTestId('chat-video-webview');
+    expect(updated.props.source.uri).toContain('inline=1');
+    expect(updated.props.source.uri).not.toContain('variant=play720');
+    expect(updated.props.source.headers).toEqual({ Authorization: 'Bearer test' });
+    // No auth refresh cascade and no blob fallback for a not-yet-transcoded variant.
+    expect(mockedHeaders).not.toHaveBeenCalled();
+    expect(updated.props.source).not.toHaveProperty('html');
+  });
+
+  it('renders unavailable when the only video source is not a trusted attachment path', async () => {
+    const view = await render(
+      <ChatVideoPlayer attachment={{
+        id: 'video-5',
+        kind: 'video',
+        mime_type: 'video/mp4',
+        original_url: '/api/v1/chat/messages/m5/attachments/a5/download',
+      }} />,
+    );
+
+    expect(view.getByText('Видео недоступно')).toBeTruthy();
+    expect(view.queryByTestId('chat-video-webview')).toBeNull();
+  });
 });

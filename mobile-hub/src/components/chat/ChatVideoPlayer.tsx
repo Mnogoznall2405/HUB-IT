@@ -4,7 +4,8 @@ import { WebView } from 'react-native-webview';
 import type { ChatAttachment } from '../../api/types';
 import { subscribeAccessTokenChanges } from '../../auth/tokenStore';
 import { MEDIA_PANEL_TIMEOUT_MS, withMediaPanelTimeout } from '../../chat/chatAttachmentPanel';
-import { pickChatAttachmentPlaybackUrl, pickChatAttachmentPreviewUrl } from '../../chat/chatMedia';
+import { pickChatAttachmentOriginalUrl, pickChatAttachmentPlaybackUrl, pickChatAttachmentPreviewUrl } from '../../chat/chatMedia';
+import { resolveTrustedAttachmentUrl } from '../../files/filePolicy';
 import { getChatMediaRequestHeaders } from '../../files/chatMediaRequest';
 import { resolveAttachmentUrl } from '../../utils/attachmentUrl';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
@@ -53,6 +54,11 @@ post({ type: 'ready' });
 </body>
 </html>`;
 
+function trustedVideoUrl(value: string | null): string | null {
+  if (!value) return null;
+  try { return resolveTrustedAttachmentUrl(value); } catch { return null; }
+}
+
 function headersEqual(
   left: Record<string, string> | null,
   right: Record<string, string>,
@@ -70,7 +76,10 @@ export function ChatVideoPlayer({
   attachment?: ChatAttachment | null;
 }) {
   const { styles } = useChatStyles(createStyles);
-  const playbackUrl = resolveAttachmentUrl(pickChatAttachmentPlaybackUrl(attachment));
+  const originalUrl = trustedVideoUrl(pickChatAttachmentOriginalUrl(attachment));
+  const preferredUrl = trustedVideoUrl(pickChatAttachmentPlaybackUrl(attachment)) || originalUrl;
+  const [missingVariant, setMissingVariant] = useState<string | null>(null);
+  const playbackUrl = missingVariant && missingVariant === preferredUrl ? originalUrl : preferredUrl;
   const previewUrl = resolveAttachmentUrl(pickChatAttachmentPreviewUrl(attachment));
   const [started, setStarted] = useState(false);
   const [ready, setReady] = useState(false);
@@ -90,6 +99,12 @@ export function ChatVideoPlayer({
   // AUD-6: watchdog for the WebView blob fallback — a fetch/blob() that never
   // resolves inside the page would otherwise leave «Загружаем видео…» forever.
   const blobWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A 503 already surfaced its own retryable state; the trailing generic
+  // onError for the same failed load must not restart the auth/blob cascade.
+  const http503Ref = useRef(false);
+  // Set when the advertised playback variant 404s; a trailing generic error
+  // for that same source must not start the auth/blob cascade either.
+  const missingSourceRef = useRef<string | null>(null);
 
   const clearBlobWatchdog = useCallback(() => {
     if (blobWatchdogRef.current) {
@@ -124,7 +139,7 @@ export function ChatVideoPlayer({
       currentHeadersRef.current = nextHeaders;
       setHeaders(nextHeaders);
       setHeaderError(false);
-      if (reloadStarted && changed && startedRef.current) {
+      if (reloadStarted && changed && startedRef.current && !http503Ref.current) {
         setDirectFailed(false);
         setReady(false);
         setLoading(true);
@@ -142,6 +157,9 @@ export function ChatVideoPlayer({
 
   useEffect(() => {
     clearBlobWatchdog();
+    http503Ref.current = false;
+    missingSourceRef.current = null;
+    setMissingVariant(null);
     setStarted(false);
     setReady(false);
     setLoading(false);
@@ -149,7 +167,7 @@ export function ChatVideoPlayer({
     setHeaderError(false);
     setDirectFailed(false);
     setPlayerVersion(0);
-  }, [attachment?.id, clearBlobWatchdog, playbackUrl]);
+  }, [attachment?.id, clearBlobWatchdog, preferredUrl, originalUrl]);
 
   useEffect(() => {
     currentHeadersRef.current = null;
@@ -159,15 +177,16 @@ export function ChatVideoPlayer({
     return () => {
       requestIdRef.current += 1;
     };
-  }, [loadHeaders, playbackUrl]);
+  }, [loadHeaders, preferredUrl]);
 
   useEffect(() => subscribeAccessTokenChanges((accessToken) => {
-    if (!accessToken || !playbackUrl) return;
+    if (!accessToken || !preferredUrl) return;
     void loadHeaders({ reloadStarted: true });
-  }), [loadHeaders, playbackUrl]);
+  }), [loadHeaders, preferredUrl]);
 
   const start = () => {
     if (!playbackUrl || !headers || loading) return;
+    http503Ref.current = false;
     setStarted(true);
     setLoading(true);
     setError('');
@@ -273,7 +292,7 @@ export function ChatVideoPlayer({
   return (
     <View style={styles.player}>
       <WebView
-        key={`${attachment?.id || playbackUrl}:${directFailed ? 'blob' : 'direct'}:${playerVersion}`}
+        key={`${attachment?.id || playbackUrl}:${playbackUrl}:${directFailed ? 'blob' : 'direct'}:${playerVersion}`}
         testID="chat-video-webview"
         ref={(node) => {
           webRef.current = node as { injectJavaScript?: (script: string) => void } | null;
@@ -291,21 +310,39 @@ export function ChatVideoPlayer({
         onLoadEnd={() => {
           if (!directFailed) {
             setLoading(false);
-            setError('');
           }
         }}
         onError={() => {
           if (!directFailed) {
+            if (http503Ref.current || missingSourceRef.current === playbackUrl) return;
             handleDirectFailure();
             return;
           }
           setLoading(false);
           setError('Не удалось воспроизвести видео');
         }}
-        onHttpError={() => {
-          if (!directFailed) {
-            handleDirectFailure();
+        onHttpError={(event) => {
+          if (directFailed || http503Ref.current || missingSourceRef.current === playbackUrl) return;
+          if (Number(event?.nativeEvent?.statusCode) === 404 && originalUrl && originalUrl !== playbackUrl) {
+            // The server advertises the playback variant before transcoding finishes.
+            requestIdRef.current += 1;
+            missingSourceRef.current = playbackUrl;
+            setMissingVariant(playbackUrl);
+            setLoading(true);
+            return;
           }
+          if (Number(event?.nativeEvent?.statusCode) === 503) {
+            // Storage backend temporarily unavailable: an auth refresh or the
+            // blob fallback would hit the same 503, so skip both and surface
+            // the retryable state right away.
+            http503Ref.current = true;
+            requestIdRef.current += 1;
+            clearBlobWatchdog();
+            setLoading(false);
+            setError('Видео временно недоступно. Повторите позже.');
+            return;
+          }
+          handleDirectFailure();
         }}
         onMessage={(event) => {
           if (!directFailed) return;
@@ -342,7 +379,7 @@ export function ChatVideoPlayer({
         </View>
       ) : null}
       {error ? (
-        <View style={styles.cover}>
+        <View style={styles.cover} accessibilityLiveRegion="polite">
           <Text style={styles.error}>{error}</Text>
           <Pressable
             onPress={() => {
