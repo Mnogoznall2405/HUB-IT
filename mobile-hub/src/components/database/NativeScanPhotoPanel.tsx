@@ -172,12 +172,12 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
   return (
     <View
       testID="native-scan-photo-panel"
-      style={[styles.root, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderStrong }]}
+      style={[styles.root, styles.compact, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderStrong }]}
     >
       <View style={[styles.header, narrow && styles.headerNarrow]}>
         <View style={[styles.titleBlock, narrow && styles.titleBlockNarrow]}>
           <Text numberOfLines={hasTarget ? 1 : undefined} style={[styles.title, { color: tokens.textPrimary }]}>
-            {hasTarget ? title || 'Техника' : 'Наведите камеру на QR техники'}
+            {hasTarget ? title || 'Техника' : 'Наведите на QR техники'}
           </Text>
           {hasTarget ? <Text style={[styles.subtitle, { color: tokens.textSecondary }]}>
             {`Инв. № ${invNo}`}
@@ -191,7 +191,7 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
           accessibilityLabel="Настройки съёмки"
           accessibilityState={{ expanded: settingsOpen }}
           onPress={() => setSettingsOpen((current) => !current)}
-          style={[styles.roundButton, { borderColor: settingsOpen ? actionColor : tokens.borderStrong }]}
+          style={styles.settingsButton}
         >
           <MaterialCommunityIcons name={settingsOpen ? 'chevron-up' : 'cog-outline'} size={23} color={actionColor} />
         </Pressable>
@@ -200,9 +200,9 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
           accessibilityRole="button"
           accessibilityLabel="Выйти из режима быстрых фото"
           onPress={onExit}
-          style={[styles.exit, { borderColor: tokens.borderStrong }]}
+          style={styles.done}
         >
-          <Text style={[styles.exitText, { color: tokens.textPrimary }]}>Готово</Text>
+          <Text style={[styles.exitText, { color: actionColor }]}>Готово</Text>
         </Pressable>
       </View>
 
@@ -281,49 +281,66 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
             { opacity: !hasTarget ? 0.4 : pressed ? 0.8 : 1, borderColor: tokens.panelSolid },
           ]}
         >
-          <MaterialCommunityIcons name="camera" size={30} color="#fff" />
+          <MaterialCommunityIcons name="camera" size={26} color="#fff" />
         </Pressable>
       </View>
-      {settingsOpen && onToggleCaptureMode ? (
-        <Pressable
-          testID="native-scan-photo-mode-toggle"
-          accessibilityRole="switch"
-          accessibilityLabel="Снимать обычной камерой телефона"
-          accessibilityState={{ checked: captureMode === 'system' }}
-          onPress={onToggleCaptureMode}
-          style={styles.setting}
-        >
-          <Text style={[styles.settingLabel, { color: tokens.textPrimary }]}>Камера телефона вместо сканера</Text>
-          <MaterialCommunityIcons name={captureMode === 'system' ? 'toggle-switch' : 'toggle-switch-off-outline'} size={32} color={captureMode === 'system' ? actionColor : tokens.iconMuted} />
-        </Pressable>
+      {settingsOpen ? (
+        <View style={[styles.options, narrow && styles.stacked, { borderTopColor: tokens.borderSoft }]}>
+          {onToggleCaptureMode ? (
+            <Pressable
+              testID="native-scan-photo-mode-toggle"
+              accessibilityRole="switch"
+              accessibilityLabel="Снимать обычной камерой телефона"
+              accessibilityState={{ checked: captureMode === 'system' }}
+              onPress={onToggleCaptureMode}
+              style={styles.setting}
+            >
+              <Text style={[styles.settingLabel, { color: tokens.textPrimary }]}>Камера телефона</Text>
+              <MaterialCommunityIcons name={captureMode === 'system' ? 'toggle-switch' : 'toggle-switch-off-outline'} size={29} color={captureMode === 'system' ? actionColor : tokens.iconMuted} />
+            </Pressable>
+          ) : null}
+          {onTogglePreview ? (
+            <Pressable
+              testID="native-scan-photo-preview-toggle"
+              accessibilityRole="switch"
+              accessibilityLabel={offline ? 'Показывать кадр перед сохранением' : 'Показывать кадр перед отправкой'}
+              accessibilityState={{ checked: previewEnabled }}
+              onPress={onTogglePreview}
+              style={styles.setting}
+            >
+              <Text style={[styles.settingLabel, { color: tokens.textPrimary }]}>
+                Предпросмотр
+              </Text>
+              <MaterialCommunityIcons name={previewEnabled ? 'toggle-switch' : 'toggle-switch-off-outline'} size={29} color={previewEnabled ? actionColor : tokens.iconMuted} />
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
-      {settingsOpen && onTogglePreview ? (
-        <Pressable
-          testID="native-scan-photo-preview-toggle"
-          accessibilityRole="switch"
-          accessibilityLabel="Показывать кадр перед отправкой"
-          accessibilityState={{ checked: previewEnabled }}
-          onPress={onTogglePreview}
-          style={styles.setting}
-        >
-          <Text style={[styles.settingLabel, { color: tokens.textPrimary }]}>
-            {offline ? 'Просмотр перед сохранением' : 'Просмотр перед отправкой'}
-          </Text>
-          <MaterialCommunityIcons name={previewEnabled ? 'toggle-switch' : 'toggle-switch-off-outline'} size={32} color={previewEnabled ? actionColor : tokens.iconMuted} />
-        </Pressable>
-      ) : null}
-      {link && (settingsOpen || linkText?.bad || link.checking) && onCheckLink ? (
-        <Pressable
-          testID="native-scan-photo-check-link"
-          accessibilityRole="button"
-          accessibilityLabel="Проверить связь с сервером"
-          disabled={link.checking}
-          onPress={onCheckLink}
-          style={styles.linkAction}
-        >
-          <Text style={[styles.link, { color: actionColor }]}>{link.checking ? 'Проверяем…' : 'Проверить связь'}</Text>
-        </Pressable>
-      ) : null}
+      <View style={styles.services}>
+        {link && (settingsOpen || linkText?.bad || link.checking) && onCheckLink ? (
+          <Pressable
+            testID="native-scan-photo-check-link"
+            accessibilityRole="button"
+            accessibilityLabel="Проверить связь с сервером"
+            disabled={link.checking}
+            onPress={onCheckLink}
+            style={styles.serviceAction}
+          >
+            <Text style={[styles.serviceText, { color: actionColor }]}>{link.checking ? 'Проверяем…' : 'Проверить связь'}</Text>
+          </Pressable>
+        ) : null}
+        {settingsOpen && onSendDiagnostics ? (
+          <Pressable
+            testID="native-scan-photo-diagnostics"
+            accessibilityRole="button"
+            accessibilityLabel="Отправить диагностику"
+            onPress={onSendDiagnostics}
+            style={styles.serviceAction}
+          >
+            <Text style={[styles.serviceText, { color: tokens.textSecondary }]}>Отправить диагностику</Text>
+          </Pressable>
+        ) : null}
+      </View>
       {link && link.batteryRestricted && (link.offline || (link.check && !link.check.ok)) && onBatterySettings ? (
         <Pressable
           testID="native-scan-photo-battery"
@@ -337,36 +354,33 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
           </Text>
         </Pressable>
       ) : null}
-      {settingsOpen && onSendDiagnostics ? (
-        <Pressable
-          testID="native-scan-photo-diagnostics"
-          accessibilityRole="button"
-          accessibilityLabel="Отправить диагностику"
-          onPress={onSendDiagnostics}
-          style={styles.linkAction}
-        >
-          <Text style={[styles.link, { color: tokens.textSecondary }]}>Отправить диагностику</Text>
-        </Pressable>
-      ) : null}
     </View>
   );
 });
 
 const styles = StyleSheet.create({
   root: { marginHorizontal: 12, marginBottom: 12, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, padding: 12, gap: 10 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  compact: { gap: 0, paddingVertical: 6, marginBottom: 8 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   headerNarrow: { flexWrap: 'wrap', justifyContent: 'space-between' },
-  setting: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  settingLabel: { flex: 1, fontSize: 14, fontWeight: '600' },
+  settingsButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  done: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 },
+  options: { flexDirection: 'row', columnGap: 16, borderTopWidth: StyleSheet.hairlineWidth, marginTop: 4 },
+  stacked: { flexDirection: 'column' },
+  setting: { flexGrow: 1, flexShrink: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  settingLabel: { flexGrow: 1, flexShrink: 1, fontSize: 13, fontWeight: '600' },
+  services: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 12 },
+  serviceAction: { minHeight: 44, justifyContent: 'center' },
+  serviceText: { fontSize: 13, fontWeight: '600' },
   titleBlock: { flex: 1, minWidth: 0 },
   titleBlockNarrow: { flex: 0, width: '100%' },
-  title: { fontSize: 15, fontWeight: '900' },
+  title: { fontSize: 15, fontWeight: '700' },
   subtitle: { fontSize: 12, lineHeight: 17, fontWeight: '600' },
   exit: { minHeight: 44, borderRadius: 12, borderWidth: 1, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
   exitText: { fontSize: 13, fontWeight: '800' },
   body: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   counters: { flex: 1, gap: 4 },
-  counter: { fontSize: 17, fontWeight: '900' },
+  counter: { fontSize: 14, fontWeight: '700' },
   counterSmall: { fontSize: 12, fontWeight: '700' },
   pendingText: { flexShrink: 1, minWidth: 0 },
   pendingRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
@@ -384,7 +398,7 @@ const styles = StyleSheet.create({
   accept: { minHeight: 44, borderRadius: 12, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: SHUTTER_GREEN },
   acceptText: { color: '#fff', fontSize: 14, fontWeight: '900' },
   shutter: {
-    width: 68, height: 68, borderRadius: 34, borderWidth: 3,
+    width: 56, height: 56, borderRadius: 28, borderWidth: 2,
     backgroundColor: SHUTTER_GREEN, alignItems: 'center', justifyContent: 'center',
   },
 });
