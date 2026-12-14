@@ -138,6 +138,7 @@ import {
 } from '../../chat/chatAttachmentTransfers';
 import { chatSocket, shouldUseChatHttpFallback, type ChatSocketStatus } from '../../chat/chatSocket';
 import { NativeChatComposerDock } from '../../components/chat/NativeChatComposerDock';
+import { ChatComposerContext } from '../../components/chat/ChatComposerContext';
 import {
   ChatMessageEnterMotion,
   chatMessageMotionKey,
@@ -1050,6 +1051,10 @@ export function NativeChatThreadScreen({
   const aiStatusLine = aiRunStatus
     ? (aiRunStatus.statusText || (aiRunStatus.botTitle ? `${aiRunStatus.botTitle}…` : ''))
     : '';
+  const replyLabel = composerMode?.type === 'reply'
+    ? `Ответ: ${composerMode.message.sender?.full_name || composerMode.message.sender?.username || 'сообщение'}`
+    : undefined;
+  const openComposerSource = composerMode ? () => { void focusMessageById(composerMode.message.id); } : undefined;
   const headerSubtitle = typingLine
     || aiStatusLine
     || (conversation?.kind === 'group'
@@ -1282,10 +1287,8 @@ export function NativeChatThreadScreen({
             onChangeText={handleComposerText}
             onSend={sendMessage}
             mode={composerMode?.type}
-            onOpenContext={composerMode ? () => { void focusMessageById(composerMode.message.id); } : undefined}
-            contextLabel={composerMode?.type === 'reply'
-              ? `Ответ: ${composerMode.message.sender?.full_name || composerMode.message.sender?.username || 'сообщение'}`
-              : undefined}
+            onOpenContext={openComposerSource}
+            contextLabel={replyLabel}
             contextPreview={composerMode?.message.body_text || undefined}
             onCancelMode={cancelComposerMode}
             busy={composerBusy}
@@ -1319,7 +1322,16 @@ export function NativeChatThreadScreen({
             onSendVoiceFile={sendPickedFile}
             onRecordingChange={handleVoiceRecordingChange}
             cancelVoiceRef={cancelVoiceRef}
-          /> : null}
+          /> : (
+            <ChatComposerContext
+              mode={composerMode?.type ?? null}
+              label={replyLabel}
+              preview={composerMode?.message.body_text || undefined}
+              onOpen={openComposerSource}
+              onCancel={cancelComposerMode}
+              busy={composerBusy}
+            />
+          )}
           </>
         ) : (
           <View style={styles.readOnly} accessibilityLiveRegion="polite">

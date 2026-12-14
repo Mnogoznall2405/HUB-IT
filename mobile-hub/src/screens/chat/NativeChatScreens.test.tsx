@@ -2301,9 +2301,15 @@ describe('native Chat screens', () => {
     const build = jest.spyOn(nativeFilePicker, 'buildAttachmentsFormData').mockReturnValue(new FormData());
     const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
 
+    await view.findByText('Первое сообщение');
+    await openMessageActions(view, 'Первое сообщение', 'Ответить');
+    await fireEvent.press(view.getByLabelText('Ответить'));
     await fireEvent.press(view.getByLabelText('Добавить вложение'));
     await fireEvent.press(view.getByLabelText('Файл'));
     await waitFor(() => expect(view.getByText('Выбрано файлов: 2')).toBeTruthy());
+    expect(view.queryByLabelText('Текст сообщения')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Отменить ответ'));
+    expect(view.queryByLabelText('Отменить ответ')).toBeNull();
     await fireEvent.changeText(view.getByLabelText('Подпись к вложениям'), 'Материалы');
     await fireEvent.press(view.getByLabelText('Отправить вложения'));
 
@@ -2311,6 +2317,7 @@ describe('native Chat screens', () => {
       body: 'Материалы',
       clientMessageId: expect.stringMatching(/^mobile-/),
     })));
+    expect(build.mock.calls[0][1]?.replyToMessageId).toBeUndefined();
     await waitFor(() => expect(mockedChatApi.sendFileMessage).toHaveBeenCalledTimes(1));
   });
 
