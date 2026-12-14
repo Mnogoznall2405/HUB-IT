@@ -459,6 +459,21 @@ describe('AuthProvider offline session', () => {
     expect(fetchMe).toHaveBeenCalledTimes(2);
   });
 
+  it('detects a restored API within ten seconds after a minute of transport failures on a live network', async () => {
+    jest.useFakeTimers();
+    const fetchMe = jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
+    await render(<AuthProvider><Probe /></AuthProvider>);
+    await settleAttempts();
+    fetchMe.mockRejectedValue(TRANSPORT_ERROR);
+    await act(async () => { await jest.advanceTimersByTimeAsync(60_000); });
+    expect(currentAuth!.offlineMode).toBe(true);
+    await act(async () => { await jest.advanceTimersByTimeAsync(65_000); });
+    fetchMe.mockClear().mockResolvedValue(cachedUser);
+    await act(async () => { await jest.advanceTimersByTimeAsync(10_000); });
+    expect(currentAuth!.offlineMode).toBe(false);
+    expect(fetchMe).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps retrying once a minute after the short backoff is exhausted', async () => {
     jest.useFakeTimers();
     jest.mocked(authApi.fetchMe).mockRejectedValue(TRANSPORT_ERROR);

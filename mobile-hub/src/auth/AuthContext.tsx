@@ -85,6 +85,8 @@ const SESSION_RESTORE_TIMEOUT_MS = 5_000;
 const SESSION_RESTORE_ATTEMPT_TIMEOUT_MS = 4_000;
 const SESSION_RECOVERY_ATTEMPT_TIMEOUT_MS = 5_000;
 const FOREGROUND_CHECK_INTERVAL_MS = 60_000;
+const API_OUTAGE_FAST_RETRY_WINDOW_MS = 120_000;
+const API_OUTAGE_RETRY_CAP_MS = 10_000;
 
 function isTransportFailure(error: unknown): boolean {
   if (!error || typeof error !== 'object') return true;
@@ -159,7 +161,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [sessionOfflineMode, setSessionOfflineMode] = useState(false);
   const [connectivityOffline, setConnectivityOffline] = useState(false);
   const [sessionNetworkRestricted, setSessionNetworkRestricted] = useState(false);
-  const [connectivityKnownOnline, setConnectivityKnownOnline] = useState(false);
+  const connectivityKnownOnline = useRef(false);
   const [vpnActive, setVpnActive] = useState(false);
   const [offlineCacheKey, setOfflineCacheKey] = useState<string | null>(null);
   const [appLockPendingUnlock, setAppLockPendingUnlock] = useState(false);
@@ -180,7 +182,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSessionOfflineMode(false);
     setConnectivityOffline(false);
     setSessionNetworkRestricted(false);
-    setConnectivityKnownOnline(true);
+    connectivityKnownOnline.current = true;
   }, []);
 
   useEffect(() => {
@@ -262,7 +264,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const controller = createDeferredOfflineConnectivityController({
       getLastApiSuccessAt: () => lastApiSuccessAtRef.current,
       setOffline: setConnectivityOffline,
-      setKnownOnline: setConnectivityKnownOnline,
+      setKnownOnline: online => { connectivityKnownOnline.current = online; },
       setVpnActive,
       recheck: getNativeConnectivitySnapshot,
     });
@@ -484,6 +486,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const expectedUserId = userId;
     const isCurrent = () => !disposed && !logoutPromise.current && generation === authGenerationRef.current;
     const retryDelaysMs = [2_000, 5_000, 15_000, 30_000, 60_000];
+    const fastRetryUntil = Date.now() + API_OUTAGE_FAST_RETRY_WINDOW_MS;
     let failedAttempts = 0;
     let inFlight = false;
     const manualChecks = new Set<(ok: boolean) => void>();
@@ -523,9 +526,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSessionRestoreState('expired');
     }
 
-    function scheduleRetry() {
+    function scheduleRetry(transportFailure: boolean) {
       if (!appActive || retryTimer || inFlight) return;
-      const delay = retryDelaysMs[Math.min(Math.max(failedAttempts - 1, 0), retryDelaysMs.length - 1)];
+      const backoff = retryDelaysMs[Math.min(Math.max(failedAttempts - 1, 0), retryDelaysMs.length - 1)];
+      // A server-only outage produces no Android connectivity event on recovery.
+      // Bound the initial wait for active users, then resume the normal backoff.
+      const fastRetry = transportFailure && connectivityKnownOnline.current
+        && lastApiSuccessAtRef.current > 0 && Date.now() < fastRetryUntil;
+      const delay = fastRetry ? Math.min(backoff, API_OUTAGE_RETRY_CAP_MS) : backoff;
       retryTimer = setTimeout(() => {
         retryTimer = null;
         void runAttempt();
@@ -581,11 +589,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       inFlightStartedAt = startedAt;
       const controller = new AbortController();
       inFlightAbortController = controller;
+      let transportFailure = false;
       deadlineTimer = setTimeout(() => {
         deadlineTimer = null;
         if (ownAttemptId !== attemptId || !appActive || !isCurrent()) return;
         abandonStaleAttempt('deadline');
-        scheduleRetry();
+        scheduleRetry(true);
       }, SESSION_RECOVERY_ATTEMPT_TIMEOUT_MS);
       try {
         const me = await authApi.fetchMe({
@@ -642,6 +651,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // JSON 403 keeps the session: the account is fine, this network is
         // not allowed for it — report the restriction and keep retrying.
         setSessionNetworkRestricted(isNetworkRestrictedRejection(error));
+        const httpStatus = (error as { response?: { status?: number } })?.response?.status;
+        transportFailure = isTransportFailure(error) || [502, 503, 504].includes(httpStatus ?? 0);
         failedAttempts += 1;
       } finally {
         // A superseded attempt must not clear the flags the replacement owns.
@@ -652,7 +663,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           inFlight = false;
           if (isCurrent()) {
             if (immediateRequested) void runAttempt();
-            else scheduleRetry();
+            else scheduleRetry(transportFailure);
           }
         }
       }
