@@ -60,7 +60,6 @@ function ThemedRoot() {
             <Stack
               screenOptions={{ animation: reduceMotion ? 'none' : 'slide_from_right',
                 headerShown: false,
-                statusBarStyle: dark ? 'light' : 'dark',
                 contentStyle: { backgroundColor: tokens.pageBg },
               }}
             />
