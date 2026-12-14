@@ -1269,14 +1269,14 @@ export function NativeChatThreadScreen({
               style={styles.draftRetry}
             ><Text style={styles.draftError}>Повторить сохранение</Text></Pressable> : null}
           </View> : null}
-          {mentionQuery !== null && composerMode?.type !== 'edit' ? (
+          {attachmentDraftFiles.length === 0 && mentionQuery !== null && composerMode?.type !== 'edit' ? (
             <ChatMentionSuggestions
               users={mentionAllCandidate ? [mentionAllCandidate, ...chatUsers] : chatUsers}
               query={mentionQuery}
               onSelect={(selectedUser) => setText((current) => replaceTrailingMention(current, selectedUser.username))}
             />
           ) : null}
-          <NativeChatComposerDock
+          {attachmentDraftFiles.length === 0 ? <NativeChatComposerDock
             onLayout={() => requestBottomAnchor('composer-layout')}
             value={text}
             onChangeText={handleComposerText}
@@ -1319,7 +1319,7 @@ export function NativeChatThreadScreen({
             onSendVoiceFile={sendPickedFile}
             onRecordingChange={handleVoiceRecordingChange}
             cancelVoiceRef={cancelVoiceRef}
-          />
+          /> : null}
           </>
         ) : (
           <View style={styles.readOnly} accessibilityLiveRegion="polite">

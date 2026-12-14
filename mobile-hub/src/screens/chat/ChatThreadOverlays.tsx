@@ -284,8 +284,8 @@ export function ChatThreadOverlays({
       />
       {/* T8: Telegram-style attachment panel — inline above the composer with
           the media grid, multiselect, caption and the action row. */}
-      <ChatAttachmentPanel
-        visible={attachmentPickerVisible}
+      {attachmentPickerVisible ? <ChatAttachmentPanel
+        visible
         onClose={() => setAttachmentPickerVisible(false)}
         onSendFiles={(files, caption) => {
           setAttachmentPickerVisible(false);
@@ -322,7 +322,7 @@ export function ChatThreadOverlays({
           setTaskPickerVisible(false);
           setPollCreateVisible(true);
         }}
-      />
+      /> : null}
       <ChatPollCreateSheet
         visible={pollCreateVisible}
         onClose={() => setPollCreateVisible(false)}
@@ -331,8 +331,8 @@ export function ChatThreadOverlays({
           void sendPoll(question, options, anonymous);
         }}
       />
-      <ChatAttachmentDraftSheet
-        visible={attachmentDraftFiles.length > 0 && !imageEditorFile}
+      {attachmentDraftFiles.length > 0 && !imageEditorFile ? <ChatAttachmentDraftSheet
+        visible
         files={attachmentDraftFiles}
         caption={text}
         busy={composerBusy}
@@ -358,7 +358,7 @@ export function ChatThreadOverlays({
           setAttachmentDraftError('');
         }}
         onSend={() => void sendAttachmentDraft()}
-      />
+      /> : null}
       <ForwardMessageSheet
         message={forwardSource}
         count={forwardQueue.length || (forwardSource ? 1 : 0)}

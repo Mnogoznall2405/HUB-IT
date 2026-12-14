@@ -16,7 +16,7 @@ export function formatApiError(error: unknown, fallback = 'Произошла о
             'Для hubit.zsgp.ru надёжнее Expo Go на Android — там CORS нет.'
           );
         }
-        return 'Нет связи с сервером. Проверьте интернет и что hubit.zsgp.ru доступен с устройства.';
+        return 'Нет связи с сервером. Проверьте подключение к сети и повторите попытку.';
       }
       if (code === 'ECONNABORTED') {
         return 'Превышено время ожидания ответа сервера.';

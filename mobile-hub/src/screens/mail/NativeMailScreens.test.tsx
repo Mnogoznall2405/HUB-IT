@@ -5,7 +5,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as quickReplyDraftStore from '../../mail/mailQuickReplyDrafts';
 import { clearMailQuickReplyDrafts, createMailQuickReplyDraftSession } from '../../mail/mailQuickReplyDrafts';
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useGlobalSearchParams, useLocalSearchParams, usePathname } from 'expo-router';
 import { Alert, AppState, type AppStateStatus, Linking, StyleSheet } from 'react-native';
 import * as mailApi from '../../api/mailApi';
 import { readNativeAddressBookSnapshot } from '../../cache/nativeAddressBookSnapshot';
@@ -508,6 +508,31 @@ it('autosaves text and attachments once without uploading the file again on the 
   } finally {
     jest.useRealTimers();
   }
+});
+
+it('keeps typing available during an autosave and saves the newer text against the confirmed draft', async () => {
+  jest.useFakeTimers();
+  try {
+    mockedParams.mockReturnValue({ mailboxId: 'box-1' });
+    let finish!: (value: unknown) => void;
+    (mailApi.saveMailDraft as jest.Mock).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValue({ draft_id: 'draft-1' });
+    const view = await render(<NativeMailComposeScreen />);
+    await fireEvent.changeText(await view.findByTestId('native-mail-body'), 'Текст');
+    await act(async () => { jest.advanceTimersByTime(2500); });
+    expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(1);
+    expect(view.getByTestId('native-mail-body').props.editable).toBe(true);
+    await fireEvent.changeText(view.getByTestId('native-mail-body'), 'Текст дополнен');
+    await act(async () => { finish({ draft_id: 'draft-1' }); });
+    expect(view.getByTestId('native-mail-body').props.value).toBe('Текст дополнен');
+    expect(view.queryByText('Черновик сохранён')).toBeNull();
+    await act(async () => { jest.advanceTimersByTime(2500); });
+    expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(2);
+    expect(mailApi.saveMailDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      draftId: 'draft-1', body: 'Текст дополнен',
+    }));
+    await view.unmount();
+  } finally { jest.useRealTimers(); }
 });
 
 it('locks the exact payload while mail is being sent', async () => {
@@ -2408,6 +2433,9 @@ it.each([true, false])('reconciles missing attachment ACK without silently dropp
     else {
       expect(view.queryByText('Черновик сохранён')).toBeNull();
       expect(view.getByText('Сохранение вложений не подтверждено. Файлы оставлены в редакторе; проверьте серверный черновик перед повтором.')).toBeTruthy();
+      await fireEvent.changeText(view.getByTestId('native-mail-body'), 'Новая версия');
+      await act(async () => { jest.advanceTimersByTime(2500); });
+      expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(1);
     }
     await view.unmount();
   } finally { jest.useRealTimers(); }
@@ -3332,6 +3360,8 @@ describe('Android share', () => {
   }
 
   async function pressCreateMail() {
+    (usePathname as jest.Mock).mockImplementation(() => pushedComposeParams() ? '/mail/compose' : '/dashboard');
+    (useGlobalSearchParams as jest.Mock).mockImplementation(() => pushedComposeParams()?.params ?? {});
     const gate = await render(<IncomingShareGate />);
     await gate.findByText('Создать письмо');
     await fireEvent.press(gate.getByText('Создать письмо'));
@@ -3347,6 +3377,8 @@ describe('Android share', () => {
   }
 
   afterEach(() => {
+    (usePathname as jest.Mock).mockReturnValue('/dashboard');
+    (useGlobalSearchParams as jest.Mock).mockReturnValue({});
     jest.restoreAllMocks();
   });
 

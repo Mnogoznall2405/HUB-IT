@@ -14,7 +14,6 @@ import {
   AppState,
   Image,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -153,7 +152,9 @@ function MailEditor() {
   const [forwardMessageId, setForwardMessageId] = useState('');
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [saveMode, setSaveMode] = useState<'idle' | 'manual' | 'auto'>('idle');
+  const saving = saveMode !== 'idle';
+  const textLocked = sending || saveMode === 'manual';
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [draftStatus, setDraftStatus] = useState('');
@@ -164,6 +165,7 @@ function MailEditor() {
   const saveRequestRef = useRef(0);
   const saveInFlightRef = useRef(false);
   const lastAutosaveAttemptRef = useRef('');
+  const unconfirmedFilesRef = useRef<MailUploadFile[] | null>(null);
   const sendAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const sendInFlightRef = useRef(false);
   const [sendPending, setSendPending] = useState(false);
@@ -221,10 +223,10 @@ function MailEditor() {
   }), [bcc, body, cc, draftId, files, forwardAttachmentsPruned, forwardMessageId, forwardedAttachments, mailboxId, mode, quoteHtml, bodyHtml, richEditing, replyToMessageId, retainedAttachments, subject, to]);
   const currentSendFingerprintRef = useRef(sendFingerprint);
   currentSendFingerprintRef.current = sendFingerprint;
-  const checkCurrentEditor = useCallback(() => {
+  const checkCurrentEditor = useCallback((silent = false) => {
     if (!mountedRef.current || currentAccessRef.current.userId !== user?.id || !currentAccessRef.current.allowed) return false;
     if (currentSendFingerprintRef.current !== sendFingerprint) {
-      setError('Письмо изменилось. Повторите действие для текущей версии.');
+      if (!silent) setError('Письмо изменилось. Повторите действие для текущей версии.');
       return false;
     }
     return true;
@@ -598,14 +600,14 @@ function MailEditor() {
   }, [bcc, body, cc, draftId, files, forwardAttachmentsPruned, forwardMessageId, forwardedAttachments, mailboxId, mode, quoteHtml, bodyHtml, restoredForwardRefs, richEditing, replyToMessageId, retainedAttachments, subject, to]);
 
   const saveDraft = useCallback(async ({ includeFiles, closeAfter = false, silent = false }: { includeFiles: boolean; closeAfter?: boolean; silent?: boolean }) => {
-    if (!checkCurrentEditor() || saveInFlightRef.current || sendInFlightRef.current || saving || sending || sendPendingRef.current || offlineMode || (richDraftRequiresWeb && !richEditing) || (richEditing && !richReady)) return false;
+    if (!checkCurrentEditor(silent) || saveInFlightRef.current || sendInFlightRef.current || saving || sending || sendPendingRef.current || offlineMode || (richDraftRequiresWeb && !richEditing) || (richEditing && !richReady)) return false;
     saveInFlightRef.current = true;
     const requestId = ++saveRequestRef.current;
     const session = localSessionRef.current;
     const ownsEditor = () => mountedRef.current && requestId === saveRequestRef.current
       && currentAccessRef.current.userId === user?.id && currentAccessRef.current.allowed
       && localSessionRef.current === session;
-    setSaving(true);
+    setSaveMode(silent ? 'auto' : 'manual');
     if (!silent) setDraftStatus('Сохраняем…');
     const editor = richEditor.current;
     let savedFingerprint = fingerprint;
@@ -624,6 +626,9 @@ function MailEditor() {
       const expectedAttachments = retainedAttachments.length + (includeFiles ? files.length : 0);
       if (expectedAttachments > 0 && (!Array.isArray(result.attachments) || attachmentRefs(result.attachments).length < expectedAttachments)) {
         // Reconcile an incomplete ACK before clearing local files or retrying upload.
+        // Typing during reconciliation changes the fingerprint. Never upload the
+        // same selection again automatically while its server state is unknown.
+        if (includeFiles && files.length) unconfirmedFilesRef.current = files;
         lastAutosaveAttemptRef.current = JSON.stringify({ ...JSON.parse(sendFingerprint), draftId: nextDraftId });
         const confirmed = await getMailMessage(nextDraftId, mailboxId);
         if (!ownsEditor()) return false;
@@ -632,6 +637,7 @@ function MailEditor() {
         }
         result = { ...result, attachments: confirmed.attachments };
       }
+      unconfirmedFilesRef.current = null;
       if (Array.isArray(result.attachments)) setRetainedAttachments(result.attachments);
       if (includeFiles) setFiles([]);
       lastSavedFingerprintRef.current = Array.isArray(result.attachments)
@@ -650,19 +656,19 @@ function MailEditor() {
     } finally {
       editor?.release();
       saveInFlightRef.current = false;
-      if (requestId === saveRequestRef.current) setSaving(false);
+      if (requestId === saveRequestRef.current) setSaveMode('idle');
     }
-  }, [checkCurrentEditor, draftId, files.length, fingerprint, mailboxId, offlineMode, payload, retainedAttachments.length, richDraftRequiresWeb, richEditing, richReady, sendPending, saving, sendFingerprint, sending, user?.id]);
+  }, [checkCurrentEditor, draftId, files, fingerprint, mailboxId, offlineMode, payload, retainedAttachments.length, richDraftRequiresWeb, richEditing, richReady, sendPending, saving, sendFingerprint, sending, user?.id]);
 
   useEffect(() => {
     if (!initialized || !hasUnsavedChanges || sending || saving || sendPending || offlineMode || (richDraftRequiresWeb && !richEditing) || (richEditing && !richReady)) return;
-    if (lastAutosaveAttemptRef.current === sendFingerprint) return;
+    if (lastAutosaveAttemptRef.current === sendFingerprint || unconfirmedFilesRef.current === files) return;
     const timer = setTimeout(() => {
       lastAutosaveAttemptRef.current = sendFingerprint;
       void saveDraft({ includeFiles: files.length > 0, silent: true });
     }, AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [files.length, hasUnsavedChanges, initialized, offlineMode, richDraftRequiresWeb, richEditing, richReady, saveDraft, saving, sendPending, sendFingerprint, sending]);
+  }, [files, hasUnsavedChanges, initialized, offlineMode, richDraftRequiresWeb, richEditing, richReady, saveDraft, saving, sendPending, sendFingerprint, sending]);
 
   const contacts = useMailContactSuggestions(
     activeRecipient === 'to' ? to : !showCopies ? '' : activeRecipient === 'cc' ? cc : bcc,
@@ -685,7 +691,7 @@ function MailEditor() {
   const discardLocalDraftAndClose = useCallback(async () => {
     if (!checkCurrentEditor() || saveInFlightRef.current || sendInFlightRef.current) return;
     saveInFlightRef.current = true;
-    setSaving(true);
+    setSaveMode('manual');
     const session = localSessionRef.current;
     try {
       await session?.clear();
@@ -699,7 +705,7 @@ function MailEditor() {
       }
     } finally {
       saveInFlightRef.current = false;
-      if (mountedRef.current) setSaving(false);
+      if (mountedRef.current) setSaveMode('idle');
     }
   }, [checkCurrentEditor]);
 
@@ -743,7 +749,7 @@ function MailEditor() {
     const ownsEditor = () => mountedRef.current && currentAccessRef.current.userId === user?.id
       && currentAccessRef.current.allowed && localSessionRef.current === session;
     saveInFlightRef.current = true;
-    setSaving(true);
+    setSaveMode('manual');
     const editor = richEditor.current;
     try {
       const snapshot = richEditing ? await editor!.snapshot() : null;
@@ -759,7 +765,7 @@ function MailEditor() {
     } finally {
       editor?.release();
       saveInFlightRef.current = false;
-      if (mountedRef.current) setSaving(false);
+      if (mountedRef.current) setSaveMode('idle');
     }
   }, [checkCurrentEditor, initialized, localState, richEditing, richReady, user?.id]);
 
@@ -918,7 +924,7 @@ function MailEditor() {
       { text: 'Удалить', style: 'destructive', onPress: () => {
         if (!checkCurrentEditor() || saveInFlightRef.current || sendInFlightRef.current) return;
         saveInFlightRef.current = true;
-        setSaving(true);
+        setSaveMode('manual');
         void deleteMailDraft(draftId, mailboxId).then(() => {
           if (!mountedRef.current) return;
           localPendingRef.current = null;
@@ -930,7 +936,7 @@ function MailEditor() {
           if (mountedRef.current) setError(formatApiError(cause, 'Не удалось удалить черновик.'));
         }).finally(() => {
           saveInFlightRef.current = false;
-          if (mountedRef.current) setSaving(false);
+          if (mountedRef.current) setSaveMode('idle');
         });
       } },
     ]);
@@ -987,6 +993,32 @@ function MailEditor() {
     );
   }
 
+  const attachmentRows = [
+    ...files.map((file, index) => ({
+      key: `${file.uri}:${index}`,
+      file,
+      name: file.name,
+      size: file.size,
+      onRemove: () => setFiles((current) => current.filter((_, position) => position !== index)),
+    })),
+    ...retainedAttachments.map((attachment, index) => ({
+      key: `saved:${attachment.download_token || attachment.id || index}`,
+      name: attachment.name,
+      size: Number(attachment.size || 0),
+      saved: true,
+      onRemove: () => setRetainedAttachments((current) => current.filter((item) => item !== attachment)),
+    })),
+    ...forwardedAttachments.map((attachment, index) => ({
+      key: `forward:${attachment.download_token || attachment.id || index}`,
+      name: attachment.name || 'Вложение',
+      size: Number(attachment.size || 0),
+      note: 'из исходного письма · добавится при отправке',
+      onRemove: () => {
+        setForwardedAttachments((current) => current.filter((item) => item !== attachment));
+        setForwardAttachmentsPruned(true);
+      },
+    })),
+  ];
   const ccCount = splitMailRecipients(cc).length;
   const bccCount = splitMailRecipients(bcc).length;
   const copySummary = [ccCount ? `Копия: ${ccCount}` : '', bccCount ? `Скрытая копия: ${bccCount}` : ''].filter(Boolean).join(' · ');
@@ -1010,8 +1042,8 @@ function MailEditor() {
     ? (uploadProgress === null ? 'Отправляем…' : `Загрузка ${Math.round(uploadProgress * 100)}%`)
     : saving
       ? 'Сохраняем…'
-      : files.length && draftStatus === 'Черновик сохранён'
-        ? 'Текст сохранён. Новые вложения ещё не сохранены.'
+      : draftStatus === 'Черновик сохранён' && (hasUnsavedText || files.length > 0)
+        ? (hasUnsavedText ? 'Есть несохранённые изменения' : 'Текст сохранён. Новые вложения ещё не сохранены.')
         : files.length && !hasUnsavedText && !draftStatus
           ? 'Новые вложения ещё не сохранены.'
           : offlineMode
@@ -1087,37 +1119,19 @@ function MailEditor() {
               ) : null}
             </View>
           ) : null}
-          <RecipientInput disabled={sending || saving} label="Кому" value={to} tokens={tokens} testID="native-mail-to" onFocus={() => setActiveRecipient('to')} onChangeText={setTo} rightAction={<Pressable accessibilityRole="button" accessibilityLabel={showCopies ? 'Скрыть копии' : copySummary ? `Показать копии. ${copySummary}` : 'Добавить копию'} accessibilityState={{ expanded: showCopies }} onPress={() => setShowCopies((value) => !value)} style={styles.copyToggle}><Text style={[styles.copyLabel, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>{copyVisibleLabel}</Text><MaterialCommunityIcons name={showCopies ? 'chevron-up' : 'chevron-down'} size={22} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} /></Pressable>} />
+          <RecipientInput disabled={textLocked} label="Кому" value={to} tokens={tokens} testID="native-mail-to" onFocus={() => setActiveRecipient('to')} onChangeText={setTo} rightAction={<Pressable accessibilityRole="button" accessibilityLabel={showCopies ? 'Скрыть копии' : copySummary ? `Показать копии. ${copySummary}` : 'Добавить копию'} accessibilityState={{ expanded: showCopies }} onPress={() => setShowCopies((value) => !value)} style={styles.copyToggle}><Text style={[styles.copyLabel, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>{copyVisibleLabel}</Text><MaterialCommunityIcons name={showCopies ? 'chevron-up' : 'chevron-down'} size={22} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} /></Pressable>} />
           {activeRecipient === 'to' ? suggestions : null}
           {showCopies ? (
             <>
-              <RecipientInput disabled={sending || saving} label="Копия" value={cc} tokens={tokens} onFocus={() => setActiveRecipient('cc')} onChangeText={setCc} />
+              <RecipientInput disabled={textLocked} label="Копия" value={cc} tokens={tokens} onFocus={() => setActiveRecipient('cc')} onChangeText={setCc} />
               {activeRecipient === 'cc' ? suggestions : null}
-              <RecipientInput disabled={sending || saving} label="Скрытая копия" value={bcc} tokens={tokens} onFocus={() => setActiveRecipient('bcc')} onChangeText={setBcc} />
+              <RecipientInput disabled={textLocked} label="Скрытая копия" value={bcc} tokens={tokens} onFocus={() => setActiveRecipient('bcc')} onChangeText={setBcc} />
               {activeRecipient === 'bcc' ? suggestions : null}
             </>
           ) : null}
-          <ComposeField disabled={sending || saving || loading} label="Тема" value={subject} tokens={tokens} testID="native-mail-subject" onChangeText={setSubject} />
-          {files.length > 0 ? (
-            <View style={styles.localFiles}>
-              <Text style={[styles.attachmentTitle, { color: tokens.textSecondary }]}>
-                Вложения · {files.length} · {mailByteLabel(files.reduce((sum, file) => sum + file.size, 0))}
-              </Text>
-              <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.fileStrip}>
-                {files.map((file, index) => (
-                  <View key={file.uri} style={[styles.fileTile, { backgroundColor: tokens.panelInset, width: Math.min(310, width * 0.76) }]}>
-                    <AttachmentRow
-                      disabled={sending || saving}
-                      name={file.name}
-                      size={file.size}
-                      file={file}
-                      tokens={tokens}
-                      onRemove={() => setFiles((current) => current.filter((_, position) => position !== index))}
-                    />
-                  </View>
-                ))}
-              </ScrollView>
-            </View>
+          <ComposeField disabled={textLocked || loading} label="Тема" value={subject} tokens={tokens} testID="native-mail-subject" onChangeText={setSubject} />
+          {attachmentRows.length > 0 ? (
+            <AttachmentList rows={attachmentRows} disabled={sending || saving} tokens={tokens} />
           ) : null}
           <View style={styles.fieldBlock}>
             <View style={styles.labelRow}>
@@ -1131,7 +1145,7 @@ function MailEditor() {
             /> : <>
             <TextInput
               testID="native-mail-body"
-              editable={!sending && !saving}
+              editable={!textLocked}
               value={body}
               onChangeText={setBody}
               multiline
@@ -1168,33 +1182,6 @@ function MailEditor() {
               ) : null}
             </View>
           ) : null}
-          {retainedAttachments.length || forwardedAttachments.length ? (
-          <View style={[styles.attachmentPanel, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}> 
-            <View style={styles.attachmentHeader}>
-              <View><Text style={[styles.attachmentTitle, { color: tokens.textPrimary }]}>Вложения</Text><Text style={[styles.attachmentHint, { color: tokens.textSecondary }]}>До 10 файлов, 15 МБ каждый, 25 МБ суммарно</Text></View>
-
-            </View>
-            {retainedAttachments.map((attachment, index) => {
-              const ref = String(attachment.download_token || attachment.id || index);
-              return <AttachmentRow key={ref} disabled={sending || saving} name={attachment.name} size={Number(attachment.size || 0)} saved tokens={tokens} onRemove={() => setRetainedAttachments((current) => current.filter((item) => item !== attachment))} />;
-            })}
-            {forwardedAttachments.map((attachment, index) => (
-              <AttachmentRow
-                key={`forward:${attachment.download_token || attachment.id || index}`}
-                disabled={sending || saving}
-                name={attachment.name || 'Вложение'}
-                size={Number(attachment.size || 0)}
-                note="из исходного письма · добавится при отправке"
-                tokens={tokens}
-                onRemove={() => {
-                  setForwardedAttachments((current) => current.filter((item) => item !== attachment));
-                  setForwardAttachmentsPruned(true);
-                }}
-              />
-            ))}
-          </View>
-          ) : null}
-
         </>
       )}
     </AccountScreenScaffold>
@@ -1208,22 +1195,63 @@ function ComposeField({ disabled = false, label, value, tokens, testID, onChange
   </View>;
 }
 
-function AttachmentRow({ disabled = false, name, size, file, saved, note, tokens, onRemove }: {
-  disabled?: boolean;
+type ComposeAttachment = {
+  key: string;
   name: string;
   size: number;
   file?: MailUploadFile;
   saved?: boolean;
   note?: string;
+  onRemove: () => void;
+};
+
+function AttachmentList({ rows, disabled, tokens }: {
+  rows: ComposeAttachment[];
+  disabled: boolean;
   tokens: FluentTokens;
-  onRemove?: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const totalSize = rows.reduce((sum, row) => sum + row.size, 0);
+  const visibleRows = expanded ? rows : rows.slice(0, 2);
+  return (
+    <View style={styles.localFiles}>
+      <Text style={[styles.attachmentTitle, { color: tokens.textSecondary }]}>
+        Вложения · {rows.length} · {mailByteLabel(totalSize)}
+      </Text>
+      {visibleRows.map(({ key, ...row }) => (
+        <AttachmentRow key={key} {...row} disabled={disabled} tokens={tokens} />
+      ))}
+      {rows.length > 2 ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          onPress={() => setExpanded((value) => !value)}
+          style={styles.toggleFiles}
+        >
+          <Text style={{ color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }}>
+            {expanded ? 'Свернуть вложения' : `Показать ещё · ${rows.length - 2}`}
+          </Text>
+        </Pressable>
+      ) : null}
+      {rows.some((row) => !row.file) ? (
+        <Text style={[styles.attachmentHint, { color: tokens.textSecondary }]}>
+          До 10 файлов, 15 МБ каждый, 25 МБ суммарно
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function AttachmentRow({ disabled, name, size, file, saved, note, tokens, onRemove }: Omit<ComposeAttachment, 'key'> & {
+  disabled: boolean;
+  tokens: FluentTokens;
 }) {
   const meta = [mailByteLabel(size), note || (saved ? 'сохранено' : '')].filter(Boolean).join(' · ');
   const attachment = { name, content_type: file?.mimeType, native_preview_uri: file?.uri };
   const visual = getNativeMailAttachmentVisual(attachment);
   const preview = file && getNativeMailAttachmentImageSource(attachment);
   return (
-    <View style={[styles.attachmentRow, !file && { borderTopWidth: 1, borderTopColor: tokens.borderSoft }]}>
+    <View style={[styles.attachmentRow, { backgroundColor: tokens.panelInset }]}>
       {preview ? (
         <Image accessible={false} source={{ uri: preview }} style={styles.thumbnail} resizeMode="cover" />
       ) : (
@@ -1233,11 +1261,9 @@ function AttachmentRow({ disabled = false, name, size, file, saved, note, tokens
         <Text selectable numberOfLines={file ? 2 : undefined} ellipsizeMode="middle" style={[styles.attachmentName, { color: tokens.textPrimary }]}>{name}</Text>
         <Text style={[styles.attachmentSize, { color: tokens.textSecondary }]}>{meta}</Text>
       </View>
-      {onRemove ? (
-        <Pressable accessibilityRole="button" accessibilityLabel={`Удалить вложение ${name}`} disabled={disabled} accessibilityState={{ disabled }} onPress={onRemove} style={styles.removeAttachment}>
-          <MaterialCommunityIcons name="close" size={21} color={tokens.iconMuted} />
-        </Pressable>
-      ) : null}
+      <Pressable accessibilityRole="button" accessibilityLabel={`Удалить вложение ${name}`} disabled={disabled} accessibilityState={{ disabled }} onPress={onRemove} style={styles.removeAttachment}>
+        <MaterialCommunityIcons name="close" size={21} color={tokens.iconMuted} />
+      </Pressable>
     </View>
   );
 }
@@ -1281,15 +1307,12 @@ const styles = StyleSheet.create({
   suggestionText: { flex: 1, minWidth: 0 },
   suggestionName: { fontSize: 14, lineHeight: 19, fontWeight: '800' },
   suggestionEmail: { marginTop: 1, fontSize: 13, lineHeight: 18 },
-  attachmentPanel: { borderWidth: 1, borderRadius: 14, padding: 12 },
-  attachmentHeader: { minHeight: 46, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   attachmentTitle: { fontSize: 14, fontWeight: '900' },
   attachmentHint: { marginTop: 2, fontSize: 12, lineHeight: 18 },
   localFiles: { gap: 6 },
-  fileStrip: { gap: 8, paddingBottom: 4 },
-  fileTile: { borderRadius: 12, paddingLeft: 10, justifyContent: 'center' },
-  thumbnail: { width: 48, height: 48, borderRadius: 8 },
-  attachmentRow: { minHeight: 60, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  toggleFiles: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  thumbnail: { width: 40, height: 40, borderRadius: 8 },
+  attachmentRow: { borderRadius: 12, paddingLeft: 10, paddingVertical: 3, flexDirection: 'row', alignItems: 'center', gap: 8 },
   attachmentText: { flex: 1, minWidth: 0 },
   attachmentName: { fontSize: 14, lineHeight: 20, fontWeight: '700' },
   attachmentSize: { marginTop: 2, fontSize: 12, lineHeight: 18 },

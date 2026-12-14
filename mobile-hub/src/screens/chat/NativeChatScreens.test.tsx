@@ -791,10 +791,13 @@ describe('native Chat screens', () => {
     expect(await view.findByText('Первое сообщение')).toBeTruthy();
     await act(async () => resolveThread({ id: conversationId, kind: 'direct', title: 'Мария' }));
     await fireEvent.press(await view.findByLabelText('Убрать photo.png'));
+    expect(view.queryByLabelText('Текст сообщения')).toBeNull();
+    await fireEvent.changeText(view.getByLabelText('Подпись к вложениям'), 'Подпись');
     expect(view.queryByLabelText('Убрать photo.png')).toBeNull();
     expect(view.getByLabelText('Убрать report.pdf')).toBeTruthy();
     await fireEvent.press(view.getByLabelText('Отменить отправку вложений'));
     expect(view.queryByLabelText('Убрать report.pdf')).toBeNull();
+    expect(view.getByLabelText('Текст сообщения').props.value).toBe('Подпись');
   });
 
   it.each(['Новый текст', ''])('preserves early typing when the saved draft arrives: %s', async (text) => {
