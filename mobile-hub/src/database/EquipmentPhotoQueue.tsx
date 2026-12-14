@@ -11,7 +11,7 @@ import {
 import { AppState } from 'react-native';
 import { getEquipment, type EquipmentPhotoFile } from '../api/databaseApi';
 import { formatApiError } from '../api/formatError';
-import { useAuth } from '../auth/AuthContext';
+import { useAuth, useServerCheck } from '../auth/AuthContext';
 import { logChatDevice } from '../diagnostics/chatDeviceLog';
 import { isNativeOfflineReadOnly } from '../offline/nativeOfflinePolicy';
 import { matchesEquipmentRecord } from './nativeDatabaseSnapshot';
@@ -86,6 +86,7 @@ export function useEquipmentPhotoQueueState(
   userId: number,
   offlineMode: boolean,
   uploadPhoto: typeof uploadPhotoResumable,
+  serverOk?: boolean,
 ): EquipmentPhotoQueue {
   const [jobs, setJobs] = useState<EquipmentPhotoJob[]>([]);
   const [doneByTarget, setDoneByTarget] = useState<Record<string, number>>({});
@@ -440,17 +441,20 @@ export function useEquipmentPhotoQueueState(
 
   // Сеть вернулась: и ждущие, и упавшие по связи уходят сами.
   const wasOfflineRef = useRef(offlineMode);
+  const serverOkRef = useRef(serverOk);
   useEffect(() => {
     const wasOffline = wasOfflineRef.current;
+    const serverRecovered = serverOkRef.current === false && serverOk === true;
     wasOfflineRef.current = offlineMode;
+    serverOkRef.current = serverOk;
     if (offlineMode) {
       // Связь ушла: активную загрузку прерываем, снимок вернётся в очередь.
       abortRef.current?.abort();
       return;
     }
-    if (!wasOffline) return;
-    retryRecoverable('online');
-  }, [offlineMode, retryRecoverable]);
+    if (wasOffline) retryRecoverable('online');
+    else if (serverRecovered) retryRecoverable('server');
+  }, [offlineMode, retryRecoverable, serverOk]);
 
   // Возврат в приложение: упавшее на зависшем соединении тоже уходит.
   useEffect(() => {
@@ -486,6 +490,7 @@ export function useEquipmentPhotoQueueState(
 export function EquipmentPhotoQueueProvider({ children }: PropsWithChildren) {
   const { user, offlineMode, hasPermission } = useAuth();
   const owner = hasPermission('database.read') && hasPermission('database.write') ? Number(user?.id || 0) : 0;
-  const queue = useEquipmentPhotoQueueState(owner, offlineMode, uploadPhotoResumable);
+  const check = useServerCheck();
+  const queue = useEquipmentPhotoQueueState(owner, offlineMode, uploadPhotoResumable, check?.ok);
   return <QueueContext.Provider value={queue}>{children}</QueueContext.Provider>;
 }

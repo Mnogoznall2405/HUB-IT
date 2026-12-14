@@ -61,10 +61,10 @@ async function setup(overrides: SetupOptions = {}) {
   // Провайдер в тесте — настоящее состояние очереди с подменённой только отправкой:
   // проверяем именно конечный автомат, а не его макет. RNTL не прокидывает пропсы
   // rerender в обёртку, поэтому сеть/владелец меняются через общий control.
-  const control = { offline: initialOffline, owner: userId };
+  const control = { offline: initialOffline, owner: userId, serverOk: true };
   const wrapper = ({ children }: PropsWithChildren) => createElement(
     QueueHarness,
-    { owner: control.owner, offline: control.offline, upload },
+    { owner: control.owner, offline: control.offline, serverOk: control.serverOk, upload },
     children,
   );
   const hook = await renderHook(
@@ -78,8 +78,10 @@ async function setup(overrides: SetupOptions = {}) {
   return { upload, resolve, hook, control };
 }
 
-function QueueHarness({ owner, offline, upload, children }: PropsWithChildren<{ owner: number; offline: boolean; upload: jest.Mock }>) {
-  const queue = useEquipmentPhotoQueueState(owner, offline, upload as never);
+function QueueHarness({ owner, offline, serverOk, upload, children }: PropsWithChildren<{
+  owner: number; offline: boolean; serverOk?: boolean; upload: jest.Mock;
+}>) {
+  const queue = useEquipmentPhotoQueueState(owner, offline, upload as never, serverOk);
   return createElement(EquipmentPhotoQueueContext.Provider, { value: queue }, children);
 }
 
@@ -603,7 +605,7 @@ describe('useNativeScanPhotoSession + EquipmentPhotoQueue', () => {
   });
 
 describe('automatic retry', () => {
-    it('resends shots lost to a dropped connection when the network returns, but not server refusals', async () => {
+    it.each(['network', 'server'])('retries only transient photo failures after %s recovery', async (source) => {
       const upload = jest.fn(async (_itemId: number, file: EquipmentPhotoFile) => {
         if (file.name === 'bad.jpg') throw Object.assign(new Error('Unprocessable'), { response: { status: 422 } });
         if (upload.mock.calls.filter(([, f]) => (f as EquipmentPhotoFile).name === file.name).length === 1) throw new Error('Network Error');
@@ -619,13 +621,18 @@ describe('automatic retry', () => {
       });
       await waitFor(() => expect(result.current.failedCount).toBe(2));
 
-      control.offline = true;
-      await act(async () => { hook.rerender({ offline: true }); });
+      control.offline = source === 'network';
+      control.serverOk = source !== 'server';
+      await act(async () => { hook.rerender({ offline: control.offline }); });
+      expect(upload).toHaveBeenCalledTimes(2);
       control.offline = false;
+      control.serverOk = true;
       await act(async () => { hook.rerender({ offline: false }); });
 
       await waitFor(() => expect(result.current.uploadedCount).toBe(1));
       expect(result.current.failedCount).toBe(1);
+      expect(upload).toHaveBeenCalledTimes(3);
+      expect(upload.mock.calls[2][1].uploadKey).toBe(upload.mock.calls[0][1].uploadKey);
       expect(upload.mock.calls.filter(([, f]) => (f as EquipmentPhotoFile).name === 'bad.jpg')).toHaveLength(1);
     });
 

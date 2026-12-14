@@ -33,7 +33,7 @@ function linkLine(link: ScanPhotoLinkStatus, now: number): { text: string; bad: 
   const age = link.check ? ` · ${formatAge(link.check.at, now)}` : '';
   if (link.offline) return { text: `Нет связи с сервером${age}`, bad: true };
   if (link.check && !link.check.ok) return { text: `Сервер не ответил${age}`, bad: true };
-  return { text: link.check ? `Сервер на связи${age}` : 'Сервер на связи', bad: false };
+  return { text: link.check ? `Сервер на связи${age}` : 'Проверяем связь…', bad: false };
 }
 
 // Панель режима «Быстрые фото» поверх сканера: цель (техника из QR), счётчики
@@ -213,7 +213,7 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
           </Text>
           {linkText ? (
             <View style={styles.linkRow} testID="native-scan-photo-link">
-              <View style={[styles.linkDot, { backgroundColor: linkText.bad ? tokens.error : SHUTTER_GREEN }]} />
+              <View style={[styles.linkDot, { backgroundColor: linkText.bad ? tokens.error : link?.check ? SHUTTER_GREEN : tokens.iconMuted }]} />
               <Text
                 testID="native-scan-photo-link-text"
                 style={[styles.counterSmall, styles.linkText, { color: linkText.bad ? tokens.error : tokens.textSecondary }]}
@@ -317,7 +317,7 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
         </View>
       ) : null}
       <View style={styles.services}>
-        {link && (settingsOpen || linkText?.bad || link.checking) && onCheckLink ? (
+        {link && (settingsOpen || linkText?.bad) && onCheckLink ? (
           <Pressable
             testID="native-scan-photo-check-link"
             accessibilityRole="button"
