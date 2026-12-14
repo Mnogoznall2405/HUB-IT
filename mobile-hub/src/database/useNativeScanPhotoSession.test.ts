@@ -605,6 +605,28 @@ describe('useNativeScanPhotoSession + EquipmentPhotoQueue', () => {
   });
 
 describe('automatic retry', () => {
+  it('resumes a single photo when reconnection precedes the upload abort rejection', async () => {
+    let rejectUpload!: (error: Error) => void;
+    const upload = jest.fn()
+      .mockImplementationOnce(() => new Promise<number>((_, reject) => { rejectUpload = reject; }))
+      .mockResolvedValue(1);
+    const { hook, control } = await setup({ upload });
+    const { result } = hook;
+    await act(async () => { await result.current.selectTarget(qr('A')); });
+    await act(async () => { result.current.enqueue(shot('interrupted.jpg')); });
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+    control.offline = true;
+    await act(async () => { hook.rerender({ offline: true }); });
+    expect(upload.mock.calls[0][3].signal.aborted).toBe(true);
+    control.offline = false;
+    await act(async () => { hook.rerender({ offline: false }); });
+    expect(upload).toHaveBeenCalledTimes(1);
+    await act(async () => { rejectUpload(new Error('aborted')); });
+    await waitFor(() => expect(result.current.uploadedCount).toBe(1));
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(upload.mock.calls[1][1].uploadKey).toBe(upload.mock.calls[0][1].uploadKey);
+  });
+
     it.each(['network', 'server'])('retries only transient photo failures after %s recovery', async (source) => {
       const upload = jest.fn(async (_itemId: number, file: EquipmentPhotoFile) => {
         if (file.name === 'bad.jpg') throw Object.assign(new Error('Unprocessable'), { response: { status: 422 } });

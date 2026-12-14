@@ -427,7 +427,9 @@ export function useEquipmentPhotoQueueState(
   const retryRecoverable = useCallback((reason: string) => {
     const recoverable = jobsRef.current.filter((entry) => entry.status === 'failed' && !entry.permanent && !entry.diskError);
     const hasQueued = jobsRef.current.some((entry) => entry.status === 'queued');
-    if (!recoverable.length && !hasQueued) return;
+    // При быстром возврате сети отменённая загрузка ещё может числиться
+    // активной. pump запомнит запрос и продолжит после возврата фото в очередь.
+    if (!recoverable.length && !hasQueued && !abortRef.current?.signal.aborted) return;
     if (recoverable.length) {
       logChatDevice('photo_auto_retry', { n: recoverable.length, why: reason });
       commitJobs(jobsRef.current.map((entry) => (
