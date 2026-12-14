@@ -761,17 +761,15 @@ export function NativeChatThreadScreen({
     attachmentDraftClientMessageIdRef,
   } = send;
 
-  // Files/text shared into this very chat from another app (Android share sheet): applied
-  // once, after the composer draft is restored so it cannot overwrite them.
-  const sharedAppliedRef = useRef(false);
-  useEffect(() => {
-    if (sharedAppliedRef.current || !draftHydrated) return;
-    sharedAppliedRef.current = true;
+  // Consumption is destructive. The local draft can load before conversation
+  // permissions, while openSharedFiles still rejects this send scope.
+  useFocusEffect(useCallback(() => {
+    if (!draftHydrated || !isCurrentSendScope()) return;
     const share = consumeIncomingShare('chat', conversationId);
     if (!share) return;
     if (share.text.trim() && !text.trim()) setText(share.text);
     if (share.copiedFiles?.length) openSharedFiles(share.copiedFiles);
-  }, [conversationId, draftHydrated, openSharedFiles, setText, text]);
+  }, [conversationId, draftHydrated, isCurrentSendScope, openSharedFiles, setText, text]));
 
 
   const searchState = useThreadSearch({

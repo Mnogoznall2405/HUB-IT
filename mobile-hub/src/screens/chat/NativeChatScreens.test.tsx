@@ -12,6 +12,7 @@ import { router } from 'expo-router';
 import { Alert, AppState, FlatList, Image, Platform, StyleSheet } from 'react-native';
 import * as chatApi from '../../api/chatApi';
 import { setActiveNativeChatConversationId } from '../../chat/chatActiveConversation';
+import { queueIncomingShare } from '../../share/incomingShare';
 import { chatSocket } from '../../chat/chatSocket';
 import * as nativeAttachmentDownloads from '../../files/nativeAttachmentDownloads';
 import * as nativeFilePicker from '../../files/nativeFilePicker';
@@ -773,6 +774,27 @@ describe('native Chat screens', () => {
     } finally {
       Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalOS });
     }
+  });
+
+  it('keeps shared files when the draft loads before the conversation becomes writable', async () => {
+    let resolveThread!: (conversation: Awaited<ReturnType<typeof chatApi.getConversation>>) => void;
+    mockedChatApi.getConversation.mockReturnValueOnce(new Promise((resolve) => { resolveThread = resolve; }));
+    const conversationId = 'thread-share';
+    const copiedFiles: nativeFilePicker.NativePickedFile[] = [
+      { name: 'photo.png', mimeType: 'image/png', uri: 'file:///cache/photo.png', size: 1200, source: 'gallery' },
+      { name: 'report.pdf', mimeType: 'application/pdf', uri: 'file:///cache/report.pdf', size: 2000, source: 'document' },
+    ];
+    queueIncomingShare({
+      id: 'share-docs', text: '', subject: '', mimeType: '*/*', receivedAt: Date.now(),
+    }, 'chat', { conversationId, copiedFiles });
+    const view = await render(<NativeChatThreadScreen conversationId={conversationId} />);
+    expect(await view.findByText('Первое сообщение')).toBeTruthy();
+    await act(async () => resolveThread({ id: conversationId, kind: 'direct', title: 'Мария' }));
+    await fireEvent.press(await view.findByLabelText('Убрать photo.png'));
+    expect(view.queryByLabelText('Убрать photo.png')).toBeNull();
+    expect(view.getByLabelText('Убрать report.pdf')).toBeTruthy();
+    await fireEvent.press(view.getByLabelText('Отменить отправку вложений'));
+    expect(view.queryByLabelText('Убрать report.pdf')).toBeNull();
   });
 
   it.each(['Новый текст', ''])('preserves early typing when the saved draft arrives: %s', async (text) => {
