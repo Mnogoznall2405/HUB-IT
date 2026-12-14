@@ -2394,12 +2394,51 @@ it.each(['Закрыть без изменений', 'Сохранить и за
   } finally { alert.mockRestore(); }
 });
 
+it('pauses uploads after a mailbox password challenge and retries with current edits', async () => {
+  jest.useFakeTimers();
+  try {
+    mockedParams.mockReturnValue({ mailboxId: 'box-2' });
+    (mailboxApi.listMailboxes as jest.Mock).mockResolvedValue([
+      { id: 'box-1', is_primary: true }, { id: 'box-2', label: 'Проекты' },
+    ]);
+    const file = { uri: 'file:///report.pdf', name: 'Отчёт.pdf', size: 10, mimeType: 'application/pdf' };
+    (pickMailAttachments as jest.Mock).mockResolvedValueOnce([file]);
+    (mailApi.saveMailDraft as jest.Mock).mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 409, headers: { 'x-mail-error-code': 'MAIL_PASSWORD_REQUIRED' },
+        data: { detail: 'Введите корпоративный пароль для почты.' },
+      },
+    }).mockResolvedValue({ draft_id: 'draft-2', attachments: [{ id: 'saved', name: file.name, size: 10 }] });
+    const view = await render(<NativeMailComposeScreen />);
+    await view.findByTestId('native-mail-body');
+    await fireEvent.press(view.getByTestId('native-mail-add-files'));
+    await act(async () => { jest.advanceTimersByTime(2500); });
+    await fireEvent.press(view.getByLabelText('Настройки почты'));
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/mail/settings', params: { mailboxId: 'box-2' } });
+    await fireEvent.changeText(view.getByTestId('native-mail-body'), 'Новая версия');
+    await act(async () => { jest.advanceTimersByTime(5000); });
+    expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(1);
+    await fireEvent.press(view.getByLabelText('Повторить сохранение'));
+    expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(2);
+    expect(mailApi.saveMailDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      fromMailboxId: 'box-2', body: 'Новая версия', files: [expect.objectContaining({ name: file.name })],
+    }));
+    expect(view.getByText('Черновик сохранён')).toBeTruthy();
+    expect(view.queryByLabelText('Повторить сохранение')).toBeNull();
+    expect(mailApi.sendMailMessage).not.toHaveBeenCalled();
+    await view.unmount();
+  } finally { jest.useRealTimers(); }
+});
+
 it('autosaves an attachment-only change once and preserves it for manual retry after failure', async () => {
   jest.useFakeTimers();
   try {
     mockedParams.mockReturnValue({ mailboxId: 'box-1' });
     (pickMailAttachments as jest.Mock).mockResolvedValueOnce([{ uri: 'file:///synthetic.txt', name: 'Файл.txt', size: 10, mimeType: 'text/plain' }]);
-    (mailApi.saveMailDraft as jest.Mock).mockRejectedValueOnce(new Error('Не удалось сохранить черновик.'))
+    (mailApi.saveMailDraft as jest.Mock).mockRejectedValueOnce({
+      isAxiosError: true, response: { status: 409, headers: {}, data: { detail: 'Не удалось сохранить черновик.' } },
+    })
       .mockResolvedValue({ draft_id: 'draft-1', attachments: [{ id: 'saved', name: 'Файл.txt', size: 10 }] });
     const view = await render(<NativeMailComposeScreen />);
     await view.findByTestId('native-mail-body');
@@ -2407,6 +2446,7 @@ it('autosaves an attachment-only change once and preserves it for manual retry a
     for (let step = 0; step < 5; step += 1) await act(async () => { jest.advanceTimersByTime(2500); });
     expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(1);
     expect(view.getByText('Файл.txt')).toBeTruthy();
+    expect(view.queryByLabelText('Настройки почты')).toBeNull();
     await fireEvent.press(view.getByTestId('native-mail-compose-more'));
     await fireEvent.press(view.getByTestId('native-mail-save-draft'));
     expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(2);

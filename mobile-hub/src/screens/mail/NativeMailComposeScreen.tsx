@@ -5,6 +5,7 @@ import { createMailComposeDraftSession, listLocalMailComposeDrafts, type MailCom
 import { NativeMailRecipientInput as RecipientInput, recipientInputValue } from '../../components/mail/NativeMailRecipientInput';
 import { acknowledgeMailComposeTransfer, takeMailComposeTransfer } from '../../mail/nativeMailComposeTransfer';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import axios from 'axios';
 import * as Crypto from 'expo-crypto';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -55,6 +56,15 @@ import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChr
 import { goBackOrReplace } from '../account/accountBack';
 
 const AUTOSAVE_DELAY_MS = 2_500;
+
+function requiresMailboxPassword(cause: unknown): boolean {
+  if (!axios.isAxiosError(cause) || cause.response?.status !== 409) return false;
+  const headers = cause.response.headers;
+  const code = typeof headers?.get === 'function'
+    ? headers.get('x-mail-error-code')
+    : headers?.['x-mail-error-code'] ?? headers?.['X-Mail-Error-Code'];
+  return code === 'MAIL_PASSWORD_REQUIRED' || code === 'MAIL_AUTH_INVALID';
+}
 
 type RecipientField = 'to' | 'cc' | 'bcc';
 
@@ -158,6 +168,7 @@ function MailEditor() {
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [draftStatus, setDraftStatus] = useState('');
+  const [needsMailboxPassword, setNeedsMailboxPassword] = useState(false);
   const [activeRecipient, setActiveRecipient] = useState<RecipientField>('to');
   const [initialized, setInitialized] = useState(false);
   const [richDraftRequiresWeb, setRichDraftRequiresWeb] = useState(false);
@@ -301,6 +312,7 @@ function MailEditor() {
       setForwardedAttachments([]); setForwardAttachmentsPruned(false);
       setReplyToMessageId(''); setForwardMessageId('');
       setRichDraftRequiresWeb(false); setShowCopies(false); setDraftStatus('');
+      setNeedsMailboxPassword(false);
       setMode(requestedMode);
       router.setParams({ transferId: undefined });
     };
@@ -342,6 +354,7 @@ function MailEditor() {
       return () => { cancelled = true; };
     }
     setInitialized(false);
+    setNeedsMailboxPassword(false);
     localPendingRef.current?.();
     localPendingRef.current = null; localSessionRef.current = null;
     if (previousTransferIdRef.current !== initialTransferId) {
@@ -608,7 +621,9 @@ function MailEditor() {
       && currentAccessRef.current.userId === user?.id && currentAccessRef.current.allowed
       && localSessionRef.current === session;
     setSaveMode(silent ? 'auto' : 'manual');
-    if (!silent) setDraftStatus('Сохраняем…');
+    // A manual retry also counts as an attempt for this version of the draft.
+    lastAutosaveAttemptRef.current = sendFingerprint;
+    if (!silent) setError('');
     const editor = richEditor.current;
     let savedFingerprint = fingerprint;
     try {
@@ -620,6 +635,7 @@ function MailEditor() {
       }
       let result = await saveMailDraft(payload(includeFiles, snapshot));
       if (!ownsEditor()) return false;
+      setNeedsMailboxPassword(false);
       const nextDraftId = String(result.draft_id || result.id || draftId || '').trim();
       if (!nextDraftId) throw new Error('Сервер не подтвердил сохранение черновика. Изменения оставлены в редакторе.');
       setDraftId(nextDraftId);
@@ -650,7 +666,14 @@ function MailEditor() {
     } catch (cause) {
       if (ownsEditor()) {
         const text = formatApiError(cause, 'Не удалось сохранить черновик.');
-        if (silent) setDraftStatus(text); else setError(text);
+        if (requiresMailboxPassword(cause) && unconfirmedFilesRef.current !== files) {
+          setNeedsMailboxPassword(true);
+          setDraftStatus(text);
+        } else {
+          setNeedsMailboxPassword(false);
+          setDraftStatus(silent ? text : '');
+          if (!silent) setError(text);
+        }
       }
       return false;
     } finally {
@@ -662,13 +685,12 @@ function MailEditor() {
 
   useEffect(() => {
     if (!initialized || !hasUnsavedChanges || sending || saving || sendPending || offlineMode || (richDraftRequiresWeb && !richEditing) || (richEditing && !richReady)) return;
-    if (lastAutosaveAttemptRef.current === sendFingerprint || unconfirmedFilesRef.current === files) return;
+    if (needsMailboxPassword || lastAutosaveAttemptRef.current === sendFingerprint || unconfirmedFilesRef.current === files) return;
     const timer = setTimeout(() => {
-      lastAutosaveAttemptRef.current = sendFingerprint;
       void saveDraft({ includeFiles: files.length > 0, silent: true });
     }, AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [files, hasUnsavedChanges, initialized, offlineMode, richDraftRequiresWeb, richEditing, richReady, saveDraft, saving, sendPending, sendFingerprint, sending]);
+  }, [files, hasUnsavedChanges, initialized, needsMailboxPassword, offlineMode, richDraftRequiresWeb, richEditing, richReady, saveDraft, saving, sendPending, sendFingerprint, sending]);
 
   const contacts = useMailContactSuggestions(
     activeRecipient === 'to' ? to : !showCopies ? '' : activeRecipient === 'cc' ? cc : bcc,
@@ -713,6 +735,8 @@ function MailEditor() {
     if (nextMailboxId === mailboxId) return;
     const previous = localSessionRef.current;
     setMailboxId(nextMailboxId);
+    setNeedsMailboxPassword(false);
+    setDraftStatus('');
     // The server draft belongs to the old mailbox — a fresh one is created
     // under the new sender on the next save instead of risking a
     // cross-mailbox update or a rejection.
@@ -1085,7 +1109,32 @@ function MailEditor() {
           </View> : null}
           {hasExternalRecipients ? <Text accessibilityLiveRegion="polite" style={[styles.externalNotice, { color: tokens.primary }]}>В письме есть внешние получатели. Проверьте адреса перед отправкой.</Text> : null}
           {localDraftStatus ? <Text accessibilityLiveRegion="polite" style={{ color: localDraftStatus.includes('Не удалось') ? tokens.error : tokens.textSecondary }}>{localDraftStatus}</Text> : null}
-          {visibleDraftStatus ? <Text accessibilityLiveRegion="polite" style={[styles.draftStatus, { color: visibleDraftStatus.includes('Не удалось') ? tokens.error : tokens.textSecondary }]}>{visibleDraftStatus}</Text> : null}
+          {visibleDraftStatus ? <Text accessibilityLiveRegion="polite" style={[styles.draftStatus, { color: needsMailboxPassword ? tokens.warning : visibleDraftStatus.includes('Не удалось') ? tokens.error : tokens.textSecondary }]}>{visibleDraftStatus}</Text> : null}
+          {needsMailboxPassword && mailboxId && !offlineMode && !sending && !saving ? (
+            <View style={styles.recoveryActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Настройки почты"
+                style={styles.inlineAction}
+                onPress={() => {
+                  localPendingRef.current?.();
+                  router.push({ pathname: '/(shell)/mail/settings', params: { mailboxId } } as never);
+                }}
+              >
+                <Text style={[styles.inlineActionText, { color: tokens.primary }]}>Настройки почты</Text>
+              </Pressable>
+              {!sendPending && (!richEditing || richReady) && (!richDraftRequiresWeb || richEditing) ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Повторить сохранение"
+                  style={styles.inlineAction}
+                  onPress={() => { void saveDraft({ includeFiles: true }); }}
+                >
+                  <Text style={[styles.inlineActionText, { color: tokens.primary }]}>Повторить сохранение</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
           {moreOpen ? <View style={styles.footerActions}>
             <Pressable testID="native-mail-save-draft" disabled={saving || sending || sendPending || offlineMode || loading || (richEditing && !richReady)} accessibilityRole="button" onPress={() => { void saveDraft({ includeFiles: true }); }} style={[styles.secondaryButton, { borderColor: tokens.border, opacity: saving || sending || sendPending || offlineMode || loading || (richEditing && !richReady) ? 0.5 : 1 }]}><MaterialCommunityIcons name="content-save-outline" size={20} color={tokens.primary} /><Text style={[styles.secondaryText, { color: tokens.primary }]}>Сохранить</Text></Pressable>
           </View> : null}
@@ -1276,6 +1325,7 @@ const styles = StyleSheet.create({
   warning: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   externalNotice: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   draftStatus: { minHeight: 24, fontSize: 11, lineHeight: 16, fontWeight: '700' },
+  recoveryActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' },
   fieldBlock: { marginBottom: 4 },
   labelRow: { minHeight: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   label: { marginBottom: 5, fontSize: 12, fontWeight: '800' },
