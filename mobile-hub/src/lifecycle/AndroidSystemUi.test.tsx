@@ -1,8 +1,12 @@
 import { NavigationBar } from 'expo-navigation-bar';
-import { StatusBar } from 'expo-status-bar';
+import HubitDeviceHealthModule from '../../modules/hubit-device-health';
 import { act, render } from '@testing-library/react-native';
 import { AppState, Keyboard, Platform, type AppStateStatus } from 'react-native';
 import { AndroidSystemUi } from './AndroidSystemUi';
+
+jest.mock('../../modules/hubit-device-health', () => ({
+  setDarkStatusBarIconsAsync: jest.fn(async () => undefined),
+}));
 
 jest.mock('expo-navigation-bar', () => {
   const MockNavigationBar = () => null;
@@ -22,7 +26,6 @@ it('re-hides the Android navigation bar after resume and keyboard dismissal', as
   Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
   let onAppStateChange: ((state: AppStateStatus) => void) | undefined;
   let onFocus: (() => void) | undefined;
-  const setStyle = jest.spyOn(StatusBar, 'setStyle').mockImplementation(() => undefined);
   const removeFocus = jest.fn();
   let onKeyboardDidHide: (() => void) | undefined;
   const removeAppState = jest.fn();
@@ -52,10 +55,10 @@ it('re-hides the Android navigation bar after resume and keyboard dismissal', as
   expect(NavigationBar.setHidden).toHaveBeenCalledTimes(3);
 
   await act(async () => onFocus?.());
-  expect(setStyle).toHaveBeenLastCalledWith('dark');
+  expect(HubitDeviceHealthModule?.setDarkStatusBarIconsAsync).toHaveBeenLastCalledWith(true);
   await screen.rerender(<AndroidSystemUi navigationBarStyle="light" />);
   await act(async () => onFocus?.());
-  expect(setStyle).toHaveBeenLastCalledWith('light');
+  expect(HubitDeviceHealthModule?.setDarkStatusBarIconsAsync).toHaveBeenLastCalledWith(false);
 
   await act(async () => screen.unmount());
   expect(removeAppState).toHaveBeenCalledTimes(1);

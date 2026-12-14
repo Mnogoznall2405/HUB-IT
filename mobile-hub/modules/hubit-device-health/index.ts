@@ -24,6 +24,7 @@ export type HubitUpdateWork = {
 };
 
 type HubitDeviceHealthNativeModule = {
+  setDarkStatusBarIconsAsync?(darkIcons: boolean): Promise<void>;
   getHistoricalProcessExitInfoAsync(): Promise<HubitAndroidProcessExitResult>;
   getUpdateWorkAsync?(version: string, sha256: string, bytes: number): Promise<HubitUpdateWork>;
   startUpdateWorkAsync?(version: string, sha256: string, bytes: number): Promise<HubitUpdateWork>;

@@ -1,16 +1,13 @@
 import { NavigationBar, type NavigationBarStyle } from 'expo-navigation-bar';
-import { usePathname } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
+import HubitDeviceHealthModule from '../../modules/hubit-device-health';
 import { useEffect } from 'react';
 import { AppState, Keyboard, Platform } from 'react-native';
 
 type AndroidSystemUiProps = {
-  navigationBarStyle: NavigationBarStyle;
+  navigationBarStyle: Extract<NavigationBarStyle, 'light' | 'dark'>;
 };
 
 export function AndroidSystemUi({ navigationBarStyle }: AndroidSystemUiProps) {
-  const pathname = usePathname();
-
   useEffect(() => {
     if (Platform.OS !== 'android') return undefined;
     const hideNavigationBar = () => {
@@ -30,16 +27,19 @@ export function AndroidSystemUi({ navigationBarStyle }: AndroidSystemUiProps) {
   }, []);
 
   useEffect(() => {
-    if (Platform.OS !== 'android') return;
-    // Returning from a native window can reset the icons without changing the React theme.
-    const restoreIcons = () => StatusBar.setStyle(navigationBarStyle);
+    if (Platform.OS !== 'android' || Platform.Version < 30) return;
+    // A native dialog can leave the activity with dark icons even after Expo restores its style.
+    const restoreIcons = () => {
+      void HubitDeviceHealthModule?.setDarkStatusBarIconsAsync?.(navigationBarStyle === 'dark')
+        .catch(() => undefined);
+    };
     const focus = AppState.addEventListener('focus', restoreIcons);
     const frame = requestAnimationFrame(restoreIcons);
     return () => {
       cancelAnimationFrame(frame);
       focus.remove();
     };
-  }, [navigationBarStyle, pathname]);
+  }, [navigationBarStyle]);
 
   return <NavigationBar hidden style={navigationBarStyle} />;
 }
