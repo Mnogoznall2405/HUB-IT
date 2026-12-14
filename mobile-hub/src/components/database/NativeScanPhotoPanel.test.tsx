@@ -93,9 +93,15 @@ describe('NativeScanPhotoPanel', () => {
       <NativeScanPhotoPanel {...baseProps} previewEnabled onTogglePreview={onTogglePreview} />,
     );
 
+    expect(view.queryByTestId('native-scan-photo-preview-toggle')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Настройки съёмки'));
     const toggle = await view.findByTestId('native-scan-photo-preview-toggle');
     expect(toggle.props.accessibilityState).toEqual({ checked: true });
     await fireEvent.press(toggle);
     expect(onTogglePreview).toHaveBeenCalledTimes(1);
+    await fireEvent.press(view.getByLabelText('Настройки съёмки'));
+    expect(view.queryByTestId('native-scan-photo-preview-toggle')).toBeNull();
+    await fireEvent.press(view.getByTestId('native-scan-photo-shutter'));
+    expect(baseProps.onCapture).toHaveBeenCalledTimes(1);
   });
 });

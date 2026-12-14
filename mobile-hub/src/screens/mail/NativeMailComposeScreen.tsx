@@ -1047,9 +1047,9 @@ function MailEditor() {
   const bccCount = splitMailRecipients(bcc).length;
   const copySummary = [ccCount ? `Копия: ${ccCount}` : '', bccCount ? `Скрытая копия: ${bccCount}` : ''].filter(Boolean).join(' · ');
   const copyVisibleLabel = showCopies
-    ? 'Скрыть копии'
+    ? 'Скрыть'
     : !copySummary
-      ? 'Копия и скрытая копия'
+      ? 'Копии'
       : width / fontScale < 260
         ? copySummary.replace(' · ', '\n').replace(/: /g, ':\u00a0')
         : copySummary;
@@ -1072,7 +1072,11 @@ function MailEditor() {
           ? 'Новые вложения ещё не сохранены.'
           : offlineMode
             ? (draftStatus.includes('Не удалось') ? draftStatus : '')
-            : draftStatus || 'Черновик сохраняется автоматически';
+            : draftStatus;
+  const localSaveFailed = localDraftStatus.includes('Не удалось');
+  const status = visibleDraftStatus || (!localSaveFailed && localDraftStatus);
+  const actionColor = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const sender = selectedMailbox?.mailbox_email || selectedMailbox?.label || 'Ящик';
 
   return (
     <AccountScreenScaffold
@@ -1081,10 +1085,10 @@ function MailEditor() {
       onBack={attemptClose}
       rightAction={(
         <View style={styles.headerActions}>
-          <Pressable testID="native-mail-add-files" disabled={loading || sending || saving || offlineMode} onPress={() => { void pickFiles(); }} accessibilityRole="button" accessibilityLabel="Добавить вложения" accessibilityState={{ disabled: loading || sending || saving || offlineMode }} style={[styles.headerAction, { opacity: loading || sending || saving || offlineMode ? 0.45 : 1 }]}><MaterialCommunityIcons name="paperclip-plus" size={22} color={tokens.primary} /></Pressable>
+          <Pressable testID="native-mail-add-files" disabled={loading || sending || saving || offlineMode} onPress={() => { void pickFiles(); }} accessibilityRole="button" accessibilityLabel="Добавить вложения" accessibilityState={{ disabled: loading || sending || saving || offlineMode }} style={[styles.headerAction, { opacity: loading || sending || saving || offlineMode ? 0.45 : 1 }]}><MaterialCommunityIcons name="paperclip-plus" size={22} color={actionColor} /></Pressable>
           <Pressable testID="native-mail-compose-more" accessibilityRole="button" accessibilityLabel="Действия с черновиком" accessibilityState={{ expanded: moreOpen }} onPress={() => setMoreOpen(!moreOpen)} style={styles.headerAction}><MaterialCommunityIcons name="dots-horizontal" size={23} color={tokens.iconMuted} /></Pressable>
           <Pressable testID="native-mail-send" onPress={() => { void send(); }} disabled={sending || saving || offlineMode || loading || (richEditing && !richReady)} accessibilityRole="button" accessibilityLabel="Отправить письмо" accessibilityState={{ disabled: sending || saving || offlineMode || loading || (richEditing && !richReady), busy: sending }} style={[styles.headerAction, { opacity: sending || saving || offlineMode || loading || (richEditing && !richReady) ? 0.5 : 1 }]}>
-            {sending ? <ActivityIndicator size="small" color={tokens.primary} /> : <MaterialCommunityIcons name="send" size={23} color={tokens.primary} />}
+            {sending ? <ActivityIndicator size="small" color={actionColor} /> : <MaterialCommunityIcons name="send" size={23} color={actionColor} />}
           </Pressable>
         </View>
       )}
@@ -1108,8 +1112,12 @@ function MailEditor() {
             }}><Text style={{ color: tokens.primary }}>Сохранить как черновик</Text></Pressable>
           </View> : null}
           {hasExternalRecipients ? <Text accessibilityLiveRegion="polite" style={[styles.externalNotice, { color: tokens.primary }]}>В письме есть внешние получатели. Проверьте адреса перед отправкой.</Text> : null}
-          {localDraftStatus ? <Text accessibilityLiveRegion="polite" style={{ color: localDraftStatus.includes('Не удалось') ? tokens.error : tokens.textSecondary }}>{localDraftStatus}</Text> : null}
-          {visibleDraftStatus ? <Text accessibilityLiveRegion="polite" style={[styles.draftStatus, { color: needsMailboxPassword ? tokens.warning : visibleDraftStatus.includes('Не удалось') ? tokens.error : tokens.textSecondary }]}>{visibleDraftStatus}</Text> : null}
+          {localSaveFailed ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{localDraftStatus}</Text> : null}
+          {status ? (
+            <Text accessibilityLiveRegion="polite" style={[styles.draftStatus, {
+              color: needsMailboxPassword ? tokens.warning : status.includes('Не удалось') ? tokens.error : tokens.textSecondary,
+            }]}>{status}</Text>
+          ) : null}
           {needsMailboxPassword && mailboxId && !offlineMode && !sending && !saving ? (
             <View style={styles.recoveryActions}>
               <Pressable
@@ -1121,7 +1129,7 @@ function MailEditor() {
                   router.push({ pathname: '/(shell)/mail/settings', params: { mailboxId } } as never);
                 }}
               >
-                <Text style={[styles.inlineActionText, { color: tokens.primary }]}>Настройки почты</Text>
+                <Text style={[styles.inlineActionText, { color: actionColor }]}>Настройки почты</Text>
               </Pressable>
               {!sendPending && (!richEditing || richReady) && (!richDraftRequiresWeb || richEditing) ? (
                 <Pressable
@@ -1130,7 +1138,7 @@ function MailEditor() {
                   style={styles.inlineAction}
                   onPress={() => { void saveDraft({ includeFiles: true }); }}
                 >
-                  <Text style={[styles.inlineActionText, { color: tokens.primary }]}>Повторить сохранение</Text>
+                  <Text style={[styles.inlineActionText, { color: actionColor }]}>Повторить сохранение</Text>
                 </Pressable>
               ) : null}
             </View>
@@ -1140,15 +1148,10 @@ function MailEditor() {
           </View> : null}
           {moreOpen && draftId ? <Pressable disabled={saving || sending || offlineMode} accessibilityRole="button" onPress={deleteDraft} style={styles.deleteDraft}><MaterialCommunityIcons name="trash-can-outline" size={19} color={tokens.error} /><Text style={[styles.deleteDraftText, { color: tokens.error }]}>Удалить черновик</Text></Pressable> : null}
           {mailboxes.length > 1 ? (
-            <View style={styles.fieldBlock}>
-              <View style={styles.labelRow}>
-                <Text style={[styles.label, { color: tokens.textSecondary }]}>Отправитель</Text>
-              </View>
+            <View>
               <Pressable accessibilityRole="button" accessibilityLabel="Выбрать ящик отправителя" accessibilityState={{ expanded: mailboxPickerOpen, disabled: sending || saving }} disabled={sending || saving} testID="native-mail-sender-picker" onPress={() => setMailboxPickerOpen((value) => !value)} style={[styles.fieldLine, { borderBottomColor: tokens.borderSoft }]}>
-                <View style={styles.fieldLineText}>
-                  <Text numberOfLines={1} style={[styles.fieldLineTitle, { color: tokens.textPrimary }]}>{selectedMailbox?.label || selectedMailbox?.mailbox_email || 'Ящик'}</Text>
-                  {selectedMailbox?.label && selectedMailbox?.mailbox_email ? <Text numberOfLines={1} style={[styles.fieldLineHint, { color: tokens.textSecondary }]}>{selectedMailbox.mailbox_email}</Text> : null}
-                </View>
+                <Text style={[styles.label, { color: tokens.textSecondary }]}>От</Text>
+                <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.sender, { color: tokens.textPrimary }]}>{sender}</Text>
                 <MaterialCommunityIcons name={mailboxPickerOpen ? 'chevron-up' : 'chevron-down'} size={22} color={tokens.iconMuted} />
               </Pressable>
               {mailboxPickerOpen ? (
@@ -1168,7 +1171,28 @@ function MailEditor() {
               ) : null}
             </View>
           ) : null}
-          <RecipientInput disabled={textLocked} label="Кому" value={to} tokens={tokens} testID="native-mail-to" onFocus={() => setActiveRecipient('to')} onChangeText={setTo} rightAction={<Pressable accessibilityRole="button" accessibilityLabel={showCopies ? 'Скрыть копии' : copySummary ? `Показать копии. ${copySummary}` : 'Добавить копию'} accessibilityState={{ expanded: showCopies }} onPress={() => setShowCopies((value) => !value)} style={styles.copyToggle}><Text style={[styles.copyLabel, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>{copyVisibleLabel}</Text><MaterialCommunityIcons name={showCopies ? 'chevron-up' : 'chevron-down'} size={22} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} /></Pressable>} />
+          <RecipientInput
+            disabled={textLocked}
+            label="Кому"
+            value={to}
+            tokens={tokens}
+            testID="native-mail-to"
+            onFocus={() => setActiveRecipient('to')}
+            onChangeText={setTo}
+            wideAction={!showCopies && Boolean(copySummary)}
+            rightAction={(
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={showCopies ? 'Скрыть копии' : copySummary ? `Показать копии. ${copySummary}` : 'Добавить копию'}
+                accessibilityState={{ expanded: showCopies }}
+                onPress={() => setShowCopies((value) => !value)}
+                style={styles.copyToggle}
+              >
+                <Text style={[styles.copyLabel, { color: actionColor }]}>{copyVisibleLabel}</Text>
+                <MaterialCommunityIcons name={showCopies ? 'chevron-up' : 'chevron-down'} size={20} color={actionColor} />
+              </Pressable>
+            )}
+          />
           {activeRecipient === 'to' ? suggestions : null}
           {showCopies ? (
             <>
@@ -1182,31 +1206,37 @@ function MailEditor() {
           {attachmentRows.length > 0 ? (
             <AttachmentList rows={attachmentRows} disabled={sending || saving} tokens={tokens} />
           ) : null}
-          <View style={styles.fieldBlock}>
-            <View style={styles.labelRow}>
-              <Text style={[styles.label, { color: tokens.textSecondary }]}>{quoteHtml ? 'Текст ответа' : 'Текст письма'}</Text>
-              {!richEditing ? <Pressable accessibilityRole="button" accessibilityLabel="Форматировать текст" disabled={sending || saving} style={styles.inlineAction} onPress={() => { setBodyHtml(buildNativeMailOutgoingHtml(body)); setRichEditing(true); }}><MaterialCommunityIcons name="format-text" size={21} color={tokens.primary} /></Pressable> : null}
-            </View>
-            {richEditing ? <NativeMailRichEditor
+          {richEditing ? (
+            <NativeMailRichEditor
               ref={richEditor} key={`${user?.id}:${initialMailboxId}:${sourceMessageId}:${initialDraftId}:${mode}`}
               initialHtml={bodyHtml} disabled={sending || saving} tokens={tokens}
               onReady={setRichReady} onChange={(value) => { setBody(value.text); setBodyHtml(value.html); }}
-            /> : <>
-            <TextInput
-              testID="native-mail-body"
-              editable={!textLocked}
-              value={body}
-              onChangeText={setBody}
-              multiline
-              textAlignVertical="top"
-              placeholder="Введите сообщение"
-              placeholderTextColor={tokens.textTertiary}
-              accessibilityLabel="Текст письма"
-              style={[styles.bodyInput, { color: tokens.textPrimary }]}
             />
-            </>}
-
-          </View>
+          ) : (
+            <View style={styles.bodyRow}>
+              <TextInput
+                testID="native-mail-body"
+                editable={!textLocked}
+                value={body}
+                onChangeText={setBody}
+                multiline
+                textAlignVertical="top"
+                placeholder={quoteHtml ? 'Введите ответ' : 'Введите сообщение'}
+                placeholderTextColor={tokens.textTertiary}
+                accessibilityLabel="Текст письма"
+                style={[styles.bodyInput, { color: tokens.textPrimary }]}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Форматировать текст"
+                disabled={sending || saving}
+                style={styles.inlineAction}
+                onPress={() => { setBodyHtml(buildNativeMailOutgoingHtml(body)); setRichEditing(true); }}
+              >
+                <MaterialCommunityIcons name="format-text" size={21} color={actionColor} />
+              </Pressable>
+            </View>
+          )}
           {quoteHtml ? (
             <View style={[styles.quoteCard, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}> 
               <Pressable
@@ -1238,9 +1268,9 @@ function MailEditor() {
 }
 
 function ComposeField({ disabled = false, label, value, tokens, testID, onChangeText }: { disabled?: boolean; label: string; value: string; tokens: FluentTokens; testID?: string; onChangeText: (value: string) => void }) {
-  return <View style={styles.fieldBlock}>
-    <View style={styles.labelRow}><Text style={[styles.label, { color: tokens.textSecondary, flexShrink: 1 }]}>{label}</Text></View>
-    <TextInput editable={!disabled} testID={testID} value={value} onChangeText={onChangeText} accessibilityLabel={label} style={[styles.input, { borderBottomColor: tokens.borderSoft, color: tokens.textPrimary }]} />
+  return <View style={[styles.fieldLine, { borderBottomColor: tokens.borderSoft }]}>
+    <Text style={[styles.label, { color: tokens.textSecondary }]}>{label}</Text>
+    <TextInput editable={!disabled} testID={testID} value={value} onChangeText={onChangeText} accessibilityLabel={label} style={[styles.input, { color: tokens.textPrimary }]} />
   </View>;
 }
 
@@ -1324,23 +1354,20 @@ const styles = StyleSheet.create({
   error: { marginBottom: 8, fontSize: 13, lineHeight: 18, fontWeight: '700' },
   warning: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   externalNotice: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '700' },
-  draftStatus: { minHeight: 24, fontSize: 11, lineHeight: 16, fontWeight: '700' },
+  draftStatus: { minHeight: 20, fontSize: 12, lineHeight: 17, fontWeight: '600' },
   recoveryActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' },
-  fieldBlock: { marginBottom: 4 },
-  labelRow: { minHeight: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  label: { marginBottom: 5, fontSize: 12, fontWeight: '800' },
+  label: { minWidth: 48, fontSize: 14, fontWeight: '600' },
   inlineAction: { minWidth: 44, minHeight: 44, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center' },
   copyToggle: { minHeight: 44, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexShrink: 1 },
   copyLabel: { flexShrink: 1, fontSize: 13, lineHeight: 18, fontWeight: '600' },
   inlineActionText: { fontSize: 12, fontWeight: '800' },
   // Поля письма — как в Яндекс Почте: плоская строка с нижней волосной
   // линией вместо карточки с рамкой; тело вообще без обводки.
-  input: { minHeight: 46, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 2, fontSize: 16 },
-  bodyInput: { minHeight: 220, paddingHorizontal: 2, paddingVertical: 8, fontSize: 16, lineHeight: 22 },
-  fieldLine: { minHeight: 50, borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 2, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  fieldLineText: { flex: 1, minWidth: 0 },
-  fieldLineTitle: { fontSize: 15, fontWeight: '700' },
-  fieldLineHint: { marginTop: 1, fontSize: 12, lineHeight: 17 },
+  input: { flex: 1, minHeight: 48, paddingHorizontal: 0, fontSize: 16 },
+  bodyRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 4 },
+  bodyInput: { flex: 1, minHeight: 220, paddingHorizontal: 0, paddingVertical: 10, fontSize: 16, lineHeight: 22 },
+  fieldLine: { minHeight: 48, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sender: { flex: 1, fontSize: 15 },
   pickerList: { marginTop: 6, borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
   pickerOption: { minHeight: 52, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   pickerOptionText: { flex: 1, minWidth: 0 },

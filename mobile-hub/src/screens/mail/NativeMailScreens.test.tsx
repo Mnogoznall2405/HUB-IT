@@ -500,6 +500,7 @@ it('autosaves text and attachments once without uploading the file again on the 
     expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(1);
     expect(mailApi.saveMailDraft).toHaveBeenCalledWith(expect.objectContaining({ files: [expect.objectContaining({ name: 'План.txt' })] }));
     expect(view.getByText('Черновик сохранён')).toBeTruthy();
+    expect(view.queryByText('Сохранено на устройстве')).toBeNull();
     await fireEvent.changeText(view.getByTestId('native-mail-body'), 'Новая версия текста');
     await act(async () => { jest.advanceTimersByTime(2500); });
     expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(2);

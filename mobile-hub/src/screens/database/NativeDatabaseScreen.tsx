@@ -2628,6 +2628,7 @@ function DatabaseContent() {
         continuous={canWrite}
         cameraRef={scanCameraRef}
         cameraPaused={scanCameraPaused}
+        photoMode={scanPhoto.active}
         fitPhotoFrame={scanPhoto.active && scanCaptureMode === 'scanner'}
         overlay={canWrite ? (
           scanPhoto.active ? (

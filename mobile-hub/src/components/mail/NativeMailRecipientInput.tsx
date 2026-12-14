@@ -8,23 +8,26 @@ export function recipientInputValue(values: string[]): string {
   return values.length ? `${values.join('; ')}; ` : '';
 }
 
-export function NativeMailRecipientInput({ disabled = false, label, value, tokens, testID, rightAction, onFocus, onChangeText }: {
+export function NativeMailRecipientInput({ disabled = false, label, value, tokens, testID, rightAction, wideAction, onFocus, onChangeText }: {
   disabled?: boolean; label: string; value: string; tokens: FluentTokens; testID?: string;
-  rightAction?: React.ReactNode; onFocus: () => void; onChangeText: (value: string) => void;
+  rightAction?: React.ReactNode; wideAction?: boolean; onFocus: () => void; onChangeText: (value: string) => void;
 }) {
   const input = useRef<TextInput>(null);
   const { width, fontScale } = useWindowDimensions();
-  const stackHeading = Boolean(rightAction) && width / fontScale < 260;
   const parts = value.split(/[;,\n]/);
   const draft = parts.pop() || '';
   const recipients = splitMailRecipients(parts.join(';'));
+  const inline = width / fontScale >= 310 && !wideAction && recipients.length === 0;
   const update = (items: string[], tail = '') => onChangeText(`${recipientInputValue(items)}${tail}`);
   const commit = () => {
     if (!disabled && draft.trim()) update(splitMailRecipients(value));
   };
-  return <View style={styles.field}>
-    <View style={[styles.heading, stackHeading ? styles.headingStacked : null]}><Text style={[styles.label, { color: tokens.textSecondary }]}>{label}</Text>{rightAction}</View>
-    <View style={[styles.box, { borderBottomColor: tokens.borderSoft }]}>
+  return <View style={[styles.field, inline && styles.inline, { borderBottomColor: tokens.borderSoft }]}>
+    <View style={[styles.heading, width / fontScale < 260 && styles.headingStacked]}>
+      <Text style={[styles.label, { color: tokens.textSecondary }]}>{label}</Text>
+      {!inline && rightAction}
+    </View>
+    <View style={[styles.box, inline && styles.inlineBox]}>
       {recipients.map((address, index) => {
         const valid = isValidMailRecipient(address);
         return <View key={`${index}:${address}`} style={[styles.chip, { backgroundColor: valid ? tokens.panelInset : tokens.panelSolid, borderColor: valid ? tokens.borderSoft : tokens.error }]}>
@@ -54,19 +57,20 @@ export function NativeMailRecipientInput({ disabled = false, label, value, token
         accessibilityLabel={label} placeholder="Добавить адрес" placeholderTextColor={tokens.textTertiary}
         style={[styles.input, { color: tokens.textPrimary }]} />
     </View>
+    {inline && rightAction}
   </View>;
 }
 
 const styles = StyleSheet.create({
-  field: { marginBottom: 4 },
+  field: { borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 2 },
+  inline: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  inlineBox: { flex: 1, minWidth: 0 },
   heading: { minHeight: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   headingStacked: { flexDirection: 'column', alignItems: 'flex-start', gap: 0 },
-  label: { marginBottom: 5, fontSize: 12, fontWeight: '800' },
-  // Плоская строка с волосной линией снизу (компоновка как в Яндекс Почте):
-  // чипы адресов держат собственные рамки, боксу рамка не нужна.
-  box: { borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 4, gap: 4 },
+  label: { minWidth: 48, fontSize: 14, fontWeight: '600' },
+  box: { gap: 4 },
   chip: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 10 },
   address: { flex: 1, minWidth: 0, minHeight: 44, justifyContent: 'center', paddingHorizontal: 8, paddingVertical: 6 },
   remove: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  input: { minHeight: 44, paddingHorizontal: 6, fontSize: 16, lineHeight: 22 },
+  input: { minHeight: 44, paddingHorizontal: 0, fontSize: 16, lineHeight: 22 },
 });
