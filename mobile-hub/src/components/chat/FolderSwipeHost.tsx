@@ -21,8 +21,8 @@ import {
 export type FolderSwipeGestureSync = {
   /** 1 while the current touch began inside a conversation row (CHAT-INBOX-06). */
   rowTouchActive: SharedValue<number>;
-  /** 1 while an engaged folder swipe blocks row responders (`capture` mode). */
-  rowsSuppressed: SharedValue<number>;
+  /** Decide before touch-down: a row can claim the drag before the pager activates. */
+  pageOverRows: boolean;
 };
 
 /** Row ↔ folder-pager coordination channel; null outside a FolderSwipeHost. */
@@ -89,14 +89,11 @@ export function FolderSwipeHost({
   const { width: screenWidth } = useWindowDimensions();
   // JS-side origin for the refresh-lock heuristic (RN touch props run on JS).
   const jsOrigin = useRef<{ x: number; y: number } | null>(null);
-  // CHAT-INBOX-06: shared touch-zone flags. Rows raise `rowTouchActive` on
-  // touch-start so this pager never steals row swipes; `rowsSuppressed` is the
-  // reverse edge — with `capture`, an engaged pager blocks new row responders.
   const rowTouchActive = useSharedValue(0);
-  const rowsSuppressed = useSharedValue(0);
+  const pageOverRows = enabled && capture;
   const gestureSync = useMemo<FolderSwipeGestureSync>(
-    () => ({ rowTouchActive, rowsSuppressed }),
-    [rowTouchActive, rowsSuppressed],
+    () => ({ rowTouchActive, pageOverRows }),
+    [rowTouchActive, pageOverRows],
   );
 
   const [preview, setPreview] = useState<{ prev: boolean; next: boolean }>({ prev: false, next: false });
@@ -167,10 +164,9 @@ export function FolderSwipeHost({
     translateX.value = 0;
     engagedFlag.value = 0;
     committedFlag.value = 0;
-    rowsSuppressed.value = 0;
     onSwipeEngageRef.current?.(false);
     cancelCommit();
-  }, [cancelCommit, committedFlag, enabled, engagedFlag, rowsSuppressed, translateX]);
+  }, [cancelCommit, committedFlag, enabled, engagedFlag, translateX]);
 
   // B-T2-1: the folder swipe lives in Gesture Handler — the same UI-thread
   // stack as message/back swipes — so it no longer fights the responder lock.
@@ -186,15 +182,12 @@ export function FolderSwipeHost({
       'worklet';
       if (committedFlag.value === 1) { manager.fail(); return; }
       if (event.allTouches.length > 1 || originX.value < 0) { manager.fail(); return; }
-      // CHAT-INBOX-06: a touch that began inside a conversation row belongs to
-      // the row swipe (Telegram-style zones) — the pager must not steal it.
-      if (rowTouchActive.value === 1) { manager.fail(); return; }
+      if (!pageOverRows && rowTouchActive.value === 1) { manager.fail(); return; }
       const touch = event.changedTouches[0];
       if (!touch) return;
       const dx = touch.x - originX.value;
       const dy = touch.y - originY.value;
       if (shouldStartFolderSwipe(dx, dy)) {
-        rowsSuppressed.value = capture ? 1 : 0;
         manager.activate();
       } else if (Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx)) {
         manager.fail();
@@ -270,7 +263,6 @@ export function FolderSwipeHost({
       'worklet';
       originX.value = -1;
       originY.value = -1;
-      rowsSuppressed.value = 0;
       engagedFlag.value = 0;
       pullSide.value = 0;
       // The JS refresh-lock heuristic (onTouchMove → setEngaged) can fire even

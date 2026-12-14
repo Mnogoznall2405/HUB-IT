@@ -36,6 +36,7 @@ export function ChatConversationActionsSheet({
   onTogglePin,
   onToggleMute,
   onToggleArchive,
+  onMarkRead,
   onFolders,
 }: {
   conversation: ChatConversationSummary | null;
@@ -43,6 +44,7 @@ export function ChatConversationActionsSheet({
   onTogglePin: (conversation: ChatConversationSummary) => void;
   onToggleMute: (conversation: ChatConversationSummary, mutedUntil?: string | null) => void;
   onToggleArchive: (conversation: ChatConversationSummary) => void;
+  onMarkRead?: (conversation: ChatConversationSummary) => void;
   onFolders: (conversation: ChatConversationSummary) => void;
 }) {
   const { styles, chatTokens } = useChatStyles(createStyles);
@@ -115,6 +117,14 @@ export function ChatConversationActionsSheet({
       onPress: () => onFolders(conversation),
     },
   ];
+
+  if (onMarkRead && Number(conversation.unread_count) > 0 && conversation.last_message_id) {
+    actions.unshift({
+      icon: 'check-all',
+      label: 'Отметить прочитанным',
+      onPress: () => onMarkRead(conversation),
+    });
+  }
 
   return (
     <ChatBottomSheet

@@ -12,7 +12,9 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  Image,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -34,6 +36,7 @@ import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
 import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
 import { pickMailAttachments } from '../../mail/nativeMailFiles';
+import { getNativeMailAttachmentImageSource, getNativeMailAttachmentVisual } from '../../mail/nativeMailAttachmentVisual';
 import type { NativeMailComposeMode } from '../../mail/nativeMailFeature';
 import { useMailContactSuggestions } from '../../mail/useMailContactSuggestions';
 import {
@@ -1095,6 +1098,27 @@ function MailEditor() {
             </>
           ) : null}
           <ComposeField disabled={sending || saving || loading} label="Тема" value={subject} tokens={tokens} testID="native-mail-subject" onChangeText={setSubject} />
+          {files.length > 0 ? (
+            <View style={styles.localFiles}>
+              <Text style={[styles.attachmentTitle, { color: tokens.textSecondary }]}>
+                Вложения · {files.length} · {mailByteLabel(files.reduce((sum, file) => sum + file.size, 0))}
+              </Text>
+              <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.fileStrip}>
+                {files.map((file, index) => (
+                  <View key={file.uri} style={[styles.fileTile, { backgroundColor: tokens.panelInset, width: Math.min(310, width * 0.76) }]}>
+                    <AttachmentRow
+                      disabled={sending || saving}
+                      name={file.name}
+                      size={file.size}
+                      file={file}
+                      tokens={tokens}
+                      onRemove={() => setFiles((current) => current.filter((_, position) => position !== index))}
+                    />
+                  </View>
+                ))}
+              </ScrollView>
+            </View>
+          ) : null}
           <View style={styles.fieldBlock}>
             <View style={styles.labelRow}>
               <Text style={[styles.label, { color: tokens.textSecondary }]}>{quoteHtml ? 'Текст ответа' : 'Текст письма'}</Text>
@@ -1144,7 +1168,7 @@ function MailEditor() {
               ) : null}
             </View>
           ) : null}
-          {retainedAttachments.length || files.length || forwardedAttachments.length ? (
+          {retainedAttachments.length || forwardedAttachments.length ? (
           <View style={[styles.attachmentPanel, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}> 
             <View style={styles.attachmentHeader}>
               <View><Text style={[styles.attachmentTitle, { color: tokens.textPrimary }]}>Вложения</Text><Text style={[styles.attachmentHint, { color: tokens.textSecondary }]}>До 10 файлов, 15 МБ каждый, 25 МБ суммарно</Text></View>
@@ -1154,7 +1178,6 @@ function MailEditor() {
               const ref = String(attachment.download_token || attachment.id || index);
               return <AttachmentRow key={ref} disabled={sending || saving} name={attachment.name} size={Number(attachment.size || 0)} saved tokens={tokens} onRemove={() => setRetainedAttachments((current) => current.filter((item) => item !== attachment))} />;
             })}
-            {files.map((file) => <AttachmentRow key={`${file.uri}:${file.name}`} disabled={sending || saving} name={file.name} size={file.size} tokens={tokens} onRemove={() => setFiles((current) => current.filter((item) => item.uri !== file.uri))} />)}
             {forwardedAttachments.map((attachment, index) => (
               <AttachmentRow
                 key={`forward:${attachment.download_token || attachment.id || index}`}
@@ -1185,9 +1208,38 @@ function ComposeField({ disabled = false, label, value, tokens, testID, onChange
   </View>;
 }
 
-function AttachmentRow({ disabled = false, name, size, saved, note, tokens, onRemove }: { disabled?: boolean; name: string; size: number; saved?: boolean; note?: string; tokens: FluentTokens; onRemove?: () => void }) {
+function AttachmentRow({ disabled = false, name, size, file, saved, note, tokens, onRemove }: {
+  disabled?: boolean;
+  name: string;
+  size: number;
+  file?: MailUploadFile;
+  saved?: boolean;
+  note?: string;
+  tokens: FluentTokens;
+  onRemove?: () => void;
+}) {
   const meta = [mailByteLabel(size), note || (saved ? 'сохранено' : '')].filter(Boolean).join(' · ');
-  return <View style={[styles.attachmentRow, { borderTopColor: tokens.borderSoft }]}><MaterialCommunityIcons name={saved ? 'cloud-check-outline' : 'file-outline'} size={20} color={tokens.iconMuted} /><View style={styles.attachmentText}><Text selectable style={[styles.attachmentName, { color: tokens.textPrimary }]}>{name}</Text><Text style={[styles.attachmentSize, { color: tokens.textTertiary }]}>{meta}</Text></View>{onRemove ? <Pressable accessibilityRole="button" accessibilityLabel={`Удалить вложение ${name}`} disabled={disabled} accessibilityState={{ disabled }} onPress={onRemove} style={styles.removeAttachment}><MaterialCommunityIcons name="close" size={19} color={tokens.error} /></Pressable> : null}</View>;
+  const attachment = { name, content_type: file?.mimeType, native_preview_uri: file?.uri };
+  const visual = getNativeMailAttachmentVisual(attachment);
+  const preview = file && getNativeMailAttachmentImageSource(attachment);
+  return (
+    <View style={[styles.attachmentRow, !file && { borderTopWidth: 1, borderTopColor: tokens.borderSoft }]}>
+      {preview ? (
+        <Image accessible={false} source={{ uri: preview }} style={styles.thumbnail} resizeMode="cover" />
+      ) : (
+        <MaterialCommunityIcons name={saved ? 'cloud-check-outline' : visual.icon} size={26} color={tokens.iconMuted} />
+      )}
+      <View style={styles.attachmentText}>
+        <Text selectable numberOfLines={file ? 2 : undefined} ellipsizeMode="middle" style={[styles.attachmentName, { color: tokens.textPrimary }]}>{name}</Text>
+        <Text style={[styles.attachmentSize, { color: tokens.textSecondary }]}>{meta}</Text>
+      </View>
+      {onRemove ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={`Удалить вложение ${name}`} disabled={disabled} accessibilityState={{ disabled }} onPress={onRemove} style={styles.removeAttachment}>
+          <MaterialCommunityIcons name="close" size={21} color={tokens.iconMuted} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
@@ -1233,7 +1285,11 @@ const styles = StyleSheet.create({
   attachmentHeader: { minHeight: 46, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   attachmentTitle: { fontSize: 14, fontWeight: '900' },
   attachmentHint: { marginTop: 2, fontSize: 12, lineHeight: 18 },
-  attachmentRow: { minHeight: 60, paddingVertical: 8, borderTopWidth: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  localFiles: { gap: 6 },
+  fileStrip: { gap: 8, paddingBottom: 4 },
+  fileTile: { borderRadius: 12, paddingLeft: 10, justifyContent: 'center' },
+  thumbnail: { width: 48, height: 48, borderRadius: 8 },
+  attachmentRow: { minHeight: 60, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 8 },
   attachmentText: { flex: 1, minWidth: 0 },
   attachmentName: { fontSize: 14, lineHeight: 20, fontWeight: '700' },
   attachmentSize: { marginTop: 2, fontSize: 12, lineHeight: 18 },

@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 import { PanResponder } from 'react-native';
 import type { SharedValue } from 'react-native-reanimated';
@@ -18,7 +18,7 @@ const item: ChatConversationSummary = {
 
 const makeSync = (overrides: Partial<FolderSwipeGestureSync> = {}): FolderSwipeGestureSync => ({
   rowTouchActive: { value: 0 } as unknown as SharedValue<number>,
-  rowsSuppressed: { value: 0 } as unknown as SharedValue<number>,
+  pageOverRows: false,
   ...overrides,
 });
 
@@ -95,20 +95,16 @@ describe('SwipeableConversationRow ↔ folder pager coordination (CHAT-INBOX-06)
     expect(onMute).toHaveBeenCalledWith(item);
   });
 
-  it('refuses to claim while an engaged captured folder swipe suppresses rows', async () => {
-    const sync = makeSync({ rowsSuppressed: { value: 1 } as unknown as SharedValue<number> });
-    await render(
-      <WithSync sync={sync}>
-        <SwipeableConversationRow item={item} onPress={jest.fn()} />
+  it('leaves the drag to the pager from touch-down and keeps long press actions', async () => {
+    const onLongPress = jest.fn();
+    const view = await render(
+      <WithSync sync={makeSync({ pageOverRows: true })}>
+        <SwipeableConversationRow item={item} onPress={jest.fn()} onLongPress={onLongPress} />
       </WithSync>,
     );
-    const config = panConfig(createSpy);
-    const gesture = { dx: 30, dy: 2 };
-    expect(config.onMoveShouldSetPanResponder?.({}, gesture)).toBe(false);
-    expect(config.onMoveShouldSetPanResponderCapture?.({}, gesture)).toBe(false);
-    // Suppression lifts with the folder gesture.
-    sync.rowsSuppressed.value = 0;
-    expect(config.onMoveShouldSetPanResponder?.({}, gesture)).toBe(true);
+    expect(swipeZone(view)).toBeUndefined();
+    await fireEvent(view.getByText('Мария'), 'longPress');
+    expect(onLongPress).toHaveBeenCalledWith(item);
   });
 
   it('still swipes when no FolderSwipeHost is mounted', async () => {

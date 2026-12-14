@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { router } from 'expo-router';
+import { router, useGlobalSearchParams, usePathname } from 'expo-router';
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
 import { ActivityIndicator, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -56,6 +56,23 @@ export function describeShareFiles(share: IncomingShare): string {
 type Step = 'choose' | 'chat';
 type BusyTarget = IncomingShareTarget | null;
 
+// Expo Router queues push() and can return before the shell is ready. Keep
+// the source available until the active route identifies this exact draft.
+function MailRouteObserver({ shareId, mailboxId, onOpen }: {
+  shareId: string;
+  mailboxId: string;
+  onOpen: () => void;
+}) {
+  const path = usePathname();
+  const params = useGlobalSearchParams();
+  useEffect(() => {
+    if (path === '/mail/compose' && params.shareId === shareId && params.mailboxId === mailboxId) {
+      onOpen();
+    }
+  }, [path, params.shareId, params.mailboxId, shareId, mailboxId, onOpen]);
+  return null;
+}
+
 export function IncomingShareGate() {
   const { user, hasPermission, offlineMode } = useAuth();
   const tokens = useAppFluentTokens();
@@ -63,6 +80,7 @@ export function IncomingShareGate() {
   const [share, setShare] = useState<IncomingShare | null>(null);
   const [step, setStep] = useState<Step>('choose');
   const [busyTarget, setBusyTarget] = useState<BusyTarget>(null);
+  const [mailStatus, setMailStatus] = useState('');
   const [error, setError] = useState('');
   const userIdRef = useRef(Number(user?.id || 0));
   userIdRef.current = Number(user?.id || 0);
@@ -89,7 +107,11 @@ export function IncomingShareGate() {
   const copiedRef = useRef<{ shareId: string; files: NativePickedFile[] } | null>(null);
   // Once a draft is written, navigation retries must reuse the same mailbox
   // instead of rewriting the draft under a freshly resolved one.
-  const stagedRef = useRef<{ shareId: string; mailboxId: string } | null>(null);
+  const [stagedMail, setStagedMail] = useState<{
+    shareId: string;
+    mailboxId: string;
+    waiting: boolean;
+  } | null>(null);
 
   const receive = useCallback(async () => {
     const owner = userIdRef.current;
@@ -115,7 +137,7 @@ export function IncomingShareGate() {
         // copies and must never reuse the state of the incoming one.
         discardIncomingShare(previous);
         copiedRef.current = null;
-        stagedRef.current = null;
+        setStagedMail(null);
         deliveryBusyRef.current = null;
         setBusyTarget(null);
       }
@@ -134,7 +156,7 @@ export function IncomingShareGate() {
     setError('');
     setBusyTarget(null);
     copiedRef.current = null;
-    stagedRef.current = null;
+    setStagedMail(null);
     deliveryBusyRef.current = null;
   }, [user?.id]);
 
@@ -154,12 +176,13 @@ export function IncomingShareGate() {
   // Copies that belong to a replaced or cancelled share are never reused.
   useEffect(() => {
     copiedRef.current = null;
-    stagedRef.current = null;
   }, [share?.id]);
 
   const files = share?.files || [];
   const hasFiles = files.length > 0;
-  const busy = busyTarget !== null;
+  const openingMail = stagedMail?.waiting;
+  const activeTarget = openingMail ? 'mail' : busyTarget;
+  const busy = activeTarget !== null;
   const canChat = NATIVE_CHAT_ENABLED && hasPermission('chat.read');
   const canMail = NATIVE_MAIL_ENABLED && hasPermission('mail.access');
   const canTask = hasPermission('tasks.read');
@@ -167,12 +190,21 @@ export function IncomingShareGate() {
   const cancel = useCallback(() => {
     if (share) discardIncomingShare(share);
     copiedRef.current = null;
-    stagedRef.current = null;
+    setStagedMail(null);
     shareRef.current = null;
     setShare(null);
     setStep('choose');
     setError('');
   }, [share]);
+
+  useEffect(() => {
+    if (!stagedMail?.waiting) return;
+    const timer = setTimeout(() => {
+      setStagedMail({ ...stagedMail, waiting: false });
+      setError('Черновик сохранён на устройстве. Редактор не открылся. Нажмите «Создать письмо» ещё раз.');
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [stagedMail]);
 
   const copyFilesOnce = useCallback(async (current: IncomingShare, ticket: symbol): Promise<NativePickedFile[]> => {
     if (!current.files?.length) return [];
@@ -253,9 +285,10 @@ export function IncomingShareGate() {
       || shareRef.current?.id !== current.id
       || !hasPermissionRef.current('mail.access');
     setBusyTarget('mail');
+    setMailStatus('Проверяем почтовый ящик…');
     setError('');
     try {
-      let mailboxId = stagedRef.current?.shareId === current.id ? stagedRef.current.mailboxId : '';
+      let mailboxId = stagedMail?.shareId === current.id ? stagedMail.mailboxId : '';
       if (!mailboxId) {
         // First attempt only: resolve the mailbox, copy the files once and
         // write the durable draft. A navigation retry skips straight to push.
@@ -268,6 +301,7 @@ export function IncomingShareGate() {
             : 'Нет активного почтового ящика. Проверьте настройки почты.');
           return;
         }
+        if (current.files?.length) setMailStatus('Подготавливаем вложения…');
         const copiedFiles = await copyFilesOnce(current, ticket);
         if (stale()) {
           // Cleared or handed to another account while copying — the copies
@@ -293,6 +327,7 @@ export function IncomingShareGate() {
           setError('Не все файлы доступны. Выберите их заново в исходном приложении.');
           return;
         }
+        setMailStatus('Сохраняем черновик…');
         await stageIncomingShareMailDraft({
           userId: owner,
           mailboxId,
@@ -302,7 +337,6 @@ export function IncomingShareGate() {
           files: uploadFiles,
         });
         if (stale()) return;
-        stagedRef.current = { shareId: current.id, mailboxId };
       }
       if (stale()) return;
       try {
@@ -311,15 +345,11 @@ export function IncomingShareGate() {
           params: { mode: 'new', mailboxId, shareId: current.id },
         });
       } catch {
+        setStagedMail({ shareId: current.id, mailboxId, waiting: false });
         setError('Не удалось открыть редактор письма. Попробуйте ещё раз.');
         return;
       }
-      // The durable copy exists inside the compose-draft store, so the
-      // originals staged by the source app can be released — mail only.
-      discardIncomingShare(current);
-      shareRef.current = null;
-      setShare(null);
-      setStep('choose');
+      setStagedMail({ shareId: current.id, mailboxId, waiting: true });
     } catch {
       if (!stale()) setError('Не удалось подготовить письмо. Попробуйте ещё раз.');
     } finally {
@@ -328,7 +358,7 @@ export function IncomingShareGate() {
         if (mountedRef.current) setBusyTarget(null);
       }
     }
-  }, [copyFilesOnce]);
+  }, [copyFilesOnce, stagedMail]);
 
   const openChat = (conversation: ChatConversationSummary) => {
     void deliver('chat', () => router.push({
@@ -348,7 +378,7 @@ export function IncomingShareGate() {
       key={args.target}
       accessibilityRole="button"
       accessibilityLabel={args.label}
-      accessibilityState={{ disabled: busy, busy: busyTarget === args.target }}
+      accessibilityState={{ disabled: busy, busy: activeTarget === args.target }}
       disabled={busy}
       onPress={args.onPress}
       style={({ pressed }) => [
@@ -360,7 +390,7 @@ export function IncomingShareGate() {
         <MaterialCommunityIcons name={args.icon} size={20} color={args.accent} />
       </View>
       <Text style={[styles.choiceLabel, { color: tokens.textPrimary }]}>{args.label}</Text>
-      {busyTarget === args.target ? (
+      {activeTarget === args.target ? (
         <ActivityIndicator size="small" color={tokens.primary} />
       ) : (
         <MaterialCommunityIcons name="chevron-right" size={22} color={tokens.iconMuted} />
@@ -378,6 +408,9 @@ export function IncomingShareGate() {
       onRequestClose={() => { if (step === 'chat' && !busy) setStep('choose'); else if (!busy) cancel(); }}
     >
       <SafeAreaView style={styles.backdrop} accessibilityViewIsModal>
+        {share && stagedMail?.shareId === share.id && step === 'choose' && !busyTarget ? (
+          <MailRouteObserver shareId={share.id} mailboxId={stagedMail.mailboxId} onOpen={cancel} />
+        ) : null}
         <View style={[styles.card, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
           {step === 'choose' ? (
             <>
@@ -408,7 +441,6 @@ export function IncomingShareGate() {
                   </View>
                 ) : null}
                 <Text style={[styles.hint, { color: tokens.textSecondary }]}>Отправка только после подтверждения.</Text>
-                {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
                 <View style={styles.actions}>
                   {canChat ? choiceRow({
                     target: 'chatList',
@@ -437,6 +469,12 @@ export function IncomingShareGate() {
                 </View>
               </ScrollView>
               <View style={[styles.footer, { borderTopColor: tokens.borderSoft }]}>
+                {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
+                {openingMail || busyTarget === 'mail' ? (
+                  <Text accessibilityLiveRegion="polite" style={[styles.hint, { color: tokens.textSecondary, textAlign: 'center' }]}>
+                    {openingMail ? 'Открываем письмо…' : mailStatus}
+                  </Text>
+                ) : null}
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Отменить"
@@ -483,7 +521,7 @@ export function IncomingShareGate() {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    justifyContent: 'center',
+    justifyContent: 'flex-end',
     paddingHorizontal: 12,
     paddingVertical: 12,
     backgroundColor: 'rgba(4, 18, 30, 0.56)',

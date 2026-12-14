@@ -1,3 +1,4 @@
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useContext } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
@@ -6,11 +7,7 @@ import type { NativePickedFile } from '../../files/nativeFilePicker';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { useUiOpenTiming } from '../../diagnostics/uiOpenTiming';
 
-function fileSizeLabel(size: number): string {
-  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} МБ`;
-  if (size >= 1024) return `${Math.ceil(size / 1024)} КБ`;
-  return `${Math.max(0, size)} Б`;
-}
+import { formatChatFileSize, getChatFileExtension } from './ChatDocumentAttachment';
 
 export function ChatAttachmentDraftSheet({
   visible,
@@ -41,6 +38,7 @@ export function ChatAttachmentDraftSheet({
   const insets = useContext(SafeAreaInsetsContext);
   useUiOpenTiming('draft-sheet', visible);
   const progressText = progress == null ? '' : ` ${Math.round(progress * 100)}%`;
+  const totalSize = formatChatFileSize(files.reduce((sum, file) => sum + file.size, 0));
 
   return (
     // Inline (not a Modal window): a Modal sheet came out lifted above the
@@ -53,7 +51,9 @@ export function ChatAttachmentDraftSheet({
       contentStyle={styles.content}
     >
           <View style={styles.header}>
-            <Text style={styles.title}>{files.length > 1 ? `Выбрано файлов: ${files.length}` : 'Вложение'}</Text>
+            <Text style={styles.title} numberOfLines={2}>
+              {files.length > 1 ? `Выбрано файлов: ${files.length}` : 'Вложение'}
+            </Text>
             <Pressable
               disabled={busy}
               onPress={onCancel}
@@ -65,37 +65,40 @@ export function ChatAttachmentDraftSheet({
             </Pressable>
           </View>
 
-          <ScrollView style={styles.body} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.files}>
+          <ScrollView style={styles.body} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.files}>
             {files.map((file, index) => (
               <View key={`${file.uri}:${index}`} style={styles.fileCard}>
                 {file.mimeType.startsWith('image/') ? (
                   <Image source={{ uri: file.uri }} style={styles.preview} resizeMode="cover" accessible={false} />
                 ) : (
-                  <View style={styles.fileIcon}><Text style={styles.fileIconText}>{file.mimeType.startsWith('video/') ? '▶' : '📎'}</Text></View>
+                  <View style={styles.fileIcon}>
+                    <Text adjustsFontSizeToFit numberOfLines={1} style={styles.fileIconText}>
+                      {getChatFileExtension(file.name, file.mimeType)}
+                    </Text>
+                  </View>
                 )}
-                <Text numberOfLines={1} style={styles.fileName}>{file.name}</Text>
-                <Text style={styles.fileSize}>{fileSizeLabel(file.size)}</Text>
+                <View style={styles.fileInfo}>
+                  <Text numberOfLines={2} ellipsizeMode="middle" style={styles.fileName}>{file.name}</Text>
+                  <Text style={styles.fileSize}>{formatChatFileSize(file.size)}</Text>
+                </View>
                 {onEdit && file.mimeType.startsWith('image/') ? <Pressable disabled={busy}
-                  onPress={() => onEdit(index)} style={styles.edit}
+                  onPress={() => onEdit(index)} style={styles.fileAction}
                   accessibilityRole="button" accessibilityLabel={`Редактировать ${file.name}`}>
-                  <Text style={styles.cancelText}>Редактировать</Text>
+                  <MaterialCommunityIcons name="pencil-outline" size={22} color={chatTokens.accentText} />
                 </Pressable> : null}
                 <Pressable
                   disabled={busy}
                   onPress={() => onRemove(index)}
-                  hitSlop={6}
-                  style={styles.remove}
+                  style={styles.fileAction}
                   accessibilityRole="button"
                   accessibilityLabel={`Убрать ${file.name}`}
                 >
-                  <Text style={styles.removeText}>×</Text>
+                  <MaterialCommunityIcons name="close" size={22} color={chatTokens.textSecondary} />
                 </Pressable>
               </View>
             ))}
           </ScrollView>
 
-          <Text style={styles.captionLabel}>Подпись к вложениям</Text>
           <TextInput
             value={caption}
             onChangeText={onChangeCaption}
@@ -108,7 +111,6 @@ export function ChatAttachmentDraftSheet({
             accessibilityLabel="Подпись к вложениям"
           />
           {error ? <Text style={styles.error} accessibilityLiveRegion="polite">{error}</Text> : null}
-          </ScrollView>
           <Pressable
             disabled={busy || !files.length}
             onPress={onSend}
@@ -116,7 +118,9 @@ export function ChatAttachmentDraftSheet({
             accessibilityRole="button"
             accessibilityLabel={error ? 'Повторить отправку вложений' : 'Отправить вложения'}
           >
-            <Text style={styles.sendText}>{busy ? `Отправляем${progressText}` : error ? 'Повторить' : 'Отправить'}</Text>
+            <Text style={styles.sendText}>
+              {busy ? `Отправляем${progressText}` : error ? 'Повторить' : ['Отправить', totalSize].filter(Boolean).join(' · ')}
+            </Text>
           </Pressable>
     </ChatInlineSheet>
   );
@@ -132,20 +136,18 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   content: { flexShrink: 1 },
   body: { flexGrow: 0, flexShrink: 1 },
   header: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  title: { color: chatTokens.textPrimary, fontSize: 17, fontWeight: '700' },
+  title: { flexShrink: 1, color: chatTokens.textPrimary, fontSize: 17, fontWeight: '700' },
   headerButton: { minWidth: 48, minHeight: 44, alignItems: 'flex-end', justifyContent: 'center' },
   cancelText: { color: chatTokens.accentText, fontSize: 15, fontWeight: '600' },
   files: { gap: 10, paddingVertical: 10 },
-  edit: { minHeight: 44, justifyContent: 'center' },
-  captionLabel: { color: chatTokens.textSecondary, fontSize: 13, marginTop: 4 },
-  fileCard: { width: 126, position: 'relative' },
-  preview: { width: 126, height: 126, borderRadius: 12, backgroundColor: chatTokens.sidebarSearchBg },
-  fileIcon: { width: 126, height: 126, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: chatTokens.sidebarSearchBg },
-  fileIconText: { fontSize: 32 },
-  fileName: { marginTop: 6, color: chatTokens.textPrimary, fontSize: 13, fontWeight: '600' },
-  fileSize: { marginTop: 2, color: chatTokens.textSecondary, fontSize: 11 },
-  remove: { position: 'absolute', top: 6, right: 6, width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.62)' },
-  removeText: { color: '#fff', fontSize: 24, lineHeight: 26 },
+  fileCard: { flexDirection: 'row', alignItems: 'center' },
+  preview: { width: 56, height: 56, borderRadius: 12, backgroundColor: chatTokens.sidebarSearchBg },
+  fileIcon: { width: 56, height: 56, padding: 4, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: chatTokens.sidebarSearchBg },
+  fileIconText: { fontSize: 14, fontWeight: '700', color: chatTokens.accentText },
+  fileInfo: { flex: 1, marginLeft: 12 },
+  fileName: { color: chatTokens.textPrimary, fontSize: 15, fontWeight: '600' },
+  fileSize: { marginTop: 3, color: chatTokens.textSecondary, fontSize: 13 },
+  fileAction: { width: 44, height: 48, alignItems: 'center', justifyContent: 'center' },
   caption: { minHeight: 48, maxHeight: 112, marginTop: 4, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, color: chatTokens.textPrimary, backgroundColor: chatTokens.sidebarSearchBg, fontSize: 15 },
   error: { marginTop: 8, color: chatTokens.dangerText, fontSize: 13 },
   send: { minHeight: 48, marginTop: 12, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: chatTokens.composerActionBg },

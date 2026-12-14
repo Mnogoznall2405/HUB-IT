@@ -496,6 +496,10 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
       <ChatConversationActionsSheet
         conversation={actionConversation}
         onClose={() => setActionConversation(null)}
+        onMarkRead={(item) => {
+          setActionConversation(null);
+          void toggleReadConversation(item);
+        }}
         onTogglePin={(item) => {
           setActionConversation(null);
           void applyConversationSettings(item, { is_pinned: !Boolean(item.is_pinned) });
