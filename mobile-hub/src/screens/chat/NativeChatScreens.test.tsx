@@ -2310,11 +2310,14 @@ describe('native Chat screens', () => {
     expect(view.queryByLabelText('Текст сообщения')).toBeNull();
     await fireEvent.press(view.getByLabelText('Отменить ответ'));
     expect(view.queryByLabelText('Отменить ответ')).toBeNull();
-    await fireEvent.changeText(view.getByLabelText('Подпись к вложениям'), 'Материалы');
+    mockedChatApi.getChatUsers.mockResolvedValueOnce([{ id: 7, username: 'petrov', full_name: 'Иван Петров' }]);
+    await fireEvent.changeText(view.getByLabelText('Подпись к вложениям'), 'Материалы @Иван');
+    await fireEvent.press(await view.findByLabelText('Упомянуть Иван Петров'));
+    expect(view.getByLabelText('Подпись к вложениям').props.value).toBe('Материалы @petrov ');
     await fireEvent.press(view.getByLabelText('Отправить вложения'));
 
     await waitFor(() => expect(build).toHaveBeenCalledWith(files, expect.objectContaining({
-      body: 'Материалы',
+      body: 'Материалы @petrov ',
       clientMessageId: expect.stringMatching(/^mobile-/),
     })));
     expect(build.mock.calls[0][1]?.replyToMessageId).toBeUndefined();

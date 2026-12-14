@@ -1274,7 +1274,7 @@ export function NativeChatThreadScreen({
               style={styles.draftRetry}
             ><Text style={styles.draftError}>Повторить сохранение</Text></Pressable> : null}
           </View> : null}
-          {attachmentDraftFiles.length === 0 && mentionQuery !== null && composerMode?.type !== 'edit' ? (
+          {mentionQuery !== null && composerMode?.type !== 'edit' ? (
             <ChatMentionSuggestions
               users={mentionAllCandidate ? [mentionAllCandidate, ...chatUsers] : chatUsers}
               query={mentionQuery}
