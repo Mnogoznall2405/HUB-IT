@@ -119,7 +119,7 @@ describe('incoming file share', () => {
     await fireEvent.press(await view.findByTestId('share-chat-c2'));
     await waitFor(() => expect(router.push).toHaveBeenCalledWith({
       pathname: '/(shell)/chat/[conversationId]',
-      params: { conversationId: 'c2' },
+      params: { conversationId: 'c2', shareId: fileShare.id },
     }));
     expect(queueIncomingShare).toHaveBeenCalledWith(fileShare, 'chat', { copiedFiles: copied, conversationId: 'c2' });
   });

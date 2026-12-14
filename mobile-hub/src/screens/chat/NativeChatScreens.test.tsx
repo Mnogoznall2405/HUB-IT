@@ -787,7 +787,7 @@ describe('native Chat screens', () => {
     queueIncomingShare({
       id: 'share-docs', text: '', subject: '', mimeType: '*/*', receivedAt: Date.now(),
     }, 'chat', { conversationId, copiedFiles });
-    const view = await render(<NativeChatThreadScreen conversationId={conversationId} />);
+    const view = await render(<NativeChatThreadScreen conversationId={conversationId} shareId="share-docs" />);
     expect(await view.findByText('Первое сообщение')).toBeTruthy();
     await act(async () => resolveThread({ id: conversationId, kind: 'direct', title: 'Мария' }));
     await fireEvent.press(await view.findByLabelText('Убрать photo.png'));

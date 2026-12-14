@@ -242,9 +242,11 @@ function ChatEmptyState({ message }: { message: string }) {
 export function NativeChatThreadScreen({
   conversationId,
   messageId,
+  shareId,
 }: {
   conversationId: string;
   messageId?: string;
+  shareId?: string;
 }) {
   useRenderTiming('thread');
   const chatTokens = useChatTokens();
@@ -764,12 +766,12 @@ export function NativeChatThreadScreen({
   // Consumption is destructive. The local draft can load before conversation
   // permissions, while openSharedFiles still rejects this send scope.
   useFocusEffect(useCallback(() => {
-    if (!draftHydrated || !isCurrentSendScope()) return;
-    const share = consumeIncomingShare('chat', conversationId);
+    if (!shareId || !draftHydrated || !isCurrentSendScope()) return;
+    const share = consumeIncomingShare('chat', conversationId, shareId);
     if (!share) return;
     if (share.text.trim() && !text.trim()) setText(share.text);
     if (share.copiedFiles?.length) openSharedFiles(share.copiedFiles);
-  }, [conversationId, draftHydrated, isCurrentSendScope, openSharedFiles, setText, text]));
+  }, [conversationId, shareId, draftHydrated, isCurrentSendScope, openSharedFiles, setText, text]));
 
 
   const searchState = useThreadSearch({

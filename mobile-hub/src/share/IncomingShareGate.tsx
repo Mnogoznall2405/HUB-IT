@@ -222,7 +222,7 @@ export function IncomingShareGate() {
   // screen and opens it. A failure keeps the dialog so the user can pick another place.
   const deliver = useCallback(async (
     target: IncomingShareTarget,
-    destination: () => void,
+    destination: (shareId: string) => void,
     conversationId?: string,
   ) => {
     const current = shareRef.current;
@@ -256,7 +256,7 @@ export function IncomingShareGate() {
       shareRef.current = null;
       setShare(null);
       setStep('choose');
-      destination();
+      destination(current.id);
     } catch {
       if (!stale()) setError('Не удалось подготовить файлы. Попробуйте ещё раз.');
     } finally {
@@ -361,9 +361,9 @@ export function IncomingShareGate() {
   }, [copyFilesOnce, stagedMail]);
 
   const openChat = (conversation: ChatConversationSummary) => {
-    void deliver('chat', () => router.push({
+    void deliver('chat', (shareId) => router.push({
       pathname: '/(shell)/chat/[conversationId]',
-      params: { conversationId: conversation.id },
+      params: { conversationId: conversation.id, shareId },
     }), conversation.id);
   };
 
