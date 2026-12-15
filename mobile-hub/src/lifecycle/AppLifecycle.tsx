@@ -3,6 +3,7 @@ import { router, usePathname } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { Alert, AppState, Platform } from 'react-native';
 import { useAuth } from '../auth/AuthContext';
+import { clearDateFormats } from '../utils/formatTime';
 import { getSessionGeneration } from '../auth/tokenStore';
 import { getActiveNativeChatConversationId } from '../chat/chatActiveConversation';
 import { chatSocket } from '../chat/chatSocket';
@@ -301,6 +302,7 @@ export function AppLifecycle() {
     };
     const subscription = AppState.addEventListener('change', (nextState) => {
       activeRef.current = nextState === 'active';
+      if (activeRef.current) clearDateFormats();
       if (!activeRef.current) readQueueRef.current?.cancel();
       const currentUser = userRef.current;
       if (!currentUser) return;

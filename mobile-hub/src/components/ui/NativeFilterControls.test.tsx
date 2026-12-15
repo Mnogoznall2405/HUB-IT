@@ -15,7 +15,7 @@ it('keeps task scopes readable and selectable after the container becomes narrow
   ]} selected="assignee" onSelect={select} tokens={tokens} testIDPrefix="scope" />);
   await fireEvent(view.getByTestId('scope-group'), 'layout', { nativeEvent: { layout: { width: 296 } } });
   expect(StyleSheet.flatten(view.getByTestId('scope-group').props.style).width).toBe('100%');
-  expect(StyleSheet.flatten(view.getByTestId('scope-creator').props.style).flexBasis).toBeCloseTo(142.5);
+  expect(StyleSheet.flatten(view.getByTestId('scope-creator').props.style).flexBasis).toBeCloseTo(142);
   await fireEvent(view.getByTestId('scope-group'), 'layout', { nativeEvent: { layout: { width: 200 } } });
   expect(StyleSheet.flatten(view.getByTestId('scope-creator').props.style).flexBasis).toBe(192);
   expect(view.getByText('Созданные').props.numberOfLines).toBeUndefined();
@@ -29,7 +29,7 @@ it('uses a balanced grid for long statistics choices and respects a 200 percent 
   const options = ['Чистка ПК', 'МФУ', 'Батареи', 'Комплектующие'].map((label) => ({ value: label, label }));
   const view = await render(<NativeSegmentedControl options={options} selected="МФУ" onSelect={() => {}} tokens={tokens} testIDPrefix="stats" />);
   await fireEvent(view.getByTestId('stats-group'), 'layout', { nativeEvent: { layout: { width: 388 } } });
-  expect(StyleSheet.flatten(view.getByTestId('stats-МФУ').props.style).flexBasis).toBeCloseTo(188.5);
+  expect(StyleSheet.flatten(view.getByTestId('stats-МФУ').props.style).flexBasis).toBeCloseTo(188);
   await act(async () => { Dimensions.set({ window: { ...originalWindow, width: 412, fontScale: 2 } }); });
   expect(StyleSheet.flatten(view.getByTestId('stats-МФУ').props.style).flexBasis).toBe(380);
 });

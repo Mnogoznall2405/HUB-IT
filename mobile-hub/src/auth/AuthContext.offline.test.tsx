@@ -2,6 +2,7 @@ import { act, render, waitFor } from '@testing-library/react-native';
 import React from 'react';
 import { AppState, Text, type AppStateStatus } from 'react-native';
 import * as authApi from '../api/authApi';
+import apiClient from '../api/client';
 import * as nativeConnectivity from '../network/nativeConnectivity';
 import * as biometricAuth from './biometricAuth';
 import * as tokenStore from './tokenStore';
@@ -81,6 +82,9 @@ jest.mock('../api/authApi', () => ({
 }));
 
 jest.mock('./tokenStore', () => ({
+  getSessionGeneration: () => 1,
+  getAccessToken: async () => null,
+  getClientDeviceId: async () => null,
   hasSession: jest.fn(async () => true),
   getRefreshToken: jest.fn(async () => null),
   getSessionUserId: jest.fn(async () => 7),
@@ -379,6 +383,95 @@ describe('AuthProvider offline session', () => {
     expect({ offlineFailure, recovery, onlineSuccess, onlineFailure }).toEqual({
       offlineFailure: [], recovery: [false], onlineSuccess: [], onlineFailure: [],
     });
+  });
+
+  it('confirms a burst of task transport errors once and recovers without an Android network event', async () => {
+    jest.useFakeTimers();
+    const fetchMe = jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
+    const view = await render(<AuthProvider><Probe /></AuthProvider>);
+    await settleAttempts();
+    fetchMe.mockClear().mockRejectedValue(TRANSPORT_ERROR);
+    const failRequest = (code: string) => apiClient.get('/hub/tasks', {
+      adapter: async config => { throw Object.assign(new Error(code), { code, config }); },
+    }).catch(error => error.code);
+    await act(async () => {
+      expect(await failRequest('ERR_CANCELED')).toBe('ERR_CANCELED');
+      await jest.advanceTimersByTimeAsync(1000);
+    });
+    expect(fetchMe).not.toHaveBeenCalled();
+    await act(async () => {
+      await Promise.all([failRequest('ERR_NETWORK'), failRequest('ETIMEDOUT')]);
+      await jest.advanceTimersByTimeAsync(1000);
+    });
+    expect(view.getByTestId('offline-mode').props.children).toBe('offline');
+    expect(view.getByTestId('conn-offline').props.children).toBe('online');
+    // One confirmation and the existing recovery controller's first attempt.
+    expect(fetchMe).toHaveBeenCalledTimes(2);
+    let recover!: (value: typeof cachedUser) => void;
+    fetchMe.mockImplementationOnce(() => new Promise(resolve => { recover = resolve; }));
+    await act(async () => { await jest.advanceTimersByTimeAsync(2000); });
+    const manual = currentAuth!.checkServerNow();
+    await act(async () => {
+      recover(cachedUser);
+      await expect(manual).resolves.toBe(true);
+    });
+    expect(view.getByTestId('offline-mode').props.children).toBe('online');
+    expect(fetchMe).toHaveBeenCalledTimes(3);
+  });
+
+  it('shares a foreground probe across screens and rechecks a failed result on resume', async () => {
+    jest.useFakeTimers();
+    const fetchMe = jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
+    await render(<AuthProvider><Probe /></AuthProvider>);
+    await settleAttempts();
+    let fail!: (error: Error) => void;
+    fetchMe.mockClear().mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    await act(async () => { await jest.advanceTimersByTimeAsync(60_000); });
+    const manual = currentAuth!.checkServerNow();
+    expect(fetchMe).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      emitAppState('background');
+      fail(TRANSPORT_ERROR);
+      await expect(manual).resolves.toBe(false);
+    });
+    await act(async () => { await jest.advanceTimersByTimeAsync(90_000); });
+    expect(fetchMe).toHaveBeenCalledTimes(1);
+    await act(async () => { emitAppState('active'); await jest.advanceTimersByTimeAsync(0); });
+    expect(fetchMe).toHaveBeenCalledTimes(2);
+    expect(currentAuth!.offlineMode).toBe(false);
+  });
+
+  it('cuts off a hung shared check and ignores its late result after recovery', async () => {
+    jest.useFakeTimers();
+    const fetchMe = jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
+    await render(<AuthProvider><Probe /></AuthProvider>);
+    await settleAttempts();
+    let finish!: (value: typeof cachedUser) => void;
+    fetchMe.mockClear().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await act(async () => { await jest.advanceTimersByTimeAsync(60_000); });
+    const check = currentAuth!.checkServerNow();
+    await act(async () => { await jest.advanceTimersByTimeAsync(5000); });
+    await expect(check).resolves.toBe(false);
+    expect(fetchMe.mock.calls[0][0]?.signal?.aborted).toBe(true);
+    expect(currentAuth!.offlineMode).toBe(false);
+    await act(async () => { finish({ ...cachedUser, id: 88 }); });
+    expect(currentAuth!.user?.id).toBe(7);
+    expect(fetchMe).toHaveBeenCalledTimes(2);
+  });
+
+  it('detects a restored API within ten seconds after a minute of transport failures on a live network', async () => {
+    jest.useFakeTimers();
+    const fetchMe = jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
+    await render(<AuthProvider><Probe /></AuthProvider>);
+    await settleAttempts();
+    fetchMe.mockRejectedValue(TRANSPORT_ERROR);
+    await act(async () => { await jest.advanceTimersByTimeAsync(60_000); });
+    expect(currentAuth!.offlineMode).toBe(true);
+    await act(async () => { await jest.advanceTimersByTimeAsync(65_000); });
+    fetchMe.mockClear().mockResolvedValue(cachedUser);
+    await act(async () => { await jest.advanceTimersByTimeAsync(10_000); });
+    expect(currentAuth!.offlineMode).toBe(false);
+    expect(fetchMe).toHaveBeenCalledTimes(1);
   });
 
   it('keeps retrying once a minute after the short backoff is exhausted', async () => {

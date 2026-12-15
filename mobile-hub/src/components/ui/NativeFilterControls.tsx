@@ -95,7 +95,10 @@ export function NativeSegmentedControl({ options, selected, onSelect, tokens, te
   const fittingColumns = Math.max(1, Math.floor((width - 5) / (112 * Math.max(1, fontScale) + 3)));
   const columns = Math.max(1, Math.min(options.length,
     options.length > 3 && fittingColumns < options.length ? Math.min(2, fittingColumns) : fittingColumns));
-  const basis = Math.max(0, (width - 8 - (columns - 1) * 3) / columns);
+  // Android rounds the measured width to device pixels. Leave 1 dp for
+  // rounding so the last tab stays on the row; flexGrow fills the remainder.
+  const rounding = columns > 1 ? 1 : 0;
+  const basis = Math.max(0, (width - rounding - 8 - (columns - 1) * 3) / columns);
   return (
     <View
       testID={testIDPrefix ? `${testIDPrefix}-group` : undefined}

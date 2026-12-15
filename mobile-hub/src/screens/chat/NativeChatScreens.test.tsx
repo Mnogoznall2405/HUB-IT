@@ -12,6 +12,7 @@ import { router } from 'expo-router';
 import { Alert, AppState, FlatList, Image, Platform, StyleSheet } from 'react-native';
 import * as chatApi from '../../api/chatApi';
 import { setActiveNativeChatConversationId } from '../../chat/chatActiveConversation';
+import { queueIncomingShare } from '../../share/incomingShare';
 import { chatSocket } from '../../chat/chatSocket';
 import * as nativeAttachmentDownloads from '../../files/nativeAttachmentDownloads';
 import * as nativeFilePicker from '../../files/nativeFilePicker';
@@ -775,6 +776,30 @@ describe('native Chat screens', () => {
     }
   });
 
+  it('keeps shared files when the draft loads before the conversation becomes writable', async () => {
+    let resolveThread!: (conversation: Awaited<ReturnType<typeof chatApi.getConversation>>) => void;
+    mockedChatApi.getConversation.mockReturnValueOnce(new Promise((resolve) => { resolveThread = resolve; }));
+    const conversationId = 'thread-share';
+    const copiedFiles: nativeFilePicker.NativePickedFile[] = [
+      { name: 'photo.png', mimeType: 'image/png', uri: 'file:///cache/photo.png', size: 1200, source: 'gallery' },
+      { name: 'report.pdf', mimeType: 'application/pdf', uri: 'file:///cache/report.pdf', size: 2000, source: 'document' },
+    ];
+    queueIncomingShare({
+      id: 'share-docs', text: '', subject: '', mimeType: '*/*', receivedAt: Date.now(),
+    }, 'chat', { conversationId, copiedFiles });
+    const view = await render(<NativeChatThreadScreen conversationId={conversationId} shareId="share-docs" />);
+    expect(await view.findByText('Первое сообщение')).toBeTruthy();
+    await act(async () => resolveThread({ id: conversationId, kind: 'direct', title: 'Мария' }));
+    await fireEvent.press(await view.findByLabelText('Убрать photo.png'));
+    expect(view.queryByLabelText('Текст сообщения')).toBeNull();
+    await fireEvent.changeText(view.getByLabelText('Подпись к вложениям'), 'Подпись');
+    expect(view.queryByLabelText('Убрать photo.png')).toBeNull();
+    expect(view.getByLabelText('Убрать report.pdf')).toBeTruthy();
+    await fireEvent.press(view.getByLabelText('Отменить отправку вложений'));
+    expect(view.queryByLabelText('Убрать report.pdf')).toBeNull();
+    expect(view.getByLabelText('Текст сообщения').props.value).toBe('Подпись');
+  });
+
   it.each(['Новый текст', ''])('preserves early typing when the saved draft arrives: %s', async (text) => {
     const drafts = require('../../chat/chatDrafts') as typeof import('../../chat/chatDrafts');
     let resolve!: (value: import('../../chat/chatDrafts').NativeChatDraft | null) => void;
@@ -1175,6 +1200,31 @@ describe('native Chat screens', () => {
 
     await waitFor(() => expect(view.getByText('Сообщение из realtime')).toBeTruthy());
     expect(view.getByText('Сообщение из bootstrap')).toBeTruthy();
+  });
+
+  it('restores the thread title and stops fallback polling when the socket reconnects before the API', async () => {
+    jest.useFakeTimers();
+    try {
+      const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await waitFor(() => expect(view.getByText('Первое сообщение')).toBeTruthy());
+      mockOfflineMode = true;
+      await view.rerender(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await act(async () => {
+        emitSocket('status', 'connected');
+        await jest.advanceTimersByTimeAsync(1500);
+      });
+      expect(view.getByText('Соединение…')).toBeTruthy();
+      mockOfflineMode = false;
+      await view.rerender(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await act(async () => { await jest.advanceTimersByTimeAsync(1500); });
+      expect(view.queryByText('Соединение…')).toBeNull();
+      expect(view.getByRole('header', { name: 'Мария Иванова' })).toBeTruthy();
+      mockedChatApi.getMessagesPage.mockClear();
+      await act(async () => { await jest.advanceTimersByTimeAsync(31_000); });
+      expect(mockedChatApi.getMessagesPage).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('catches up messages missed while the socket reconnects', async () => {
@@ -2276,16 +2326,26 @@ describe('native Chat screens', () => {
     const build = jest.spyOn(nativeFilePicker, 'buildAttachmentsFormData').mockReturnValue(new FormData());
     const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
 
+    await view.findByText('Первое сообщение');
+    await openMessageActions(view, 'Первое сообщение', 'Ответить');
+    await fireEvent.press(view.getByLabelText('Ответить'));
     await fireEvent.press(view.getByLabelText('Добавить вложение'));
     await fireEvent.press(view.getByLabelText('Файл'));
     await waitFor(() => expect(view.getByText('Выбрано файлов: 2')).toBeTruthy());
-    await fireEvent.changeText(view.getByLabelText('Подпись к вложениям'), 'Материалы');
+    expect(view.queryByLabelText('Текст сообщения')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Отменить ответ'));
+    expect(view.queryByLabelText('Отменить ответ')).toBeNull();
+    mockedChatApi.getChatUsers.mockResolvedValueOnce([{ id: 7, username: 'petrov', full_name: 'Иван Петров' }]);
+    await fireEvent.changeText(view.getByLabelText('Подпись к вложениям'), 'Материалы @Иван');
+    await fireEvent.press(await view.findByLabelText('Упомянуть Иван Петров'));
+    expect(view.getByLabelText('Подпись к вложениям').props.value).toBe('Материалы @petrov ');
     await fireEvent.press(view.getByLabelText('Отправить вложения'));
 
     await waitFor(() => expect(build).toHaveBeenCalledWith(files, expect.objectContaining({
-      body: 'Материалы',
+      body: 'Материалы @petrov ',
       clientMessageId: expect.stringMatching(/^mobile-/),
     })));
+    expect(build.mock.calls[0][1]?.replyToMessageId).toBeUndefined();
     await waitFor(() => expect(mockedChatApi.sendFileMessage).toHaveBeenCalledTimes(1));
   });
 

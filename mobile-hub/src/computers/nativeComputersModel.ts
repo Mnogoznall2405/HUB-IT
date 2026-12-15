@@ -1,3 +1,4 @@
+import { russianDateFormat } from '../utils/formatTime';
 import type { ComputerRecord, ComputerStatus } from '../api/computersApi';
 
 export const COMPUTER_STATUS_OPTIONS: Array<{ id: '' | ComputerStatus; label: string }> = [
@@ -48,7 +49,7 @@ function numericTimestamp(value: string | number): number | null {
 export function formatComputerTimestamp(value: string | number): string {
   const timestamp = numericTimestamp(value);
   if (timestamp === null) return 'Нет данных';
-  return new Intl.DateTimeFormat('ru-RU', {
+  return russianDateFormat({
     day: '2-digit',
     month: '2-digit',
     year: '2-digit',
@@ -96,4 +97,3 @@ export function computerDiskWarningCount(computer: ComputerRecord): number {
     return false;
   }).length;
 }
-

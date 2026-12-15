@@ -6,14 +6,16 @@ import type { ChatMessageEnterKind } from '../../components/chat/ChatMessageEnte
 import { useThreadRealtime } from './useThreadRealtime';
 
 const mockSocketHandlers = new Map<string, Set<(payload: unknown) => void>>();
+let mockSocketStatus = 'connected';
 const emitSocket = (event: string, payload: unknown) => {
+  if (event === 'status') mockSocketStatus = String(payload);
   mockSocketHandlers.get(event)?.forEach((handler) => handler(payload));
 };
 
 jest.mock('../../chat/chatSocket', () => ({
   shouldUseChatHttpFallback: (status: string) => ['offline', 'error', 'reconnecting'].includes(status),
   chatSocket: {
-    getStatus: () => 'connected',
+    getStatus: () => mockSocketStatus,
     on: jest.fn((event: string, handler: (payload: unknown) => void) => {
       if (!mockSocketHandlers.has(event)) mockSocketHandlers.set(event, new Set());
       mockSocketHandlers.get(event)!.add(handler);
@@ -127,6 +129,7 @@ const typingStarted = (userId: number, expiresInMs?: number, conversationId = 'c
 });
 
 beforeEach(() => {
+  mockSocketStatus = 'connected';
   mockSocketHandlers.clear();
   // These tests model a focused (topmost) thread screen.
   mockActiveConversation.id = 'conversation-1';
@@ -295,6 +298,23 @@ describe('S11: thread fallback poll', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     jest.useRealTimers();
+  });
+
+  it('keeps polling when the API recovers before the socket and stops after the gap sync', async () => {
+    jest.useFakeTimers();
+    const view = await renderHook((props: HarnessProps) => useHarness(props), {
+      initialProps: { conversationId: 'conversation-1', offlineMode: true },
+    });
+    emitSocket('status', 'reconnecting');
+    await view.rerender({ conversationId: 'conversation-1', offlineMode: false });
+    expect(view.result.current.realtime.status).toBe('reconnecting');
+    expect(syncLatestMessages).toHaveBeenCalledTimes(1);
+    syncLatestMessages.mockClear();
+    await act(async () => { jest.advanceTimersByTime(15_000); });
+    expect(syncLatestMessages).toHaveBeenCalledTimes(1);
+    await act(async () => { emitSocket('status', 'connected'); });
+    await act(async () => { jest.advanceTimersByTime(31_000); });
+    expect(syncLatestMessages).toHaveBeenCalledTimes(2);
   });
 
   it('stays quiet while connected, polls while reconnecting, pauses in background and catches up on reconnect', async () => {

@@ -11,6 +11,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.WindowInsetsController
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -36,6 +38,16 @@ class HubitDeviceHealthModule : Module() {
     AsyncFunction("getConnectivityAsync") {
       connectivitySnapshot()
     }
+
+    AsyncFunction("setDarkStatusBarIconsAsync") { darkIcons: Boolean ->
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+        appContext.currentActivity?.window?.insetsController?.setSystemBarsAppearance(
+          if (darkIcons) mask else 0, mask
+        )
+      }
+      Unit
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("getUpdateWorkAsync") { version: String, sha256: String, bytes: Double ->
       HubitUpdateWorker.inspect(requireNotNull(appContext.reactContext).applicationContext, version, sha256, bytes.toLong(), false)

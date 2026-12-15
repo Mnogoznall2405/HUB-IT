@@ -1,3 +1,4 @@
+import { russianDateFormat } from '../utils/formatTime';
 import type {
   DocflowAvailableAction,
   DocflowCommand,
@@ -16,7 +17,7 @@ export function formatDocflowDate(value: unknown): string {
   if (!raw) return '';
   const parsed = new Date(raw);
   if (Number.isNaN(parsed.getTime()) || parsed.getFullYear() <= 1901) return '';
-  return new Intl.DateTimeFormat('ru-RU', {
+  return russianDateFormat({
     day: '2-digit',
     month: 'short',
     year: 'numeric',

@@ -13,18 +13,7 @@ import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { ChatConversationRow } from './ChatConversationRow';
 import { FolderSwipeGestureContext } from './FolderSwipeHost';
 
-export const SwipeableConversationRow = memo(function SwipeableConversationRow({
-  item,
-  active,
-  onPress,
-  onLongPress,
-  onMute,
-  onArchive,
-  onRead,
-  onPin,
-  typingText,
-  draftText,
-}: {
+type RowProps = {
   item: ChatConversationSummary;
   active?: boolean;
   typingText?: string;
@@ -35,7 +24,28 @@ export const SwipeableConversationRow = memo(function SwipeableConversationRow({
   onArchive?: (item: ChatConversationSummary) => void;
   onRead?: (item: ChatConversationSummary) => void;
   onPin?: (item: ChatConversationSummary) => void;
-}) {
+};
+
+export const SwipeableConversationRow = memo(function SwipeableConversationRow(props: RowProps) {
+  const folderSwipe = useContext(FolderSwipeGestureContext);
+  if (!folderSwipe?.pageOverRows) return <RowWithActions {...props} />;
+
+  const { item, active, onPress, onLongPress, typingText, draftText } = props;
+  return (
+    <ChatConversationRow
+      item={item}
+      active={active}
+      onPress={() => onPress(item)}
+      onLongPress={onLongPress ? () => onLongPress(item) : undefined}
+      typingText={typingText}
+      draftText={draftText}
+    />
+  );
+});
+
+function RowWithActions({
+  item, active, onPress, onLongPress, onMute, onArchive, onRead, onPin, typingText, draftText,
+}: RowProps) {
   const { styles } = useChatStyles(createStyles);
   const reduceMotion = useReducedMotion();
   const offset = useRef(new Animated.Value(0)).current;
@@ -68,8 +78,6 @@ export const SwipeableConversationRow = memo(function SwipeableConversationRow({
     return action;
   }, [hasUnread]);
   const [swipeAction, setSwipeAction] = useState<InboxRowSwipeAction | null>(null);
-  // CHAT-INBOX-06: while this row hosts the current touch the folder pager must
-  // not activate; an engaged pager in `capture` mode suppresses new row swipes.
   const folderSwipe = useContext(FolderSwipeGestureContext);
   useEffect(() => () => {
     if (folderSwipe) folderSwipe.rowTouchActive.value = 0;
@@ -77,12 +85,10 @@ export const SwipeableConversationRow = memo(function SwipeableConversationRow({
 
   const panResponder = useMemo(() => PanResponder.create({
     onMoveShouldSetPanResponder: (_, gesture) => (
-      folderSwipe?.rowsSuppressed.value !== 1
-      && shouldStartInboxRowSwipe(gesture.dx, gesture.dy)
+      shouldStartInboxRowSwipe(gesture.dx, gesture.dy)
     ),
     onMoveShouldSetPanResponderCapture: (_, gesture) => (
-      folderSwipe?.rowsSuppressed.value !== 1
-      && shouldStartInboxRowSwipe(gesture.dx, gesture.dy)
+      shouldStartInboxRowSwipe(gesture.dx, gesture.dy)
     ),
     onPanResponderMove: (_, gesture) => {
       if (!reduceMotion) {
@@ -107,7 +113,7 @@ export const SwipeableConversationRow = memo(function SwipeableConversationRow({
       reset();
     },
     onPanResponderTerminationRequest: (_, gesture) => !shouldKeepHorizontalSwipe(gesture.dx, gesture.dy),
-  }), [folderSwipe, handleArchive, handleMute, handlePin, handleRead, offset, reduceMotion, reset, resolveAction]);
+  }), [handleArchive, handleMute, handlePin, handleRead, offset, reduceMotion, reset, resolveAction]);
 
   const muteOpacity = offset.interpolate({
     inputRange: [0, INBOX_ROW_SWIPE_TRIGGER_DP],
@@ -164,7 +170,7 @@ export const SwipeableConversationRow = memo(function SwipeableConversationRow({
       </Animated.View>
     </View>
   );
-});
+}
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   wrap: { position: 'relative', overflow: 'hidden' },

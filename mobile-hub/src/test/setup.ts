@@ -80,6 +80,7 @@ jest.mock('expo-router', () => {
     Stack: Object.assign(() => null, { Screen: () => null }),
     Tabs: Object.assign(() => null, { Screen: () => null }),
     useLocalSearchParams: jest.fn(() => ({})),
+    useGlobalSearchParams: jest.fn(() => ({})),
     usePathname: jest.fn(() => '/dashboard'),
     useSegments: jest.fn(() => ['(shell)', 'dashboard']),
     useFocusEffect: (callback: () => void | (() => void)) => {

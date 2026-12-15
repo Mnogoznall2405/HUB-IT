@@ -1,6 +1,7 @@
 import { NativeModal as Modal } from '../ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import {
   ActivityIndicator,
@@ -26,6 +27,7 @@ export function NativeDatabaseQrScannerModal({
   overlay,
   cameraRef,
   cameraPaused = false,
+  photoMode = false,
   fitPhotoFrame = false,
 }: {
   visible: boolean;
@@ -38,10 +40,14 @@ export function NativeDatabaseQrScannerModal({
   cameraRef?: Ref<CameraView>;
   // Камера отпущена, пока поверх открыта системная камера телефона.
   cameraPaused?: boolean;
+  photoMode?: boolean;
   // Видоискатель 3:4 целиком, как итоговый снимок: без обрезки по краям экрана.
   fitPhotoFrame?: boolean;
 }) {
   const [permission, requestPermission] = useCameraPermissions();
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const frameWidth = Math.min(viewport.width, viewport.height * 3 / 4);
+  const finderSize = Math.min(300, viewport.width * 0.66, viewport.height * 0.66);
   const [scanned, setScanned] = useState(false);
   const [error, setError] = useState('');
   // Фонарик камеры сканера: в тёмных серверных QR и техника иначе не видны.
@@ -96,7 +102,7 @@ export function NativeDatabaseQrScannerModal({
       onRequestClose={onClose}
       accessibilityViewIsModal
     >
-      <View testID="native-qr-scanner-modal" style={[styles.root, { backgroundColor: '#05090d' }]}>
+      <SafeAreaView testID="native-qr-scanner-modal" style={[styles.root, { backgroundColor: '#05090d' }]}>
         <View style={styles.header}>
           <Pressable
             accessibilityRole="button"
@@ -106,7 +112,9 @@ export function NativeDatabaseQrScannerModal({
           >
             <MaterialCommunityIcons name="close" size={25} color="#fff" />
           </Pressable>
-          <Text accessibilityRole="header" style={styles.title}>Сканировать инвентарный QR</Text>
+          <Text accessibilityRole="header" style={styles.title}>
+            {photoMode ? 'Быстрые фото' : 'Сканировать инвентарный QR'}
+          </Text>
           {permission?.granted && !cameraPaused ? (
             <Pressable
               testID="native-database-qr-torch"
@@ -123,15 +131,25 @@ export function NativeDatabaseQrScannerModal({
           )}
         </View>
 
+        {permission?.granted && photoMode && error ? (
+          <View style={[styles.photoError, { backgroundColor: tokens.panelSolid }]}>
+            <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text>
+          </View>
+        ) : null}
         {!permission ? (
           <View style={styles.center}>
             <ActivityIndicator color="#fff" />
             <Text style={styles.help}>Проверяем доступ к камере…</Text>
           </View>
         ) : permission.granted ? (
-          <View style={styles.cameraWrap}>
+          <View
+            style={styles.cameraWrap}
+            onLayout={photoMode ? ({ nativeEvent: { layout } }) => {
+              setViewport({ width: layout.width, height: layout.height });
+            } : undefined}
+          >
             {cameraPaused ? null : (
-              <View style={fitPhotoFrame ? styles.photoFrame : StyleSheet.absoluteFill}>
+              <View style={fitPhotoFrame ? [styles.photoFrame, frameWidth > 0 && { width: frameWidth }] : StyleSheet.absoluteFill}>
                 <CameraView
                   ref={cameraRef}
                   testID="native-database-qr-camera"
@@ -145,10 +163,10 @@ export function NativeDatabaseQrScannerModal({
               </View>
             )}
             <View pointerEvents="none" style={styles.overlay}>
-              <View style={styles.finder} />
-              <Text style={styles.help}>Наведите камеру на QR-код инвентарной карточки</Text>
+              <View style={[styles.finder, photoMode && { width: finderSize }]} />
+              {!photoMode ? <Text style={styles.help}>Наведите камеру на QR-код инвентарной карточки</Text> : null}
             </View>
-            {error ? (
+            {error && !photoMode ? (
               <View style={[styles.errorCard, continuous ? styles.errorCardTop : null, { backgroundColor: tokens.panelSolid }]}>
                 <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text>
                 {continuous ? null : (
@@ -164,7 +182,7 @@ export function NativeDatabaseQrScannerModal({
                 )}
               </View>
             ) : null}
-            {overlay ? <View pointerEvents="box-none" style={styles.overlayDock}>{overlay}</View> : null}
+            {!photoMode && overlay ? <View pointerEvents="box-none" style={styles.overlayDock}>{overlay}</View> : null}
           </View>
         ) : (
           <View style={styles.center}>
@@ -184,10 +202,11 @@ export function NativeDatabaseQrScannerModal({
             </Pressable>
           </View>
         )}
+        {permission?.granted && photoMode ? overlay : null}
         {/* Ш5-7: тосты рендерятся внутри нативной Modal — иначе на Android их
             перекрывает окно сканера («Уже в списке», «Нет связи…» и т.д.). */}
         <NativeToastHost />
-      </View>
+      </SafeAreaView>
     </Modal>
   );
 }
@@ -199,7 +218,8 @@ const styles = StyleSheet.create({
   title: { flex: 1, color: '#fff', textAlign: 'center', fontSize: 16, fontWeight: '900' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 15 },
   cameraWrap: { flex: 1, overflow: 'hidden', justifyContent: 'center' },
-  photoFrame: { width: '100%', aspectRatio: 3 / 4, overflow: 'hidden' },
+  photoFrame: { alignSelf: 'center', width: '100%', aspectRatio: 3 / 4, overflow: 'hidden' },
+  photoError: { marginHorizontal: 12, marginBottom: 6, borderRadius: 12, padding: 10 },
   overlay: { position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 28 },
   finder: { width: '78%', maxWidth: 320, aspectRatio: 1, borderWidth: 3, borderRadius: 24, borderColor: '#fff', backgroundColor: 'transparent' },
   help: { marginTop: 16, color: '#fff', textAlign: 'center', fontSize: 14, lineHeight: 21, fontWeight: '700' },

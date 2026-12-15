@@ -196,18 +196,20 @@ describe('row ↔ folder pager coordination (CHAT-INBOX-06)', () => {
     expect(onEngage).toHaveBeenLastCalledWith(false);
   });
 
-  it('suppresses row responders only while a captured swipe is engaged', async () => {
+  it('captures a horizontal drag over a row before it can trigger an action', async () => {
     const onSwipe = jest.fn();
-    await render(<FolderSwipeHost capture onSwipeFolder={onSwipe}><Probe /></FolderSwipeHost>);
+    const view = await render(<FolderSwipeHost capture onSwipeFolder={onSwipe}><Probe /></FolderSwipeHost>);
+    expect(sync!.pageOverRows).toBe(true);
+    sync!.rowTouchActive.value = 1;
     const mgr = manager();
     await act(async () => {
       handlers().onTouchesDown?.(touch(10, 10) as never, mgr as never);
       handlers().onTouchesMove?.(touch(60, 13) as never, mgr as never);
     });
     expect(mgr.activate).toHaveBeenCalled();
-    expect(sync!.rowsSuppressed.value).toBe(1);
     await act(async () => { handlers().onFinalize?.(); });
-    expect(sync!.rowsSuppressed.value).toBe(0);
+    await view.rerender(<FolderSwipeHost capture enabled={false} onSwipeFolder={onSwipe}><Probe /></FolderSwipeHost>);
+    expect(sync!.pageOverRows).toBe(false);
   });
 
   it('does not suppress rows when capture is off', async () => {
@@ -219,7 +221,7 @@ describe('row ↔ folder pager coordination (CHAT-INBOX-06)', () => {
       handlers().onTouchesMove?.(touch(60, 13) as never, mgr as never);
     });
     expect(mgr.activate).toHaveBeenCalled();
-    expect(sync!.rowsSuppressed.value).toBe(0);
+    expect(sync!.pageOverRows).toBe(false);
   });
 });
 

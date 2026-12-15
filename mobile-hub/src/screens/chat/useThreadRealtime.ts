@@ -127,6 +127,11 @@ export function useThreadRealtime({
       if (connectedOnceRef.current) void syncLatestMessages();
       else connectedOnceRef.current = true;
     });
+    // The socket can reconnect while this room is offline and unsubscribed.
+    // connect() is a no-op for an open socket. loadInitial already fills the gap.
+    const currentStatus = chatSocket.getStatus();
+    setStatus(currentStatus);
+    if (currentStatus === 'connected') connectedOnceRef.current = true;
     const applyCreated = (envelope: unknown) => {
       const message = messageFromEnvelope(envelope);
       if (!message || message.conversation_id !== conversationId) return;
@@ -309,6 +314,8 @@ export function useThreadRealtime({
   const appActive = useChatAppActive();
   useFocusEffect(useCallback(() => {
     if (offlineMode || !appActive || !shouldUseChatHttpFallback(status)) return undefined;
+    // On the first online render, status may still contain the previous 'offline'.
+    if (chatSocket.getStatus() !== status) return undefined;
     const syncIfActive = () => {
       if (getActiveNativeChatConversationId() === conversationId) void syncLatestMessages();
     };

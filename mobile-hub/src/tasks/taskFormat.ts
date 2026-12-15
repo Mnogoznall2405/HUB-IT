@@ -1,3 +1,4 @@
+import { russianDateFormat } from '../utils/formatTime';
 import type { HubTask, TaskAttachment } from '../api/taskApi';
 
 export const TASK_STATUS_OPTIONS = [
@@ -31,7 +32,7 @@ export function formatTaskDate(value: unknown): string {
   if (!text) return 'Без срока';
   const parsed = new Date(text);
   if (Number.isNaN(parsed.getTime())) return text;
-  return new Intl.DateTimeFormat('ru-RU', {
+  return russianDateFormat({
     day: '2-digit',
     month: 'short',
     year: parsed.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',

@@ -1,3 +1,4 @@
+import { russianDateFormat } from '../../utils/formatTime';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -360,7 +361,7 @@ const styles = StyleSheet.create({
 function mailReaderDateLabel(value: unknown): string {
   const date = new Date(String(value || ''));
   if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('ru-RU', {
+  return russianDateFormat({
     day: '2-digit',
     month: 'short',
     year: 'numeric',

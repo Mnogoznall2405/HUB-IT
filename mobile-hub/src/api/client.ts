@@ -19,6 +19,12 @@ type RetryConfig = InternalAxiosRequestConfig & {
 const AUTH_REFRESH_TIMEOUT_MS = 30_000;
 const MAIL_EXCHANGE_TIMEOUT_MS = 120_000;
 const ACCESS_TOKEN_REFRESH_SKEW_MS = 60_000;
+const transportFailureListeners = new Set<() => void>();
+
+export function subscribeApiTransportFailure(listener: () => void) {
+  transportFailureListeners.add(listener);
+  return () => { transportFailureListeners.delete(listener); };
+}
 
 const apiClient = axios.create({
   baseURL: API_V1_BASE,
@@ -361,6 +367,14 @@ apiClient.interceptors.response.use(
   },
   async (error: AxiosError) => {
     const config = error.config as RetryConfig | undefined;
+    // A single failed endpoint only requests a reachability check. Never
+    // feed the probe itself, cancelled requests or stale sessions back into it.
+    if (config && !config.signal?.aborted && !config.url?.startsWith('/auth/')
+      && config._hubitSessionGeneration === tokenStore.getSessionGeneration()
+      && ((!error.response && ['ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT'].includes(error.code || ''))
+        || [502, 503, 504].includes(error.response?.status || 0))) {
+      transportFailureListeners.forEach(listener => listener());
+    }
     if (!config || config._retry || error.response?.status !== 401) {
       return Promise.reject(error);
     }

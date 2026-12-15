@@ -18,8 +18,13 @@ import { filterShareTargets } from './ShareChatPicker';
 
 let mockUserId = 7;
 let mockShareGeneration = 0;
+let mockRoute = { path: '', shareId: '', mailboxId: '' };
 
-jest.mock('expo-router', () => ({ router: { push: jest.fn() } }));
+jest.mock('expo-router', () => ({
+  router: { push: jest.fn() },
+  usePathname: () => mockRoute.path,
+  useGlobalSearchParams: () => mockRoute,
+}));
 jest.mock('../auth/AuthContext', () => ({
   useAuth: () => ({ user: { id: mockUserId }, hasPermission: () => true }),
 }));
@@ -72,6 +77,13 @@ beforeEach(() => {
   jest.spyOn(jest.requireMock('expo-crypto'), 'randomUUID').mockImplementation(() => `share-test-uuid-${++uuidSequence}`);
   mockUserId = 7;
   mockShareGeneration = 0;
+  mockRoute = { path: '/chat', shareId: '', mailboxId: '' };
+  jest.mocked(router.push).mockImplementation((href) => {
+    if (typeof href !== 'string' && href.pathname === '/(shell)/mail/compose') {
+      const { shareId, mailboxId } = href.params as { shareId: string; mailboxId: string };
+      mockRoute = { path: '/mail/compose', shareId, mailboxId };
+    }
+  });
   jest.mocked(getPendingIncomingTextShare).mockResolvedValue(fileShare);
   jest.mocked(listMailboxes).mockResolvedValue([
     { id: 'box-1', label: 'Рабочая', is_primary: true, is_active: true },
@@ -107,7 +119,7 @@ describe('incoming file share', () => {
     await fireEvent.press(await view.findByTestId('share-chat-c2'));
     await waitFor(() => expect(router.push).toHaveBeenCalledWith({
       pathname: '/(shell)/chat/[conversationId]',
-      params: { conversationId: 'c2' },
+      params: { conversationId: 'c2', shareId: fileShare.id },
     }));
     expect(queueIncomingShare).toHaveBeenCalledWith(fileShare, 'chat', { copiedFiles: copied, conversationId: 'c2' });
   });
@@ -146,6 +158,31 @@ describe('incoming file share', () => {
     await fireEvent.press(await view.findByText('Создать письмо'));
     await waitFor(() => expect(router.push).toHaveBeenCalledTimes(2));
     expect(copyIncomingShareFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a staged share when push returns on the wrong draft and retries without another copy', async () => {
+    jest.useFakeTimers();
+    try {
+      mockRoute = { path: '/mail/compose', shareId: 'older-share', mailboxId: 'box-1' };
+      jest.mocked(router.push).mockImplementationOnce(() => undefined);
+      jest.mocked(copyIncomingShareFiles).mockResolvedValue([
+        realCopiedFile('retry.jpg', 'image/jpeg'), realCopiedFile('retry.pdf', 'application/pdf'),
+      ]);
+      const view = await render(<IncomingShareGate />);
+      await fireEvent.press(await view.findByText('Создать письмо'));
+      expect(await view.findByText('Открываем письмо…')).toBeTruthy();
+      await act(async () => { jest.advanceTimersByTime(6000); });
+      expect(view.getByText(/Редактор не открылся/)).toBeTruthy();
+      expect(discardIncomingShare).not.toHaveBeenCalled();
+
+      await fireEvent.press(view.getByText('Создать письмо'));
+      await waitFor(() => expect(discardIncomingShare).toHaveBeenCalledWith(fileShare));
+      expect(router.push).toHaveBeenCalledTimes(2);
+      expect(copyIncomingShareFiles).toHaveBeenCalledTimes(1);
+      expect(listMailboxes).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('keeps the selector visible and explains when an attachment breaks the mail limits', async () => {

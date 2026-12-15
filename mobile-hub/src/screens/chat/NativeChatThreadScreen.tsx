@@ -138,6 +138,7 @@ import {
 } from '../../chat/chatAttachmentTransfers';
 import { chatSocket, shouldUseChatHttpFallback, type ChatSocketStatus } from '../../chat/chatSocket';
 import { NativeChatComposerDock } from '../../components/chat/NativeChatComposerDock';
+import { ChatComposerContext } from '../../components/chat/ChatComposerContext';
 import {
   ChatMessageEnterMotion,
   chatMessageMotionKey,
@@ -242,9 +243,11 @@ function ChatEmptyState({ message }: { message: string }) {
 export function NativeChatThreadScreen({
   conversationId,
   messageId,
+  shareId,
 }: {
   conversationId: string;
   messageId?: string;
+  shareId?: string;
 }) {
   useRenderTiming('thread');
   const chatTokens = useChatTokens();
@@ -761,17 +764,15 @@ export function NativeChatThreadScreen({
     attachmentDraftClientMessageIdRef,
   } = send;
 
-  // Files/text shared into this very chat from another app (Android share sheet): applied
-  // once, after the composer draft is restored so it cannot overwrite them.
-  const sharedAppliedRef = useRef(false);
-  useEffect(() => {
-    if (sharedAppliedRef.current || !draftHydrated) return;
-    sharedAppliedRef.current = true;
-    const share = consumeIncomingShare('chat', conversationId);
+  // Consumption is destructive. The local draft can load before conversation
+  // permissions, while openSharedFiles still rejects this send scope.
+  useFocusEffect(useCallback(() => {
+    if (!shareId || !draftHydrated || !isCurrentSendScope()) return;
+    const share = consumeIncomingShare('chat', conversationId, shareId);
     if (!share) return;
     if (share.text.trim() && !text.trim()) setText(share.text);
     if (share.copiedFiles?.length) openSharedFiles(share.copiedFiles);
-  }, [conversationId, draftHydrated, openSharedFiles, setText, text]);
+  }, [conversationId, shareId, draftHydrated, isCurrentSendScope, openSharedFiles, setText, text]));
 
 
   const searchState = useThreadSearch({
@@ -1050,6 +1051,17 @@ export function NativeChatThreadScreen({
   const aiStatusLine = aiRunStatus
     ? (aiRunStatus.statusText || (aiRunStatus.botTitle ? `${aiRunStatus.botTitle}…` : ''))
     : '';
+  const replyLabel = composerMode?.type === 'reply'
+    ? `Ответ: ${composerMode.message.sender?.full_name || composerMode.message.sender?.username || 'сообщение'}`
+    : undefined;
+  const openComposerSource = composerMode ? () => { void focusMessageById(composerMode.message.id); } : undefined;
+  const mentionSuggestions = canCompose && mentionQuery !== null && composerMode?.type !== 'edit' ? (
+    <ChatMentionSuggestions
+      users={mentionAllCandidate ? [mentionAllCandidate, ...chatUsers] : chatUsers}
+      query={mentionQuery}
+      onSelect={(selectedUser) => setText((current) => replaceTrailingMention(current, selectedUser.username))}
+    />
+  ) : null;
   const headerSubtitle = typingLine
     || aiStatusLine
     || (conversation?.kind === 'group'
@@ -1269,23 +1281,15 @@ export function NativeChatThreadScreen({
               style={styles.draftRetry}
             ><Text style={styles.draftError}>Повторить сохранение</Text></Pressable> : null}
           </View> : null}
-          {mentionQuery !== null && composerMode?.type !== 'edit' ? (
-            <ChatMentionSuggestions
-              users={mentionAllCandidate ? [mentionAllCandidate, ...chatUsers] : chatUsers}
-              query={mentionQuery}
-              onSelect={(selectedUser) => setText((current) => replaceTrailingMention(current, selectedUser.username))}
-            />
-          ) : null}
-          <NativeChatComposerDock
+          {attachmentDraftFiles.length === 0 ? mentionSuggestions : null}
+          {attachmentDraftFiles.length === 0 ? <NativeChatComposerDock
             onLayout={() => requestBottomAnchor('composer-layout')}
             value={text}
             onChangeText={handleComposerText}
             onSend={sendMessage}
             mode={composerMode?.type}
-            onOpenContext={composerMode ? () => { void focusMessageById(composerMode.message.id); } : undefined}
-            contextLabel={composerMode?.type === 'reply'
-              ? `Ответ: ${composerMode.message.sender?.full_name || composerMode.message.sender?.username || 'сообщение'}`
-              : undefined}
+            onOpenContext={openComposerSource}
+            contextLabel={replyLabel}
             contextPreview={composerMode?.message.body_text || undefined}
             onCancelMode={cancelComposerMode}
             busy={composerBusy}
@@ -1319,7 +1323,7 @@ export function NativeChatThreadScreen({
             onSendVoiceFile={sendPickedFile}
             onRecordingChange={handleVoiceRecordingChange}
             cancelVoiceRef={cancelVoiceRef}
-          />
+          /> : null}
           </>
         ) : (
           <View style={styles.readOnly} accessibilityLiveRegion="polite">
@@ -1334,6 +1338,17 @@ export function NativeChatThreadScreen({
         )}
         </KeyboardStickyView>
         <ChatThreadOverlays
+          attachmentMentions={mentionSuggestions}
+          attachmentContext={canCompose && composerMode ? (
+            <ChatComposerContext
+              mode={composerMode.type}
+              label={replyLabel}
+              preview={composerMode.message.body_text || undefined}
+              onOpen={openComposerSource}
+              onCancel={cancelComposerMode}
+              busy={composerBusy}
+            />
+          ) : null}
           conversationId={conversationId}
           conversation={conversation}
           title={title}

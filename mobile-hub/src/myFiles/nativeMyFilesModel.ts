@@ -1,3 +1,4 @@
+import { russianDateFormat } from '../utils/formatTime';
 import type { MyFileRecord } from '../api/myFilesApi';
 import { API_V1_BASE } from '../api/config';
 
@@ -46,7 +47,7 @@ export function formatMyFileDate(value: unknown): string {
   if (!text) return '—';
   const parsed = new Date(text);
   if (Number.isNaN(parsed.getTime())) return text;
-  return new Intl.DateTimeFormat('ru-RU', {
+  return russianDateFormat({
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',

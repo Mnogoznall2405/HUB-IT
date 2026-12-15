@@ -5,6 +5,13 @@ import {
   resolveNativeMailAttachmentMimeType,
 } from './nativeMailAttachmentVisual';
 
+it('falls back to metadata or a generic icon for extensions inherited from Object', () => {
+  const file = { name: 'report.constructor' };
+  expect(getNativeMailAttachmentVisual(file).icon).toBe('file-outline');
+  expect(resolveNativeMailAttachmentMimeType(file)).toBe('application/octet-stream');
+  expect(getNativeMailAttachmentKind({ ...file, content_type: 'application/pdf' })).toBe('pdf');
+});
+
 it('maps common mail files to distinct semantic icons', () => {
   expect(getNativeMailAttachmentVisual({ name: 'contract.pdf' }).icon).toBe('file-pdf-box');
   expect(getNativeMailAttachmentVisual({ name: 'plan.docx' }).icon).toBe('file-word-outline');

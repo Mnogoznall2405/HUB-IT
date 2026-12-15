@@ -1,3 +1,4 @@
+import { russianDateFormat } from '../../utils/formatTime';
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
 import { NativeAppliedChip, NativeFilterChip, NativeSegmentedControl, NativeSheetHeader } from '../../components/ui/NativeFilterControls';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
@@ -244,6 +245,7 @@ export function NativeTasksInboxScreen() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const requestRef = useRef(0);
+  const pagePending = useRef(false);
   const loadedScopeRef = useRef('');
   const debouncedQuery = useDebouncedValue(query);
 
@@ -254,6 +256,10 @@ export function NativeTasksInboxScreen() {
   const additionalViews = availableViews.filter((option) => !['assignee', 'creator'].includes(option.value));
 
   const loadPage = useCallback(async ({ reset, refresh = false, silent = false }: { reset: boolean; refresh?: boolean; silent?: boolean }) => {
+    // FlatList can fire onEndReached twice before React commits loadingMore.
+    // Pagination must never supersede a refresh or append during an outage.
+    if (!reset && (offlineMode || pagePending.current)) return;
+    pagePending.current = true;
     const requestId = ++requestRef.current;
     if (!silent) {
       if (refresh) setRefreshing(true);
@@ -307,6 +313,7 @@ export function NativeTasksInboxScreen() {
     }
     if (offlineMode) {
       if (requestId === requestRef.current) {
+        pagePending.current = false;
         if (!cached) setError('Нет подключения и сохранённых задач.');
         setLoading(false);
         setRefreshing(false);
@@ -318,6 +325,7 @@ export function NativeTasksInboxScreen() {
       const refreshCount = reset && silent ? Math.max(PAGE_SIZE, items.length) : PAGE_SIZE;
       let page = await getTasksPage(request);
       while (reset && silent && page.items.length < refreshCount && page.items.length < page.total) {
+        if (requestId !== requestRef.current) return;
         const next = await getTasksPage({ ...request, offset: page.items.length, limit: Math.min(500, refreshCount - page.items.length) });
         if (!next.items.length) break;
         page = { ...next, items: [...page.items, ...next.items] };
@@ -346,6 +354,7 @@ export function NativeTasksInboxScreen() {
       if (reset && !cached) setItems([]);
     } finally {
       if (requestId === requestRef.current) {
+        pagePending.current = false;
         setLoading(false);
         setRefreshing(false);
         setLoadingMore(false);
@@ -417,9 +426,9 @@ export function NativeTasksInboxScreen() {
   const departmentLabel = departmentOptions.find((option) => option.value === filters.departmentId)?.label || filters.departmentId;
   const controllerLabel = controllerOptions.find((option) => option.value === String(filters.controllerUserId))?.label || String(filters.controllerUserId || '');
   const assigneeLabel = assigneeOptions.find((option) => option.value === String(filters.assigneeUserId))?.label || String(filters.assigneeUserId || '');
-  const taskListSections = useMemo(() => buildNativeTaskListSections(items), [items]);
   const taskFeedRows = useMemo<TaskFeedRow[]>(() => {
-    if (!items.length) return [];
+    if (pageMode !== 'list' || !items.length) return [];
+    const taskListSections = buildNativeTaskListSections(items);
     const rows: TaskFeedRow[] = [{
       key: 'section-active',
       kind: 'section',
@@ -444,7 +453,7 @@ export function NativeTasksInboxScreen() {
       }));
     }
     return rows;
-  }, [completedTasksOpen, items.length, taskListSections]);
+  }, [completedTasksOpen, items, pageMode]);
 
   const boardRows = useMemo<TaskBoardRow[]>(() => {
     if (pageMode !== 'board') return [];
@@ -484,10 +493,11 @@ export function NativeTasksInboxScreen() {
   const selectedDayTasks = selectedDayKey === 'no-due'
     ? calendar?.noDueItems || []
     : calendar?.days.find((day) => day.dateKey === selectedDayKey)?.items || [];
-  const calendarMonthTitle = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' }).format(calendarMonth);
+  const calendarMonthTitle = calendar && russianDateFormat({ month: 'long', year: 'numeric' }).format(calendarMonth);
+  const dayFormat = calendar && russianDateFormat({ day: 'numeric', month: 'long' });
   const calendarAgendaTitle = selectedDayKey === 'no-due'
-    ? `Задачи без срока · ${taskCountLabel(selectedDayTasks.length)}`
-    : `${new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' }).format(new Date(`${selectedDayKey}T12:00:00`))} · ${taskCountLabel(selectedDayTasks.length)}`;
+    ? 'Задачи без срока'
+    : dayFormat?.format(new Date(`${selectedDayKey}T12:00:00`));
 
   const shiftCalendarMonth = (delta: number) => {
     const next = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + delta, 1);
@@ -684,7 +694,7 @@ export function NativeTasksInboxScreen() {
       <View style={styles.ganttHeaderMeta}>
         <Text accessibilityRole="header" style={[styles.ganttTitle, { color: tokens.textPrimary }]}>Гант</Text>
         <Text style={[styles.ganttRange, { color: tokens.textSecondary }]}>
-          {`${new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' }).format(gantt.rangeStart)} — ${new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' }).format(gantt.rangeEnd)}`}
+          {`${russianDateFormat({ day: 'numeric', month: 'short', year: 'numeric' }).format(gantt.rangeStart)} — ${russianDateFormat({ day: 'numeric', month: 'short', year: 'numeric' }).format(gantt.rangeEnd)}`}
         </Text>
       </View>
       <View style={[styles.ganttNoDueChip, { backgroundColor: tokens.panelInset }]}>
@@ -762,7 +772,7 @@ export function NativeTasksInboxScreen() {
                 key={day.dateKey}
                 testID={`native-task-calendar-day-${day.dateKey}`}
                 accessibilityRole="button"
-                accessibilityLabel={`${new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' }).format(day.date)}${day.isToday ? ', сегодня' : ''}. Задач: ${day.items.length}`}
+                accessibilityLabel={`${dayFormat?.format(day.date)}${day.isToday ? ', сегодня' : ''}. Задач: ${day.items.length}`}
                 accessibilityState={{ selected }}
                 onPress={() => setSelectedDayKey(day.dateKey)}
                 style={({ pressed }) => [
@@ -808,7 +818,9 @@ export function NativeTasksInboxScreen() {
           {`Без срока (${calendar?.noDueItems.length || 0})`}
         </Text>
       </Pressable>
-      <Text accessibilityRole="header" style={[styles.calendarAgendaTitle, { color: tokens.textPrimary }]}>{calendarAgendaTitle}</Text>
+      <Text accessibilityRole="header" style={[styles.calendarAgendaTitle, { color: tokens.textPrimary }]}>
+        {`${calendarAgendaTitle} · ${taskCountLabel(selectedDayTasks.length)}`}
+      </Text>
     </View>
   ) : null;
 

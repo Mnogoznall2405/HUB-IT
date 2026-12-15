@@ -1218,6 +1218,25 @@ describe('Native Tasks screens', () => {
     await waitFor(() => expect(view.getByTestId('native-tasks-list')).toBeTruthy());
   });
 
+  it('keeps the latest refresh when the end of the task list fires twice during loading', async () => {
+    const page = { items: [listTask], total: 2, offset: 0, limit: 40 };
+    const getPage = taskApi.getTasksPage as jest.Mock;
+    getPage.mockResolvedValueOnce(page);
+    const view = await render(<NativeTasksInboxScreen />);
+    await view.findByText(listTask.title);
+    let finish!: (value: typeof page) => void;
+    getPage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const list = view.getByTestId('native-tasks-list');
+    await act(async () => {
+      list.props.onRefresh();
+      list.props.onEndReached();
+      list.props.onEndReached();
+    });
+    expect(getPage).toHaveBeenCalledTimes(2);
+    await act(async () => { finish({ ...page, items: [{ ...listTask, title: 'Обновлённая задача' }] }); });
+    expect(view.getByText('Обновлённая задача')).toBeTruthy();
+  });
+
   it('warns about a partial board page and loads the next page only on demand', async () => {
     mockedUseLocalSearchParams.mockReturnValue({ taskMode: 'board' });
     (taskApi.getTasksPage as jest.Mock)

@@ -120,14 +120,15 @@ export function queueIncomingShare(
   };
 }
 
-/** Takes the queued share for a destination exactly once. A chat share is addressed to
- * one conversation: other threads must not consume it. */
+/** A chat share belongs to one navigation. Reopening the same thread normally
+ * after backing out during loading must not import the abandoned files. */
 export function consumeIncomingShare(
   target: IncomingShareTarget,
   conversationId?: string,
+  shareId?: string,
 ): QueuedIncomingShare | null {
   if (queuedNativeShare?.target !== target) return null;
-  if (target === 'chat' && queuedNativeShare.conversationId !== conversationId) return null;
+  if (target === 'chat' && (queuedNativeShare.conversationId !== conversationId || queuedNativeShare.id !== shareId)) return null;
   const share = queuedNativeShare;
   queuedNativeShare = null;
   return share;

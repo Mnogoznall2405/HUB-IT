@@ -19,7 +19,8 @@ import {
 
 it('formats sender, timestamps and attachment sizes for compact native rows', () => {
   expect(mailPreviewSender({ id: 'm1', sender_person: { name: 'Иван', email: 'i@example.com' } })).toBe('Иван');
-  expect(mailDateLabel('2026-08-24T11:15:00+05:00', new Date('2026-08-24T12:00:00+05:00'))).toMatch(/11:15/);
+  const message = new Date(2026, 7, 24, 11, 15);
+  expect(mailDateLabel(message.toISOString(), new Date(2026, 7, 24, 12))).toMatch(/11:15/);
   expect(mailByteLabel(1_572_864)).toBe('1.5 МБ');
 });
 

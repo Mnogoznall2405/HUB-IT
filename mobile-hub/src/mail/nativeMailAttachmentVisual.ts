@@ -131,7 +131,7 @@ export function resolveNativeMailAttachmentMimeType(
   downloadedMimeType?: string | null,
 ): string {
   const inferred = MIME_BY_EXTENSION[extension(attachment.name)];
-  if (inferred) return inferred;
+  if (typeof inferred === 'string') return inferred;
   return normalizeMimeType(attachment.content_type)
     || normalizeMimeType(downloadedMimeType)
     || 'application/octet-stream';
@@ -141,7 +141,7 @@ export function getNativeMailAttachmentKind(attachment: MailAttachment): NativeM
   const contentType = String(attachment.content_type || '').split(';', 1)[0].trim().toLowerCase();
   const fileExtension = extension(attachment.name);
   const extensionKind = EXTENSION_KINDS[fileExtension];
-  if (extensionKind) return extensionKind;
+  if (typeof extensionKind === 'string') return extensionKind;
   if (contentType === 'application/pdf') return 'pdf';
   if (contentType.includes('word') || contentType.includes('wordprocessingml')) return 'word';
   if (contentType.includes('excel') || contentType.includes('spreadsheetml') || contentType.includes('csv')) return 'excel';

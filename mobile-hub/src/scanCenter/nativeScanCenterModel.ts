@@ -1,3 +1,4 @@
+import { russianDateFormat } from '../utils/formatTime';
 import type { ScanCenterSection, ScanDashboard } from '../api/scanCenterApi';
 
 export const SCAN_CENTER_SECTIONS: Array<{
@@ -27,7 +28,7 @@ export function formatScanDate(value: string | number | null | undefined): strin
     ? new Date(numeric < 10_000_000_000 ? numeric * 1_000 : numeric)
     : new Date(String(value));
   if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat('ru-RU', {
+  return russianDateFormat({
     day: '2-digit',
     month: '2-digit',
     hour: '2-digit',

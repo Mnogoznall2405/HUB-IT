@@ -1,3 +1,4 @@
+import { russianDateFormat } from '../utils/formatTime';
 import type { HubNotificationItem, MailNotificationItem } from '../api/notificationApi';
 import { readNativeChatInboxSnapshot } from '../chat/nativeChatInboxSnapshot';
 
@@ -155,7 +156,7 @@ export function notificationSectionTitle(value: string, now = new Date()): strin
   const days = Math.round((today.getTime() - target.getTime()) / 86_400_000);
   if (days === 0) return 'Сегодня';
   if (days === 1) return 'Вчера';
-  return new Intl.DateTimeFormat('ru-RU', {
+  return russianDateFormat({
     day: 'numeric',
     month: 'long',
     year: target.getFullYear() === today.getFullYear() ? undefined : 'numeric',
@@ -180,5 +181,5 @@ export function groupNotificationCenterItems(
 export function notificationTimeLabel(value: string): string {
   const parsed = new Date(value);
   if (!Number.isFinite(parsed.getTime())) return '';
-  return new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' }).format(parsed);
+  return russianDateFormat({ hour: '2-digit', minute: '2-digit' }).format(parsed);
 }

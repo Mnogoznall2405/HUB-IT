@@ -70,10 +70,12 @@ describe('file shares (photos and documents from other apps)', () => {
       conversationId: 'chat-7',
       copiedFiles: [{ uri: 'file:///cache/a.jpg', name: 'a.jpg', mimeType: 'image/jpeg', size: 10, source: 'gallery' }],
     });
-    expect(consumeIncomingShare('chat', 'chat-8')).toBeNull();
-    expect(consumeIncomingShare('mail')).toBeNull();
-    expect(consumeIncomingShare('chat', 'chat-7')?.copiedFiles).toHaveLength(1);
+    expect(consumeIncomingShare('chat', 'chat-8', fileShare.id)).toBeNull();
     expect(consumeIncomingShare('chat', 'chat-7')).toBeNull();
+    expect(consumeIncomingShare('chat', 'chat-7', 'previous-share')).toBeNull();
+    expect(consumeIncomingShare('mail')).toBeNull();
+    expect(consumeIncomingShare('chat', 'chat-7', fileShare.id)?.copiedFiles).toHaveLength(1);
+    expect(consumeIncomingShare('chat', 'chat-7', fileShare.id)).toBeNull();
   });
 
   describe('copying into the app cache', () => {

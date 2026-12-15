@@ -5,6 +5,7 @@ import {
   isDefinitiveAuthRejection,
   isNetworkRestrictedRejection,
   isUserDeactivatedRejection,
+  subscribeApiTransportFailure,
   warmApiConnection,
 } from '../api/client';
 import type { HubUser, LoginResponse, TwoFactorSetupResponse } from '../api/types';
@@ -83,6 +84,9 @@ const SESSION_RESTORE_RETRY_DELAY_MS = 400;
 const SESSION_RESTORE_TIMEOUT_MS = 5_000;
 const SESSION_RESTORE_ATTEMPT_TIMEOUT_MS = 4_000;
 const SESSION_RECOVERY_ATTEMPT_TIMEOUT_MS = 5_000;
+const FOREGROUND_CHECK_INTERVAL_MS = 60_000;
+const API_OUTAGE_FAST_RETRY_WINDOW_MS = 120_000;
+const API_OUTAGE_RETRY_CAP_MS = 10_000;
 
 function isTransportFailure(error: unknown): boolean {
   if (!error || typeof error !== 'object') return true;
@@ -157,11 +161,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [sessionOfflineMode, setSessionOfflineMode] = useState(false);
   const [connectivityOffline, setConnectivityOffline] = useState(false);
   const [sessionNetworkRestricted, setSessionNetworkRestricted] = useState(false);
-  const [connectivityKnownOnline, setConnectivityKnownOnline] = useState(false);
+  const connectivityKnownOnline = useRef(false);
   const [vpnActive, setVpnActive] = useState(false);
   const [offlineCacheKey, setOfflineCacheKey] = useState<string | null>(null);
   const [appLockPendingUnlock, setAppLockPendingUnlock] = useState(false);
   const lastApiSuccessAtRef = useRef(0);
+  const foreground = useRef(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const [serverCheck, setServerCheck] = useState<ServerCheck | null>(null);
   const offlineMode = sessionOfflineMode || connectivityOffline;
   const userId = user ? Number(user.id) : null;
@@ -173,10 +178,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const markApiOnline = useCallback(() => {
     setSessionRestoreState('idle');
     lastApiSuccessAtRef.current = Date.now();
+    setServerCheck(previous => previous?.ok ? previous : { at: lastApiSuccessAtRef.current, ok: true, ms: 0 });
     setSessionOfflineMode(false);
     setConnectivityOffline(false);
     setSessionNetworkRestricted(false);
-    setConnectivityKnownOnline(true);
+    connectivityKnownOnline.current = true;
   }, []);
 
   useEffect(() => {
@@ -258,7 +264,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const controller = createDeferredOfflineConnectivityController({
       getLastApiSuccessAt: () => lastApiSuccessAtRef.current,
       setOffline: setConnectivityOffline,
-      setKnownOnline: setConnectivityKnownOnline,
+      setKnownOnline: online => { connectivityKnownOnline.current = online; },
       setVpnActive,
       recheck: getNativeConnectivitySnapshot,
     });
@@ -302,6 +308,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // the app and keep every write blocked. Re-read the real state on resume.
     const appStateSubscription = AppState.addEventListener('change', (nextState) => {
       logChatDevice('app_state', { state: nextState });
+      foreground.current = nextState === 'active';
       if (nextState !== 'active') return;
       warmApiConnection();
       refreshPhysical('foreground');
@@ -464,6 +471,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setRestoreAttempt((attempt) => attempt + 1);
   }, [user, loginChallengeId]);
 
+  const checkDuringRecovery = useRef<(() => Promise<boolean>) | null>(null);
   // Session recovery never gives up while the app is on screen: attempts run
   // immediately, on every native connectivity event that can reach a network
   // (including transport/VPN changes), on return to the foreground and on a
@@ -478,8 +486,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const expectedUserId = userId;
     const isCurrent = () => !disposed && !logoutPromise.current && generation === authGenerationRef.current;
     const retryDelaysMs = [2_000, 5_000, 15_000, 30_000, 60_000];
+    const fastRetryUntil = Date.now() + API_OUTAGE_FAST_RETRY_WINDOW_MS;
     let failedAttempts = 0;
     let inFlight = false;
+    const manualChecks = new Set<(ok: boolean) => void>();
+    function finishManualChecks(ok: boolean) {
+      manualChecks.forEach(resolve => resolve(ok));
+      manualChecks.clear();
+    }
     let attemptId = 0;
     let terminalTransitionPending = false;
     let inFlightStartedAt = 0;
@@ -512,9 +526,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSessionRestoreState('expired');
     }
 
-    function scheduleRetry() {
+    function scheduleRetry(transportFailure: boolean) {
       if (!appActive || retryTimer || inFlight) return;
-      const delay = retryDelaysMs[Math.min(Math.max(failedAttempts - 1, 0), retryDelaysMs.length - 1)];
+      const backoff = retryDelaysMs[Math.min(Math.max(failedAttempts - 1, 0), retryDelaysMs.length - 1)];
+      // A server-only outage produces no Android connectivity event on recovery.
+      // Bound the initial wait for active users, then resume the normal backoff.
+      const fastRetry = transportFailure && connectivityKnownOnline.current
+        && lastApiSuccessAtRef.current > 0 && Date.now() < fastRetryUntil;
+      const delay = fastRetry ? Math.min(backoff, API_OUTAGE_RETRY_CAP_MS) : backoff;
       retryTimer = setTimeout(() => {
         retryTimer = null;
         void runAttempt();
@@ -531,6 +550,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!inFlight || Date.now() - inFlightStartedAt < SESSION_RECOVERY_ATTEMPT_TIMEOUT_MS) return false;
       attemptId += 1;
       inFlight = false;
+      finishManualChecks(false);
       immediateRequested = false;
       clearDeadlineTimer();
       const controller = inFlightAbortController;
@@ -569,11 +589,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       inFlightStartedAt = startedAt;
       const controller = new AbortController();
       inFlightAbortController = controller;
+      let transportFailure = false;
       deadlineTimer = setTimeout(() => {
         deadlineTimer = null;
         if (ownAttemptId !== attemptId || !appActive || !isCurrent()) return;
         abandonStaleAttempt('deadline');
-        scheduleRetry();
+        scheduleRetry(true);
       }, SESSION_RECOVERY_ATTEMPT_TIMEOUT_MS);
       try {
         const me = await authApi.fetchMe({
@@ -596,6 +617,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setServerCheck({ at: Date.now(), ok: true, ms: Date.now() - startedAt });
         setUser(me);
         markApiOnline();
+        finishManualChecks(true);
         cacheSessionUserInBackground(me);
       } catch (error) {
         if (!isCurrent() || ownAttemptId !== attemptId) return;
@@ -629,21 +651,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // JSON 403 keeps the session: the account is fine, this network is
         // not allowed for it — report the restriction and keep retrying.
         setSessionNetworkRestricted(isNetworkRestrictedRejection(error));
+        const httpStatus = (error as { response?: { status?: number } })?.response?.status;
+        transportFailure = isTransportFailure(error) || [502, 503, 504].includes(httpStatus ?? 0);
         failedAttempts += 1;
       } finally {
         // A superseded attempt must not clear the flags the replacement owns.
         if (ownAttemptId === attemptId) {
+          finishManualChecks(false);
           clearDeadlineTimer();
           inFlightAbortController = null;
           inFlight = false;
           if (isCurrent()) {
             if (immediateRequested) void runAttempt();
-            else scheduleRetry();
+            else scheduleRetry(transportFailure);
           }
         }
       }
     }
 
+    checkDuringRecovery.current = () => {
+      if (!isCurrent() || !appActive || terminalTransitionPending) return Promise.resolve(false);
+      abandonStaleAttempt('resume');
+      return new Promise<boolean>(resolve => {
+        manualChecks.add(resolve);
+        if (!inFlight) void runAttempt();
+      });
+    };
     if (sessionOfflineMode) setSessionRestoreState('checking');
     void runAttempt();
     const connectivitySubscription = subscribeNativeConnectivity((snapshot) => {
@@ -666,6 +699,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     return () => {
       disposed = true;
+      checkDuringRecovery.current = null;
+      finishManualChecks(false);
       clearDeadlineTimer();
       inFlightAbortController?.abort();
       inFlightAbortController = null;
@@ -975,26 +1010,95 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [user],
   );
 
-  // Ручная проверка связи («Проверить связь» в сканере): тот же /auth/me, что и у
-  // фонового восстановления. Успех снимает режим офлайна, не дожидаясь событий Android.
-  const checkServerNow = useCallback(async (): Promise<boolean> => {
+  // Shared by all manual actions and the foreground monitor. Once offline,
+  // the session recovery controller above owns the automatic retry schedule.
+  const pendingProbe = useRef<{
+    generation: number;
+    controller: AbortController;
+    result: Promise<boolean>;
+  } | null>(null);
+  const probeServer = useCallback((automatic: boolean): Promise<boolean> => {
     const startedAt = Date.now();
     const generation = authGenerationRef.current;
-    try {
-      const me = await authApi.fetchMe({ timeoutMs: SESSION_RECOVERY_ATTEMPT_TIMEOUT_MS });
+    if (!userId || logoutPromise.current) return Promise.resolve(false);
+    if (pendingProbe.current?.generation === generation) return pendingProbe.current.result;
+    const controller = new AbortController();
+    const current = () => generation === authGenerationRef.current && !logoutPromise.current
+      && pendingProbe.current?.controller === controller;
+    const src = automatic ? 'foreground' : 'manual';
+    // A suspended native request can outlive the Axios timeout on Android.
+    let deadline: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<never>((_, reject) => {
+      deadline = setTimeout(() => {
+        reject(new Error('Server check timed out'));
+        controller.abort();
+      }, SESSION_RECOVERY_ATTEMPT_TIMEOUT_MS);
+    });
+    const result = Promise.race([
+      authApi.fetchMe({ timeoutMs: SESSION_RECOVERY_ATTEMPT_TIMEOUT_MS, signal: controller.signal }),
+      timeout,
+    ]).then(me => {
+      if (!current()) return false;
       const ms = Date.now() - startedAt;
-      logChatDevice('net_probe', { ok: true, ms, src: 'manual' });
-      if (generation !== authGenerationRef.current) return false;
-      setServerCheck({ at: Date.now(), ok: true, ms });
-      if (userId !== null && Number(me.id) === userId) markApiOnline();
-      return true;
-    } catch (error) {
+      const ok = Number(me.id) === userId;
+      logChatDevice('net_probe', { ok, ms, src });
+      setServerCheck({ at: Date.now(), ok, ms });
+      if (ok) markApiOnline();
+      else setSessionOfflineMode(true);
+      return ok;
+    }).catch(error => {
+      if (!current()) return false;
       const ms = Date.now() - startedAt;
-      logChatDevice('net_probe', { ok: false, ms, src: 'manual', code: probeErrorToken(error) });
-      if (generation === authGenerationRef.current) setServerCheck({ at: Date.now(), ok: false, ms });
+      logChatDevice('net_probe', { ok: false, ms, src, code: probeErrorToken(error) });
+      setServerCheck({ at: Date.now(), ok: false, ms });
+      if (automatic && foreground.current) setSessionOfflineMode(true);
       return false;
-    }
+    }).finally(() => {
+      clearTimeout(deadline);
+      if (pendingProbe.current?.controller === controller) pendingProbe.current = null;
+    });
+    pendingProbe.current = { generation, controller, result };
+    return result;
   }, [markApiOnline, userId]);
+  const checkServerNow = useCallback(() => checkDuringRecovery.current?.() ?? probeServer(false), [probeServer]);
+
+  useEffect(() => {
+    if (!userId) setServerCheck(null);
+    return () => {
+      pendingProbe.current?.controller.abort();
+      pendingProbe.current = null;
+    };
+  }, [userId, offlineMode]);
+
+  useEffect(() => {
+    if (!userId || offlineMode) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let expedited = false;
+    const schedule = (delay: number) => {
+      clearTimeout(timer);
+      if (foreground.current) timer = setTimeout(() => { void probeServer(true); }, delay);
+    };
+    const retry = serverCheck?.ok === false;
+    schedule(retry ? 3_000 : FOREGROUND_CHECK_INTERVAL_MS);
+    const unsubscribe = subscribeApiTransportFailure(() => {
+      if (expedited || pendingProbe.current || !foreground.current) return;
+      expedited = true;
+      schedule(250);
+    });
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') {
+        clearTimeout(timer);
+        return;
+      }
+      const age = Math.max(0, Date.now() - lastApiSuccessAtRef.current);
+      schedule(retry || expedited ? 0 : Math.max(0, FOREGROUND_CHECK_INTERVAL_MS - age));
+    });
+    return () => {
+      clearTimeout(timer);
+      subscription.remove();
+      unsubscribe();
+    };
+  }, [offlineMode, probeServer, serverCheck, userId]);
 
   const value = useMemo(
     () => ({
