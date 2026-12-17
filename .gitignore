@@ -272,7 +272,7 @@ desktop/screenshots/
 models/
 # backend/models is source code, not a generated artifact: keep it trackable
 !WEB-itinvent/backend/models/
-!WEB-itinvent/backend/models/**
+!WEB-itinvent/backend/models/**/*.py
 .artifacts-devcheck/
 
 # Scan/index scratch dumps (hundreds of MB, not for VCS)
