@@ -42,7 +42,7 @@ def _field(paragraph, tag):
 def form(agent, monkeypatch, tmp_path):
     _strip_viewer_baseline(monkeypatch, "kb.read")
     agent.chat._attachments_root = tmp_path / "local-chat"
-    agent.chat._attachments_root.mkdir()
+    agent.chat._attachments_root.mkdir(exist_ok=True)
     with app_session(agent.url) as db:
         db.get(AppUser, 99).custom_permissions_json = json.dumps([*PERMISSIONS, "kb.read"])
         bot = db.get(AppAiBot, "agent")

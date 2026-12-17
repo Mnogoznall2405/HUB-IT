@@ -75,7 +75,7 @@ def env(tmp_path, monkeypatch, prebuilt_chat_db):
     e.users = users_mod.UserService(database_url=url)
     e.chat = e.chat_mod.ChatService()
     e.chat._attachments_root = tmp_path / "att"
-    e.chat._attachments_root.mkdir()
+    e.chat._attachments_root.mkdir(exist_ok=True)
     e.chat._upload_sessions_root = tmp_path / "up"
     e.chat._upload_sessions_root.mkdir()
     e.svc = e.ai.AiChatService()
