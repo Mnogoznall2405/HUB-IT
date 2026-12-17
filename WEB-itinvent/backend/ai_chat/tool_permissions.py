@@ -99,6 +99,9 @@ _PREFIX_PERMISSIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("warehouse.", (PERM_WAREHOUSE_1C_READ,)),
 )
 
+# Longest prefix wins; sorted once at import instead of on every lookup.
+_PREFIX_PERMISSIONS = tuple(sorted(_PREFIX_PERMISSIONS, key=lambda item: -len(item[0])))
+
 
 def _normalize_text(value: object) -> str:
     return str(value or "").strip()
@@ -127,7 +130,7 @@ def tool_required_permissions(tool_id: object) -> list[str]:
     exact = _EXACT_PERMISSIONS.get(normalized)
     if exact is not None:
         return list(exact)
-    for prefix, permissions in sorted(_PREFIX_PERMISSIONS, key=lambda item: -len(item[0])):
+    for prefix, permissions in _PREFIX_PERMISSIONS:
         if normalized.startswith(prefix):
             return list(permissions)
     return [PERM_CHAT_AI_USE]
@@ -143,35 +146,48 @@ def _payload_custom_permissions(payload: dict[str, Any]) -> list[str]:
     return [str(item) for item in list(raw or []) if _normalize_text(item)]
 
 
+def _permission_check(payload: dict[str, Any]):
+    is_admin = _normalize_text(payload.get("role")).lower() == "admin"
+    custom_permissions = _payload_custom_permissions(payload)
+    use_custom = bool(payload.get("use_custom_permissions", False))
+    decisions: dict[str, bool] = {}
+
+    def permitted(permission: str) -> bool:
+        if permission not in decisions:
+            decisions[permission] = authorization_service.has_permission(
+                payload.get("role"),
+                permission,
+                use_custom_permissions=use_custom,
+                custom_permissions=custom_permissions,
+            )
+        return decisions[permission]
+
+    def allowed(normalized: str) -> bool:
+        # The portal task create form and its executor accept either the dedicated
+        # create permission or the broader write permission; the draft must match
+        # exactly, never wider than the action it prepares.
+        if normalized == OFFICE_TOOL_ACTION_TASK_CREATE_DRAFT and (is_admin or not tool_requires_admin(normalized)):
+            return permitted(PERM_TASKS_CREATE) or permitted(PERM_TASKS_WRITE)
+        return bool(normalized) and (is_admin or not tool_requires_admin(normalized)) and all(
+            permitted(permission) for permission in tool_required_permissions(normalized)
+        )
+
+    return allowed
+
+
 def user_can_use_tool(tool_id: object, user_payload: dict[str, Any] | None) -> bool:
     payload = user_payload if isinstance(user_payload, dict) else {}
     normalized = _normalize_text(tool_id)
-    if not normalized:
-        return False
-    is_admin = _normalize_text(payload.get("role")).lower() == "admin"
-    if tool_requires_admin(normalized) and not is_admin:
-        return False
-    required = tool_required_permissions(normalized)
-    if not required:
-        return True
-    custom_permissions = _payload_custom_permissions(payload)
-    use_custom = bool(payload.get("use_custom_permissions", False))
     # Admin without custom permissions still receives the full admin role set.
     # When custom permissions are explicitly enabled, authorization_service
     # applies the documented replacement+viewer-baseline contract to admins too.
-    return all(
-        authorization_service.has_permission(
-            payload.get("role"),
-            permission,
-            use_custom_permissions=use_custom,
-            custom_permissions=custom_permissions,
-        )
-        for permission in required
-    )
+    return _permission_check(payload)(normalized)
 
 
 def filter_tools_for_user(tool_ids: Iterable[object] | None, user_payload: dict[str, Any] | None) -> list[str]:
     """Return the subset of tool_ids the user may call, preserving order."""
+    payload = user_payload if isinstance(user_payload, dict) else {}
+    check = _permission_check(payload)
     allowed: list[str] = []
     seen: set[str] = set()
     for item in list(tool_ids or []):
@@ -179,6 +195,6 @@ def filter_tools_for_user(tool_ids: Iterable[object] | None, user_payload: dict[
         if not tool_id or tool_id in seen:
             continue
         seen.add(tool_id)
-        if user_can_use_tool(tool_id, user_payload):
+        if check(tool_id):
             allowed.append(tool_id)
     return allowed

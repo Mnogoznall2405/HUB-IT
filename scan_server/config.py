@@ -158,6 +158,7 @@ class ScanServerConfig:
     install_manifest_path: str
     # Per-agent key bindings (``agent_id`` -> key); see ``_parse_agent_api_keys``.
     agent_api_keys: Dict[str, str] = field(default_factory=dict)
+    agent_package_version: str = ""
 
     @classmethod
     def from_env(cls) -> "ScanServerConfig":
@@ -437,6 +438,7 @@ class ScanServerConfig:
             agent_package_path=str(os.getenv("SCAN_AGENT_PACKAGE_PATH", "") or "").strip(),
             agent_package_url=str(os.getenv("SCAN_AGENT_PACKAGE_URL", "") or "").strip(),
             agent_package_sha256=str(os.getenv("SCAN_AGENT_PACKAGE_SHA256", "") or "").strip().lower(),
+            agent_package_version=str(os.getenv("SCAN_AGENT_PACKAGE_VERSION", "") or "").strip(),
             install_manifest_path=str(os.getenv("SCAN_INSTALL_MANIFEST_PATH", "") or "").strip(),
             agent_api_keys=agent_api_keys,
         )

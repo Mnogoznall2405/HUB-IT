@@ -126,6 +126,8 @@ EXPIRY_NOTICE_DEFAULT_TIMEZONE = "Asia/Yekaterinburg"
 STORAGE_STORED = "stored"
 STORAGE_ZSTD = "zstd"
 STORAGE_OPTIMIZED_MEDIA = "optimized_media"
+# Transient spool mode; never inherited by a queued file or its blob.
+STORAGE_EXCLUSIVE_UPLOAD = "exclusive_upload"
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
@@ -570,6 +572,7 @@ class DownloadPayload:
     download_size_bytes: int
     file_id: str = ""
     cleanup_after: bool = False
+    blob_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -1862,6 +1865,7 @@ class MyFilesService:
         folder_id: str | None = None,
         meta: MyFilesRequestMeta | None = None,
         reuse_existing: bool = False,
+        exclusive: bool = False,
         library_id: str | None = None,
     ) -> dict[str, Any]:
         database_url = self._database_url_or_raise()
@@ -1897,7 +1901,7 @@ class MyFilesService:
                 else:
                     expires_at = now + timedelta(days=safe_days)
                 self._lock_reservation_locked(session, owner_user_id)
-                if reuse_existing:
+                if reuse_existing and not exclusive:
                     # Atomic find-or-create: a concurrent retried upload of the
                     # same file must reuse the live reservation instead of
                     # consuming a second concurrency slot and double quota.
@@ -1908,6 +1912,7 @@ class MyFilesService:
                     resume_query = select(AppMyFile).where(
                         AppMyFile.owner_user_id == owner_user_id,
                         AppMyFile.status == STATUS_UPLOADING,
+                        AppMyFile.storage_mode != STORAGE_EXCLUSIVE_UPLOAD,
                         AppMyFile.deleted_at.is_(None),
                         AppMyFile.original_file_name == safe_name,
                         AppMyFile.original_size_bytes == size,
@@ -1959,7 +1964,7 @@ class MyFilesService:
                     stored_size_bytes=0,
                     retention_days=safe_days,
                     status=STATUS_UPLOADING,
-                    storage_mode="",
+                    storage_mode=STORAGE_EXCLUSIVE_UPLOAD if exclusive else "",
                     spool_path=str(spool_path),
                     security_scan_status="pending",
                     created_at=now,
@@ -2107,6 +2112,7 @@ class MyFilesService:
             raise MyFilesValidationError("Uploaded file exceeds reservation")
         return {
             "file_id": _normalize_text(row.id),
+            "exclusive": row.storage_mode == STORAGE_EXCLUSIVE_UPLOAD,
             "chunk_size_bytes": UPLOAD_CHUNK_SIZE_BYTES,
             "uploaded_bytes": uploaded_bytes,
             "file_size_bytes": expected_size,
@@ -2250,6 +2256,8 @@ class MyFilesService:
                 raise MyFilesValidationError("Uploaded file is incomplete")
             if self._spool_parts_path(spool_path).is_file() and _spool_covered_prefix(self._spool_ranges(spool_path)) < size:
                 raise MyFilesValidationError("Uploaded file is incomplete")
+            if row.storage_mode == STORAGE_EXCLUSIVE_UPLOAD:
+                row.storage_mode = ""
             row.status = STATUS_QUEUED
             row.updated_at = _utc_now()
             self._write_audit(session, action="upload_completed", row=row, actor=actor, meta=meta)
@@ -2279,6 +2287,8 @@ class MyFilesService:
                 if _normalize_text(row.spool_path):
                     spool_path = Path(_normalize_text(row.spool_path))
                 row.status = STATUS_FAILED
+                if row.storage_mode == STORAGE_EXCLUSIVE_UPLOAD:
+                    row.storage_mode = ""
                 row.error_text = _normalize_text(error_text)[:2000] or "Upload interrupted"
                 row.spool_path = ""
                 row.updated_at = _utc_now()
@@ -4316,6 +4326,8 @@ class MyFilesService:
                         if _normalize_text(row.spool_path):
                             spool_paths.append((_normalize_text(row.id), Path(_normalize_text(row.spool_path))))
                         row.status = STATUS_FAILED
+                        if row.storage_mode == STORAGE_EXCLUSIVE_UPLOAD:
+                            row.storage_mode = ""
                         row.error_text = "Upload reservation expired"
                         row.spool_path = ""
                         row.updated_at = _utc_now()
@@ -6107,6 +6119,19 @@ class MyFilesService:
         except Exception:
             return False
 
+    def read_bounded_download(self, payload: DownloadPayload, *, limit: int) -> bytes:
+        declared = int(payload.download_size_bytes or 0)
+        if declared < 0 or declared > int(limit):
+            raise ValueError("Declared download size is outside the allowed bound")
+        if payload.mode == STORAGE_ZSTD:
+            content = b"".join(self.iter_zstd_download(payload.path, end=declared + 1))
+        else:
+            with payload.path.open("rb") as source:
+                content = source.read(declared + 1)
+        if len(content) != declared:
+            raise ValueError("Downloaded content length does not match the declared size")
+        return content
+
     @staticmethod
     def _read_payload_bytes(payload: DownloadPayload) -> bytes:
         if payload.mode == STORAGE_ZSTD:
@@ -6324,15 +6349,16 @@ class MyFilesService:
             media_type=_normalize_text(row.download_mime_type) or "application/octet-stream",
             download_size_bytes=download_size,
             file_id=_normalize_text(row.id),
+            blob_id=_normalize_text(blob.id),
         )
 
-    def get_download(self, *, file_id: str, user_id: int) -> DownloadPayload:
+    def get_download(self, *, file_id: str, user_id: int, owner_only: bool = False) -> DownloadPayload:
         database_url = self._database_url_or_raise()
         with app_session(database_url) as session:
             row = session.get(AppMyFile, _normalize_text(file_id))
             if row is None:
                 raise MyFilesNotFoundError("File not found")
-            if row.owner_user_id != int(user_id) and not self.effective_role_locked(session, row, user_id):
+            if row.owner_user_id != int(user_id) and (owner_only or not self.effective_role_locked(session, row, user_id)):
                 raise MyFilesNotFoundError("File not found")
             return self._download_payload_for_row_locked(session, row)
 

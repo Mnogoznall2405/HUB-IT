@@ -17,7 +17,7 @@ from backend.chat.models import (
 )
 from datetime import timedelta
 
-from backend.chat.chat_constants import CHAT_PRESENCE_ONLINE_WINDOW
+from backend.chat.chat_constants import CHAT_MEMBER_PREVIEW_LIMIT, CHAT_PRESENCE_ONLINE_WINDOW
 from backend.chat.chat_formatting import _iso, _parse_dt, _utc_now
 from backend.chat.utils import normalize_text as _normalize_text
 from backend.services.session_service import session_service
@@ -26,6 +26,9 @@ from backend.services.zup_user_profile_service import zup_user_profile_service
 
 if TYPE_CHECKING:
     from backend.chat.service import ChatService
+
+
+_PRESENCE_CACHE_MAX_USERS = 8192
 
 
 class ChatPresenceService:
@@ -62,21 +65,11 @@ class ChatPresenceService:
                     user_ids.add(uid)
         presence_map = self._get_presence_map(user_ids=user_ids) if user_ids else {}
 
-        def _with_activity(user_id: int, presence: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
-            _ = user_id
-            payload = dict(presence or self._service._build_presence_payload(is_online=False, last_seen_at=None))
-            # A peer message newer than last_seen proves they were active then.
-            if not bool(item.get("last_message_is_own")):
-                activity_at = _parse_dt(item.get("last_message_at") or item.get("updated_at"))
-                current_last_seen = _parse_dt(payload.get("last_seen_at"))
-                if activity_at is not None and (current_last_seen is None or activity_at > current_last_seen):
-                    now = _utc_now()
-                    recently_active = (now - activity_at) <= CHAT_PRESENCE_ONLINE_WINDOW
-                    return self._service._build_presence_payload(
-                        is_online=bool(payload.get("is_online")) or recently_active,
-                        last_seen_at=activity_at,
-                    )
-            return payload
+        def _presence(user_id: int) -> dict[str, Any]:
+            # Conversation updates and scheduled messages are not evidence of a visit.
+            return dict(presence_map.get(user_id) or self._service._build_presence_payload(
+                is_online=False, last_seen_at=None,
+            ))
 
         refreshed: list[dict[str, Any]] = []
         for item in rows:
@@ -87,7 +80,7 @@ class ChatPresenceService:
                 if peer_id > 0:
                     next_item["direct_peer"] = {
                         **peer,
-                        "presence": _with_activity(peer_id, presence_map.get(peer_id) or {}, next_item),
+                        "presence": _presence(peer_id),
                     }
             preview = list(next_item.get("member_preview") or [])
             if preview:
@@ -105,7 +98,7 @@ class ChatPresenceService:
                         **member,
                         "user": {
                             **user,
-                            "presence": _with_activity(uid, presence_map.get(uid) or {}, next_item),
+                            "presence": _presence(uid),
                         },
                     })
                 next_item["member_preview"] = next_preview
@@ -117,26 +110,39 @@ class ChatPresenceService:
         if not normalized_ids:
             # An empty id list means "nobody", never "everyone": do not scan all sessions or touch the cache.
             return {}
-        cache_key = ",".join(str(i) for i in normalized_ids)
         now = _utc_now()
+        cached = {}
+        normalized_user_ids = set()
+        # An expired marker is unique to this lookup. Invalidation or a newer
+        # read replaces it, so a late query cannot resurrect an old status.
+        loading = (now, {})
         with self._service._cache_lock:
-            cached_entry = self._service._presence_cache.get(cache_key)
-            if cached_entry is not None:
-                expires_at, cached_value = cached_entry
-                if expires_at > now:
-                    return cached_value
-                self._service._presence_cache.pop(cache_key, None)
+            cache = self._service._presence_cache
+            for uid in normalized_ids:
+                entry = cache.get(uid)
+                if entry is not None and entry[0] > now and entry[1]:
+                    cached[uid] = entry[1].copy()
+                else:
+                    normalized_user_ids.add(uid)
+                    cache.pop(uid, None)
+                    cache[uid] = loading
+            while len(cache) > _PRESENCE_CACHE_MAX_USERS:
+                cache.popitem(last=False)
+        if not normalized_user_ids:
+            return cached
         result: dict[int, dict] = {}
-        normalized_user_ids = set(normalized_ids)
+        cacheable = True
         try:
             sessions = session_service.list_sessions_by_user_ids(normalized_user_ids, active_only=False)
         except Exception:
+            cacheable = False
             sessions = []
         try:
             from backend.chat.realtime import get_chat_presence_snapshot, get_chat_socket_last_seen
 
             presence_snapshot = dict(get_chat_presence_snapshot(normalized_user_ids or None) or {})
         except Exception:
+            cacheable = False
             presence_snapshot = {}
             get_chat_socket_last_seen = lambda _user_id: None  # type: ignore[assignment]
         connected_user_ids = {int(user_id) for user_id in presence_snapshot.keys() if int(user_id) > 0}
@@ -181,13 +187,16 @@ class ChatPresenceService:
                 },
             )
 
-        for user_id, payload in list(result.items()):
-            socket_last_seen = get_chat_socket_last_seen(int(user_id))
+        for user_id in normalized_user_ids:
+            socket_last_seen = get_chat_socket_last_seen(user_id)
+            if socket_last_seen is None:
+                continue
+            payload = result.setdefault(user_id, {"is_online": False, "last_seen_at": None})
             current_last_seen = payload.get("last_seen_at")
-            if socket_last_seen and (current_last_seen is None or socket_last_seen > current_last_seen):
+            if current_last_seen is None or socket_last_seen >= current_last_seen:
                 payload["last_seen_at"] = socket_last_seen
-            if int(user_id) in connected_user_ids:
-                payload["is_online"] = True
+                # A recent login must not resurrect a closed chat connection.
+                payload["is_online"] = user_id in connected_user_ids
 
         presence_result = {
             user_id: self._service._build_presence_payload(
@@ -199,8 +208,15 @@ class ChatPresenceService:
         }
         expires_at = now + timedelta(seconds=self._service._PRESENCE_CACHE_TTL_SEC)
         with self._service._cache_lock:
-            self._service._presence_cache[cache_key] = (expires_at, presence_result)
-        return presence_result
+            for uid in normalized_user_ids:
+                if cache.get(uid) is loading:
+                    # A missing session is not a durable offline observation.
+                    if cacheable and uid in presence_result:
+                        cache[uid] = (expires_at, presence_result[uid].copy())
+                    else:
+                        cache.pop(uid)
+        cached.update(presence_result)
+        return cached
 
     def _build_presence_payload(
         self,
@@ -283,6 +299,33 @@ class ChatPresenceService:
         presence_map: Optional[dict[int, dict]] = None,
         user_ids: Optional[list[int] | set[int] | tuple[int, ...]] = None,
     ) -> dict[int, dict]:
+        return {
+            user_id: self._service._serialize_user(item, presence_map=presence_map)
+            for user_id, item in self._load_directory_users(user_ids).items()
+        }
+
+    def get_group_summary_users(
+        self, *, member_ids: list[int], presence_map: dict[int, dict], sender_id: int,
+    ) -> dict[int, dict]:
+        """Only the preview and last sender need profiles; other members contribute presence."""
+        if not member_ids:
+            return {}
+        directory = self._load_directory_users(member_ids)
+        users = {}
+        # Match summarize_members order, skipping missing directory entries, not missing sessions.
+        for uid in member_ids:
+            item = directory.get(uid)
+            if item is None:
+                continue
+            if len(users) < CHAT_MEMBER_PREVIEW_LIMIT or uid == sender_id:
+                users[uid] = self._service._serialize_user(item, presence_map=presence_map)
+            else:
+                users[uid] = {"presence": presence_map.get(uid)}
+        return users
+
+    def _load_directory_users(
+        self, user_ids: Optional[list[int] | set[int] | tuple[int, ...]],
+    ) -> dict[int, dict]:
         normalized_user_ids = {
             int(item)
             for item in list(user_ids or [])
@@ -291,10 +334,7 @@ class ChatPresenceService:
         cache_key_extra = ",".join(str(i) for i in sorted(normalized_user_ids)) if normalized_user_ids else "__all__"
         cached_users = self._service._cache_get(user_id=0, bucket="users_map", extra=cache_key_extra)
         if cached_users is not None:
-            return {
-                user_id: self._service._serialize_user(item, presence_map=presence_map)
-                for user_id, item in cached_users.items()
-            }
+            return cached_users
         raw_users: dict[int, dict] = {}
         source_users = (
             user_service.get_users_map_by_ids(normalized_user_ids).values()
@@ -309,10 +349,7 @@ class ChatPresenceService:
                 continue
             raw_users[user_id] = dict(item)
         self._service._cache_set(user_id=0, bucket="users_map", extra=cache_key_extra, value=raw_users, ttl_sec=self._service._USERS_CACHE_TTL_SEC)
-        return {
-            user_id: self._service._serialize_user(item, presence_map=presence_map)
-            for user_id, item in raw_users.items()
-        }
+        return raw_users
 
     def _serialize_user(self, item: dict, *, presence_map: Optional[dict[int, dict]] = None) -> dict:
         user_id = int(item.get("id", 0) or 0)

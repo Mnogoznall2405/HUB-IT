@@ -21,6 +21,8 @@ class AiToolResult:
     error: str | None = None
     database_id: str | None = None
     sources: list[dict[str, Any]] = field(default_factory=list)
+    # Server-only evidence; never included in the model payload or the audit trace.
+    inventory_match: dict[str, Any] | None = field(default=None, repr=False)
 
     def to_payload(self) -> dict[str, Any]:
         return {

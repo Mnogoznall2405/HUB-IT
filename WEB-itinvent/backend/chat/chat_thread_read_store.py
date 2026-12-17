@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Optional
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Integer, and_, any_, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import aliased
 
 from backend.chat.chat_formatting import _display_user_name, _iso, _strip_markdown_preview, _truncate_text
 from backend.chat.chat_read_cache_redis import chat_read_cache_redis
@@ -17,11 +19,18 @@ from backend.chat.models import (
     ChatMessageAttachment,
     ChatMessageRead,
     ChatMessageReaction,
+    ChatPollVote,
 )
 from backend.chat.utils import normalize_text as _normalize_text
 
 # Message types offered by the in-conversation search filter ("link": a body with http(s)://).
 SEARCH_KINDS = ("image", "video", "file", "audio", "link")
+
+
+def _user_filter(session, column, ids):
+    if session.get_bind().dialect.name == "postgresql":
+        return column == any_(literal(ids, ARRAY(Integer)))
+    return column.in_(ids)
 
 
 def _parse_search_moment(value: Optional[str]):
@@ -45,6 +54,71 @@ class ChatThreadReadStore:
     def __init__(self, service: "ChatService") -> None:
         self._service = service
 
+    @staticmethod
+    def poll_votes(session, message_ids: list[str]) -> dict[str, dict[int, int]]:
+        votes: dict[str, dict[int, int]] = {}
+        if message_ids:
+            for mid, uid, index in session.execute(
+                select(ChatPollVote.message_id, ChatPollVote.user_id, ChatPollVote.option_index)
+                .where(ChatPollVote.message_id.in_(message_ids))
+            ):
+                votes.setdefault(mid, {})[int(uid)] = int(index)
+        return votes
+
+    @staticmethod
+    def reactions_for_messages(session, message_ids: list[str]) -> dict[str, list[dict]]:
+        grouped: dict[str, dict[str, list[int]]] = {}
+        if message_ids:
+            for mid, emoji, uid in session.execute(
+                select(ChatMessageReaction.message_id, ChatMessageReaction.emoji, ChatMessageReaction.user_id)
+                .where(ChatMessageReaction.message_id.in_(message_ids))
+            ):
+                grouped.setdefault(mid, {}).setdefault(emoji, []).append(int(uid))
+        return {
+            mid: [{"emoji": emoji, "user_ids": ids, "count": len(ids)} for emoji, ids in by_emoji.items()]
+            for mid, by_emoji in grouped.items()
+        }
+
+    def _refresh_cached_thread(self, session, cached, conversation_id, user_id, *, lightweight, bootstrap):
+        # A different worker may have changed votes, closed a poll or toggled a
+        # reaction. Keep the cached rows immutable and read only live fields.
+        self._service._require_membership(
+            session=session, conversation_id=conversation_id, current_user_id=user_id,
+        )
+        items = cached["items"]
+        ids = [item["id"] for item in items if not item.get("is_deleted")]
+        shared = self._service._cache.shared_thread_writers
+        poll_ids = [
+            item["id"] for item in items if item.get("kind") == "poll" and not item.get("is_deleted")
+        ] if shared else []
+        bodies = {}
+        if poll_ids:
+            bodies = dict(session.execute(
+                select(ChatMessage.id, ChatMessage.body).where(
+                    ChatMessage.conversation_id == conversation_id, ChatMessage.id.in_(poll_ids),
+                    ChatMessage.is_deleted.is_(False),
+                )
+            ).all())
+            if len(bodies) != len(poll_ids):
+                return None  # The cached poll was deleted; reload the window.
+        votes = self.poll_votes(session, poll_ids)
+        reactions = self.reactions_for_messages(session, ids) if shared and not lightweight else None
+        cards = self._service._batch_action_cards_for_messages(session=session, message_ids=ids) if bootstrap else {}
+        refreshed = []
+        for item in items:
+            mid = item["id"]
+            row = dict(item)
+            if bootstrap:
+                row["action_card"] = cards.get(mid)
+            if reactions is not None:
+                row["reactions"] = reactions.get(mid, [])
+            if mid in bodies:
+                row["body"] = bodies[mid]
+                row["poll"] = self._service._build_poll_payload(
+                    message_id=mid, current_user_id=user_id, body=bodies[mid], votes_by_user=votes.get(mid, {}),
+                )
+            refreshed.append(row)
+        return {**cached, "items": refreshed}
 
     def get_message(
         self,
@@ -151,20 +225,14 @@ class ChatThreadReadStore:
             if conversation is None:
                 raise LookupError("Conversation not found")
 
-            members = list(
-                session.execute(
-                    select(ChatMember).where(
-                        ChatMember.conversation_id == conversation.id,
-                        ChatMember.user_id.in_([int(uid) for uid in user_ids]),
-                        ChatMember.left_at.is_(None),
-                    )
-                ).scalars()
-            )
-            valid_member_ids = sorted({
-                int(item.user_id)
-                for item in members
-                if int(item.user_id) > 0
-            })
+            members = session.execute(
+                select(ChatMember.user_id).where(
+                    ChatMember.conversation_id == conversation.id,
+                    _user_filter(session, ChatMember.user_id, [int(uid) for uid in user_ids]),
+                    ChatMember.left_at.is_(None),
+                )
+            ).scalars()
+            valid_member_ids = sorted({int(uid) for uid in members if int(uid) > 0})
             if not valid_member_ids:
                 return {}
 
@@ -177,19 +245,18 @@ class ChatThreadReadStore:
                 message=message,
                 current_user_id=int(getattr(message, "sender_user_id", 0) or 0),
             )
-            presence_map = self._service._get_presence_map(user_ids=payload_user_ids)
-            users_by_id = self._service._get_users_map(presence_map=presence_map, user_ids=payload_user_ids)
-
-            reply_previews = self._service._build_reply_previews(
-                session=session,
-                reply_to_message_ids=[getattr(message, "reply_to_message_id", None)],
-                users_by_id=users_by_id,
-            )
-            forward_previews = self._service._build_forward_previews(
-                session=session,
-                forward_from_message_ids=[getattr(message, "forward_from_message_id", None)],
-                users_by_id=users_by_id,
-            )
+            users_by_id = None
+            reply_previews = {}
+            forward_previews = {}
+            if message.reply_to_message_id or message.forward_from_message_id:
+                presence_map = self._service._get_presence_map(user_ids=payload_user_ids)
+                users_by_id = self._service._get_users_map(presence_map=presence_map, user_ids=payload_user_ids)
+                reply_previews = self._service._build_reply_previews(
+                    session=session, reply_to_message_ids=[message.reply_to_message_id], users_by_id=users_by_id,
+                )
+                forward_previews = self._service._build_forward_previews(
+                    session=session, forward_from_message_ids=[message.forward_from_message_id], users_by_id=users_by_id,
+                )
             attachments = attachments_by_message.get(message.id, [])
 
             sender_user_id = int(getattr(message, "sender_user_id", 0) or 0)
@@ -199,57 +266,93 @@ class ChatThreadReadStore:
                 for user_id in valid_member_ids
                 if int(user_id) != sender_user_id
             ]
+            votes = self.poll_votes(session, [message.id]) if message.kind == "poll" and not message.is_deleted else {}
+            # An update replaces the complete row, including its reactions.
+            # New text sends must not pay for an extra lookup.
+            reactions = {}
+            if not message.is_deleted and (message.kind == "poll" or message.edited_at is not None):
+                reactions = self.reactions_for_messages(session, [message.id])
 
             if has_sender_view:
-                states = list(
-                    session.execute(
-                        select(ChatConversationUserState).where(
-                            ChatConversationUserState.conversation_id == conversation.id,
-                            ChatConversationUserState.user_id.in_(valid_member_ids),
-                        )
-                    ).scalars()
-                )
+                # A cursor without a timestamp cannot contribute a receipt.
+                # Exact per-message reads are independent and still checked below.
+                states = session.execute(
+                    select(
+                        ChatConversationUserState.user_id,
+                        ChatConversationUserState.last_read_seq,
+                        ChatConversationUserState.last_read_at,
+                    ).where(
+                        ChatConversationUserState.conversation_id == conversation.id,
+                        _user_filter(session, ChatConversationUserState.user_id, valid_member_ids),
+                        ChatConversationUserState.last_read_at.is_not(None),
+                    )
+                ).all()
                 read_rows = list(
                     session.execute(
                         select(ChatMessageRead).where(
                             ChatMessageRead.conversation_id == conversation.id,
                             ChatMessageRead.message_id == message.id,
-                            ChatMessageRead.user_id.in_(valid_member_ids),
+                            _user_filter(session, ChatMessageRead.user_id, valid_member_ids),
                         )
                     ).scalars()
                 )
                 reads_by_message_id: dict[str, list[ChatMessageRead]] = {}
                 for item in read_rows:
                     reads_by_message_id.setdefault(item.message_id, []).append(item)
-                sender_payload = self._service._serialize_message(
-                    conversation_kind=conversation.kind,
-                    message=message,
-                    current_user_id=sender_user_id,
-                    users_by_id=users_by_id,
-                    member_ids=valid_member_ids,
-                    states_by_user_id={int(item.user_id): item for item in states},
-                    reads_by_message_id=reads_by_message_id,
-                    reply_previews=reply_previews,
-                    forward_previews=forward_previews,
-                    attachments=attachments,
-                )
-                results[sender_user_id] = sender_payload
+        # Release the chat connection before directory and action-card I/O.
+        # One card snapshot per fan-out, never cached across calls.
+        if users_by_id is None:
+            presence_map = self._service._get_presence_map(user_ids=payload_user_ids)
+            users_by_id = self._service._get_users_map(presence_map=presence_map, user_ids=payload_user_ids)
+        card = None if message.is_deleted else self._service._get_message_action_card(message_id=message.id)
+        action_cards = {message.id: card} if card else {}
+        if has_sender_view:
+            sender_payload = self._service._serialize_message(
+                conversation_kind=conversation.kind,
+                message=message,
+                current_user_id=sender_user_id,
+                users_by_id=users_by_id,
+                member_ids=valid_member_ids,
+                states_by_user_id={int(item.user_id): item for item in states},
+                reads_by_message_id=reads_by_message_id,
+                reply_previews=reply_previews,
+                forward_previews=forward_previews,
+                attachments=attachments,
+                poll_votes_by_message_id=votes,
+                reactions_by_message_id=reactions,
+                action_cards_by_message_id=action_cards,
+            )
+            results[sender_user_id] = sender_payload
 
-            if recipient_view_user_ids:
-                recipient_payload = self._service._serialize_message(
-                    conversation_kind=conversation.kind,
-                    message=message,
-                    current_user_id=int(recipient_view_user_ids[0]),
-                    users_by_id=users_by_id,
-                    member_ids=valid_member_ids,
-                    states_by_user_id={},
-                    reads_by_message_id={},
-                    reply_previews=reply_previews,
-                    forward_previews=forward_previews,
-                    attachments=attachments,
-                )
-                for user_id in recipient_view_user_ids:
-                    results[int(user_id)] = recipient_payload
+        if recipient_view_user_ids:
+            recipient_payload = self._service._serialize_message(
+                conversation_kind=conversation.kind,
+                message=message,
+                current_user_id=int(recipient_view_user_ids[0]),
+                users_by_id=users_by_id,
+                member_ids=valid_member_ids,
+                states_by_user_id={},
+                reads_by_message_id={},
+                reply_previews=reply_previews,
+                forward_previews=forward_previews,
+                attachments=attachments,
+                poll_votes_by_message_id=votes,
+                reactions_by_message_id=reactions,
+                action_cards_by_message_id=action_cards,
+            )
+            # The publisher batches identical objects. Share only between
+            # recipients with the same choice, never the author's receipts.
+            poll = recipient_payload.get("poll")
+            choices = votes.get(message.id, {})
+            views = {}
+            for user_id in recipient_view_user_ids:
+                if not poll:
+                    results[user_id] = recipient_payload
+                    continue
+                choice = choices.get(user_id)
+                if choice not in views:
+                    views[choice] = {**recipient_payload, "poll": {**poll, "my_option_index": choice}}
+                results[user_id] = views[choice]
 
         return results
 
@@ -269,6 +372,8 @@ class ChatThreadReadStore:
             raise ValueError("before_message_id and after_message_id cannot be used together")
         page_size = max(1, min(int(limit), 200))
         latest_cache_extra = f"{normalized_conversation_id}|{page_size}"
+        cache = self._service._cache
+        revision = cache.thread_revision
 
         if normalized_conversation_id and not normalized_before and not normalized_after:
             cached = self._service._cache_get(
@@ -276,6 +381,12 @@ class ChatThreadReadStore:
                 bucket="thread_latest",
                 extra=latest_cache_extra,
             )
+            if cached is not None and cache.shared_thread_writers:
+                with chat_session() as session:
+                    cached = self._refresh_cached_thread(
+                        session, cached, normalized_conversation_id, int(current_user_id),
+                        lightweight=False, bootstrap=False,
+                    )
             if cached is not None:
                 self._service._set_request_meta(
                     route="messages",
@@ -431,7 +542,8 @@ class ChatThreadReadStore:
                 has_newer=has_newer,
             )
             if direction == "latest":
-                self._service._cache_set(
+                cache._cache_set(
+                    thread_revision=revision,
                     user_id=int(current_user_id),
                     bucket="thread_latest",
                     extra=latest_cache_extra,
@@ -473,6 +585,8 @@ class ChatThreadReadStore:
         normalized_focus_message_id = _normalize_text(focus_message_id)
         page_size = max(1, min(int(limit), 100))
         lightweight_flag = "1" if bool(lightweight) else "0"
+        cache = self._service._cache
+        revision = cache.thread_revision
         bootstrap_cache_extra = (
             f"{normalized_conversation_id}|{page_size}|lw:{lightweight_flag}|focus:{normalized_focus_message_id}"
             if normalized_focus_message_id
@@ -484,17 +598,12 @@ class ChatThreadReadStore:
             extra=bootstrap_cache_extra,
         )
         if cached is not None:
-            # Cached message bodies may be reused, but confirmation/expiry and
-            # membership are authoritative reads, including across worker processes.
             with chat_session() as session:
-                self._service._require_membership(session=session, conversation_id=normalized_conversation_id,
-                    current_user_id=int(current_user_id))
-                cached_cards = self._service._batch_action_cards_for_messages(session=session,
-                    message_ids=[item["id"] for item in cached.get("items", []) if not item.get("is_deleted")])
-            cached = {**cached, "items": [
-                {**item, "action_card": None if item.get("is_deleted") else cached_cards.get(item["id"])}
-                for item in cached.get("items", [])
-            ]}
+                cached = self._refresh_cached_thread(
+                    session, cached, normalized_conversation_id, int(current_user_id),
+                    lightweight=lightweight, bootstrap=True,
+                )
+        if cached is not None:
             self._service._set_request_meta(
                 route="thread_bootstrap",
                 cache_hit=True,
@@ -578,15 +687,23 @@ class ChatThreadReadStore:
                         .limit(older_limit + 1)
                     ).scalars()
                 )
+                anchor_seq = int(getattr(anchor_message, "conversation_seq", 0) or 0)
+                # Positive sequences are unique per conversation. A single range can
+                # start at the anchor instead of scanning from the first message.
+                at_or_after = (
+                    ChatMessage.conversation_seq >= anchor_seq
+                    if anchor_seq > 0
+                    else or_(
+                        ChatMessage.id == anchor_message.id,
+                        self._service._message_after_anchor_condition(anchor=anchor_message),
+                    )
+                )
                 newer_raw = list(
                     session.execute(
                         select(ChatMessage)
                         .where(
                             ChatMessage.conversation_id == conversation.id,
-                            or_(
-                                ChatMessage.id == anchor_message.id,
-                                self._service._message_after_anchor_condition(anchor=anchor_message),
-                            ),
+                            at_or_after,
                         )
                         .order_by(*self._service._message_order_asc())
                         .limit(newer_limit + 1)
@@ -639,7 +756,8 @@ class ChatThreadReadStore:
                 conversation,
             )
             payload["pinned_message"] = payload["pinned_messages"][0] if payload["pinned_messages"] else None
-            self._service._cache_set(
+            cache._cache_set(
+                thread_revision=revision,
                 user_id=int(current_user_id),
                 bucket="thread_bootstrap",
                 extra=bootstrap_cache_extra,
@@ -656,6 +774,45 @@ class ChatThreadReadStore:
                 initial_anchor_mode=initial_anchor_mode,
             )
             return payload
+
+    @staticmethod
+    def _thread_receipt_data(
+        session, conversation_id: str, current_user_id: int, messages: list[ChatMessage], *, include_viewer: bool = False,
+    ):
+        # Only authors see receipts. A full page still needs the viewer's read cursor
+        # even when every message on that page belongs to somebody else.
+        own_ids = [message.id for message in messages if message.sender_user_id == current_user_id]
+        if not own_ids and not include_viewer:
+            return [], {}, {}
+        member_ids = list(session.scalars(
+            select(ChatMember.user_id).where(
+                ChatMember.conversation_id == conversation_id,
+                ChatMember.left_at.is_(None),
+                ChatMember.user_id > 0,
+            )
+        ))
+        state_ids = member_ids if own_ids else [current_user_id]
+        states = session.scalars(
+            select(ChatConversationUserState).where(
+                ChatConversationUserState.conversation_id == conversation_id,
+                ChatConversationUserState.user_id.in_(state_ids),
+            )
+        )
+        states_by_user_id = {item.user_id: item for item in states}
+        reads_by_message_id = {}
+        if own_ids and member_ids:
+            # A page can have thousands of exact receipts. No identity-map entries
+            # are needed for these read-only message/user/time triples.
+            reads = session.execute(
+                select(ChatMessageRead.message_id, ChatMessageRead.user_id, ChatMessageRead.read_at).where(
+                    ChatMessageRead.conversation_id == conversation_id,
+                    ChatMessageRead.message_id.in_(own_ids),
+                    ChatMessageRead.user_id.in_(member_ids),
+                )
+            )
+            for item in reads:
+                reads_by_message_id.setdefault(item.message_id, []).append(item)
+        return member_ids, states_by_user_id, reads_by_message_id
 
     def hydrate_thread_messages(
         self,
@@ -680,14 +837,16 @@ class ChatThreadReadStore:
                 conversation_id=normalized_conversation_id,
                 current_user_id=int(current_user_id),
             )
-            messages = list(
-                session.execute(
-                    select(ChatMessage).where(
-                        ChatMessage.conversation_id == conversation.id,
-                        ChatMessage.id.in_(normalized_ids),
-                    )
-                ).scalars()
-            )
+            # Bound the inner lookup by unique primary keys. Otherwise a reusable
+            # PostgreSQL plan can scan the entire thread for a handful of ids.
+            candidates = select(
+                ChatMessage.id, ChatMessage.conversation_id, ChatMessage.sender_user_id,
+                ChatMessage.is_deleted, ChatMessage.created_at, ChatMessage.conversation_seq,
+            ).where(ChatMessage.id.in_(normalized_ids)).limit(len(normalized_ids)).subquery()
+            candidate = aliased(ChatMessage, candidates)
+            messages = list(session.scalars(
+                select(candidate).where(candidate.conversation_id == conversation.id)
+            ))
             if not messages:
                 self._service._set_request_meta(
                     route="thread_hydrate",
@@ -697,85 +856,42 @@ class ChatThreadReadStore:
                 )
                 return {"items": []}
 
-            members = list(
-                session.execute(
-                    select(ChatMember).where(
-                        ChatMember.conversation_id == conversation.id,
-                        ChatMember.left_at.is_(None),
-                    )
-                ).scalars()
+            member_ids, states_by_user_id, reads_by_message_id = self._thread_receipt_data(
+                session, conversation.id, int(current_user_id), messages,
             )
-            member_ids = [int(item.user_id) for item in members if int(item.user_id) > 0]
-            states = list(
-                session.execute(
-                    select(ChatConversationUserState).where(
-                        ChatConversationUserState.conversation_id == conversation.id,
-                        ChatConversationUserState.user_id.in_(member_ids),
-                    )
-                ).scalars()
-            ) if member_ids else []
-            states_by_user_id = {int(item.user_id): item for item in states}
-            read_rows = list(
-                session.execute(
-                    select(ChatMessageRead).where(
-                        ChatMessageRead.conversation_id == conversation.id,
-                        ChatMessageRead.message_id.in_([item.id for item in messages]),
-                        ChatMessageRead.user_id.in_(member_ids),
-                    )
-                ).scalars()
-            ) if member_ids else []
-            reads_by_message_id: dict[str, list[ChatMessageRead]] = {}
-            for item in read_rows:
-                reads_by_message_id.setdefault(item.message_id, []).append(item)
+            reader_user_ids = [user_id for user_id in member_ids if user_id != int(current_user_id)]
 
-            reaction_rows = list(
-                session.execute(
-                    select(ChatMessageReaction).where(
-                        ChatMessageReaction.message_id.in_([item.id for item in messages])
-                    )
-                ).scalars()
-            )
-            raw_reactions: dict[str, dict[str, list[int]]] = {}
-            for row in reaction_rows:
-                raw_reactions.setdefault(row.message_id, {}).setdefault(row.emoji, []).append(int(row.user_id))
-            reactions_by_message_id: dict[str, list[dict]] = {}
-            for mid, emoji_map in raw_reactions.items():
-                reactions_by_message_id[mid] = [
-                    {"emoji": emoji, "user_ids": user_ids, "count": len(user_ids)}
-                    for emoji, user_ids in emoji_map.items()
-                ]
+            reactions_by_message_id = self.reactions_for_messages(session, [item.id for item in messages])
 
             action_cards = self._service._batch_action_cards_for_messages(
                 session=session, message_ids=[item.id for item in messages if not item.is_deleted],
             )
             items: list[dict[str, Any]] = []
             for message in messages:
-                reader_user_ids = [
-                    int(user_id)
-                    for user_id in member_ids
-                    if int(user_id) > 0 and int(user_id) != int(message.sender_user_id)
-                ]
-                read_receipts = self._service._build_message_read_receipts(
-                    message=message,
-                    reader_user_ids=reader_user_ids,
-                    states_by_user_id=states_by_user_id,
-                    reads_by_user_id={
-                        int(item.user_id): item
-                        for item in reads_by_message_id.get(message.id, [])
-                        if int(item.user_id) != int(message.sender_user_id)
-                    },
-                )
-                read_by_count = len(read_receipts)
                 is_own = int(message.sender_user_id) == int(current_user_id)
+                read_by_count = 0
+                if is_own:
+                    read_by_count = len(self._service._build_message_read_receipts(
+                        message=message,
+                        reader_user_ids=reader_user_ids,
+                        states_by_user_id=states_by_user_id,
+                        reads_by_user_id={item.user_id: item for item in reads_by_message_id.get(message.id, [])},
+                    ))
+                action_card = None if message.is_deleted else action_cards.get(message.id)
                 items.append(
                     {
                         "message_id": message.id,
-                        "read_by_count": read_by_count if is_own else 0,
+                        "read_by_count": read_by_count,
                         "delivery_status": (
                             ("read" if read_by_count > 0 else "sent") if is_own else None
                         ),
                         "reactions": list(reactions_by_message_id.get(message.id, [])),
-                        "action_card": None if message.is_deleted else action_cards.get(message.id),
+                        "action_card": action_card,
+                        # Navigation hint for card-less push links, never an authorization signal.
+                        "is_ai_run_reply": (
+                            conversation.kind == "ai" and not is_own and not message.is_deleted
+                            and action_card is None and (message.client_message_id or "").startswith("ai-run:")
+                        ),
                     }
                 )
 
@@ -786,6 +902,23 @@ class ChatThreadReadStore:
                 items_count=len(items),
             )
             return {"items": items}
+
+    def _search_match(self, conversation_id: str, text: str, attachment_kind: str):
+        attachment = select(1).where(ChatMessageAttachment.message_id == ChatMessage.id)
+        if attachment_kind:
+            attachment = self._service._apply_attachment_kind_filter(query=attachment, kind=attachment_kind)
+            if not text:
+                return attachment.exists()
+        body_matches = func.lower(ChatMessage.body).contains(text)
+        if attachment_kind:
+            # A caption matches the whole album; a filename must match the same file as the kind.
+            body_matches = and_(body_matches, attachment.exists())
+        # Keep filename lookup independent of the body, so PostgreSQL can hash it once.
+        names = attachment.where(
+            ChatMessageAttachment.conversation_id == conversation_id,
+            func.lower(ChatMessageAttachment.file_name).contains(text),
+        )
+        return or_(body_matches, names.exists())
 
     def search_messages(
         self,
@@ -827,46 +960,13 @@ class ChatThreadReadStore:
                 if anchor and anchor.conversation_id == conversation.id:
                     anchor_message = anchor
 
-            members = list(
-                session.execute(
-                    select(ChatMember).where(
-                        ChatMember.conversation_id == conversation.id,
-                        ChatMember.left_at.is_(None),
-                    )
-                ).scalars()
+            search_query = select(ChatMessage).where(
+                ChatMessage.conversation_id == conversation.id,
+                ChatMessage.is_deleted.is_(False),
             )
-            member_ids = [int(item.user_id) for item in members if int(item.user_id) > 0]
-            participant_ids = {int(item) for item in member_ids if int(item) > 0}
-            presence_map = self._service._get_presence_map(user_ids=participant_ids)
-            users_by_id = self._service._get_users_map(presence_map=presence_map, user_ids=participant_ids)
-            states = list(
-                session.execute(
-                    select(ChatConversationUserState).where(
-                        ChatConversationUserState.conversation_id == conversation.id,
-                        ChatConversationUserState.user_id.in_(member_ids),
-                    )
-                ).scalars()
-            ) if member_ids else []
-            states_by_user_id = {int(item.user_id): item for item in states}
-
-            search_query = (
-                select(ChatMessage)
-                .outerjoin(
-                    ChatMessageAttachment,
-                    ChatMessageAttachment.message_id == ChatMessage.id,
-                )
-                .where(
-                    ChatMessage.conversation_id == conversation.id,
-                    ChatMessage.is_deleted.is_(False),
-                )
-            )
-            if normalized_query:
-                search_query = search_query.where(
-                    or_(
-                        func.lower(ChatMessage.body).contains(normalized_query),
-                        func.lower(ChatMessageAttachment.file_name).contains(normalized_query),
-                    )
-                )
+            attachment_kind = normalized_kind if normalized_kind != "link" else ""
+            if normalized_query or attachment_kind:
+                search_query = search_query.where(self._search_match(conversation.id, normalized_query, attachment_kind))
             if sender_filter:
                 search_query = search_query.where(ChatMessage.sender_user_id == sender_filter)
             if from_dt is not None:
@@ -878,20 +978,13 @@ class ChatThreadReadStore:
                 search_query = search_query.where(
                     or_(lowered_body.contains("http://"), lowered_body.contains("https://"))
                 )
-            elif normalized_kind:
-                # The outer join yields NULL attachment columns for text-only messages, which the
-                # "file" branch of the kind filter would accept: require a real attachment.
-                search_query = self._service._apply_attachment_kind_filter(
-                    query=search_query.where(ChatMessageAttachment.id.is_not(None)),
-                    kind=normalized_kind,
-                )
             total_count = None
             if not normalized_before:
                 count_query = search_query.with_only_columns(func.count(ChatMessage.id.distinct()))
                 total_count = session.execute(count_query).scalar_one()
 
             search_query = (
-                search_query.distinct()
+                search_query
                 .order_by(*self._service._message_order_desc())
                 .limit(page_size + 1)
             )
@@ -902,15 +995,47 @@ class ChatThreadReadStore:
             matched_messages = list(session.execute(search_query).scalars())
             has_more = len(matched_messages) > page_size
             matched_messages = matched_messages[:page_size]
+            self._service._set_request_meta(
+                route="search",
+                cache_hit=False,
+                conversation_id=conversation.id,
+                limit=page_size,
+                before_message_id=normalized_before or None,
+                items_count=len(matched_messages),
+                query=normalized_query or None,
+            )
+            if not matched_messages:
+                return {"items": [], "has_more": False, "total_count": total_count}
 
+            member_ids = list(session.scalars(
+                select(ChatMember.user_id).where(
+                    ChatMember.conversation_id == conversation.id,
+                    ChatMember.left_at.is_(None),
+                    ChatMember.user_id > 0,
+                )
+            ))
+            # Receipts need the full membership, but only matching senders need profiles.
+            # An empty filter means "all users" to _get_users_map, so skip it explicitly.
+            sender_ids = set(member_ids).intersection(item.sender_user_id for item in matched_messages)
+            users_by_id = {}
+            if sender_ids:
+                presence_map = self._service._get_presence_map(user_ids=sender_ids)
+                users_by_id = self._service._get_users_map(presence_map=presence_map, user_ids=sender_ids)
+            states = session.scalars(
+                select(ChatConversationUserState).where(
+                    ChatConversationUserState.conversation_id == conversation.id,
+                    ChatConversationUserState.user_id.in_(member_ids),
+                )
+            )
+            states_by_user_id = {int(item.user_id): item for item in states}
             matched_message_ids = [item.id for item in matched_messages]
             all_attachments_by_message = self._service._list_attachments_by_message(
                 session=session,
                 message_ids=matched_message_ids,
-            ) if matched_message_ids else {}
+            )
 
             all_reads_by_message_id: dict[str, list[ChatMessageRead]] = {}
-            if matched_message_ids and member_ids:
+            if member_ids:
                 read_rows = list(
                     session.execute(
                         select(ChatMessageRead).where(
@@ -963,15 +1088,6 @@ class ChatThreadReadStore:
                 "has_more": has_more,
                 "total_count": total_count,
             }
-            self._service._set_request_meta(
-                route="search",
-                cache_hit=False,
-                conversation_id=conversation.id,
-                limit=page_size,
-                before_message_id=normalized_before or None,
-                items_count=len(payload["items"]),
-                query=normalized_query or None,
-            )
             return payload
 
     def list_message_days(
@@ -1148,31 +1264,41 @@ class ChatThreadReadStore:
 
         user_id = int(current_user_id)
         with chat_session() as session:
-            search_query = (
-                select(ChatMessage, ChatConversation)
-                .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
+            # Keep permission checks in both branches so the body index can be used
+            # independently of filename matches. Deduplicate only narrow position rows.
+            visible = (
+                select(ChatMessage.id, ChatMessage.conversation_seq, ChatMessage.created_at)
                 .join(
                     ChatMember,
                     and_(
-                        ChatMember.conversation_id == ChatConversation.id,
+                        ChatMember.conversation_id == ChatMessage.conversation_id,
                         ChatMember.user_id == user_id,
                         ChatMember.left_at.is_(None),
                     ),
                 )
-                .outerjoin(
-                    ChatMessageAttachment,
-                    ChatMessageAttachment.message_id == ChatMessage.id,
+                .join(
+                    ChatConversation,
+                    ChatConversation.id == ChatMessage.conversation_id,
                 )
                 .where(
+                    ChatConversation.is_archived.is_(False),
                     ChatMessage.is_deleted.is_(False),
-                    or_(
-                        func.lower(ChatMessage.body).contains(normalized_query),
-                        func.lower(ChatMessageAttachment.file_name).contains(normalized_query),
-                    ),
                 )
-                .distinct()
-                .order_by(*self._service._message_order_desc())
+            )
+            matches = visible.where(func.lower(ChatMessage.body).contains(normalized_query)).union(
+                visible.join(ChatMessageAttachment, ChatMessageAttachment.message_id == ChatMessage.id)
+                .where(func.lower(ChatMessageAttachment.file_name).contains(normalized_query))
+            ).subquery()
+            page = (
+                select(matches.c.id)
+                .order_by(matches.c.conversation_seq.desc(), matches.c.created_at.desc(), matches.c.id.desc())
                 .limit(page_size + 1)
+            )
+            search_query = (
+                select(ChatMessage, ChatConversation)
+                .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
+                .where(ChatMessage.id.in_(page))
+                .order_by(*self._service._message_order_desc())
             )
             rows = list(session.execute(search_query).all())
             has_more = len(rows) > page_size
@@ -1349,7 +1475,9 @@ class ChatThreadReadStore:
         has_newer: bool,
         lightweight: bool = False,
     ) -> dict[str, Any]:
-        if lightweight:
+        votes = self.poll_votes(session, [item.id for item in messages if item.kind == "poll" and not item.is_deleted])
+        # Empty pages need only the viewer cursor, not the full member list.
+        if lightweight or not messages:
             svc = self._service
             viewer_state = session.execute(
                 select(ChatConversationUserState).where(
@@ -1366,10 +1494,8 @@ class ChatThreadReadStore:
                 message_ids=message_ids,
             ) if message_ids else {}
             sender_ids = {int(item.sender_user_id) for item in messages}
-            users_by_id = svc._get_users_map(
-                presence_map={},
-                user_ids=sender_ids,
-            )
+            # An empty filter would read the entire directory.
+            users_by_id = svc._get_users_map(presence_map={}, user_ids=sender_ids) if sender_ids else {}
             reply_previews = svc._build_reply_previews(
                 session=session,
                 reply_to_message_ids=[
@@ -1400,6 +1526,7 @@ class ChatThreadReadStore:
                         forward_previews=forward_previews,
                         attachments=attachments_by_message.get(item.id, []),
                         action_cards_by_message_id=action_cards,
+                        poll_votes_by_message_id=votes,
                     )
                     for item in messages
                 ],
@@ -1413,44 +1540,19 @@ class ChatThreadReadStore:
                 "viewer_last_read_at": _iso(getattr(viewer_state, "last_read_at", None)),
             }
 
-        members = list(
-            session.execute(
-                select(ChatMember).where(
-                    ChatMember.conversation_id == conversation.id,
-                    ChatMember.left_at.is_(None),
-                )
-            ).scalars()
+        member_ids, states_by_user_id, reads_by_message_id = self._thread_receipt_data(
+            session, conversation.id, int(current_user_id), messages, include_viewer=True,
         )
-        member_ids = [int(item.user_id) for item in members if int(item.user_id) > 0]
-        states = list(
-            session.execute(
-                select(ChatConversationUserState).where(
-                    ChatConversationUserState.conversation_id == conversation.id,
-                    ChatConversationUserState.user_id.in_(member_ids),
-                )
-            ).scalars()
-        ) if member_ids else []
         attachments_by_message = self._service._list_attachments_by_message(
             session=session,
             message_ids=[item.id for item in messages],
         )
-        read_rows = list(
-            session.execute(
-                select(ChatMessageRead).where(
-                    ChatMessageRead.conversation_id == conversation.id,
-                    ChatMessageRead.message_id.in_([item.id for item in messages]),
-                    ChatMessageRead.user_id.in_(member_ids),
-                )
-            ).scalars()
-        ) if messages and member_ids else []
-        states_by_user_id = {int(item.user_id): item for item in states}
         viewer_state = states_by_user_id.get(int(current_user_id))
-        reads_by_message_id: dict[str, list[ChatMessageRead]] = {}
-        for item in read_rows:
-            reads_by_message_id.setdefault(item.message_id, []).append(item)
-        participant_ids = {int(item) for item in member_ids if int(item) > 0}
-        presence_map = self._service._get_presence_map(user_ids=participant_ids)
-        users_by_id = self._service._get_users_map(presence_map=presence_map, user_ids=participant_ids)
+        sender_ids = set(member_ids).intersection(message.sender_user_id for message in messages)
+        users_by_id = {}
+        if sender_ids:
+            presence_map = self._service._get_presence_map(user_ids=sender_ids)
+            users_by_id = self._service._get_users_map(presence_map=presence_map, user_ids=sender_ids)
         reply_previews = self._service._build_reply_previews(
             session=session,
             reply_to_message_ids=[
@@ -1469,23 +1571,7 @@ class ChatThreadReadStore:
         )
 
         message_ids = [item.id for item in messages]
-        reactions_by_message_id: dict[str, list[dict]] = {}
-        if message_ids:
-            reaction_rows = list(
-                session.execute(
-                    select(ChatMessageReaction).where(
-                        ChatMessageReaction.message_id.in_(message_ids)
-                    )
-                ).scalars()
-            )
-            raw_map: dict[str, dict[str, list[int]]] = {}
-            for rr in reaction_rows:
-                raw_map.setdefault(rr.message_id, {}).setdefault(rr.emoji, []).append(rr.user_id)
-            for mid, emoji_map in raw_map.items():
-                reactions_by_message_id[mid] = [
-                    {"emoji": e, "user_ids": uids, "count": len(uids)}
-                    for e, uids in emoji_map.items()
-                ]
+        reactions_by_message_id = self.reactions_for_messages(session, message_ids)
         action_cards_by_message_id = self._service._batch_action_cards_for_messages(
             session=session,
             message_ids=message_ids,
@@ -1505,6 +1591,7 @@ class ChatThreadReadStore:
                     attachments=attachments_by_message.get(item.id, []),
                     reactions_by_message_id=reactions_by_message_id,
                     action_cards_by_message_id=action_cards_by_message_id,
+                    poll_votes_by_message_id=votes,
                 )
                 for item in messages
             ],

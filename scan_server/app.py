@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import asyncio
 import json
@@ -14,7 +14,7 @@ import uuid
 from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import Request as UrlRequest, urlopen
 
@@ -28,6 +28,7 @@ from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from agent_version import SCAN_ANALYSIS_VERSION, SCAN_OCR_PAGE_LIMIT, SCAN_TEXT_PAGE_LIMIT
 
+from . import auto_update, computer_updates, pilot_update
 from .agent_package import package_payload, resolve_agent_package
 from .install_packages import (
     InstallPackageError,
@@ -176,6 +177,14 @@ class TaskCreatePayload(BaseModel):
     command: str
     payload: Optional[Dict[str, Any]] = None
     dedupe_key: Optional[str] = None
+
+
+class ComputerUpdatePayload(BaseModel, extra='forbid'):
+    hostname: str
+    mac_address: str
+    product: Literal['desktop', 'agent']
+    current_version: str
+    expected_version: str
 
 
 class TaskResultPayload(BaseModel):
@@ -1449,6 +1458,40 @@ def task_result(
     return {"success": True, **result}
 
 
+@app.post("/api/v1/scan/pilot-update", include_in_schema=False)
+def create_pilot_update(
+    payload: TaskCreatePayload,
+    _: Dict[str, Any] = Depends(require_web_permission(PERM_SCAN_TASKS)),
+) -> Dict[str, Any]:
+    if (payload.agent_id.casefold() != pilot_update.TARGET or payload.command != "self_update"
+            or payload.payload or payload.dedupe_key is not None):
+        raise HTTPException(status_code=400, detail="Invalid pilot request")
+    return {"success": True, "task": pilot_update.queue_pilot(store)}
+
+
+@app.get("/api/v1/scan/auto-update/package", include_in_schema=False)
+def download_automatic_update(x_api_key: Optional[str] = Header(None)) -> FileResponse:
+    _check_agent_key(x_api_key)
+    token = str(x_api_key or "").strip()
+    name = _agent_id_for_key(token)
+    if token in config.api_keys or not name:
+        raise HTTPException(403, "Bound agent required")
+    info = auto_update.delivery(store, name)
+    return FileResponse(path=str(info.local_path), filename=info.filename, media_type="application/octet-stream",
+                        headers={"X-Agent-Package-Sha256": info.msi_sha256, "Cache-Control": "private, no-store"})
+
+
+@app.get("/api/v1/scan/pilot-update/package", include_in_schema=False)
+def download_pilot_update(x_api_key: Optional[str] = Header(None)) -> FileResponse:
+    _check_agent_key(x_api_key)
+    token = str(x_api_key or "").strip()
+    if token in config.api_keys or _agent_id_for_key(token).casefold() != pilot_update.TARGET:
+        raise HTTPException(status_code=403, detail="Pilot key required")
+    info = pilot_update.delivery(store)
+    return FileResponse(path=str(info.local_path), filename=info.filename, media_type="application/octet-stream",
+                        headers={"X-Agent-Package-Sha256": info.msi_sha256, "Cache-Control": "private, no-store"})
+
+
 @app.get("/api/v1/scan/agent-package")
 def download_agent_package(
     x_api_key: Optional[str] = Header(None),
@@ -1460,6 +1503,7 @@ def download_agent_package(
             package_path=config.agent_package_path,
             package_url=config.agent_package_url,
             package_sha256=config.agent_package_sha256,
+            package_version=config.agent_package_version,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -1544,6 +1588,30 @@ def install_package_deployment(
     }
 
 
+@app.get("/api/v1/scan/computer-updates/catalog")
+def computer_updates_catalog(_: Dict[str, Any] = Depends(require_web_permission(PERM_SCAN_READ))):
+    return computer_updates.catalog(config)
+
+
+@app.get("/api/v1/scan/computer-updates")
+def computer_updates_preview(
+    hostname: str,
+    mac_address: str,
+    _: Dict[str, Any] = Depends(require_web_permission(PERM_SCAN_READ)),
+):
+    return computer_updates.preview(store, config, hostname, mac_address)
+
+
+@app.post("/api/v1/scan/computer-updates", status_code=202)
+def queue_computer_update(
+    payload: ComputerUpdatePayload,
+    user: Dict[str, Any] = Depends(require_web_permission(PERM_SCAN_TASKS)),
+):
+    if str(user.get('role') or '').lower() != 'admin' and PERM_SCAN_READ not in (user.get('permissions') or []):
+        raise _forbidden_exception(PERM_SCAN_READ)
+    return computer_updates.queue(store, config, payload)
+
+
 @app.post("/api/v1/scan/tasks")
 def create_task(
     payload: TaskCreatePayload,
@@ -1568,6 +1636,7 @@ def create_task(
                 package_path=config.agent_package_path,
                 package_url=config.agent_package_url,
                 package_sha256=config.agent_package_sha256,
+                package_version=config.agent_package_version,
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc

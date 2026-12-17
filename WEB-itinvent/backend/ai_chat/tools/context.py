@@ -46,7 +46,10 @@ OFFICE_TOOL_TASKS_GET = "office.tasks.get"
 OFFICE_TOOL_WORKDAY_SUMMARY = "office.workday.summary"
 OFFICE_TOOL_ACTION_MAIL_SEND_DRAFT = "office.action.mail_send_draft"
 OFFICE_TOOL_ACTION_MAIL_REPLY_DRAFT = "office.action.mail_reply_draft"
+OFFICE_TOOL_ACTION_MAIL_FORWARD_DRAFT = "office.action.mail_forward_draft"
 OFFICE_TOOL_ACTION_TASK_CREATE_DRAFT = "office.action.task_create_draft"
+
+OFFICE_TOOL_ACTION_TASK_UPDATE_DRAFT = "office.action.task_update_draft"
 OFFICE_TOOL_ACTION_TASK_COMMENT_DRAFT = "office.action.task_comment_draft"
 OFFICE_TOOL_ACTION_TASK_STATUS_DRAFT = "office.action.task_status_draft"
 OFFICE_TOOL_TASKS_PROJECTS = "office.tasks.projects"
@@ -101,6 +104,9 @@ VOICE_TOOL_MEETINGS_SEARCH = "voice.meetings.search"
 VOICE_TOOL_MEETING_GET = "voice.meeting.get"
 CHAT_TOOL_USERS_SEARCH = "chat.users.search"
 CHAT_TOOL_CONVERSATIONS_SEARCH = "chat.conversations.search"
+CHAT_TOOL_MESSAGES_SEARCH = "chat.messages.search"
+CHAT_TOOL_MESSAGES_LIST = "chat.messages.list"
+CHAT_TOOL_UNREAD_SUMMARY = "chat.unread.summary"
 CHAT_TOOL_ACTION_MESSAGE_SEND_DRAFT = "chat.action.message_send_draft"
 MFU_TOOL_DEVICES_LIST = "mfu.devices.list"
 MFU_TOOL_DEVICE_STATUS = "mfu.device.status"
@@ -162,6 +168,7 @@ _TOOL_READ_TOOLS: frozenset[str] = frozenset({
     "ad.user.groups", "ad.user.lockout_status", "ad.user.logon_history",
     "ad.user.password_status", "ad.users.expiring_soon",
     "chat.users.search", "chat.conversations.search",
+    CHAT_TOOL_MESSAGES_SEARCH, CHAT_TOOL_MESSAGES_LIST, CHAT_TOOL_UNREAD_SUMMARY,
     "directory.department.get", "directory.people.search",
     "itinvent.acts.pending", "itinvent.analytics.summary",
     "itinvent.audit.dismissed_with_equipment", "itinvent.computers.changes",

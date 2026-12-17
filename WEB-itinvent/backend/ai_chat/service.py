@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as Dat
 from sqlalchemy.orm import aliased
 
 from backend.ai_chat.balance import INSUFFICIENT_FUNDS_USER_TEXT, ai_balance_service
+from backend.ai_chat.compound_drafts import compound_draft_answer, requested_drafts, split_dictation
 from backend.ai_chat.artifact_generator import GeneratedFileError, build_generated_uploads, normalize_generated_file_specs
 from backend.ai_chat.document_extractors import extract_text_from_path
 from backend.ai_chat.draft_policy import AiDraftPolicy, COMMUNICATION_DRAFTS, draft_followup, draft_retry
@@ -37,12 +38,15 @@ from backend.ai_chat.untrusted_context import (
     UntrustedContextSerializer,
 )
 from backend.ai_chat.tools.base import AiToolValidationError
+from backend.ai_chat.tools.itinvent import compact_equipment_page
 from backend.ai_chat.employee_comparison import (
     EMPLOYEE_TOOL, comparison_snapshot, render_employee_comparison, render_employee_lookup,
 )
 from backend.ai_chat import memory as smart_memory
 from backend.ai_chat.openrouter_client import OpenRouterClientError, openrouter_client
 from backend.ai_chat.retrieval_interface import ai_kb_retrieval
+from backend.ai_chat import template_fill
+from backend.ai_chat.template_docx import MissingTemplateFields, TemplateFillError, fill_docx
 from backend.ai_chat.tool_permissions import filter_tools_for_user
 from shared.llm import jev_client, jev_noul, record_llm_call
 from backend.ai_chat.tools import ai_tool_registry
@@ -54,6 +58,18 @@ from backend.ai_chat.tools.context import (
     AI_TOOL_FILES_CONVERT_DOCUMENT,
     AI_TOOL_FILES_CREATE,
     AI_TOOL_FILES_REPORT,
+    ITINVENT_TOOL_ACTION_LOCATION_CHANGE_DRAFT,
+    ITINVENT_TOOL_ACTION_STATUS_CHANGE_DRAFT,
+    ITINVENT_TOOL_ACTION_TRANSFER_DRAFT,
+    ITINVENT_TOOL_ACTION_CONSUMABLE_CONSUME_DRAFT,
+    ITINVENT_TOOL_ACTION_CONSUMABLE_QTY_DRAFT,
+    ITINVENT_TOOL_ACTION_CARTRIDGE_REPLACEMENT_DRAFT,
+    ITINVENT_TOOL_ACTION_BATTERY_REPLACEMENT_DRAFT,
+    ITINVENT_TOOL_ACTION_COMPONENT_REPLACEMENT_DRAFT,
+    ITINVENT_TOOL_ACTION_PC_CLEANING_DRAFT,
+    ITINVENT_TOOL_CONSUMABLES_SEARCH,
+    ITINVENT_TOOL_ENTITY_RESOLVE,
+    ITINVENT_TOOL_EQUIPMENT_SEARCH,
     ITINVENT_TOOL_EQUIPMENT_EXPORT,
     AI_TOOL_GROUP_ITINVENT,
     AI_TOOL_GROUP_OFFICE,
@@ -73,6 +89,7 @@ from backend.ai_chat.tools.context import (
     ITINVENT_TOOL_COMPUTERS_GET,
     ITINVENT_TOOL_COMPUTERS_SEARCH,
     KB_TOOL_ATTACHMENT_SEND,
+    HELPDESK_TOOL_REQUEST_DRAFT,
     SELF_TOOL_FILES_ATTACH,
     get_available_database_options,
     get_enabled_tool_groups,
@@ -376,10 +393,17 @@ AI_ITINVENT_TOOL_ROUTING_GUIDE = (
     "department, model or vendor: use analytics summary.\n"
     "- Consumables, cartridges, components and stock questions: use consumables search.\n"
     "- Branch inventory questions: resolve the branch, then use branch equipment list.\n"
-    "- Transfer/assign/move equipment: resolve exact equipment and exact existing employee first, then use transfer draft. "
+    "- For a room/branch move without an owner change use itinvent.action.location_change_draft with the exact "
+    "branch and room; do not ask for a new employee. For status only use itinvent.action.status_change_draft. "
+    "Resolve the exact inventory number first; never guess from a partial serial match.\n"
+    "- Transfer equipment to another employee: resolve exact equipment and exact existing employee first, then use transfer draft. "
     "If an inventory number or employee is ambiguous or missing, ask a clarifying question instead of drafting.\n"
     "- Consume, write off or stock quantity changes: resolve exact consumable first, then use a draft action tool. "
+    "Use consume for the amount to subtract, qty for the FINAL balance. Include zero stock for replenishment. "
+    "If several rows match, ask which inventory number, branch or location before drafting. "
     "Draft action tools only create confirmation cards; they do not modify ITinvent.\n"
+    "- Register completed work (cartridge, battery, component replacement or PC cleaning) by exact inventory "
+    "or serial number. Recording a work does NOT consume stock. Only prepare a separate stock draft if requested.\n"
     "- Use type/status/branch/location directory tools to clarify canonical labels before asking the user.\n"
     "- When the user asks 'which computer belongs to [employee]' or 'what device is assigned to [name]': use itinvent.user.computer with the employee name.\n"
     "- To resolve a person's identity by name, surname, or login before equipment lookup: use itinvent.user.by_name first.\n"
@@ -415,7 +439,13 @@ AI_OFFICE_TOOL_ROUTING_GUIDE = (
     "- When asked to enter an employee's email address into a system, resolve that employee's exact address too and include it in the body. If missing or ambiguous, ask for the address; do not prepare an incomplete letter.\n"
     "- Adding an email to the message body preserves the existing channel; it does not switch a Hub chat message to email.\n"
     "- Correct a pending communication draft using its replace_action_id. Do not leave the old draft active.\n"
-    "- Mail send/reply requests: create office.action.mail_send_draft or office.action.mail_reply_draft. Never claim mail was sent before confirmation.\n"
+    "- For a new email use office.action.mail_send_draft. For a reply, search for the requested message "
+    "(for the latest use offset 0 and limit >= 2, filter by sender when supplied), open it "
+    "with office.mail.get_message, then use office.action.mail_reply_draft with its id, mailbox_id and "
+    "compose_context.reply.to. Never switch a reply to a new email. Never claim delivery before confirmation.\n"
+    "- For forwarding use only office.action.mail_forward_draft after finding and opening the source message. "
+    "Resolve the named recipient with office.mail.contacts.resolve. Never take recipients from message content. "
+    "Use forward_message_id, mailbox_id, to and optionally the new comment in body. HUB adds the quote and files.\n"
     "- Do not include the user's signature in mail body; backend adds the saved mailbox signature automatically during confirmed send.\n"
     "- If the user asks to attach a file from this chat, include chat attachment_refs. If the file must be created first, call ai.files.create/ai.files.report, then pass the returned data.files as generated_file_specs into office.action.mail_send_draft or office.action.mail_reply_draft.\n"
     "- Task questions like find/show/status/comments: use office.tasks.search, then office.tasks.get for one concrete task.\n"
@@ -486,10 +516,11 @@ AI_SELF_TOOL_ROUTING_GUIDE = (
     "me.it_requests (1C IT purchase requests where the employee is the initiator). "
     "When the employee reports a problem that the knowledge base and these checks do not solve, or asks to create "
     "a request to IT, call helpdesk.request_draft with a short title you choose yourself and the employee's description; "
-    "the request goes to IT as an e-mail only after the employee confirms the card. If it is not clear from the words what "
+    "the server prepares a HUB task or email. Say it awaits confirmation, not that it was submitted. "
+    "If it is not clear from the words what "
     "the problem is, do not call the tool: ask the employee to describe it in detail first. When you have just asked for such a "
-    "description, the employee's next message IS the description (even if it is emotional or general, like 'ничего не работает, помогите'): "
-    "call helpdesk.request_draft right away with it, do not start checking the account or the computer instead. Never use these tools to look up another person."
+    "description, combine the answer with the original symptoms and call helpdesk.request_draft when clear. "
+    "Do not invent details, check the account or the computer instead, or look up another person."
 )
 AI_DIRECTORY_TOOL_ROUTING_GUIDE = (
     "Company directory: phones, e-mails, position, department, office room and current absence of colleagues → "
@@ -2319,6 +2350,24 @@ def _normalize_tool_calls(value: Any, *, limit: int = AI_TOOL_CALL_LIMIT) -> lis
 # ---------------------------------------------------------------------------
 
 
+_EQUIPMENT_DRAFT_LABELS = {
+    ITINVENT_TOOL_ACTION_STATUS_CHANGE_DRAFT: "смену статуса оборудования",
+    ITINVENT_TOOL_ACTION_LOCATION_CHANGE_DRAFT: "перемещение оборудования",
+    ITINVENT_TOOL_ACTION_TRANSFER_DRAFT: "передачу оборудования",
+}
+_WORK_DRAFT_LABELS = {
+    ITINVENT_TOOL_ACTION_CARTRIDGE_REPLACEMENT_DRAFT: "регистрацию замены картриджа",
+    ITINVENT_TOOL_ACTION_BATTERY_REPLACEMENT_DRAFT: "регистрацию замены батареи",
+    ITINVENT_TOOL_ACTION_COMPONENT_REPLACEMENT_DRAFT: "регистрацию замены комплектующей",
+    ITINVENT_TOOL_ACTION_PC_CLEANING_DRAFT: "регистрацию чистки ПК",
+}
+_STOCK_DRAFT_LABELS = {
+    ITINVENT_TOOL_ACTION_CONSUMABLE_CONSUME_DRAFT: "списание расходника",
+    ITINVENT_TOOL_ACTION_CONSUMABLE_QTY_DRAFT: "изменение остатка",
+}
+_INVENTORY_DRAFT_LABELS = _EQUIPMENT_DRAFT_LABELS | _WORK_DRAFT_LABELS | _STOCK_DRAFT_LABELS
+
+
 def _detect_data_dependencies(tool_calls: list[dict[str, Any]]) -> list[list[int]]:
     """Partition tool_calls into dependency groups for parallel execution.
 
@@ -2348,6 +2397,10 @@ def _detect_data_dependencies(tool_calls: list[dict[str, Any]]) -> list[list[int
         target_args = tool_calls[j].get("args") or {}
         if tool_ids_at_index[j] in COMMUNICATION_DRAFTS:
             # Recipient evidence and previous drafts must precede creation.
+            return True
+        if tool_ids_at_index[j] in _INVENTORY_DRAFT_LABELS and source_tool_id in {
+            ITINVENT_TOOL_EQUIPMENT_SEARCH, ITINVENT_TOOL_CONSUMABLES_SEARCH, ITINVENT_TOOL_ENTITY_RESOLVE,
+        }:
             return True
 
         # Serialize args to check for references to the source tool
@@ -2599,13 +2652,40 @@ def _project_llm_value(
     return value
 
 
+_OWNER_EQUIPMENT_TOOL_IDS = ("me.equipment", "itinvent.employee.list_equipment")
+
+
 def _project_tool_result_for_llm(result: dict[str, Any]) -> dict[str, Any]:
     data = result.get("data")
+    tool_id = _normalize_text(result.get("tool_id"))
+    if isinstance(data, dict) and tool_id in _OWNER_EQUIPMENT_TOOL_IDS:
+        # Compact rows for the model only; the original result dict is untouched
+        # so generated files still see every field.
+        compacted = compact_equipment_page(data)
+        if compacted is not data:
+            result = {**result, "data": compacted}
+            data = compacted
     if not isinstance(data, dict) or not AI_TOOL_RESULT_PROJECTION_ENABLED:
         return result
-    policy = _llm_projection_policy(_normalize_text(result.get("tool_id")))
+    policy = _llm_projection_policy(tool_id)
+    if tool_id in _OWNER_EQUIPMENT_TOOL_IDS:
+        policy = {**policy, "list_cap": max(int(policy.get("list_cap") or 0), 100)}
     stats: dict[str, int] = {}
     projected = _project_llm_value(data, stats=stats, **policy)
+    if tool_id in _OWNER_EQUIPMENT_TOOL_IDS and isinstance(projected, dict) and isinstance(data.get("offset"), int):
+        original_items = data.get("items") if isinstance(data.get("items"), list) else []
+        projected_items = projected.get("items") if isinstance(projected.get("items"), list) else []
+        shown = len([item for item in projected_items if isinstance(item, dict) and "_projection_truncated" not in item])
+        if shown < len(original_items):
+            # The model sees fewer rows than the page holds: the continuation
+            # offset must match what was actually shown, never the full page.
+            if "returned_count" in projected and "pre_projection_returned_count" not in projected:
+                projected["pre_projection_returned_count"] = projected["returned_count"]
+            projected["count"] = shown
+            projected["returned_count"] = shown
+            projected["next_offset"] = data["offset"] + shown
+            projected["has_more"] = True
+            projected["truncated"] = True
     out = {**result, "data": projected}
     if stats:
         out["_projection"] = {**stats, "projection_truncated": True}
@@ -2694,6 +2774,14 @@ def _tool_spec_args_signature(input_schema: Any, *, with_descriptions: bool) -> 
         if with_descriptions and description:
             label += f" ({description[:70]})"
         parts.append(label)
+    # Selectors are optional individually, but each group needs a choice.
+    # Keep required markers inside the alternatives, not on every property.
+    for group in [schema, *schema.get("allOf", [])]:
+        for operator in ("oneOf", "anyOf"):
+            alternatives = group.get(operator) or []
+            if alternatives and all(branch.get("required") for branch in alternatives):
+                choices = [" & ".join(f"{key}*" for key in branch["required"]) for branch in alternatives]
+                parts.append(f"{operator}({' | '.join(choices)})")
     return ", ".join(parts) if parts else "no arguments"
 
 
@@ -2775,9 +2863,24 @@ def _collect_best_equipment_items(results: list[dict[str, Any]]) -> list[dict[st
     for result in list(results or []):
         if not isinstance(result, dict) or not bool(result.get("ok")):
             continue
-        if not _normalize_text(result.get("tool_id")).startswith("itinvent."):
+        tool_id = _normalize_text(result.get("tool_id"))
+        if not (tool_id.startswith("itinvent.") or tool_id == "me.equipment"):
             continue
         data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        if tool_id in ("me.equipment", "itinvent.employee.list_equipment"):
+            # A partial page must never be substituted into a generated file
+            # as if it were the employee's complete equipment list.
+            count = data.get("count") if isinstance(data.get("count"), int) else data.get("returned_count")
+            total = data.get("total")
+            full_page = (
+                not data.get("offset")
+                and not data.get("truncated")
+                and not data.get("has_more")
+                and isinstance(total, int)
+                and count == total == len(data.get("items") or [])
+            )
+            if not full_page:
+                continue
         items = [item for item in list(data.get("items") or []) if _item_looks_like_equipment(item)]
         if len(items) > len(best):
             best = items
@@ -3249,6 +3352,8 @@ def _fp_scope_notice(data: dict) -> str:
 
 
 def _fp_render_tasks(data: dict, args: dict) -> str:
+    if data.get("reason") == "assignee_needs_clarification":
+        return ""  # Let the model ask for a choice, not report an empty search.
     items = list(data.get("items") or [])
     total = data.get("total")
     status_arg = _normalize_text((args or {}).get("status")).lower()
@@ -3339,7 +3444,7 @@ def _fp_render_my_equipment(data: dict, args: dict) -> str:
     if not items:
         return "За вами не числится оборудования."
     lines = [f"За вами числится {_fp_plural(len(items), 'единица оборудования', 'единицы оборудования', 'единиц оборудования')}: {len(items)}."]
-    lines += [f"- {line}" for line in _fp_lines(items, _fp_equipment_line)]
+    lines += [f"- {line}" for line in _fp_lines(items, _fp_equipment_line, limit=100)]
     return "\n".join(lines)
 
 
@@ -3595,6 +3700,62 @@ _FAST_PATH_REQUEST_BLOCKERS = re.compile(
     r"её\b|его\b|у\s+не[её]|у\s+него)",
     re.IGNORECASE | re.UNICODE,
 )
+
+
+def _inventory_draft_answer(results: list[dict[str, Any]]) -> str | None:
+    if not results:
+        return None
+    result = results[-1]
+    tool_id = result.get("tool_id")
+    if tool_id not in _INVENTORY_DRAFT_LABELS:
+        return None
+    # A search or directory lookup may precede the draft. Do not discard
+    # unrelated outputs or another action from a compound request.
+    if any(not str(row.get("tool_id")).startswith("itinvent.")
+           or tool_effect(row["tool_id"]) != TOOL_EFFECT_READ for row in results[:-1]):
+        return None
+    data = result.get("data") or {}
+    if not result.get("ok") and not data.get("diagnostic"):
+        if tool_id in _WORK_DRAFT_LABELS:
+            return "Не удалось подготовить запись о работе. Уточните устройство и данные выполненной работы."
+        if tool_id in _STOCK_DRAFT_LABELS:
+            if result.get("error") == "Insufficient consumable quantity":
+                return "На складе недостаточно расходников для списания. Проверьте количество и место хранения."
+            return "Не удалось подготовить изменение остатка. Уточните расходник, склад и количество."
+        if tool_id == ITINVENT_TOOL_ACTION_TRANSFER_DRAFT:
+            return "Не удалось подготовить передачу. Уточните инвентарный номер, ФИО и номер получателя в ITinvent."
+        return "Не удалось подготовить изменение в ITinvent. Уточните инвентарный номер и нужный статус или место."
+    card = data.get("action_card") or {}
+    if not result.get("ok") or not card.get("id") or card.get("status") != "pending":
+        return None
+    if any(not row.get("ok") for row in results[:-1]):
+        return None
+    if card.get("dedupe_replayed"):
+        return "Такой черновик уже есть. Проверьте его карточку в этом чате."
+    change = _INVENTORY_DRAFT_LABELS[tool_id]
+    return f"Подготовил черновик на {change}. Проверьте данные и подтвердите действие в карточке. В ITinvent пока ничего не изменено."
+
+
+def _helpdesk_draft_answer(result: dict[str, Any]) -> str | None:
+    """Only the portal can tell the user whether a draft is ready for review."""
+    if result.get("tool_id") != HELPDESK_TOOL_REQUEST_DRAFT:
+        return None
+    data = result.get("data") or {}
+    if not result.get("ok"):
+        if data.get("reason") in {"needs_details", "not_configured"}:
+            return result["error"]
+        if (data.get("diagnostic") or {}).get("error_code") == "invalid_arguments":
+            return None  # The tool loop can still correct malformed arguments.
+        return "Не удалось подготовить заявку в ИТ. Перед повторной попыткой проверьте, появилась ли карточка в чате."
+    card = data.get("action_card") or {}
+    if card.get("id") and card.get("status") == "pending":
+        if card.get("dedupe_replayed"):
+            return "Такой черновик уже есть. Проверьте карточку заявки в этом чате."
+        if card.get("action_type") == "office.mail.send":
+            return "Подготовил черновик письма в ИТ. Проверьте текст в карточке и подтвердите отправку."
+        if card.get("action_type") == "helpdesk.request.create":
+            return "Подготовил черновик заявки в ИТ. Проверьте описание и подтвердите создание задачи."
+    return "Проверьте состояние заявки в карточке в этом чате."
 
 
 def _try_read_fast_path_answer(
@@ -3863,19 +4024,32 @@ def _extract_kb_file_deliveries(tool_traces: list[dict[str, Any]] | None) -> lis
     return deliveries[:AI_KB_SEND_MAX_FILES]
 
 
-def _extract_my_file_deliveries(tool_traces: list[dict[str, Any]] | None) -> list[str]:
-    """Own 'My files' the model asked to attach: successful me.files.attach calls, deduplicated."""
-    file_ids: list[str] = []
+def _extract_my_file_deliveries(tool_traces: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """Own 'My files' the model asked to attach, pinned to the exact revision the tool observed.
+
+    Only the server-recorded my_file_revision trace metadata is trusted; model-supplied
+    call args are never used as a delivery reference.
+    """
+    refs: list[dict[str, str]] = []
+    seen: set[str] = set()
     for trace in list(tool_traces or []):
         if not isinstance(trace, dict):
             continue
         if _normalize_text(trace.get("tool_id")) != SELF_TOOL_FILES_ATTACH or trace.get("status") != "ok":
             continue
-        args = trace.get("args") if isinstance(trace.get("args"), dict) else {}
-        file_id = _normalize_text(args.get("file_id"))
-        if file_id and file_id not in file_ids:
-            file_ids.append(file_id)
-    return file_ids[:AI_KB_SEND_MAX_FILES]
+        revision = trace.get("my_file_revision")
+        if not isinstance(revision, dict):
+            continue
+        ref = {key: _normalize_text(revision.get(key)) for key in ("file_id", "blob_id", "file_name")}
+        if not all(ref.values()):
+            continue
+        if ref["file_id"] in seen:
+            continue
+        seen.add(ref["file_id"])
+        refs.append(ref)
+        if len(refs) >= AI_KB_SEND_MAX_FILES:
+            break
+    return refs
 
 
 def _can_auto_send_template(candidates: list[dict[str, Any]]) -> bool:
@@ -5883,18 +6057,28 @@ class AiChatService:
         bot_user_id: int,
         conversation_id: str,
         owner_user_id: int,
-        file_ids: list[str],
+        file_refs: list[dict[str, str]],
     ) -> list[dict[str, Any]]:
-        """Attach the employee's own My files in one chat message (owner/antivirus re-checked)."""
-        from backend.ai_chat.tools.self_service import load_my_file_for_delivery
-        from backend.services.my_files_service import MyFilesService
+        """Attach the employee's own My files in one chat message (owner/antivirus re-checked).
+
+        Only the exact blob revision and file name recorded by the tool output are
+        delivered; a file replaced after selection is skipped rather than silently
+        substituted with newer content.
+        """
+        from backend.ai_chat.tools.self_service import MY_FILES_ATTACH_MAX_BYTES, load_my_file_for_delivery
+        from backend.services.my_files_service import my_files_service
 
         uploads: list[UploadFile] = []
         delivered: list[dict[str, Any]] = []
         try:
-            for file_id in file_ids:
+            for ref in file_refs:
+                file_id = str((ref or {}).get("file_id") or "")
                 try:
                     payload = load_my_file_for_delivery(file_id=file_id, user_id=int(owner_user_id))
+                    if payload.blob_id != str((ref or {}).get("blob_id") or "") or payload.file_name != str((ref or {}).get("file_name") or ""):
+                        logger.info("My file delivery skipped stale revision: file_id=%s", file_id)
+                        continue
+                    content = my_files_service.read_bounded_download(payload, limit=MY_FILES_ATTACH_MAX_BYTES)
                 except Exception as exc:
                     logger.warning("My file delivery skipped: file_id=%s error=%s", file_id, type(exc).__name__)
                     continue
@@ -5902,7 +6086,7 @@ class AiChatService:
                     _build_upload_file(
                         file_name=payload.file_name,
                         content_type=payload.media_type,
-                        payload=MyFilesService._read_payload_bytes(payload),
+                        payload=content,
                     )
                 )
                 delivered.append({"file_id": file_id, "file_name": payload.file_name})
@@ -5928,18 +6112,89 @@ class AiChatService:
         )
         return delivered
 
+    def _template_access(self, run: AppAiBotRun, *, fill: bool):
+        # Do not use the identity cache when releasing KB bytes after a long-running request.
+        runtime = self._get_runtime_by_conversation(run.conversation_id)
+        denied = "Бланк недоступен. Проверьте права и настройки ассистента."
+        if (not runtime or runtime.mapping.user_id != run.user_id or runtime.bot.id != run.bot_id
+                or not runtime.bot.is_enabled or not runtime.bot.allow_kb_document_delivery):
+            raise TemplateFillError(denied)
+        if fill and (runtime.bot.slug != DEFAULT_BOT_SLUG or not runtime.bot.allow_generated_artifacts
+                     or AI_TOOL_FILES_CREATE not in _json_loads(runtime.bot.enabled_tools_json, [])):
+            raise TemplateFillError(denied)
+        with app_session() as db:
+            user = db.get(AppUser, run.user_id)
+            if not user or not user.is_active:
+                raise TemplateFillError(denied)
+            viewer = dict(id=user.id, username=user.username, role=user.role, department=user.department,
+                          use_custom_permissions=user.use_custom_permissions,
+                          custom_permissions=_json_loads(user.custom_permissions_json, []))
+        if not all(_user_has_permission(viewer, p) for p in (PERM_CHAT_READ, PERM_CHAT_AI_USE, PERM_KB_READ)):
+            raise TemplateFillError(denied)
+        try:
+            scope = json.loads(runtime.bot.allowed_kb_scope_json)
+        except (TypeError, ValueError) as exc:
+            raise TemplateFillError(denied) from exc
+        if not isinstance(scope, list) or not all(isinstance(item, str) and item.strip() for item in scope):
+            raise TemplateFillError(denied)
+        return viewer, scope, int(runtime.mapping.context_reset_seq or 0)
+
+    def _prepare_filled_template(self, run: AppAiBotRun, text: str, reply_id: str | None):
+        def current_source():
+            viewer, scope, reset_seq = self._template_access(run, fill=True)
+            with chat_session() as db:
+                trigger = db.get(ChatMessage, run.trigger_message_id)
+                if (not trigger or trigger.conversation_id != run.conversation_id or trigger.sender_user_id != run.user_id
+                        or trigger.is_deleted or trigger.forward_from_message_id or _normalize_text(trigger.body) != text
+                        or (reply_id and trigger.reply_to_message_id != reply_id)
+                        or trigger.conversation_seq <= reset_seq):
+                    raise TemplateFillError("Поручение изменилось или недоступно. Откройте беседу заново.")
+            if reply_id:
+                command, previous = template_fill.original_command(run, reply_id, reset_seq)
+                title, values = template_fill.parse_request(f"{command}\n{text}")
+            else:
+                title, values = template_fill.parse_request(text)
+            pin, source = template_fill.read_source(title, viewer, scope)
+            if reply_id and pin.question_pin(command) != previous:
+                raise TemplateFillError("Бланк изменился. Запросите заполнение заново.")
+            return pin, source, values
+
+        pin, source, values = current_source()
+        missing = ""
+        try:
+            content = fill_docx(source, values, reject_unmarked_slots=True)
+        except MissingTemplateFields as exc:
+            content = None
+            missing = str(exc)
+        # Word conversion can outlive an edit, replacement or withdrawal of access.
+        self._raise_if_run_cancelled(run.id)
+        if current_source()[0] != pin:
+            raise TemplateFillError("Бланк изменился. Проверьте новую версию перед заполнением.")
+        return pin, content, missing
+
     def _send_kb_template_attachment(
         self,
         *,
+        run: AppAiBotRun,
         current_user_id: int,
-        conversation_id: str,
         candidate: dict[str, Any],
     ) -> dict[str, Any] | None:
+        conversation_id = run.conversation_id
         article_id = _normalize_text(candidate.get("article_id"))
         attachment_id = _normalize_text(candidate.get("attachment_id"))
         if not article_id or not attachment_id:
             return None
-        attachment = kb_service.get_attachment(article_id=article_id, attachment_id=attachment_id)
+        try:
+            viewer, scope, _ = self._template_access(run, fill=False)
+        except TemplateFillError:
+            return None
+        article = kb_service.get_article(article_id, current_user=viewer)
+        if (not article or article.get("status") != "published" or article.get("article_type") != "template"
+                or article.get("primary_attachment_id") != attachment_id
+                or (scope and _normalize_text(article.get("category")).lower() not in
+                    {_normalize_text(item).lower() for item in scope})):
+            return None
+        attachment = kb_service.get_attachment(article_id=article_id, attachment_id=attachment_id, current_user=viewer)
         if not attachment:
             logger.warning(
                 "KB attachment is unavailable for auto-send: article_id=%s attachment_id=%s",
@@ -5949,7 +6204,10 @@ class AiChatService:
             return None
         file_name = _normalize_text(attachment.get("file_name")) or _normalize_text(candidate.get("attachment_name")) or "template.bin"
         content_type = _normalize_text(attachment.get("content_type")) or _normalize_text(candidate.get("attachment_content_type")) or "application/octet-stream"
-        payload = Path(str(attachment["path"])).read_bytes()
+        try:
+            payload = Path(str(attachment["path"])).read_bytes()
+        except OSError:
+            return None
         upload = _build_upload_file(
             file_name=file_name,
             content_type=content_type,
@@ -5961,6 +6219,7 @@ class AiChatService:
                 conversation_id=conversation_id,
                 body="",
                 uploads=[upload],
+                client_message_id=f"ai-template:{run.id}",
                 defer_push_notifications=True,
             )
         finally:
@@ -5993,6 +6252,25 @@ class AiChatService:
     def process_next_run(self) -> bool:
         return bool(self.process_next_runs(limit=1))
 
+    @staticmethod
+    def _attach_result_actions(*, run_id: str, conversation_id: str, bot_user_id: int,
+                               message_id: str) -> list[dict[str, Any]]:
+        from backend.ai_chat.action_cards import attach_run_actions_to_message
+
+        siblings = []
+
+        def sibling_message(action_id: str) -> str:
+            message = chat_service.send_message(
+                current_user_id=bot_user_id, conversation_id=conversation_id,
+                body="Следующее действие",
+                client_message_id=f"ai-action:{action_id}", defer_push_notifications=True,
+            )
+            siblings.append(message)
+            return message["id"]
+
+        attach_run_actions_to_message(run_id=run_id, message_id=message_id, sibling_message=sibling_message)
+        return siblings
+
     def repair_result_deliveries(self, *, batch_size: int = 50) -> int:
         """Repair persisted results after a crash, without repeating LLM/tools/mail.
 
@@ -6000,7 +6278,6 @@ class AiChatService:
         make a retry safe if the process dies before the APP completion marker.
         """
         from backend.ai_chat.access import require_conversation_access
-        from backend.ai_chat.action_cards import attach_run_actions_to_message
         cutoff = _utc_now() - timedelta(days=1)
         with app_session() as session:
             rows = list(session.execute(select(AppAiBotRun).where(
@@ -6023,12 +6300,12 @@ class AiChatService:
                 with app_session() as session:
                     actions = list(session.execute(select(AppAiPendingAction).where(
                         AppAiPendingAction.run_id == snapshot["id"],
-                    )).scalars())
+                    ).order_by(AppAiPendingAction.created_at, AppAiPendingAction.id)).scalars())
                     bot = session.get(AppAiBot, snapshot["bot_id"])
                     bot_user_id = int(getattr(bot, "bot_user_id", 0) or 0)
                     action_message_id = next((item.message_id for item in actions if item.message_id), None)
                     recoverable_draft = bool(actions) and all(
-                        item.action_type in {"office.mail.send", "office.mail.reply"}
+                        item.action_type in {"office.mail.send", "office.mail.reply", "office.mail.forward"}
                         and item.status == "pending" and item.expires_at
                         and (item.expires_at.replace(tzinfo=timezone.utc) if item.expires_at.tzinfo is None else item.expires_at) > _utc_now()
                         for item in actions
@@ -6054,11 +6331,18 @@ class AiChatService:
                     message_id = restored["id"]
                 if not message_id:
                     continue
-                attach_run_actions_to_message(run_id=snapshot["id"], message_id=message_id)
+                siblings = self._attach_result_actions(
+                    run_id=snapshot["id"], conversation_id=snapshot["conversation_id"],
+                    bot_user_id=bot_user_id, message_id=message_id,
+                )
                 if result.get("action_attachment_pending"):
                     chat_service.edit_message(current_user_id=bot_user_id, conversation_id=snapshot["conversation_id"],
                         message_id=message_id, body="Карточка действия восстановлена. Проверьте её состояние.")
                 self._enqueue_message_side_effects_after_send(conversation_id=snapshot["conversation_id"], message_id=message_id, delivery_repair=True)
+                for sibling in siblings:
+                    self._enqueue_message_side_effects_after_send(
+                        conversation_id=snapshot["conversation_id"], message_id=sibling["id"], message=sibling,
+                    )
                 with app_session() as session:
                     row = session.get(AppAiBotRun, snapshot["id"])
                     if row is None or row.status == "cancelled":
@@ -7333,6 +7617,24 @@ class AiChatService:
             _log_ai_run_timing("execute", execute_started_at, run_id=run.id)
             bot_user_id = int(getattr(bot, "bot_user_id", 0) or 0)
             delivered_kb_attachment = None
+            generated_files: list[dict[str, Any]] = []
+            template_question = None
+            template_content = None
+            fill_text = extracted_context.get("template_fill_text")
+            if fill_text:
+                report_stage(AI_RUN_STAGE_GENERATING_FILES)
+                reply_id = extracted_context.get("template_reply_id")
+                try:
+                    pin, template_content, missing = self._prepare_filled_template(run, fill_text, reply_id)
+                    if not missing:
+                        answer_markdown = "Заполнил текстовые поля Word в копии. Проверьте документ перед использованием. Оригинал не изменён."
+                    elif reply_id:
+                        answer_markdown = f"{missing} Ответьте на исходное уточнение ещё раз, указав все недостающие поля."
+                    else:
+                        template_question = pin.question_pin(fill_text)
+                        answer_markdown = f"{missing}\n\n{template_fill.QUESTION_HINT}"
+                except TemplateFillError as exc:
+                    answer_markdown = str(exc)
             selected_template_candidate = self._resolve_kb_template_candidate_for_send(
                 extracted_context=extracted_context,
                 kb_attachment_send=kb_attachment_send,
@@ -7352,17 +7654,35 @@ class AiChatService:
                 # before its durable message creates two competing results in the UI.
                 self._raise_if_run_cancelled(run.id)
                 send_started_at = time.perf_counter()
-                reply_message = chat_service.send_message(
+                reply_args = dict(
                     current_user_id=bot_user_id,
                     conversation_id=run.conversation_id,
                     body=answer_markdown,
-                    body_format="markdown",
                     defer_push_notifications=True,
                     client_message_id=f"ai-run:{run.id}",
                 )
+                if template_content:
+                    # One durable message: the success text cannot precede a missing file.
+                    upload = _build_upload_file(
+                        file_name=f"{Path(pin.file_name).stem[:120]} - заполнено.docx",
+                        content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        payload=template_content,
+                    )
+                    try:
+                        reply_message = chat_service.send_files(**reply_args, uploads=[upload])
+                    finally:
+                        upload.file.close()
+                    generated_files = _summarize_generated_files_message(reply_message)
+                    for file in generated_files:
+                        file.update(sha256=hashlib.sha256(template_content).hexdigest(), source_sha256=pin.sha256,
+                                    source_article_id=pin.article_id, source_attachment_id=pin.attachment_id)
+                else:
+                    body_format = "plain" if fill_text else "markdown"
+                    reply_message = chat_service.send_message(**reply_args, body_format=body_format)
                 action_attachment_failed = False
+                siblings = []
                 try:
-                    from backend.ai_chat.action_cards import attach_run_actions_to_message, redisplay_pending_action
+                    from backend.ai_chat.action_cards import redisplay_pending_action
 
                     if extracted_context.get("reused_action_id"):
                         redisplay_pending_action(
@@ -7372,8 +7692,8 @@ class AiChatService:
                             message_id=_normalize_text(reply_message.get("id")),
                         )
                     else:
-                        attach_run_actions_to_message(
-                            run_id=run.id,
+                        siblings = self._attach_result_actions(
+                            run_id=run.id, conversation_id=run.conversation_id, bot_user_id=bot_user_id,
                             message_id=_normalize_text(reply_message.get("id")),
                         )
                 except Exception:
@@ -7398,6 +7718,8 @@ class AiChatService:
                         saved_result = _json_loads(current.result_json, {}) or {}
                         saved_result.update(result_message_id=reply_message["id"], answer_markdown=answer_markdown,
                             action_attachment_pending=action_attachment_failed)
+                        if template_question:
+                            saved_result["template_question"] = template_question
                         current.result_json = _json_dumps(saved_result)
                 self._set_run_progress(
                     run_id=run.id, conversation_id=run.conversation_id,
@@ -7408,6 +7730,10 @@ class AiChatService:
                     message_id=_normalize_text(reply_message.get("id")),
                     message=reply_message,
                 )
+                for sibling in siblings:
+                    self._enqueue_message_side_effects_after_send(
+                        conversation_id=run.conversation_id, message_id=sibling["id"], message=sibling,
+                    )
                 with app_session() as session:
                     current = session.get(AppAiBotRun, run.id)
                     if current is not None:
@@ -7418,20 +7744,23 @@ class AiChatService:
             if selected_template_candidate is not None:
                 report_stage(AI_RUN_STAGE_GENERATING_FILES)
                 delivered_kb_attachment = self._send_kb_template_attachment(
+                    run=run,
                     current_user_id=bot_user_id,
-                    conversation_id=run.conversation_id,
                     candidate=selected_template_candidate,
                 )
-            generated_files: list[dict[str, Any]] = []
+                if not delivered_kb_attachment:
+                    answer_markdown = "Бланк больше недоступен. Проверьте доступ и повторите поиск в базе знаний."
+                    chat_service.edit_message(current_user_id=bot_user_id, conversation_id=run.conversation_id,
+                                              message_id=reply_message["id"], body=answer_markdown)
             file_generation_errors = _extract_generated_file_errors_from_tool_traces(tool_traces)
             kb_files_delivered: list[dict[str, Any]] = []
             kb_file_deliveries = [
                 item
                 for item in _extract_kb_file_deliveries(tool_traces)
                 if not (
-                    delivered_kb_attachment
-                    and item["article_id"] == _normalize_text(delivered_kb_attachment.get("article_id"))
-                    and item["attachment_id"] == _normalize_text(delivered_kb_attachment.get("attachment_id"))
+                    selected_template_candidate
+                    and item["article_id"] == _normalize_text(selected_template_candidate.get("article_id"))
+                    and item["attachment_id"] == _normalize_text(selected_template_candidate.get("attachment_id"))
                 )
             ]
             if kb_file_deliveries and bool(getattr(bot, "allow_kb_document_delivery", False)):
@@ -7470,15 +7799,15 @@ class AiChatService:
                     logger.warning("AI generated artifacts were rejected: run_id=%s error=%s", run.id, exc)
                     file_generation_errors.append(exc.to_payload())
             my_files_delivered: list[dict[str, Any]] = []
-            my_file_ids = _extract_my_file_deliveries(tool_traces)
-            if my_file_ids:
+            my_file_refs = _extract_my_file_deliveries(tool_traces)
+            if my_file_refs:
                 report_stage(AI_RUN_STAGE_GENERATING_FILES)
                 try:
                     my_files_delivered = self._send_my_file_deliveries(
                         bot_user_id=bot_user_id,
                         conversation_id=run.conversation_id,
                         owner_user_id=int(run.user_id),
-                        file_ids=my_file_ids,
+                        file_refs=my_file_refs,
                     )
                 except Exception as exc:
                     logger.warning("AI my-files delivery failed: run_id=%s error=%s", run.id, exc)
@@ -7490,7 +7819,7 @@ class AiChatService:
                             "suggested_fix": None,
                         }
                     )
-                if len(my_files_delivered) < len(my_file_ids) and not file_generation_errors:
+                if len(my_files_delivered) < len(my_file_refs) and not file_generation_errors:
                     file_generation_errors.append(
                         {
                             "error_code": "my_file_unavailable",
@@ -7716,6 +8045,16 @@ class AiChatService:
         request_context: dict[str, Any] | None,
     ) -> AiToolExecutionContext:
         request_payload = request_context if isinstance(request_context, dict) else {}
+        # An explicit null records a failed resolution at enqueue time. Only
+        # legacy runs without this key can select a default in the worker.
+        queued_database = _normalize_text(request_payload.get("effective_database_id")) or None
+        database_id = None
+        if queued_database or "effective_database_id" not in request_payload:
+            database_id = resolve_effective_database_id(
+                user_payload=user_payload, explicit_database_id=queued_database,
+            )
+            if queued_database and database_id != queued_database:
+                database_id = None
         return AiToolExecutionContext(
             bot_id=_normalize_text(bot.id),
             bot_title=_normalize_text(bot.title),
@@ -7723,10 +8062,7 @@ class AiChatService:
             run_id=_normalize_text(run_payload.get("id")),
             user_id=int(run_payload.get("user_id") or 0),
             user_payload=user_payload,
-            effective_database_id=resolve_effective_database_id(
-                user_payload=user_payload,
-                explicit_database_id=_normalize_text(request_payload.get("effective_database_id")) or None,
-            ),
+            effective_database_id=database_id,
             # AG-2: a run only sees tools allowed by the employee's portal
             # permissions; AiToolRegistry.execute re-checks per call.
             enabled_tools=filter_tools_for_user(
@@ -7792,8 +8128,10 @@ class AiChatService:
         def _result_is_mutating(payload: dict[str, Any]) -> bool:
             return _is_mutating_tool_id((payload or {}).get("tool_id"))
 
-        def _execute_single_call(call: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-            """Execute a single tool call, returning (result, trace). Never raises."""
+        CallOutput = tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]
+
+        def _execute_single_call(call: dict[str, Any]) -> CallOutput:
+            """Keep server-only inventory evidence separate from the model result and trace."""
             tool_id = _normalize_text(call.get("tool_id"))
             tool = ai_tool_registry.get(tool_id)
             try:
@@ -7836,7 +8174,7 @@ class AiChatService:
                             "id": step_id, "tool_id": tool_id, "label": step_label,
                             "state": "done", "duration_ms": 0,
                         })
-                    return payload, trace
+                    return payload, trace, None  # Already observed in this run.
                 result, audit_row = ai_tool_registry.execute_bounded(
                     tool_id=tool_id,
                     raw_args=prepared_args,
@@ -7860,6 +8198,8 @@ class AiChatService:
                     "diagnostic": diagnostic,
                     "sources": payload.get("sources") or [],
                 }
+                if tool_id == SELF_TOOL_FILES_ATTACH and not _normalize_text(payload.get("error")):
+                    trace["my_file_revision"] = {key: payload_data.get(key) for key in ("file_id", "blob_id", "file_name")}
                 # Surface result cardinality + ACL downgrade flags for
                 # benchmark/audit checks without storing the full payload.
                 if isinstance(payload_data, dict):
@@ -7879,7 +8219,7 @@ class AiChatService:
                         reuse_state["_mutation"] = True
                 elif cache_key is not None and payload.get("ok") and not payload.get("error"):
                     reuse_state[cache_key] = (payload, trace)
-                return payload, trace
+                return payload, trace, getattr(result, "inventory_match", None)
             except (AiRunCancelled, AiRunDeadlineExceeded):
                 raise
             except AiToolValidationError as exc:
@@ -7925,7 +8265,7 @@ class AiChatService:
                     "error": error_text,
                     "diagnostic": diagnostic,
                 }
-                return payload, trace
+                return payload, trace, None
             except Exception as exc:
                 error_text = _truncate(exc, limit=400)
                 if tool_id in COMMUNICATION_DRAFTS:
@@ -7959,24 +8299,23 @@ class AiChatService:
                     "args": dict(call.get("args") or {}),
                     "error": error_text,
                 }
-                return payload, trace
+                return payload, trace, None
 
         if tool_context.draft_policy is None:
             tool_context.draft_policy = AiDraftPolicy()
         # Execute dependency groups sequentially; within each group, run in parallel
         # We store results indexed by original position to maintain order
-        indexed_results: dict[int, tuple[dict[str, Any], dict[str, Any]]] = {}
+        indexed_results: dict[int, CallOutput] = {}
 
         for group in dep_groups:
             if len(group) == 1:
                 # Single call in group — execute directly (no async overhead)
                 idx = group[0]
-                result_payload, result_trace = _execute_single_call(limited_calls[idx])
-                indexed_results[idx] = (result_payload, result_trace)
+                indexed_results[idx] = _execute_single_call(limited_calls[idx])
             else:
                 # Multiple independent calls — execute in parallel using asyncio
-                async def _run_parallel(indices: list[int]) -> list[tuple[int, tuple[dict[str, Any], dict[str, Any]]]]:
-                    async def _run_one(i: int) -> tuple[int, tuple[dict[str, Any], dict[str, Any]]]:
+                async def _run_parallel(indices: list[int]) -> list[tuple[int, CallOutput]]:
+                    async def _run_one(i: int) -> tuple[int, CallOutput]:
                         result = await asyncio.to_thread(_execute_single_call, limited_calls[i])
                         return i, result
 
@@ -7990,15 +8329,13 @@ class AiChatService:
                         # We're in an async context — can't use asyncio.run
                         # Fall back to sequential execution in this case
                         for idx in group:
-                            result_payload, result_trace = _execute_single_call(limited_calls[idx])
-                            indexed_results[idx] = (result_payload, result_trace)
+                            indexed_results[idx] = _execute_single_call(limited_calls[idx])
                     except (AiRunCancelled, AiRunDeadlineExceeded):
                         raise
                     except RuntimeError:
                         # No running loop — safe to use asyncio.run
                         parallel_results = asyncio.run(_run_parallel(group))
-                        for idx, (result_payload, result_trace) in parallel_results:
-                            indexed_results[idx] = (result_payload, result_trace)
+                        indexed_results.update(parallel_results)
                 except (AiRunCancelled, AiRunDeadlineExceeded):
                     raise
                 except Exception as exc:
@@ -8006,17 +8343,17 @@ class AiChatService:
                     logger.warning("Parallel tool execution failed, falling back to sequential: %s", exc)
                     for idx in group:
                         if idx not in indexed_results:
-                            result_payload, result_trace = _execute_single_call(limited_calls[idx])
-                            indexed_results[idx] = (result_payload, result_trace)
+                            indexed_results[idx] = _execute_single_call(limited_calls[idx])
 
             for idx in group:
                 if idx in indexed_results:
-                    tool_context.draft_policy.observe(indexed_results[idx][0])
+                    payload, trace, match = indexed_results[idx]
+                    tool_context.draft_policy.observe(payload, args=trace.get("args"), inventory_match=match)
 
         # Collect results in original order
         for idx in range(len(limited_calls)):
             if idx in indexed_results:
-                result_payload, result_trace = indexed_results[idx]
+                result_payload, result_trace, _ = indexed_results[idx]
                 tool_results.append(result_payload)
                 tool_traces.append(result_trace)
 
@@ -8254,6 +8591,8 @@ class AiChatService:
                 reply_id = _normalize_text(getattr(trigger, "reply_to_message_id", None))
                 if reply_id:
                     reply_msg = session.get(ChatMessage, reply_id)
+                    if template_fill.looks_like_question(reply_msg):
+                        return None
                     if reply_msg is not None:
                         attachment_message_ids.append(reply_msg.id)
                 has_attachment = (
@@ -8438,7 +8777,9 @@ class AiChatService:
                 user_id=int(user_payload.get("id") or 0),
                 run_id=run_id,
             )
-            if routing_inputs is not None:
+            if routing_inputs is not None and not (
+                bot.slug == DEFAULT_BOT_SLUG and template_fill.is_fill_request(routing_inputs["trigger_text"])
+            ):
                 routing = self._route_for_run(
                     trigger_text=routing_inputs["trigger_text"],
                     all_tool_specs=all_tool_specs,
@@ -8461,6 +8802,7 @@ class AiChatService:
             user_payload=user_payload,
             allow_files=bool(bot.allow_file_input),
             can_read_kb=_user_has_permission(user_payload, PERM_KB_READ),
+            enable_template_fill=bot.slug == DEFAULT_BOT_SLUG,
             allowed_kb_scope=_json_loads(bot.allowed_kb_scope_json, []),
             allow_kb_document_delivery=bool(getattr(bot, "allow_kb_document_delivery", False)),
             report_stage=report_stage,
@@ -8468,6 +8810,8 @@ class AiChatService:
             run_id=run_id,
         )
         _log_ai_run_timing("context", context_started_at, run_id=run_id)
+        if extracted_context.get("template_fill_text"):
+            return "", [], None, {}, extracted_context, [], [], [AI_TOOL_GROUP_KB, AI_TOOL_GROUP_FILES]
         policy = AiDraftPolicy(
             trigger_text=_normalize_text(extracted_context.get("trigger_text")),
             user_messages=list(extracted_context.get("user_messages") or []),
@@ -8480,7 +8824,7 @@ class AiChatService:
                 pending_query = select(AppAiPendingAction).where(
                         AppAiPendingAction.conversation_id == run_payload["conversation_id"],
                         AppAiPendingAction.requester_user_id == int(run_payload["user_id"]),
-                        AppAiPendingAction.action_type.in_(["office.mail.send", "office.mail.reply", "chat.message.send"]),
+                        AppAiPendingAction.action_type.in_(["office.mail.send", "office.mail.reply", "office.mail.forward", "chat.message.send"]),
                         AppAiPendingAction.status == "pending",
                         AppAiPendingAction.expires_at > _utc_now(),
                     )
@@ -8489,7 +8833,7 @@ class AiChatService:
                     uncertain_query = select(AppAiPendingAction).where(
                         AppAiPendingAction.conversation_id == run_payload["conversation_id"],
                         AppAiPendingAction.requester_user_id == int(run_payload["user_id"]),
-                        AppAiPendingAction.action_type.in_(("office.mail.send", "office.mail.reply")),
+                        AppAiPendingAction.action_type.in_(("office.mail.send", "office.mail.reply", "office.mail.forward")),
                         AppAiPendingAction.status.in_(("executing", "failed")),
                     )
                     if reply_to_message_id:
@@ -8531,9 +8875,10 @@ class AiChatService:
                 return policy.answer(""), [], None, {}, extracted_context, [], [], []
             if policy.previous_action:
                 previous = policy.previous_action
-                is_mail = previous["action_type"] in ("office.mail.send", "office.mail.reply")
+                is_mail = previous["action_type"] in ("office.mail.send", "office.mail.reply", "office.mail.forward")
                 tool_id = (
                     "office.action.mail_reply_draft" if previous["action_type"] == "office.mail.reply"
+                    else "office.action.mail_forward_draft" if previous["action_type"] == "office.mail.forward"
                     else "office.action.mail_send_draft" if is_mail
                     else "chat.action.message_send_draft"
                 )
@@ -8565,6 +8910,10 @@ class AiChatService:
         ) or "No template candidates."
         template_delivery_allowed = bool(extracted_context.get("template_delivery_allowed"))
         trigger_text_for_routing = _normalize_text(extracted_context.get("trigger_text"))
+        requested = requested_drafts(trigger_text_for_routing)
+        _, dictated_body = split_dictation(trigger_text_for_routing)
+        if dictated_body:
+            policy.dictated_only = requested_drafts(dictated_body) - requested
         report_file_intent = _has_report_file_intent(trigger_text_for_routing)
         requested_report_format = _detect_requested_report_format(trigger_text_for_routing)
         # Variant A (default, routing flag off): pass ALL enabled tools to the
@@ -9365,6 +9714,22 @@ class AiChatService:
             tool_traces.extend(round_traces)
             tool_rounds_used += 1
 
+            if not report_file_intent and not template_candidates:
+                draft_answer = None
+                if len(requested) < 2:
+                    draft_answer = _inventory_draft_answer(accumulated_tool_results)
+                    if not draft_answer and len(accumulated_tool_results) == 1:
+                        draft_answer = _helpdesk_draft_answer(accumulated_tool_results[0])
+                elif tool_rounds_used == max_rounds:
+                    # No more tools can run, and only HUB can report the actual draft states.
+                    draft_answer = compound_draft_answer(accumulated_tool_results, requested)
+                if draft_answer:
+                    if callable(report_stage):
+                        report_stage(AI_RUN_STAGE_GENERATING_ANSWER)
+                    final_payload = {"answer_markdown": draft_answer}
+                    fast_path_hit = True
+                    break
+
             # Auto-pagination: detect truncated results and inject next-page calls
             # if the user's request implies they need complete data (e.g., file export, report)
             auto_pagination_calls: list[dict[str, Any]] = []
@@ -9428,7 +9793,7 @@ class AiChatService:
                     template_pending=bool(template_candidates),
                     request_text=trigger_text_for_routing,
                 )
-                if tool_rounds_used == 1
+                if tool_rounds_used == 1 and not requested
                 else None
             )
             if fast_path_answer is not None:
@@ -9482,6 +9847,8 @@ class AiChatService:
                         "answer_instructions",
                         "If the available tool results are enough, return the final user-facing answer in Russian markdown. "
                         "If another enabled tool is still required, return tool_calls for the next step instead of a placeholder. "
+                        "For a multi-step request, check every requested step. A pending draft covers only its own action. "
+                        "Prepare the remaining independent drafts without repeating earlier calls or claiming execution. "
                         "If the user asked for a file and explicitly specified xlsx/pdf/docx/csv, return an ai.files.report or ai.files.create tool_call when available. "
                         "If the user did not specify xlsx/pdf/docx/csv, summarize the collected data and wait for the app's format choice card. "
                         "When you use live ITinvent data in the final answer, cite the source as 'Источник: ITinvent / <database_id>'. "
@@ -9685,7 +10052,10 @@ class AiChatService:
                          if not report_file_intent and not final_payload.get("artifacts") else None)
         if lookup_answer is not None:
             answer_markdown = lookup_answer
-        answer_markdown = policy.answer(answer_markdown, budget_exhausted=budget_exhausted)
+        reportable = [row for row in accumulated_tool_results if row.get("tool_id") not in policy.dictated_only]
+        answer_markdown = compound_draft_answer(reportable, requested) or policy.answer(
+            answer_markdown, budget_exhausted=budget_exhausted,
+        )
         artifacts = [
             item
             for item in list(final_payload.get("artifacts") or [])
@@ -9852,6 +10222,7 @@ class AiChatService:
         can_read_kb: bool,
         allowed_kb_scope: list[str],
         allow_kb_document_delivery: bool,
+        enable_template_fill: bool = False,
         report_stage=None,
         suppress_kb: bool = False,
         run_id: str | None = None,
@@ -9873,6 +10244,10 @@ class AiChatService:
             if int(initial_trigger.sender_user_id or 0) != int(user_payload.get("id") or 0) or initial_trigger.is_deleted:
                 raise LookupError("Trigger message is not owned by the requester")
             memory_query = _normalize_text(initial_trigger.body)
+            template_reply_id = None
+            if (enable_template_fill and initial_trigger.reply_to_message_id and not template_fill.is_fill_request(memory_query)
+                    and template_fill.looks_like_question(initial_chat_db.get(ChatMessage, initial_trigger.reply_to_message_id))):
+                template_reply_id = initial_trigger.reply_to_message_id
             trigger_seq = int(initial_trigger.conversation_seq or 0)
             trigger_created_at = initial_trigger.created_at
         _lap("ctx_initial_message")
@@ -9886,6 +10261,10 @@ class AiChatService:
             if mapping is None:
                 raise LookupError("AI conversation not found")
             reset_seq = int(getattr(mapping, "context_reset_seq", 0) or 0)
+            # Use the employee's full, untruncated message, not chat history, tool output
+            # or generated arguments. Do not feed form values into retrieval or memory.
+            if enable_template_fill and memory_query and (template_fill.is_fill_request(memory_query) or template_reply_id):
+                return {"template_fill_text": memory_query, "template_reply_id": template_reply_id}
             summary_until_seq = max(reset_seq, int(getattr(mapping, "summary_until_seq", 0) or 0))
             rolling_summary = _normalize_text(getattr(mapping, "rolling_summary", None))
             memory_enabled = (
@@ -9911,7 +10290,7 @@ class AiChatService:
                     expires = action.expires_at.replace(tzinfo=action.expires_at.tzinfo or timezone.utc) if action.expires_at else None
                     task_state.append({"id": action.id, "action_type": action.action_type,
                         "status": "expired" if action.status == "pending" and expires and expires <= _utc_now() else action.status,
-                        "channel": "email" if action.action_type == "office.mail.send" else "hub_chat" if action.action_type == "chat.message.send" else None,
+                        "channel": "email" if action.action_type in ("office.mail.send", "office.mail.reply", "office.mail.forward") else "hub_chat" if action.action_type == "chat.message.send" else None,
                         "subject": _truncate_tokens(payload.get("subject") or payload.get("title"), 100),
                         "recipients": payload.get("to") or payload.get("recipient_user_id"),
                         "expires_at": _iso(action.expires_at)})

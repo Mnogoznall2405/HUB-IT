@@ -6,10 +6,8 @@ existing outbox machinery (no new service) and they appear for everyone as ordin
 
 Design:
 - one table ``chat_scheduled_messages`` (Alembic 20261002_0124);
-- the dispatcher is a loop inside the chat process (started next to the event outbox dispatcher in
-  ``ChatService.start``); it is safe with several processes: a row is claimed with a conditional
-  ``UPDATE ... WHERE status = 'scheduled'`` and the message is sent with the stable
-  ``client_message_id = scheduled:<id>``, so a crash between "sent" and "marked sent" never duplicates it;
+- the dispatcher claims only due rows. The claim owner commits the message, delivery intent and
+  sent status together. The stable ``client_message_id = scheduled:<id>`` also covers legacy retries;
 - the feature is switched by CHAT_SCHEDULED_MESSAGES_ENABLED (0 by default: the table must exist first);
 - text messages only (plain/markdown, optional reply); files, polls and AI conversations are not scheduled.
 """
@@ -46,7 +44,7 @@ def _utc_now() -> datetime:
 def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
     if value is None:
         return None
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 def _env_flag(name: str, default: str = "0") -> bool:
@@ -67,6 +65,10 @@ def scheduled_messages_enabled() -> bool:
 
 class ScheduledMessageDisabled(RuntimeError):
     """The feature flag is off (the table may not exist yet)."""
+
+
+class _ExpiredClaim(RuntimeError):
+    """Another worker recovered this attempt. Roll back the entire send."""
 
 
 class ChatScheduledMessageService:
@@ -292,20 +294,24 @@ class ChatScheduledMessageService:
         return sent
 
     def _claim(self, scheduled_id: str) -> Optional[dict[str, Any]]:
+        now = _utc_now()
         with chat_session() as session:
-            result = session.execute(
+            row = session.execute(
                 update(ChatScheduledMessage)
-                .where(ChatScheduledMessage.id == scheduled_id, ChatScheduledMessage.status == STATUS_SCHEDULED)
+                .where(
+                    ChatScheduledMessage.id == scheduled_id,
+                    ChatScheduledMessage.status == STATUS_SCHEDULED,
+                    ChatScheduledMessage.scheduled_for <= now,
+                )
                 .values(
                     status=STATUS_SENDING,
                     attempt_count=ChatScheduledMessage.attempt_count + 1,
-                    updated_at=_utc_now(),
+                    updated_at=now,
                 )
-            )
-            if int(result.rowcount or 0) != 1:
+                .returning(ChatScheduledMessage)
+            ).scalar_one_or_none()
+            if row is None:
                 return None  # cancelled, edited or taken by another process
-            row = session.get(ChatScheduledMessage, scheduled_id)
-            session.refresh(row)
             return {
                 "id": row.id,
                 "conversation_id": row.conversation_id,
@@ -314,6 +320,7 @@ class ChatScheduledMessageService:
                 "body_format": row.body_format,
                 "reply_to_message_id": row.reply_to_message_id,
                 "attempt_count": int(row.attempt_count or 0),
+                "claimed_at": row.updated_at,
             }
 
     def _dispatch_one(self, scheduled_id: str) -> bool:
@@ -331,18 +338,13 @@ class ChatScheduledMessageService:
                 client_message_id=f"scheduled:{claimed['id']}",
                 reply_to_message_id=claimed["reply_to_message_id"],
                 defer_push_notifications=True,
+                scheduled_commit=lambda session, mid: self._mark_sent(session, claimed, mid),
             )
-        except Exception as exc:
-            self._mark_failed(claimed, exc)
+        except _ExpiredClaim:
             return False
-        # R54: from here on the message IS in the chat. Mark it sent first; what follows (notifications,
-        # events) can only be logged - it must never turn a delivered message into "failed" or a retry.
-        try:
-            self._mark_sent(claimed["id"], message)
-        except Exception:
-            # The row stays 'sending'; recover_stuck() returns it and the stable client_message_id
-            # makes the second send a no-op.
-            logger.exception("chat.scheduled_message mark sent failed: id=%s", claimed["id"])
+        except Exception as exc:
+            return self._handle_send_error(claimed, exc)
+        # Optional effects cannot change the committed delivery status.
         try:
             self._enqueue_side_effects(conversation_id=claimed["conversation_id"], message=message)
         except Exception:
@@ -353,20 +355,24 @@ class ChatScheduledMessageService:
         return True
 
     @staticmethod
-    def _mark_sent(scheduled_id: str, message: dict[str, Any]) -> None:
-        with chat_session() as session:
-            session.execute(
-                update(ChatScheduledMessage)
-                .where(ChatScheduledMessage.id == scheduled_id)
-                .values(
-                    status=STATUS_SENT,
-                    sent_message_id=_normalize_text(message.get("id")) or None,
-                    error_text=None,
-                    updated_at=_utc_now(),
-                )
-            )
+    def _owned_attempt(claimed: dict[str, Any]):
+        # A manual retry resets attempt_count, so also match the original claim time.
+        return update(ChatScheduledMessage).where(
+            ChatScheduledMessage.id == claimed["id"],
+            ChatScheduledMessage.status == STATUS_SENDING,
+            ChatScheduledMessage.attempt_count == claimed["attempt_count"],
+            ChatScheduledMessage.updated_at == claimed["claimed_at"],
+        )
 
-    def _mark_failed(self, claimed: dict[str, Any], exc: BaseException) -> None:
+    def _mark_sent(self, session, claimed: dict[str, Any], message_id: str) -> None:
+        result = session.execute(self._owned_attempt(claimed).values(
+            status=STATUS_SENT, sent_message_id=message_id, error_text=None, updated_at=_utc_now(),
+        ))
+        if result.rowcount != 1:
+            raise _ExpiredClaim()
+
+    def _handle_send_error(self, claimed: dict[str, Any], exc: BaseException) -> bool:
+        """Return true only if this attempt committed before response preparation failed."""
         # Never log the message text; the exception type and the id are enough.
         logger.warning(
             "chat.scheduled_message send failed: id=%s attempt=%s error=%s",
@@ -386,9 +392,14 @@ class ChatScheduledMessageService:
         if not give_up:
             values["scheduled_for"] = _utc_now() + timedelta(seconds=self.RETRY_DELAY_SEC)
         with chat_session() as session:
-            session.execute(
-                update(ChatScheduledMessage).where(ChatScheduledMessage.id == claimed["id"]).values(**values)
-            )
+            result = session.execute(self._owned_attempt(claimed).values(**values))
+            if result.rowcount == 1:
+                return False
+            return session.scalar(select(ChatScheduledMessage.sent_message_id).where(
+                ChatScheduledMessage.id == claimed["id"],
+                ChatScheduledMessage.status == STATUS_SENT,
+                ChatScheduledMessage.attempt_count == claimed["attempt_count"],
+            )) is not None
 
     @staticmethod
     def _enqueue_side_effects(*, conversation_id: str, message: dict[str, Any]) -> None:
@@ -412,10 +423,15 @@ class ChatScheduledMessageService:
                     title=_normalize_text(deferred.get("title")) or "Новое сообщение в чате",
                     body=_normalize_text(deferred.get("body")),
                     defer_push_notifications=True,
+                    enqueue_push_outbox=not deferred.get("push_in_delivery"),
                     mentioned_user_ids=list(deferred.get("mentioned_user_ids") or []),
                 )
             except Exception:
                 logger.exception("chat.scheduled_message notifications failed: message_id=%s", message_id)
+        # A new scheduled send has a committed intent for both push and message.created.
+        # Preserve the legacy enqueue for retries of messages written before that change.
+        if deferred.get("push_in_delivery"):
+            return
         jobs = asyncio.run(
             build_message_created_event_jobs(conversation_id=conversation_id, message_id=message_id)
         )

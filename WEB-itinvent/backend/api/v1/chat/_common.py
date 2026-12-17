@@ -20,6 +20,7 @@ from backend.chat.realtime_side_effects import (
     publish_message_created_fast_after_send as publish_message_created_fast_after_send_side_effects,
 )
 from backend.chat.service import chat_service as _default_chat_service
+from backend.chat.upload_sessions import UploadSessionBusy
 
 logger = logging.getLogger("backend.chat.websocket")
 http_logger = logging.getLogger("backend.chat.api")
@@ -72,6 +73,7 @@ CHAT_WRITE_WORKERS = _env_int("CHAT_WRITE_WORKERS", 48, 4, 128)
 CHAT_MARK_READ_WORKERS = _env_int("CHAT_MARK_READ_WORKERS", 16, 2, 64)
 # Read concurrency is acquired BEFORE threadpool submit (does not cancel running SQL).
 from backend.chat.write_path_limits import (  # noqa: E402
+    CHAT_AUX_WRITE_DB_SLOTS,
     CHAT_READ_ACQUIRE_TIMEOUT_MS,
     CHAT_READ_CONCURRENCY,
 )
@@ -122,7 +124,9 @@ def _after_send_sem() -> asyncio.Semaphore:
 def _after_send_high_sem() -> asyncio.Semaphore:
     global _CHAT_AFTER_SEND_HIGH_SEM
     if _CHAT_AFTER_SEND_HIGH_SEM is None:
-        _CHAT_AFTER_SEND_HIGH_SEM = asyncio.Semaphore(CHAT_AFTER_SEND_HIGH_CONCURRENCY)
+        # Queue before occupying a thread that can only wait for a DB slot.
+        capacity = min(CHAT_AFTER_SEND_HIGH_CONCURRENCY, max(1, CHAT_AUX_WRITE_DB_SLOTS))
+        _CHAT_AFTER_SEND_HIGH_SEM = asyncio.Semaphore(capacity)
     return _CHAT_AFTER_SEND_HIGH_SEM
 
 
@@ -252,7 +256,7 @@ def _raise_chat_http_error(exc: Exception) -> None:
             detail=str(exc),
             headers={"Retry-After": "1"},
         ) from exc
-    if isinstance(exc, ChatReadConcurrencyTimeout):
+    if isinstance(exc, (ChatReadConcurrencyTimeout, UploadSessionBusy)):
         # Prefer fast fail + Retry-After over letting list/history stall the event loop.
         raise HTTPException(
             status_code=503,
@@ -301,6 +305,14 @@ def _raise_chat_http_error(exc: Exception) -> None:
     from backend.chat.chat_group_limits import ChatSlowModeError
     from backend.chat.chat_group_service import ChatGroupRateLimitedError
 
+    from backend.chat.media_storage import ChatMediaUnavailable, is_smb_media_os_error
+
+    if isinstance(exc, ChatMediaUnavailable) or is_smb_media_os_error(exc):
+        raise HTTPException(
+            status_code=503,
+            detail="Chat media storage unavailable",
+            headers={"Retry-After": "3"},
+        ) from exc
     if isinstance(exc, ChatSlowModeError):
         raise HTTPException(
             status_code=429,
@@ -751,6 +763,13 @@ async def _create_deferred_chat_notifications_after_send(
         "defer_push_notifications": True,
         "mentioned_user_ids": list(deferred.get("mentioned_user_ids") or []),
     }
+    if deferred.get("push_in_delivery"):
+        async with _notification_sem():
+            await _run_chat_notification_call(
+                _chat_service()._create_chat_notifications,
+                create_hub_notifications=True, enqueue_push_outbox=False, **common_kwargs,
+            )
+        return
 
     push_wait_started_at = time.perf_counter()
     async with _push_sidefx_sem():
@@ -804,20 +823,21 @@ async def _create_deferred_chat_notifications_after_send(
         pass
 
 
-async def _apply_delivery_state_after_send(*, message_id: str) -> float:
+async def _apply_delivery_state_after_send(*, message_id: str) -> bool:
     """Process durable unread/sender-seen outbox job after ACK (not under conversation lock)."""
-    from backend.chat.event_outbox_service import chat_event_outbox_service
+    from backend.chat.event_outbox_service import EVENT_OUTBOX_STATUS_DELIVERED, chat_event_outbox_service
 
-    started = time.perf_counter()
     async with _after_send_high_sem():
         job = await asyncio.to_thread(
             chat_event_outbox_service.claim_delivery_state_job_for_message,
             message_id=str(message_id or ""),
         )
-        if job is None:
-            return 0.0
-        await chat_event_outbox_service.process_job(job)
-    return (time.perf_counter() - started) * 1000.0
+    if job is None:
+        return False
+    # Do not hold a scarce write slot while waiting for the inbox relay.
+    return await chat_event_outbox_service.process_job(
+        job, delivery_slots=_after_send_high_sem(),
+    ) == EVENT_OUTBOX_STATUS_DELIVERED
 
 
 async def _schedule_coalesced_inbox_meta(
@@ -857,6 +877,7 @@ async def _enqueue_critical_message_created(
     conversation_id: str,
     message_id: str,
     deferred_realtime_publish: dict[str, Any] | None = None,
+    sender_connection_id: str | None = None,
 ) -> dict[str, Any]:
     """Hand message.created to realtime BEFORE ACK. Must never silently drop."""
     from backend.chat.write_path_metrics import (
@@ -878,6 +899,7 @@ async def _enqueue_critical_message_created(
             member_user_ids=list(realtime.get("member_user_ids") or []),
             message_payload=realtime.get("message") if isinstance(realtime.get("message"), dict) else None,
             sender_user_id=int(realtime.get("sender_user_id") or 0),
+            sender_connection_id=sender_connection_id,
         )
         record_stage(
             "db_commit_to_event_enqueued",
@@ -959,6 +981,7 @@ async def _run_after_send_background_effects(
                     _chat_service()._invalidate_conversation_views_for_users,
                     conversation_id=invalidate_conversation_id,
                     user_ids=invalidate_user_ids,
+                    hard=True,
                 )
             return (time.perf_counter() - started) * 1000.0
 
@@ -970,15 +993,11 @@ async def _run_after_send_background_effects(
         # Legacy deferred intents first; new sends already have an atomic outbox row.
         if isinstance(deferred_delivery_outbox, dict) and deferred_delivery_outbox:
             await _enqueue_deferred_delivery_outbox(deferred=deferred_delivery_outbox)
-        if delivery_state_after_send_enabled():
+        pending_delivery = bool(realtime.get("delivery_state_pending") or deferred_delivery_outbox)
+        if isinstance(deferred_notifications, dict) and deferred_notifications:
             _pkg()._schedule_chat_background_task(
-                _apply_delivery_state_after_send(message_id=str(realtime.get("message_id") or message_id)),
-                label="apply_delivery_state",
-            )
-        if invalidate_user_ids and invalidate_conversation_id:
-            _pkg()._schedule_chat_background_task(
-                _invalidate_member_caches(),
-                label="invalidate_after_send",
+                _create_deferred_chat_notifications_after_send(deferred=deferred_notifications),
+                label="create_chat_notifications",
             )
         fast = fast_publish if isinstance(fast_publish, dict) else {}
         if bool(realtime.get("needs_enrichment")):
@@ -989,25 +1008,32 @@ async def _run_after_send_background_effects(
                 for item in list(realtime.get("member_user_ids") or [])
                 if int(item) > 0
             ]
+            live_ids = _chat_realtime().live_delivery_targets(enrich_member_ids)
+            # The sender's enriched view needs receipts from offline members too.
+            if int(realtime.get("sender_user_id") or 0) not in live_ids:
+                enrich_member_ids = live_ids
             if enrich_conversation_id and enrich_message_id and enrich_member_ids:
                 _pkg()._schedule_chat_background_task(
                     _publish_message_updated(
                         conversation_id=enrich_conversation_id,
                         message_id=enrich_message_id,
                         member_user_ids=enrich_member_ids,
+                        refresh_unread=not pending_delivery,
                     ),
                     label="enrich_message_after_lean_ack",
                 )
+        # The worker owning the durable intent now also owns the inbox refresh.
+        if pending_delivery:
+            if delivery_state_after_send_enabled():
+                await _apply_delivery_state_after_send(message_id=str(realtime.get("message_id") or message_id))
+            return
+        if invalidate_user_ids and invalidate_conversation_id:
+            await _invalidate_member_caches()
         if inbox_meta_after_send_enabled():
             await _schedule_coalesced_inbox_meta(
                 conversation_id=str(fast.get("conversation_id") or conversation_id),
                 message_id=str(fast.get("message_id") or message_id),
                 member_user_ids=list(fast.get("member_ids") or realtime.get("member_user_ids") or []),
-            )
-        if isinstance(deferred_notifications, dict) and deferred_notifications:
-            _pkg()._schedule_chat_background_task(
-                _create_deferred_chat_notifications_after_send(deferred=deferred_notifications),
-                label="create_chat_notifications",
             )
     finally:
         background_queue_leave()

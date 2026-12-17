@@ -1,6 +1,7 @@
 """Pure rules for chat upload-session chunk and completion state."""
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -94,6 +95,57 @@ def plan_upload_session_chunk(
         next_received_chunks=next_received_chunks,
         file_complete=next_received_bytes >= expected_size,
     )
+
+
+class UploadSessionIntegrityReader:
+    """Verify transfer-byte chunk digests while the completion decoder streams."""
+
+    def __init__(self, source, *, expected_size: int, chunk_size_bytes: int, digests: list[str]) -> None:
+        self._source = source
+        self._expected_size = int(expected_size or 0)
+        self._chunk_size_bytes = int(chunk_size_bytes or 0)
+        if self._expected_size <= 0 or self._chunk_size_bytes <= 0:
+            raise ValueError("Upload session chunk checksum mismatch")
+        self._digests = [_normalize_text(item).lower() for item in list(digests or [])]
+        expected_count = (self._expected_size + self._chunk_size_bytes - 1) // self._chunk_size_bytes
+        if len(self._digests) != expected_count:
+            raise ValueError("Upload session chunk checksum mismatch")
+        self._chunk_index = 0
+        self._chunk_offset = 0
+        self._total = 0
+        self._hash = hashlib.sha256()
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._source.read(size)
+        view = memoryview(data)
+        position = 0
+        while position < len(view):
+            if self._total >= self._expected_size:
+                raise ValueError("Upload session chunk checksum mismatch")
+            remaining = min(
+                self._chunk_size_bytes - self._chunk_offset,
+                self._expected_size - self._total,
+            )
+            take = min(remaining, len(view) - position)
+            self._hash.update(view[position:position + take])
+            position += take
+            self._chunk_offset += take
+            self._total += take
+            if take == remaining:
+                if self._hash.hexdigest() != self._digests[self._chunk_index]:
+                    raise ValueError("Upload session chunk checksum mismatch")
+                self._chunk_index += 1
+                self._chunk_offset = 0
+                self._hash = hashlib.sha256()
+        return data
+
+    def verify_complete(self) -> None:
+        if (
+            self._total != self._expected_size
+            or self._chunk_index != len(self._digests)
+            or self._chunk_offset != 0
+        ):
+            raise ValueError("Upload session chunk checksum mismatch")
 
 
 def validate_upload_session_file_complete(file_payload: dict[str, Any]) -> None:

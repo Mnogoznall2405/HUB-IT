@@ -32,6 +32,10 @@ try:
 except Exception:  # pragma: no cover
     fitz = None
 
+MAP_PREVIEW_CACHE_MAX_BYTES = 32 * 1024 * 1024
+MAP_PREVIEW_CACHE_MAX_ENTRIES = 16
+MAP_PREVIEW_RENDERER_VERSION = "pdf-png-v1"
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -604,6 +608,9 @@ class NetworkService:
         self.db_path = None if self._use_app_db else Path(get_local_store().db_path)
         self._app_schema = schema_name("app", self._database_url)
         self._lock = threading.RLock()
+        self._map_preview_cache: OrderedDict = OrderedDict()
+        self._map_preview_cache_bytes = 0
+        self._map_preview_lock = threading.Lock()
         if self._use_app_db and self._database_url:
             initialize_app_schema(self._database_url)
         self._ensure_schema()
@@ -2999,7 +3006,20 @@ class NetworkService:
         if port_id is None and socket_id is None:
             raise ValueError("Для точки на карте необходимо выбрать розетку или порт")
         now = _now()
+        strict_socket_lock = bool(payload.get("require_unplaced")) and socket_id is not None
         with self._lock, self._connect() as conn:
+            if strict_socket_lock:
+                # Strict queued placement must not rebind a colleague's point: take
+                # the write lock on the target socket as the FIRST statement of the
+                # transaction (SQLite cannot upgrade a read transaction under
+                # concurrency), so a racing strict create in another process
+                # serializes here instead of both passing the conflict SELECT.
+                lock_cursor = conn.execute(
+                    "UPDATE network_sockets SET socket_code=socket_code WHERE id=? AND branch_id=?",
+                    (int(socket_id), int(branch_id)),
+                )
+                if getattr(lock_cursor, "rowcount", 0) != 1:
+                    raise ValueError("Socket not found")
             map_row = conn.execute("SELECT id,branch_id,site_id FROM network_maps WHERE id=?", (map_id,)).fetchone()
             if map_row is None:
                 raise ValueError("Map not found")
@@ -3057,6 +3077,14 @@ class NetworkService:
                 socket_value=socket_value,
             )
             if conflict_row is not None:
+                if bool(payload.get("require_unplaced")):
+                    raise NetworkConflictError(
+                        self._point_conflict_detail(
+                            map_id=int(conflict_row["map_id"]),
+                            point_id=int(conflict_row["id"]),
+                            socket_value=socket_value,
+                        )
+                    )
                 conflict_id = int(conflict_row["id"])
                 before_conflict = conn.execute("SELECT * FROM network_map_points WHERE id=?", (conflict_id,)).fetchone()
                 conn.execute(
@@ -3069,7 +3097,7 @@ class NetworkService:
                         map_id,
                         map_row["site_id"],
                         device_id,
-                        int(port_id),
+                        int(port_id) if port_id is not None else None,
                         int(socket_id) if socket_id is not None else None,
                         x_ratio,
                         y_ratio,
@@ -3314,6 +3342,48 @@ class NetworkService:
             conn.commit()
             return self._map_point_public_dict(after_with_links)
 
+    def move_map_point(
+        self,
+        *,
+        point_id: int,
+        payload: dict[str, Any],
+        actor_user_id: Optional[int],
+        actor_role: Optional[str],
+    ) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            before = conn.execute("SELECT * FROM network_map_points WHERE id=?", (int(point_id),)).fetchone()
+            now = _now()
+            cursor = conn.execute(
+                "UPDATE network_map_points SET x_ratio=?, y_ratio=?, updated_at=? WHERE id=? AND map_id=? AND updated_at=?",
+                (
+                    payload["x_ratio"],
+                    payload["y_ratio"],
+                    now,
+                    int(point_id),
+                    int(payload["map_id"]),
+                    str(payload["expected_updated_at"]),
+                ),
+            )
+            if int(cursor.rowcount or 0) != 1:
+                raise NetworkConflictError("Положение точки изменилось. Обновите карту.")
+            after_with_links = self._map_point_row_with_links(conn, point_id=int(point_id))
+            after = conn.execute("SELECT * FROM network_map_points WHERE id=?", (int(point_id),)).fetchone()
+            self._audit(
+                conn,
+                branch_id=int(before["branch_id"]) if before is not None else None,
+                entity_type="map_point",
+                entity_id=str(point_id),
+                action="move",
+                diff={
+                    "before": self._d(before) if before is not None else None,
+                    "after": self._d(after),
+                },
+                actor_user_id=actor_user_id,
+                actor_role=actor_role,
+            )
+            conn.commit()
+            return self._map_point_public_dict(after_with_links)
+
     def delete_map_point(self, *, point_id: int, actor_user_id: Optional[int], actor_role: Optional[str]) -> bool:
         with self._lock, self._connect() as conn:
             before = conn.execute("SELECT * FROM network_map_points WHERE id=?", (int(point_id),)).fetchone()
@@ -3335,7 +3405,7 @@ class NetworkService:
 
     def get_map_file(self, map_id: int) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT id,file_name,mime_type,file_blob,file_size FROM network_maps WHERE id=?", (int(map_id),)).fetchone()
+            row = conn.execute("SELECT id,file_name,mime_type,file_blob,file_size,checksum_sha256 FROM network_maps WHERE id=?", (int(map_id),)).fetchone()
             return self._d(row)
 
     @staticmethod
@@ -3363,39 +3433,103 @@ class NetworkService:
             if doc is not None:
                 doc.close()
 
-    def get_map_file_for_view(self, map_id: int, *, render_mode: str = "auto") -> dict[str, Any] | None:
-        row = self.get_map_file(map_id)
-        if not row:
-            return None
+    def _get_map_file_meta(self, map_id: int) -> dict[str, Any] | None:
+        # Cheap metadata read without the blob: enough to decide whether a
+        # cached render can answer for this revision.
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT id,file_name,mime_type,file_size,checksum_sha256 FROM network_maps WHERE id=?", (int(map_id),)).fetchone()
+            return self._d(row)
 
+    def _map_preview_cache_get(self, key) -> bytes | None:
+        with self._map_preview_lock:
+            try:
+                data = self._map_preview_cache.pop(key)
+            except KeyError:
+                return None
+            self._map_preview_cache[key] = data
+            return data
+
+    def _map_preview_cache_put(self, key, data: bytes) -> None:
+        if not data or len(data) > MAP_PREVIEW_CACHE_MAX_BYTES:
+            return
+        with self._map_preview_lock:
+            existing = self._map_preview_cache.pop(key, None)
+            if existing is not None:
+                self._map_preview_cache_bytes -= len(existing)
+            self._map_preview_cache[key] = data
+            self._map_preview_cache_bytes += len(data)
+            while (
+                len(self._map_preview_cache) > MAP_PREVIEW_CACHE_MAX_ENTRIES
+                or self._map_preview_cache_bytes > MAP_PREVIEW_CACHE_MAX_BYTES
+            ) and self._map_preview_cache:
+                _, evicted = self._map_preview_cache.popitem(last=False)
+                self._map_preview_cache_bytes -= len(evicted)
+
+    def get_map_file_for_view(self, map_id: int, *, render_mode: str = "auto") -> dict[str, Any] | None:
         mode = _s(render_mode).lower() or "auto"
         if mode not in {"auto", "original", "image"}:
             mode = "auto"
 
-        file_name = _s(row.get("file_name")) or f"map_{int(map_id)}.bin"
-        mime_type = _s(row.get("mime_type")) or "application/octet-stream"
-        raw_blob = row.get("file_blob") or b""
-        file_blob = bytes(raw_blob) if isinstance(raw_blob, (bytes, bytearray, memoryview)) else b""
-
+        # Downloads of the original file never consult or fill the preview
+        # cache: a single direct full-row fetch.
         if mode == "original":
+            row = self.get_map_file(map_id)
+            if not row:
+                return None
             return {**row, "rendered_from": ""}
 
-        is_pdf = self._is_pdf_map(file_name, mime_type)
+        meta = self._get_map_file_meta(int(map_id))
+        if not meta:
+            return None
+
+        meta_name = _s(meta.get("file_name")) or f"map_{int(map_id)}.bin"
+        meta_mime = _s(meta.get("mime_type")) or "application/octet-stream"
+        is_pdf = self._is_pdf_map(meta_name, meta_mime)
         should_render_to_image = is_pdf and mode in {"auto", "image"}
-        if should_render_to_image:
-            png_bytes = self._render_pdf_first_page_to_png(file_blob)
-            if png_bytes:
-                png_name = f"{Path(file_name).stem}.png"
-                return {
-                    **row,
-                    "file_name": png_name,
-                    "mime_type": "image/png",
-                    "file_blob": png_bytes,
-                    "file_size": len(png_bytes),
-                    "rendered_from": "pdf",
-                }
-            if mode == "image":
-                raise ValueError("Не удалось конвертировать PDF в изображение. Установите PyMuPDF.")
+
+        checksum = _s(meta.get("checksum_sha256"))
+        cache_key = (int(map_id), checksum, MAP_PREVIEW_RENDERER_VERSION)
+        cached_png = self._map_preview_cache_get(cache_key) if (checksum and should_render_to_image) else None
+        if cached_png:
+            # Never answer from cache for a deleted map: the metadata read
+            # above already proved the row exists for this exact revision.
+            return {
+                **meta,
+                "file_name": f"{Path(meta_name).stem}.png",
+                "mime_type": "image/png",
+                "file_blob": cached_png,
+                "file_size": len(cached_png),
+                "rendered_from": "pdf",
+            }
+
+        # Miss: one full-row query so blob, mime type and checksum always
+        # describe the same revision; rendering runs outside the service lock.
+        row = self.get_map_file(map_id)
+        if not row:
+            return None
+        full_name = _s(row.get("file_name")) or meta_name
+        full_mime = _s(row.get("mime_type")) or meta_mime
+        full_checksum = _s(row.get("checksum_sha256"))
+        if not (self._is_pdf_map(full_name, full_mime) and mode in {"auto", "image"}):
+            # Non-PDF original (or a raced replacement): answer from the fresh row.
+            return {**row, "rendered_from": ""}
+
+        raw_blob = row.get("file_blob") or b""
+        file_blob = bytes(raw_blob) if isinstance(raw_blob, (bytes, bytearray, memoryview)) else b""
+        png_bytes = self._render_pdf_first_page_to_png(file_blob)
+        if png_bytes:
+            if full_checksum:
+                self._map_preview_cache_put((int(map_id), full_checksum, MAP_PREVIEW_RENDERER_VERSION), png_bytes)
+            return {
+                **row,
+                "file_name": f"{Path(full_name).stem}.png",
+                "mime_type": "image/png",
+                "file_blob": png_bytes,
+                "file_size": len(png_bytes),
+                "rendered_from": "pdf",
+            }
+        if mode == "image":
+            raise ValueError("Не удалось конвертировать PDF в изображение. Установите PyMuPDF.")
 
         return {**row, "rendered_from": ""}
 

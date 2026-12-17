@@ -7,6 +7,7 @@ from datetime import timedelta
 CHAT_DELETED_MESSAGE_BODY = "Сообщение удалено"
 CHAT_GROUP_ROLES = {"owner", "moderator", "member"}
 CHAT_GROUP_MANAGER_ROLES = {"owner", "moderator"}
+CHAT_MEMBER_PREVIEW_LIMIT = 5
 NOTES_CONVERSATION_TITLE = "Заметки"
 
 CHAT_UPLOAD_STREAM_CHUNK_BYTES = 1024 * 1024

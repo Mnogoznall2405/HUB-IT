@@ -13,6 +13,9 @@ from pydantic import BaseModel
 
 from backend.appdb.db import ensure_app_schema_initialized, get_app_database_url, is_app_database_configured
 from backend.appdb.inventory_store import AppInventoryStore
+from backend.services import (inventory_health, inventory_identity, inventory_refresh, inventory_smart,
+                              inventory_software_history, inventory_tasks)
+from backend.services.inventory_identity import IdentityConflict, InventoryPayloadError
 from local_store import get_local_store
 
 logger = logging.getLogger(__name__)
@@ -91,6 +94,7 @@ class InventoryPayload(BaseModel):
     agent_runtime: Optional[Dict[str, Any]] = None
     ops_health: Optional[Dict[str, Any]] = None
     software_inventory: Optional[Dict[str, Any]] = None
+    hardware_passport: Optional[Dict[str, Any]] = None
     usb_devices: Optional[Dict[str, Any]] = None
     timestamp: int
 
@@ -754,16 +758,37 @@ def _save_inventory_host(
     record: Dict[str, Any],
     current_data: Optional[Dict[str, Dict[str, Any]]] = None,
     change_events: Optional[List[Dict[str, Any]]] = None,
+    identity_report: Optional[Dict[str, Any]] = None,
 ) -> Optional[bool]:
     app_store = _get_inventory_app_store()
     if app_store is not None:
-        return app_store.upsert_host(record, change_events=change_events)
+        kwargs = {"change_events": change_events}
+        if identity_report is not None:
+            kwargs["identity_report"] = identity_report
+        return app_store.upsert_host(record, **kwargs)
 
     store = get_local_store()
     payload = current_data if isinstance(current_data, dict) else store.load_json(INVENTORY_FILE, default_content={})
     if not isinstance(payload, dict):
         payload = {}
-    payload[_normalize_text(record.get("mac_address"))] = record
+    key = _normalize_text(record.get("mac_address"))
+    report = identity_report if identity_report is not None else record
+    runtime = report.get("agent_runtime")
+    if isinstance(runtime, dict) and ({"inventory_agent_id", "inventory_hardware_hash"} & runtime.keys()):
+        matches = [item for item in payload if _normalize_mac(item) == _normalize_mac(key)]
+        if len(matches) > 1:
+            raise IdentityConflict("Inventory identity conflict")
+        if matches:
+            key = matches[0]
+    claim = inventory_identity.validate(payload.get(key) or {}, report)
+    record.pop("inventory_identity", None)
+    if claim is not None:
+        for other_key, other in payload.items():
+            existing = other.get("inventory_identity") if isinstance(other, dict) else None
+            if isinstance(existing, dict) and existing.get("id") == claim["id"] and _normalize_mac(other_key) != _normalize_mac(key):
+                raise IdentityConflict("Inventory identity conflict")
+        record["inventory_identity"] = claim
+    payload[key] = record
     return True if store.save_json(INVENTORY_FILE, payload) else None
 
 
@@ -776,10 +801,12 @@ def _touch_inventory_host_presence(
     user_login: str = "",
     user_full_name: str = "",
     ip_primary: str = "",
+    identity_report: Optional[Dict[str, Any]] = None,
 ) -> bool:
     app_store = _get_inventory_app_store()
     if app_store is None:
         return False
+    kwargs = {"identity_report": identity_report} if identity_report is not None else {}
     return bool(
         app_store.touch_host_presence(
             mac_address,
@@ -789,6 +816,7 @@ def _touch_inventory_host_presence(
             user_login=_normalize_text(user_login),
             user_full_name=_normalize_text(user_full_name),
             ip_primary=_normalize_text(ip_primary),
+            **kwargs,
         )
     )
 
@@ -939,19 +967,76 @@ def _build_changes_index(changes: List[Dict[str, Any]], now_ts: int) -> Dict[str
     return index
 
 
-class InventoryPayloadError(ValueError):
-    """The report itself is unusable: retrying the same payload cannot succeed."""
-
-
 def build_inventory_dedupe_key(payload: Dict[str, Any]) -> str:
     normalized_mac = _normalize_mac(payload.get("mac_address"))
     timestamp = _to_int(payload.get("timestamp"), default=0)
     report_type = _normalize_report_type(payload.get("report_type"))
-    return f"{normalized_mac}:{timestamp}:{report_type}"
+    key = f"{normalized_mac}:{timestamp}:{report_type}"
+    runtime = payload.get("agent_runtime")
+    if isinstance(runtime, dict) and ("inventory_agent_id" in runtime or "inventory_hardware_hash" in runtime):
+        fields = [runtime.get("inventory_agent_id"), runtime.get("inventory_hardware_hash"),
+                  payload.get("hostname"), payload.get("system_serial"), runtime.get("observed_mac_address")]
+        if len(normalized_mac) != 12 or any(len(str(value or "")) > limit for value, limit in zip(fields, (64, 64, 255, 512, 32))):
+            raise IdentityConflict("Inventory identity conflict")
+        key += ":" + hashlib.sha256(json.dumps(fields, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
+    return key
+
+
+def check_inventory_identity(payload: Dict[str, Any]) -> bool:
+    runtime = payload.get("agent_runtime")
+    claimed = isinstance(runtime, dict) and bool({"inventory_agent_id", "inventory_hardware_hash"} & runtime.keys())
+    payload = dict(payload)
+    payload["report_type"] = _normalize_report_type(payload.get("report_type"))
+    payload["timestamp"] = max(0, min(_to_int(payload.get("timestamp"), default=0), int(time.time()) + INVENTORY_MAX_CLOCK_SKEW_SECONDS))
+    try:
+        store = _get_inventory_app_store()
+        if store is not None:
+            store.check_identity(payload)
+            return True
+        snapshot = _load_inventory_snapshot()
+        key = _normalize_text(payload.get("mac_address"))
+        matches = [item for item in snapshot if _normalize_mac(item) == _normalize_mac(key)]
+        registered = any(isinstance(snapshot[item], dict) and snapshot[item].get("inventory_identity") for item in matches)
+        if len(matches) > 1 and (claimed or registered):
+            raise IdentityConflict("Inventory identity conflict")
+        if matches:
+            key = matches[0]
+        claim = inventory_identity.validate(snapshot.get(key) or {}, payload)
+        if claim:
+            for other_key, other in snapshot.items():
+                identity = other.get("inventory_identity") if isinstance(other, dict) else None
+                if isinstance(identity, dict) and identity.get("id") == claim["id"] and _normalize_mac(other_key) != _normalize_mac(key):
+                    raise IdentityConflict("Inventory identity conflict")
+        return True
+    except IdentityConflict:
+        raise
+    except Exception as exc:
+        if claimed:
+            raise
+        logger.warning("Legacy identity precheck unavailable: %s", type(exc).__name__)
+        return False
+
+
+def _profile_refresh_completed(previous: dict, incoming: dict) -> bool:
+    runtime = previous.get("agent_runtime")
+    current = incoming.get("agent_runtime")
+    sizes = incoming.get("user_profile_sizes")
+    return (
+        isinstance(runtime, dict) and runtime.get("profile_refresh_pending") is True
+        and isinstance(current, dict) and not current.get("profile_refresh_pending")
+        and isinstance(sizes, dict) and isinstance(sizes.get("profiles"), list)
+        and _to_int(sizes.get("collected_at"), 0) >= max(1, _to_int(previous.get("last_full_snapshot_at"), 0))
+    )
 
 
 def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     incoming_payload = dict(payload or {})
+    incoming_payload.pop("resource_history", None)
+    incoming_payload.pop("last_full_collection", None)
+    incoming_payload.pop("software_history", None)
+    incoming_payload.pop("last_inventory_refresh_id", None)
+    incoming_payload.pop("inventory_identity", None)
+    incoming_payload.pop("_applied_reports", None)
     _ensure_identity_fields(incoming_payload)
 
     report_type = _normalize_report_type(incoming_payload.get("report_type"))
@@ -968,6 +1053,12 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             raise InventoryPayloadError(
                 f"software_inventory.items exceeds the server limit ({len(items)} > {INVENTORY_SOFTWARE_MAX_ITEMS})"
             )
+    if report_type != "full_snapshot":
+        for field in ("hardware_passport", "last_full_snapshot_at", "software_inventory", "storage", "os_info"):
+            incoming_payload.pop(field, None)
+    report_fingerprint = _inventory_report_fingerprint(incoming_payload)
+    incoming_payload["report_type"] = report_type
+    incoming_payload["timestamp"] = current_ts
 
     mac_key = _normalize_text(incoming_payload.get("mac_address"))
     if not mac_key:
@@ -975,9 +1066,16 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     app_store = _get_inventory_app_store()
     current_data = None if app_store is not None else _load_inventory_snapshot()
-    previous_record = (
-        app_store.get_host(mac_key) if report_type == "heartbeat" else None
-    ) if app_store is not None else current_data.get(mac_key)
+    if app_store is not None:
+        previous_record = app_store.get_host(mac_key) if report_type == "heartbeat" else None
+    else:
+        matching_keys = [key for key in current_data if _normalize_mac(key) == _normalize_mac(mac_key)]
+        runtime = incoming_payload.get("agent_runtime")
+        claimed = isinstance(runtime, dict) and bool({"inventory_agent_id", "inventory_hardware_hash"} & runtime.keys())
+        registered = any(isinstance(current_data[key], dict) and current_data[key].get("inventory_identity") for key in matching_keys)
+        if len(matching_keys) > 1 and (claimed or registered):
+            raise IdentityConflict("Inventory identity conflict")
+        previous_record = current_data.get(matching_keys[0]) if matching_keys and (claimed or registered) else current_data.get(mac_key)
 
     previous_persisted_ts = (
         _to_int(previous_record.get("timestamp"), default=0)
@@ -998,12 +1096,39 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             "retry_after_sec": 0,
         }
 
-    report_fingerprint = _inventory_report_fingerprint(incoming_payload)
+    if previous_record and previous_record.get("inventory_identity") and current_ts < previous_last_seen_at:
+        return {
+            "success": True, "deferred": False, "stale_ignored": True,
+            "message": "Out-of-order inventory report ignored", "retry_after_sec": 0,
+        }
+    if app_store is None or report_type == "heartbeat":
+        inventory_identity.validate(previous_record or {}, incoming_payload)
     effective_last_seen_at = max(last_seen_at, previous_last_seen_at)
 
     if report_type == "heartbeat" and app_store is not None and isinstance(previous_record, dict):
-        if previous_persisted_ts > 0 and (current_ts - previous_persisted_ts) < INVENTORY_HEARTBEAT_DEFER_WINDOW_SECONDS:
+        refresh_completed = _profile_refresh_completed(previous_record, incoming_payload)
+        previous_runtime = previous_record.get("agent_runtime")
+        if (
+            isinstance(previous_runtime, dict)
+            and previous_runtime.get("profile_refresh_pending") is True
+            and not refresh_completed
+        ):
+            incoming_payload.pop("user_profile_sizes", None)
+            runtime = incoming_payload.get("agent_runtime")
+            if isinstance(runtime, dict):
+                incoming_payload["agent_runtime"] = {**runtime, "profile_refresh_pending": True}
+        if (
+            previous_persisted_ts > 0
+            and (current_ts - previous_persisted_ts) < INVENTORY_HEARTBEAT_DEFER_WINDOW_SECONDS
+            and not refresh_completed
+            and not inventory_health.channel_changed(previous_runtime, incoming_payload.get("agent_runtime"), now_ts)
+        ):
             retry_after_sec = max(1, INVENTORY_HEARTBEAT_DEFER_WINDOW_SECONDS - max(0, current_ts - previous_persisted_ts))
+            runtime_identity = incoming_payload.get("agent_runtime")
+            identity_args = {"identity_report": incoming_payload} if (
+                previous_record.get("inventory_identity")
+                or isinstance(runtime_identity, dict) and ({"inventory_agent_id", "inventory_hardware_hash"} & runtime_identity.keys())
+            ) else {}
             touched = _touch_inventory_host_presence(
                 mac_address=mac_key,
                 last_seen_at=effective_last_seen_at,
@@ -1012,6 +1137,7 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
                 user_login=incoming_payload.get("user_login") or incoming_payload.get("current_user"),
                 user_full_name=incoming_payload.get("user_full_name"),
                 ip_primary=incoming_payload.get("ip_primary"),
+                **identity_args,
             )
             if touched:
                 return {
@@ -1020,6 +1146,22 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "message": "Inventory heartbeat deferred",
                     "retry_after_sec": retry_after_sec,
                 }
+
+    token = None
+    if report_type == "full_snapshot":
+        runtime = incoming_payload.get("agent_runtime")
+        token = runtime.get("inventory_refresh_id") if isinstance(runtime, dict) else None
+        if isinstance(token, str) and re.fullmatch(r"[0-9a-f]{32}", token) and app_store is not None:
+            try:
+                if inventory_refresh.pending_token(app_store, incoming_payload) != token:
+                    token = None
+            except Exception as exc:
+                logger.warning("Inventory refresh validation unavailable: %s", type(exc).__name__)
+                token = None
+        else:
+            token = None
+
+    accepted = {}
 
     def build_merged_record(fresh_previous_record):
         """Merge against the newest persisted state known at the point of use.
@@ -1034,6 +1176,9 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         if fresh_persisted_ts > 0 and current_ts < fresh_persisted_ts:
             return None
         fresh_last_seen_at = _to_int(fresh_previous.get("last_seen_at"), default=0) if fresh_previous else 0
+        if fresh_previous and fresh_previous.get("inventory_identity") and current_ts < fresh_last_seen_at:
+            return None
+        inventory_identity.validate(fresh_previous or {}, incoming_payload)
         merged_last_seen_at = max(last_seen_at, fresh_last_seen_at)
 
         applied_reports: list[dict[str, Any]] = []
@@ -1059,6 +1204,24 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         merged["report_type"] = report_type
         merged["timestamp"] = current_ts
         merged["last_seen_at"] = merged_last_seen_at
+        merged["resource_history"] = inventory_health.observe(fresh_previous, incoming_payload, current_ts)
+        if report_type == "full_snapshot":
+            collection = inventory_health.full_collection(incoming_payload.get("agent_runtime"), current_ts)
+            if collection is None:
+                merged.pop("last_full_collection", None)
+            else:
+                merged["last_full_collection"] = collection
+            software = incoming_payload.get("software_inventory")
+            if isinstance(software, dict):
+                inventory_software_history.apply(fresh_previous, merged, software, now_ts + INVENTORY_MAX_CLOCK_SKEW_SECONDS)
+            if isinstance(incoming_payload.get("storage"), list):
+                merged["storage"] = inventory_smart.observe(fresh_previous, incoming_payload["storage"], current_ts)
+            if token:
+                merged["last_inventory_refresh_id"] = token
+            else:
+                merged_runtime = merged.get("agent_runtime")
+                if isinstance(merged_runtime, dict):
+                    merged["agent_runtime"] = {key: value for key, value in merged_runtime.items() if key != "inventory_refresh_id"}
         applied_reports.append({"timestamp": current_ts, "fingerprint": report_fingerprint})
         merged["_applied_reports"] = applied_reports[-32:]
 
@@ -1066,8 +1229,7 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         if report_type == "full_snapshot":
             merged["last_full_snapshot_at"] = current_ts
             _add_hardware_change_event(change_events, fresh_previous, merged, current_ts)
-        elif not merged.get("last_full_snapshot_at"):
-            merged["last_full_snapshot_at"] = current_ts
+        accepted.update(merged)
         return merged, change_events
 
     if app_store is not None:
@@ -1088,6 +1250,7 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
                 merged,
                 current_data=current_data,
                 change_events=None,
+                identity_report=incoming_payload,
             )
 
     if save_result is False:
@@ -1101,6 +1264,24 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     if save_result is not True:
         logger.error("Failed to save inventory snapshot")
         raise RuntimeError("Failed to save data")
+
+    merged = accepted
+    if token and app_store is not None:
+        try:
+            inventory_refresh.complete_refresh(app_store, mac_key, token, incoming_payload.get("hostname"), int(time.time()))
+        except Exception as exc:
+            logger.warning("Inventory refresh completion unavailable: %s", type(exc).__name__)
+
+    if report_type == "full_snapshot" and app_store is not None:
+        try:
+            inventory_tasks.process_full(
+                app_store,
+                {**merged, "ops_health": incoming_payload.get("ops_health"),
+                 "ram_used_percent": incoming_payload.get("ram_used_percent")},
+                now_ts,
+            )
+        except Exception as exc:
+            logger.warning("Inventory incident processing unavailable: %s", type(exc).__name__)
 
     if app_store is not None:
         try:
@@ -1120,6 +1301,28 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         "message": "Inventory updated successfully",
         "retry_after_sec": 0,
     }
+
+
+def inventory_refresh_ack(payload: Dict[str, Any], background_tasks=None) -> Dict[str, str]:
+    runtime = payload.get("agent_runtime")
+    if (
+        payload.get("report_type") != "heartbeat"
+        or not isinstance(runtime, dict)
+        or runtime.get("inventory_refresh_supported") is not True
+    ):
+        return {}
+    try:
+        store = _get_inventory_app_store()
+        if store is not None:
+            store.check_identity(payload)
+        ack = inventory_refresh.refresh_ack(store, payload) if store is not None else {}
+        if background_tasks is not None and ack.get("inventory_refresh_id"):
+            background_tasks.add_task(inventory_refresh.record_offer, store.database_url, payload.get("mac_address"),
+                                      payload.get("hostname"), ack["inventory_refresh_id"])
+        return ack
+    except Exception as exc:
+        logger.warning("Inventory refresh ACK unavailable: %s", type(exc).__name__)
+        return {}
 
 
 __all__ = [

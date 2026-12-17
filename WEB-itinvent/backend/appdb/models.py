@@ -1703,6 +1703,21 @@ class AppAiPendingAction(AppBase):
     __table_args__ = _table_args(
         Index("ix_app_ai_pending_actions_run_status", "run_id", "status"),
         Index("ix_app_ai_pending_actions_status_expires_at", "status", "expires_at"),
+        # Idempotent draft creation (MCP ACT contract blocker 3): a retry of the same
+        # draft tool call must return the existing active card instead of inserting a
+        # duplicate. The key is server-computed from action_type+database_id+canonical
+        # payload; terminal states (confirmed/cancelled/expired/failed) free the key,
+        # so the unique index covers only live statuses. Rows predating the column
+        # keep dedupe_key NULL and simply opt out of dedupe.
+        Index(
+            "uq_app_ai_pending_actions_dedupe_active",
+            "conversation_id",
+            "requester_user_id",
+            "dedupe_key",
+            unique=True,
+            postgresql_where=text("status IN ('pending','executing') AND dedupe_key IS NOT NULL"),
+            sqlite_where=text("status IN ('pending','executing') AND dedupe_key IS NOT NULL"),
+        ),
         schema=APP_SCHEMA,
     )
 
@@ -1719,6 +1734,7 @@ class AppAiPendingAction(AppBase):
     result_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     error_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    dedupe_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     executed_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

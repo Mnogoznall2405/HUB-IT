@@ -7,14 +7,18 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from backend.ai_chat.tools.base import AiTool, AiToolResult
+from backend.ai_chat.mail_forward import forward_identity, pin_forward_files
+from backend.ai_chat.mail_reply import forward_requested, reply_source, reply_targets
+from backend.ai_chat.tools.base import AiTool, AiToolResult, AiToolValidationError
 from backend.ai_chat.tools.context import (
     AiToolExecutionContext,
+    OFFICE_TOOL_ACTION_MAIL_FORWARD_DRAFT,
     OFFICE_TOOL_ACTION_MAIL_REPLY_DRAFT,
     OFFICE_TOOL_ACTION_MAIL_SEND_DRAFT,
     OFFICE_TOOL_ACTION_TASK_COMMENT_DRAFT,
     OFFICE_TOOL_ACTION_TASK_CREATE_DRAFT,
     OFFICE_TOOL_ACTION_TASK_STATUS_DRAFT,
+    OFFICE_TOOL_ACTION_TASK_UPDATE_DRAFT,
     OFFICE_TOOL_MAIL_CONTACTS_RESOLVE,
     OFFICE_TOOL_MAIL_GET_MESSAGE,
     OFFICE_TOOL_MAIL_SEARCH,
@@ -26,13 +30,13 @@ from backend.ai_chat.tools.context import (
     OFFICE_TOOL_ANNOUNCEMENTS_GET,
 )
 from backend.ai_chat.tools.registry import ai_tool_registry
+from backend.services.access_policy_service import user_is_department_manager
 from backend.services.authorization_service import (
     PERM_ANNOUNCEMENTS_MODERATE,
     PERM_MAIL_ACCESS,
     PERM_TASKS_CREATE,
     PERM_TASKS_READ,
     PERM_TASKS_MANAGE_ALL,
-    PERM_TASKS_REVIEW,
     PERM_TASKS_WRITE,
     authorization_service,
 )
@@ -81,16 +85,6 @@ def _require_any_permission(context: AiToolExecutionContext, permissions: tuple[
 
 def _is_admin(context: AiToolExecutionContext) -> bool:
     return _normalize_text((context.user_payload or {}).get("role")).lower() == "admin"
-
-
-def _actor(context: AiToolExecutionContext) -> dict[str, Any]:
-    payload = context.user_payload if isinstance(context.user_payload, dict) else {}
-    return {
-        "id": int(context.user_id or payload.get("id") or 0),
-        "username": _normalize_text(payload.get("username")),
-        "full_name": _normalize_text(payload.get("full_name")) or _normalize_text(payload.get("username")),
-        "role": _normalize_text(payload.get("role"), "viewer"),
-    }
 
 
 def _cap_limit(value: int | None, *, default: int = DEFAULT_LIMIT, maximum: int = MAX_LIMIT) -> int:
@@ -143,6 +137,7 @@ def _mail_message_for_ai(message: dict[str, Any]) -> dict[str, Any]:
         payload["body_html_bytes"] = len(body_html.encode("utf-8", errors="ignore"))
         if not _normalize_text(payload.get("body_text")):
             payload["body_text"] = _html_to_plain_text(body_html)
+            payload["body_text_from_html"] = True
     return payload
 
 
@@ -178,44 +173,19 @@ def _task_preview(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _resolve_single_user(*, query: str, candidates: list[dict[str, Any]], kind: str) -> dict[str, Any]:
-    text = _normalize_text(query).lower()
-    if not text:
-        raise ValueError(f"{kind} is required")
-    matches = []
-    for row in candidates:
-        haystack = " ".join(
-            [
-                _normalize_text(row.get("id")),
-                _normalize_text(row.get("username")),
-                _normalize_text(row.get("full_name")),
-                _normalize_text(row.get("email")),
-            ]
-        ).lower()
-        if text in haystack:
-            matches.append(row)
+def _resolve_task_target(kind: str, candidates: list[dict[str, Any]], target_id, query: str | None) -> dict[str, Any]:
+    # A draft must never pick a person or project from a partial search match.
+    fields = ("name", "code") if kind == "project" else ("username", "full_name", "email")
+    text = _normalize_text(query).casefold()
+    matches = [
+        row for row in candidates
+        if row.get("id") and row.get("is_active", True) and (
+            _normalize_text(row["id"]) == str(target_id) if target_id is not None
+            else text and any(_normalize_text(row.get(field)).casefold() == text for field in fields)
+        )
+    ]
     if len(matches) != 1:
-        raise ValueError(f"{kind} is ambiguous or was not found")
-    return matches[0]
-
-
-def _resolve_single_project(query: str) -> dict[str, Any]:
-    text = _normalize_text(query).lower()
-    if not text:
-        raise ValueError("project_id or project_query is required")
-    matches = []
-    for row in hub_service.list_task_projects(include_inactive=False):
-        haystack = " ".join(
-            [
-                _normalize_text(row.get("id")),
-                _normalize_text(row.get("name")),
-                _normalize_text(row.get("code")),
-            ]
-        ).lower()
-        if text in haystack:
-            matches.append(row)
-    if len(matches) != 1:
-        raise ValueError("project is ambiguous or was not found")
+        raise ValueError(f"{kind} is ambiguous or was not found; select an exact id")
     return matches[0]
 
 
@@ -265,12 +235,23 @@ class ContactsResolveArgs(BaseModel):
 
 
 class TasksSearchArgs(BaseModel):
+    # Both filters are optional; null and whitespace-only queries are absent to the validator.
+    model_config = ConfigDict(json_schema_extra={
+        "not": {
+            "required": ["assignee_user_id", "assignee_query"],
+            "properties": {
+                "assignee_user_id": {"type": "integer"},
+                "assignee_query": {"type": "string", "pattern": r"\S"},
+            },
+        },
+    })
+
     q: str = Field(default="", max_length=500)
     scope: Literal["my", "all"] = "my"
     role_scope: Literal["assignee", "creator", "controller", "both"] = "both"
     status: str = Field(default="", max_length=40)
-    assignee_user_id: Optional[int] = None
-    assignee_query: Optional[str] = Field(default=None, max_length=255)
+    assignee_user_id: Optional[int] = Field(default=None, gt=0, description="Chosen employee ID. Omit assignee_query.")
+    assignee_query: Optional[str] = Field(default=None, max_length=255, description="Name or login only when the ID is unknown.")
     has_attachments: bool = False
     due_state: Literal["", "overdue", "today", "upcoming", "none"] = ""
     sort_by: Literal["status", "updated_at", "due_at"] = "status"
@@ -283,6 +264,12 @@ class TasksSearchArgs(BaseModel):
     def _normalize_text_fields(cls, value):
         text = _normalize_text(value)
         return text or None if value is None else text
+
+    @model_validator(mode="after")
+    def _validate_assignee_filter(self):
+        if self.assignee_user_id is not None and self.assignee_query:
+            raise ValueError("use assignee_user_id or assignee_query, not both")
+        return self
 
 
 class TasksGetArgs(BaseModel):
@@ -386,6 +373,23 @@ class MailReplyDraftArgs(MailDraftArgs):
         return _normalize_text(value)
 
 
+class MailForwardDraftArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    forward_message_id: str = Field(min_length=1, max_length=2048)
+    mailbox_id: str | None = Field(default=None, max_length=128)
+    to: list[str] = Field(min_length=1, max_length=1)
+    subject: str = Field(default="", max_length=500)
+    body: str = Field(default="", max_length=12000)
+    is_html: Literal[False] = False
+    cc: list[str] = Field(default_factory=list, max_length=0)
+    bcc: list[str] = Field(default_factory=list, max_length=0)
+
+    @field_validator("to", mode="before")
+    @classmethod
+    def _recipient(cls, value):
+        return coerce_mail_recipients(value)
+
+
 class TaskCreateDraftArgs(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
@@ -446,6 +450,33 @@ class TaskStatusDraftArgs(BaseModel):
     @classmethod
     def _normalize_text_fields(cls, value):
         return _normalize_text(value)
+
+
+class TaskUpdateDraftArgs(BaseModel):
+    """At least one editable field is required; empty strings are not a change.
+
+    Assignee/controller/department moves are deliberately out of scope here:
+    they carry department-entangled validation that the task edit API enforces
+    but the model cannot resolve reliably - use a comment draft to ask instead.
+    """
+
+    task_id: str = Field(..., min_length=1, max_length=80)
+    title: Optional[str] = Field(default=None, max_length=300)
+    description: Optional[str] = Field(default=None, max_length=12000)
+    due_at: Optional[str] = Field(default=None, max_length=80)
+    priority: Optional[Literal["low", "normal", "high", "urgent"]] = None
+
+    @field_validator("task_id", "title", "description", "due_at", mode="before")
+    @classmethod
+    def _normalize_text_fields(cls, value):
+        text = _normalize_text(value)
+        return text or None
+
+    @model_validator(mode="after")
+    def _require_at_least_one_change(self):
+        if not any([self.title, self.description, self.due_at, self.priority]):
+            raise ValueError("provide at least one of title, description, due_at or priority")
+        return self
 
 
 class MailSearchTool(AiTool):
@@ -563,6 +594,8 @@ class TasksSearchTool(AiTool):
     description = (
         "Search Hub tasks visible to the current user by text, status, role, assignee and due state. "
         "Statuses: new, in_progress, review, done; status 'open' means all except done; empty status means any."
+        " If assignees.requires_choice, ask via question. After selection replace assignee_query with "
+        "assignee_user_id; keep status and other filters. Never send both. Omit limit unless requested (1-50)."
     )
     input_model = TasksSearchArgs
     stage = "checking_office"
@@ -570,9 +603,21 @@ class TasksSearchTool(AiTool):
     def execute(self, *, context: AiToolExecutionContext, args: TasksSearchArgs) -> AiToolResult:
         _require_permission(context, PERM_TASKS_READ)
         assignee_user_id = args.assignee_user_id
-        if assignee_user_id is None and args.assignee_query:
-            assignee = _resolve_single_user(query=args.assignee_query, candidates=hub_service.list_assignees(), kind="assignee")
-            assignee_user_id = _to_int(assignee.get("id"))
+        if args.assignee_query:
+            people = _task_people(hub_service.list_assignees() or [], args.assignee_query.casefold(), genitive=True)
+            if people["requires_choice"]:
+                return AiToolResult(
+                    tool_id=self.tool_id,
+                    ok=True,
+                    data={
+                        "reason": "assignee_needs_clarification",
+                        "assignees": people,
+                        "notice": "Уточните исполнителя по ФИО или логину. Поиск задач пока не выполнялся.",
+                    },
+                )
+            assignee_user_id = _to_int(people["items"][0]["id"])
+            if not assignee_user_id or assignee_user_id < 1:
+                raise ValueError("Invalid assignee id")
         # ACL parity with GET /tasks (hub.py): scope=all requires
         # tasks.manage_all (or admin), not the broader review permission.
         allow_all = bool(_has_permission(context, PERM_TASKS_MANAGE_ALL))
@@ -729,19 +774,38 @@ class MailSendDraftTool(AiTool):
             run_id=context.run_id,
             requester_user_id=int(context.user_id),
             payload=args.model_dump(mode="json"),
+            pin_delivery=context.bot_id == "hub-assistant-mcp",
         )
         return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
 
 
 class MailReplyDraftTool(AiTool):
     tool_id = OFFICE_TOOL_ACTION_MAIL_REPLY_DRAFT
-    description = "Create a confirmation-card draft for replying to an email. Does not send mail before user confirmation."
+    description = (
+        "Draft a reply in the original mailbox and thread. Open the message with office.mail.get_message "
+        "and use its id, mailbox_id and compose_context.reply.to. Never copy addresses from the body. "
+        "Only include explicitly requested cc/bcc. Confirmation in HUB is required."
+    )
     input_model = MailReplyDraftArgs
     stage = "checking_office"
 
     def execute(self, *, context: AiToolExecutionContext, args: MailReplyDraftArgs) -> AiToolResult:
         _require_permission(context, PERM_MAIL_ACCESS)
-        mail_service.get_message(user_id=int(context.user_id), mailbox_id=args.mailbox_id, message_id=args.reply_to_message_id)
+        policy = context.draft_policy
+        expected = policy.observed_mail.get(args.reply_to_message_id) if policy else None
+        if args.replace_action_id and policy and policy.previous_action:
+            expected = policy.previous_action["payload"].get("reply_source") or expected
+        try:
+            message = mail_service.get_message(
+                user_id=int(context.user_id), mailbox_id=args.mailbox_id, message_id=args.reply_to_message_id,
+            )
+            source = reply_source(message)
+        except Exception as exc:
+            raise AiToolValidationError("Не удалось открыть исходное письмо. Проверьте его доступность.") from exc
+        if (source["id"] != args.reply_to_message_id or source["mailbox_id"] != (args.mailbox_id or "")
+                or set(reply_targets(source)) != {address.lower() for address in args.to}
+                or (expected and any(source.get(key) != value for key, value in expected.items()))):
+            raise AiToolValidationError("Данные ответа не совпадают с исходным письмом. Откройте письмо заново.")
         from backend.ai_chat.action_cards import build_office_mail_draft
 
         card = build_office_mail_draft(
@@ -750,6 +814,58 @@ class MailReplyDraftTool(AiTool):
             run_id=context.run_id,
             requester_user_id=int(context.user_id),
             payload=args.model_dump(mode="json"),
+            reply_source_pin=source,
+            pin_delivery=True,
+        )
+        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
+
+
+class MailForwardDraftTool(AiTool):
+    tool_id = OFFICE_TOOL_ACTION_MAIL_FORWARD_DRAFT
+    description = (
+        "Prepare a HUB confirmation card to forward one original email to one requested address. "
+        "Find the source with office.mail.search and office.mail.get_message first. "
+        "Use forward_message_id, mailbox_id, to and only the new optional comment in body. "
+        "The server supplies the original quote and regular files; never copy them into arguments."
+    )
+    input_model = MailForwardDraftArgs
+    stage = "checking_office"
+    timeout_sec = 180.0
+
+    def execute(self, *, context: AiToolExecutionContext, args: MailForwardDraftArgs) -> AiToolResult:
+        from backend.ai_chat.action_cards import build_office_mail_draft
+
+        _require_permission(context, PERM_MAIL_ACCESS)
+        policy = context.draft_policy
+        anchor = args.forward_message_id
+        observed = policy.observed_mail.get(anchor) if policy else None
+        if not observed or not forward_requested(policy.trigger_text) or not args.mailbox_id:
+            raise AiToolValidationError("Уточните исходное письмо и получателя пересылки.")
+        lookup = dict(user_id=int(context.user_id), mailbox_id=args.mailbox_id, message_id=anchor)
+        try:
+            message = mail_service.get_message(**lookup, fresh=True)
+            source = forward_identity(message)
+        except Exception as exc:
+            raise AiToolValidationError("Не удалось прочитать оригинал для пересылки. Откройте письмо заново.") from exc
+        if (source["id"] != anchor or source["mailbox_id"] != args.mailbox_id
+                or any(source.get(k) != v for k, v in observed.items() if k != "to")
+                or source != policy.opened_forwards.get(anchor, source)):
+            raise AiToolValidationError("Письмо изменилось. Уточните оригинал для пересылки.")
+        header = re.split(r"[:\r\n]", policy.trigger_text, maxsplit=1)[0].lower()
+        try:
+            source = pin_forward_files(
+                mail=mail_service, lookup=lookup, message=message, source=source, comment=args.body,
+                include_files=not re.search(r"\bбез\s+вложений\b", header),
+                require_files=bool(re.search(r"\bс\s+вложениями\b", header)),
+            )
+        except ValueError as exc:
+            raise AiToolValidationError(str(exc)) from exc
+        payload = args.model_dump(mode="json")
+        payload["subject"] = args.subject or f"Fwd: {source['subject'] or 'Без темы'}"
+        card = build_office_mail_draft(
+            action_type="office.mail.forward", conversation_id=context.conversation_id,
+            run_id=context.run_id, requester_user_id=int(context.user_id), payload=payload,
+            forward_source_pin=source, pin_delivery=True,
         )
         return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
 
@@ -760,8 +876,13 @@ class TaskCreateDraftTool(AiTool):
         "Create a confirmation-card draft for a Hub task. Does not create the task before user confirmation. "
         "Requires exactly one assignee selector (assignee_user_id or assignee_query) and exactly one project "
         "selector (project_id or project_query), and exactly one controller selector (controller_user_id or "
-        "controller_query); never pass both forms for the same field. Resolve people with chat.users.search and "
-        "projects with office.tasks.projects before drafting when the user gave only partial names."
+        "controller_query); never pass both forms for the same field. "
+        "For partial names or missing projects use office.tasks.projects once with assignee_query and/or "
+        "controller_query (surname as written). Use question for ambiguous or missing choices together; "
+        "never guess IDs. Skip searches if all exact selectors are known."
+        " For an explicit new task with the same participants or project, reuse only the unambiguous "
+        "selectors in the previous task preview. If the user might be correcting a pending draft instead, "
+        "ask before preparing another. A pending_action_id is never a task_id."
     )
     input_model = TaskCreateDraftArgs
     stage = "checking_office"
@@ -769,27 +890,15 @@ class TaskCreateDraftTool(AiTool):
     def execute(self, *, context: AiToolExecutionContext, args: TaskCreateDraftArgs) -> AiToolResult:
         _require_any_permission(context, (PERM_TASKS_CREATE, PERM_TASKS_WRITE))
         payload = args.model_dump(mode="json")
-        if not payload.get("assignee_user_id") and args.assignee_query:
-            assignee = _resolve_single_user(query=args.assignee_query, candidates=hub_service.list_assignees(), kind="assignee")
-            payload["assignee_user_id"] = _to_int(assignee.get("id"))
-            payload["assignee_name"] = _normalize_text(assignee.get("full_name")) or _normalize_text(assignee.get("username"))
-        if not payload.get("controller_user_id") and args.controller_query:
-            controller = _resolve_single_user(query=args.controller_query, candidates=hub_service.list_controllers(), kind="controller")
-            payload["controller_user_id"] = _to_int(controller.get("id"))
-            payload["controller_name"] = _normalize_text(controller.get("full_name")) or _normalize_text(controller.get("username"))
-        if not payload.get("controller_user_id") and _has_permission(context, PERM_TASKS_REVIEW):
-            payload["controller_user_id"] = int(context.user_id)
-            payload["controller_name"] = _actor(context).get("full_name")
-        if not payload.get("project_id") and args.project_query:
-            project = _resolve_single_project(args.project_query)
-            payload["project_id"] = _normalize_text(project.get("id"))
-            payload["project_name"] = _normalize_text(project.get("name"))
-        if not payload.get("assignee_user_id"):
-            raise ValueError("assignee_user_id or exact assignee_query is required")
-        if not payload.get("controller_user_id"):
-            raise ValueError("controller_user_id, exact controller_query or current user with tasks.review is required")
-        if not payload.get("project_id"):
-            raise ValueError("project_id or exact project_query is required")
+        for role, directory in (("assignee", hub_service.list_assignees), ("controller", hub_service.list_controllers)):
+            person = _resolve_task_target(role, directory(), payload[f"{role}_user_id"], payload[f"{role}_query"])
+            payload[f"{role}_user_id"] = int(person["id"])
+            payload[f"{role}_name"] = _normalize_text(person.get("full_name")) or _normalize_text(person.get("username"))
+        project = _resolve_task_target(
+            "project", hub_service.list_task_projects(include_inactive=False), args.project_id, args.project_query,
+        )
+        payload["project_id"] = _normalize_text(project["id"])
+        payload["project_name"] = _normalize_text(project.get("name"))
         from backend.ai_chat.action_cards import build_office_task_draft
 
         card = build_office_task_draft(
@@ -854,8 +963,52 @@ class TaskStatusDraftTool(AiTool):
         return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
 
 
+class TaskUpdateDraftTool(AiTool):
+    tool_id = OFFICE_TOOL_ACTION_TASK_UPDATE_DRAFT
+    description = (
+        "Create a confirmation-card draft for editing a Hub task's title, description, due date or priority. "
+        "Does not change the task before user confirmation. At least one changed field is required. "
+        "When the task id and the new values are already known, call directly: the confirmation flow "
+        "reads the current task itself; use office.tasks.get only when a current value is genuinely needed."
+    )
+    input_model = TaskUpdateDraftArgs
+    stage = "checking_office"
+
+    def execute(self, *, context: AiToolExecutionContext, args: TaskUpdateDraftArgs) -> AiToolResult:
+        _require_permission(context, PERM_TASKS_WRITE)
+        task = hub_service.get_task(args.task_id, user_id=int(context.user_id), is_admin=_is_admin(context))
+        if not task:
+            raise ValueError("Task not found")
+        if not (
+            _is_admin(context)
+            or int(task.get("created_by_user_id") or 0) == int(context.user_id)
+            or user_is_department_manager(context.user_payload, task.get("department_id"))
+        ):
+            raise PermissionError("Only the task creator or a manager can edit this task")
+        from backend.ai_chat.action_cards import build_office_task_draft
+
+        payload = args.model_dump(mode="json")
+        payload["task_title"] = _normalize_text(task.get("title"))
+        card = build_office_task_draft(
+            action_type="office.task.update",
+            conversation_id=context.conversation_id,
+            run_id=context.run_id,
+            requester_user_id=int(context.user_id),
+            payload=payload,
+        )
+        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
+
+
 class TasksProjectsArgs(BaseModel):
     include_inactive: bool = False
+    assignee_query: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    controller_query: Optional[str] = Field(default=None, min_length=1, max_length=200)
+
+    @field_validator("assignee_query", "controller_query", mode="before")
+    @classmethod
+    def _normalize_optional_query(cls, value):
+        text = _normalize_text(value)
+        return text or None
 
 
 class AnnouncementsListArgs(BaseModel):
@@ -880,9 +1033,80 @@ class AnnouncementsGetArgs(BaseModel):
         return _normalize_text(value)
 
 
+def _task_surname(query: str) -> str:
+    if not re.fullmatch(r"[а-я]{2,55}(?:[ое]ву|[иы]ну|[ое]вой|[иы]ной|[сц]кому|[сц]кой)", query):
+        return query
+    if query.endswith(("скому", "цкому")):
+        return query[:-3] + "ий"
+    if query.endswith(("ской", "цкой")):
+        return query[:-2] + "ая"
+    return query[:-2] + "а" if query.endswith("ой") else query[:-1]
+
+
+def _one_typo(left: str, right: str) -> bool:
+    # One insertion, deletion, substitution or adjacent transposition, for suggestions only.
+    if abs(len(left) - len(right)) > 1 or left == right:
+        return False
+    if len(left) < len(right):
+        left, right = right, left
+    i = next((i for i, char in enumerate(right) if left[i] != char), len(right))
+    if len(left) != len(right):
+        return left[i + 1:] == right[i:]
+    return left[i + 1:] == right[i + 1:] or (
+        left[i:i + 2] == right[i:i + 2][::-1] and left[i + 2:] == right[i + 2:]
+    )
+
+
+def _task_people(rows: list[dict[str, Any]], query: str, *, genitive: bool = False) -> dict[str, Any]:
+    q = query.replace("ё", "е")
+    surname = _task_surname(q)
+    # In task searches, 'задачи Трифонова' can also refer to Трифонов. Keep both candidates.
+    if genitive and re.fullmatch(r"[а-я]{2,55}(?:[ое]ва|[иы]на)", q):
+        surname = q[:-1]
+    elif genitive and re.fullmatch(r"[а-я]{2,55}[сц]кого", q):
+        surname = q[:-3] + "ий"
+    exact, partial = [], []
+    candidates = set()
+    suggest = bool(re.fullmatch(r"[а-я]{6,55}", surname))
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("id") or not row.get("is_active", True):
+            continue
+        name = _normalize_text(row.get("full_name"))
+        words = name.casefold().replace("ё", "е").split()
+        login = _normalize_text(row.get("username")).casefold()
+        folded = " ".join(words)
+        if (
+            query == login or q == folded or q in words or surname in words
+            or query == str(row["id"]) or query == _normalize_text(row.get("email")).casefold()
+        ):
+            exact.append(row)
+        elif q in folded or query in login:
+            partial.append(row)
+        elif suggest and words and re.fullmatch(r"[а-я]{5,56}", words[0]) and _one_typo(surname, words[0]):
+            candidates.add(name.split()[0])
+    matches = exact or partial
+    result = {
+        "items": [
+            {key: row.get(key) for key in ("id", "full_name", "username", "department")}
+            for row in matches[:10]
+        ],
+        "has_more": len(matches) > 10,
+        "requires_choice": len(matches) != 1 or not exact,
+    }
+    if not matches and candidates:
+        # Never return an actionable id for a spelling guess.
+        result["suggested_surnames"] = sorted(candidates)[:3]
+    return result
+
+
 class TasksProjectsTool(AiTool):
     tool_id = OFFICE_TOOL_TASKS_PROJECTS
-    description = "List all active task projects (boards) available in Hub."
+    description = (
+        "List Hub task projects. Include assignee_query and/or controller_query (surname as written or login) "
+        "to find active people for both roles in this same call. When requires_choice, use question with "
+        "names and departments; never pick the first match. suggested_surnames are spelling hints only: "
+        "ask before looking up the corrected name. Never invent IDs or treat clarification as confirmation."
+    )
     input_model = TasksProjectsArgs
     stage = "checking_office"
 
@@ -903,10 +1127,22 @@ class TasksProjectsTool(AiTool):
             for p in (projects if isinstance(projects, list) else [])
             if isinstance(p, dict)
         ]
+        data = {"count": len(items), "items": items}
+        # Optional combined directory lookup: one call resolves partial people for both
+        # roles. Both endpoints are already behind the tasks.read permission enforced
+        # above; no extra permission is ever derived from the query itself.
+        for role, query, directory in (
+            ("assignee", args.assignee_query, hub_service.list_assignees),
+            ("controller", args.controller_query, hub_service.list_controllers),
+        ):
+            q = _normalize_text(query).casefold()
+            if not q:
+                continue
+            data[role + "s"] = _task_people(directory() or [], q)
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
-            data={"count": len(items), "items": items},
+            data=data,
         )
 
 
@@ -982,9 +1218,11 @@ for tool in [
     WorkdaySummaryTool(),
     MailSendDraftTool(),
     MailReplyDraftTool(),
+    MailForwardDraftTool(),
     TaskCreateDraftTool(),
     TaskCommentDraftTool(),
     TaskStatusDraftTool(),
+    TaskUpdateDraftTool(),
     TasksProjectsTool(),
     AnnouncementsListTool(),
     AnnouncementsGetTool(),

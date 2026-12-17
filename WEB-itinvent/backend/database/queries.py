@@ -4,7 +4,7 @@ All queries use parameterized statements to prevent SQL injection.
 Based on universal_database.py schema
 """
 from datetime import datetime
-from typing import Optional, List, Any, Dict, Sequence
+from typing import Optional, List, Any, Callable, Dict, Sequence
 import mimetypes
 import base64
 import logging
@@ -179,13 +179,14 @@ QUERY_GET_EQUIPMENT_BY_OWNER = """
     LEFT JOIN BRANCHES b ON i.BRANCH_NO = b.BRANCH_NO
     LEFT JOIN LOCATIONS l ON i.LOC_NO = l.LOC_NO
     WHERE i.CI_TYPE = 1 AND i.EMPL_NO = ?
-    ORDER BY i.INV_NO
+    ORDER BY i.INV_NO, i.ID
 """
 
 QUERY_GET_EQUIPMENT_BY_INV = """
     SELECT
         i.ID as id,
         i.INV_NO as inv_no,
+        i.QTY as qty,
         i.SERIAL_NO as serial_no,
         i.HW_SERIAL_NO as hw_serial_no,
         i.PART_NO as part_no,
@@ -668,6 +669,7 @@ def get_equipment_by_inv(inv_no: str, db_id: Optional[str] = None) -> Optional[d
         SELECT
             i.ID as id,
             i.INV_NO as inv_no,
+            i.QTY as qty,
             i.SERIAL_NO as serial_no,
             i.HW_SERIAL_NO as hw_serial_no,
             i.PART_NO as part_no,
@@ -4055,6 +4057,16 @@ def delete_consumable_by_id(item_id: int, db_id: Optional[str] = None) -> dict:
         }
 
 
+def get_unique_owner_no_by_name(employee_name: str, db_id: str) -> Optional[int]:
+    """Exact name is not necessarily unique; never pick the first namesake."""
+    rows = get_db(db_id).execute_query(
+        "SELECT TOP 2 OWNER_NO FROM OWNERS WHERE OWNER_DISPLAY_NAME = ?", (employee_name,)
+    )
+    if len(rows) != 1:
+        return None
+    return int(rows[0].get("OWNER_NO", rows[0].get("owner_no")))
+
+
 def get_owner_no_by_name(employee_name: str, strict: bool = True, db_id: Optional[str] = None) -> Optional[int]:
     """Get OWNER_NO by employee full name."""
     return _reference_get_owner_no_by_name(employee_name, strict=strict, db_id=db_id, get_db_fn=get_db)
@@ -4418,6 +4430,9 @@ def get_consumables_lookup(
     loc_no: Optional[Any] = None,
     only_positive_qty: bool = True,
     limit: int = 300,
+    item_id: Optional[int] = None,
+    inv_no: Optional[str] = None,
+    search_text: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Lookup consumables (CI_TYPE=4) with branch/location for work operations."""
     db = get_db(db_id)
@@ -4428,6 +4443,23 @@ def get_consumables_lookup(
 
     if only_positive_qty:
         conditions.append("ISNULL(i.QTY, 0) > 0")
+    if item_id is not None:
+        conditions.append("i.ID = ?")
+        params.append(int(item_id))
+    if inv_no:
+        conditions.append("i.INV_NO = ?")
+        params.append(inv_no)
+    if search_text:
+        # Filter before TOP, including when the catalog is larger than the tool budget.
+        columns = ("i.ID", "i.INV_NO", "i.PART_NO", "i.DESCR", "t.TYPE_NAME",
+                   "m.MODEL_NAME", "b.BRANCH_NAME", "l.DESCR")
+        predicates = [f"CHARINDEX(?, LOWER(CAST({col} AS NVARCHAR(MAX)))) > 0" for col in columns]
+        params.extend([search_text.lower()] * len(columns))
+        if search_text.isdecimal():
+            # SQL Server's default FLOAT-to-text conversion can use scientific notation.
+            predicates.append("i.INV_NO = ?")
+            params.append(search_text)
+        conditions.append("(" + " OR ".join(predicates) + ")")
     if type_no is not None:
         conditions.append("i.TYPE_NO = ?")
         params.append(int(type_no))
@@ -4452,9 +4484,9 @@ def get_consumables_lookup(
             i.DESCR as description,
             t.TYPE_NAME as type_name,
             m.MODEL_NAME as model_name,
-            b.BRANCH_NO as branch_no,
+            i.BRANCH_NO as branch_no,
             b.BRANCH_NAME as branch_name,
-            l.LOC_NO as loc_no,
+            i.LOC_NO as loc_no,
             l.DESCR as location_name
         FROM ITEMS i
         LEFT JOIN CI_TYPES t ON i.CI_TYPE = t.CI_TYPE AND i.TYPE_NO = t.TYPE_NO
@@ -4514,6 +4546,49 @@ def get_consumable_by_id(item_id: int, db_id: Optional[str] = None) -> Optional[
     return row
 
 
+def consumable_snapshot(row: dict) -> dict:
+    data = {key.lower(): value for key, value in row.items()}
+    qty = data.get("qty")
+    if not data.get("id") or qty is None or int(qty) != qty or qty < 0:
+        raise ValueError("Не удалось проверить запись и целочисленный остаток расходника.")
+    return {
+        "id": int(data["id"]), "inv_no": _format_item_inv_no(data.get("inv_no"), fallback="") or None,
+        "qty": int(qty), "type_no": data.get("type_no"), "model_no": data.get("model_no"),
+        "branch_no": data.get("branch_no"), "loc_no": data.get("loc_no"), "part_no": data.get("part_no"),
+    }
+
+
+def _apply_reviewed_stock(*, db_id, item_id, expected: dict, new_qty: int, changed_by: str) -> dict:
+    """Compare and update the exact approved stock row in one statement."""
+    if not item_id or expected["id"] != item_id or new_qty < 0:
+        raise ValueError("Неверные данные расходника. Подготовьте новую карточку.")
+    conditions = ["ID = ?", "CI_TYPE = 4", "ISNULL(QTY, 0) = ?"]
+    params = [new_qty, changed_by or "IT-WEB", item_id, expected["qty"]]
+    for column in ("INV_NO", "TYPE_NO", "MODEL_NO", "BRANCH_NO", "LOC_NO", "PART_NO"):
+        value = expected[column.lower()]
+        if value is None:
+            conditions.append(f"{column} IS NULL")
+        else:
+            conditions.append(f"{column} = ?")
+            params.append(value)
+    with get_db(db_id).get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE ITEMS SET QTY = ?, CH_DATE = GETDATE(), CH_USER = ? WHERE " + " AND ".join(conditions),
+            tuple(params),
+        )
+        if cursor.rowcount == 0:
+            return {"success": False, "message": "Расходник или остаток изменился. Проверьте данные и подготовьте новую карточку."}
+        if cursor.rowcount != 1:
+            raise RuntimeError("Unexpected ITinvent consumable update count")
+        cursor.execute("SELECT QTY FROM ITEMS WHERE ID = ? AND CI_TYPE = 4", (item_id,))
+        saved = cursor.fetchone()
+        if not saved or saved[0] != new_qty:
+            raise RuntimeError("ITinvent stock update was not verified")
+    return {"success": True, "item_id": item_id, "inv_no": expected["inv_no"],
+            "qty_old": expected["qty"], "qty_new": int(saved[0])}
+
+
 def consume_consumable_stock(
     *,
     db_id: Optional[str] = None,
@@ -4521,6 +4596,7 @@ def consume_consumable_stock(
     inv_no: Optional[str] = None,
     qty: int = 1,
     changed_by: str = "IT-WEB",
+    expected_item: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """Decrease consumable stock by qty with underflow protection."""
     result: Dict[str, Any] = {
@@ -4540,6 +4616,9 @@ def consume_consumable_stock(
     if resolved_qty <= 0:
         result["message"] = "qty must be a positive integer"
         return result
+    if expected_item is not None:
+        return _apply_reviewed_stock(db_id=db_id, item_id=item_id, expected=expected_item,
+                                     new_qty=expected_item["qty"] - resolved_qty, changed_by=changed_by)
 
     if item_id is None and not str(inv_no or "").strip():
         result["message"] = "item_id or inv_no is required"
@@ -4630,6 +4709,7 @@ def set_consumable_stock_qty(
     inv_no: Optional[str] = None,
     qty: int = 0,
     changed_by: str = "IT-WEB",
+    expected_item: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """Set exact consumable stock quantity (CI_TYPE=4)."""
     result: Dict[str, Any] = {
@@ -4649,6 +4729,9 @@ def set_consumable_stock_qty(
     if resolved_qty < 0:
         result["message"] = "qty must be a non-negative integer"
         return result
+    if expected_item is not None:
+        return _apply_reviewed_stock(db_id=db_id, item_id=item_id, expected=expected_item,
+                                     new_qty=resolved_qty, changed_by=changed_by)
 
     if item_id is None and not str(inv_no or "").strip():
         result["message"] = "item_id or inv_no is required"
@@ -4720,6 +4803,13 @@ def set_consumable_stock_qty(
         return result
 
 
+def transfer_owner_snapshot(owner: dict) -> dict:
+    return {
+        field: str(owner.get(field.upper(), owner.get(field)) or "").strip()
+        for field in ("owner_display_name", "owner_dept", "owner_login", "owner_email")
+    }
+
+
 def transfer_equipment_by_inv_with_history(
     inv_no: str,
     new_employee_no: int,
@@ -4730,6 +4820,9 @@ def transfer_equipment_by_inv_with_history(
     comment: Optional[str] = None,
     operation_id: Optional[str] = None,
     db_id: Optional[str] = None,
+    *,
+    expected_item: Optional[dict] = None,
+    expected_owner: Optional[dict] = None,
 ) -> dict:
     """
     Transfer one equipment unit by INV_NO and write CI_HISTORY.
@@ -4888,6 +4981,21 @@ def transfer_equipment_by_inv_with_history(
                 )
                 return result
 
+        if expected_item is not None:
+            # The legacy ownership writer sets QTY=1. A single-unit approval
+            # must never collapse a grouped inventory row.
+            if old_qty != 1 or equipment_change_snapshot(current) != expected_item:
+                return _stale_equipment_change(result)
+            cursor.execute(
+                """SELECT OWNER_DISPLAY_NAME, OWNER_DEPT, OWNER_LOGIN, OWNER_EMAIL
+                   FROM OWNERS WITH (HOLDLOCK) WHERE OWNER_NO = ?""",
+                (new_employee_no,),
+            )
+            owner = cursor.fetchone()
+            fields = [col[0] for col in cursor.description]
+            if not owner or transfer_owner_snapshot(dict(zip(fields, owner))) != expected_owner:
+                return {**result, "retryable": False, "message": "Получатель изменился. Подготовьте новую карточку."}
+
         cursor.execute("SELECT ISNULL(MAX(HIST_ID), 0) + 1 FROM CI_HISTORY WITH (TABLOCKX, HOLDLOCK)")
         hist_id = cursor.fetchone()[0]
 
@@ -4999,6 +5107,74 @@ def transfer_equipment_by_inv_with_history(
         return result
 
 
+def get_work_equipment_candidates(*, inv_no: str, serial: str, db_id: str) -> list[dict]:
+    """Resolve an exact work target without the fuzzy search's result limit."""
+    if not inv_no and not serial:
+        return []
+    selector = "i.INV_NO = ?" if inv_no else "LOWER(i.SERIAL_NO) = LOWER(?)"
+    return get_db(db_id).execute_query(
+        f"""
+        SELECT TOP 2 i.ID, i.INV_NO, i.SERIAL_NO, i.HW_SERIAL_NO, i.MODEL_NO,
+               i.EMPL_NO, i.STATUS_NO, i.BRANCH_NO, i.LOC_NO,
+               m.MODEL_NAME, v.VENDOR_NAME, o.OWNER_DISPLAY_NAME,
+               b.BRANCH_NAME, l.DESCR AS LOCATION_NAME
+        FROM ITEMS i
+        LEFT JOIN CI_MODELS m ON i.MODEL_NO = m.MODEL_NO AND i.CI_TYPE = m.CI_TYPE
+        LEFT JOIN VENDORS v ON v.VENDOR_NO = m.VENDOR_NO
+        LEFT JOIN OWNERS o ON o.OWNER_NO = i.EMPL_NO
+        LEFT JOIN BRANCHES b ON b.BRANCH_NO = i.BRANCH_NO
+        LEFT JOIN LOCATIONS l ON l.LOC_NO = i.LOC_NO
+        WHERE i.CI_TYPE = 1 AND {selector}
+        """,
+        (inv_no or serial,),
+    )
+
+
+def update_reviewed_work_note(*, db_id: str, expected: dict, merge: Callable[[str], str]) -> bool:
+    """A journal entry has already been saved. Never overwrite a newer equipment description."""
+    with get_db(db_id).get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT ID, INV_NO, SERIAL_NO, HW_SERIAL_NO, MODEL_NO, EMPL_NO,
+                      STATUS_NO, BRANCH_NO, LOC_NO, DESCR
+               FROM ITEMS WITH (UPDLOCK, HOLDLOCK) WHERE ID = ? AND CI_TYPE = 1""",
+            (expected["id"],),
+        )
+        row = cursor.fetchone()
+        if not row:
+            return False
+        current = dict(zip((col[0].lower() for col in cursor.description), row))
+        if work_equipment_snapshot(current) != expected:
+            return False
+        description = merge(current["descr"] or "")
+        cursor.execute(
+            """UPDATE ITEMS SET DESCR = ?, CH_DATE = GETDATE(), CH_USER = 'IT-BOT'
+               WHERE ID = ? AND CI_TYPE = 1""",
+            (description, expected["id"]),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Work note update was not verified")
+        return True
+
+
+def work_equipment_snapshot(item: dict) -> dict:
+    return {**equipment_change_snapshot(item),
+            "inv_no": _format_item_inv_no(item.get("inv_no", item.get("INV_NO")), fallback="")}
+
+
+def equipment_change_snapshot(item: dict) -> dict:
+    """Same fields in the directory read and the locked ITEMS row."""
+    fields = ("id", "serial_no", "hw_serial_no", "model_no", "empl_no", "status_no", "branch_no", "loc_no")
+    return {field: item.get(field, item.get(field.upper())) for field in fields}
+
+
+def _stale_equipment_change(result: dict) -> dict:
+    return {
+        **result, "retryable": False,
+        "message": "Данные оборудования изменились. Проверьте запись и подготовьте новую карточку.",
+    }
+
+
 def transfer_equipment_location_by_inv_with_history(
     inv_no: str,
     new_branch_no: Any,
@@ -5007,6 +5183,8 @@ def transfer_equipment_location_by_inv_with_history(
     comment: Optional[str] = None,
     operation_id: Optional[str] = None,
     db_id: Optional[str] = None,
+    *,
+    expected_item: Optional[dict] = None,
 ) -> dict:
     """
     Move one equipment unit to another branch/location and write CI_HISTORY.
@@ -5159,6 +5337,11 @@ def transfer_equipment_location_by_inv_with_history(
                 )
                 return result
 
+        # Compare under the existing update lock, after checking for a replay
+        # (the first committed operation has already changed the source state).
+        if expected_item is not None and equipment_change_snapshot(current) != expected_item:
+            return _stale_equipment_change(result)
+
         cursor.execute("SELECT ISNULL(MAX(HIST_ID), 0) + 1 FROM CI_HISTORY WITH (TABLOCKX, HOLDLOCK)")
         hist_id = cursor.fetchone()[0]
 
@@ -5271,6 +5454,8 @@ def transfer_equipment_status_by_inv_with_history(
     comment: Optional[str] = None,
     operation_id: Optional[str] = None,
     db_id: Optional[str] = None,
+    *,
+    expected_item: Optional[dict] = None,
 ) -> dict:
     """
     Change the status of one equipment unit and write CI_HISTORY.
@@ -5420,6 +5605,9 @@ def transfer_equipment_status_by_inv_with_history(
                     }
                 )
                 return result
+
+        if expected_item is not None and equipment_change_snapshot(current) != expected_item:
+            return _stale_equipment_change(result)
 
         cursor.execute("SELECT ISNULL(MAX(HIST_ID), 0) + 1 FROM CI_HISTORY WITH (TABLOCKX, HOLDLOCK)")
         hist_id = cursor.fetchone()[0]

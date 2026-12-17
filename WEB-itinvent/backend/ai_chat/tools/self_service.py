@@ -15,6 +15,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from backend.ai_chat.helpdesk import helpdesk_route
 from backend.ai_chat.self_identity import (
     OWNER_MATCH_AMBIGUOUS,
     SelfIdentity,
@@ -32,11 +33,11 @@ from backend.ai_chat.tools.context import (
     SELF_TOOL_FILES_SEARCH,
     SELF_TOOL_MAILBOX_QUOTA,
 )
+from backend.ai_chat.tools.itinvent import OwnerEquipmentPageArgs, owner_equipment_page
 from backend.ai_chat.tools.registry import ai_tool_registry
 
 logger = logging.getLogger(__name__)
 
-_MAX_EQUIPMENT = 50
 _MAX_HOSTS = 5
 
 HELPDESK_CATEGORIES = {
@@ -185,16 +186,14 @@ class _NoArgs(BaseModel):
 class MyEquipmentTool(AiTool):
     tool_id = SELF_TOOL_EQUIPMENT
     description = (
-        "List equipment registered in ITinvent to the employee who asks (only their own; no arguments). "
-        "Never use it for another employee: there is no employee selector by design. "
-        "Use for 'что за мной числится', 'какая у меня техника', 'мой инвентарный номер'."
+        'Authoritative list for the signed-in employee only (моя техника, моё оборудование). '
+        'For all rows continue with offset=next_offset until null. Never search for the owner or infer mail intent. '
+        'Use details=true only for extra fields.'
     )
-    input_model = _NoArgs
+    input_model = OwnerEquipmentPageArgs
     stage = "checking_itinvent"
 
-    def execute(self, *, context: AiToolExecutionContext, args: BaseModel) -> AiToolResult:
-        from backend.ai_chat.tools.itinvent import _normalize_equipment_item
-
+    def execute(self, *, context: AiToolExecutionContext, args: OwnerEquipmentPageArgs) -> AiToolResult:
         identity = resolve_self_identity(context)
         if not identity.owner_resolved:
             return AiToolResult(tool_id=self.tool_id, ok=False, error=_owner_unresolved_error(identity))
@@ -202,12 +201,12 @@ class MyEquipmentTool(AiTool):
             rows = _my_equipment_rows(identity)
         except Exception as exc:
             return AiToolResult(tool_id=self.tool_id, ok=False, error=f"ITinvent недоступен: {exc}")
-        items = [_normalize_equipment_item(row, database_id=identity.database_id) for row in rows[:_MAX_EQUIPMENT]]
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             database_id=identity.database_id,
-            data={"count": len(items), "truncated": len(rows) > len(items), "items": items},
+            data=owner_equipment_page(rows, database_id=identity.database_id, offset=args.offset,
+                                      limit=args.limit, details=args.details),
         )
 
 
@@ -314,53 +313,19 @@ class HelpdeskRequestDraftArgs(BaseModel):
         return _normalize_text(value)
 
 
-def helpdesk_settings() -> dict[str, Any]:
-    def _int_env(name: str) -> Optional[int]:
-        try:
-            value = int(_normalize_text(os.getenv(name)) or 0)
-        except ValueError:
-            return None
-        return value if value > 0 else None
-
-    return {
-        "project_id": _normalize_text(os.getenv("AI_HELPDESK_PROJECT_ID")) or None,
-        "assignee_user_id": _int_env("AI_HELPDESK_ASSIGNEE_USER_ID"),
-        "controller_user_id": _int_env("AI_HELPDESK_CONTROLLER_USER_ID"),
-    }
-
-
-DEFAULT_HELPDESK_EMAIL = "it@zsgp.ru"
 HELPDESK_MIN_DESCRIPTION_WORDS = 4
 
 
-def helpdesk_mail_address() -> str:
-    """Address a request to IT is e-mailed to; empty means the Hub-task flow is configured and used instead."""
-    explicit = _normalize_text(os.getenv("AI_HELPDESK_EMAIL"))
-    if explicit:
-        return explicit
-    settings = helpdesk_settings()
-    if settings["project_id"] and settings["assignee_user_id"]:
-        return ""
-    return DEFAULT_HELPDESK_EMAIL
-
-
 def _helpdesk_mail_body(args: "HelpdeskRequestDraftArgs", *, requester: str, login: str, computers: list[str]) -> str:
-    import html
-
-    def _p(text: str) -> str:
-        return "<p>" + html.escape(text).replace("\n", "<br>") + "</p>"
-
-    parts = [_p(args.description)]
-    parts.append(_p(f"Категория: {HELPDESK_CATEGORIES.get(args.category, HELPDESK_CATEGORIES['other'])}"))
+    parts = [args.description, f"Категория: {HELPDESK_CATEGORIES[args.category]}"]
     if args.urgent:
-        parts.append(_p("Срочно: сотрудник не может работать."))
+        parts.append("Срочно: сотрудник не может работать.")
     who = requester or login
     if who:
-        parts.append(_p(f"Сотрудник: {who}" + (f" ({login})" if login and login != who else "")))
+        parts.append(f"Сотрудник: {who}" + (f" ({login})" if login and login != who else ""))
     if computers:
-        parts.append(_p("Компьютер: " + "; ".join(computers)))
-    parts.append(_p("Заявка подготовлена ассистентом HUB-IT по просьбе сотрудника."))
-    return "".join(parts)
+        parts.append("Компьютер: " + "; ".join(computers))
+    return "\n\n".join(parts)
 
 
 def _computer_lines(computers: list[dict[str, Any]]) -> list[str]:
@@ -382,16 +347,17 @@ def _computer_lines(computers: list[dict[str, Any]]) -> list[str]:
 class HelpdeskRequestDraftTool(AiTool):
     tool_id = HELPDESK_TOOL_REQUEST_DRAFT
     description = (
-        "Prepare a request to the IT department on behalf of the asking employee as an e-mail to the IT mailbox "
-        "(a confirmation card; nothing is sent until the employee confirms). Use when the employee reports a problem the "
+        "Prepare an IT request for the asking employee. The server chooses a HUB task or email. "
+        "Report only a draft awaiting confirmation, never a completed submission. Use when the employee reports a problem the "
         "knowledge base did not solve or asks to 'создать заявку/обращение в IT', 'вызвать айтишника'. "
         "The requester is always the asking employee; there is no way to file the request as someone else. "
         "Choose the subject yourself (title). If the description does not make clear what the problem is, do NOT call it: "
         "ask the employee to describe it in detail. "
         "Call it right away from what the employee already wrote - do not first look up their equipment or "
-        "ask for the model or inventory number; the employee's computer (hostname, IP, status) is attached "
-        "automatically and missing details are noted in the description. Write title and description from "
-        "the employee's words."
+        "ask for the model or inventory number. For standalone equipment issues (e.g. a printer paper jam) "
+        "set include_computer_info=false unless requested. Always set it false if the user opts out. Never claim that computer details were attached "
+        "without evidence. Use only reported symptoms in title and description, not inferred causes, "
+        "operating state, urgency or troubleshooting steps."
     )
     input_model = HelpdeskRequestDraftArgs
     stage = "checking_office"
@@ -401,23 +367,19 @@ class HelpdeskRequestDraftTool(AiTool):
             return AiToolResult(
                 tool_id=self.tool_id,
                 ok=False,
-                error=(
-                    "Описание слишком короткое, чтобы IT поняло задачу. Не создавайте заявку: попросите сотрудника "
-                    "описать подробнее, что случилось, где (кабинет, программа, устройство) и с какого момента."
-                ),
+                data={"reason": "needs_details"},
+                error="Уточните, пожалуйста, подробнее: что не работает, где и с какого момента?",
             )
-        mail_to = helpdesk_mail_address()
-        settings = helpdesk_settings()
-        if not mail_to and (not settings["project_id"] or not settings["assignee_user_id"]):
+        route = helpdesk_route()
+        if not route or (context.user_payload.get("_shared_drafts") and not route.get("project_id")):
             return AiToolResult(
                 tool_id=self.tool_id,
                 ok=False,
-                error=(
-                    "Приём обращений в IT через ассистента не настроен (AI_HELPDESK_PROJECT_ID / "
-                    "AI_HELPDESK_ASSIGNEE_USER_ID). Подскажите сотруднику связаться с IT-отделом напрямую."
-                ),
+                data={"reason": "not_configured"},
+                error="Приём обращений через ассистента не настроен. Свяжитесь с ИТ-отделом напрямую.",
             )
-        identity = resolve_self_identity(context)
+        mail_to = route.get("email")
+        identity = resolve_self_identity(context, lookup_owner=args.include_computer_info)
         computer_lines: list[str] = []
         if args.include_computer_info:
             try:
@@ -435,6 +397,7 @@ class HelpdeskRequestDraftTool(AiTool):
                 conversation_id=context.conversation_id,
                 run_id=context.run_id,
                 requester_user_id=int(context.user_id),
+                helpdesk_mail=True,
                 payload={
                     "to": [mail_to],
                     "subject": f"Заявка в IT: {args.title}",
@@ -444,10 +407,10 @@ class HelpdeskRequestDraftTool(AiTool):
                         login=identity.ad_login or "",
                         computers=computer_lines,
                     ),
-                    "is_html": True,
+                    "is_html": False,
                 },
             )
-            return AiToolResult(tool_id=self.tool_id, ok=True, data={"action_card": card, "mailed_to": mail_to})
+            return AiToolResult(tool_id=self.tool_id, ok=True, data={"action_card": card, "draft_channel": "mail"})
         from backend.ai_chat.action_cards import build_helpdesk_request_draft
 
         card = build_helpdesk_request_draft(
@@ -465,7 +428,7 @@ class HelpdeskRequestDraftTool(AiTool):
                 "computers": computer_lines,
             },
         )
-        return AiToolResult(tool_id=self.tool_id, ok=True, data={"action_card": card})
+        return AiToolResult(tool_id=self.tool_id, ok=True, data={"action_card": card, "draft_channel": "task"})
 
 
 _GB = 1024 ** 3
@@ -597,7 +560,7 @@ def load_my_file_for_delivery(*, file_id: str, user_id: int):
     """Owner, readiness, antivirus and expiry checks of My files; raises when not deliverable."""
     from backend.services.my_files_service import my_files_service
 
-    payload = my_files_service.get_download(file_id=file_id, user_id=int(user_id))
+    payload = my_files_service.get_download(file_id=file_id, user_id=int(user_id), owner_only=True)
     if int(payload.download_size_bytes or 0) > MY_FILES_ATTACH_MAX_BYTES:
         raise ValueError(
             f"Файл слишком большой для отправки в чат (лимит {MY_FILES_ATTACH_MAX_BYTES // (1024 * 1024)} МБ)."
@@ -622,11 +585,14 @@ class MyFilesAttachTool(AiTool):
             return AiToolResult(tool_id=self.tool_id, ok=False, error=str(exc))
         except Exception:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Файл не найден, ещё обрабатывается или недоступен.")
+        if not _normalize_text(payload.file_id) or not _normalize_text(payload.blob_id):
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Не удалось определить версию файла. Выберите файл заново.")
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             data={
-                "file_id": args.file_id,
+                "file_id": payload.file_id,
+                "blob_id": payload.blob_id,
                 "file_name": payload.file_name,
                 "size_mb": round(int(payload.download_size_bytes or 0) / (1024 * 1024), 2),
                 "delivery": "attached_after_answer",

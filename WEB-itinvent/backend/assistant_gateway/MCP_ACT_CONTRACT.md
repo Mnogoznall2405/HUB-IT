@@ -1,6 +1,6 @@
-# MCP ACT contract proposal (не включено)
+# MCP ACT contract proposal (фаза 1 реализована, default-off)
 
-Статус: контракт для будущей интеграции. В MCP v1 ACT-инструменты не экспонируются и не выполняются. Любой `action` tool, вызванный напрямую по wire-name, получает tool-level ошибку T-08 без побочных эффектов.
+Статус: фаза 1 реализована за feature flag `MCP_ACT_DRAFT_ENABLED` (default `false`, 2026-12-10). Пока флаг выключен, поведение в точности как раньше: ACT-инструменты не экспонируются, любой `action` tool по wire-name получает tool-level ошибку T-08 без побочных эффектов. Блокеры 1/3/4 закрыты (см. раздел «Независимая проверка» ниже и `documentation/hub-assistant/ACTIONS_PROGRAM.md`); блокер 2 (communication intent) остаётся инвариантом кода — mail/chat drafts не включаются никакой конфигурацией.
 
 ## Принципы
 
@@ -75,11 +75,11 @@ OpenCode GUI пока не имеет подтверждённого серве�
 
 ## Независимая проверка реализуемости (post-baseline)
 
-Серверный draft/confirm lifecycle уже реализован и должен переиспользоваться: frozen payload, owner/session checks, CAS `pending -> executing`, expiry/cancel/restart recovery, RBAC re-check и mail idempotency ledger. Но включать даже draft-only ACT через MCP сейчас нельзя по четырём блокерам:
+Серверный draft/confirm lifecycle уже реализован и переиспользуется: frozen payload, owner/session checks, CAS `pending -> executing`, expiry/cancel/restart recovery, RBAC re-check и mail idempotency ledger. Статус четырёх блокеров:
 
-1. **Нет conversation surface.** `AppAiPendingAction` требует реальные `conversation_id/run_id`; синтетический MCP conversation создал бы невидимую пользователю orphan-карточку. Нужен surface service, создающий/переиспользующий реальный main-assistant conversation и portal-visible message.
-2. **Communication intent нельзя доверять MCP arguments.** Mail/chat draft policy строится из серверного trigger text пользователя. Поэтому mail send/reply и chat message drafts исключаются до появления доверенного intent канала вне model-controlled arguments.
-3. **Создание draft неидемпотентно.** CAS покрывает confirm/execution, но не создание `pending_action`; повтор после timeout может создать две одинаковые карточки. Нужен server-computed `dedupe_key` + unique constraint/миграция или эквивалентный механизм.
-4. **`status/location` inventory draft tools сейчас создают неисполняемые карточки** из-за обхода стандартного `create_pending_action`/executor path; их нельзя включать до отдельного исправления.
+1. **Нет conversation surface — ЗАКРЫТ (фаза 1).** `ai_chat/act_surface.py`: find-or-create реального main-assistant conversation пользователя, материализация карточки bot-сообщением с attach, cancel-orphan при сбое материализации. MCP-контекст для act-draft использует этот conversation вместо synthetic `mcp-{jti}`.
+2. **Communication intent нельзя доверять MCP arguments — ОСТАЁТСЯ инвариантом кода.** Mail send/reply и chat message drafts исключены в `_act_draft_exposable` без конфигурационного обхода: оператор не может включить их даже явным перечислением в `MCP_ACT_DRAFT_TOOL_IDS`. Снятие — только с доверенным intent-каналом (фаза 2) и отдельным решением.
+3. **Создание draft неидемпотентно — ЗАКРЫТ (фаза 0).** Server-computed `dedupe_key` (sha256 action_type+database_id+canonical payload), partial unique index над live-статусами (`20261210_0191` + ORM), повтор возвращает существующую карточку с `dedupe_replayed`, reap логически истёкших коллизий при создании.
+4. **`status/location` inventory draft tools создают неисполняемые карточки — ЗАКРЫТ ранее.** `_execute_status_change`/`_execute_location_change` присутствуют в dispatch `confirm_action`; подтверждено код-инвентаризацией 2026-12-10.
 
-Минимальная безопасная фаза 1, если будет отдельно одобрена: feature flag `MCP_ACT_DRAFT_ENABLED=false` по умолчанию; только non-communication drafts; portal-only confirm; никакого MCP `confirm`; минимизированный preview без полного body; structured audit create/confirm/cancel/expire; отдельный allowlist `MCP_ACT_DRAFT_TOOL_IDS`. Фаза 2 для Desktop/OpenCode начинается только после proof-of-user-gesture design.
+Фаза 1 (реализована): feature flag `MCP_ACT_DRAFT_ENABLED=false` по умолчанию; только non-communication drafts (office.tasks ×3, helpdesk, itinvent ×9 в curated default; ad.unlock/network.wol — operator opt-in через env); portal-only confirm; никакого MCP `confirm`; минимизированный preview без полного body в wire-ответе; audit через `assistant_mcp_call` + registry `ai_tool_call` + существующий lifecycle-audit карточек; allowlist `MCP_ACT_DRAFT_TOOL_IDS`. Фаза 2 для Desktop/OpenCode начинается только после proof-of-user-gesture design.

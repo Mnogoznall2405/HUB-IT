@@ -18,16 +18,20 @@ from typing import Any, Optional
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Form, File, UploadFile, Response, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.deps import ensure_user_permission, get_current_active_user, get_current_admin_user, get_current_session_id
+from backend.ai_chat.draft_policy import explicit_mail_recipient
+from backend.assistant_gateway.grants import assistant_binding_id, assistant_session_generation
+from backend.assistant_gateway.mail_intent import mail_intent_enabled
 from backend.models.auth import User
 from backend.realtime.hub import (
     HUB_MAIL_MESSAGE_STATE_CHANGED_EVENT,
     HUB_MAIL_UNREAD_CHANGED_EVENT,
     hub_realtime_publisher,
 )
-from backend.services.authorization_service import PERM_MAIL_ACCESS
+from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX, PERM_CHAT_AI_USE, PERM_MAIL_ACCESS
+from backend.services.session_service import session_service
 from backend.services.request_auth_context_service import (
     get_request_session_id,
     pop_request_session_id,
@@ -567,6 +571,16 @@ def _mail_http_exception(
         detail=resolved_message,
         headers=headers or None,
     )
+
+
+class AssistantMailConfirmation(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+    binding_id: str = Field(min_length=1, max_length=128)
+    session_id: str = Field(pattern=r"^ses_[A-Za-z0-9]{26}$")
+    input_id: str = Field(pattern=r"^msg_[A-Za-z0-9]{1,60}$")
+    recipient: str = Field(min_length=3, max_length=254)
+    subject: str = Field(min_length=1, max_length=500, repr=False)
+    body: str = Field(min_length=1, max_length=12000, repr=False)
 
 
 class SendMessageRequest(BaseModel):
@@ -1842,6 +1856,38 @@ async def patch_mail_preferences(
             preferences=result if isinstance(result, dict) else {"preferences": payload_data or {}},
         )
         return result
+    except MailServiceError as exc:
+        raise _mail_http_exception(exc, current_user=current_user) from exc
+
+
+@router.post("/messages/assistant-confirm")
+async def confirm_assistant_mail(
+    payload: AssistantMailConfirmation,
+    current_user: User = Depends(get_current_mail_user),
+    session_id: str | None = Depends(get_current_session_id),
+):
+    """Portal session only, not an assistant-grant or MCP operation."""
+    ensure_user_permission(current_user, PERM_CHAT_AI_SANDBOX)
+    ensure_user_permission(current_user, PERM_CHAT_AI_USE)
+    if not mail_intent_enabled():
+        raise HTTPException(status_code=403, detail="Отправка из ассистента отключена.")
+    user_id = int(current_user.id)
+    if (not session_id or payload.binding_id != assistant_binding_id(user_id, assistant_session_generation(session_id))
+            or not await run_in_threadpool(session_service.is_session_active_for_user, session_id, user_id, use_cache=False)):
+        raise HTTPException(status_code=409, detail="Сессия изменилась. Повторите запрос в ассистенте.")
+    if (explicit_mail_recipient(f"Отправь письмо на {payload.recipient}") != payload.recipient
+            or not payload.subject.strip() or not payload.body.strip() or re.search(r"[\r\n]", payload.subject)):
+        raise HTTPException(status_code=422, detail="Проверьте получателя, тему и текст письма.")
+    # One delivery per portal account + OpenCode turn. MailService locks the
+    # payload fingerprint under this key, including when global dedupe is off.
+    key = hashlib.sha256(f"{user_id}:{payload.session_id}:{payload.input_id}".encode()).hexdigest()
+    try:
+        result = await _run_mail_send_call(
+            mail_service.send_message, user_id=user_id, to=[payload.recipient],
+            subject=payload.subject, body=payload.body, is_html=False,
+            idempotency_key=f"assistant:{key}", require_idempotency=True,
+        )
+        return {"ok": result.get("ok") is True}
     except MailServiceError as exc:
         raise _mail_http_exception(exc, current_user=current_user) from exc
 

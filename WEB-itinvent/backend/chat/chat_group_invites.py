@@ -296,5 +296,6 @@ class ChatGroupInviteService:
             self._service._invalidate_conversation_views_for_users(
                 conversation_id=_normalize_text(conversation_id),
                 user_ids=sorted(affected_user_ids),
+                hard=True,
             )
         return {"joined": joined, "conversation": payload}
