@@ -159,7 +159,6 @@ class ChatCallService:
             events_raw, error, current = [], None, None
             try:
                 with chat_session() as session:
-                    now = _utc_now()
                     conversation = self._require_member(session, conversation_id, user_id)
                     kind = _normalize_text(conversation.kind)
                     if kind not in CALLABLE_CONVERSATION_KINDS:
@@ -170,11 +169,12 @@ class ChatCallService:
                             ChatCall.status != STATUS_ENDED,
                         )
                     ).scalar_one_or_none()
-                    if existing_id:
-                        existing = self._lock_call(session, existing_id)
-                        if existing is not None and self._expire_if_stale(session, existing, now, settings):
+                    existing = self._lock_call(session, existing_id) if existing_id else None
+                    now = _utc_now()
+                    if existing is not None:
+                        if self._expire_if_stale(session, existing, now, settings):
                             events_raw.append(self._updated_event(session, existing))
-                        if existing is not None and existing.status != STATUS_ENDED:
+                        if existing.status != STATUS_ENDED:
                             current = self._snapshot(session, existing)
                             error = ERROR_ALREADY_ACTIVE
                     if error is None:
@@ -224,8 +224,8 @@ class ChatCallService:
         events_raw: list[tuple] = []
         error: Optional[str] = None
         with chat_session() as session:
-            now = _utc_now()
             call = self._load_locked(session, call_id, user_id)
+            now = _utc_now()
             expired = self._expire_if_stale(session, call, now, settings)
             if call.status == STATUS_ENDED:
                 error = ERROR_CALL_ENDED
@@ -262,8 +262,8 @@ class ChatCallService:
         user_id = int(current_user_id)
         events_raw: list[tuple] = []
         with chat_session() as session:
-            now = _utc_now()
             call = self._load_locked(session, call_id, user_id)
+            now = _utc_now()
             changed = self._expire_if_stale(session, call, now, settings)
             if call.status != STATUS_ENDED:
                 participant = self._participant(session, call.id, user_id)
@@ -291,8 +291,8 @@ class ChatCallService:
         user_id = int(current_user_id)
         events_raw: list[tuple] = []
         with chat_session() as session:
-            now = _utc_now()
             call = self._load_locked(session, call_id, user_id)
+            now = _utc_now()
             changed = self._expire_if_stale(session, call, now, settings)
             if call.status != STATUS_ENDED:
                 participant = self._participant(session, call.id, user_id)
@@ -319,7 +319,6 @@ class ChatCallService:
         events_raw: list[tuple] = []
         current: Optional[dict[str, Any]] = None
         with chat_session() as session:
-            now = _utc_now()
             conversation = self._require_member(session, conversation_id, user_id)
             call_id = session.execute(
                 select(ChatCall.id).where(
@@ -330,7 +329,7 @@ class ChatCallService:
             if call_id:
                 call = self._lock_call(session, call_id)
                 if call is not None:
-                    if self._expire_if_stale(session, call, now, settings):
+                    if self._expire_if_stale(session, call, _utc_now(), settings):
                         events_raw.append(self._updated_event(session, call))
                     if call.status != STATUS_ENDED:
                         current = self._snapshot(session, call)
@@ -382,19 +381,16 @@ class ChatCallService:
 
     @staticmethod
     def _lock_call(session, call_id: str) -> Optional[ChatCall]:
-        """Row lock + fresh state. The touching UPDATE is the lock on SQLite too (SELECT ... FOR UPDATE is
-        a no-op there); on PostgreSQL it queues concurrent transitions and the re-read sees their result."""
-        touched = session.execute(
-            update(ChatCall).where(ChatCall.id == call_id).values(updated_at=_utc_now())
-        ).rowcount
-        if not touched:
-            return None
+        """Serialize transitions without advancing the revision on a read or replay."""
+        if session.get_bind().dialect.name == "sqlite":
+            # SQLite ignores FOR UPDATE. Take its writer lock before the fresh read.
+            session.execute(update(ChatCall).where(ChatCall.id == call_id).values(updated_at=ChatCall.updated_at))
         return session.execute(
             select(ChatCall)
             .where(ChatCall.id == call_id)
             .with_for_update()
             .execution_options(populate_existing=True)
-        ).scalar_one()
+        ).scalar_one_or_none()
 
     def _load_locked(self, session, call_id: str, user_id: int) -> ChatCall:
         normalized = _normalize_text(call_id)

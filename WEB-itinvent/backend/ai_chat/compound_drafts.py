@@ -45,17 +45,25 @@ def split_dictation(text: str) -> tuple[str, str]:
 def requested_drafts(text: str) -> set[str]:
     """Recognize explicit additional steps, not just nouns in a work description."""
     text, _ = split_dictation(text)
+    text = " ".join(text.split())
+    # A task or ticket about maintenance is not a request to record the work itself.
+    work = re.sub(
+        r"\b(?:задачу|задачи|заявку|обращение)\s+"
+        r"(?:в (?:ит|it|helpdesk|техподдержку|службу поддержки) )?"
+        r"(?:о|на|по|для|про) (?:замен[аеуы]|чистк[аеуи])\b",
+        " ", text,
+    )
     requested = set()
-    if re.search(r"\b(?:замен[аиуеы]|заменить|поменяй)\b", text):
-        if re.search(r"\b(?:картридж|тонер)", text):
+    if re.search(r"\b(?:замен[аиуеы]|заменить|поменяй)\b", work):
+        if re.search(r"\b(?:картридж|тонер)", work):
             requested.add(tools.ITINVENT_TOOL_ACTION_CARTRIDGE_REPLACEMENT_DRAFT)
-        elif re.search(r"\bбатаре", text):
+        elif re.search(r"\bбатаре", work):
             requested.add(tools.ITINVENT_TOOL_ACTION_BATTERY_REPLACEMENT_DRAFT)
         else:
             requested.add(tools.ITINVENT_TOOL_ACTION_COMPONENT_REPLACEMENT_DRAFT)
-    if re.search(r"\b(?:чистк[ауи]|почисти)\b", text):
+    if re.search(r"\b(?:чистк[ауи]|почисти)\b", work):
         requested.add(tools.ITINVENT_TOOL_ACTION_PC_CLEANING_DRAFT)
-    if re.search(r"(?<!не )\b(?:спиши(?:те)?|списать|оформи\w* списание)\b", text):
+    if re.search(r"(?<!\bне )\b(?:спиши(?:те)?|списать|оформи\w* списание)\b", text):
         requested.add(tools.ITINVENT_TOOL_ACTION_CONSUMABLE_CONSUME_DRAFT)
     if re.search(r"\b(?:пополни|установи\w* остаток|измени\w* остаток)\b", text):
         requested.add(tools.ITINVENT_TOOL_ACTION_CONSUMABLE_QTY_DRAFT)
@@ -68,8 +76,14 @@ def requested_drafts(text: str) -> set[str]:
             requested.add(tools.CHAT_TOOL_ACTION_MESSAGE_SEND_DRAFT)
         elif re.search(r"\b(?:письм\w*|по почте|на почту)\b", text):
             requested.add(tools.OFFICE_TOOL_ACTION_MAIL_SEND_DRAFT)
-    if re.search(r"\b(?:создай|поставь|заведи)\w* задач", text):
+    # Only explicit requests count. A service ticket and a separate task may arrive in different rounds.
+    create = (
+        r"(?<!\bне )\b(?:(?:создай|поставь|заведи|оформи|подготовь)(?:те)?|поставб)\s+"
+    )
+    if re.search(create + r"(?:(?:новую|отдельную)\s+)?(?:[а-яё-]+\s+)?задач(?:у|и)\b", text):
         requested.add(tools.OFFICE_TOOL_ACTION_TASK_CREATE_DRAFT)
+    if re.search(create + r"(?:(?:новую|отдельную)\s+)?(?:заявку|обращение)\s+(?:в\s+)?(?:ит|it|helpdesk|техподдержку|службу поддержки)\b", text):
+        requested.add(tools.HELPDESK_TOOL_REQUEST_DRAFT)
     return requested
 
 

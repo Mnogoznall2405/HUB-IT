@@ -14,6 +14,7 @@ from uuid import uuid4
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 from sqlalchemy import and_, or_
 
+from backend.chat.media_storage import smb_enabled, staged_media_path
 from backend.chat.models import ChatMessageAttachment
 from backend.chat.utils import normalize_text as _normalize_text
 
@@ -95,13 +96,29 @@ class ChatAttachmentMedia:
                 ),
             }
         if mime_type.startswith("video/"):
-            return {
+            urls = {
                 "poster": self.build_variant_url(
                     message_id=message_id,
                     attachment_id=attachment_id,
                     variant="poster",
                 ),
             }
+            from backend.chat import video_compress
+
+            height = video_compress.playback_height()
+            media_kind = _normalize_text(getattr(attachment, "media_kind", None)).lower()
+            if (
+                height is not None
+                and smb_enabled()
+                and int(getattr(attachment, "file_size", 0) or 0) >= video_compress.PLAYBACK_MIN_BYTES
+                and media_kind not in {"file", "sticker"}
+            ):
+                urls["playback"] = self.build_variant_url(
+                    message_id=message_id,
+                    attachment_id=attachment_id,
+                    variant=f"play{height}",
+                )
+            return urls
         return {}
 
     @staticmethod
@@ -134,8 +151,9 @@ class ChatAttachmentMedia:
     def resolve_variant_path(self, *, conversation_id: str, attachment_id: str, variant: str) -> Path:
         root = self._attachments_root().resolve()
         variants_dir = (root / _normalize_text(conversation_id) / ".variants").resolve()
-        variants_dir.mkdir(parents=True, exist_ok=True)
-        file_path = (variants_dir / f"{Path(_normalize_text(attachment_id)).name}-{_normalize_text(variant)}.png").resolve()
+        normalized_variant = _normalize_text(variant)
+        suffix = ".mp4" if normalized_variant in {"play720", "play1080"} else ".png"
+        file_path = (variants_dir / f"{Path(_normalize_text(attachment_id)).name}-{normalized_variant}{suffix}").resolve()
         try:
             file_path.relative_to(root)
         except ValueError as exc:
@@ -164,14 +182,17 @@ class ChatAttachmentMedia:
                 "mime_type": "image/png",
             }
 
+        temp_path = staged_media_path(variant_path)
         try:
+            variant_path.parent.mkdir(parents=True, exist_ok=True)
             with Image.open(source_path) as image:
                 image = ImageOps.exif_transpose(image)
                 resample = getattr(Image, "Resampling", Image).LANCZOS
                 image.thumbnail((max_dimension, max_dimension), resample)
                 if image.mode not in {"RGB", "RGBA"}:
                     image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
-                image.save(variant_path, format="PNG", optimize=True)
+                image.save(temp_path, format="PNG", compress_level=2)
+            temp_path.replace(variant_path)
             self._logger.info("chat.media_variant attachment_id=%s variant=%s hit=0 created", attachment.id, variant)
             return {
                 "path": str(variant_path),
@@ -188,8 +209,7 @@ class ChatAttachmentMedia:
                 exc_info=True,
             )
             try:
-                if variant_path.exists():
-                    variant_path.unlink()
+                temp_path.unlink(missing_ok=True)
             except Exception:
                 pass
             raise
@@ -215,6 +235,7 @@ class ChatAttachmentMedia:
                 "mime_type": "image/jpeg",
             }
 
+        variant_path.parent.mkdir(parents=True, exist_ok=True)
         video_path = source_path
         if video_path is None:
             video_path = (
@@ -223,77 +244,97 @@ class ChatAttachmentMedia:
                 / _normalize_text(attachment.storage_name)
             )
 
+        staging_path = staged_media_path(variant_path).with_suffix(".jpg")
         extracted = False
-        if video_path and video_path.exists() and video_path.is_file():
-            # Try ffmpeg first (better quality, faster)
-            try:
-                from backend.chat.video_compress import extract_poster_frame
-                poster_result = extract_poster_frame(video_path, variant_path)
-                if poster_result and poster_result.exists() and poster_result.stat().st_size > 0:
-                    extracted = True
-                    self._logger.info(
-                        "chat.media_variant attachment_id=%s variant=%s hit=0 extracted via ffmpeg",
-                        attachment.id, variant,
-                    )
-            except Exception as exc:
-                self._logger.warning(
-                    "chat.video_poster_ffmpeg_error attachment_id=%s error=%s",
-                    attachment.id, str(exc),
-                )
-
-            # Fallback to cv2
-            if not extracted:
+        try:
+            if video_path and video_path.exists() and video_path.is_file():
+                # Try ffmpeg first (better quality, faster)
                 try:
-                    import cv2
-                    cap = cv2.VideoCapture(str(video_path))
-                    if cap.isOpened():
-                        ret, frame = cap.read()
-                        if ret and frame is not None:
-                            frame_h, frame_w = frame.shape[:2]
-                            max_dim = 720
-                            if max(frame_w, frame_h) > max_dim:
-                                scale = max_dim / max(frame_w, frame_h)
-                                new_w = int(frame_w * scale)
-                                new_h = int(frame_h * scale)
-                                frame = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
-                            jpeg_path = variant_path.with_suffix(".jpg")
-                            cv2.imwrite(str(jpeg_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-                            if jpeg_path != variant_path:
-                                jpeg_path.rename(variant_path)
-                            extracted = True
-                            self._logger.info(
-                                "chat.media_variant attachment_id=%s variant=%s hit=0 extracted via cv2 %dx%d",
-                                attachment.id, variant, frame_w, frame_h,
-                            )
-                        cap.release()
-                    else:
-                        cap.release()
+                    from backend.chat.video_compress import extract_poster_frame
+                    poster_result = extract_poster_frame(video_path, staging_path)
+                    if poster_result and poster_result.exists() and poster_result.stat().st_size > 0:
+                        staging_path.replace(variant_path)
+                        extracted = True
+                        self._logger.info(
+                            "chat.media_variant attachment_id=%s variant=%s hit=0 extracted via ffmpeg",
+                            attachment.id, variant,
+                        )
                 except Exception as exc:
                     self._logger.warning(
-                        "chat.video_poster_cv2_error attachment_id=%s error=%s",
+                        "chat.video_poster_ffmpeg_error attachment_id=%s error=%s",
                         attachment.id, str(exc),
                     )
 
-        if not extracted:
-            width = max(320, int(getattr(attachment, "width", 0) or 0) or 720)
-            height = max(180, int(getattr(attachment, "height", 0) or 0) or int(round(width * 9 / 16)))
-            canvas = Image.new("RGB", (width, height), "#0f172a")
-            draw = ImageDraw.Draw(canvas)
-            triangle_size = max(36, min(width, height) // 6)
-            cx, cy = width // 2, height // 2
-            draw.polygon(
-                [(cx - triangle_size // 3, cy - triangle_size // 2),
-                 (cx - triangle_size // 3, cy + triangle_size // 2),
-                 (cx + triangle_size // 2, cy)],
-                fill="#e2e8f0",
-            )
-            canvas.save(variant_path, format="PNG", optimize=True)
-            self._logger.info("chat.media_variant attachment_id=%s variant=%s hit=0 fallback", attachment.id, variant)
+                # Fallback to cv2
+                if not extracted:
+                    try:
+                        import cv2
+                        cap = cv2.VideoCapture(str(video_path))
+                        try:
+                            if cap.isOpened():
+                                ret, frame = cap.read()
+                                if ret and frame is not None:
+                                    frame_h, frame_w = frame.shape[:2]
+                                    max_dim = 720
+                                    if max(frame_w, frame_h) > max_dim:
+                                        scale = max_dim / max(frame_w, frame_h)
+                                        new_w = int(frame_w * scale)
+                                        new_h = int(frame_h * scale)
+                                        frame = cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+                                    if cv2.imwrite(str(staging_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 85]) and staging_path.stat().st_size > 0:
+                                        staging_path.replace(variant_path)
+                                        extracted = True
+                                        self._logger.info(
+                                            "chat.media_variant attachment_id=%s variant=%s hit=0 extracted via cv2 %dx%d",
+                                            attachment.id, variant, frame_w, frame_h,
+                                        )
+                        finally:
+                            cap.release()
+                    except Exception as exc:
+                        self._logger.warning(
+                            "chat.video_poster_cv2_error attachment_id=%s error=%s",
+                            attachment.id, str(exc),
+                        )
+
+            if not extracted:
+                try:
+                    width = int(getattr(attachment, "width", 0) or 0)
+                except (TypeError, ValueError):
+                    width = 0
+                try:
+                    height = int(getattr(attachment, "height", 0) or 0)
+                except (TypeError, ValueError):
+                    height = 0
+                if width <= 0:
+                    width = 720
+                if height <= 0:
+                    height = int(round(width * 9 / 16))
+                scale = min(1.0, 720 / max(width, height))
+                width, height = max(1, round(width * scale)), max(1, round(height * scale))
+                canvas = Image.new("RGB", (width, height), "#0f172a")
+                draw = ImageDraw.Draw(canvas)
+                triangle_size = max(1, min(width, height) // 6)
+                cx, cy = width // 2, height // 2
+                draw.polygon(
+                    [(cx - triangle_size // 3, cy - triangle_size // 2),
+                     (cx - triangle_size // 3, cy + triangle_size // 2),
+                     (cx + triangle_size // 2, cy)],
+                    fill="#e2e8f0",
+                )
+                canvas.save(staging_path, format="JPEG", quality=85)
+                staging_path.replace(variant_path)
+                self._logger.info("chat.media_variant attachment_id=%s variant=%s hit=0 fallback", attachment.id, variant)
+        except Exception:
+            try:
+                staging_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise
 
         return {
             "path": str(variant_path),
             "file_name": variant_path.name,
-            "mime_type": "image/jpeg" if extracted else "image/png",
+            "mime_type": "image/jpeg",
         }
 
     def to_payload(self, attachment: ChatMessageAttachment) -> dict:

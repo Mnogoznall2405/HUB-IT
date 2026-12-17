@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
 from sqlalchemy import and_, func, or_, select
 
@@ -19,7 +19,7 @@ from backend.chat.models import (
 )
 from datetime import datetime
 
-from backend.chat.chat_constants import CHAT_DELETED_MESSAGE_BODY, NOTES_CONVERSATION_TITLE
+from backend.chat.chat_constants import CHAT_DELETED_MESSAGE_BODY, CHAT_MEMBER_PREVIEW_LIMIT, NOTES_CONVERSATION_TITLE
 from backend.chat import chat_message_pins
 from backend.chat.chat_formatting import (
     _display_user_name,
@@ -34,6 +34,34 @@ from backend.chat.utils import normalize_text as _normalize_text
 
 if TYPE_CHECKING:
     from backend.chat.service import ChatService
+
+
+class MemberOverview(NamedTuple):
+    count: int
+    online: int
+    preview: list[dict[str, Any]]
+    roles: dict[int, str]
+
+
+def summarize_members(members: list[ChatMember], users_by_id: dict[int, dict]) -> MemberOverview:
+    count = online = 0
+    roles = {}
+    preview = []
+    for member in members:
+        user_id = int(member.user_id)
+        roles[user_id] = _normalize_member_role(member.member_role)
+        user = users_by_id.get(user_id)
+        if user is None:
+            continue
+        count += 1
+        online += int(bool((user.get("presence") or {}).get("is_online")))
+        if len(preview) < CHAT_MEMBER_PREVIEW_LIMIT:
+            preview.append({
+                "user": user,
+                "member_role": _normalize_text(member.member_role) or "member",
+                "joined_at": _iso(member.joined_at) or "",
+            })
+    return MemberOverview(count, online, preview, roles)
 
 
 class ChatSerialization:
@@ -245,31 +273,27 @@ class ChatSerialization:
         reads_by_message_id: Optional[dict[str, list[ChatMessageRead]]] = None,
         states_by_user_id: Optional[dict[int, ChatConversationUserState]] = None,
         ai_bot_id: Optional[str] = None,
+        member_overview: Optional[MemberOverview] = None,
     ) -> dict:
+        overview = member_overview or summarize_members(members, users_by_id)
+        member_count = overview.count
+        online_member_count = overview.online
+        member_preview = overview.preview
+        if member_overview:
+            member_preview = []
+            for item in overview.preview:
+                # The public user contains scalar fields and a nested presence dictionary.
+                user = item["user"].copy()
+                if isinstance(user.get("presence"), dict):
+                    user["presence"] = user["presence"].copy()
+                member_preview.append({**item, "user": user})
+        viewer_member_role = overview.roles.get(int(current_user_id))
         direct_peer = None
-        member_count = 0
-        online_member_count = 0
-        member_preview: list[dict[str, Any]] = []
-        viewer_member_role = None
-        for member in members:
-            if int(member.user_id) == int(current_user_id):
-                viewer_member_role = _normalize_member_role(member.member_role)
-            user_payload = users_by_id.get(int(member.user_id))
-            if user_payload is None:
-                continue
-            member_count += 1
-            if bool((user_payload.get("presence") or {}).get("is_online")):
-                online_member_count += 1
-            if len(member_preview) < 5:
-                member_preview.append(
-                    {
-                        "user": user_payload,
-                        "member_role": _normalize_text(member.member_role) or "member",
-                        "joined_at": _iso(member.joined_at) or "",
-                    }
-                )
-            if conversation.kind == "direct" and int(member.user_id) != int(current_user_id):
-                direct_peer = user_payload
+        if conversation.kind == "direct":
+            for member in members:
+                user_id = int(member.user_id)
+                if user_id != int(current_user_id) and users_by_id.get(user_id) is not None:
+                    direct_peer = users_by_id[user_id]
 
         title = _normalize_text(conversation.title)
         task_id_value = _normalize_text(getattr(conversation, "task_id", None)) or None
@@ -519,6 +543,7 @@ class ChatSerialization:
         attachments: Optional[list[dict] | list[ChatMessageAttachment]] = None,
         reactions_by_message_id: Optional[dict[str, list[dict]]] = None,
         action_cards_by_message_id: Optional[dict[str, dict]] = None,
+        poll_votes_by_message_id: dict[str, dict[int, int]] | None = None,
     ) -> dict:
         sender = users_by_id.get(int(message.sender_user_id)) or {
             "id": int(message.sender_user_id),
@@ -589,6 +614,7 @@ class ChatSerialization:
                 message_id=message.id,
                 body=message.body,
                 current_user_id=int(current_user_id),
+                votes_by_user=poll_votes_by_message_id.get(message.id, {}) if poll_votes_by_message_id is not None else None,
             ),
             "attachments": attachment_payload,
             "action_card": None if is_deleted else self._resolve_message_action_card(
@@ -643,10 +669,13 @@ class ChatSerialization:
                 message=last_message,
             )
         elif message_kind == "file" and not preview:
-            resolved_attachments = list(attachments or self._service._list_attachments_by_message(
-                session=session,
-                message_ids=[getattr(last_message, "id", "")],
-            ).get(getattr(last_message, "id", ""), []))
+            # A supplied empty list is already a lookup result, not a cache miss.
+            resolved_attachments = attachments
+            if resolved_attachments is None:
+                resolved_attachments = self._service._list_attachments_by_message(
+                    session=session,
+                    message_ids=[getattr(last_message, "id", "")],
+                ).get(getattr(last_message, "id", ""), [])
             if len(resolved_attachments) == 1:
                 attachment = resolved_attachments[0]
                 if _normalize_text(getattr(attachment, "media_kind", None)).lower() == "sticker":

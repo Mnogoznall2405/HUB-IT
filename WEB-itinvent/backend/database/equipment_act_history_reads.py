@@ -566,11 +566,25 @@ def search_equipment_acts(
 
     fetch_limit = safe_limit * 5
     act_filter = _act_document_filter_sql(doc_alias="d")
+    exact_order = ""
+    if query_text.isdigit():
+        # Some legacy acts are identified only by the attached document's filename.
+        act_filter = f"""({act_filter} OR (
+            d.DOC_NUMBER = ? AND EXISTS (
+                SELECT 1 FROM FILES f
+                WHERE f.CI_TYPE = 10 AND f.ITEM_ID = d.DOC_NO
+                  AND LOWER(LTRIM(f.FILE_NAME)) LIKE N'акт%'
+            )
+        ))"""
+        params.append(query_text)
+        exact_order = "CASE WHEN d.DOC_NUMBER = ? THEN 0 ELSE 1 END,"
     scope_clause = ""
     if branch_nos is not None:
         scope_sql, scope_params = act_scope_sql(branch_nos)
         scope_clause = f"AND {scope_sql}"
         params.extend(scope_params)
+    if exact_order:
+        params.append(query_text)
     sql = f"""
         SELECT TOP {fetch_limit}
             d.DOC_NO AS doc_no,
@@ -596,6 +610,7 @@ def search_equipment_acts(
           AND {act_filter}
           {scope_clause}
         ORDER BY
+            {exact_order}
             CASE WHEN d.DOC_DATE IS NULL THEN 1 ELSE 0 END,
             d.DOC_DATE DESC,
             d.DOC_NO DESC

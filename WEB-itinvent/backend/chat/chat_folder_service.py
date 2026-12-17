@@ -2,34 +2,34 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Optional
-
-from sqlalchemy import and_, func, or_, select
-
-from backend.chat.db import chat_session
-from backend.chat.models import (
-    ChatConversation,
-    ChatConversationUserState,
-    ChatMember,
-    ChatMessage,
-    ChatMessageAttachment,
-    ChatMessageRead,
-    ChatMessageReaction,
-)
 from uuid import uuid4
 
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
 from backend.chat.chat_formatting import _utc_now
+from backend.chat.db import chat_session
 from backend.chat.folder_mutations import (
     normalize_folder_conversation_ids,
+    require_folder_memberships,
     require_owned_chat_folder,
     serialize_chat_folder,
-    sum_unread_for_conversations,
 )
-from backend.chat.folder_unread import compute_system_folder_unread_counts
+from backend.chat.folder_unread import compute_system_folder_unread_counts, custom_folder_rows
 from backend.chat.models import ChatFolder, ChatFolderConversation
 from backend.chat.utils import normalize_text as _normalize_text
 
 if TYPE_CHECKING:
     from backend.chat.service import ChatService
+
+
+def _folder_payload(session: Session, folder: ChatFolder, *, order: list[str] | None = None) -> dict[str, Any]:
+    unread = {
+        cid: max(0, int(count or 0))
+        for _, cid, count in custom_folder_rows(session, user_id=folder.user_id, folder_id=folder.id)
+    }
+    ids = list(unread) if order is None else [cid for cid in order if cid in unread]
+    return serialize_chat_folder(folder, conversation_ids=ids, unread_count=sum(unread.values()))
 
 
 class ChatFolderService:
@@ -47,48 +47,24 @@ class ChatFolderService:
                     .order_by(ChatFolder.sort_order.asc(), ChatFolder.name.asc(), ChatFolder.created_at.asc())
                 ).scalars()
             )
-            memberships = list(
-                session.execute(
-                    select(ChatFolderConversation).where(ChatFolderConversation.user_id == user_id)
-                ).scalars()
-            )
-            conversation_ids = sorted({row.conversation_id for row in memberships})
-            unread_by_conversation: dict[str, int] = {}
-            if conversation_ids:
-                states = list(
-                    session.execute(
-                        select(ChatConversationUserState).where(
-                            ChatConversationUserState.user_id == user_id,
-                            ChatConversationUserState.conversation_id.in_(conversation_ids),
-                        )
-                    ).scalars()
+            conversation_ids_by_folder = {folder.id: [] for folder in folders}
+            unread = {folder.id: 0 for folder in folders}
+            if folders:
+                for fid, cid, count in custom_folder_rows(session, user_id=user_id):
+                    if fid in conversation_ids_by_folder:
+                        conversation_ids_by_folder[fid].append(cid)
+                        unread[fid] += max(0, int(count or 0))
+            items = [
+                serialize_chat_folder(
+                    folder, conversation_ids=conversation_ids_by_folder[folder.id], unread_count=unread[folder.id],
                 )
-                unread_by_conversation = {
-                    row.conversation_id: max(0, int(row.unread_count or 0))
-                    for row in states
-                }
-            by_folder: dict[str, list[str]] = {}
-            for row in memberships:
-                by_folder.setdefault(row.folder_id, []).append(row.conversation_id)
-            items = []
-            conversation_ids_by_folder: dict[str, list[str]] = {}
-            for folder in folders:
-                folder_conversation_ids = sorted(by_folder.get(folder.id, []))
-                conversation_ids_by_folder[folder.id] = folder_conversation_ids
-                items.append(
-                    serialize_chat_folder(
-                        folder,
-                        conversation_ids=folder_conversation_ids,
-                        conversation_count=len(folder_conversation_ids),
-                        unread_count=sum(unread_by_conversation.get(conv_id, 0) for conv_id in folder_conversation_ids),
-                    )
-                )
+                for folder in folders
+            ]
             payload = {
                 "items": items,
                 "conversation_ids_by_folder": conversation_ids_by_folder,
                 "folder_unread_counts": compute_system_folder_unread_counts(session, user_id=user_id),
             }
-        self._service._cache_set(user_id=user_id, bucket="folders", extra="", value=payload)
         return payload
 
     def create_chat_folder(self, *, current_user_id: int, name: str) -> dict[str, Any]:
@@ -120,7 +96,6 @@ class ChatFolderService:
             session.add(folder)
             session.flush()
             payload = serialize_chat_folder(folder)
-        self._service._invalidate_user_cache(user_id=user_id, bucket="folders")
         return payload
 
     def update_chat_folder(
@@ -134,7 +109,7 @@ class ChatFolderService:
         
         user_id = int(current_user_id)
         with chat_session() as session:
-            folder = require_owned_chat_folder(session, user_id=user_id, folder_id=folder_id)
+            folder = require_owned_chat_folder(session, user_id=user_id, folder_id=folder_id, for_write=True)
             if name is not None:
                 normalized_name = _normalize_text(name)
                 if len(normalized_name) < 1:
@@ -146,37 +121,16 @@ class ChatFolderService:
                 folder.sort_order = int(sort_order)
             folder.updated_at = _utc_now()
             session.flush()
-            memberships = list(
-                session.execute(
-                    select(ChatFolderConversation.conversation_id).where(
-                        ChatFolderConversation.folder_id == folder.id,
-                        ChatFolderConversation.user_id == user_id,
-                    )
-                ).scalars()
-            )
-            conversation_ids = sorted(memberships)
-            unread_count = sum_unread_for_conversations(
-                session,
-                user_id=user_id,
-                conversation_ids=conversation_ids,
-            )
-            payload = serialize_chat_folder(
-                folder,
-                conversation_ids=conversation_ids,
-                conversation_count=len(conversation_ids),
-                unread_count=unread_count,
-            )
-        self._service._invalidate_user_cache(user_id=user_id, bucket="folders")
+            payload = _folder_payload(session, folder)
         return payload
 
     def delete_chat_folder(self, *, current_user_id: int, folder_id: str) -> dict[str, Any]:
         
         user_id = int(current_user_id)
         with chat_session() as session:
-            folder = require_owned_chat_folder(session, user_id=user_id, folder_id=folder_id)
+            folder = require_owned_chat_folder(session, user_id=user_id, folder_id=folder_id, for_write=True)
             session.delete(folder)
             session.flush()
-        self._service._invalidate_user_cache(user_id=user_id, bucket="folders")
         return {"ok": True, "id": _normalize_text(folder_id)}
 
     def get_chat_folder(self, *, current_user_id: int, folder_id: str) -> dict[str, Any]:
@@ -184,25 +138,7 @@ class ChatFolderService:
         user_id = int(current_user_id)
         with chat_session() as session:
             folder = require_owned_chat_folder(session, user_id=user_id, folder_id=folder_id)
-            conversation_ids = sorted(
-                session.execute(
-                    select(ChatFolderConversation.conversation_id).where(
-                        ChatFolderConversation.folder_id == folder.id,
-                        ChatFolderConversation.user_id == user_id,
-                    )
-                ).scalars()
-            )
-            unread_count = sum_unread_for_conversations(
-                session,
-                user_id=user_id,
-                conversation_ids=conversation_ids,
-            )
-            return serialize_chat_folder(
-                folder,
-                conversation_ids=conversation_ids,
-                conversation_count=len(conversation_ids),
-                unread_count=unread_count,
-            )
+            return _folder_payload(session, folder)
 
     def set_chat_folder_conversations(
         self,
@@ -215,9 +151,8 @@ class ChatFolderService:
         user_id = int(current_user_id)
         normalized_ids = normalize_folder_conversation_ids(conversation_ids)
         with chat_session() as session:
-            folder = require_owned_chat_folder(session, user_id=user_id, folder_id=folder_id)
-            for conversation_id in normalized_ids:
-                self._service._require_membership(session=session, conversation_id=conversation_id, current_user_id=user_id)
+            folder = require_owned_chat_folder(session, user_id=user_id, folder_id=folder_id, for_write=True)
+            require_folder_memberships(session, user_id=user_id, conversation_ids=normalized_ids)
             existing_rows = list(
                 session.execute(
                     select(ChatFolderConversation).where(
@@ -245,18 +180,7 @@ class ChatFolderService:
                 )
             folder.updated_at = now
             session.flush()
-            unread_count = sum_unread_for_conversations(
-                session,
-                user_id=user_id,
-                conversation_ids=normalized_ids,
-            )
-            payload = serialize_chat_folder(
-                folder,
-                conversation_ids=normalized_ids,
-                conversation_count=len(normalized_ids),
-                unread_count=unread_count,
-            )
-        self._service._invalidate_user_cache(user_id=user_id, bucket="folders")
+            payload = _folder_payload(session, folder, order=normalized_ids)
         return payload
 
     def add_chat_folder_conversation(
@@ -272,7 +196,7 @@ class ChatFolderService:
         if not normalized_conversation_id:
             raise ValueError("conversation_id is required")
         with chat_session() as session:
-            folder = require_owned_chat_folder(session, user_id=user_id, folder_id=folder_id)
+            folder = require_owned_chat_folder(session, user_id=user_id, folder_id=folder_id, for_write=True)
             self._service._require_membership(session=session, conversation_id=normalized_conversation_id, current_user_id=user_id)
             existing = session.execute(
                 select(ChatFolderConversation).where(
@@ -291,25 +215,7 @@ class ChatFolderService:
                 )
             folder.updated_at = _utc_now()
             session.flush()
-            conversation_ids = sorted(
-                session.execute(
-                    select(ChatFolderConversation.conversation_id).where(
-                        ChatFolderConversation.folder_id == folder.id,
-                        ChatFolderConversation.user_id == user_id,
-                    )
-                ).scalars()
-            )
-            payload = serialize_chat_folder(
-                folder,
-                conversation_ids=conversation_ids,
-                conversation_count=len(conversation_ids),
-                unread_count=sum_unread_for_conversations(
-                    session,
-                    user_id=user_id,
-                    conversation_ids=conversation_ids,
-                ),
-            )
-        self._service._invalidate_user_cache(user_id=user_id, bucket="folders")
+            payload = _folder_payload(session, folder)
         return payload
 
     def remove_chat_folder_conversation(
@@ -325,7 +231,7 @@ class ChatFolderService:
         if not normalized_conversation_id:
             raise ValueError("conversation_id is required")
         with chat_session() as session:
-            folder = require_owned_chat_folder(session, user_id=user_id, folder_id=folder_id)
+            folder = require_owned_chat_folder(session, user_id=user_id, folder_id=folder_id, for_write=True)
             row = session.execute(
                 select(ChatFolderConversation).where(
                     ChatFolderConversation.folder_id == folder.id,
@@ -337,23 +243,5 @@ class ChatFolderService:
                 session.delete(row)
             folder.updated_at = _utc_now()
             session.flush()
-            conversation_ids = sorted(
-                session.execute(
-                    select(ChatFolderConversation.conversation_id).where(
-                        ChatFolderConversation.folder_id == folder.id,
-                        ChatFolderConversation.user_id == user_id,
-                    )
-                ).scalars()
-            )
-            payload = serialize_chat_folder(
-                folder,
-                conversation_ids=conversation_ids,
-                conversation_count=len(conversation_ids),
-                unread_count=sum_unread_for_conversations(
-                    session,
-                    user_id=user_id,
-                    conversation_ids=conversation_ids,
-                ),
-            )
-        self._service._invalidate_user_cache(user_id=user_id, bucket="folders")
+            payload = _folder_payload(session, folder)
         return payload

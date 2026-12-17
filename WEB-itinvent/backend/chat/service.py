@@ -9,15 +9,17 @@ import mimetypes
 import os
 import re
 import shutil
+import stat
 import struct
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import RLock
-from typing import Any, Optional
+from typing import Any, Callable, ContextManager, Optional
 from uuid import uuid4
 
 from fastapi import UploadFile
@@ -54,7 +56,7 @@ from backend.chat.chat_mentions import (
 )
 from backend.chat.chat_notification_orchestrator import ChatNotificationOrchestrator
 from backend.chat.chat_presence_service import ChatPresenceService
-from backend.chat.chat_serialization import ChatSerialization
+from backend.chat.chat_serialization import ChatSerialization, MemberOverview
 from backend.chat.chat_thread_read_store import ChatThreadReadStore
 from backend.chat.chat_upload_orchestrator import ChatUploadOrchestrator
 from backend.chat.db import (
@@ -81,6 +83,8 @@ from backend.chat.models import (
     ChatPollVote,
     ChatPushOutbox,
 )
+from backend.chat.media_storage import ChatMediaUnavailable, media_root, smb_enabled
+from backend.chat.media_variant_cache import MediaVariantCache
 from backend.chat.message_persistence import (
     ChatFileMessagePersistence,
     ChatForwardMessagePersistence,
@@ -97,7 +101,7 @@ from backend.chat.upload_session_completion import UploadSessionCompletionMateri
 from backend.chat.support_chat import get_support_user_id
 from backend.chat.upload_sessions import ChatUploadSessionStore
 from backend.chat.upload_session_transfer import plan_upload_session_chunk
-from backend.chat.utils import normalize_text as _normalize_text
+from backend.chat.utils import normalize_text as _normalize_text, truncate_text as _truncate_text
 from backend.services.hub_service import hub_service
 from backend.services.session_service import session_service
 from backend.services.user_service import user_service
@@ -424,11 +428,6 @@ def _safe_file_name(value: object) -> str:
     return sanitized or "file.bin"
 
 
-def _truncate_text(value: object, limit: int = 160) -> str:
-    text = _normalize_text(value)
-    return text if len(text) <= limit else f"{text[: max(0, limit - 3)].rstrip()}..."
-
-
 def _parse_dt(value: object) -> Optional[datetime]:
     text = _normalize_text(value)
     if not text:
@@ -486,8 +485,11 @@ class ChatService:
         self._conversation_reads = ChatConversationReadStore(self)
         self._thread_reads = ChatThreadReadStore(self)
 
-        self._attachments_root = Path(hub_service.data_dir) / "chat_message_attachments"
-        self._attachments_root.mkdir(parents=True, exist_ok=True)
+        self._attachments_data_dir = Path(hub_service.data_dir)
+        self._variant_cache = MediaVariantCache()
+        self._attachments_root_override: Path | None = None
+        if not smb_enabled():
+            media_root(self._attachments_data_dir, "attachments").mkdir(parents=True, exist_ok=True)
         self._delete_cleanup_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="chat-delete-cleanup"
         )
@@ -557,11 +559,23 @@ class ChatService:
         )
         self._cache_lock = RLock()
         self._runtime_cache: dict[str, tuple[datetime, Any]] = {}
-        self._presence_cache: dict[str, tuple[datetime, dict]] = {}
+        self._presence_cache: OrderedDict[int, tuple[datetime, dict]] = OrderedDict()
         self._health_cache: tuple[float, dict[str, Any]] | None = None
         self._health_cache_ttl_sec = 10.0
         self._upload_cleanup_task: asyncio.Task | None = None
         self._upload_cleanup_stop_event: asyncio.Event | None = None
+
+    @property
+    def _attachments_root(self) -> Path:
+        if self._attachments_root_override is not None:
+            return Path(self._attachments_root_override)
+        return media_root(self._attachments_data_dir, "attachments")
+
+    @_attachments_root.setter
+    def _attachments_root(self, value: str | Path | None) -> None:
+        self._attachments_root_override = Path(value) if value is not None else None
+        if self._attachments_root_override is not None:
+            self._attachments_root_override.mkdir(parents=True, exist_ok=True)
 
     @property
     def chat_cache_ttl_sec(self) -> int:
@@ -645,11 +659,8 @@ class ChatService:
                     self._runtime_cache.pop(key, None)
 
     def invalidate_presence_cache(self, *, user_id: int) -> None:
-        needle = str(int(user_id))
         with self._cache_lock:
-            for key in list(self._presence_cache.keys()):
-                if key == "__all__" or needle in key.split(","):
-                    self._presence_cache.pop(key, None)
+            self._presence_cache.pop(int(user_id), None)
 
     def _invalidate_conversation_views_for_users(
         self,
@@ -966,11 +977,8 @@ class ChatService:
         except Exception as exc:
             return {"error": str(exc)[:200]}
 
-    def _get_upload_session_lock(self, session_id: str) -> RLock:
+    def _get_upload_session_lock(self, session_id: str) -> ContextManager[bool]:
         return self._upload_sessions.lock_for(session_id)
-
-    def _release_upload_session_lock(self, session_id: str) -> None:
-        self._upload_sessions.release_lock(session_id)
 
     def _upload_session_dir(self, session_id: str) -> Path:
         return self._upload_orchestrator._upload_session_dir(session_id)
@@ -1137,9 +1145,16 @@ class ChatService:
                     if len(probe_bytes) < _CHAT_IMAGE_DIMENSION_PROBE_BYTES:
                         remaining = _CHAT_IMAGE_DIMENSION_PROBE_BYTES - len(probe_bytes)
                         probe_bytes.extend(chunk[:remaining])
-        except (OSError, EOFError, gzip.BadGzipFile) as exc:
+                if smb_enabled():
+                    target.flush()
+                    os.fsync(target.fileno())
+        except (EOFError, gzip.BadGzipFile) as exc:
             if normalized_transfer_encoding == "gzip":
                 raise ValueError("Invalid gzip payload") from exc
+            raise
+        except OSError as exc:
+            if smb_enabled():
+                raise ChatMediaUnavailable() from exc
             raise
         finally:
             if gzip_reader is not None:
@@ -1199,6 +1214,7 @@ class ChatService:
             "chunk_count": chunk_count,
             "received_bytes": 0,
             "received_chunks": [],
+            "chunk_sha256": [],
         }
 
     def _find_existing_upload_session_message_id(self, *, session, manifest: dict[str, Any]) -> str:
@@ -2081,7 +2097,7 @@ class ChatService:
             reactions_map: dict[str, list[int]] = {}
             for row in rows:
                 reactions_map.setdefault(row.emoji, []).append(row.user_id)
-            return {
+            result = {
                 "message_id": normalized_message_id,
                 "conversation_id": message.conversation_id,
                 "action": action,
@@ -2092,6 +2108,8 @@ class ChatService:
                     for e, uids in reactions_map.items()
                 ],
             }
+        self._cache.invalidate_thread_activity(normalized_conversation_id)
+        return result
 
     def get_message_reactions(self, *, message_id: str) -> dict:
         self._ensure_available()
@@ -2121,6 +2139,7 @@ class ChatService:
         message_id: str,
         body: str,
         current_user_id: int,
+        votes_by_user: dict[int, int] | None = None,
     ) -> dict | None:
         """Aggregated poll state for serialization; per-user `my_option_index`."""
         try:
@@ -2131,28 +2150,21 @@ class ChatService:
         question = _normalize_text(data.get("question"))
         if not question or not options:
             return None
-        normalized_message_id = _normalize_text(message_id)
-        with chat_session() as session:
-            rows = session.execute(
-                select(ChatPollVote).where(ChatPollVote.message_id == normalized_message_id)
-            ).scalars().all()
+        if votes_by_user is None:
+            mid = _normalize_text(message_id)
+            with chat_session() as session:
+                votes_by_user = self._thread_reads.poll_votes(session, [mid]).get(mid, {})
         counts = [0] * len(options)
-        voters: set[int] = set()
-        my_option: int | None = None
-        for row in rows:
-            index = int(row.option_index)
+        for index in votes_by_user.values():
             if 0 <= index < len(options):
                 counts[index] += 1
-                voters.add(int(row.user_id))
-            if int(row.user_id) == int(current_user_id):
-                my_option = index
         return {
             "question": question,
             "options": [{"text": text, "votes": counts[i]} for i, text in enumerate(options)],
             "anonymous": bool(data.get("anonymous", False)),
             "closed": bool(data.get("closed", False)),
-            "total_voters": len(voters),
-            "my_option_index": my_option,
+            "total_voters": sum(counts),
+            "my_option_index": votes_by_user.get(int(current_user_id)),
         }
 
     def vote_poll(
@@ -2221,6 +2233,7 @@ class ChatService:
             session.flush()
             body = message.body
             session.commit()
+        self._cache.invalidate_thread_activity(normalized_conversation_id)
         return {
             "message_id": normalized_message_id,
             "conversation_id": normalized_conversation_id,
@@ -2279,6 +2292,8 @@ class ChatService:
                 already = False
             body = message.body
             session.commit()
+        if not already:
+            self._cache.invalidate_thread_activity(normalized_conversation_id)
         return {
             "message_id": normalized_message_id,
             "conversation_id": normalized_conversation_id,
@@ -2471,6 +2486,7 @@ class ChatService:
         message_id: str,
         attachment_id: str,
         variant: Optional[str] = None,
+        inline_variant: bool = False,
     ) -> dict:
         self._ensure_available()
         normalized_message_id = _normalize_text(message_id)
@@ -2479,7 +2495,14 @@ class ChatService:
         if not normalized_message_id or not normalized_attachment_id:
             raise ValueError("message_id and attachment_id are required")
 
-        with chat_session() as session:
+        def usable_variant_file(path: Path) -> bool:
+            try:
+                st = path.lstat()
+            except FileNotFoundError:
+                return False
+            return stat.S_ISREG(st.st_mode) and st.st_size > 0
+
+        def load_authorized(session):
             attachment = session.get(ChatMessageAttachment, normalized_attachment_id)
             if attachment is None or attachment.message_id != normalized_message_id:
                 raise LookupError("Attachment not found")
@@ -2491,88 +2514,195 @@ class ChatService:
                 conversation_id=message.conversation_id,
                 current_user_id=int(current_user_id),
             )
-            file_path = self._resolve_attachment_path(
-                conversation_id=message.conversation_id,
-                storage_name=attachment.storage_name,
-            )
-            if not file_path.exists() or not file_path.is_file():
-                raise LookupError("Attachment file not found")
-            file_path = self._repair_gzipped_image_attachment_if_needed(
-                session=session,
-                conversation_id=message.conversation_id,
-                attachment=attachment,
-                file_path=file_path,
-            )
-            attachment_media_kind = _normalize_text(attachment.media_kind).lower() or None
-            try:
-                if normalized_variant == "preview" and attachment_media_kind == "sticker":
-                    from backend.chat.telegram_sticker_service import telegram_sticker_service
+            return attachment, message
 
-                    sticker_preview = telegram_sticker_service.find_legacy_message_attachment_preview(
-                        session=session,
-                        source_path=file_path,
-                        file_name=attachment.file_name,
-                        mime_type=_normalize_text(attachment.mime_type),
-                        file_size=int(attachment.file_size or 0),
-                    )
-                    if sticker_preview is not None:
-                        return {
-                            **sticker_preview,
-                            "media_kind": attachment_media_kind,
-                        }
-                if normalized_variant in {"thumb", "preview"} and _normalize_text(attachment.mime_type).lower().startswith("image/"):
-                    variant_path = self._resolve_attachment_variant_path(
-                        conversation_id=message.conversation_id,
-                        attachment_id=attachment.id,
-                        variant=normalized_variant,
-                    )
-                    if variant_path.is_file():
-                        return {
-                            "path": str(variant_path),
-                            "file_name": variant_path.name,
-                            "mime_type": "image/png",
-                            "media_kind": attachment_media_kind,
-                        }
-                    from backend.chat.chat_attachment_preview_service import chat_attachment_preview_service
-
-                    chat_attachment_preview_service.enqueue_in_session(
-                        session=session,
-                        attachment=attachment,
-                        requeue_ready=True,
-                    )
-                if normalized_variant == "poster" and _normalize_text(attachment.mime_type).lower().startswith("video/"):
-                    variant_path = self._resolve_attachment_variant_path(
-                        conversation_id=message.conversation_id,
-                        attachment_id=attachment.id,
-                        variant="poster",
-                    )
-                    if variant_path.is_file():
-                        return {
-                            "path": str(variant_path),
-                            "file_name": variant_path.name,
-                            "mime_type": "image/jpeg",
-                            "media_kind": attachment_media_kind,
-                        }
-                    from backend.chat.chat_attachment_preview_service import chat_attachment_preview_service
-
-                    chat_attachment_preview_service.enqueue_in_session(
-                        session=session,
-                        attachment=attachment,
-                        requeue_ready=True,
-                    )
-            except (OSError, ValueError, UnidentifiedImageError):
-                logger.exception(
-                    "chat.media_variant_failed attachment_id=%s variant=%s conversation_id=%s",
-                    attachment.id,
-                    normalized_variant or "-",
-                    message.conversation_id,
-                )
-            return {
-                "path": str(file_path),
+        with chat_session() as session:
+            attachment, message = load_authorized(session)
+            snapshot = {
+                "conversation_id": message.conversation_id,
+                "attachment_id": attachment.id,
+                "media_kind": _normalize_text(attachment.media_kind).lower() or None,
+                "mime_type": _normalize_text(attachment.mime_type).lower(),
+                "mime_type_original": _normalize_text(attachment.mime_type) or "application/octet-stream",
+                "storage_name": attachment.storage_name,
                 "file_name": attachment.file_name,
-                "mime_type": _normalize_text(attachment.mime_type) or "application/octet-stream",
+                "file_size": int(attachment.file_size or 0),
+            }
+
+        def reopen_authorized_attachment(callback):
+            with chat_session() as session:
+                db_attachment, _db_message = load_authorized(session)
+                return callback(session, db_attachment)
+
+        attachment_media_kind = snapshot["media_kind"]
+        attachment_mime_type = snapshot["mime_type"]
+        conversation_id = snapshot["conversation_id"]
+        if normalized_variant in {"play720", "play1080"}:
+            if not attachment_mime_type.startswith("video/") or attachment_media_kind in {"sticker", "file"}:
+                raise LookupError("Attachment variant not found")
+            path = self._resolve_attachment_variant_path(
+                conversation_id=conversation_id,
+                attachment_id=snapshot["attachment_id"],
+                variant=normalized_variant,
+            )
+            if not usable_variant_file(path):
+                raise LookupError("Attachment variant not found")
+            return {
+                "path": str(path),
+                "file_name": path.name,
+                "mime_type": "video/mp4",
                 "media_kind": attachment_media_kind,
             }
+        generated_variant_needs_enqueue = False
+        variant_name = ""
+        variant_mime_type = ""
+        if (
+            normalized_variant in {"thumb", "preview"}
+            and attachment_mime_type.startswith("image/")
+            and not (normalized_variant == "preview" and attachment_media_kind == "sticker")
+        ):
+            variant_name = normalized_variant
+            variant_mime_type = "image/png"
+        elif normalized_variant == "poster" and attachment_mime_type.startswith("video/"):
+            variant_name = "poster"
+            variant_mime_type = "image/jpeg"
+
+        if variant_name:
+            cacheable = (
+                bool(inline_variant)
+                and smb_enabled()
+                and attachment_media_kind != "sticker"
+                and os.getenv("CHAT_MEDIA_VARIANT_CACHE_ENABLED", "1") == "1"
+            )
+
+            def load_variant():
+                resolved_variant_path = self._resolve_attachment_variant_path(
+                    conversation_id=conversation_id,
+                    attachment_id=snapshot["attachment_id"],
+                    variant=variant_name,
+                )
+                try:
+                    variant_stat = resolved_variant_path.lstat()
+                except FileNotFoundError:
+                    return None
+                if not stat.S_ISREG(variant_stat.st_mode) or variant_stat.st_size <= 0:
+                    return None
+                payload = {
+                    "path": str(resolved_variant_path),
+                    "file_name": resolved_variant_path.name,
+                    "mime_type": variant_mime_type,
+                    "media_kind": attachment_media_kind,
+                }
+                if cacheable and variant_stat.st_size <= 512 * 1024:
+                    try:
+                        with resolved_variant_path.open("rb") as source:
+                            content = source.read(variant_stat.st_size + 1)
+                    except FileNotFoundError:
+                        return None
+                    if len(content) == variant_stat.st_size:
+                        payload["content"] = content
+                return payload
+
+            if cacheable:
+                cache_key = (
+                    str(self._attachments_root),
+                    conversation_id,
+                    snapshot["attachment_id"],
+                    snapshot["storage_name"],
+                    variant_name,
+                )
+                variant_payload = self._variant_cache.get_or_load(cache_key, load_variant)
+            else:
+                variant_payload = load_variant()
+            if variant_payload is not None:
+                return dict(variant_payload)
+            generated_variant_needs_enqueue = True
+
+        file_path = self._resolve_attachment_path(
+            conversation_id=conversation_id,
+            storage_name=snapshot["storage_name"],
+        )
+        try:
+            file_stat = file_path.lstat()
+        except FileNotFoundError as exc:
+            raise LookupError("Attachment file not found") from exc
+        if not stat.S_ISREG(file_stat.st_mode):
+            raise LookupError("Attachment file not found")
+
+        if attachment_mime_type.startswith("image/"):
+            with file_path.open("rb") as source:
+                gzip_header = source.read(3) == b"\x1f\x8b\x08"
+            if gzip_header:
+                def repair(session, db_attachment):
+                    return self._repair_gzipped_image_attachment_if_needed(
+                        session=session,
+                        conversation_id=conversation_id,
+                        attachment=db_attachment,
+                        file_path=file_path,
+                    )
+
+                file_path = reopen_authorized_attachment(repair)
+
+        if normalized_variant == "preview" and attachment_media_kind == "sticker":
+            def legacy_preview(session, db_attachment):
+                from backend.chat.telegram_sticker_service import telegram_sticker_service
+
+                return telegram_sticker_service.find_legacy_message_attachment_preview(
+                    session=session,
+                    source_path=file_path,
+                    file_name=db_attachment.file_name,
+                    mime_type=_normalize_text(db_attachment.mime_type),
+                    file_size=int(db_attachment.file_size or 0),
+                )
+
+            try:
+                sticker_preview = reopen_authorized_attachment(legacy_preview)
+            except (ValueError, UnidentifiedImageError):
+                logger.exception(
+                    "chat.media_variant_failed attachment_id=%s variant=%s conversation_id=%s",
+                    snapshot["attachment_id"],
+                    normalized_variant or "-",
+                    conversation_id,
+                )
+                sticker_preview = None
+            if sticker_preview is not None:
+                return {
+                    **sticker_preview,
+                    "media_kind": attachment_media_kind,
+                }
+            if attachment_mime_type.startswith("image/"):
+                variant_path = self._resolve_attachment_variant_path(
+                    conversation_id=conversation_id,
+                    attachment_id=snapshot["attachment_id"],
+                    variant="preview",
+                )
+                if usable_variant_file(variant_path):
+                    return {
+                        "path": str(variant_path),
+                        "file_name": variant_path.name,
+                        "mime_type": "image/png",
+                        "media_kind": attachment_media_kind,
+                    }
+                generated_variant_needs_enqueue = True
+
+        if generated_variant_needs_enqueue:
+            def enqueue_variant(session, db_attachment):
+                from backend.chat.chat_attachment_preview_service import chat_attachment_preview_service
+
+                chat_attachment_preview_service.enqueue_in_session(
+                    session=session,
+                    attachment=db_attachment,
+                    requeue_ready=True,
+                )
+
+            reopen_authorized_attachment(enqueue_variant)
+
+        return {
+            "path": str(file_path),
+            "file_name": snapshot["file_name"],
+            "mime_type": snapshot["mime_type_original"],
+            "media_kind": attachment_media_kind,
+        }
 
     def _get_attachment_preview_state(
         self,
@@ -2838,6 +2968,8 @@ class ChatService:
         reply_to_message_id: Optional[str] = None,
         defer_push_notifications: bool = False,
         kind: str = "text",
+        scheduled_commit: Callable[[Any, str], None] | None = None,
+        reserve_publication: Callable[[], None] | None = None,
     ) -> dict:
         self._ensure_available()
         normalized_body = _normalize_text(body)
@@ -2872,6 +3004,9 @@ class ChatService:
             client_message_id=normalized_client_message_id,
             reply_to_message_id=reply_to_message_id,
             kind=normalized_kind,
+            defer_push_notifications=defer_push_notifications,
+            scheduled_commit=scheduled_commit,
+            reserve_publication=reserve_publication,
         )
         payload = persisted.payload
         message_id = persisted.message_id
@@ -2918,6 +3053,7 @@ class ChatService:
             "invalidate_user_ids": [int(item) for item in member_user_ids if int(item) > 0],
             "message": public_message,
             "needs_enrichment": bool(needs_enrichment),
+            "delivery_state_pending": True,
         }
         if isinstance(deferred_delivery_outbox, dict) and deferred_delivery_outbox:
             deferred_outbox_payload = deferred_delivery_outbox.get("payload")
@@ -2929,9 +3065,9 @@ class ChatService:
 
         if not dedup_hit:
             if defer_push_notifications:
-                # Keep notifications for every recipient, but do not block send ack on fan-out.
-                # Callers schedule _create_chat_notifications via chat message side-effects.
+                # The durable intent owns push. Hub notifications stay on their existing path.
                 payload["_deferred_chat_notifications"] = {
+                    "push_in_delivery": True,
                     "sender_user_id": int(current_user_id),
                     "conversation_id": _normalize_text(payload.get("conversation_id")),
                     "message_id": _normalize_text(payload.get("id")),
@@ -3154,7 +3290,10 @@ class ChatService:
                 state.is_archived = bool(is_archived)
             session.flush()
             payload = self._build_conversation_payload(session, conversation, int(current_user_id))
-        self._invalidate_user_cache(user_id=int(current_user_id), bucket="conversations")
+        # The settings route publishes the reader's summary immediately after commit.
+        self._invalidate_conversation_views_for_users(
+            conversation_id=conversation_id, user_ids=[int(current_user_id)], hard=True,
+        )
         return payload
 
     def set_pinned_message(
@@ -3376,7 +3515,7 @@ class ChatService:
             actor_role = _normalize_member_role(actor_member.member_role) if actor_member else "member"
             is_own_message = int(getattr(message, "sender_user_id", 0) or 0) == int(current_user_id)
             if is_group:
-                if not is_own_message and actor_role not in CHAT_GROUP_MANAGER_ROLES:
+                if actor_role != "owner":
                     raise PermissionError("Message delete access denied")
             elif not is_own_message:
                 raise PermissionError("Message delete access denied")
@@ -3501,6 +3640,7 @@ class ChatService:
                 current_user_id=int(current_user_id),
                 member_user_ids=member_user_ids,
             )
+            payload["reactions"] = self._thread_reads.reactions_for_messages(session, [message.id]).get(message.id, [])
 
         self._invalidate_conversation_views_for_users(
             conversation_id=_normalize_text(conversation_id),
@@ -3707,6 +3847,7 @@ class ChatService:
         reads_by_message_id: Optional[dict[str, list]] = None,
         states_by_user_id: Optional[dict[int, ChatConversationUserState]] = None,
         ai_bot_id: Optional[str] = None,
+        member_overview: Optional[MemberOverview] = None,
     ) -> dict:
         return self._serialization._serialize_conversation(
             session=session,
@@ -3724,6 +3865,7 @@ class ChatService:
             reads_by_message_id=reads_by_message_id,
             states_by_user_id=states_by_user_id,
             ai_bot_id=ai_bot_id,
+            member_overview=member_overview,
         )
     def _collect_message_payload_user_ids(
         self,
@@ -3748,8 +3890,15 @@ class ChatService:
         attachments: Optional[list[dict] | list[ChatMessageAttachment]] = None,
         reactions_by_message_id: Optional[dict[str, list[dict]]] = None,
         action_cards_by_message_id: Optional[dict[str, dict]] = None,
+        poll_votes_by_message_id: dict[str, dict[int, int]] | None = None,
     ) -> dict:
-        return self._serialization._serialize_message(conversation_kind=conversation_kind, message=message, current_user_id=current_user_id, users_by_id=users_by_id, member_ids=member_ids, states_by_user_id=states_by_user_id, reads_by_message_id=reads_by_message_id, reply_previews=reply_previews, forward_previews=forward_previews, attachments=attachments, reactions_by_message_id=reactions_by_message_id, action_cards_by_message_id=action_cards_by_message_id)
+        return self._serialization._serialize_message(
+            conversation_kind=conversation_kind, message=message, current_user_id=current_user_id,
+            users_by_id=users_by_id, member_ids=member_ids, states_by_user_id=states_by_user_id,
+            reads_by_message_id=reads_by_message_id, reply_previews=reply_previews,
+            forward_previews=forward_previews, attachments=attachments, reactions_by_message_id=reactions_by_message_id,
+            action_cards_by_message_id=action_cards_by_message_id, poll_votes_by_message_id=poll_votes_by_message_id,
+        )
     def _batch_action_cards_for_messages(self, *, session, message_ids: list[str]) -> dict[str, dict]:
         from backend.ai_chat.action_cards import get_action_cards_for_messages
 

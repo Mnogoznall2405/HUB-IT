@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 import threading
 import time
 import uuid
@@ -274,20 +275,34 @@ class InventoryQueueStore:
         now_ts = int(time.time())
         done_cutoff = now_ts - max(1, int(done_retention_days)) * 24 * 60 * 60
         dead_cutoff = now_ts - max(1, int(dead_retention_days)) * 24 * 60 * 60
-        with self._lock, self._conn as conn:
-            done_cursor = conn.execute(
-                "DELETE FROM inventory_ingest_queue WHERE status = 'done' AND COALESCE(processed_at, created_at) < ?",
-                (done_cutoff,),
-            )
-            dead_cursor = conn.execute(
-                "DELETE FROM inventory_ingest_queue WHERE status = 'dead' AND COALESCE(processed_at, created_at) < ?",
-                (dead_cutoff,),
-            )
-            conn.commit()
-        return {
-            "done_removed": int(done_cursor.rowcount or 0),
-            "dead_removed": int(dead_cursor.rowcount or 0),
-        }
+        counts = {'done_removed': 0, 'dead_removed': 0}
+        # Scan bounded pages on a separate WAL reader. A full status-index scan
+        # under the shared writer lock stalls all incoming reports.
+        with closing(sqlite3.connect(self.db_path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as reader:
+            upper = reader.execute('SELECT MAX(rowid) FROM inventory_ingest_queue').fetchone()[0]
+            cursor = 0
+            while upper is not None and cursor < upper:
+                page = reader.execute(
+                    'SELECT rowid, status, COALESCE(processed_at, created_at) FROM inventory_ingest_queue '
+                    'WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT 128', (cursor, upper)
+                ).fetchall()
+                if not page:
+                    break
+                cursor = page[-1][0]
+                for status, cutoff in (('done', done_cutoff), ('dead', dead_cutoff)):
+                    ids = [rowid for rowid, state, stamp in page if state == status and stamp < cutoff]
+                    if not ids:
+                        continue
+                    slots = ','.join('?' for _ in ids)
+                    # A lease, retry or completion may have changed after the read.
+                    with self._lock, self._conn as conn:
+                        deleted = conn.execute(
+                            f'DELETE FROM inventory_ingest_queue NOT INDEXED WHERE rowid IN ({slots}) '
+                            'AND status = ? AND COALESCE(processed_at, created_at) < ?',
+                            (*ids, status, cutoff),
+                        ).rowcount
+                    counts[status + '_removed'] += deleted
+        return counts
 
     def vacuum(self) -> Dict[str, int]:
         with self._lock:

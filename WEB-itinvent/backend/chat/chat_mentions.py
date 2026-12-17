@@ -85,16 +85,12 @@ def resolve_mentioned_member_user_ids(
     from backend.services.user_service import user_service
 
     try:
-        users_by_id = user_service.get_users_map_by_ids(candidate_user_ids)
+        names = user_service.get_user_names_by_ids(candidate_user_ids)
     except Exception:
-        users_by_id = {}
-    result: set[int] = set()
-    for user_id in candidate_user_ids:
-        user = users_by_id.get(int(user_id)) or {}
-        candidate_handles = {
-            _normalize_mention_handle(user.get("username")),
-            _mention_handle_from_person_name(user.get("full_name")),
-        }
-        if handles.intersection({item for item in candidate_handles if item}):
-            result.add(int(user_id))
-    return result
+        return set()
+    return {
+        uid for uid in candidate_user_ids if uid in names and (
+            _normalize_mention_handle(names[uid][0]) in handles
+            or _mention_handle_from_person_name(names[uid][1]) in handles
+        )
+    }

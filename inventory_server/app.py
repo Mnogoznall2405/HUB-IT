@@ -21,12 +21,13 @@ probe_root = project_root / "telegram_uia_probe"
 if probe_root.exists() and str(probe_root) not in sys.path:
     sys.path.insert(0, str(probe_root))
 
-from fastapi import FastAPI, Header, HTTPException, Request, status
+from fastapi import FastAPI, BackgroundTasks, Header, HTTPException, Request, WebSocket, status
 from fastapi.responses import HTMLResponse, Response
 
 from backend import inventory_runtime
 from backend.utils.upload_limits import read_json_body_limited
 
+from . import refresh_socket
 from .config import config
 from .database import InventoryQueueStore
 from .egress_store import EgressEventStore
@@ -272,17 +273,27 @@ async def health_ready() -> dict:
     }
 
 
+@app.websocket("/api/v1/inventory")
+async def inventory_refresh_socket(websocket: WebSocket) -> None:
+    await refresh_socket.serve(websocket, _agent_name_for_key, config.api_keys)
+
+
 @app.post("/api/v1/inventory")
 def receive_inventory(
     payload: inventory_runtime.InventoryPayload,
     x_api_key: Optional[str] = Header(None),
+    background_tasks: BackgroundTasks = None,
 ) -> dict:
     _check_agent_key(x_api_key)
     _check_agent_identity(x_api_key, payload.hostname)
     _check_agent_inventory_binding(x_api_key, payload.mac_address)
-    ensure_worker_alive()
     payload_dict = inventory_runtime._model_dump(payload)
-    dedupe_key = inventory_runtime.build_inventory_dedupe_key(payload_dict)
+    try:
+        dedupe_key = inventory_runtime.build_inventory_dedupe_key(payload_dict)
+        identity_checked = inventory_runtime.check_inventory_identity(payload_dict)
+    except inventory_runtime.IdentityConflict as exc:
+        raise HTTPException(status_code=409, detail="Inventory identity conflict") from exc
+    ensure_worker_alive()
     queued = store.enqueue(payload_dict, dedupe_key)
     duplicate = bool(queued.get("duplicate"))
     return {
@@ -292,6 +303,7 @@ def receive_inventory(
         "message": "Inventory accepted" if not duplicate else "Inventory already queued",
         "retry_after_sec": 0,
         "queue_id": queued.get("id"),
+        **(inventory_runtime.inventory_refresh_ack(payload_dict, background_tasks) if identity_checked else {}),
     }
 
 

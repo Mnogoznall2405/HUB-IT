@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import time
+from contextlib import closing
 from typing import Any, Optional
 
 from fastapi import HTTPException
 
+from backend.chat.ws_publication import PublicationTurn
 from backend.models.auth import User
 from backend.services.authorization_service import PERM_CHAT_WRITE
 
@@ -146,111 +148,115 @@ async def dispatch_chat_ws_command(
             sender_id=int(current_user.id),
             request_id=str(request_id or "")[:64],
         )
-        message, write_meta = await chat_api._run_chat_write_call_with_meta(
-            chat_api.chat_service.send_message,
-            current_user_id=int(current_user.id),
-            conversation_id=conversation_id,
-            body=body_text,
-            body_format=chat_api._normalize_text(payload.get("body_format")) or "plain",
-            kind=chat_api._normalize_text(payload.get("kind")) or "text",
-            client_message_id=payload.get("client_message_id"),
-            reply_to_message_id=payload.get("reply_to_message_id"),
-            defer_push_notifications=True,
-            send_trace_id=trace_id,
-            write_job_type="send",
-        )
-        write_ms = (time.perf_counter() - command_started_at) * 1000.0
-        stage_metrics = {}
-        if isinstance(write_meta, dict):
-            stage_metrics = dict(write_meta.get("send_stage_metrics") or {})
-            audit_send_trace(
-                trace_id=trace_id,
-                stage="write_pool_wait",
-                elapsed_ms=float(write_meta.get("write_pool_wait_ms") or 0.0),
-                client_message_id=(client_message_id or "")[:80],
-                chat_id=str(conversation_id or "")[:64],
-                sender_id=int(current_user.id),
+        with closing(PublicationTurn(conversation_id)) as turn:
+            message, write_meta = await chat_api._run_chat_write_call_with_meta(
+                chat_api.chat_service.send_message,
+                current_user_id=int(current_user.id),
+                conversation_id=conversation_id,
+                body=body_text,
+                body_format=chat_api._normalize_text(payload.get("body_format")) or "plain",
+                kind=chat_api._normalize_text(payload.get("kind")) or "text",
+                client_message_id=payload.get("client_message_id"),
+                reply_to_message_id=payload.get("reply_to_message_id"),
+                defer_push_notifications=True,
+                send_trace_id=trace_id,
+                write_job_type="send",
+                reserve_publication=turn.reserve,
             )
-        for stage_name in (
-            "db_pool_acquired_ms",
-            "db_checkout_wait_ms",
-            "membership_ms",
-            "sequence_ms",
-            "seq_claim_ms",
-            "message_insert_ms",
-            "conversation_touch_ms",
-            "outbox_insert_ms",
-            "prepare_write_ms",
-            "flush_ms",
-            "commit_ms",
-            "send_received_to_db_commit_ms",
-            "serialize_ms",
-            "ack_payload_prepare_ms",
-            "message_reload_ms",
-            "sender_load_ms",
-            "participants_load_ms",
-            "attachment_load_ms",
-            "preview_build_ms",
-            "schema_validate_ms",
-            "json_encode_ms",
-            "conversation_lock_hold_ms",
-            "seq_update_total_ms",
-            "insert_total_ms",
-            "pre_commit_gap_ms",
-            "commit_total_ms",
-            "invalidate_ms",
-            "notifications_ms",
-            "second_db_session",
-        ):
-            if stage_name in stage_metrics:
+            write_ms = (time.perf_counter() - command_started_at) * 1000.0
+            stage_metrics = {}
+            if isinstance(write_meta, dict):
+                stage_metrics = dict(write_meta.get("send_stage_metrics") or {})
                 audit_send_trace(
                     trace_id=trace_id,
-                    stage=stage_name.replace("_ms", ""),
-                    elapsed_ms=float(stage_metrics.get(stage_name) or 0.0),
+                    stage="write_pool_wait",
+                    elapsed_ms=float(write_meta.get("write_pool_wait_ms") or 0.0),
                     client_message_id=(client_message_id or "")[:80],
                     chat_id=str(conversation_id or "")[:64],
                     sender_id=int(current_user.id),
-                    message_id=str(message.get("id") or "")[:64],
-                    member_count=int(stage_metrics.get("member_count") or 0),
                 )
-        deferred_notifications = chat_api._pop_deferred_chat_notifications(message)
-        deferred_realtime_publish = chat_api._pop_deferred_realtime_publish(message)
-        deferred_delivery_outbox = chat_api._pop_deferred_delivery_outbox(message)
-        deferred_presence = None
-        if isinstance(message, dict):
-            deferred_presence = message.pop("_deferred_presence_activity", None)
-        # Attach real sender display from the authenticated user (no APP DB lookup).
-        # Lean stub sender (empty/user-N) breaks hub toasts and OS notification titles.
-        from backend.chat.lean_ack import apply_sender_summary_to_message
+            for stage_name in (
+                "db_pool_acquired_ms",
+                "db_checkout_wait_ms",
+                "membership_ms",
+                "sequence_ms",
+                "seq_claim_ms",
+                "message_insert_ms",
+                "conversation_touch_ms",
+                "outbox_insert_ms",
+                "prepare_write_ms",
+                "flush_ms",
+                "commit_ms",
+                "send_received_to_db_commit_ms",
+                "serialize_ms",
+                "ack_payload_prepare_ms",
+                "message_reload_ms",
+                "sender_load_ms",
+                "participants_load_ms",
+                "attachment_load_ms",
+                "preview_build_ms",
+                "schema_validate_ms",
+                "json_encode_ms",
+                "conversation_lock_hold_ms",
+                "seq_update_total_ms",
+                "insert_total_ms",
+                "pre_commit_gap_ms",
+                "commit_total_ms",
+                "invalidate_ms",
+                "notifications_ms",
+                "second_db_session",
+            ):
+                if stage_name in stage_metrics:
+                    audit_send_trace(
+                        trace_id=trace_id,
+                        stage=stage_name.replace("_ms", ""),
+                        elapsed_ms=float(stage_metrics.get(stage_name) or 0.0),
+                        client_message_id=(client_message_id or "")[:80],
+                        chat_id=str(conversation_id or "")[:64],
+                        sender_id=int(current_user.id),
+                        message_id=str(message.get("id") or "")[:64],
+                        member_count=int(stage_metrics.get("member_count") or 0),
+                    )
+            deferred_notifications = chat_api._pop_deferred_chat_notifications(message)
+            deferred_realtime_publish = chat_api._pop_deferred_realtime_publish(message)
+            deferred_delivery_outbox = chat_api._pop_deferred_delivery_outbox(message)
+            deferred_presence = None
+            if isinstance(message, dict):
+                deferred_presence = message.pop("_deferred_presence_activity", None)
+            # Attach real sender display from the authenticated user (no APP DB lookup).
+            # Lean stub sender (empty/user-N) breaks hub toasts and OS notification titles.
+            from backend.chat.lean_ack import apply_sender_summary_to_message
 
-        if isinstance(message, dict):
-            message = apply_sender_summary_to_message(
-                message,
-                user_id=int(current_user.id),
-                username=getattr(current_user, "username", None),
-                full_name=getattr(current_user, "full_name", None),
-                role=getattr(current_user, "role", None),
-                avatar_url=getattr(current_user, "avatar_url", None),
-            )
-        if isinstance(deferred_realtime_publish, dict):
-            deferred_realtime_publish["trace_id"] = trace_id
-            realtime_message = deferred_realtime_publish.get("message")
-            if isinstance(realtime_message, dict):
-                deferred_realtime_publish["message"] = apply_sender_summary_to_message(
-                    realtime_message,
+            if isinstance(message, dict):
+                message = apply_sender_summary_to_message(
+                    message,
                     user_id=int(current_user.id),
                     username=getattr(current_user, "username", None),
                     full_name=getattr(current_user, "full_name", None),
                     role=getattr(current_user, "role", None),
                     avatar_url=getattr(current_user, "avatar_url", None),
                 )
-        # commit → critical enqueue → ACK → background
-        commit_done_at = time.perf_counter()
-        fast_publish = await chat_api._enqueue_critical_message_created(
-            conversation_id=conversation_id,
-            message_id=str(message.get("id") or ""),
-            deferred_realtime_publish=deferred_realtime_publish,
-        )
+            if isinstance(deferred_realtime_publish, dict):
+                deferred_realtime_publish["trace_id"] = trace_id
+                realtime_message = deferred_realtime_publish.get("message")
+                if isinstance(realtime_message, dict):
+                    deferred_realtime_publish["message"] = apply_sender_summary_to_message(
+                        realtime_message,
+                        user_id=int(current_user.id),
+                        username=getattr(current_user, "username", None),
+                        full_name=getattr(current_user, "full_name", None),
+                        role=getattr(current_user, "role", None),
+                        avatar_url=getattr(current_user, "avatar_url", None),
+                    )
+            # commit → critical enqueue → ACK → background
+            commit_done_at = time.perf_counter()
+            await turn.wait()
+            fast_publish = await chat_api._enqueue_critical_message_created(
+                conversation_id=conversation_id,
+                message_id=str(message.get("id") or ""),
+                deferred_realtime_publish=deferred_realtime_publish,
+                sender_connection_id=connection_id,
+            )
         enqueue_ms = (time.perf_counter() - commit_done_at) * 1000.0
         audit_send_trace(
             trace_id=trace_id,
