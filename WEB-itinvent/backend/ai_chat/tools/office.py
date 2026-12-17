@@ -173,27 +173,6 @@ def _task_preview(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _resolve_single_user(*, query: str, candidates: list[dict[str, Any]], kind: str) -> dict[str, Any]:
-    text = _normalize_text(query).lower()
-    if not text:
-        raise ValueError(f"{kind} is required")
-    matches = []
-    for row in candidates:
-        haystack = " ".join(
-            [
-                _normalize_text(row.get("id")),
-                _normalize_text(row.get("username")),
-                _normalize_text(row.get("full_name")),
-                _normalize_text(row.get("email")),
-            ]
-        ).lower()
-        if text in haystack:
-            matches.append(row)
-    if len(matches) != 1:
-        raise ValueError(f"{kind} is ambiguous or was not found")
-    return matches[0]
-
-
 def _resolve_task_target(kind: str, candidates: list[dict[str, Any]], target_id, query: str | None) -> dict[str, Any]:
     # A draft must never pick a person or project from a partial search match.
     fields = ("name", "code") if kind == "project" else ("username", "full_name", "email")
@@ -256,12 +235,23 @@ class ContactsResolveArgs(BaseModel):
 
 
 class TasksSearchArgs(BaseModel):
+    # Both filters are optional; null and whitespace-only queries are absent to the validator.
+    model_config = ConfigDict(json_schema_extra={
+        "not": {
+            "required": ["assignee_user_id", "assignee_query"],
+            "properties": {
+                "assignee_user_id": {"type": "integer"},
+                "assignee_query": {"type": "string", "pattern": r"\S"},
+            },
+        },
+    })
+
     q: str = Field(default="", max_length=500)
     scope: Literal["my", "all"] = "my"
     role_scope: Literal["assignee", "creator", "controller", "both"] = "both"
     status: str = Field(default="", max_length=40)
-    assignee_user_id: Optional[int] = None
-    assignee_query: Optional[str] = Field(default=None, max_length=255)
+    assignee_user_id: Optional[int] = Field(default=None, gt=0, description="Chosen employee ID. Omit assignee_query.")
+    assignee_query: Optional[str] = Field(default=None, max_length=255, description="Name or login only when the ID is unknown.")
     has_attachments: bool = False
     due_state: Literal["", "overdue", "today", "upcoming", "none"] = ""
     sort_by: Literal["status", "updated_at", "due_at"] = "status"
@@ -274,6 +264,12 @@ class TasksSearchArgs(BaseModel):
     def _normalize_text_fields(cls, value):
         text = _normalize_text(value)
         return text or None if value is None else text
+
+    @model_validator(mode="after")
+    def _validate_assignee_filter(self):
+        if self.assignee_user_id is not None and self.assignee_query:
+            raise ValueError("use assignee_user_id or assignee_query, not both")
+        return self
 
 
 class TasksGetArgs(BaseModel):
@@ -598,6 +594,8 @@ class TasksSearchTool(AiTool):
     description = (
         "Search Hub tasks visible to the current user by text, status, role, assignee and due state. "
         "Statuses: new, in_progress, review, done; status 'open' means all except done; empty status means any."
+        " If assignees.requires_choice, ask via question. After selection replace assignee_query with "
+        "assignee_user_id; keep status and other filters. Never send both. Omit limit unless requested (1-50)."
     )
     input_model = TasksSearchArgs
     stage = "checking_office"
@@ -605,9 +603,21 @@ class TasksSearchTool(AiTool):
     def execute(self, *, context: AiToolExecutionContext, args: TasksSearchArgs) -> AiToolResult:
         _require_permission(context, PERM_TASKS_READ)
         assignee_user_id = args.assignee_user_id
-        if assignee_user_id is None and args.assignee_query:
-            assignee = _resolve_single_user(query=args.assignee_query, candidates=hub_service.list_assignees(), kind="assignee")
-            assignee_user_id = _to_int(assignee.get("id"))
+        if args.assignee_query:
+            people = _task_people(hub_service.list_assignees() or [], args.assignee_query.casefold(), genitive=True)
+            if people["requires_choice"]:
+                return AiToolResult(
+                    tool_id=self.tool_id,
+                    ok=True,
+                    data={
+                        "reason": "assignee_needs_clarification",
+                        "assignees": people,
+                        "notice": "Уточните исполнителя по ФИО или логину. Поиск задач пока не выполнялся.",
+                    },
+                )
+            assignee_user_id = _to_int(people["items"][0]["id"])
+            if not assignee_user_id or assignee_user_id < 1:
+                raise ValueError("Invalid assignee id")
         # ACL parity with GET /tasks (hub.py): scope=all requires
         # tasks.manage_all (or admin), not the broader review permission.
         allow_all = bool(_has_permission(context, PERM_TASKS_MANAGE_ALL))
@@ -866,8 +876,13 @@ class TaskCreateDraftTool(AiTool):
         "Create a confirmation-card draft for a Hub task. Does not create the task before user confirmation. "
         "Requires exactly one assignee selector (assignee_user_id or assignee_query) and exactly one project "
         "selector (project_id or project_query), and exactly one controller selector (controller_user_id or "
-        "controller_query); never pass both forms for the same field. Resolve people with chat.users.search and "
-        "projects with office.tasks.projects before drafting when the user gave only partial names."
+        "controller_query); never pass both forms for the same field. "
+        "For partial names or missing projects use office.tasks.projects once with assignee_query and/or "
+        "controller_query (surname as written). Use question for ambiguous or missing choices together; "
+        "never guess IDs. Skip searches if all exact selectors are known."
+        " For an explicit new task with the same participants or project, reuse only the unambiguous "
+        "selectors in the previous task preview. If the user might be correcting a pending draft instead, "
+        "ask before preparing another. A pending_action_id is never a task_id."
     )
     input_model = TaskCreateDraftArgs
     stage = "checking_office"
@@ -952,8 +967,9 @@ class TaskUpdateDraftTool(AiTool):
     tool_id = OFFICE_TOOL_ACTION_TASK_UPDATE_DRAFT
     description = (
         "Create a confirmation-card draft for editing a Hub task's title, description, due date or priority. "
-        "Does not change the task before user confirmation. At least one changed field is required; "
-        "use office.tasks.get to read current values first."
+        "Does not change the task before user confirmation. At least one changed field is required. "
+        "When the task id and the new values are already known, call directly: the confirmation flow "
+        "reads the current task itself; use office.tasks.get only when a current value is genuinely needed."
     )
     input_model = TaskUpdateDraftArgs
     stage = "checking_office"
@@ -985,6 +1001,14 @@ class TaskUpdateDraftTool(AiTool):
 
 class TasksProjectsArgs(BaseModel):
     include_inactive: bool = False
+    assignee_query: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    controller_query: Optional[str] = Field(default=None, min_length=1, max_length=200)
+
+    @field_validator("assignee_query", "controller_query", mode="before")
+    @classmethod
+    def _normalize_optional_query(cls, value):
+        text = _normalize_text(value)
+        return text or None
 
 
 class AnnouncementsListArgs(BaseModel):
@@ -1009,9 +1033,80 @@ class AnnouncementsGetArgs(BaseModel):
         return _normalize_text(value)
 
 
+def _task_surname(query: str) -> str:
+    if not re.fullmatch(r"[а-я]{2,55}(?:[ое]ву|[иы]ну|[ое]вой|[иы]ной|[сц]кому|[сц]кой)", query):
+        return query
+    if query.endswith(("скому", "цкому")):
+        return query[:-3] + "ий"
+    if query.endswith(("ской", "цкой")):
+        return query[:-2] + "ая"
+    return query[:-2] + "а" if query.endswith("ой") else query[:-1]
+
+
+def _one_typo(left: str, right: str) -> bool:
+    # One insertion, deletion, substitution or adjacent transposition, for suggestions only.
+    if abs(len(left) - len(right)) > 1 or left == right:
+        return False
+    if len(left) < len(right):
+        left, right = right, left
+    i = next((i for i, char in enumerate(right) if left[i] != char), len(right))
+    if len(left) != len(right):
+        return left[i + 1:] == right[i:]
+    return left[i + 1:] == right[i + 1:] or (
+        left[i:i + 2] == right[i:i + 2][::-1] and left[i + 2:] == right[i + 2:]
+    )
+
+
+def _task_people(rows: list[dict[str, Any]], query: str, *, genitive: bool = False) -> dict[str, Any]:
+    q = query.replace("ё", "е")
+    surname = _task_surname(q)
+    # In task searches, 'задачи Трифонова' can also refer to Трифонов. Keep both candidates.
+    if genitive and re.fullmatch(r"[а-я]{2,55}(?:[ое]ва|[иы]на)", q):
+        surname = q[:-1]
+    elif genitive and re.fullmatch(r"[а-я]{2,55}[сц]кого", q):
+        surname = q[:-3] + "ий"
+    exact, partial = [], []
+    candidates = set()
+    suggest = bool(re.fullmatch(r"[а-я]{6,55}", surname))
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("id") or not row.get("is_active", True):
+            continue
+        name = _normalize_text(row.get("full_name"))
+        words = name.casefold().replace("ё", "е").split()
+        login = _normalize_text(row.get("username")).casefold()
+        folded = " ".join(words)
+        if (
+            query == login or q == folded or q in words or surname in words
+            or query == str(row["id"]) or query == _normalize_text(row.get("email")).casefold()
+        ):
+            exact.append(row)
+        elif q in folded or query in login:
+            partial.append(row)
+        elif suggest and words and re.fullmatch(r"[а-я]{5,56}", words[0]) and _one_typo(surname, words[0]):
+            candidates.add(name.split()[0])
+    matches = exact or partial
+    result = {
+        "items": [
+            {key: row.get(key) for key in ("id", "full_name", "username", "department")}
+            for row in matches[:10]
+        ],
+        "has_more": len(matches) > 10,
+        "requires_choice": len(matches) != 1 or not exact,
+    }
+    if not matches and candidates:
+        # Never return an actionable id for a spelling guess.
+        result["suggested_surnames"] = sorted(candidates)[:3]
+    return result
+
+
 class TasksProjectsTool(AiTool):
     tool_id = OFFICE_TOOL_TASKS_PROJECTS
-    description = "List all active task projects (boards) available in Hub."
+    description = (
+        "List Hub task projects. Include assignee_query and/or controller_query (surname as written or login) "
+        "to find active people for both roles in this same call. When requires_choice, use question with "
+        "names and departments; never pick the first match. suggested_surnames are spelling hints only: "
+        "ask before looking up the corrected name. Never invent IDs or treat clarification as confirmation."
+    )
     input_model = TasksProjectsArgs
     stage = "checking_office"
 
@@ -1032,10 +1127,22 @@ class TasksProjectsTool(AiTool):
             for p in (projects if isinstance(projects, list) else [])
             if isinstance(p, dict)
         ]
+        data = {"count": len(items), "items": items}
+        # Optional combined directory lookup: one call resolves partial people for both
+        # roles. Both endpoints are already behind the tasks.read permission enforced
+        # above; no extra permission is ever derived from the query itself.
+        for role, query, directory in (
+            ("assignee", args.assignee_query, hub_service.list_assignees),
+            ("controller", args.controller_query, hub_service.list_controllers),
+        ):
+            q = _normalize_text(query).casefold()
+            if not q:
+                continue
+            data[role + "s"] = _task_people(directory() or [], q)
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
-            data={"count": len(items), "items": items},
+            data=data,
         )
 
 

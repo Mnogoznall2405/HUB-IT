@@ -270,6 +270,9 @@ class ChatTextMessagePersistence:
         client_message_id: str | None,
         reply_to_message_id: str | None,
         kind: str = "text",
+        defer_push_notifications: bool = False,
+        scheduled_commit: Callable[[Any, str], None] | None = None,
+        reserve_publication: Callable[[], None] | None = None,
     ) -> TextMessagePersistenceResult:
         kind = str(kind or "text").strip().lower()[:20] or "text"
         stage_metrics: dict[str, float] = {}
@@ -347,6 +350,8 @@ class ChatTextMessagePersistence:
             if existing_message is not None:
                 dedup_hit = True
                 message_id = existing_message.id
+                if scheduled_commit is not None:
+                    scheduled_commit(session, message_id)
                 stage_started_at = time.perf_counter()
                 stage_metrics.update(empty_ack_prepare_stage_metrics())
                 payload = build_lean_message_payload_from_orm(
@@ -377,6 +382,10 @@ class ChatTextMessagePersistence:
                     conversation_seq=0,
                     seen_at=now,
                 )
+                if defer_push_notifications:
+                    delivery_job["payload"]["enqueue_push"] = True
+                if scheduled_commit is not None:
+                    delivery_job["payload"]["scheduled"] = True
                 if "@" in body:
                     # Resolve names in the worker, but never grant @all after a later promotion.
                     mention_all_allowed = False
@@ -500,6 +509,9 @@ class ChatTextMessagePersistence:
                     except Exception:
                         pass
 
+                    if scheduled_commit is not None:
+                        # A lost claim must roll back the text, sequence and outbox together.
+                        scheduled_commit(session, prepared_message_id)
                     commit_started_at = time.perf_counter()
                     stage_metrics["pre_commit_gap_ms"] = (commit_started_at - insert_finished_at) * 1000.0
                     try:
@@ -513,6 +525,8 @@ class ChatTextMessagePersistence:
                         )
                     except Exception:
                         pass
+                    if reserve_publication is not None:
+                        reserve_publication()
                     session.commit()
                 except IntegrityError as exc:
                     session.rollback()
@@ -590,6 +604,8 @@ class ChatTextMessagePersistence:
                 if existing_message is None:
                     raise LookupError("Duplicate client_message_id conflict but existing message was not found")
                 message_id = existing_message.id
+                if scheduled_commit is not None:
+                    scheduled_commit(dedup_session, message_id)
                 stage_metrics.update(empty_ack_prepare_stage_metrics())
                 payload = build_lean_message_payload_from_orm(
                     message=existing_message,

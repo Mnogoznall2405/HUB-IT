@@ -38,6 +38,7 @@ from backend.ai_chat.untrusted_context import (
     UntrustedContextSerializer,
 )
 from backend.ai_chat.tools.base import AiToolValidationError
+from backend.ai_chat.tools.itinvent import compact_equipment_page
 from backend.ai_chat.employee_comparison import (
     EMPLOYEE_TOOL, comparison_snapshot, render_employee_comparison, render_employee_lookup,
 )
@@ -2651,13 +2652,40 @@ def _project_llm_value(
     return value
 
 
+_OWNER_EQUIPMENT_TOOL_IDS = ("me.equipment", "itinvent.employee.list_equipment")
+
+
 def _project_tool_result_for_llm(result: dict[str, Any]) -> dict[str, Any]:
     data = result.get("data")
+    tool_id = _normalize_text(result.get("tool_id"))
+    if isinstance(data, dict) and tool_id in _OWNER_EQUIPMENT_TOOL_IDS:
+        # Compact rows for the model only; the original result dict is untouched
+        # so generated files still see every field.
+        compacted = compact_equipment_page(data)
+        if compacted is not data:
+            result = {**result, "data": compacted}
+            data = compacted
     if not isinstance(data, dict) or not AI_TOOL_RESULT_PROJECTION_ENABLED:
         return result
-    policy = _llm_projection_policy(_normalize_text(result.get("tool_id")))
+    policy = _llm_projection_policy(tool_id)
+    if tool_id in _OWNER_EQUIPMENT_TOOL_IDS:
+        policy = {**policy, "list_cap": max(int(policy.get("list_cap") or 0), 100)}
     stats: dict[str, int] = {}
     projected = _project_llm_value(data, stats=stats, **policy)
+    if tool_id in _OWNER_EQUIPMENT_TOOL_IDS and isinstance(projected, dict) and isinstance(data.get("offset"), int):
+        original_items = data.get("items") if isinstance(data.get("items"), list) else []
+        projected_items = projected.get("items") if isinstance(projected.get("items"), list) else []
+        shown = len([item for item in projected_items if isinstance(item, dict) and "_projection_truncated" not in item])
+        if shown < len(original_items):
+            # The model sees fewer rows than the page holds: the continuation
+            # offset must match what was actually shown, never the full page.
+            if "returned_count" in projected and "pre_projection_returned_count" not in projected:
+                projected["pre_projection_returned_count"] = projected["returned_count"]
+            projected["count"] = shown
+            projected["returned_count"] = shown
+            projected["next_offset"] = data["offset"] + shown
+            projected["has_more"] = True
+            projected["truncated"] = True
     out = {**result, "data": projected}
     if stats:
         out["_projection"] = {**stats, "projection_truncated": True}
@@ -2835,9 +2863,24 @@ def _collect_best_equipment_items(results: list[dict[str, Any]]) -> list[dict[st
     for result in list(results or []):
         if not isinstance(result, dict) or not bool(result.get("ok")):
             continue
-        if not _normalize_text(result.get("tool_id")).startswith("itinvent."):
+        tool_id = _normalize_text(result.get("tool_id"))
+        if not (tool_id.startswith("itinvent.") or tool_id == "me.equipment"):
             continue
         data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        if tool_id in ("me.equipment", "itinvent.employee.list_equipment"):
+            # A partial page must never be substituted into a generated file
+            # as if it were the employee's complete equipment list.
+            count = data.get("count") if isinstance(data.get("count"), int) else data.get("returned_count")
+            total = data.get("total")
+            full_page = (
+                not data.get("offset")
+                and not data.get("truncated")
+                and not data.get("has_more")
+                and isinstance(total, int)
+                and count == total == len(data.get("items") or [])
+            )
+            if not full_page:
+                continue
         items = [item for item in list(data.get("items") or []) if _item_looks_like_equipment(item)]
         if len(items) > len(best):
             best = items
@@ -3309,6 +3352,8 @@ def _fp_scope_notice(data: dict) -> str:
 
 
 def _fp_render_tasks(data: dict, args: dict) -> str:
+    if data.get("reason") == "assignee_needs_clarification":
+        return ""  # Let the model ask for a choice, not report an empty search.
     items = list(data.get("items") or [])
     total = data.get("total")
     status_arg = _normalize_text((args or {}).get("status")).lower()
@@ -3399,7 +3444,7 @@ def _fp_render_my_equipment(data: dict, args: dict) -> str:
     if not items:
         return "За вами не числится оборудования."
     lines = [f"За вами числится {_fp_plural(len(items), 'единица оборудования', 'единицы оборудования', 'единиц оборудования')}: {len(items)}."]
-    lines += [f"- {line}" for line in _fp_lines(items, _fp_equipment_line)]
+    lines += [f"- {line}" for line in _fp_lines(items, _fp_equipment_line, limit=100)]
     return "\n".join(lines)
 
 

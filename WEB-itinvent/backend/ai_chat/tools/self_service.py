@@ -33,11 +33,11 @@ from backend.ai_chat.tools.context import (
     SELF_TOOL_FILES_SEARCH,
     SELF_TOOL_MAILBOX_QUOTA,
 )
+from backend.ai_chat.tools.itinvent import OwnerEquipmentPageArgs, owner_equipment_page
 from backend.ai_chat.tools.registry import ai_tool_registry
 
 logger = logging.getLogger(__name__)
 
-_MAX_EQUIPMENT = 50
 _MAX_HOSTS = 5
 
 HELPDESK_CATEGORIES = {
@@ -186,18 +186,14 @@ class _NoArgs(BaseModel):
 class MyEquipmentTool(AiTool):
     tool_id = SELF_TOOL_EQUIPMENT
     description = (
-        "List equipment registered in ITinvent to the employee who asks (only their own; no arguments). "
-        "Never use it for another employee: there is no employee selector by design. "
-        "This is the complete authoritative answer about the asking employee's equipment: once it returns, "
-        "no additional inventory searches, employee lookups or cross-checks are needed. "
-        "Use for 'что за мной числится', 'какая у меня техника', 'мой инвентарный номер'."
+        'Authoritative list for the signed-in employee only (моя техника, моё оборудование). '
+        'For all rows continue with offset=next_offset until null. Never search for the owner or infer mail intent. '
+        'Use details=true only for extra fields.'
     )
-    input_model = _NoArgs
+    input_model = OwnerEquipmentPageArgs
     stage = "checking_itinvent"
 
-    def execute(self, *, context: AiToolExecutionContext, args: BaseModel) -> AiToolResult:
-        from backend.ai_chat.tools.itinvent import _normalize_equipment_item
-
+    def execute(self, *, context: AiToolExecutionContext, args: OwnerEquipmentPageArgs) -> AiToolResult:
         identity = resolve_self_identity(context)
         if not identity.owner_resolved:
             return AiToolResult(tool_id=self.tool_id, ok=False, error=_owner_unresolved_error(identity))
@@ -205,12 +201,12 @@ class MyEquipmentTool(AiTool):
             rows = _my_equipment_rows(identity)
         except Exception as exc:
             return AiToolResult(tool_id=self.tool_id, ok=False, error=f"ITinvent недоступен: {exc}")
-        items = [_normalize_equipment_item(row, database_id=identity.database_id) for row in rows[:_MAX_EQUIPMENT]]
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             database_id=identity.database_id,
-            data={"count": len(items), "truncated": len(rows) > len(items), "items": items},
+            data=owner_equipment_page(rows, database_id=identity.database_id, offset=args.offset,
+                                      limit=args.limit, details=args.details),
         )
 
 
@@ -375,7 +371,7 @@ class HelpdeskRequestDraftTool(AiTool):
                 error="Уточните, пожалуйста, подробнее: что не работает, где и с какого момента?",
             )
         route = helpdesk_route()
-        if not route:
+        if not route or (context.user_payload.get("_shared_drafts") and not route.get("project_id")):
             return AiToolResult(
                 tool_id=self.tool_id,
                 ok=False,

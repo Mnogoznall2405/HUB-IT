@@ -633,7 +633,7 @@ class ChatGroupAdminService:
             self._service._invalidate_conversation_views_for_users(
                 conversation_id=_normalize_text(conversation_id),
                 user_ids=sorted(affected_user_ids),
-                hard_drop_unread=True,
+                hard=True,
             )
         return {"group": view, "removed": changed, "removed_user_id": normalized_target}
 

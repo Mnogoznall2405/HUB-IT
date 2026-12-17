@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -13,11 +13,12 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
+from backend.chat.chat_delivery_state import CHAT_MESSAGE_DELIVERY_STATE_EVENT
 from backend.chat.db import chat_write_session
 from backend.chat.models import ChatEventOutbox, ChatMember, ChatMessage
-from backend.chat.realtime_side_effects import publish_event_job
+from backend.chat.realtime_side_effects import build_message_created_event_jobs, publish_event_job, refresh_delivered_inbox
 from backend.chat.utils import normalize_text as _normalize_text
 from backend.chat.write_path_limits import aux_write_db_slot
 from backend.chat.write_path_metrics import note_outbox_enqueue_failed, note_outbox_repaired
@@ -95,6 +96,8 @@ class ChatEventOutboxService:
         self._last_heartbeat_at: float = 0.0
         self._last_avg_job_ms: float = 0.0
         self._poll_lock: asyncio.Lock | None = None
+        self._refresh_pending: dict[str, asyncio.Task] = {}
+        self._refresh_running: dict[str, asyncio.Task] = {}
         # Wake-up for an idle dispatcher: an enqueue in this process must not wait for the
         # (backed-off) poll interval. Set from any thread via call_soon_threadsafe.
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -528,8 +531,6 @@ class ChatEventOutboxService:
 
     def claim_delivery_state_job_for_message(self, *, message_id: str) -> ChatEventOutboxJob | None:
         """Claim a queued delivery-state job for immediate post-ACK processing."""
-        from backend.chat.chat_delivery_state import CHAT_MESSAGE_DELIVERY_STATE_EVENT
-
         normalized_message_id = _normalize_text(message_id)
         if not normalized_message_id:
             return None
@@ -567,14 +568,11 @@ class ChatEventOutboxService:
             ).scalar_one_or_none()
             return self._serialize_job(claimed) if claimed is not None else None
 
-    def process_delivery_state_job_sync(self, job: ChatEventOutboxJob) -> None:
+    def process_delivery_state_job_sync(self, job: ChatEventOutboxJob) -> list[int] | None:
         """Apply unread/sender-seen side effects idempotently (no WS publish)."""
         from datetime import datetime as _dt
 
-        from backend.chat.chat_delivery_state import (
-            CHAT_MESSAGE_DELIVERY_STATE_EVENT,
-            apply_message_delivery_state_after_commit,
-        )
+        from backend.chat.chat_delivery_state import apply_message_delivery_state_after_commit
 
         if _normalize_text(job.event_type) != CHAT_MESSAGE_DELIVERY_STATE_EVENT:
             raise ValueError(f"unsupported delivery event_type={job.event_type}")
@@ -600,7 +598,7 @@ class ChatEventOutboxService:
                 mention_all_allowed=bool(payload.get("mention_all_allowed")),
             ))
         with _aux_write_session() as session:
-            apply_message_delivery_state_after_commit(
+            stats = apply_message_delivery_state_after_commit(
                 session=session,
                 conversation_id=job.conversation_id,
                 message_id=job.message_id,
@@ -610,6 +608,8 @@ class ChatEventOutboxService:
                 seen_at=seen_at,
                 mentioned_user_ids=mentioned_user_ids,
             )
+        if stats.get("room_gone"):
+            return None
         try:
             member_ids = {
                 int(uid)
@@ -629,18 +629,69 @@ class ChatEventOutboxService:
                 job.conversation_id,
                 exc_info=True,
             )
+        return mentioned_user_ids
 
-    async def process_job(self, job: ChatEventOutboxJob) -> str:
+    async def _enqueue_notifications(self, job: ChatEventOutboxJob, mentions: list[int]) -> None:
+        from backend.chat.service import chat_service
+
+        members = await asyncio.to_thread(
+            chat_service._notification_orchestrator.enqueue_delivery_push,
+            conversation_id=job.conversation_id, message_id=job.message_id,
+            sender_user_id=job.target_user_id, member_user_ids=list(job.payload.get("member_user_ids") or []),
+            mentioned_user_ids=mentions,
+        )
+        if members and job.payload.get("scheduled"):
+            jobs = await build_message_created_event_jobs(
+                conversation_id=job.conversation_id, message_id=job.message_id,
+                member_user_ids=members, include_metadata=False,
+            )
+            await asyncio.to_thread(self.enqueue_events, [asdict(item) for item in jobs])
+
+    async def _refresh_after_commit(self, job: ChatEventOutboxJob) -> None:
+        # Only join a snapshot whose reads have not started. Writes committed during
+        # publication share the next snapshot, never cancel one still being relayed.
+        room = job.conversation_id
+
+        async def refresh() -> None:
+            try:
+                previous = self._refresh_running.get(room)
+                if previous is not None:
+                    await asyncio.wait([previous])
+                self._refresh_running[room] = self._refresh_pending.pop(room)
+                await refresh_delivered_inbox(room, job.message_id)
+            finally:
+                if self._refresh_running.get(room) is asyncio.current_task():
+                    self._refresh_running.pop(room)
+                if self._refresh_pending.get(room) is asyncio.current_task():
+                    self._refresh_pending.pop(room)
+
+        task = self._refresh_pending.get(room)
+        if task is None:
+            task = self._refresh_pending[room] = asyncio.create_task(refresh())
+        await asyncio.shield(task)
+
+    async def process_job(self, job: ChatEventOutboxJob, *, delivery_slots: asyncio.Semaphore | None = None) -> str:
         started_at = time.perf_counter()
         outcome = EVENT_OUTBOX_STATUS_FAILED
         note: str | None = None
         try:
-            from backend.chat.chat_delivery_state import CHAT_MESSAGE_DELIVERY_STATE_EVENT
-
             if _normalize_text(job.event_type) == CHAT_MESSAGE_DELIVERY_STATE_EVENT:
-                await asyncio.to_thread(self.process_delivery_state_job_sync, job)
+                async with delivery_slots or nullcontext():
+                    mentions = await asyncio.to_thread(self.process_delivery_state_job_sync, job)
+                if mentions is None:
+                    pass  # deleted room: acknowledge stale job without notifications
+                elif job.payload.get("enqueue_push"):
+                    # Finish both independent effects before retrying either one.
+                    results = await asyncio.gather(
+                        self._refresh_after_commit(job), self._enqueue_notifications(job, mentions),
+                        return_exceptions=True,
+                    )
+                    for result in results:
+                        if isinstance(result, BaseException):
+                            raise result
+                else:
+                    await self._refresh_after_commit(job)
             elif _normalize_text(job.event_type) == "chat.message.metadata.refresh":
-                from dataclasses import asdict
                 from backend.chat.realtime_side_effects import build_message_metadata_event_jobs
 
                 metadata_jobs = await build_message_metadata_event_jobs(
@@ -656,7 +707,9 @@ class ChatEventOutboxService:
                         "conversation_id": job.conversation_id,
                         "payload": job.payload,
                         "message_id": job.message_id,
-                    }
+                    },
+                    wait_for_relay=True,
+                    retry=job.attempt_count > 1,
                 )
             # mark_* uses sync SQLAlchemy — never run on the asyncio event loop.
             applied = await asyncio.to_thread(self.mark_delivered, job_id=job.id, attempt_count=job.attempt_count)

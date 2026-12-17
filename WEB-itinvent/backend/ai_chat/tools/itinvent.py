@@ -10,7 +10,7 @@ from typing import Any, Literal, Optional
 
 logger = logging.getLogger(__name__)
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
@@ -652,12 +652,49 @@ class EmployeeSearchArgs(_LimitMixin):
         return _normalize_text(value)
 
 
+class OwnerEquipmentPageArgs(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    limit: int = Field(default=100, ge=1, le=MAX_RESULT_LIMIT)
+    offset: int = Field(default=0, ge=0)
+    details: bool = Field(default=False, description='Include extended fields on a smaller page if needed.')
+
+
+def owner_equipment_page(rows, *, database_id, offset, limit, details):
+    rows = [r for r in rows or [] if isinstance(r, dict)]
+    items = [_normalize_equipment_item(r, database_id=database_id) for r in rows[offset:offset + limit]]
+    end = offset + len(items)
+    return {
+        **_result_metadata(returned_count=len(items), total=len(rows), limit=limit),
+        'truncated': end < len(rows),
+        'offset': offset,
+        'has_more': end < len(rows),
+        'next_offset': end if end < len(rows) else None,
+        'details': details,
+        'items': items,
+    }
+
+
+def compact_equipment_page(data):
+    if data.get('details') or 'comparison_1c' in data or not isinstance(data.get('items'), list):
+        return data
+    keys = ('inv_no', 'type_name', 'model_name', 'serial_no', 'qty', 'status', 'location')
+    items = []
+    for row in data['items']:
+        item = {k: row[k] for k in keys if row.get(k) is not None}
+        if not item.get('model_name') and row.get('name'):
+            item['name'] = row['name']
+        items.append(item)
+    return {**data, 'items': items}
+
+
 class EmployeeListEquipmentArgs(_LimitMixin):
     owner_no: int = Field(..., ge=1)
     compare_1c: bool = Field(default=False, description=(
         "For an explicit ITinvent vs connected 1C warehouse comparison, include the existing portal "
         "employee comparison/highlight summary. Resolve OWNER_NO with employee.search first."
     ))
+    offset: int = Field(default=0, ge=0)
+    details: bool = Field(default=False, description='Include extended fields on a smaller page if needed.')
 
 
 class ConsumablesSearchArgs(_LimitMixin):
@@ -1208,7 +1245,8 @@ class EmployeeListEquipmentTool(AiTool):
         "List equipment assigned to an employee by OWNER_NO in the selected ITinvent database. "
         "For 'сравни технику сотрудника в ITinvent и 1С / покажи расхождения', set compare_1c=true: "
         "returns the same comparison summary used by portal highlighting (nomenclature code and quantity, "
-        "not proof of a serial-number match). Ambiguous employees must be clarified first."
+        "not proof of a serial-number match). Ambiguous employees must be clarified first. "
+        "For all rows continue with offset=next_offset until it is null."
     )
     input_model = EmployeeListEquipmentArgs
     stage = "searching_equipment"
@@ -1217,13 +1255,7 @@ class EmployeeListEquipmentTool(AiTool):
         database_id = _resolve_tool_database_id(context, args)
         if not database_id:
             return _database_error(self.tool_id, getattr(args, "database_id", None))
-        rows = queries.get_equipment_by_owner(args.owner_no, database_id)
-        total = len(rows or [])
-        items = [
-            _normalize_equipment_item(row, database_id=database_id)
-            for row in _cap_rows(rows, args.limit)
-            if isinstance(row, dict)
-        ]
+        rows = queries.get_equipment_by_owner(args.owner_no, database_id) or []
         comparison = None
         if args.compare_1c:
             comparison = self._comparison(context=context, owner_no=args.owner_no, database_id=database_id,
@@ -1234,8 +1266,8 @@ class EmployeeListEquipmentTool(AiTool):
             database_id=database_id,
             data={
                 "owner_no": args.owner_no,
-                **_result_metadata(returned_count=len(items), total=total, limit=args.limit),
-                "items": items,
+                **owner_equipment_page(rows, database_id=database_id, offset=args.offset,
+                                       limit=args.limit, details=args.details),
                 **({"comparison_1c": comparison} if args.compare_1c else {}),
             },
             sources=[_build_source(database_id)] + (

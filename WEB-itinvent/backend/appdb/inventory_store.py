@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 from datetime import datetime, timezone
@@ -20,7 +21,11 @@ from backend.appdb.models import (
     AppInventoryOutlookFile,
     AppInventorySoftwareItem,
     AppInventoryUserProfile,
+    AppJsonDocument,
 )
+from backend.services import inventory_identity
+
+logger = logging.getLogger(__name__)
 
 
 def _utcnow() -> datetime:
@@ -38,6 +43,24 @@ def _payload_host_key(payload: dict[str, Any]) -> str:
     return str(payload.get("hostname") or "").strip().lower()
 
 
+def _check_identity_owner(session: Session, uid: str, key: str, *, register: bool) -> bool:
+    name = f"inventory-identity-{uid}.json"
+    doc = session.get(AppJsonDocument, name, with_for_update=register)
+    if doc is None:
+        if not register:
+            return False
+        session.add(AppJsonDocument(file_name=name, kind="dict", payload_json=json.dumps({"mac": key}), updated_at=_utcnow()))
+        session.flush()
+        return True
+    try:
+        matches = json.loads(doc.payload_json) == {"mac": key}
+    except (ValueError, TypeError):
+        matches = False
+    if not matches:
+        raise inventory_identity.IdentityConflict("Inventory identity conflict")
+    return True
+
+
 def _normalize_text(value: Any) -> str:
     return str(value or "").replace("\x00", "").strip()
 
@@ -47,6 +70,22 @@ def _to_int(value: Any, default: int = 0) -> int:
         return int(value)
     except Exception:
         return default
+
+
+def _merge_resource_history(previous: Any, incoming: Any, timestamp: int) -> list[dict[str, Any]]:
+    by_hour: dict[int, dict[str, Any]] = {}
+    for rows in (previous, incoming):
+        if not isinstance(rows, list):
+            continue
+        for point in rows:
+            if not isinstance(point, dict) or type(point.get("at")) is not int:
+                continue
+            if not timestamp - 8 * 24 * 3600 < point["at"] <= timestamp:
+                continue
+            hour = point["at"] // 3600
+            if hour not in by_hour or point["at"] > by_hour[hour]["at"]:
+                by_hour[hour] = point
+    return [by_hour[hour] for hour in sorted(by_hour)][-192:]
 
 
 def _first_value(raw: dict[str, Any], *keys: str) -> Any:
@@ -436,6 +475,28 @@ class AppInventoryStore:
                     if key in rows_by_key
                 ]
             return [self._payload_from_values(**dict(zip(_HOST_PAYLOAD_KEYS, row))) for row in rows]
+
+    def portable_matches(self, hosts: list[dict[str, Any]], needle: str) -> list[dict[str, Any]]:
+        visible = {host['mac_address']: host for host in hosts}
+        items = []
+        with app_session(self._database_url) as session:
+            for keys in _chunks(sorted(visible)):
+                rows = session.execute(select(AppInventoryHost.mac_address, AppInventoryHost.payload_json).where(
+                    AppInventoryHost.mac_address.in_(keys), AppInventoryHost.hidden_at.is_(None),
+                    AppInventoryHost.payload_json.contains('"portable":'),
+                ))
+                for key, raw in rows:
+                    payload = self._decode_json(raw, {})
+                    software = payload.get('software_inventory') if isinstance(payload, dict) else None
+                    portable = software.get('portable') if isinstance(software, dict) else None
+                    programs = portable.get('items') if isinstance(portable, dict) else None
+                    host = visible[key]
+                    for item in programs if isinstance(programs, list) else ():
+                        if not isinstance(item, dict) or needle not in _normalize_text(item.get('display_name')).lower():
+                            continue
+                        items.append({**item, 'scope': 'portable', 'mac_address': key, 'hostname': host.get('hostname'),
+                                      'user_login': host.get('user_login'), 'collected_at': software.get('collected_at')})
+        return items
 
     def software_projection(
         self,
@@ -1270,7 +1331,19 @@ class AppInventoryStore:
             row.ip_address = _normalize_text(context.get("ip_address")) or None
             row.updated_at = now
 
-    def upsert_host(self, payload: dict[str, Any], change_events: list[dict[str, Any]] | None = None) -> bool:
+    def check_identity(self, payload: dict[str, Any]) -> None:
+        host_key = _payload_host_key(payload)
+        with app_session(self._database_url) as session:
+            row = session.get(AppInventoryHost, host_key)
+            previous = self._row_payload(row) if row is not None else {}
+            claim = inventory_identity.validate(previous, payload)
+            if claim:
+                exists = _check_identity_owner(session, claim["id"], host_key, register=False)
+                if previous.get("inventory_identity") and not exists:
+                    raise inventory_identity.IdentityConflict("Inventory identity conflict")
+
+    def upsert_host(self, payload: dict[str, Any], change_events: list[dict[str, Any]] | None = None, *,
+                    identity_report: dict[str, Any] | None = None) -> bool:
         """Store an already merged snapshot and its change events in one transaction."""
         host_key = _payload_host_key(payload)
         if not host_key:
@@ -1279,7 +1352,7 @@ class AppInventoryStore:
         now = _utcnow()
         with app_session(self._database_url) as session:
             row = session.get(AppInventoryHost, host_key, with_for_update=True)
-            return self._upsert_host_locked(session, row, host_key, stored_payload, change_events, now)
+            return self._upsert_host_locked(session, row, host_key, stored_payload, change_events, now, identity_report)
 
     def upsert_host_merged(
         self,
@@ -1319,6 +1392,7 @@ class AppInventoryStore:
                         dict(stored_payload),
                         change_events,
                         now,
+                        identity_report=incoming_payload,
                     )
             except IntegrityError:
                 if attempt == 2:
@@ -1333,18 +1407,72 @@ class AppInventoryStore:
         stored_payload: dict[str, Any],
         change_events: list[dict[str, Any]] | None,
         now: datetime,
+        identity_report: dict[str, Any] | None = None,
     ) -> bool:
         incoming_timestamp = _to_int(stored_payload.get("timestamp"), 0)
         if stored_payload.get("last_seen_at") in (None, "") and incoming_timestamp > 0:
             stored_payload["last_seen_at"] = incoming_timestamp
-        if row is None:
-            row = AppInventoryHost(mac_address=host_key)
-            session.add(row)
-        else:
-            persisted_payload = self._row_payload(row)
+        persisted_payload = self._row_payload(row) if row is not None else {}
+        if row is not None:
             persisted_timestamp = _to_int(persisted_payload.get("timestamp"), 0)
             if persisted_timestamp > 0 and incoming_timestamp > 0 and incoming_timestamp < persisted_timestamp:
                 return False
+            if persisted_payload.get("inventory_identity") and incoming_timestamp > 0 and incoming_timestamp < _to_int(row.last_seen_at, 0):
+                return False
+        claim = inventory_identity.validate(persisted_payload, identity_report if identity_report is not None else stored_payload)
+        stored_payload.pop("inventory_identity", None)
+        if claim is not None:
+            if persisted_payload.get("inventory_identity") and not _check_identity_owner(session, claim["id"], host_key, register=False):
+                raise inventory_identity.IdentityConflict("Inventory identity conflict")
+            _check_identity_owner(session, claim["id"], host_key, register=True)
+            stored_payload["inventory_identity"] = claim
+        if stored_payload.get("report_type") == "heartbeat":
+            for field in ("hardware_passport", "last_full_snapshot_at", "software_inventory"):
+                if field in persisted_payload:
+                    stored_payload[field] = persisted_payload[field]
+                else:
+                    stored_payload.pop(field, None)
+        if row is None:
+            row = AppInventoryHost(mac_address=host_key)
+            session.add(row)
+            stored_payload.pop("last_inventory_refresh_id", None)
+            runtime = stored_payload.get("agent_runtime")
+            if isinstance(runtime, dict):
+                stored_payload["agent_runtime"] = {key: value for key, value in runtime.items() if key != "inventory_refresh_id"}
+        else:
+            new_runtime = stored_payload.get("agent_runtime")
+            persisted_timestamp = _to_int(persisted_payload.get("timestamp"), 0)
+            if persisted_timestamp > 0 and incoming_timestamp > 0 and incoming_timestamp < persisted_timestamp:
+                return False
+
+            completed_id = stored_payload.get("last_inventory_refresh_id")
+            runtime_id = new_runtime.get("inventory_refresh_id") if isinstance(new_runtime, dict) else None
+            proposed = stored_payload.get("report_type") == "full_snapshot" and completed_id and completed_id == runtime_id
+            if proposed:
+                from backend.services.inventory_refresh import _pending_token
+
+                try:
+                    with session.begin_nested():
+                        control = session.get(AppJsonDocument, f"inventory-control-{host_key}.json", with_for_update=True)
+                        state = json.loads(control.payload_json) if control is not None else {}
+                        pending = _pending_token(state.get("refresh"), stored_payload.get("hostname"), int(time.time()))
+                except Exception as exc:
+                    logger.warning("Inventory refresh validation unavailable: %s", type(exc).__name__)
+                    pending = None
+                proposed = pending == completed_id
+                if not proposed:
+                    stored_payload["agent_runtime"] = {
+                        key: value for key, value in new_runtime.items() if key != "inventory_refresh_id"
+                    }
+            if not proposed:
+                if "last_inventory_refresh_id" in persisted_payload:
+                    stored_payload["last_inventory_refresh_id"] = persisted_payload["last_inventory_refresh_id"]
+                else:
+                    stored_payload.pop("last_inventory_refresh_id", None)
+            if "resource_history" in persisted_payload or "resource_history" in stored_payload:
+                stored_payload["resource_history"] = _merge_resource_history(
+                    persisted_payload.get("resource_history"), stored_payload.get("resource_history"), incoming_timestamp
+                )
 
             persisted_last_seen_at = _to_int(row.last_seen_at, 0)
             incoming_last_seen_at = _to_int(stored_payload.get("last_seen_at"), 0)
@@ -1430,11 +1558,21 @@ class AppInventoryStore:
         if not host_key:
             return None
         with app_session(self._database_url) as session:
-            row = session.get(AppInventoryHost, host_key)
+            row = session.get(AppInventoryHost, host_key, with_for_update=True)
             if row is None:
                 return None
             hostname = _normalize_text(row.hostname).lower()
             payload = self._row_payload(row)
+            identity = payload.get("inventory_identity")
+            if isinstance(identity, dict) and isinstance(identity.get("id"), str):
+                owner = session.get(AppJsonDocument, f"inventory-identity-{identity['id']}.json", with_for_update=True)
+                if owner is not None:
+                    try:
+                        matches = json.loads(owner.payload_json) == {"mac": host_key}
+                    except (ValueError, TypeError):
+                        matches = False
+                    if matches:
+                        session.delete(owner)
             session.execute(
                 delete(AppInventoryUserProfile).where(AppInventoryUserProfile.mac_address == host_key)
             )
@@ -1465,6 +1603,7 @@ class AppInventoryStore:
         user_login: str | None = None,
         user_full_name: str | None = None,
         ip_primary: str | None = None,
+        identity_report: dict[str, Any] | None = None,
     ) -> bool:
         host_key = _normalize_mac(mac_address)
         if not host_key:
@@ -1473,6 +1612,23 @@ class AppInventoryStore:
         with app_session(self._database_url) as session:
             row = session.get(AppInventoryHost, host_key, with_for_update=True)
             if row is None:
+                return False
+            previous = self._row_payload(row)
+            if (previous.get("inventory_identity") and identity_report is not None
+                and _to_int(identity_report.get("timestamp"), 0) < _to_int(row.last_seen_at, 0)):
+                return False
+            if identity_report is not None:
+                claim = inventory_identity.validate(previous, identity_report)
+                if claim is not None:
+                    if not _check_identity_owner(session, claim["id"], host_key, register=False):
+                        raise inventory_identity.IdentityConflict("Inventory identity conflict")
+                    old_runtime = previous.get("agent_runtime") if isinstance(previous.get("agent_runtime"), dict) else {}
+                    new_runtime = identity_report.get("agent_runtime") if isinstance(identity_report.get("agent_runtime"), dict) else {}
+                    if (claim != previous.get("inventory_identity")
+                        or _normalize_text(previous.get("hostname")) != _normalize_text(identity_report.get("hostname"))
+                        or old_runtime.get("observed_mac_address") != new_runtime.get("observed_mac_address")):
+                        return False
+            elif previous.get("inventory_identity"):
                 return False
             incoming_last_seen_at = int(last_seen_at)
             persisted_last_seen_at = _to_int(row.last_seen_at, 0)

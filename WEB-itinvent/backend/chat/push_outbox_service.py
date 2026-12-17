@@ -14,6 +14,7 @@ from backend.chat.db import chat_session
 from backend.chat.models import (
     ChatConversation,
     ChatConversationUserState,
+    ChatMember,
     ChatMessage,
     ChatPushOutbox,
     conversation_state_is_muted,
@@ -229,7 +230,30 @@ class ChatPushOutboxService:
             bind = session.get_bind()
             dialect_name = str(getattr(getattr(bind, "dialect", None), "name", "") or "").lower()
             if dialect_name == "postgresql":
-                query = query.with_for_update(skip_locked=True)
+                # Lock just the due slice, then transfer ownership in the same statement.
+                due = (
+                    query.with_only_columns(ChatPushOutbox.id, ChatPushOutbox.attempt_count)
+                    .with_for_update(skip_locked=True)
+                    .cte("due")
+                )
+                claim = (
+                    update(ChatPushOutbox)
+                    .where(
+                        ChatPushOutbox.id == due.c.id,
+                        ChatPushOutbox.status == OUTBOX_STATUS_QUEUED,
+                        ChatPushOutbox.attempt_count == due.c.attempt_count,
+                    )
+                    .values(
+                        status=OUTBOX_STATUS_PROCESSING,
+                        attempt_count=ChatPushOutbox.attempt_count + 1,
+                        updated_at=now,
+                    )
+                    .returning(ChatPushOutbox)
+                    .execution_options(synchronize_session=False, populate_existing=True)
+                )
+                # UPDATE RETURNING does not promise the selection order.
+                claimed = [self._serialize_job(job) for job in session.scalars(claim)]
+                return sorted(claimed, key=lambda job: (job.next_attempt_at, job.id))
             jobs = list(session.execute(query).scalars())
             claimed_jobs = []
             for job in jobs:
@@ -318,48 +342,49 @@ class ChatPushOutboxService:
         )
 
     def _push_suppression_reason(self, job: ChatPushOutboxJob) -> str | None:
-        """Return a reason string if push should be suppressed (already read / muted / archived)."""
+        """Recheck access at dispatch time; lookup failures go through bounded retries."""
         message_id = _normalize_text(job.message_id)
         conversation_id = _normalize_text(job.conversation_id)
         recipient_user_id = int(job.recipient_user_id or 0)
         if not message_id or not conversation_id or recipient_user_id <= 0:
-            return None
-        try:
-            with chat_session() as session:
-                message = session.get(ChatMessage, message_id)
-                if message is None or _normalize_text(message.conversation_id) != conversation_id:
-                    return None
-                conversation = session.get(ChatConversation, conversation_id)
-                preference_channel = chat_notification_channel(
-                    getattr(conversation, "kind", None)
+            return "invalid_target"
+        with chat_session() as session:
+            row = session.execute(
+                select(ChatMessage.conversation_seq, ChatConversation.kind, ChatConversationUserState, ChatMessage.client_message_id)
+                .join_from(ChatMessage, ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
+                .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
+                .outerjoin(ChatConversationUserState, (
+                    (ChatConversationUserState.conversation_id == ChatMember.conversation_id)
+                    & (ChatConversationUserState.user_id == ChatMember.user_id)
+                ))
+                .where(
+                    # A claimed job can be recovered while it waits for a worker slot.
+                    # Check the attempt in the same read, before calling the sender.
+                    select(ChatPushOutbox.id).where(
+                        ChatPushOutbox.id == job.id,
+                        ChatPushOutbox.status == OUTBOX_STATUS_PROCESSING,
+                        ChatPushOutbox.attempt_count == job.attempt_count,
+                    ).exists(),
+                    ChatMessage.id == message_id, ChatMessage.conversation_id == conversation_id,
+                    ChatMessage.is_deleted.is_(False), ChatConversation.is_archived.is_(False),
+                    ChatMember.user_id == recipient_user_id, ChatMember.left_at.is_(None),
                 )
-                try:
-                    if not notification_preferences_service.is_enabled(
-                        user_id=recipient_user_id,
-                        channel=preference_channel,
-                    ):
-                        return f"{preference_channel}_notifications_disabled"
-                except Exception:
-                    pass
-                message_seq = int(getattr(message, "conversation_seq", 0) or 0)
-                state = session.execute(
-                    select(ChatConversationUserState).where(
-                        ChatConversationUserState.conversation_id == conversation_id,
-                        ChatConversationUserState.user_id == recipient_user_id,
-                    )
-                ).scalar_one_or_none()
-                if state is None:
-                    return None
-                is_mention = bool(getattr(job, "is_mention", False))
-                if conversation_state_is_muted(state) and not is_mention:
+            ).one_or_none()
+            if row is None:
+                return "message_unavailable"
+            message_seq, kind, state, client_message_id = row
+            if kind == "ai" and (client_message_id or "").startswith("mcp-act:"):
+                return "assistant_action_card"
+            if not job.is_mention:
+                if conversation_state_is_muted(state):
                     return "muted"
-                if bool(getattr(state, "is_archived", False)) and not is_mention:
+                if state is not None and state.is_archived:
                     return "archived"
-                last_read_seq = int(getattr(state, "last_read_seq", 0) or 0)
-                if message_seq > 0 and last_read_seq >= message_seq:
-                    return "already_read"
-        except Exception:
-            return None
+            if message_seq > 0 and state is not None and int(state.last_read_seq or 0) >= message_seq:
+                return "already_read"
+        channel = chat_notification_channel(kind)
+        if not notification_preferences_service.is_enabled(user_id=recipient_user_id, channel=channel):
+            return f"{channel}_notifications_disabled"
         return None
 
     def process_job(self, job: ChatPushOutboxJob) -> str:
@@ -495,6 +520,7 @@ class ChatPushOutboxService:
                 "sent": 0,
                 "no_subscriptions": 0,
                 "requeued": 0,
+                "suppressed": 0,
                 "superseded": 0,
                 "failed": 0,
                 "recovered": 0,
@@ -505,7 +531,7 @@ class ChatPushOutboxService:
         if not chat_push_service.enabled:
             await self._emit_heartbeat_if_due()
             logger.info(
-                "chat.push_outbox.poll claimed=0 sent=0 no_subscriptions=0 requeued=0 failed=0 recovered=%s duration_ms=%.1f push_enabled=0",
+                "chat.push_outbox.poll claimed=0 sent=0 no_subscriptions=0 requeued=0 failed=0 recovered=%s duration_ms=%.1f push_enabled=0 suppressed=0",
                 int(recovered),
                 (time.perf_counter() - started_at) * 1000.0,
             )
@@ -514,6 +540,7 @@ class ChatPushOutboxService:
                 "sent": 0,
                 "no_subscriptions": 0,
                 "requeued": 0,
+                "suppressed": 0,
                 "superseded": 0,
                 "failed": 0,
                 "recovered": int(recovered),
@@ -525,6 +552,7 @@ class ChatPushOutboxService:
             "sent": 0,
             "no_subscriptions": 0,
             "requeued": 0,
+            "suppressed": 0,
             "superseded": 0,
             "failed": 0,
             "recovered": int(recovered),
@@ -543,7 +571,9 @@ class ChatPushOutboxService:
                     result["failed"] += 1
                 elif outcome == OUTCOME_SUPERSEDED:
                     result["superseded"] += 1
-                else:
+                elif outcome == OUTBOX_STATUS_SUPPRESSED:
+                    result["suppressed"] += 1
+                elif outcome == OUTBOX_STATUS_QUEUED:
                     result["requeued"] += 1
         await self._emit_heartbeat_if_due()
         # An idle poll runs every ~2 s: at INFO it grew the worker log to >100 MB. Polls that did
@@ -551,7 +581,7 @@ class ChatPushOutboxService:
         idle = not (result["claimed"] or result["recovered"])
         logger.log(
             logging.DEBUG if idle else logging.INFO,
-            "chat.push_outbox.poll claimed=%s sent=%s no_subscriptions=%s requeued=%s failed=%s recovered=%s superseded=%s duration_ms=%.1f push_enabled=%s",
+            "chat.push_outbox.poll claimed=%s sent=%s no_subscriptions=%s requeued=%s failed=%s recovered=%s superseded=%s duration_ms=%.1f push_enabled=%s suppressed=%s",
             result["claimed"],
             result["sent"],
             result["no_subscriptions"],
@@ -561,6 +591,7 @@ class ChatPushOutboxService:
             result["superseded"],
             (time.perf_counter() - started_at) * 1000.0,
             int(bool(chat_push_service.enabled)),
+            result["suppressed"],
         )
         return result
 

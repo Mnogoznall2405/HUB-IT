@@ -143,7 +143,7 @@ module.exports = {
         // Models live outside the ollama dist dir so a tools/ollama update
         // doesn't touch ~30 GB of weights. Resolved real path (not the
         // Image_scan junction): ollama's manifest walk trips on it.
-        OLLAMA_MODELS: 'C:\\Project\\HUB-IT-main\\models\\ollama',
+        OLLAMA_MODELS: 'C:\\Project\\Image_scan\\models\\ollama',
       },
     },
     {

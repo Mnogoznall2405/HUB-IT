@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 import shutil
@@ -28,6 +29,7 @@ AUDIO_CODEC = "aac"
 
 # Only compress videos larger than this threshold
 VIDEO_COMPRESS_THRESHOLD_BYTES = 5 * 1024 * 1024  # 5 MB
+PLAYBACK_MIN_BYTES = 5 * 1024 * 1024  # 5 MB
 
 
 def _find_ffmpeg() -> Optional[str]:
@@ -42,6 +44,19 @@ def _find_ffmpeg() -> Optional[str]:
     return None
 
 
+def _bundled_tool(name: str) -> str | None:
+    """Resolve a trusted ffmpeg tool bundled with this repository."""
+    normalized = str(name or "").strip().lower()
+    if normalized not in {"ffmpeg", "ffprobe"}:
+        return None
+    path = Path(__file__).resolve().parents[3] / "voice_video" / "ffmpeg" / "bin" / f"{normalized}.exe"
+    return str(path) if path.is_file() else None
+
+
+def playback_height() -> int | None:
+    return {"720": 720, "1080": 1080}.get(os.getenv("CHAT_VIDEO_PLAYBACK_HEIGHT", "").strip())
+
+
 def _find_ffprobe() -> Optional[str]:
     """Find ffprobe binary path."""
     path = shutil.which(FFPROBE_BIN)
@@ -50,12 +65,10 @@ def _find_ffprobe() -> Optional[str]:
     fallback = Path(r"C:\tools\ffmpeg\bin\ffprobe.exe")
     if fallback.exists():
         return str(fallback)
-    return None
+    return _bundled_tool("ffprobe")
 
 
-def probe_video_info(source_path: Path) -> dict:
-    """Get video dimensions and duration via ffprobe."""
-    ffprobe = _find_ffprobe()
+def _probe_video_info_with_tool(source_path: Path, ffprobe: str | None) -> dict:
     if not ffprobe:
         return {}
     try:
@@ -95,6 +108,11 @@ def probe_video_info(source_path: Path) -> dict:
     except Exception as exc:
         logger.warning("ffprobe failed: %s", exc)
         return {}
+
+
+def probe_video_info(source_path: Path) -> dict:
+    """Get video dimensions and duration via ffprobe."""
+    return _probe_video_info_with_tool(source_path, _find_ffprobe())
 
 
 def compress_video(source_path: Path, output_path: Path) -> Optional[Path]:
@@ -198,17 +216,94 @@ def compress_video(source_path: Path, output_path: Path) -> Optional[Path]:
         return None
 
 
+def encode_playback(source_path: Path, target_path: Path, height: int) -> bool:
+    """Encode one optional lower-resolution playback copy without touching the original."""
+    if int(height or 0) not in {720, 1080}:
+        return False
+    ffmpeg = _bundled_tool("ffmpeg")
+    ffprobe = _bundled_tool("ffprobe")
+    if not ffmpeg or not ffprobe:
+        return False
+    source = Path(source_path)
+    target = Path(target_path)
+    try:
+        if target.exists() or not source.is_file():
+            return False
+        source_size = source.stat().st_size
+    except OSError:
+        return False
+    if source_size < PLAYBACK_MIN_BYTES:
+        return False
+
+    from backend.chat.media_storage import publish_staged_media, staged_media_path
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stage = staged_media_path(target).with_suffix(".mp4")
+    bitrate = "2000k" if int(height) == 720 else "4000k"
+    max_width = int(height) * 16 // 9
+    cmd = [
+        ffmpeg,
+        "-nostdin",
+        "-loglevel", "error",
+        "-n",
+        "-threads", "2",
+        "-protocol_whitelist", "file",
+        "-i", str(source),
+        "-map", "0:v:0",
+        "-map", "0:a:0?",
+        "-map_metadata", "-1",
+        "-map_chapters", "-1",
+        "-vf", f"scale=w='min({max_width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+        "-c:v", "libopenh264",
+        "-b:v", bitrate,
+        "-threads", "2",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-movflags", "+faststart",
+        str(stage),
+    ]
+    try:
+        result = subprocess.run(
+            cmd,
+            timeout=300,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **_SUBPROCESS_KWARGS,
+        )
+        if result.returncode != 0 or not stage.is_file():
+            return False
+        stage_size = stage.stat().st_size
+        if stage_size <= 0 or stage_size >= source_size:
+            return False
+        info = _probe_video_info_with_tool(stage, ffprobe)
+        if int(info.get("width") or 0) <= 0 or int(info.get("height") or 0) <= 0 or float(info.get("duration") or 0) <= 0:
+            return False
+        publish_staged_media(stage, target)
+        return True
+    finally:
+        try:
+            stage.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def extract_poster_frame(source_path: Path, output_path: Path) -> Optional[Path]:
     """Extract first frame of video as JPEG using ffmpeg."""
-    ffmpeg = _find_ffmpeg()
+    ffmpeg = _find_ffmpeg() or _bundled_tool("ffmpeg")
     if not ffmpeg:
         return None
 
     try:
         cmd = [
             ffmpeg,
+            "-nostdin",
+            "-loglevel", "error",
             "-y",
+            "-threads", "2",
             "-i", str(source_path),
+            "-vf", "scale=w='min(720,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease",
+            "-threads", "2",
             "-vframes", "1",
             "-q:v", "3",  # JPEG quality (2-5 is good)
             "-f", "image2",

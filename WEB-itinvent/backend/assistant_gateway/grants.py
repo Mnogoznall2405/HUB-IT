@@ -37,6 +37,12 @@ class AssistantGrantClaims:
     jti: str
     issued_at: int
     expires_at: int
+    shared_read_only: bool = False
+    shared_drafts: bool = False
+
+    @property
+    def is_shared(self) -> bool:
+        return self.shared_read_only or self.shared_drafts
 
 
 def grant_ttl_seconds(environ: Mapping[str, str] | None = None) -> int:
@@ -130,10 +136,35 @@ def issue_assistant_grant(
         "iat": issued_at,
         "exp": expires_at,
     }
+    return _encode_grant(claims), datetime.fromtimestamp(expires_at, tz=timezone.utc)
+
+
+def _encode_grant(claims: dict[str, object]) -> str:
     payload = _b64url_encode(json.dumps(claims, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{GRANT_PREFIX}.{payload}"
-    token = f"{signing_input}.{_signature(signing_input)}"
-    return token, datetime.fromtimestamp(expires_at, tz=timezone.utc)
+    return f"{signing_input}.{_signature(signing_input)}"
+
+
+def _shared_scoped_grant(claims: AssistantGrantClaims, *, version: int, scope: str) -> str:
+    # Retain parent expiry and revocation identity in every scoped derivative.
+    return _encode_grant({
+        "v": version, "scope": scope, "sub": claims.user_id, "sid": claims.session_id,
+        "sg": claims.session_generation, "bid": claims.binding_id, "jti": claims.jti,
+        "iat": claims.issued_at, "exp": claims.expires_at,
+    })
+
+
+def shared_read_grant(claims: AssistantGrantClaims) -> str:
+    # Older gateways reject v2.
+    return _shared_scoped_grant(claims, version=2, scope="shared-read")
+
+
+def shared_draft_grant(claims: AssistantGrantClaims) -> str:
+    # The draft scope is a strictly separate opt-in credential: a read-only token must
+    # never be converted into a draft token, only a native v1 grant may be scoped down.
+    if claims.shared_read_only or claims.shared_drafts:
+        raise AssistantGrantError("shared grants cannot be re-scoped")
+    return _shared_scoped_grant(claims, version=3, scope="shared-drafts")
 
 
 def _valid_opaque(value: object, *, maximum: int) -> bool:
@@ -161,7 +192,18 @@ def verify_assistant_grant(token: object, *, now: datetime | None = None) -> Ass
         raise AssistantGrantError("invalid grant claims") from exc
     if not isinstance(claims, dict):
         raise AssistantGrantError("invalid grant claims")
-    if claims.get("v") != 1:
+    version = claims.get("v")
+    shared_read_only = version == 2 and claims.get("scope") == "shared-read"
+    shared_drafts = version == 3 and claims.get("scope") == "shared-drafts"
+    version_valid = (
+        type(version) is int
+        and (
+            (version == 1 and "scope" not in claims)
+            or shared_read_only
+            or shared_drafts
+        )
+    )
+    if not version_valid:
         raise AssistantGrantError("unsupported grant version")
     subject = claims.get("sub")
     if isinstance(subject, bool) or not isinstance(subject, int) or subject <= 0:
@@ -207,4 +249,6 @@ def verify_assistant_grant(token: object, *, now: datetime | None = None) -> Ass
         jti=str(jti),
         issued_at=iat,
         expires_at=exp,
+        shared_read_only=shared_read_only,
+        shared_drafts=shared_drafts,
     )
