@@ -72,6 +72,39 @@ PDF creation supports bounded Cyrillic text and tables with embedded SIL OFL Not
 
 `convert_document` is deliberately limited and reports loss. It does not claim high-fidelity DOCX/XLSX/PPTX → PDF rendering: pure managed open-source components cannot reproduce Microsoft Office layout faithfully without Office, LibreOffice or a commercial renderer.
 
+### Grouped totals (`conversion: "xlsx-analyze"`)
+
+Call `convert_document` with `path`, `outputPath` and `analysis: {groupColumn: "Branch", amountColumn: "Cost", additionalPaths: ["input/b.xlsx"]}`. This merges one to five like-header tables (ignoring header case and order) and produces static group statistics, included rows and an optional review sheet with source positions. Select a common `sheet` if needed. Group labels and optional keys are trimmed and case-sensitive. Only specify `deduplicateBy` inside `analysis` if asked: keep the first of identical normalized rows; exclude every occurrence of conflicting keys and empty identifiers. Report exclusions. Without it all rows count. Empty amounts contribute to row counts only. Empty groups are separate. Use plain amounts with a period or comma, up to two decimal places, no thousands separators, formulas, dates or percentages. Means are rounded to cents (ties away from zero). Other fields are exported as stored text, not displayed formats. All rows, including hidden rows, are in scope. No formula evaluation or live pivot tables. The same aggregate row, cell and text budgets as comparison also apply across all generated sheets. Oversized reports fail, never truncate. Omit amountColumn for counts only, for example analysis: {groupColumn: "Филиал"} on a flat equipment export. No numeric totals or missing-amount warnings are generated in that mode.
+
+Optional `analysis.chart` creates a native Excel chart on the first sheet `Обзор` from the same included group totals (or counts). `column` ranks at most 15 groups, `pie` shows shares of at most eight nonnegative groups with a positive total, `line` plots 2..36 consecutive calendar days (ISO, dd.MM.yyyy or whole Excel dates in built-in formats 14..17) or consecutive yyyy-MM months. Blank labels, missing group sums, ambiguous dates, invalid shares and oversized charts fail explicitly instead of visualizing partial data. Omit `chart` to request tables alone. Chart references are local to the overview, with no external links. The summary is a static snapshot, not a live pivot. Choose outputPath ending in .docx without chart to generate a factual Russian-language memo instead of the spreadsheet. Uses the same grouping and exclusion rules, overall metrics for all included rows and up to ten groups ranked by sum or count. No inferred causes or recommendations. Request XLSX to review individual excluded rows.
+
+### XLSX comparison (`conversion: "xlsx-compare"`)
+
+`convert_document` also reconciles 2..5 staged XLSX workbooks by key without any Office installation. Wire shape:
+
+```json
+{
+  "path": "input/a.xlsx",
+  "outputPath": "output/comparison.xlsx",
+  "conversion": "xlsx-compare",
+  "comparison": {
+    "additionalPaths": ["input/b.xlsx"],
+    "keyColumn": "Serial",
+    "valueColumn": "Owner"
+  }
+}
+```
+
+`path` is the first workbook, `additionalPaths` carries 1..4 further distinct workspace paths. `sheet` selects one common worksheet name in every workbook; omit it only if each workbook has exactly one worksheet. Semantics:
+
+- the first populated row of each sheet is the header; key/value headers match case-insensitively, keys themselves are trimmed, case-sensitive text with leading zeros preserved (use text-formatted cells for formatted identifiers);
+- `valueColumn` is optional: without it the report groups keys by presence only; with it, raw stored cell text is compared and rows are grouped as match/difference/missing/duplicate;
+- duplicate keys are never paired with a single value — every duplicate source position is reported, and the missing-key and duplicate-key counters may overlap; blank keys are counted separately and empty physical rows are skipped;
+- selected key/value fields must be literal cells — formulas and error values in the selected columns are rejected, merged sheets are rejected, and nothing is recalculated;
+- bounds: 5000 populated rows including headers, 50000 populated cells and 250000 selected characters across all inputs combined, 50000 output cells and 100000 output characters; the report either fits whole or fails — there is no partial truncation.
+
+The report shows source row numbers for every verdict and the structured result carries a `comparison` summary (workbooks, rows read, distinct/matched/changed/missing/duplicate keys, blank rows).
+
 EML support uses MimeKit. `read_eml` returns bounded subject/sender/recipients/date/text/HTML body and attachment metadata without extracting or executing attachments. `create_eml` creates a real MIME `.eml` artifact with UTF-8/Cyrillic headers and optional explicitly staged attachments. The worker never sends mail and never creates server-side drafts; those workflows belong to the corporate/server MCP.
 
 OfficeAgent responses are sanitized before returning structured MCP output: edited `contentBase64` is used only to materialize the workspace artifact and is redacted from the model-facing report.

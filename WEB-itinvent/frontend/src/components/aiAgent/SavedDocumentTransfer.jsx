@@ -19,6 +19,7 @@ import { formatMyFilesRetentionLabel, myFilesRetentionOptions } from '../../api/
 import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession } from '../../lib/browserAccountSession';
 import { savedDocumentDigestPrefix } from '../../lib/pinnedSavedDocument';
 const SavedDocumentMailDraft = lazy(() => import('./SavedDocumentMailDraft'));
+const SavedDocumentPdf = lazy(() => import('./SavedDocumentPdf'));
 
 const MAX_ROWS = 8;
 // Terminal identities are ledgered so an evicted completed/locked row can never be
@@ -41,6 +42,7 @@ const STATUS_TEXT = {
   queued: 'Файл принят и поставлен в очередь на проверку. Он появится в «Мои файлы» после проверки.',
   ready: 'Копия проверена и сохранена в «Мои файлы».',
   failed: 'Не удалось подтвердить сохранение. Проверьте «Мои файлы», прежде чем повторять.',
+  stale: 'Документ изменился. Откройте актуальную версию в «Моих файлах».',
 };
 
 /**
@@ -245,6 +247,7 @@ export default function SavedDocumentTransfer({ instanceId, userId, readDocument
         const documentLabel = `${row.receipt.fileName}, ${fingerprint}`;
         const inactive = !active || row.busy || row.locked || Boolean(row.result);
         const markVerified = () => patchRow(row.key, { status: 'ready' });
+        const markStale = () => patchRow(row.key, { status: 'stale' });
         const canSave = (!row.manual || Boolean(row.file)) && !inactive;
         const pendingText = row.manual && !row.file ? STATUS_TEXT.pending : 'Перед загрузкой проверим содержимое сохранённой копии.';
         return (
@@ -311,6 +314,9 @@ export default function SavedDocumentTransfer({ instanceId, userId, readDocument
             ) : null}
             {row.result?.fileId ? (
               <Suspense fallback={<span role="status">Загружаю действия…</span>}>
+                {active && row.status !== 'stale' && /\.(docx|xlsx|pptx)$/i.test(row.receipt.fileName) ? (
+                  <SavedDocumentPdf fileId={row.result.fileId} fileName={row.receipt.fileName} sha256={row.result.sha256} userId={userId} onVerified={markVerified} onStale={markStale} />
+                ) : null}
                 <SavedDocumentMailDraft
                   channel="mail"
                   active={active}
@@ -333,7 +339,7 @@ export default function SavedDocumentTransfer({ instanceId, userId, readDocument
               </Suspense>
             ) : null}
             <Typography component="div" variant="caption" role="status"
-              color={row.status === 'failed' || row.status === 'changed' ? 'error.main' : 'text.secondary'}
+              color={row.status === 'failed' || row.status === 'changed' || row.status === 'stale' ? 'error.main' : 'text.secondary'}
               sx={{ flexBasis: '100%' }}>
               {row.busy ? 'Сохраняем документ…' : row.detail || (row.status === 'pending' ? pendingText : STATUS_TEXT[row.status])}
             </Typography>

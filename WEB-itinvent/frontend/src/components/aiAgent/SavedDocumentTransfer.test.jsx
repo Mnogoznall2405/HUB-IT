@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Simulate } from 'react-dom/test-utils';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 
 import SavedDocumentTransfer from './SavedDocumentTransfer';
@@ -976,5 +976,146 @@ describe('SavedDocumentTransfer chat draft', () => {
     expect(assistantApi.get).toHaveBeenCalledTimes(2);
     expect(screen.getByTestId('saved-document-chat-target-conv-aaaa1111bbbb')).toBeTruthy();
     expect(screen.queryByText('Не удалось загрузить чаты.')).toBeNull();
+  });
+});
+describe('SavedDocumentTransfer saved PDF', () => {
+  const clicks = [];
+  let anchor;
+  beforeAll(async () => {
+    contentSha = await hexDigest(CONTENT);
+  });
+  beforeEach(() => {
+    clicks.length = 0;
+    assistantApi.post.mockReset();
+    assistantApi.post.mockImplementation(async (url) => (url === sessions ? reservation() : uploadResolution()));
+    assistantApi.get.mockReset();
+    assistantApi.get.mockResolvedValue({ data: { items: [] } });
+    localStorage.setItem('user', JSON.stringify({ id: USER_ID }));
+    synchronizeBrowserAccount(String(USER_ID));
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = vi.fn(() => 'blob:pdf-mock');
+      static revokeObjectURL = vi.fn();
+    });
+    anchor = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function click() {
+      clicks.push({ download: this.download, href: this.href });
+    });
+  });
+  afterEach(() => {
+    anchor.mockRestore();
+    vi.unstubAllGlobals();
+  });
+  const pdfBlob = (type = 'application/pdf') => new Blob(['%PDF-1.4 fixture bytes'], { type });
+  const pdfGet = (impl) => {
+    assistantApi.get.mockImplementation((url) => (url.includes('/saved-pdf') ? impl(url) : Promise.resolve({ data: { items: [] } })));
+  };
+  const pdfCalls = () => assistantApi.get.mock.calls.filter(([url]) => url.includes('/saved-pdf'));
+  const uploadAndOpen = async (host, receipt) => {
+    renderPanel();
+    host.emit(receipt);
+    pickFile(receipt, CONTENT);
+    trustedClick(saveButton());
+    await flush();
+    return screen.findByRole('button', { name: /Скачать PDF/ });
+  };
+  it('downloads the pinned PDF only on a trusted click, exactly once while pending', async () => {
+    const host = installWebViewHost();
+    const receipt = makeReceipt();
+    pdfGet(() => Promise.resolve({ data: pdfBlob() }));
+    const button = await uploadAndOpen(host, receipt);
+    expect(button).toBeTruthy();
+    fireEvent.click(button);
+    await flush();
+    expect(pdfCalls()).toEqual([]);
+    trustedClick(button);
+    trustedClick(button);
+    await flush();
+    expect(pdfCalls().length).toBe(1);
+    const [url, options] = pdfCalls()[0];
+    expect(url).toBe('/my-files/file-1/office/saved-pdf');
+    expect(options.headers['X-Document-SHA256']).toBe(contentSha);
+    expect(options.responseType).toBe('blob');
+    expect(clicks).toEqual([{ download: 'report.pdf', href: 'blob:pdf-mock' }]);
+  });
+  it.each(['notes.txt', 'scan.pdf'])('offers no PDF download for a %s receipt', async (fileName) => {
+    const host = installWebViewHost();
+    const receipt = makeReceipt({ fileName });
+    assistantApi.post.mockImplementation(async (url) => (url === sessions ? reservation() : Promise.resolve({
+      data: { id: 'file-1', original_file_name: fileName, original_size_bytes: CONTENT.length, retention_days: 7 },
+    })));
+    renderPanel();
+    host.emit(receipt);
+    pickFile(receipt, CONTENT, fileName);
+    trustedClick(saveButton());
+    await flush();
+    expect(await screen.findByRole('button', { name: 'Подготовить письмо' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Скачать PDF/ })).toBeNull();
+    expect(pdfCalls()).toEqual([]);
+  });
+  it('never downloads a late response after the account changed', async () => {
+    const host = installWebViewHost();
+    const receipt = makeReceipt();
+    let release;
+    pdfGet(() => new Promise((resolve) => { release = resolve; }));
+    const button = await uploadAndOpen(host, receipt);
+    trustedClick(button);
+    await flush();
+    expect(pdfCalls().length).toBe(1);
+    act(() => {
+      synchronizeBrowserAccount('other-user');
+    });
+    act(() => release({ data: pdfBlob() }));
+    await flush();
+    expect(clicks).toEqual([]);
+  });
+  it('never downloads a late response after the row was hidden', async () => {
+    const host = installWebViewHost();
+    const receipt = makeReceipt();
+    let release;
+    pdfGet(() => new Promise((resolve) => { release = resolve; }));
+    const switchTo = renderSession(receipt.sessionId);
+    host.emit(receipt);
+    pickFile(receipt, CONTENT);
+    trustedClick(saveButton());
+    await flush();
+    const button = await screen.findByRole('button', { name: /Скачать PDF/ });
+    trustedClick(button);
+    await flush();
+    expect(pdfCalls().length).toBe(1);
+    switchTo(null);
+    act(() => release({ data: pdfBlob() }));
+    await flush();
+    expect(clicks).toEqual([]);
+  });
+  it('shows the changed-document copy on 409 and downloads nothing', async () => {
+    const host = installWebViewHost();
+    const receipt = makeReceipt();
+    pdfGet(() => Promise.reject({ response: { status: 409 } }));
+    const button = await uploadAndOpen(host, receipt);
+    trustedClick(button);
+    await flush();
+    expect(screen.getByText(/Документ изменился/)).toBeTruthy();
+    expect(screen.queryByText(/поставлен в очередь на проверку/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Скачать PDF/ })).toBeNull();
+    expect(clicks).toEqual([]);
+  });
+  it('shows the unavailable copy on 503 and downloads nothing', async () => {
+    const host = installWebViewHost();
+    const receipt = makeReceipt();
+    pdfGet(() => Promise.reject({ response: { status: 503 } }));
+    const button = await uploadAndOpen(host, receipt);
+    trustedClick(button);
+    await flush();
+    expect(screen.getByText(/Экспорт PDF сейчас недоступен/)).toBeTruthy();
+    expect(clicks).toEqual([]);
+  });
+  it('rejects a non-PDF payload and downloads nothing', async () => {
+    const host = installWebViewHost();
+    const receipt = makeReceipt();
+    pdfGet(() => Promise.resolve({ data: pdfBlob('text/plain') }));
+    const button = await uploadAndOpen(host, receipt);
+    trustedClick(button);
+    await flush();
+    expect(clicks).toEqual([]);
+    expect(screen.getByText(/Не удалось получить PDF/)).toBeTruthy();
   });
 });

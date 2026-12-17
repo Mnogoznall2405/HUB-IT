@@ -2619,3 +2619,157 @@ def test_jwt_payloads_match_the_role_matrix(env):
     assert vperm["edit"] is False and vperm["comment"] is False
     assert "callbackUrl" not in view_claims.get("editorConfig", {})
 
+
+
+# -- RC075 pinned saved-pdf export ---------------------------------------------------------
+
+PDF_FIXTURE = b"%PDF-1.4\nfixture\n%%EOF\n"
+
+
+def _pin_conversion(env, monkeypatch):
+    """Return the Document Server stub URL without any network; Env.fetch writes next_document."""
+    calls = []
+
+    def convert(settings, **kwargs):
+        calls.append(kwargs)
+        return "http://ds.internal:8080/cache/files/conv_1/out.pdf?md5=x"
+
+    monkeypatch.setattr(oo, "request_conversion", convert)
+    return calls
+
+
+def _original_sha(env, file_id: str) -> str:
+    with app_session(env.database_url) as session:
+        row = session.get(AppMyFile, file_id)
+        return str(row.original_sha256).lower()
+
+
+def _saved_pdf(env, file_id: str, sha: str | None):
+    headers = {} if sha is None else {"X-Document-SHA256": sha}
+    return env.client.get(f"/api/v1/my-files/{file_id}/office/saved-pdf", headers=headers)
+
+
+def _spool_pdfs(env):
+    return list(env.service.spool_root.glob("*.pdf"))
+
+
+@pytest.mark.parametrize("name", ["plan.docx", "plan.xlsx", "plan.pptx"])
+def test_saved_pdf_downloads_the_pinned_document(env, monkeypatch, name):
+    calls = _pin_conversion(env, monkeypatch)
+    file_id = env.upload(name, b"original")
+    sha = _original_sha(env, file_id)
+    env.next_document = PDF_FIXTURE
+
+    response = _saved_pdf(env, file_id, sha)
+    assert response.status_code == 200, response.text
+    assert response.content == PDF_FIXTURE
+    assert response.headers["content-type"].startswith("application/pdf")
+    assert "plan.pdf" in response.headers["content-disposition"]
+    assert len(calls) == 1
+    # The stored original is never touched by an export.
+    assert env.content(file_id) == b"original"
+    assert _spool_pdfs(env) == []
+
+
+def test_saved_pdf_stranger_missing_malformed_and_wrong_pin(env, monkeypatch):
+    calls = _pin_conversion(env, monkeypatch)
+    file_id = env.upload("plan.docx", b"original")
+    sha = _original_sha(env, file_id)
+    env.next_document = PDF_FIXTURE
+
+    env.as_user(STRANGER)
+    assert _saved_pdf(env, file_id, sha).status_code == 404
+
+    env.as_user(OWNER)
+    assert _saved_pdf(env, file_id, None).status_code == 422
+    assert _saved_pdf(env, file_id, "z" * 64).status_code == 422
+    assert _saved_pdf(env, file_id, sha[:63]).status_code == 422
+
+    wrong = ("0" if sha[0] != "0" else "1") * 64
+    response = _saved_pdf(env, file_id, wrong)
+    assert response.status_code == 409
+    assert "изменился" in response.json()["detail"]
+    # The pin fails before any conversion is requested.
+    assert calls == []
+    assert _spool_pdfs(env) == []
+
+
+def test_saved_pdf_rejects_a_change_during_conversion(env, monkeypatch):
+    _pin_conversion(env, monkeypatch)
+    file_id = env.upload("plan.docx", b"original")
+    sha = _original_sha(env, file_id)
+    env.next_document = PDF_FIXTURE
+
+    collab = office_api.my_files_collab_service
+    original = collab.get_editor_session
+    reads = []
+
+    def spy(**kwargs):
+        result = original(**kwargs)
+        reads.append(1)
+        if len(reads) == 2:
+            result = {**result, "revision": result["revision"] + 1}
+        return result
+
+    monkeypatch.setattr(collab, "get_editor_session", spy)
+    response = _saved_pdf(env, file_id, sha)
+    assert response.status_code == 409
+    assert len(reads) == 2
+    assert _spool_pdfs(env) == []
+
+
+def test_saved_pdf_access_loss_during_conversion_is_not_found(env, monkeypatch):
+    _pin_conversion(env, monkeypatch)
+    file_id = env.upload("plan.docx", b"original")
+    sha = _original_sha(env, file_id)
+    env.next_document = PDF_FIXTURE
+
+    collab = office_api.my_files_collab_service
+    original = collab.get_editor_session
+    reads = []
+
+    def spy(**kwargs):
+        if reads:
+            raise MyFilesNotFoundError("File not found")
+        reads.append(1)
+        return original(**kwargs)
+
+    monkeypatch.setattr(collab, "get_editor_session", spy)
+    response = _saved_pdf(env, file_id, sha)
+    assert response.status_code == 404
+    assert _spool_pdfs(env) == []
+
+
+@pytest.mark.parametrize("document", [
+    b"not-a-pdf at all, missing the signature",
+    b"%PDF-1.4\nfixture truncated without the end marker\n",
+])
+def test_saved_pdf_rejects_invalid_or_truncated_pdf(env, monkeypatch, document):
+    _pin_conversion(env, monkeypatch)
+    file_id = env.upload("plan.docx", b"original")
+    sha = _original_sha(env, file_id)
+    env.next_document = document
+
+    response = _saved_pdf(env, file_id, sha)
+    assert response.status_code == 502
+    assert _spool_pdfs(env) == []
+
+
+def test_saved_pdf_reports_converter_failure(env, monkeypatch):
+    def fail(settings, **kwargs):
+        raise oo.OnlyOfficeError("conversion failed")
+
+    monkeypatch.setattr(oo, "request_conversion", fail)
+    file_id = env.upload("plan.docx", b"original")
+    sha = _original_sha(env, file_id)
+
+    assert _saved_pdf(env, file_id, sha).status_code == 502
+    assert _spool_pdfs(env) == []
+
+
+def test_saved_pdf_reports_disabled(env, monkeypatch):
+    monkeypatch.setenv("ONLYOFFICE_ENABLED", "0")
+    file_id = env.upload("plan.docx", b"original")
+    sha = _original_sha(env, file_id)
+
+    assert _saved_pdf(env, file_id, sha).status_code == 503

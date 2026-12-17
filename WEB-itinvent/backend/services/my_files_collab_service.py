@@ -49,6 +49,10 @@ from backend.services.my_files_service import (
 
 logger = logging.getLogger("backend.services.my_files_collab_service")
 
+
+class SavedDocumentChangedError(RuntimeError):
+    pass
+
 MAX_COLLABORATORS = 200
 
 # A converted export must fit a single spool file; conversions run synchronously on Document Server.
@@ -227,6 +231,7 @@ class MyFilesCollabService:
                 "file_id": row.id,
                 "file_name": _normalize_text(row.original_file_name),
                 "blob_id": _normalize_text(row.blob_id),
+                "original_sha256": _normalize_text(row.original_sha256).lower(),
                 "revision": revision,
                 # Reuse the running session's key so this editor joins it instead of forking.
                 "document_key": _normalize_text(row.office_session_key) or oo.build_document_key(file_id, revision),
@@ -277,17 +282,25 @@ class MyFilesCollabService:
             return self.files._download_payload_for_row_locked(session, row)
 
     def export_document(self, *, settings: oo.OnlyOfficeSettings, file_id: str, user_id: int,
-                        output_format: str) -> DownloadPayload:
+                        output_format: str, expected_sha256: str | None = None) -> DownloadPayload:
         """Convert the HUB-saved content via ConvertService; the payload streams a spool file once."""
         output = str(output_format or "").strip().lower()
         if output not in oo.EXPORT_OUTPUT_TYPES:
             raise MyFilesValidationError("Этот формат экспорта не поддерживается")
         session = self.get_editor_session(file_id=file_id, user_id=user_id)
+        if expected_sha256 is not None:
+            if not session["is_owner"]:
+                raise MyFilesNotFoundError("File not found")
+            if not expected_sha256 or session["original_sha256"] != expected_sha256.lower():
+                raise SavedDocumentChangedError()
         file_name = session["file_name"]
         output_ext, media_type = oo.EXPORT_OUTPUT_TYPES[output]
         source_token = oo.make_source_token(settings, file_id=file_id, blob_id=session["blob_id"])
         source_url = f"{settings.app_base_url}/api/v1/my-files/office/source?t={quote(source_token)}"
         key = hashlib.sha256(f"{file_id}:{session['revision']}:export:{output}".encode()).hexdigest()[:40]
+        if expected_sha256 is not None:
+            # A revision can coalesce while content changes; pin the cache key to the exact bytes.
+            key = hashlib.sha256(f"{key}:{session['blob_id']}:{session['original_sha256']}".encode()).hexdigest()[:40]
         result_url = oo.request_conversion(
             settings,
             filetype=oo.editable_extension(file_name).lstrip("."),
@@ -299,6 +312,18 @@ class MyFilesCollabService:
         target = self.files.new_spool_path(f"export.{output_ext}")
         try:
             written = oo.fetch_document(settings, result_url, target, max_bytes=EXPORT_MAX_BYTES)
+            if expected_sha256 is not None:
+                with target.open("rb") as pdf:
+                    if pdf.read(5) != b"%PDF-":
+                        raise oo.OnlyOfficeError("Invalid PDF response")
+                    pdf.seek(max(0, written - 1024))
+                    if not pdf.read().rstrip().endswith(b"%%EOF"):
+                        raise oo.OnlyOfficeError("Incomplete PDF response")
+                latest = self.get_editor_session(file_id=file_id, user_id=user_id)
+                if not latest["is_owner"]:
+                    raise MyFilesNotFoundError("File not found")
+                if any(latest[k] != session[k] for k in ("original_sha256", "file_name", "blob_id", "revision")):
+                    raise SavedDocumentChangedError()
         except Exception:
             target.unlink(missing_ok=True)
             raise
