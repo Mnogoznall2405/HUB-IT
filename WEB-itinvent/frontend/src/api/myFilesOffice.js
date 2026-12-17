@@ -87,6 +87,9 @@ export const myFilesOfficeAPI = {
   exportOffice: async (fileId, format = 'pdf') => (
     apiClient.get(fileUrl(fileId, '/export'), { params: { format }, responseType: 'blob' })
   ),
+  exportSavedPdf: (fileId, sha256, signal) => apiClient.get(fileUrl(fileId, '/saved-pdf'), {
+    headers: { 'X-Document-SHA256': sha256 }, responseType: 'blob', signal, timeout: 120000,
+  }),
   listVersions: async (fileId, { signal } = {}) => {
     const response = await apiClient.get(fileUrl(fileId, '/versions'), { signal });
     return response.data;

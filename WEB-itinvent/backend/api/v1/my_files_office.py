@@ -6,7 +6,7 @@ import logging
 import re
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -25,7 +25,7 @@ from backend.models.auth import User
 from backend.models.my_files import MyFileBlankDocumentRequest, MyFileResponse
 from backend.services import onlyoffice_service as oo
 from backend.services.authorization_service import PERM_MY_FILES_READ, PERM_MY_FILES_SHARE, PERM_MY_FILES_WRITE
-from backend.services.my_files_collab_service import my_files_collab_service
+from backend.services.my_files_collab_service import SavedDocumentChangedError, my_files_collab_service
 from backend.services.my_files_history_service import MAX_CHANGES_BYTES, MyFilesHistoryService, normalize_history
 from backend.services.my_files_copy_service import my_files_copy_service
 from backend.services.my_files_service import MyFilesNotFoundError, MyFilesRequestMeta, my_files_service
@@ -575,12 +575,12 @@ async def get_office_view_config(
             "checkpoint_interval_sec": 0}
 
 
-@router.get("/{file_id}/office/export")
-async def export_office_document(
+async def _export_document(
     file_id: str,
     request: Request,
-    format: str = Query(default="pdf", max_length=16),
-    current_user: User = Depends(require_permission(PERM_MY_FILES_READ)),
+    format: str,
+    current_user: User,
+    expected_sha256: str | None = None,
 ):
     """Convert the HUB-saved content through Document Server and stream the result once."""
     settings = _settings_or_503()
@@ -591,12 +591,35 @@ async def export_office_document(
             file_id=file_id,
             user_id=int(current_user.id),
             output_format=format,
+            expected_sha256=expected_sha256,
         )
+    except SavedDocumentChangedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Документ изменился. Откройте актуальную версию в «Моих файлах».") from exc
     except oo.OnlyOfficeError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Сервер редактора не смог сконвертировать документ") from exc
     except Exception as exc:
         raise _service_error_to_http(exc) from exc
     return _download_response(payload, request)
+
+
+@router.get("/{file_id}/office/export")
+async def export_office_document(
+    file_id: str,
+    request: Request,
+    format: str = Query(default="pdf", max_length=16),
+    current_user: User = Depends(require_permission(PERM_MY_FILES_READ)),
+):
+    return await _export_document(file_id, request, format, current_user)
+
+
+@router.get("/{file_id}/office/saved-pdf")
+async def export_saved_pdf(
+    file_id: str,
+    request: Request,
+    expected_sha256: str = Header(alias="X-Document-SHA256", min_length=64, max_length=64, pattern=r"^[0-9a-fA-F]{64}$"),
+    current_user: User = Depends(require_permission(PERM_MY_FILES_READ)),
+):
+    return await _export_document(file_id, request, "pdf", current_user, expected_sha256)
 
 
 @router.post("/{file_id}/office/checkpoint", response_model=OfficeCheckpointResponse)
