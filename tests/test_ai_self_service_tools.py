@@ -134,7 +134,8 @@ def test_me_equipment_uses_only_resolved_owner(monkeypatch, portal_user):
         "get_equipment_by_owner",
         lambda owner_no, db_id: seen.append((owner_no, db_id)) or [{"inv_no": "100234", "model_name": "ThinkPad"}],
     )
-    result = self_service.MyEquipmentTool().execute(context=_ctx(), args=self_service._NoArgs())
+    from backend.ai_chat.tools.itinvent import OwnerEquipmentPageArgs
+    result = self_service.MyEquipmentTool().execute(context=_ctx(), args=OwnerEquipmentPageArgs())
     assert result.ok is True
     assert seen == [(101, "ITINVENT")]
     assert result.data["items"][0]["inv_no"] == "100234"
@@ -149,9 +150,10 @@ def test_me_equipment_refuses_when_owner_unresolved(monkeypatch, portal_user):
 
 
 def test_me_tools_take_no_identity_arguments():
+    identity_fields = {"owner_no", "employee", "employee_id", "user_id", "username", "login", "owner"}
     for tool_id in ("me.equipment", "me.computer.health", "me.account.status"):
         tool = importlib.import_module("backend.ai_chat.tools").ai_tool_registry.get(tool_id)
-        assert tool.input_model.model_fields == {}
+        assert not (set(tool.input_model.model_fields) & identity_fields)
 
 
 # ---------- me.computer.health ----------
