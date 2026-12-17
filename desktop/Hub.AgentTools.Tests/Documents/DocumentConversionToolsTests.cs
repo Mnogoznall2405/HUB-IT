@@ -1,4 +1,5 @@
 using System.Text;
+using ClosedXML.Excel;
 using Hub.AgentTools.Documents;
 using Hub.AgentTools.Workspace;
 using Xunit;
@@ -221,5 +222,64 @@ public sealed class DocumentConversionToolsTests
         }
 
         return memory.ToArray();
+    }
+
+    [Fact]
+    public async Task CompareReportsAllDuplicatePositionsWithoutChoosingOneValue()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        await service.CreateXlsxAsync("output/a.xlsx", "Data", [["ID", "Owner"], ["007", "Ada"], ["007", "Bob"], ["7", "Eve"]]);
+        await service.CreateXlsxAsync("output/b.xlsx", "Data", [["Owner", "ID"], ["Mia", "7"]]);
+
+        var result = await service.ConvertDocumentAsync("output/a.xlsx", "output/report.xlsx", "xlsx-compare", comparison: new XlsxComparisonInput(["output/b.xlsx"], "ID", "Owner"));
+
+        Assert.True(result.Valid && result.ReopenedOk);
+        Assert.Equal(new XlsxComparisonSummary(2, 4, 2, 0, 1, 1, 1, 0), result.Comparison);
+        var rows = Assert.Single((await service.ExtractTablesAsync(result.Path)).Tables).Rows;
+        Assert.Equal<string>(new[] { "007", "Дубликат и пропуск", "2, 3" }, rows[1]);
+        Assert.Equal<string>(new[] { "7", "Различие", "4", "Eve", "2", "Mia" }, rows[2]);
+    }
+
+    [Fact]
+    public async Task CompareRequiresDistinctSourcesAndNeverOverwrites()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        await service.CreateXlsxAsync("output/a.xlsx", "Data", [["ID"], ["007"]]);
+        await Assert.ThrowsAsync<DocumentToolException>(() => service.ConvertDocumentAsync("output/a.xlsx", "output/report.xlsx", "xlsx-compare", comparison: new XlsxComparisonInput(["output/a.xlsx"], "ID")));
+        Assert.False(File.Exists(Path.Combine(fixture.RootPath, "output", "report.xlsx")));
+        await service.CreateXlsxAsync("output/b.xlsx", "Data", [["ID"], ["7"]]);
+        var before = await File.ReadAllBytesAsync(Path.Combine(fixture.RootPath, "output", "a.xlsx"));
+        await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ConvertDocumentAsync("output/a.xlsx", "output/a.xlsx", "xlsx-compare", comparison: new XlsxComparisonInput(["output/b.xlsx"], "ID")));
+        Assert.Equal(before, await File.ReadAllBytesAsync(Path.Combine(fixture.RootPath, "output", "a.xlsx")));
+    }
+
+    [Fact]
+    public async Task ComparePreservesLiteralApostrophesInKeysAndValues()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        using (var source = new XLWorkbook())
+        {
+            var sheet = source.AddWorksheet("Data");
+            sheet.Cell("A1").Value = "ID";
+            sheet.Cell("B1").Value = "Value";
+            sheet.Cell("A2").Value = "''A";
+            sheet.Cell("B2").Value = "''text";
+            using var buffer = new MemoryStream();
+            source.SaveAs(buffer);
+            fixture.WriteFile("input/literal.xlsx", buffer.ToArray());
+        }
+        await service.CreateXlsxAsync("output/plain.xlsx", "Data", [["ID", "Value"], ["A", "text"]]);
+        var result = await service.ConvertDocumentAsync("input/literal.xlsx", "output/quoted.xlsx", "xlsx-compare", comparison: new XlsxComparisonInput(["output/plain.xlsx"], "ID", "Value"));
+        Assert.True(result.Valid && result.ReopenedOk);
+        Assert.Equal(2, result.Comparison!.DistinctKeys);
+        var rows = Assert.Single((await service.ExtractTablesAsync(result.Path)).Tables).Rows;
+        Assert.Equal("'A", rows[1][0]);
+        Assert.Equal("'text", rows[1][3]);
     }
 }

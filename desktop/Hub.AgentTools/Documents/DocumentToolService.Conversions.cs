@@ -14,8 +14,24 @@ public sealed partial class DocumentToolService
         string conversion,
         string? sheet = null,
         IReadOnlyList<int>? numericColumns = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        XlsxComparisonInput? comparison = null,
+        XlsxAnalysisInput? analysis = null)
     {
+        if (string.Equals(conversion.Trim(), "xlsx-analyze", StringComparison.OrdinalIgnoreCase))
+        {
+            if (analysis is null || comparison is not null || numericColumns is not null)
+                throw new DocumentToolException("xlsx-analyze requires analysis and does not accept comparison or numericColumns.");
+            return RunExclusiveAsync(() => AnalyzeXlsxCoreAsync(path, outputPath, sheet, analysis, cancellationToken), cancellationToken);
+        }
+        if (analysis is not null) throw new DocumentToolException("analysis is only valid with xlsx-analyze.");
+        if (string.Equals(conversion.Trim(), "xlsx-compare", StringComparison.OrdinalIgnoreCase))
+        {
+            if (comparison is null || numericColumns is not null)
+                throw new DocumentToolException("xlsx-compare requires comparison and does not accept numericColumns.");
+            return RunExclusiveAsync(() => CompareXlsxCoreAsync(path, outputPath, sheet, comparison, cancellationToken), cancellationToken);
+        }
+        if (comparison is not null) throw new DocumentToolException("comparison is only valid with xlsx-compare.");
         return RunExclusiveAsync(() => ConvertDocumentCoreAsync(path, outputPath, conversion, sheet, numericColumns, cancellationToken), cancellationToken);
     }
 
@@ -39,7 +55,7 @@ public sealed partial class DocumentToolService
             "xlsx-to-tsv" => await ConvertXlsxToDelimitedAsync(path, outputPath, '\t', sheet, cancellationToken),
             "docx-to-txt" or "pptx-to-txt" or "pdf-to-txt" => await ConvertDocumentToTextAsync(path, outputPath, kind[..^7], cancellationToken),
             "docx-to-pdf" or "pptx-to-pdf" or "xlsx-to-pdf" => await ConvertOfficeToTextFlowPdfAsync(path, outputPath, kind[..^7], cancellationToken),
-            _ => throw new DocumentToolException("Unsupported conversion. Supported: txt-to-docx, markdown-to-docx, markdown-to-pdf, csv-to-xlsx, tsv-to-xlsx, xlsx-to-csv, xlsx-to-tsv, docx/pptx/pdf-to-txt, docx/pptx/xlsx-to-pdf."),
+            _ => throw new DocumentToolException("Unsupported conversion. Supported: txt-to-docx, markdown-to-docx, markdown-to-pdf, csv-to-xlsx, tsv-to-xlsx, xlsx-to-csv, xlsx-to-tsv, docx/pptx/pdf-to-txt, docx/pptx/xlsx-to-pdf, xlsx-compare, xlsx-analyze."),
         };
     }
 

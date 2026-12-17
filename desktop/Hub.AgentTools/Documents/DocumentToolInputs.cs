@@ -9,6 +9,18 @@ public sealed record DocumentTableInput(IReadOnlyList<IReadOnlyList<string>> Row
     public System.Collections.Generic.IDictionary<string, System.Text.Json.JsonElement>? AdditionalProperties { get; init; }
 }
 
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+public sealed record XlsxAnalysisInput(string GroupColumn, string? AmountColumn = null, IReadOnlyList<string>? AdditionalPaths = null, string? DeduplicateBy = null, string? Chart = null);
+
+public sealed record XlsxStatistics(int NumericRows, int BlankAmounts, decimal? Sum, decimal? Average, decimal? Minimum, decimal? Maximum);
+
+public sealed record XlsxAnalysisSummary(int Workbooks, int RowsRead, int IncludedRows, int Groups, int DuplicateRows, int ConflictingKeys, int BlankKeys, int ExcludedRows, XlsxStatistics? Totals);
+
+[System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+public sealed record XlsxComparisonInput(IReadOnlyList<string> AdditionalPaths, string KeyColumn, string? ValueColumn = null);
+
+public sealed record XlsxComparisonSummary(int Workbooks, int RowsRead, int DistinctKeys, int MatchedKeys, int ChangedKeys, int MissingKeys, int DuplicateKeys, int BlankRows);
+
 public sealed record PdfEditBatch(
     string Operation,
     IReadOnlyList<string>? InputPaths = null,
@@ -61,6 +73,12 @@ public sealed record CreateArtifactResult(
     CreateArtifactDownload? Download,
     ArtifactStructureEcho? Structure = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public XlsxComparisonSummary? Comparison { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public XlsxAnalysisSummary? Analysis { get; init; }
+
     public const string SuccessStatus = "success";
     public const string ErrorStatus = "error";
     public const string ReadyValidatedCompletion = "artifact_ready_validated";
