@@ -41,3 +41,33 @@
 - tests/test_e2e_chat_parallel_rooms.py — падает на чистом main-бэкенде
   (31/32 остальных проходят) — вероятно требует бэкенд-остатков п.5.
 - desktop/Hub.Desktop Native-chat файлы — заморожены регламентом, не переносить.
+
+
+## Карта фазы 3 (замерено 2026-12-18, после PR #216)
+
+Фаза 3 — единая сцепленная дуга: медиа-превью, задачи из сообщений и socket/state
+слой связаны через ChatMessageContextMenu и контроллеры страницы. Делить на
+независимые PR получится только после мёрджа меню.
+
+Направленные замеры (wt-only / main-only / конфликты):
+
+- components/chat/ChatMessageContextMenu.jsx — 4 / 135 / 1. Точка входа всей фазы:
+  сначала разобрать 135 main-строк, затем вшить wt-интеграцию (4 строки: пункты
+  медиа-превью и/или создания задачи).
+- pages/chat/ChatPageContent.jsx — 99 / 91 / 9 конфликтов. Самый тяжёлый файл фазы.
+- lib/chatSocket.js — 94 / 0 / 1 конфликт-форма (строго аддитивно, чистый выигрыш).
+- components/chat/ChatDialogs.jsx — 13/10/0, ChatMediaPreviewDialog.jsx — 17/4/0,
+  pages/chat/ChatPageDialogsLayer.jsx — 3/0/0: уже автоматически смержены в стенде
+  C:\Project\hubit-integration (рабочие копии, не в git). После мерджа обвязки
+  забрать оттуда или перемерджить — проверки: 21/25 зелёных уже сейчас.
+- components/chat/ChatFileUploadDialog.jsx — 0/27: main строго новее, порт НЕ нужен.
+- ChatMessageTaskDialog.jsx — новый файл wt (создание задач из сообщений).
+- Тесты медиа-цепочки: ChatDialogs.test.jsx (13 строк аддитивно),
+  ChatMediaPreviewDialog.test.jsx и ChatPageDialogsLayer.test.jsx — новые файлы wt.
+- Socket/state оркестрация: main модуляризировал хуки (useChatActiveConversationThreadBootstrap,
+  useChatSocketEvents, useChatComposerSending и пр.), в wt той же логики в этих файлах нет —
+  примирение архитектур, а не механический мёрдж. Отложенные тесты фазы 1 перечислены выше.
+
+Порядок рекомендуемый: (1) ChatMessageContextMenu; (2) chatSocket.js; (3) ChatPageContent;
+(4) контроллеры диалогов/загрузок; (5) медиа-цепочка из стенда; (6) задачи из сообщений;
+(7) socket/state оркестрация и отложенные тесты фазы 1.
