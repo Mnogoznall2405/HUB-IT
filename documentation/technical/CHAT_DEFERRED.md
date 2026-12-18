@@ -71,3 +71,43 @@
 Порядок рекомендуемый: (1) ChatMessageContextMenu; (2) chatSocket.js; (3) ChatPageContent;
 (4) контроллеры диалогов/загрузок; (5) медиа-цепочка из стенда; (6) задачи из сообщений;
 (7) socket/state оркестрация и отложенные тесты фазы 1.
+
+
+## Ход работ (обновление после PR #218/#219)
+
+Выполнено:
+- ChatMessageContextMenu — графт в main (PR #218). Пункт «Создать задачу» латентен
+  до появления onCreateMessageTask со страницы.
+- lib/chatSocket.js — в main (PR #219). Конфликт heartbeat разрешён в пользу
+  probe-timeout модели wt: тест-файл wt — строгий суперсет main (44/44 заголовков).
+  74/74 тестов сокета, 28/28 потребителей.
+
+## Анатомия конфликтов ChatPageContent.jsx (разведано, не мерджено)
+
+c1 — импорты объединить: main (buildChatNotificationRoute, isNativeShellRuntime) +
+wt (CHAT_FEATURE_ENABLED, lazy-диалоги включая ChatMessageTaskDialog, ChatReportMessageHost).
+c2 — объединить ключи: main ignoreChatQuery + wt taskDiscussion (разные опции контроллера).
+c3 — выражение main для syncSessionState + строка wt taskDiscussion.
+c4/c5 — порядок деструктуризации: взять main verbatim (emojiPanelMode), перестановка
+wt косметическая.
+c7/c8 — СЕМАНТИКА: main гейтит правую панель через showDirectProfileDialog (kind==='direct'),
+wt — через showProfileDialog (kind==='group'). Это одна идея для разных видов чатов:
+вероятное разрешение — оба условия совместно. Проверить, что рендерит
+desktopRightPanelContent для групп в каждой версии (в main там панель управления
+группой из фазы 2 — не сломать!).
+c6 — АРХИТЕКТУРА: main унифицировал в useChatPageLayoutInputs (возвращает
+chatPageDialogsLayerProps), wt — useChatSidebarSection/useChatThreadSection с
+loadSupport:!taskDiscussion. Конкурирующие модуляризации одного слоя.
+c9 — АРХИТЕКТУРА диалогов: main prop-drills через <ChatPageDialogsLayer
+{...chatPageDialogsLayerProps}>, wt самодостаточный <ChatPageDialogsSection
+source={pageLayoutCtx} onCreateMessageTask=...> внутри ChatGroupDetailContext.Provider.
+Ключевая ценность wt-стороны: onCreateMessageTask связывает меню (PR #218) с
+setTaskSource — это и есть проводка «задач из сообщений».
+
+Вероятная стратегия разрешения c6+c9: принять архитектуру main (слой диалогов уже
+в проде и покрыт), а из wt перенести: (а) taskDiscussion-флаг и его влияние на
+loadSupport в сайдбаре; (б) проводку onCreateMessageTask → setTaskSource внутрь
+архитектуры main (в layout-inputs хук или в layer props); (в) групповой профиль —
+только если не дублирует панель фазы 2. Требует чтения useChatPageLayoutInputs,
+useChatSidebarSection, useChatThreadSection, ChatPageDialogsLayer перед мёрджем.
+Извлечённые конфликты лежат в artifacts/pagecontent/ рабочего дерева.
