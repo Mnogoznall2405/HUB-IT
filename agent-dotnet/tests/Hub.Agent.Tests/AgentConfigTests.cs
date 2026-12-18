@@ -49,16 +49,24 @@ public sealed class AgentConfigTests
     }
 
     [Fact]
-    public void DefaultsMatchThePythonAgent()
+    public void DefaultsUseFleetHeartbeatAndDailySoftwareInventory()
     {
         var config = AgentConfig.Load(Env());
 
         Assert.Equal(AgentConfig.DefaultServerUrl, config.ServerUrl);
         Assert.Equal(3600, config.FullSnapshotIntervalSec);
-        Assert.Equal(600, config.HeartbeatIntervalSec);
-        Assert.Equal(120, config.HeartbeatJitterSec);
+        Assert.Equal(150, config.HeartbeatIntervalSec);
+        Assert.Equal(30, config.HeartbeatJitterSec);
+        Assert.Equal(24, config.SoftwareInventoryIntervalHours);
+        Assert.Equal(24, new AgentConfig().SoftwareInventoryIntervalHours);
         Assert.Equal(5, config.InventoryQueueBatch);
         Assert.Equal(1000, config.InventoryQueueMaxItems);
+    }
+
+    [Fact]
+    public void SoftwareInventoryCanBeDisabled()
+    {
+        Assert.Equal(0, AgentConfig.Load(Env(("ITINV_SOFTWARE_INVENTORY_INTERVAL_HOURS", "0"))).SoftwareInventoryIntervalHours);
     }
 
     [Fact]

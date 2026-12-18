@@ -1,13 +1,34 @@
-# HUB-IT Agent (C#) — переписывание Windows-агента
+# HUB-IT Agent (C#) — экспериментальный parity-тракт
 
-Новое решение на .NET 8, которое заменяет `agent.py` (Python) без изменения
-контракта с сервером. Формат payload, имена полей, каталоги спула, файл статуса
-и переменные окружения/Msi-свойства совместимы с текущим агентом.
+.NET 8-кандидат Windows-агента **Inventory + Scan** для проверки совместимости с `agent.py`. Текущие исходники C# — **1.4.31**, предыдущий миграционный пакет — **1.4.28**; эталон Python — **1.4.26**. Старый проект `agent-dotnet/installer` остаётся отдельным пилотным MSI; migration-only пакет замены Python находится в [installer/migration](installer/migration/README.md) и не является clean-install каналом.
 
-Статус: **фаза 8** — инвентарь, Outlook, профили, `fs_egress`, история браузеров,
-интерактивный browser probe, scan (PDF-срезы, self_update/install_package/disable probes),
-reboot reminder, MSI.
-Не перенесены: Telegram/MAX probes (выключены с 1.4.17).
+Версия EXE, отчёта агента и собираемого MSI задаётся в `agent-dotnet/Directory.Build.props`; миграционный пакет `1.4.28` — отдельная сборка, не переиздание pilot `1.4.27` и не изменение Python/legacy release. При сборке установщика версия переданного EXE проверяется до упаковки. Серверная раздача пакета использует ProductVersion и SHA-256 локального MSI; для внешней ссылки версия и хэш задаются явно в конфигурации сервера.
+
+## 1.4.30 — историческая проверка кандидата
+
+По умолчанию полный отчёт отправляется раз в час, heartbeat — через 150–180 секунд, ПО собирается раз в сутки. Явные значения в конфигурации сохраняют приоритет. Между обычными циклами короткий heartbeat пропускает Outlook и профили. Паспорт оборудования и печать собираются в одном фоновом задании: ожидание в основном отчёте ограничено остатком секундного бюджета, запоздавшие данные могут прийти со следующим полным отчётом. Нет данных не означает ноль.
+
+«Запросить отчёт» доступен при поддержке агента и правах чтения и управления ПК. Запрос живёт 10 минут, дубли объединяются. На heartbeat агент получает идентификатор; только сохранённый полный отчёт с этим идентификатором подтверждает обновление. Очередь HTTP сама по себе не подтверждает завершение. Управление требует настроенной БД приложения. Обновите оба обработчика Inventory до начала пилота.
+
+Панель парка лишь разделяет кандидатов по последнему отчёту и показывает причины отложить обновление. Она не проверяет Windows Installer, задачу или права локально и ничего не устанавливает. История ресурсов хранит до 192 часовых точек за восемь суток. Прогноз требует данных не менее чем за семь разных дней и устойчивого снижения свободного места. Portable-копии не подтверждают установку. Сверка ITINVENT и черновик МПЗ не изменяют учёт или 1С.
+
+Автозадачи выключены по умолчанию. Администратор включает правило отдельно на ПК с однозначным ответственным. Нужны три независимых часовых наблюдения и подтверждение свежим полным отчётом. При смене привязки нужна повторная проверка. Отключение не отменяет создание, которое уже началось. Повтор после остановки обработчика или переполнения очереди возможен при следующем полном отчёте. Восстановление показателей не закрывает задачу автоматически.
+
+Для 723 синтетических ПК с 192 точками на ПК за 30 прогонов расчёта правил и совпадений мониторов p50 = 128 мс, p95 = 146 мс. Это не скорость API, сети, БД или агента.
+
+Собраны и проверены без установки два MSI. [Протокол 1.4.30, контрольные суммы и границы проверки](scripts/ACCEPTANCE-1.4.30.md). Для тестовых запусков `--skip-outlook` пропускает поиск хранилищ и профилей Outlook, а `--skip-profiles` отдельно отключает обход для расчёта размеров профилей. Эти флаги не отключают остальную инвентаризацию.
+
+Следующий этап — [приёмка на изолированных Windows-клонах со снимками](installer/migration/README.md). До неё не архивировать Python, не выдавать эти MSI через `self_update` и не распространять их на парк.
+
+В 1.4.29 обычный цикл отправляет основной отчёт без ожидания пересчёта профилей. При устаревшем или отсутствующем кэше `agent_runtime.profile_refresh_pending=true`, поле `user_profile_sizes` пропущено, старые размеры остаются на сервере. После подтверждения отчёта запускается один фоновый обход. Результат доставляется через очередь Inventory как heartbeat. Для немедленной записи и обновления поиска сначала обновите обработчик Inventory; старый сервер может отложить сохранение до штатного цикла. `agent_runtime.collector_ms` и `collection_ms` — время синхронного сбора в мс без HTTP, `user_profile_sizes.duration_ms` — длительность самого обхода. Разовые режимы `--once` и `--dry-run` не откладывают расчёт. Миграционный MSI 1.4.28 не является обновлением 1.4.28 → 1.4.29.
+
+Кэш `scan_agent_state.json` заполняется только после подтверждённой сервером доставки документа. При смене версии анализа, набора шаблонов или фильтра расширений документ будет проверен повторно; повреждённый или нечитаемый state не перезаписывается. Файл состояния рассчитан на одного писателя — активного scan-агента.
+
+Текущая целевая компоновка процесса: **Inventory + Scan**. `fs_egress`, история
+браузеров, интерактивный browser probe и Telegram/MAX probes не входят в рабочий
+runtime и не устанавливаются MSI. Исходники старых probe/receipt-модулей сохранены
+в репозитории для архива и исторических тестов, но исключены из сборки
+`Hub.Agent.Core`.
 
 ## Структура
 
@@ -15,167 +36,263 @@ reboot reminder, MSI.
 agent-dotnet/
 ├── Hub.Agent.sln
 ├── src/
-│   ├── Hub.Agent.Core/          # конфиг, коллекторы, транспорт, спул, логи
-│   └── Hub.Agent/               # ITInventAgent.exe (entrypoint, CLI)
-├── installer/                   # WiX v5 MSI (отдельный продукт, не трогает Python-агент)
-├── tests/Hub.Agent.Tests/       # xunit: конфиг, очередь, ACK, EDID, текст
-└── scripts/parity-check.ps1     # сравнение payload Python vs C# на одной машине
+│   ├── Hub.Agent.Core/          # конфиг, inventory/scan, транспорт, спул, логи
+│   │   ├── BrowserProbe/        # архивный DLP-код, исключён из Core
+│   │   └── FsEgress/            # архивный DLP-код, исключён из Core
+│   ├── Hub.Agent/               # ITInventAgent.exe (entrypoint, CLI)
+│   ├── Hub.ScanHandoff/         # одноразовый возврат журналированной Scan-очереди Python
+│   └── Hub.BrowserProbe/        # legacy standalone probe, вне solution
+├── installer/                   # WiX v5 candidate MSI, не deployment artifact
+├── tests/Hub.Agent.Tests/       # xunit: конфиг, очередь, ACK, scan/PDF, коллекторы
+└── scripts/                     # локальные parity/measurement scripts
 ```
 
-## Что уже перенесено
+`BrowserProbeTests.cs` и `FsEgressTests.cs` сохранены как архивные источники, но
+исключены из тестового проекта. `Hub.BrowserProbe` оставлен отдельным проектом
+вне `Hub.Agent.sln`, чтобы исторический код можно было исследовать без включения
+в текущий агент.
+
+## Текущий перенос
 
 | Блок | Python | C# | Комментарий |
 |---|---|---|---|
-| Конфиг `.env`, defaults, клампы | `load_config` | `AgentConfig` | 1:1, включая имена переменных |
-| Лог `itinvent_agent.log` + 2 ротации | `setup_logging` | `AgentLog` | 10 МБ, 3 файла |
-| Очередь `Spool/inventory/pending|dead_letter` | `send_data` | `InventorySpool` | формат item и имя файла совместимы |
-| HTTP + `X-API-Key` + ACK `success:true` | `_post_payload` | `InventoryClient` | ретраи 0/2/5/15 с |
+| Конфиг `.env`, defaults, клампы | `load_config` | `AgentConfig` | имена переменных сохранены |
+| Лог `itinvent_agent.log` + ротация | `setup_logging` | `AgentLog` | 10 МБ, 3 файла |
+| Очередь `Spool/inventory/pending|dead_letter` | `send_data` | `InventorySpool` | формат item совместим |
+| HTTP + `X-API-Key` + ACK `success:true` | `_post_payload` | `InventoryClient` | ретраи 0/2/5/15 с; scan использует тот же strict ACK |
 | Host/OS/CPU/RAM/серийник | `agent.py` | `HostCollector`, `SystemCollector` | WMI вместо PowerShell |
-| Диски логические и физические | `get_logical_disks`, `get_storage_info` | `DiskCollector` | `MSFT_PhysicalDisk` + `Win32_DiskDrive` + reliability counters (Wear/Temperature) |
-| Мониторы + EDID | `get_monitors` | `MonitorCollector` | WMI + реестр |
-| Сеть | `get_network_info` | `NetworkCollector` | `Win32_NetworkAdapter` + `NetworkInterface` |
-| ПО (HKLM/HKCU/HKU + Store) | `collect_software_inventory` | `SoftwareCollector` | Store пока через один PowerShell-вызов |
-| Security posture | `get_security_info` | `SecurityCollector` | firewall/Defender/BitLocker/TPM/RDP/admins/SecureBoot |
-| USB-история | `collect_usb_devices` | `UsbCollector` | реестр USBSTOR + PnP |
-| fs_egress (вынос файлов) | `fs_egress/` sidecar | `FsEgressService` | FileSystemWatcher, тот же спул и POST `/fs-egress` |
-| История браузеров | `browser_probe/history_agent.py` | `BrowserHistoryService` | Chromium History, те же курсоры и POST `/browser-probe` |
-| Scan (DLP) | `scan_agent/agent.py` | `ScanAgentService` | 19 regex, text/document upload, outbox, poll задач |
-| Интерактивный browser probe | `browser_probe/` (exe) | `ITInventBrowserProbe.exe` | foreground, UIA-адрес, скриншоты, история, media-sync |
+| Диски, мониторы, сеть, ПО, security, USB | `agent.py` | collectors | parity по полям текущего inventory payload |
+| Outlook PST/OST и размеры профилей | `agent.py` | `OutlookCollector`, `ProfileSizesCollector` | те же state/cache-механизмы |
 | Reboot reminder | `maybe_notify_reboot_required` | `RebootReminder` | msg.exe, окно 9–18, состояние |
-| Outlook PST/OST | `collect_outlook_info` | `OutlookCollector` | те же пути, state-файл и выбор active store |
-| Размеры профилей | `collect_user_profile_sizes` | `ProfileSizesCollector` | те же бюджеты, кеш 24 ч, partial reasons |
-| Health/ops_health | `get_health_info`, `build_ops_health` | `HealthCollector` | psutil заменён на Win32 API |
-| Статус `agent_status.json` | `_write_agent_status` | `AgentRunner` | тот же набор полей |
+| Scan | `scan_agent/agent.py` | `ScanAgentService` | patterns, PDF-срезы, document upload, outbox, задачи, heartbeat, ротация ключей, пакетные загрузки |
+| `agent_runtime.sidecars` | `collect_sidecar_health` | `InventoryCollector` | `scan.alive` динамический; DLP sidecars всегда `false` |
 
-### Ещё не перенесено (фаза 2+)
+Scan поддерживает `ping`, `scan_now`, `rotate_key`, `self_update`,
+`install_package` и legacy `disable_message_probes`. Команда
+`disable_message_probes` только удаляет старые scheduled tasks и останавливает
+старые probe-процессы; она ничего не включает.
 
-- Telegram/MAX probes — сознательно не переносятся (выключены с 1.4.17).
+`scan_now` сначала атомарно сохраняет marker в `ScanAgent/outbox/task_results` и
+имена локально созданных outbox-событий. Текущая версия полного анализа —
+`scan-ocr3-text10-rus-v9`: изменилось только правило `dsp_with_exclusion` в bundled YAML;
+выборки без этого правила по-прежнему подписываются и кэшируются как
+`scan-ocr3-text10-rus-v8` и не переанализируются из-за этой смены. Oversized PDF/text
+отправляются как metadata-only `analysis_incomplete` без чтения содержимого. Пока
+подтверждены не все события задачи,
+агент сообщает `acknowledged/agent_outbox` с `ingest_complete:false`; после
+последнего ingest ACK и checkpoint сообщает `acknowledged/server_processing` с
+`ingest_complete:true`, а решение об OCR принимает только сервер. Result marker
+удаляется только после строгого HTTP 2xx с JSON `success:true`. Доставка
+документов at-least-once: при аварии в коротком окне между ingest ACK и
+локальным commit/delete событие может быть повторено с тем же `event_id`, но
+потеря только `/result` ACK не требует повторной отправки документов. Общий
+lease `delivery.lock` не допускает одновременную обработку одного Scan data root
+двумя процессами. Перед передачей очереди Python-агент должен быть остановлен.
+C# подхватывает сохранённый Python `task_result` даже без повторной выдачи задания.
+Он записывает исходный список ожидаемых файлов и передаёт итог после их подтверждения.
+Если количество файлов не совпадает или копии итога противоречат друг другу,
+оставшиеся документы отправляются, а задание получает `SCAN_INTERRUPTED`. Если очередь
+нельзя прочитать, перенос откладывается. Эта проверка не устанавливает MSI:
+`python agent-dotnet/scripts/check-python-scan-handoff.py <candidate-exe>`.
 
-## Проверка паритета
+### Ручной возврат Scan-очереди Python 1.4.26
 
-На этой машине (Windows Server 2022, VM) C# и Python дали одинаковые значения:
+`Hub.ScanHandoff` — отдельная одноразовая консольная команда для отката на Python:
+она доставляет только уже журналированные в `task_results` Scan-документы и строго
+подтверждённые `/result`, затем завершается. Она не запускает Inventory или Scan
+agent, не опрашивает сервер, не импортирует новые legacy-группы и не входит в MSI
+как автоматический шаг установки или rollback.
 
-```text
-hostname, mac_address, system_serial, cpu_model          OK
-os_info.caption/build_number/install_date                OK
-logical_disks (1), storage (0), monitors (0)             OK
-network devices (2), summary, gateway, dns               OK
-security keys (antivirus, bitlocker, firewall, tpm, ...) OK
-software count (23), usb count (0)                       OK
-updates.last_hotfix_date                                 OK
-outlook (source/confidence/status/archives)              OK
-user_profile_sizes (1 профиль, drift 0.00%)              OK
-```
-
-Профили проверяются отдельно, потому что скан занимает время:
+Предусловия: C# и Python writers остановлены оператором, команда запускается на том
+же ПК с точным существующим каталогом `...\ScanAgent`. Общий `delivery.lock`
+не даёт двум обработчикам одновременно изменять одну очередь, но сам по себе не
+останавливает Python. Inventory, чужие файлы и неподтверждённая Scan-очередь не
+переносятся и не удаляются.
 
 ```powershell
-powershell -File agent-dotnet\scripts\parity-check.ps1 -IncludeProfiles
+$env:SCAN_AGENT_SERVER_BASE='https://scan-server.example/api/v1/scan'  # или loopback HTTP
+$env:SCAN_AGENT_API_KEY='<scan-api-key>'
+Hub.ScanHandoff.exe --scan-root 'C:\ProgramData\HUB-IT\ScanAgent'
 ```
 
-Запуск сравнения:
+Ключ принимается только через переменную окружения процесса, не через командную
+строку; discovery, Registry, `.env` и URL по умолчанию не используются. За один
+запуск обрабатывается не более 20 документов с наступившим сроком retry, без
+принудительных повторов. Код `0` означает, что доказанная очередь пуста и strict
+ACK финального результата сохранён; `2` — неверные аргументы, каталог или конфигурация;
+`3` — нужно устранить причину и повторить позже либо разобрать очередь вручную.
+Команда заранее останавливается без сети при corrupt marker, dead-letter,
+untracked/unowned payload, missing/wrong-owner evidence, failed или inconsistent
+receipt. Постоянное HTTP-отклонение документа не считается доставкой и не
+перезаписывает evidence: файл остаётся в `pending` для ручного разбора. Даже после
+`0` OCR и финальный статус задачи проверяются на Scan server; `0` означает только
+доставку и подтверждение ingest, а не завершение OCR.
+
+Функциональный loopback gate:
 
 ```powershell
-powershell -File agent-dotnet/scripts/parity-check.ps1
+python agent-dotnet/scripts/check-scan-delivery.py $new
 ```
+
+Остаётся отдельный VM gate: установка поверх Python, сохранность ключей и обеих
+очередей, major upgrade/self-update и откат на Windows-ВМ со снимком.
+
+PDF worker использует PDFium 152.0.7961 для текстового слоя до 10 страниц;
+PDFsharp создаёт срез первых 3 страниц. Это не OCR: изображения распознаёт
+на **Scan server** процесс `python -m scan_server.worker_main`.
+`scan_server/worker.py:_ocr_pdf_job` вызывает `scan_server/ocr.py:ocr_pdf_bytes_detailed`
+(рендер PyMuPDF, Tesseract через `pytesseract`; по умолчанию `rus`, 300 DPI).
+Замеры PDF и ограничения: [отчёт](scripts/PDFIUM-TEXT.md).
+
+## Portable-программы и версии
+
+В кандидате C# откройте **Компьютеры → карточка ПК → Программы и версии → Только portable**.
+В «Поиск ПО» portable-копии тоже помечены отдельно. Например, если установлена 2.0,
+а в portable-папке лежит 3.2 той же программы, поиск покажет обе версии, а проверка
+установки для развёртывания — только 2.0. Старый агент без этих данных не равнозначен
+агенту, проверившему папку и не нашедшему программ.
+
+По умолчанию проверяется `%SystemDrive%\PortableApps`, **не весь диск**.
+`ITINV_PORTABLE_SOFTWARE_PATHS` переопределяет список: через `;` задаются локальные
+каталоги portable-ПО или конкретные `.exe`, например
+`D:\PortableApps;C:\Tools\Editor\Editor.exe`. В корне каталога читаются метаданные EXE,
+а в самом каталоге и непосредственных подкаталогах — пакеты PortableApps.com с
+`App\AppInfo\appinfo.ini` и существующим лаунчером. Для пакета берётся `DisplayVersion`
+(затем `PackageVersion`), **не версия лаунчера**; для EXE — `ProductVersion`, затем
+`FileVersion`. Если версии нет, UI показывает «Не указана». Ничего не исполняется.
+
+В 1.4.37 для непосредственных подпапок без манифеста проверяется одноимённый
+EXE: `Editor\Editor.exe`, а также `Editor-2.0\Editor.exe` или `Editor v2.0\Editor.exe`.
+Сначала проверяется полное имя папки. Версия берётся из файла, не из пути.
+Дальнейшего обхода нет; при несовпадающих именах укажите путь к EXE явно.
+Копии с теми же именем и издателем без учёта регистра и той же версией
+объединяются, разные версии сохраняются отдельно.
+
+Каталог означает «здесь лежат portable-программы»: Windows не имеет общего признака
+portable. Не указывайте общие каталоги загрузок или установок. Сетевые пути, корни
+дисков и reparse points пропускаются. Предел на снимок: 32 источника, 2048 просмотренных
+записей каталогов, 256 portable-программ; при исчерпании лимита UI предупреждает.
+Неучтённый файл, отсутствующая флешка или недоступная папка **не доказывают отсутствие
+программы на ПК**.
+
+Сбор идёт вместе с инвентаризацией ПО (по умолчанию раз в 24 часа, не в heartbeat).
+`ITINV_SOFTWARE_INVENTORY_INTERVAL_HOURS=0` отключает плановый сбор, `--force-software`
+форсирует один сбор. Реестр и Store остаются в `software_inventory.items`, portable —
+в необязательном `software_inventory.portable.items` без путей и дат установки.
+Счётчик и хэш установленного ПО сохраняют прежнее значение. Python 1.4.26 не изменён.
+Проверка и сопоставление версий: [протокол](scripts/PORTABLE-RECHECK.md).
+
+## Исторические фазы и измерения
+
+Ранее прототип проходил фазы с `fs_egress`, history-only browser probe и
+интерактивным `ITInventBrowserProbe.exe`. Эти результаты относятся к старой
+экспериментальной компоновке и **не описывают текущий runtime**. Текущий MSI не
+содержит browser probe, startup-ярлык или DLP-свойства/reестр-значения.
+
+Историческое сравнение на одной Windows Server 2022 VM давало совпадение базовых
+inventory-полей (hostname, MAC, serial, OS, disks, network, security, software,
+USB, Outlook, profile sizes). Это точечное прошлое измерение, а не текущая
+сертификация и не основание для rollout. Для свежей проверки используются скрипты
+в `scripts/` на изолированной машине.
 
 ## Сборка и тесты
 
+SDK в этом окружении: `C:\Project\dotnet-sdk\dotnet.exe` (.NET 8).
+
 ```powershell
-tools\dotnet-sdk-8\dotnet.exe build agent-dotnet\Hub.Agent.sln -c Release
-tools\dotnet-sdk-8\dotnet.exe test  agent-dotnet\Hub.Agent.sln -c Release
+C:\Project\dotnet-sdk\dotnet.exe build agent-dotnet\src\Hub.Agent\Hub.Agent.csproj -c Release
+C:\Project\dotnet-sdk\dotnet.exe test agent-dotnet\tests\Hub.Agent.Tests\Hub.Agent.Tests.csproj -c Release
 ```
 
-Self-contained single-file (не требует .NET на машине):
+Свежий self-contained single-file EXE для измерения или candidate MSI:
 
 ```powershell
-tools\dotnet-sdk-8\dotnet.exe publish agent-dotnet\src\Hub.Agent\Hub.Agent.csproj `
+C:\Project\dotnet-sdk\dotnet.exe publish agent-dotnet\src\Hub.Agent\Hub.Agent.csproj `
   -c Release -r win-x64 --self-contained true `
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-  -p:EnableCompressionInSingleFile=true -o agent-dotnet\dist\agent-win-x64
+  -o <candidate-dir>\agent-win-x64
 ```
 
-Результат: `ITInventAgent.exe` ~33,7 МБ одним файлом (Python-агент:
-119,4 МБ / 723 файла, MSI 51 МБ).
+Исполняемый файл не сжимается внутри single-file; MSI сохраняет сжатие CAB. Замеры: [отчёт](scripts/PDF-PERFORMANCE.md).
 
-## fs_egress
+`agent-dotnet\dist` никогда не является fallback-источником для нового MSI:
+WiX-проект требует явный `AgentExeSource`, указывающий на свежий publish EXE.
+Команда сборки MSI здесь намеренно не документируется: предыдущий вариант с
+`OutputPath` мог перезаписать стандартную копию в `installer\bin\Release`.
+Для сравнения размера MSI собирались только из отдельных копий проекта WiX
+со своими `bin`/`obj`, без установки и публикации. Это не проверка обновления.
 
-Встроен в основной процесс (в Python это sidecar-поток):
+Старый MSI в `agent-dotnet/installer` остаётся отдельным пилотным продуктом
+(`UpgradeCode`, каталог `Agent (C#)`, задача `HUB-IT Agent (C#)`) и не удаляет
+Python-агент. Это защитная изоляция кандидата, а не план production cutover.
+Отдельный migration-only пакет описан в [installer/migration/README.md](installer/migration/README.md):
+он использует семейство Python upgrade code, не поддерживает clean install/downgrade,
+не создаёт и не перенастраивает canonical task, проверяет controlled maintenance
+preconditions embedded read-only gate и требует заранее provisioned protected staging.
+Установку любого MSI не выполнять без отдельного решения и изолированного snapshot clone.
 
-- USB-диски (включая внешние HDD/SSD на USB-шине), сетевые диски, профильные папки
-  `Desktop/Documents/Downloads/Pictures/Videos/Music` и `OneDrive*` (только удаления);
-- debounce 0.75 с, лимит 30 событий/с, обновление корней раз в 30 с;
-- спул `Spool\fs_egress\{pending,sent,dead_letter,inbox}`, POST
-  `{server}/api/v1/inventory/fs-egress` c `X-API-Key`, батчами;
-- `agent_runtime.sidecars.fs_egress` = `enabled/alive/pending/dead_letter/last_sent_at`.
+Для scan-загрузок реализован общий resumable downloader: relative
+`agent-package`/`install-package?...` разрешаются от `SCAN_AGENT_SERVER_BASE`,
+scan API key добавляется только к same-origin endpoint; при cross-origin redirect
+credential не передаётся. Поддержаны `Range`/`206` только после проверки
+`Content-Range` на точное продолжение, `200` перезаписывает partial, `416`
+передаёт уже скачанный файл на обязательную проверку SHA-256; общий предел —
+512 МиБ, partial сохраняется при сетевом обрыве. Внешние HTTP(S) self-update URL
+остаются возможными, но без scan credentials.
 
-Переменные: `ITINV_FS_EGRESS_ENABLED`, `_SPOOL`, `_SERVER_URL`, `_MAX_PENDING`,
-`_DEBOUNCE_SEC`, `_RATE_LIMIT`, `_ROOTS_REFRESH_SEC`, `_PROFILE_DELETES`, `_DRAIN_SEC`, `_BATCH`.
+Пост-restart verifier читает только bounded локальный
+`AgentUpgrade/pending_update.json` и exit-code файлы строго внутри
+`AgentUpgrade/package`: успех `0/1641/3010`, timeout 45 минут, grace после exit
+180 секунд. `completed` возможен только при совпадении наблюдаемой версии с
+`expected_version`. Terminal result повторяется до строгого JSON ACK
+`{"success":true}`; пустой ответ, HTML/proxy page, malformed JSON, `success:false`
+и другое нестрогое подтверждение не удаляют marker. Хвосты MSI-логов и
+credentials не отправляются.
 
-## История браузеров (history-only)
+Self-update использует detached fixed worker: родительская single-file команда
+атомарно обновляет доверенную копию `AgentUpgrade/Hub.UpdateWorker.exe`,
+записывает marker с уникальным `attempt_id` и запускает только
+`--finish-msi-update <attempt>`. Это не общий installer CLI: worker принимает
+ровно один attempt, выводит каталог только из собственного `ProcessPath`,
+проверяет trusted chain/ACL/reparse, строгий marker, deterministic
+`agent-<sha>.msi` и производные `msiexec-<attempt>.log/.exitcode`, после чего
+единственный durable claim `msiexec-<attempt>.claim` исключает повторный запуск
+той же попытки. Используются только системный `msiexec.exe` и фиксированные
+аргументы `/i <msi> /qn /norestart /l*v <log>`; scripts, shell, PATH lookup,
+temp fallback и произвольные команды/пути запрещены. Родитель не ждёт и не
+останавливает worker при своём shutdown, не передаёт API keys и оставляет только
+минимальный allowlist системных переменных.
 
-Встроена в основной процесс, по умолчанию **выключена**
-(`ITINV_BROWSER_HISTORY_ENABLED=0`), как и Python-sidecar:
+`AgentUpgrade/update.lock` сериализует чтение/checkpoint marker, download,
+commit marker и spawn; heartbeat без marker не создаёт lock. До атомарной записи
+журнала и успешного запуска worker задача остаётся у сервера в delivered:
+premature `downloading` или busy ACK не отправляются. Установщик внутри
+worker ограничен 15 минутами ожидания; исключение или timeout не создают
+ложного успеха и не создают exit code. После аварии worker/хоста автоматического replay
+нет: обычный агент остаётся единственным reporter, marker ждёт до 45-минутного
+timeout, а claim/log/exit требуют ручного разбора перед любым повтором.
+Повторный task для того же pending update не запускает installer повторно, а
+task другого update явно завершается ошибкой конфликта.
 
-- Chromium-профили всех пользователей (`Chrome`, `Edge`, `Yandex`), таблицы `visits/urls`;
-- курсоры в `state.json`, первый цикл только запоминает `MAX(id)` — без выгрузки всей истории;
-- классификация `work/entertainment/other` и фильтр `chrome://`/new-tab;
-- очередь `pending_upload.json` → `inflight_upload.json` → POST `{server}/api/v1/inventory/browser-probe`;
-- переменные: `ITINV_BROWSER_HISTORY_SEC` (180), `ITINV_BROWSER_HISTORY_OUTPUT`,
-  `ITINV_BROWSER_PROBE_SYNC_SEC` (120), `ITINV_BROWSER_WORK_DOMAINS`.
+Runtime **не создаёт, не чинит и не расширяет ACL** staging-каталогов и не
+меняет владельца/настройки Windows. Каталоги `AgentUpgrade`, `AgentUpgrade/package`
+и install-package cache должны быть заранее provisioned с доверенным владельцем
+и ACL на disposable VM/изолированном образе. Проверка включает local fixed path,
+parent chain, reparse points, владельца и write/delete/ChangePermissions/TakeOwnership
+права каталога, а также уже существующие destination/marker/log/exit files до
+open/resume/hash/execute. Если eligibility нельзя надёжно установить, операция
+fail-closed с нейтральной ошибкой. Поэтому на неподготовленной машине package
+execution может быть намеренно недоступен до provisioning и VM-проверки.
+Для `install_package` в installed build ожидается pre-provisioned `PackageCache`
+под защищённым installation root; в dev-layout используется pre-provisioned
+ProgramData cache. Download ограничен общим timeout 30 минут.
 
-Foreground-трекинг, UIA-адресная строка и скриншоты вынесены в отдельный
-`ITInventBrowserProbe.exe` (интерактивная сессия, автозапуск через Startup):
+Нерешённые блокеры перед любым rollout: скоординированная MSI-миграция и rollback,
+end-to-end проверка реального MSI и restart/power loss поведения worker на
+изолированной VM. Python-агент и его архив нельзя удалять или заменять до
+успешного прохождения полного сценария на изолированной VM.
 
-- окно браузера (Chrome/Edge/Yandex), адрес из UIA `Edit/ComboBox`;
-- dwell-события при смене вкладки, классификация и noise-фильтр;
-- PNG-скриншот окна при смене заголовка (throttle 30 с), media-sync с ACK;
-- история Chromium по текущему пользователю;
-- `ITINV_BROWSER_PROBE_ENABLED=1` включает ярлык в общем Startup при установке MSI.
-
-## Scan (DLP)
-
-Встроен в основной процесс, включается `ITINV_SCAN_ENABLED` (по умолчанию `1`),
-но работает только при заданном `SCAN_AGENT_API_KEY`:
-
-- `patterns_strict.yaml` (19 regex) кладётся MSI рядом с exe и читается через YamlDotNet;
-- текстовые файлы сканируются локально потоково (чанки 1 МБ + overlap, UTF-8/CP1251,
-  нормализация, OCR-латиница, ложные «ДСП-мебель», до 100 хитов);
-- PDF: отдельный воркер-процесс (job limit 256 МБ, таймаут 20 с) читает текстовый слой
-  первых 10 страниц и отдаёт срез первых 3 страниц на `/ingest/pdf-slice`;
-- Office/изображения уходят документом на сервер (`/ingest/document`);
-- дедуп по размеру+mtime в `scan_agent_state.json`, outbox `pending/dead_letter` с retry;
-- задачи: `GET /tasks/poll`, `ping`, `scan_now` (`force_rescan`, `agent_pattern_ids`, `scan_extensions`),
-  `self_update` (скачивание MSI + SHA256 + `msiexec`), `install_package` (msi/exe + SHA256),
-  `disable_message_probes`;
-- статус `scan_agent_status.json` (его читает `agent_runtime.sidecars.scan`).
-
-Переменные: `ITINV_SCAN_ENABLED`, `SCAN_AGENT_SERVER_BASE`, `SCAN_AGENT_API_KEY`,
-`SCAN_AGENT_POLL_INTERVAL_SEC`, `SCAN_AGENT_MAX_FILE_MB`, `SCAN_AGENT_EXTRA_ROOTS`,
-`SCAN_AGENT_PATTERNS_FILE`, `SCAN_AGENT_BRANCH`, `SCAN_AGENT_ROOTS` (явный список корней).
-
-## MSI (WiX v5)
-
-```powershell
-tools\dotnet-sdk-8\dotnet.exe build agent-dotnet\installer\Hub.Agent.Installer.wixproj -c Release
-```
-
-Результат: `agent-dotnet\installer\bin\Release\HUB-IT-Agent-CSharp-1.4.18-win64.msi`
-(~92,4 МБ: `ITInventAgent.exe` 34,8 МБ + `ITInventBrowserProbe.exe` 69,6 МБ +
-`patterns_strict.yaml`).
-
-**Пилотная безопасность:** C#-MSI — отдельный продукт. Свой `UpgradeCode`,
-каталог `Program Files\HUB-IT\Agent (C#)`, задача `HUB-IT Agent (C#)`.
-Установка не удаляет и не перенастраивает Python-агент `HUB-IT Agent`.
-
-Пилот использует **изолированный ProgramData**: `C:\ProgramData\HUB-IT-CSharp\Agent`
-(логи, спул, state), probe — `HUB-IT-CSharp\BrowserProbe`. Python-агент продолжает
-работать в `C:\ProgramData\HUB-IT\Agent` без пересечения очередей и состояния.
-Для боевого переключения MSI ставится в каталог `Agent` (без «(C#)») — тогда
-используется общий `ProgramData\HUB-IT`.
-
-Свойства MSI (пишутся в `HKLM\SOFTWARE\HUB-IT\Agent`; агент читает их только
-если переменная окружения и `.env` не заданы):
+MSI-свойства текущей компоновки:
 
 | Property | Default |
 |---|---|
@@ -187,30 +304,22 @@ tools\dotnet-sdk-8\dotnet.exe build agent-dotnet\installer\Hub.Agent.Installer.w
 | `ITINV_USB_INVENTORY_ENABLED` | `1` |
 | `ITINV_SECURITY_POSTURE_ENABLED` | `1` |
 | `ITINV_SOFTWARE_STORE_APPS_ENABLED` | `1` |
-| `ITINV_FS_EGRESS_ENABLED` | `1` |
-| `ITINV_TELEGRAM_PROBE_ENABLED` | `0` |
-| `ITINV_BROWSER_HISTORY_ENABLED` | `0` |
-| `ITINV_BROWSER_HISTORY_SEC` | `180` |
-| `ITINV_BROWSER_PROBE_ENABLED` | `0` (включает Startup-ярлык) |
-| `ITINV_BROWSER_PROBE_SYNC_SEC` | `120` |
+| `ITINV_SOFTWARE_INVENTORY_INTERVAL_HOURS` | `168` (`0` отключает плановый сбор ПО) |
+| `ITINV_PORTABLE_SOFTWARE_PATHS` | `%SystemDrive%\PortableApps` (только C#) |
 | `ITINV_SCAN_ENABLED` | `1` |
 | `SCAN_AGENT_SERVER_BASE` | `https://hubit.zsgp.ru/api/v1/scan` |
 | `SCAN_AGENT_API_KEY` | — (нужен для scan) |
 | `SCAN_AGENT_POLL_INTERVAL_SEC` | `600` |
+| `SCAN_AGENT_OUTBOX_DRAIN_INTERVAL_SEC` | `10` (независимый верхний интервал outbox drain между poll; retry и handoff-only не меняются) |
 | `ITINV_OUTLOOK_SEARCH_ROOTS` | `D:\` |
 
-## Безопасный запуск
+## Безопасный локальный запуск
 
-Правила изоляции:
-
-- **Установленный агент** (каталог под `Program Files\HUB-IT\Agent`) использует
-  `C:\ProgramData\HUB-IT\Agent` — как Python-агент.
-- **Dev-сборка** (всё, что запущено не из Program Files) по умолчанию пишет в
-  `%LOCALAPPDATA%\HUB-IT\Agent` и физически не может изменить спул, логи и
-  state-файлы рабочего Python-агента.
-- Переопределение: `--data-dir <path>` или `ITINV_AGENT_DATA_ROOT`.
-- Dev-сборка **отказывается** от сетевых операций (`--check`, `--once`, цикл)
-  без явного `--allow-send` (код выхода 2).
+- Установленный под `Program Files\HUB-IT\Agent (C#)` бинарь использует
+  изолированный `C:\ProgramData\HUB-IT-CSharp\Agent`.
+- Dev-сборка вне Program Files пишет в `%LOCALAPPDATA%\HUB-IT\Agent` и по
+  умолчанию отказывается от сетевых операций без `--allow-send`.
+- Переопределение данных: `--data-dir <path>` или `ITINV_AGENT_DATA_ROOT`.
 
 ```powershell
 # ничего не отправляет, пишет JSON и не трогает state-файлы
@@ -220,23 +329,47 @@ ITInventAgent.exe --dry-run --force-software `
 # проверка URL/DNS/health/API-key, без отправки инвентаря
 ITInventAgent.exe --check --allow-send
 
-# один полный снапшот и отправка (только осознанно)
+# один полный снапшот и отправка (только осознанно, не против production)
 ITInventAgent.exe --once --allow-send
 ```
 
+## Известные расхождения и обязательная VM-проверка
 
-## Дальше
-
-1. Собрать и проверить пилотный MSI на тестовой машине (не на сервере с Python-агентом).
-2. `fs_egress` на `FileSystemWatcher`; `browser_probe` на `Microsoft.Data.Sqlite` + GDI.
-3. `scan_agent`: паритет 19 regex из `patterns_strict.yaml` + self-update.
-4. Telegram/MAX probes — не переносить, удалить из MSI (выключены с 1.4.17).
-
-## Известные расхождения
-
-- `snapshot_hash` в `software_inventory`/`usb_devices` считается по другой
-  канонической форме, чем в Python: стабилен, но не совпадает побайтово.
+- `snapshot_hash` в `software_inventory`/`usb_devices` стабилен, но не совпадает
+  побайтово с Python из-за другой канонической формы.
 - `ip_primary` — первый адрес в порядке `NetworkInterface`, порядок может
   отличаться от psutil.
-- Store-приложения пока перечисляются через `Get-AppxPackage` (один вызов
-  PowerShell), остальное — нативно.
+- Store-приложения перечисляются через один вызов `Get-AppxPackage`.
+- До rollout на VM нужно отдельно проверить: установку и обновление реального
+  MSI, перезапуск службы/задачи после `1641/3010`, чтение Python-written marker,
+  ACL staging-каталогов под service/system identity, rollback при неудачном MSI,
+  координированную замену Python runtime и повторную загрузку прерванного пакета
+  на медленном/нестабильном канале. Текущие тесты используют fabricated bytes и
+  fake HTTP handler; они не выполняют `msiexec` и не являются сертификацией
+  installer path.
+
+## Inventory identity в кандидате 1.4.31
+
+Агент хранит `Agent/inventory_identity.json` с локальным UUID v4 и исходным MAC карточки. Файл нужно сохранять при обслуживании и восстановлении; фактически наблюдаемый MAC передаётся отдельно и не выбирает карточку. Сервер хранит соответствие UUID исходному MAC и не объединяет ПК по имени или серийному номеру. Прежние записи автоматически не заполняются.
+
+Сначала требуется обновить сервер: старый сервер не обеспечивает защиту новой identity. Конфликт UUID, изменённое оборудование, потеря ID или неподтверждённое переименование блокируют отчёт; ключ, привязанный к hostname, при переименовании по-прежнему требует перевязки. Клоны с полностью одинаковыми идентификаторами оборудования могут быть неразличимы. Испытания и новый MSI — только на изолированном стенде со снимком.
+
+При первом создании якорь — первый допустимый MAC по прежнему правилу, не обязательно активный адаптер или MAC последнего отчёта; до миграции сверить существующую карточку. Если файл потерян после смены MAC, новый ID может создать другую карточку: автоматическая связь не гарантируется.
+
+Откат к 1.4.30 или Python без ID после регистрации требует согласованного восстановления серверного состояния identity и локального состояния до регистрации из изолированной резервной копии. Не удаляйте ID для обхода проверки.
+
+## Пилот WebSocket для запроса отчёта
+
+По умолчанию канал выключен. Для пилота в веб-бэкенде и в сервисе Inventory нужно задать один и тот же `ITINV_INVENTORY_WS_PILOT_ID` — постоянный UUID зарегистрированного агента (32 строчные шестнадцатеричные цифры без дефисов). Оба процесса должны использовать одну базу PostgreSQL. На компьютере нужен индивидуальный ключ, а в сохранённом отчёте — аппаратный хэш. Не подставляйте MAC или имя ПК вместо UUID.
+
+Сигнал прерывает ожидание очередного отклика агента. Только ответ на штатный HTTP-запрос Inventory может инициировать сбор. Успех в карточке означает, что сервер сохранил полный отчёт с идентификатором этого запроса. Сигнал и постановка отчёта в очередь не означают завершения.
+
+Обычная сборка включает подключение при `ITINV_AGENT_REFRESH_WS_ENABLED=1` и только для точного HTTPS-пути `/api/v1/inventory`, преобразованного в WSS. Для частного удостоверяющего центра можно указать сертификат в `ITINV_AGENT_CA_BUNDLE`. Доверие ограничено соединением, имя сервера проверяется. При недоступном сертификате, `PersistState=false`, незашифрованном HTTP, параметрах запроса, фрагменте, имени пользователя или другом пути канал WSS недоступен. Перенаправления запрещены. Если ключ, регистрация или разрешения не подтверждаются, соединение закрывается; обычные heartbeat и локальный spool продолжают работать без изменений.
+
+Для отдельной пилотной сборки свойство MSBuild `InventoryWakePilotSha256` задаёт SHA-256 от 32 ASCII-символов постоянного ID без дефисов и перевода строки (не от бинарного GUID). В сборку не передаются сам ID и ключ. Автоматический запуск возможен только для совпадающего ID с аппаратным хэшем, при штатном адресе `AgentConfig.DefaultServerUrl`, без собственного CA и после успешной отправки Inventory. Любое явно заданное значение `ITINV_AGENT_REFRESH_WS_ENABLED` имеет приоритет: `0` запрещает автозапуск. Файл настроек на ПК не переписывается. Уже установленная 1.4.34 этот механизм не поддерживает.
+
+`agent_runtime.inventory_ws_connected` и `inventory_ws_sampled_at` описывают состояние сокета в момент подготовки отчёта, не гарантируют связь сейчас и не доказывают доставку конкретного запроса. Первый отчёт отправляется до подключения. Отсутствие этих полей означает «нет данных».
+
+Сервер допускает не более одного активного pilot socket на процесс и только bound per-agent key, не shared key. Подключение не принимает Origin и query string. Сервер перечитывает control state и повторно проверяет UUID, hardware hash, hostname, MAC и привязку ключа перед каждым событием; при timeout повторная проверка выполняется каждые 30 секунд. Канал передаёт только фиксированные кадры `inventory.refresh` и `inventory.keepalive`; любой другой кадр или входящее сообщение недопустимы. Обновления, arbitrary commands, файлы и другие действия через этот канал не поддерживаются.
+
+PostgreSQL `LISTEN/NOTIFY` является только hint после durable operator request. Потеря уведомления или недоступность relay не отменяет запрос: агент узнает о нём в следующем HTTP heartbeat. Внешняя связность PostgreSQL/IIS/WSS в этой локальной проверке не испытывалась; перед пилотом требуется отдельная стендовая проверка реального маршрута. Fallback без WebSocket является штатным режимом и не требует действий оператора.

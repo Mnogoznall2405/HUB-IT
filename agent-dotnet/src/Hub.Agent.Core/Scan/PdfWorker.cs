@@ -6,7 +6,6 @@ using System.Text.Json;
 using Hub.Agent.Core.Diagnostics;
 using PdfSharp.Pdf;
 using PdfSharp.Pdf.IO;
-using PdfPigDocument = UglyToad.PdfPig.PdfDocument;
 using PdfSharpDocument = PdfSharp.Pdf.PdfDocument;
 
 namespace Hub.Agent.Core.Scan;
@@ -102,36 +101,53 @@ public static class PdfWorker
             var charsLeft = MaxTextChars;
             var pageLimit = TextPageLimit;
 
-            using (var document = PdfPigDocument.Open(path))
+            lock (PdfiumTextDocument.NativeSerialization)
             {
-                var pageCount = document.NumberOfPages;
-                for (var pageNumber = 1; pageNumber <= Math.Min(pageLimit, pageCount); pageNumber++)
+                using (var document = PdfiumTextDocument.Open(path))
                 {
-                    var pageText = document.GetPage(pageNumber).Text ?? string.Empty;
-                    if (pageText.Length > charsLeft)
+                    var pageCount = document.NumberOfPages;
+                    for (var pageNumber = 1; pageNumber <= Math.Min(pageLimit, pageCount); pageNumber++)
                     {
-                        textParts.Add(pageText[..charsLeft]);
-                        return new Result(hash, string.Join("\n", textParts).Trim(), string.Empty, 0, "pdf_text_too_large");
+                        if (pageNumber > 1)
+                        {
+                            if (charsLeft == 0)
+                            {
+                                return new Result(hash, string.Join("\n", textParts).Trim(), string.Empty, 0, "pdf_text_too_large");
+                            }
+
+                            charsLeft--;
+                        }
+
+                        var pageText = document.GetText(pageNumber, charsLeft, out var truncated);
+                        if (truncated)
+                        {
+                            textParts.Add(pageText);
+                            return new Result(hash, string.Join("\n", textParts).Trim(), string.Empty, 0, "pdf_text_too_large");
+                        }
+
+                        textParts.Add(pageText);
+                        charsLeft -= pageText.Length;
                     }
 
-                    textParts.Add(pageText);
-                    charsLeft -= pageText.Length;
-                }
+                    text = string.Join("\n", textParts).Trim();
 
-                text = string.Join("\n", textParts).Trim();
-
-                var pages = Math.Min(OcrPageLimit, pageCount);
-                if (pages > 0)
-                {
-                    var slice = CreateSlice(path, pages);
-                    if (slice.Length > 0 && slice.Length <= MaxSliceBytes)
+                    var pages = Math.Min(OcrPageLimit, pageCount);
+                    if (pages > 0)
                     {
-                        return new Result(hash, text, Convert.ToBase64String(slice), pages, string.Empty);
-                    }
+                        var slice = CreateSlice(path, pages);
+                        if (slice.Length > 0 && slice.Length <= MaxSliceBytes)
+                        {
+                            return new Result(hash, text, Convert.ToBase64String(slice), pages, string.Empty);
+                        }
 
-                    reason = slice.Length > MaxSliceBytes ? "pdf_slice_too_large" : "pdf_slice_creation_failed";
+                        reason = slice.Length > MaxSliceBytes ? "pdf_slice_too_large" : "pdf_slice_creation_failed";
+                    }
                 }
             }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return new Result(hash, text, string.Empty, 0, "pdf_text_engine_unavailable");
         }
         catch (Exception)
         {

@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <Package
+      Name="HUB-IT Agent"
+      Manufacturer="HUB-IT"
+      Version="$(AgentMsiVersion)"
+      UpgradeCode="{A285621C-4B2F-4BE6-9AD3-799896D4F901}"
+      Scope="perMachine"
+      Language="1049"
+      Codepage="65001">
+
+    <SummaryInformation Description="HUB-IT inventory agent migration package" Manufacturer="HUB-IT" />
+
+    <Property Id="HUB_MAINTENANCE_ONLY" Value="1" />
+    <?ifdef LegacyPython ?>
+    <Property Id="HUB_LEGACY_PYTHON" Value="1" />
+    <?endif?>
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Upgrade Id="{A285621C-4B2F-4BE6-9AD3-799896D4F901}">
+      <?ifdef LegacyPython ?>
+      <UpgradeVersion Property="HUB_PREVIOUS"
+                      Minimum="1.4.17" IncludeMinimum="yes"
+                      Maximum="1.4.25" IncludeMaximum="yes" />
+      <UpgradeVersion Property="HUB_OLDER"
+                      Maximum="1.4.17" IncludeMaximum="no"
+                      OnlyDetect="yes" />
+      <UpgradeVersion Property="HUB_NEWER"
+                      Minimum="1.4.25" IncludeMinimum="no"
+                      OnlyDetect="yes" />
+      <?else?>
+      <?ifdef CSharpUpgrade ?>
+      <UpgradeVersion Property="HUB_PREVIOUS"
+                      Minimum="1.4.28" IncludeMinimum="yes"
+                      Maximum="$(AgentMsiVersion)" IncludeMaximum="no" />
+      <UpgradeVersion Property="HUB_OLDER"
+                      Maximum="1.4.28" IncludeMaximum="no"
+                      OnlyDetect="yes" />
+      <?else?>
+      <UpgradeVersion Property="HUB_PREVIOUS"
+                      Minimum="1.4.26" IncludeMinimum="yes"
+                      Maximum="1.4.26" IncludeMaximum="yes" />
+      <?endif?>
+      <UpgradeVersion Property="HUB_NEWER"
+                      Minimum="$(AgentMsiVersion)" IncludeMinimum="yes"
+                      OnlyDetect="yes" />
+      <?endif?>
+    </Upgrade>
+
+    <Upgrade Id="{5C1E5A0E-8D2B-4A6F-9E77-3B8E1B0C6A41}">
+      <?ifdef LegacyPython ?>
+      <UpgradeVersion Property="HUB_ANY_PILOT"
+                      Minimum="0.0.0" IncludeMinimum="yes"
+                      OnlyDetect="yes" />
+      <?else?>
+      <?ifdef CSharpUpgrade ?>
+      <UpgradeVersion Property="HUB_ANY_PILOT"
+                      Minimum="0.0.0" IncludeMinimum="yes"
+                      OnlyDetect="yes" />
+      <?else?>
+      <UpgradeVersion Property="HUB_PILOT"
+                      Minimum="1.4.18" IncludeMinimum="yes"
+                      Maximum="1.4.18" IncludeMaximum="yes" />
+      <UpgradeVersion Property="HUB_PILOT_NEWER"
+                      Minimum="1.4.18" IncludeMinimum="no"
+                      OnlyDetect="yes" />
+      <UpgradeVersion Property="HUB_PILOT_OLDER"
+                      Maximum="1.4.18" IncludeMaximum="no"
+                      OnlyDetect="yes" />
+      <?endif?>
+      <?endif?>
+    </Upgrade>
+
+    <?ifdef LegacyPython ?>
+    <Launch Condition="Installed OR (VersionNT64 AND HUB_PREVIOUS AND NOT HUB_OLDER AND NOT HUB_NEWER AND NOT HUB_ANY_PILOT)"
+            Message="Legacy Python migration is for isolated x64 laboratory machines only and requires exactly one supported 1.4.17-1.4.25 installation without a pilot." />
+    <?else?>
+    <?ifdef CSharpUpgrade ?>
+    <Launch Condition="Installed OR (VersionNT64 AND HUB_PREVIOUS AND NOT HUB_NEWER AND NOT HUB_ANY_PILOT AND NOT HUB_OLDER)"
+            Message="Upgrade requires an installed C# agent 1.4.28 or later and no pilot on x64 Windows. Clean install and downgrade are not allowed." />
+    <?else?>
+    <Launch Condition="Installed OR (VersionNT64 AND HUB_PREVIOUS AND NOT HUB_NEWER AND NOT HUB_PILOT_NEWER AND NOT HUB_PILOT_OLDER)"
+            Message="Migration requires an installed Python agent 1.4.26 family on x64 Windows. Clean install, downgrade and unsupported pilot states are not allowed." />
+    <?endif?>
+    <?endif?>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="companyfolder" Name="HUB-IT">
+        <Directory Id="agentfolder" Name="Agent">
+          <Directory Id="packagecachefolder" Name="PackageCache" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="HUB-IT Agent" Level="1">
+      <ComponentRef Id="AgentExecutable" />
+      <ComponentRef Id="ScanPatterns" />
+      <ComponentRef Id="PackageCacheFolder" />
+    </Feature>
+
+    <Component Id="AgentExecutable" Directory="agentfolder" Bitness="always64">
+      <File Id="ITInventAgentExe"
+            Name="ITInventAgent.exe"
+            Source="$(AgentExeSource)"
+            KeyPath="yes" />
+    </Component>
+
+    <Component Id="ScanPatterns" Directory="agentfolder" Bitness="always64">
+      <File Id="PatternsStrictYaml"
+            Name="patterns_strict.yaml"
+            Source="$(AgentPatternSource)"
+            KeyPath="yes" />
+    </Component>
+
+    <Component Id="PackageCacheFolder" Directory="packagecachefolder" Guid="{D86CA51F-2A11-4C87-9D4C-8A6D2F0B18A4}" Bitness="always64">
+      <CreateFolder />
+    </Component>
+
+    <Binary Id="Gate" SourceFile="$(GateBinary)" />
+
+    <?ifdef LegacyPython ?>
+    <CustomAction Id="CheckMigration" BinaryRef="Gate" ExeCommand="legacy-check &quot;[HUB_PREVIOUS]&quot;" Execute="immediate" Return="check" />
+    <?else?>
+    <?ifdef CSharpUpgrade ?>
+    <CustomAction Id="CheckMigration" BinaryRef="Gate" ExeCommand="upgrade-check" Execute="immediate" Return="check" />
+    <?else?>
+    <CustomAction Id="CheckMigration" BinaryRef="Gate" ExeCommand="check" Execute="immediate" Return="check" />
+    <?endif?>
+    <?endif?>
+    <CustomAction Id="CheckRemoval" BinaryRef="Gate" ExeCommand="remove-check" Execute="immediate" Return="check" />
+    <CustomAction Id="ResumeAgent" BinaryRef="Gate" ExeCommand="resume" Execute="commit" Impersonate="no" Return="check" />
+
+    <InstallExecuteSequence>
+      <Custom Action="CheckMigration" Before="InstallValidate" Condition="NOT Installed" />
+      <Custom Action="CheckRemoval" After="InstallValidate" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <RemoveExistingProducts After="InstallInitialize" />
+      <Custom Action="ResumeAgent" Before="InstallFinalize" Condition="NOT Installed" />
+    </InstallExecuteSequence>
+
+  </Package>
+
+</Wix>

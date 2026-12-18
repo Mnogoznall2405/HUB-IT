@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import argparse
 import base64
@@ -343,6 +343,37 @@ def _msi_log_tail(path: Path, max_lines: int = 40) -> str:
     return "\n".join(lines[-max(1, int(max_lines)) :])
 
 
+_MSI_ACTIONS = frozenset({
+    "CheckMigration", "CheckRemoval", "VerifyPilotFiles", "ResumeAgent", "LaunchConditions",
+    "InstallValidate", "InstallInitialize", "RemoveExistingProducts", "InstallFiles",
+    "InstallFinalize", "StartServices", "StopServices", "InstallServices", "WriteRegistryValues",
+})
+
+
+def _msi_failure_diagnostic(path: Path) -> Dict[str, Any]:
+    # The final cleanup lines often hide the first failure. Never forward MSI properties.
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(8 * 1024 * 1024)
+    except OSError:
+        return {}
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        data = raw.decode("utf-16", errors="replace")
+    else:
+        try:
+            data = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            data = raw.decode("cp1251", errors="replace")
+    for line in data.splitlines():
+        custom = re.search(r"\bCustomAction (\w+) returned actual error code (\d{1,5})\b", line)
+        if custom and custom[1] in _MSI_ACTIONS and int(custom[2]) != 0:
+            return {"action": custom[1], "custom_code": int(custom[2])}
+        failed = re.search(r": (\w+)\. (?:Return value|Возвращ[её]нное значение) 3\.", line, re.I)
+        if failed and failed[1] in _MSI_ACTIONS:
+            return {"action": failed[1]}
+    return {}
+
+
 def classify_msi_exit(code: Optional[int]) -> str:
     if code is None:
         return "pending"
@@ -377,7 +408,8 @@ def evaluate_pending_update(
     exit_path = Path(str(marker.get("exit_code_path") or "").strip())
     log_path = Path(str(marker.get("log_path") or "").strip())
     exit_code = _read_msi_exit_code(exit_path) if str(exit_path) else None
-    log_tail = _msi_log_tail(log_path) if str(log_path) else ""
+    failed_exit = exit_code is not None and exit_code not in MSI_SUCCESS_EXIT_CODES
+    log_tail = _msi_log_tail(log_path) if exit_code in MSI_SUCCESS_EXIT_CODES else ""
     version_ok = (not expected) or (str(current_version or "").strip() == expected)
 
     base = {
@@ -391,6 +423,9 @@ def evaluate_pending_update(
         "log_tail": log_tail,
         "msi_sha256": str(marker.get("msi_sha256") or ""),
     }
+
+    if failed_exit:
+        base["msi_diagnostic"] = _msi_failure_diagnostic(log_path)
 
     if exit_code is None:
         if launched_at and (now_value - launched_at) > int(verify_timeout_sec):

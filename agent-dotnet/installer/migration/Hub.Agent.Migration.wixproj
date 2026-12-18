@@ -1,0 +1,93 @@
+<Project Sdk="WixToolset.Sdk/5.0.2" TreatAsLocalProperty="DefineConstants;AgentPatternSource;OutputPath">
+
+  <PropertyGroup>
+    <OutputName>HUB-IT-Agent-Migration-$(AgentReleaseVersion)-win64</OutputName>
+    <OutputName Condition="'$(CSharpUpgrade)'=='true'">HUB-IT-Agent-Upgrade-$(AgentReleaseVersion)-win64</OutputName>
+    <OutputType>Package</OutputType>
+    <AgentPatternSource Condition="'$(AgentExeSource)' != ''">$([System.IO.Path]::GetDirectoryName('$(AgentExeSource)'))\patterns_strict.yaml</AgentPatternSource>
+    <GateBinary Condition="'$(IntermediateOutputPath)' == ''">obj\$(Configuration)\MigrationGate.exe</GateBinary>
+    <GateBinary Condition="'$(IntermediateOutputPath)' != ''">$(IntermediateOutputPath)MigrationGate.exe</GateBinary>
+    <DefineConstants>AgentMsiVersion=$(AgentReleaseVersion);AgentExeSource=$(AgentExeSource);AgentPatternSource=$(AgentPatternSource);GateBinary=$(GateBinary)</DefineConstants>
+    <DefineConstants Condition="'$(CSharpUpgrade)'=='true'">$(DefineConstants);CSharpUpgrade=1</DefineConstants>
+    <DefineConstants Condition="'$(LegacyPython)'=='true'">$(DefineConstants);LegacyPython=1</DefineConstants>
+    <OutputPath Condition="'$(LegacyPython)'=='true'">$(OutputPath)legacy-lab\</OutputPath>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <Fx>$(SystemRoot)\Microsoft.NET\Framework64\v4.0.30319</Fx>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(LegacyPython)'=='true'">
+    <GateDefines>LEGACY_PYTHON</GateDefines>
+    <LegacySource>;LegacyPython.cs</LegacySource>
+  </PropertyGroup>
+
+  <UsingTask TaskName="CheckAgentPeVersion" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Binary ParameterType="System.String" Required="true" />
+      <Release ParameterType="System.String" Required="true" />
+      <VersionMatches ParameterType="System.Boolean" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var pe = System.Diagnostics.FileVersionInfo.GetVersionInfo(System.IO.Path.GetFullPath(Binary));
+VersionMatches = pe.FileVersion == Release + ".0" && pe.ProductVersion == Release;
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="ValidateFreshAgentExeSource" BeforeTargets="CoreCompile">
+    <Error Condition="'$(LegacyPython)' == 'true' and '$(CSharpUpgrade)' == 'true'"
+           Text="LegacyPython and CSharpUpgrade cannot be enabled together." />
+    <Error Condition="'$(LegacyPython)' == 'true' and '$(AgentReleaseVersion)' != '1.4.30' and '$(AgentReleaseVersion)' != '1.4.31'"
+           Text="LegacyPython is restricted to release 1.4.30 or 1.4.31." />
+    <Error Condition="'$(AgentReleaseVersion)' == ''"
+           Text="AgentReleaseVersion is required from agent-dotnet/Directory.Build.props." />
+    <Error Condition="'$(AgentMsiVersion)' != '' and '$(AgentMsiVersion)' != '$(AgentReleaseVersion)'"
+           Text="AgentMsiVersion conflicts with AgentReleaseVersion; set the shared release version instead." />
+    <Error Condition="'$(AgentExeSource)' == ''"
+           Text="AgentExeSource is required and must name a freshly published ITInventAgent.exe; dist is never a fallback." />
+    <PropertyGroup>
+      <AgentExeFileName Condition="'$(AgentExeSource)' != ''">$([System.IO.Path]::GetFileName('$(AgentExeSource)'))</AgentExeFileName>
+      <AgentPeVersionMatches>false</AgentPeVersionMatches>
+    </PropertyGroup>
+    <Error Condition="'$(AgentExeSource)' != '' and '$(AgentExeFileName)' != 'ITInventAgent.exe'"
+           Text="AgentExeSource must be named exactly ITInventAgent.exe because the installed File Name follows the source basename." />
+    <Error Condition="'$(AgentExeSource)' != '' and !Exists('$(AgentExeSource)')"
+           Text="AgentExeSource does not exist: $(AgentExeSource)" />
+    <CheckAgentPeVersion Condition="'$(AgentReleaseVersion)' != '' and '$(AgentExeSource)' != '' and Exists('$(AgentExeSource)')"
+                         Binary="$(AgentExeSource)"
+                         Release="$(AgentReleaseVersion)">
+      <Output TaskParameter="VersionMatches" PropertyName="AgentPeVersionMatches" />
+    </CheckAgentPeVersion>
+    <Error Condition="'$(AgentReleaseVersion)' != '' and '$(AgentExeSource)' != '' and Exists('$(AgentExeSource)') and '$(AgentPeVersionMatches)' != 'true'"
+           Text="Candidate EXE version does not match MSI release $(AgentReleaseVersion)." />
+  </Target>
+
+  <Target Name="ValidateAgentPatternSource" BeforeTargets="CoreCompile">
+    <Error Condition="'$(AgentPatternSource)' == ''"
+           Text="AgentPatternSource is required and must name the sibling patterns_strict.yaml." />
+    <Error Condition="'$(AgentPatternSource)' != '' and !Exists('$(AgentPatternSource)')"
+           Text="AgentPatternSource does not exist: $(AgentPatternSource)" />
+  </Target>
+
+  <Target Name="BuildGate" BeforeTargets="CoreCompile">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <ItemGroup>
+      <GateAssemblyInfoLines Include="[assembly: System.Reflection.AssemblyVersion(&quot;$(AgentReleaseVersion).0&quot;)]" />
+      <GateAssemblyInfoLines Include="[assembly: System.Reflection.AssemblyFileVersion(&quot;$(AgentReleaseVersion).0&quot;)]" />
+      <GateAssemblyInfoLines Include="[assembly: System.Reflection.AssemblyInformationalVersion(&quot;$(AgentReleaseVersion)&quot;)]" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)MigrationGateAssemblyInfo.cs"
+                      Lines="@(GateAssemblyInfoLines)"
+                      Overwrite="true"
+                      Encoding="UTF-8" />
+    <Csc Sources="MigrationGate.cs;$(IntermediateOutputPath)MigrationGateAssemblyInfo.cs$(LegacySource)"
+         DefineConstants="$(GateDefines)"
+         OutputAssembly="$(IntermediateOutputPath)MigrationGate.exe"
+         TargetType="exe"
+         Platform="x64"
+         NoStandardLib="true"
+         NoConfig="true"
+         References="$(Fx)\mscorlib.dll;$(Fx)\System.dll;$(Fx)\System.Core.dll;$(Fx)\System.Xml.dll;$(Fx)\Microsoft.CSharp.dll" />
+  </Target>
+
+</Project>
