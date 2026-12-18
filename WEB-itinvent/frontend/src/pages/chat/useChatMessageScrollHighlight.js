@@ -41,6 +41,7 @@ export function scrollThreadToMessage({
     return Boolean(renderWindow?.ensureMessageRendered?.(normalizedMessageId, (container) => {
       const node = container?.querySelector?.(selector);
       if (!node) return;
+      container?.dispatchEvent?.(new Event('chat-message-reveal'));
       traceProgrammaticThreadScroll('scrollToMessage:renderWindow', {
         messageId: normalizedMessageId,
         behavior: 'auto',
@@ -54,6 +55,7 @@ export function scrollThreadToMessage({
       highlightMessage(normalizedMessageId);
     }));
   }
+  threadScrollRef.current?.dispatchEvent?.(new Event('chat-message-reveal'));
   traceProgrammaticThreadScroll('scrollToMessage', {
     messageId: normalizedMessageId,
     behavior: 'smooth',
