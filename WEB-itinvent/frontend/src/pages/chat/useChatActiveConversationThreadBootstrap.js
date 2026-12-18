@@ -34,6 +34,7 @@ export default function useChatActiveConversationThreadBootstrap({
   olderHistoryExhaustedRef,
   queueInitialThreadPositionRef,
   requestedConversationId,
+  taskInbox = null,
   resetMessageSearch,
   resolvePendingInitialAnchorFromPayload,
   setEditingMessage,
@@ -93,7 +94,7 @@ export default function useChatActiveConversationThreadBootstrap({
       activeConversationId,
     );
 
-    if (isFromNotification) {
+    if (isFromNotification && !taskInbox) {
       invalidateSWRCacheByPrefix('chat', 'thread', userCacheId, activeConversationId);
     }
 
@@ -131,8 +132,9 @@ export default function useChatActiveConversationThreadBootstrap({
       setViewerLastReadMessageId('');
       setViewerLastReadAt('');
       void loadThreadBootstrap(activeConversationId, {
-        reason: isFromNotification ? 'effect:activeConversation:fromNotification' : 'effect:activeConversation',
+        reason: taskInbox ? 'effect:activeConversation:taskDiscussion' : isFromNotification ? 'effect:activeConversation:fromNotification' : 'effect:activeConversation',
         force: isFromNotification,
+        ...(isFromNotification && taskInbox ? { taskInbox } : {}),
       });
       setReplyMessage(null);
       setEditingMessage(null);
@@ -211,6 +213,7 @@ export default function useChatActiveConversationThreadBootstrap({
     setReplyMessage,
     setViewerLastReadAt,
     setViewerLastReadMessageId,
+    taskInbox,
     userCacheId,
   ]);
 }

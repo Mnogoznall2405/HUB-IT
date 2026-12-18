@@ -73,6 +73,7 @@ export default function useChatPageInitialState({
   conversationIdOverride = '',
   messageIdOverride = '',
   ignoreChatQuery = false,
+  taskDiscussion = false,
 } = {}) {
   const theme = useTheme();
   // Д2-5 (п. 5): граница «телефон ↔ две колонки» — 700 px вместо стандартных md≈900.
@@ -142,7 +143,7 @@ export default function useChatPageInitialState({
   const initialAiBotsCache = canUseAiChat
     ? peekSWRCache(aiBotsCacheKeyParts, { staleTimeMs: CHAT_SWR_STALE_TIME_MS })
     : null;
-  const initialThreadCache = initialConversationId && !requestedMessageId
+  const initialThreadCache = initialConversationId && !requestedMessageId && !taskDiscussion
     ? peekSWRCache(buildChatThreadCacheKeyParts(userCacheId, initialConversationId), { staleTimeMs: CHAT_SWR_STALE_TIME_MS })
     : null;
 

@@ -11,15 +11,15 @@ import useChatPageComposerStack from './useChatPageComposerStack';
 import useChatPageAnchorScrollBridge from './useChatPageAnchorScrollBridge';
 import useChatPageOverlayDialogs from './useChatPageOverlayDialogs';
 import useChatMobileNavigation from './useChatMobileNavigation';
+import { chatSocket } from '../../lib/chatSocket';
+import { useChatSocketController } from './useChatPageController';
 import {
+  computeShouldRenderChatDialogs,
   loadChatDialogsModule,
-  useChatDialogsController,
-  useChatSocketController,
-} from './useChatPageController';
+  loadChatDialogsSection,
+} from './useChatDialogsController';
 import useChatPagePanelsBridge, { useChatPageBrowserConversationId } from './useChatPagePanelsBridge';
-import ChatPageConversationActionDialog from './ChatPageConversationActionDialog';
 import ChatPageDesktopLayout from './ChatPageDesktopLayout';
-import ChatPageDialogsLayer from './ChatPageDialogsLayer';
 import ChatPageFolderDialogsSection from './ChatPageFolderDialogsSection';
 import ChatPageMessageChrome from './ChatPageMessageChrome';
 import ChatMessageSearchSidebar from '../../components/chat/ChatMessageSearchSidebar';
@@ -46,6 +46,7 @@ import useChatMobileViewGuardEffects from './useChatMobileViewGuardEffects';
 import useChatEscapeClose from './useChatEscapeClose';
 import useChatComposePrefillBootstrap from './useChatComposePrefillBootstrap';
 import useChatContextPanelDetailPrefetch from './useChatContextPanelDetailPrefetch';
+import { ChatGroupDetailContext, needsGroupMembers } from '../../components/chat/chatGroupProfile';
 import useChatPageBootEffects from './useChatPageBootEffects';
 import useChatOptimisticThreadMessages from './useChatOptimisticThreadMessages';
 import useChatThreadMessageMerge from './useChatThreadMessageMerge';
@@ -63,6 +64,7 @@ import useChatMarkReadLive from './useChatMarkReadLive';
 import useChatConversationNotificationClear from './useChatConversationNotificationClear';
 import useChatActiveConversation from './useChatActiveConversation';
 import useChatAiPresentation from './useChatAiPresentation';
+import { mergeAiStatusPayload } from './chatAiModel';
 import useChatConversationDetailService from './useChatConversationDetailService';
 import useChatSidebarDerivedState from './useChatSidebarDerivedState';
 import useChatMessageSelection from './useChatMessageSelection';
@@ -86,19 +88,25 @@ import {
 } from './chatPageConstants';
 import useChatPageInitialState from './useChatPageInitialState';
 import useChatPageCoreBridge from './useChatPageCoreBridge';
-import useChatPageLayoutInputs from './useChatPageLayoutInputs';
-import useChatPageLayoutContext from './useChatPageLayoutContext';
-import { pickChatPageLayoutSections } from './pickChatPageLayoutSections';
+import useChatSidebarSection from './useChatSidebarSection';
+import useChatThreadSection from './useChatThreadSection';
 import useChatMessageChromeController from './useChatMessageChromeController';
 import useChatPageRealtimeEffects from './useChatPageRealtimeEffects';
-import ChatReportMessageHost from '../../components/chat/ChatReportMessageHost';
+import lazyChatSurface from '../../components/chat/lazyChatSurface';
+import { clearMessageReportRequest, useMessageReportRequest } from '../../components/chat/chatReportRequest';
 import { syncChatPageCollectionRefs } from './syncChatPageCollectionRefs';
 import { persistChatRightPanelWidth, readStoredChatRightPanelWidth } from './chatRightPanelLayout';
 import { resolveActiveThreadRenderState } from './chatThreadMessages';
 import { buildTaskDetailPath } from '../../lib/taskNavigation';
-import { TASK_DISCUSSION_CHAT_ENABLED } from '../../lib/chatFeature';
+import { CHAT_FEATURE_ENABLED, TASK_DISCUSSION_CHAT_ENABLED } from '../../lib/chatFeature';
+import ChatPageConversationActionDialog from './ChatPageConversationActionDialog';
+import ChatPageDialogsLayer from './ChatPageDialogsLayer';
+import ChatReportMessageHost from '../../components/chat/ChatReportMessageHost';
+import useChatPageLayoutContext from './useChatPageLayoutContext';
+import useChatPageLayoutInputs from './useChatPageLayoutInputs';
 import { buildChatNotificationRoute } from '../../lib/chatNotifications';
 import { isNativeShellRuntime } from '../../lib/platform';
+import ChatMessageTaskDialog from '../../components/chat/ChatMessageTaskDialog';
 
 export function ChatPageContent({
   embedded = false,
@@ -114,6 +122,7 @@ export function ChatPageContent({
     conversationIdOverride: embedded ? embeddedConversationId : '',
     messageIdOverride: embedded ? embeddedMessageId : '',
     ignoreChatQuery: embedded && embeddedAssistant,
+    taskDiscussion: Boolean(embedded && embeddedTaskId && embeddedConversationId),
   });
   const {
     theme,
@@ -452,6 +461,17 @@ export function ChatPageContent({
     messageSearchResults, messageSearchTotal, openSearchDialog, openSearchResult, resetMessageSearch, searchOpen, setMessageSearch,
   } = overlays;
   const [highlightedMessageId, setHighlightedMessageId] = useState('');
+  const [taskSource, setTaskSource] = useState(null);
+  const canCreateMessageTask = Boolean(
+    pageState.hasPermission?.('chat.read')
+    && pageState.hasPermission?.('tasks.read')
+    && (pageState.hasPermission?.('tasks.create') || pageState.hasPermission?.('tasks.write')),
+  );
+
+  useEffect(() => {
+    setTaskSource(null);
+  }, [activeConversationId, userCacheId]);
+
   const deferredMessageText = useDeferredValue(messageText);
 
   useChatBottomInstantFrameCleanup({ bottomInstantSettleFrameRef });
@@ -509,10 +529,7 @@ export function ChatPageContent({
     aiRunActionInFlightRef.current = true;
     try {
       const status = await chatAPI.stopAiConversationRun(conversationId);
-      setAiStatusByConversation((current) => ({
-        ...current,
-        [conversationId]: status,
-      }));
+      setAiStatusByConversation((current) => mergeAiStatusPayload(current, status, conversationId));
     } catch (error) {
       notifyApiError(error, 'Не удалось остановить ответ агента.');
     } finally {
@@ -527,10 +544,7 @@ export function ChatPageContent({
     aiRunActionInFlightRef.current = true;
     try {
       const status = await chatAPI.retryAiConversationRun(conversationId);
-      setAiStatusByConversation((current) => ({
-        ...current,
-        [conversationId]: status,
-      }));
+      setAiStatusByConversation((current) => mergeAiStatusPayload(current, status, conversationId));
     } catch (error) {
       notifyApiError(error, 'Не удалось повторить запрос агента.');
     } finally {
@@ -659,6 +673,8 @@ export function ChatPageContent({
     requestedConversationId,
   });
 
+  const taskDiscussion = Boolean(embedded && embeddedTaskId && embeddedConversationId);
+
   const {
     getMobileHistoryKey,
     openMobileInboxView,
@@ -666,7 +682,7 @@ export function ChatPageContent({
     readMobileHistoryState,
     writeMobileHistoryState,
   } = useChatMobileNavigation({
-    isMobile,
+    isMobile: isMobile && !taskDiscussion,
     activeConversationId,
     activeConversationIdRef,
     closeDrawer,
@@ -825,6 +841,7 @@ export function ChatPageContent({
     mobileView,
     // A legacy action link must not replace the employee's last ordinary conversation.
     syncSessionState: !embedded && (!activeConversationId || (Boolean(activeConversation?.kind) && !isAiConversation(activeConversation))),
+    taskDiscussion,
     userCacheId,
     viewerLastReadAt,
     viewerLastReadMessageId,
@@ -916,6 +933,7 @@ export function ChatPageContent({
 
   const { markConversationReadLive } = useChatMarkReadLive({
     activeConversationIdRef,
+    userCacheId,
     emitChatUnreadRefresh,
     markConversationReadLiveRef,
     messagesRef,
@@ -924,7 +942,9 @@ export function ChatPageContent({
     syncConversationUnreadState,
   });
 
-  useChatHealthBootstrap({
+  const { readyForBackgroundReads } = useChatHealthBootstrap({
+    inboxReady: conversationBootstrapComplete && !activeThreadMessagesLoading,
+    taskViewerId: taskDiscussion && socketStatus === 'connected' ? userCacheId : '',
     setHealth,
     setHealthError,
   });
@@ -1064,14 +1084,19 @@ export function ChatPageContent({
     handleRemoteConversationRemoved,
     notifyApiError,
     notifyInfo,
+    patchSearchConversations,
+    setConversationDetailsById,
     setConversations,
     upsertSearchConversation,
   });
 
   useChatPageBootEffects({
     loadConversations,
-    loadChatFolders: core.loadChatFolders,
-    loadAiBots,
+    loadChatFolders: taskDiscussion ? null : core.loadChatFolders,
+    // Keep cold AI startup off the inbox path. Explicit navigation and
+    // clearing the list on permission loss must not wait for diagnostics.
+    loadAiBots: !taskDiscussion && CHAT_FEATURE_ENABLED && (readyForBackgroundReads || !canUseAiChat)
+      ? loadAiBots : null,
     logChatDebug,
     threadPollMs: CHAT_THREAD_POLL_MS,
   });
@@ -1119,6 +1144,7 @@ export function ChatPageContent({
     olderHistoryExhaustedRef,
     queueInitialThreadPositionRef,
     requestedConversationId,
+    taskInbox: taskDiscussion && !requestedMessageId ? chatSocket : null,
     resetMessageSearch,
     resolvePendingInitialAnchorFromPayload,
     setEditingMessage,
@@ -1212,7 +1238,9 @@ export function ChatPageContent({
   });
 
   useChatContextPanelDetailPrefetch({
-    activeConversationId,
+    // Incomplete groups load through the panel so retry, cancellation and
+    // the page detail store share a single request.
+    activeConversationId: needsGroupMembers(activeConversation) ? '' : activeConversationId,
     contextPanelOpen,
     infoOpen,
     loadConversationDetail,
@@ -1344,15 +1372,29 @@ export function ChatPageContent({
       navigate(to, options);
       return;
     }
+    const sourceMessageId = String(options.state?.taskSourceMessageId || '').trim();
+    const conversationId = String(activeConversationIdRef.current || '').trim();
+    let taskReturnTo = `${location.pathname}${location.search || ''}`;
+    const fromMessage = Boolean(sourceMessageId && conversationId && !options.replace
+      && (location.pathname === '/chat' || (location.pathname === '/tasks' && embeddedTaskId)));
+    if (fromMessage) {
+      // Annotate the current entry, preserving the mobile inbox/thread history flags.
+      const source = new URL(window.location.href);
+      if (location.pathname === '/chat') source.searchParams.set('conversation', conversationId);
+      source.searchParams.set('message', sourceMessageId);
+      window.history.replaceState(window.history.state, '', source);
+      taskReturnTo = `${location.pathname}${source.search}${source.hash}`;
+    }
     navigate(to, {
       ...options,
       state: {
-        ...(options?.state || {}),
-        taskReturnTo: `${location.pathname}${location.search || ''}`,
+        ...(options.state || {}),
+        taskReturnTo,
+        taskReturnViaHistory: fromMessage,
         taskReturnLabel: embedded ? 'Назад к обсуждению' : 'Назад в чат',
       },
     });
-  }, [embedded, location.pathname, location.search, navigate]);
+  }, [activeConversationIdRef, embedded, embeddedTaskId, location.pathname, location.search, navigate]);
 
   useChatComposePrefillBootstrap({
     focusComposer,
@@ -1420,6 +1462,7 @@ export function ChatPageContent({
     setReplyMessage,
     setSocketStatus,
     setThreadMenuAnchor,
+    socketStatus,
     socketStatusRef,
     syncComposerSelection,
     userId: user?.id,
@@ -1578,7 +1621,8 @@ export function ChatPageContent({
     submitMailActionEdit,
   });
 
-  const { shouldRenderChatDialogs } = useChatDialogsController({
+  // Emoji is rendered in the thread. Do not steal its focus with a loading dialog.
+  const shouldRenderChatDialogs = computeShouldRenderChatDialogs({
     threadMenuAnchor,
     messageMenuAnchor,
     composerMenuAnchor,
@@ -1594,6 +1638,22 @@ export function ChatPageContent({
     infoOpen,
   });
 
+  // Dismiss only the pending surface, also on Escape or a failed import.
+  const closePendingDialog = () => {
+    if (messageMenuAnchor) return closeMessageMenu();
+    if (threadMenuAnchor) return setThreadMenuAnchor(null);
+    if (composerMenuAnchor) return setComposerMenuAnchor(null);
+    if (attachmentPreview) return closeAttachmentPreview();
+    if (documentPreview) return closeDocumentPreview();
+    if (fileDialogOpen) return closeFileDialog();
+    if (structuredDialog) return closeStructuredDialog();
+    if (messageReadsOpen) return setMessageReadsOpen(false);
+    if (searchOpen) return closeSearchDialog();
+    if (shareOpen) return resetShareDialog();
+    if (forwardOpen) return closeForwardDialog();
+    if (isMobile && infoOpen) closeMobileInfoView();
+  };
+
   useChatPageRealtimeEffects({
     activeConversationId,
     activeConversation,
@@ -1605,7 +1665,7 @@ export function ChatPageContent({
     degradedThreadRevalidateCountRef,
     lastConversationsLoadAtRef,
     lastForegroundRefreshAtRef,
-    loadChatFolders: core.loadChatFolders,
+    loadChatFolders: taskDiscussion ? null : core.loadChatFolders,
     loadConversations,
     loadMessages,
     loadMessagesRef,
@@ -1772,9 +1832,9 @@ export function ChatPageContent({
     setGroupTitle,
   ]);
 
-  const pageLayoutCtx = useChatPageLayoutContext(
-    useMemo(
-      () => pickChatPageLayoutSections({
+  // Both pane builders and the deferred dialogs consume the same flat source.
+  const pageLayoutCtx = useMemo(
+      () => ({
         theme, ui, isMobile, isPhone, mobileMotionDisabled,
         health, user, unreadTotal, sidebarQuery, setSidebarQuery, sidebarSearchActive, searchingSidebar,
         searchPeople, searchChats, searchResultEmpty, openingPeerId, handleOpenPeer, activeConversationId,
@@ -1888,7 +1948,6 @@ export function ChatPageContent({
         messageSearchFilters, setMessageSearchFilters,
         messageSearchResults, messageSearchLoading, messageSearchHasMore, loadMoreSearchResults, openSearchResult,
       ],
-    ),
   );
 
   const {
@@ -1993,9 +2052,31 @@ export function ChatPageContent({
           open={shouldRenderChatDialogs}
           {...chatPageDialogsLayerProps}
           searchOpen={searchOpen && !showSidebarSearch}
+          onCreateMessageTask={canCreateMessageTask ? (message) => setTaskSource({
+            conversationId: String(activeConversationId),
+            messageId: String(message.id),
+            userId: userCacheId,
+          }) : undefined}
         />
         {/* Вне ленивого ChatDialogs: тот размонтируется, как только закрывается меню сообщения. */}
         <ChatReportMessageHost conversation={activeConversation} />
+        {canCreateMessageTask && taskSource && taskSource.userId === userCacheId && taskSource.conversationId === String(activeConversationId) ? (
+          <ChatMessageTaskDialog
+            source={taskSource}
+            onClose={() => setTaskSource(null)}
+            onSource={() => {
+              setTaskSource(null);
+              scrollToMessage(taskSource.messageId);
+            }}
+            onOpenTask={(id) => {
+              setTaskSource(null);
+              navigateFromChat(buildTaskDetailPath(id), {
+                state: { taskSourceMessageId: taskSource.messageId },
+              });
+            }}
+            onShare={pageState.hasPermission?.('chat.write') ? shareTaskFromHook : undefined}
+          />
+        ) : null}
 
         <ChatPageConversationActionDialog
           open={Boolean(conversationActionTarget)}

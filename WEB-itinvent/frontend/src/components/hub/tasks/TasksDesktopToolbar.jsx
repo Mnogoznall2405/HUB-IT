@@ -51,6 +51,7 @@ export default function TasksDesktopToolbar({
   onToggleFilters,
   activeFilterCount = 0,
   filtersPanel = null,
+  quickFilters = null,
 }) {
   const theme = useTheme();
 
@@ -154,12 +155,13 @@ export default function TasksDesktopToolbar({
       {isTaskDataMode ? (
         <Card sx={{ ...getOfficePanelSx(ui, { mb: 0.75, p: 0.65, borderRadius: '14px', flexShrink: 0 }) }}>
           <Stack spacing={0.55}>
-            <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={0.8} sx={{ minHeight: 32 }}>
-              <Stack direction="row" spacing={0.65} alignItems="center" sx={{ minWidth: 0, flex: '1 1 auto' }}>
+            <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={0.8} useFlexGap flexWrap="wrap" sx={{ minHeight: 32 }}>
+              <Stack direction="row" spacing={0.65} alignItems="center" sx={{ flex: '1 0 auto', maxWidth: '100%', minWidth: 0 }}>
                 <TaskRoleScopeSwitch
                   value={viewMode}
                   onChange={onPersonalRoleChange}
                   counts={personalRoleCounts}
+                  assigneeLabel={pageMode === 'list' ? 'Мои' : undefined}
                 />
                 <Box sx={{ ...getOfficeSubtlePanelSx(ui, { borderRadius: '10px', px: 0.35 }), minWidth: 0 }}>
                   <Tabs
@@ -182,34 +184,45 @@ export default function TasksDesktopToolbar({
                 </Box>
               </Stack>
 
-              <Stack direction="row" spacing={0.45} alignItems="center" sx={{ flexShrink: 0, minWidth: 0 }}>
-                <Stack direction="row" spacing={0.45} sx={{ maxWidth: { md: 520, lg: 640 }, overflowX: 'auto' }}>
-                  {focusOptions.map((option) => (
-                    <Chip
-                      key={option.value}
-                      clickable
-                      label={`${option.value === 'comments' ? getTaskUnreadFocusLabel(taskDiscussionChatEnabled) : option.label}: ${focusCounts[option.value] || 0}`}
-                      onClick={() => onFocusModeChange?.(option.value)}
-                      sx={{
-                        flexShrink: 0,
-                        height: 24,
-                        fontSize: '0.7rem',
-                        fontWeight: 850,
-                        borderRadius: '8px',
-                        border: '1px solid',
-                        borderColor: focusMode === option.value ? ui.selectedBorder : ui.actionBorder,
-                        bgcolor: focusMode === option.value ? ui.selectedBg : ui.actionBg,
-                        color: focusMode === option.value ? theme.palette.primary.main : 'text.primary',
-                      }}
-                    />
-                  ))}
-                </Stack>
+              <Stack direction="row" spacing={0.45} alignItems="center" sx={{ flexShrink: 0, minWidth: 0, maxWidth: '100%' }}>
+                {quickFilters || (
+                  <Stack direction="row" spacing={0.45} sx={{ maxWidth: { md: 520, lg: 640 }, overflowX: 'auto' }}>
+                    {focusOptions.map((option) => (
+                      <Chip
+                        key={option.value}
+                        clickable
+                        label={`${option.value === 'comments' ? getTaskUnreadFocusLabel(taskDiscussionChatEnabled) : option.label}: ${focusCounts[option.value] || 0}`}
+                        onClick={() => onFocusModeChange?.(option.value)}
+                        sx={{
+                          flexShrink: 0,
+                          height: 24,
+                          fontSize: '0.7rem',
+                          fontWeight: 850,
+                          borderRadius: '8px',
+                          border: '1px solid',
+                          borderColor: focusMode === option.value ? ui.selectedBorder : ui.actionBorder,
+                          bgcolor: focusMode === option.value ? ui.selectedBg : ui.actionBg,
+                          color: focusMode === option.value ? theme.palette.primary.main : 'text.primary',
+                        }}
+                      />
+                    ))}
+                  </Stack>
+                )}
                 <Button
                   size="small"
                   variant={showFilters ? 'contained' : 'text'}
                   startIcon={<FilterListIcon />}
                   onClick={onToggleFilters}
-                  sx={{ minHeight: 30, textTransform: 'none', fontWeight: 850, borderRadius: '9px', px: 1, py: 0.25, whiteSpace: 'nowrap', boxShadow: 'none' }}
+                  sx={{
+                    '&&': { minHeight: quickFilters ? 36 : 30 },
+                    textTransform: 'none',
+                    fontWeight: 850,
+                    borderRadius: '9px',
+                    px: 1,
+                    py: 0.25,
+                    whiteSpace: 'nowrap',
+                    boxShadow: 'none',
+                  }}
                 >
                   {showFilters ? 'Свернуть фильтры' : `Развернуть фильтры${activeFilterCount ? ` (${activeFilterCount})` : ''}`}
                 </Button>
