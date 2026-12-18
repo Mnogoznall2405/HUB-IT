@@ -41,6 +41,11 @@ if not _PYTEST_USE_LIVE_APP_DB:
     _pytest_chat_db = _pytest_runtime / f"pytest_chat_{os.getpid()}.sqlite3"
     os.environ["CHAT_DATABASE_URL"] = f"sqlite:///{_pytest_chat_db.as_posix()}"
     os.environ.setdefault("CHAT_REALTIME_TRANSPORT", "local")
+    # Chat media storage (from the root .env otherwise): on the production host this is
+    # "smb" and every attachment test writes garbage into the live network share while
+    # asserting against a local temp dir. Tests are always local-storage; SMB behavior
+    # is covered by test_chat_media_storage.py which monkeypatches per-test.
+    os.environ["CHAT_MEDIA_STORAGE"] = "local"
     # inventory_server.app creates its queue store while tests are collected.
     # Never let that import open the live runtime database used by PM2.
     _pytest_inventory_runtime = _pytest_runtime / f"inventory_server_{os.getpid()}"
