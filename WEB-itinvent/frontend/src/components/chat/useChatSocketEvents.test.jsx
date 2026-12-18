@@ -3,11 +3,17 @@ import { act, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import useChatSocketEvents from './useChatSocketEvents';
-import { buildActiveThreadPollLoadOptions } from '../../pages/chat/chatThreadTransport';
+import { mergeAiStatusPayload } from '../../pages/chat/chatAiModel';
+import { buildActiveThreadPollLoadOptions, shouldSkipActiveThreadRevalidate } from '../../pages/chat/chatThreadTransport';
 import {
+  CHAT_SOCKET_AI_RUN_UPDATED_EVENT,
+  CHAT_SOCKET_CONVERSATION_REMOVED_EVENT,
   CHAT_SOCKET_CONVERSATION_UPDATED_EVENT,
   CHAT_SOCKET_MESSAGE_CREATED_EVENT,
+  CHAT_SOCKET_MESSAGE_UPDATED_EVENT,
+  CHAT_SOCKET_SNAPSHOT_EVENT,
   CHAT_SOCKET_STATUS_EVENT,
+  CHAT_SOCKET_TYPING_EVENT,
   CHAT_SOCKET_UNREAD_SUMMARY_EVENT,
 } from '../../lib/chatSocket';
 
@@ -26,6 +32,7 @@ function Harness({
   loadConversations = vi.fn(),
   loadMessages = vi.fn(),
   markConversationReadLive = vi.fn(),
+  setViewerLastReadMessageId = vi.fn(),
   mergeMessageIntoThread = vi.fn(),
   promoteConversationToTop = vi.fn(),
   queueAutoScroll = vi.fn(),
@@ -33,8 +40,11 @@ function Harness({
   threadNearBottom = true,
   messagesHasNewer = false,
   upsertConversation = vi.fn(),
+  userId = 1,
 }) {
   const [socketStatus, setSocketStatus] = useState('connecting');
+  const [ai, setAiStatusByConversation] = useState({});
+  const [typingUsers, setTypingUsers] = useState([]);
   const activeConversationIdRef = useRef(activeConversationId);
   const aiRunStartedAtByConversationRef = useRef({});
   const conversationsLoadingRef = useRef(false);
@@ -53,6 +63,7 @@ function Harness({
   const typingParticipantsTimeoutsRef = useRef(new Map());
 
   useChatSocketEvents({
+    activeAiStatus: ai[activeConversationId],
     activeConversation: null,
     activeConversationIdRef,
     aiRunStartedAtByConversationRef,
@@ -71,19 +82,19 @@ function Harness({
     logChatDebugRef,
     markConversationReadLiveRef,
     markSocketActivity: vi.fn(),
-    mergeAiStatusPayload: (current, payload) => ({ ...current, ...payload }),
+    mergeAiStatusPayload,
     mergeMessageIntoThread,
     messagesHasNewerRef,
     messagesLoadingRef,
     messagesRef,
     promoteConversationToTop,
     queueAutoScroll,
-    setAiStatusByConversation: vi.fn(),
+    setAiStatusByConversation,
     setSocketStatus,
-    setTypingUsers: vi.fn(),
+    setTypingUsers,
     setViewerLastReadAt: vi.fn(),
-    setViewerLastReadMessageId: vi.fn(),
-    shouldSkipActiveThreadRevalidate: () => false,
+    setViewerLastReadMessageId,
+    shouldSkipActiveThreadRevalidate,
     skippedInitialSnapshotRefreshRef,
     skippedInitialSocketRefreshRef,
     socketStatusRef,
@@ -92,35 +103,194 @@ function Harness({
     typingParticipantsTimeoutsRef,
     updatePresenceInCollections: vi.fn(),
     upsertConversation,
-    userId: 1,
+    userId,
   });
 
-  return <output data-testid="socket-status">{socketStatus}</output>;
+  return <>
+    <output data-testid="socket-status">{socketStatus}</output>
+    <span data-testid="ai-status">{ai[activeConversationId]?.status}</span>
+    <span data-testid="typing">{typingUsers.join(',')}</span>
+  </>;
 }
 
 describe('useChatSocketEvents', () => {
+  const sendAi = (status, runId = 'r1', extra = {}) => {
+    window.dispatchEvent(new CustomEvent(CHAT_SOCKET_AI_RUN_UPDATED_EVENT, {
+      detail: { conversation_id: 'room', payload: { status, run_id: runId, bot_title: 'Helper', ...extra } },
+    }));
+  };
+
+  it('ignores late progress after cancellation even in the same websocket batch', () => {
+    const view = render(<Harness activeConversationId="room" />);
+    act(() => { sendAi('running'); sendAi('cancelled'); sendAi('running'); });
+    expect(view.getByTestId('ai-status')).toHaveTextContent('cancelled');
+    expect(view.getByTestId('typing').textContent).toBe('');
+  });
+
+  it('keeps a retry running when a delayed failure of the first run arrives', () => {
+    const load = vi.fn();
+    const view = render(<Harness activeConversationId="room" loadMessages={load} />);
+    act(() => { sendAi('cancelled'); sendAi('running', 'r2'); });
+    act(() => sendAi('failed'));
+    expect(view.getByTestId('ai-status')).toHaveTextContent('running');
+    expect(view.getByTestId('typing')).toHaveTextContent('Helper');
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('keeps unversioned bot typing frames from overriding the run or other participants', () => {
+    const view = render(<Harness activeConversationId="room" />);
+    const typing = (state, user_id, sender_name) => {
+      window.dispatchEvent(new CustomEvent(CHAT_SOCKET_TYPING_EVENT, {
+        detail: { conversation_id: 'room', type: `chat.typing.${state}`, payload: { user_id, sender_name } },
+      }));
+    };
+    act(() => sendAi('running'));
+    act(() => typing('stopped', 2, 'Helper'));
+    expect(view.getByTestId('typing').textContent).toBe('Helper');
+    act(() => sendAi('cancelled'));
+    act(() => { typing('started', 2, 'Helper'); typing('started', 3, 'Peer'); });
+    expect(view.getByTestId('typing').textContent).toBe('Peer');
+    act(() => typing('stopped', 3, 'Peer'));
+  });
+
+  it('coalesces result loads but allows recovery if the answer is still missing', async () => {
+    let finish;
+    const load = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    render(<Harness activeConversationId="room" loadMessages={load} />);
+    const done = () => sendAi('completed', 'r1', { result_message_id: 'answer' });
+    act(() => { done(); done(); });
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(); });
+    act(done);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips an already visible text preview but still reconciles later generated files', () => {
+    const load = vi.fn();
+    render(<Harness activeConversationId="room" loadMessages={load} initialMessages={[{ id: 'answer' }]} />);
+    act(() => sendAi('running', 'r1', { stage: 'result_ready', result_message_id: 'answer' }));
+    expect(load).not.toHaveBeenCalled();
+    act(() => sendAi('completed', 'r1', { result_message_id: 'answer' }));
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('requests one final reconciliation when completion overtakes the preview fetch', () => {
+    const load = vi.fn(() => Promise.resolve([]));
+    render(<Harness activeConversationId="room" loadMessages={load} />);
+    act(() => {
+      sendAi('running', 'r1', { stage: 'result_ready', result_message_id: 'answer' });
+      sendAi('completed', 'r1', { result_message_id: 'answer' });
+      sendAi('completed', 'r1', { result_message_id: 'answer' });
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([CHAT_SOCKET_MESSAGE_CREATED_EVENT, CHAT_SOCKET_MESSAGE_UPDATED_EVENT])(
+    'does not advance the history cursor across a missing message on %s', (type) => {
+      const loadMessages = vi.fn();
+      const mergeMessageIntoThread = vi.fn();
+      const markConversationReadLive = vi.fn();
+      render(<Harness activeConversationId="conv-1" loadMessages={loadMessages}
+        initialMessages={[{ id: 'm-5', conversation_id: 'conv-1', conversation_seq: 5 }]}
+        buildActiveThreadPollLoadOptions={buildActiveThreadPollLoadOptions}
+        mergeMessageIntoThread={mergeMessageIntoThread} markConversationReadLive={markConversationReadLive} />);
+      act(() => {
+        window.dispatchEvent(new CustomEvent(type, { detail: { payload: {
+          id: 'm-7', conversation_id: 'conv-1', conversation_seq: 7, sender_user_id: 2,
+        } } }));
+      });
+      expect(mergeMessageIntoThread).not.toHaveBeenCalled();
+      expect(markConversationReadLive).not.toHaveBeenCalled();
+      expect(loadMessages).toHaveBeenCalledWith('conv-1', expect.objectContaining({ afterMessageId: 'm-5' }));
+    },
+  );
+
+  it('fetches a missed relay frame even immediately after another message was rendered', () => {
+    const loadMessages = vi.fn();
+    const current = { id: 'm-5', conversation_id: 'conv-1', conversation_seq: 5, sender_user_id: 2 };
+    render(<Harness activeConversationId="conv-1" initialMessages={[current]} loadMessages={loadMessages}
+      buildActiveThreadPollLoadOptions={buildActiveThreadPollLoadOptions}
+      hasPersistedThreadMessageEquivalent={() => true} />);
+    const snapshot = (seq) => window.dispatchEvent(new CustomEvent(CHAT_SOCKET_CONVERSATION_UPDATED_EVENT, {
+      detail: { payload: { reason: 'message_created', conversation: {
+        id: 'conv-1', last_message_id: `m-${seq}`, last_message_seq: seq,
+      } } },
+    }));
+    act(() => {
+      window.dispatchEvent(new CustomEvent(CHAT_SOCKET_MESSAGE_CREATED_EVENT, { detail: { payload: current } }));
+      snapshot(5);
+    });
+    expect(loadMessages).not.toHaveBeenCalled();
+    act(() => { snapshot(6); });
+    expect(loadMessages).toHaveBeenCalledWith('conv-1', expect.objectContaining({ afterMessageId: 'm-5' }));
+  });
+
   it('removes event listeners on remount cleanup', () => {
-    const loadConversations = vi.fn();
-    const { unmount } = render(<Harness loadConversations={loadConversations} />);
+    vi.useFakeTimers();
+    try {
+      const loadConversations = vi.fn();
+      const { unmount } = render(<Harness loadConversations={loadConversations} />);
 
-    act(() => {
-      window.dispatchEvent(new CustomEvent(CHAT_SOCKET_STATUS_EVENT, {
-        detail: { status: 'connected' },
-      }));
-    });
-    expect(loadConversations).toHaveBeenCalledTimes(1);
+      act(() => {
+        window.dispatchEvent(new CustomEvent(CHAT_SOCKET_STATUS_EVENT, {
+          detail: { status: 'connected' },
+        }));
+      });
+      act(() => vi.advanceTimersByTime(1500));
+      expect(loadConversations).toHaveBeenCalledTimes(1);
 
-    unmount();
-    act(() => {
-      window.dispatchEvent(new CustomEvent(CHAT_SOCKET_STATUS_EVENT, {
-        detail: { status: 'disconnected' },
-      }));
-      window.dispatchEvent(new CustomEvent(CHAT_SOCKET_STATUS_EVENT, {
-        detail: { status: 'connected' },
-      }));
-    });
+      unmount();
+      act(() => {
+        window.dispatchEvent(new CustomEvent(CHAT_SOCKET_STATUS_EVENT, {
+          detail: { status: 'disconnected' },
+        }));
+        window.dispatchEvent(new CustomEvent(CHAT_SOCKET_STATUS_EVENT, {
+          detail: { status: 'connected' },
+        }));
+      });
+      act(() => vi.advanceTimersByTime(1500));
 
-    expect(loadConversations).toHaveBeenCalledTimes(1);
+      expect(loadConversations).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('recovers the thread immediately and coalesces the reconnect snapshot into one current list read', () => {
+    vi.useFakeTimers();
+    try {
+      const loadMessages = vi.fn();
+      const oldList = vi.fn();
+      const currentList = vi.fn();
+      const { rerender, unmount } = render(<Harness activeConversationId="r" loadConversations={oldList} loadMessages={loadMessages} />);
+      act(() => {
+        window.dispatchEvent(new CustomEvent(CHAT_SOCKET_STATUS_EVENT, { detail: { status: 'connected' } }));
+        window.dispatchEvent(new CustomEvent(CHAT_SOCKET_SNAPSHOT_EVENT));
+        vi.advanceTimersByTime(350);
+      });
+      expect(loadMessages).toHaveBeenCalledWith('r', expect.objectContaining({ recovery: 'reconnect' }));
+      expect(oldList).not.toHaveBeenCalled();
+      rerender(<Harness activeConversationId="r" loadConversations={currentList} loadMessages={loadMessages} />);
+      act(() => vi.advanceTimersByTime(1500));
+      expect(currentList).toHaveBeenCalledTimes(1);
+      expect(currentList).toHaveBeenCalledWith({ silent: true, force: true });
+      expect(oldList).not.toHaveBeenCalled();
+      unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['disconnect', 'switch', 'unmount'])('drops pending list reads on %s', (reason) => {
+    vi.useFakeTimers();
+    try {
+      const loadConversations = vi.fn();
+      const view = render(<Harness loadConversations={loadConversations} />);
+      const status = (value) => act(() => { window.dispatchEvent(new CustomEvent(CHAT_SOCKET_STATUS_EVENT, { detail: { status: value } })); });
+      status('connected');
+      if (reason === 'disconnect') status('disconnected');
+      if (reason === 'switch') view.rerender(<Harness userId={2} loadConversations={loadConversations} />);
+      if (reason === 'unmount') view.unmount();
+      act(() => vi.advanceTimersByTime(1500));
+      expect(loadConversations).not.toHaveBeenCalled();
+      if (reason !== 'unmount') view.unmount();
+    } finally { vi.useRealTimers(); }
   });
 
   it('uses instant bottom-stick for a new incoming message when the active thread is near bottom', () => {
@@ -453,6 +623,33 @@ describe('useChatSocketEvents', () => {
     }
   });
 
+  it('merges late peer and own frames without moving the read marker back', () => {
+    const markRead = vi.fn();
+    const setMarker = vi.fn();
+    const merge = vi.fn();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      render(<Harness activeConversationId="room" mergeMessageIntoThread={merge}
+        markConversationReadLive={markRead} setViewerLastReadMessageId={setMarker} />);
+      for (const seq of [6, 5, 4, 7]) {
+        act(() => {
+          window.dispatchEvent(new CustomEvent(CHAT_SOCKET_MESSAGE_CREATED_EVENT, {
+            detail: { payload: {
+              id: `msg-${seq}`, conversation_id: 'room', conversation_seq: seq, is_own: seq === 4,
+            } },
+          }));
+        });
+      }
+      expect(merge.mock.calls.map(([item]) => item.id)).toEqual(['msg-6', 'msg-5', 'msg-4', 'msg-7']);
+      expect(setMarker.mock.calls.flat()).toEqual(['msg-6', 'msg-7']);
+      expect(markRead.mock.calls).toEqual([['room', 'msg-6'], ['room', 'msg-7']]);
+    } finally {
+      focus.mockRestore();
+      visibility.mockRestore();
+    }
+  });
+
   it('reloads the active thread incrementally on reconnect even when the list was just loaded', () => {
     const loadConversations = vi.fn();
     const loadMessages = vi.fn();
@@ -559,6 +756,41 @@ describe('useChatSocketEvents', () => {
     });
 
     expect(loadMessages).not.toHaveBeenCalled();
+  });
+
+  it('refreshes folders after a removal even if the sidebar rerenders during the debounce', () => {
+    vi.useFakeTimers();
+    try {
+      const loadChatFolders = vi.fn();
+      const view = render(<Harness loadChatFolders={loadChatFolders} />);
+      act(() => {
+        window.dispatchEvent(new CustomEvent(CHAT_SOCKET_CONVERSATION_REMOVED_EVENT, {
+          detail: { conversation_id: 'room' },
+        }));
+      });
+      view.rerender(<Harness loadChatFolders={loadChatFolders} />);
+      act(() => vi.advanceTimersByTime(900));
+      expect(loadChatFolders).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes folders once after reconnect without relying on a later unread event', () => {
+    vi.useFakeTimers();
+    try {
+      const loadChatFolders = vi.fn();
+      render(<Harness loadChatFolders={loadChatFolders} />);
+      act(() => {
+        for (const status of ['disconnected', 'connected', 'connected']) {
+          window.dispatchEvent(new CustomEvent(CHAT_SOCKET_STATUS_EVENT, { detail: { status } }));
+        }
+      });
+      act(() => vi.advanceTimersByTime(900));
+      expect(loadChatFolders).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refreshes server folder unread counts on chat.unread.summary (debounced)', () => {

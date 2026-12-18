@@ -3,7 +3,11 @@ import { act, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { chatAPI } from '../../api/client';
+import useChatActiveThreadPolling from '../../components/chat/useChatActiveThreadPolling';
+import useChatSocketEvents from '../../components/chat/useChatSocketEvents';
+import { CHAT_SOCKET_STATUS_EVENT } from '../../lib/chatSocket';
 import { getOrFetchSWR, peekSWRCache } from '../../lib/swrCache';
+import { buildActiveThreadPollLoadOptions, shouldPollActiveThreadIncrementally } from './chatThreadTransport';
 import useChatThreadController from './useChatThreadController';
 
 vi.mock('../../api/client', () => ({
@@ -16,6 +20,7 @@ vi.mock('../../api/client', () => ({
 
 vi.mock('../../lib/chatFeature', () => ({
   CHAT_FEATURE_ENABLED: true,
+  CHAT_WS_ENABLED: true,
 }));
 
 vi.mock('../../lib/debugClientLog', () => ({
@@ -24,13 +29,51 @@ vi.mock('../../lib/debugClientLog', () => ({
 
 vi.mock('../../lib/swrCache', () => ({
   getOrFetchSWR: vi.fn(),
+  invalidateSWRCacheByPrefix: vi.fn(),
   peekSWRCache: vi.fn(() => null),
   setSWRCache: vi.fn(),
 }));
 
+function RecoveryEvents({ controller, activeConversationIdRef, loadMessagesRef, pendingAnchor }) {
+  const common = {
+    activeConversationIdRef,
+    buildActiveThreadPollLoadOptions,
+    lastConversationsLoadAtRef: useRef(0),
+    loadConversations: vi.fn(),
+    loadMessages: controller.loadMessages,
+    loadMessagesRef,
+    logChatDebugRef: useRef(vi.fn()),
+    messagesLoadingRef: controller.messagesLoadingRef,
+    messagesRef: controller.messagesRef,
+    messagesHasNewerRef: controller.messagesHasNewerRef,
+  };
+  useChatActiveThreadPolling({
+    ...common,
+    activeConversationId: activeConversationIdRef.current,
+    activeThreadTransportState: 'healthy',
+    conversationBootstrapComplete: true,
+    lastForegroundRefreshAtRef: useRef(0),
+    shouldPollActiveThreadIncrementally,
+    socketStatus: 'connected',
+  });
+  useChatSocketEvents({
+    ...common,
+    conversationsLoadingRef: useRef(false),
+    hasPendingInitialAnchorForConversation: () => pendingAnchor,
+    socketStatusRef: useRef('disconnected'),
+    skippedInitialSocketRefreshRef: useRef(true),
+    logChatDebug: vi.fn(),
+    setSocketStatus: vi.fn(),
+    markSocketActivity: vi.fn(),
+  });
+  return null;
+}
+
 function Harness({
   onReady,
   linkedCardId,
+  recovery = false,
+  pendingAnchor = false,
   initialThreadCache = null,
   initialConversationId = 'conv-1',
   activeConversationId = 'conv-1',
@@ -60,7 +103,7 @@ function Harness({
   const isInitialViewportGuardActiveRef = useRef(() => false);
   const capturePrependScrollRestoreRef = useRef(() => null);
   const resolvePendingInitialAnchorFromPayloadRef = useRef(() => false);
-  const hasPendingInitialAnchorForConversationRef = useRef(() => false);
+  const hasPendingInitialAnchorForConversationRef = useRef(() => pendingAnchor);
   const syncConversationPreviewRef = useRef(vi.fn());
 
   const controller = useChatThreadController({
@@ -99,7 +142,9 @@ function Harness({
     onReady?.(controller);
   }, [controller, onReady]);
 
-  return React.createElement('div', { 'data-testid': 'thread-controller-harness' });
+  return recovery
+    ? React.createElement(RecoveryEvents, { controller, activeConversationIdRef, loadMessagesRef, pendingAnchor })
+    : React.createElement('div', { 'data-testid': 'thread-controller-harness' });
 }
 
 describe('useChatThreadController', () => {
@@ -128,32 +173,31 @@ describe('useChatThreadController', () => {
     });
   });
 
-  it('isolates linked approvals from incremental polling, late responses and stale retries', async () => {
+  it.each(['valid', 'invalidated', 'denied', 'unavailable'])('validates task access before using history: %s', async (outcome) => {
     let api;
-    const show = (linkedCardId) => React.createElement(Harness, {
-      linkedCardId, onReady: (value) => { api = value; },
-    });
-    const response = (message_id) => ({
-      items: [{ message_id, action_card: { id: `action-${message_id}`, message_id, conversation_id: 'conv-1' } }],
-    });
-    let finish;
-    chatAPI.hydrateThreadMessages.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
-      .mockResolvedValueOnce(response('second'));
-    const { rerender } = render(show('first'));
-    let first;
-    act(() => { first = api.loadThreadBootstrap('conv-1'); });
-    rerender(show('second'));
-    await act(async () => { await api.loadThreadBootstrap('conv-1'); });
+    const now = Date.now();
+    const cached = { updatedAt: now, isFresh: true, data: { items: [{ id: 'warm', conversation_id: 'conv-1', body: 'cached', created_at: '2026-04-28T08:00:00.000Z' }] } };
+    const socket = { getConnectionState: () => 'connected', isOpen: () => true, wantInbox: true, socketOpenedAt: now - 1000 };
+    peekSWRCache.mockReturnValue(cached);
+    let resolve, reject;
+    chatAPI.hydrateThreadMessages.mockReturnValueOnce(new Promise((ok, fail) => { resolve = ok; reject = fail; }));
+    render(React.createElement(Harness, { onReady: (value) => { api = value; } }));
+    let pending;
+    await act(async () => { pending = api.loadThreadBootstrap('conv-1', { force: true, taskInbox: socket }); });
+    expect(chatAPI.hydrateThreadMessages).toHaveBeenCalledTimes(1);
+    expect(api.messages).toEqual([]);
+    if (outcome === 'invalidated') peekSWRCache.mockReturnValue(null);
     await act(async () => {
-      finish(response('first'));
-      await first;
-      await api.loadMessages('conv-1', { silent: true, afterMessageId: 'second' });
-      await api.loadMessages('conv-1', { silent: true, force: true });
+      if (outcome === 'denied') reject({ response: { status: 403 } });
+      else if (outcome === 'unavailable') reject({ response: { status: 500 } });
+      else resolve({ items: [{ message_id: 'warm', read_by_count: 2, reactions: [] }] });
+      await pending;
     });
-    expect(chatAPI.getMessages).not.toHaveBeenCalled();
-    expect(chatAPI.hydrateThreadMessages).toHaveBeenCalledTimes(2);
-    expect(api.messages.map((m) => m.action_card.id)).toEqual(['action-second']);
-    expect(api.olderHistoryExhaustedRef.current.has('conv-1')).toBe(false);
+    const fallback = outcome === 'invalidated' || outcome === 'unavailable';
+    if (outcome === 'valid') expect(api.messages).toMatchObject([{ id: 'warm', read_by_count: 2 }]);
+    if (fallback) expect(api.messages.map(item => item.id)).toEqual(['msg-1']);
+    if (outcome === 'denied') expect(api.messages).toEqual([]);
+    expect(getOrFetchSWR).toHaveBeenCalledTimes(fallback ? 1 : 0);
   });
 
   it('hydrates initial thread cache into messages state', async () => {
@@ -205,6 +249,50 @@ describe('useChatThreadController', () => {
     expect(api.messages).toHaveLength(1);
     expect(api.messages[0].id).toBe('msg-1');
     expect(api.messagesLoading).toBe(false);
+  });
+
+  it('keeps only same-room arrivals after a late empty bootstrap, with their read marker and paging until refresh', async () => {
+    let api;
+    let finish;
+    getOrFetchSWR.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    render(React.createElement(Harness, { onReady: (value) => { api = value; } }));
+    const old = { id: 'old', conversation_id: 'conv-1', conversation_seq: 1 };
+    const sent = {
+      id: 'sent', conversation_id: 'conv-1', conversation_seq: 2, client_message_id: 'cm',
+      is_own: true, created_at: '2026-04-28T08:01:00.000Z',
+    };
+    const received = { id: 'received', conversation_id: 'conv-1', conversation_seq: 3 };
+    const empty = { items: [], has_newer: false, viewer_last_read_message_id: null, viewer_last_read_at: null };
+    await act(async () => { api.setMessages([old]); });
+    let pending;
+    await act(async () => { pending = api.loadThreadBootstrap('conv-1', { force: true }); });
+    await act(async () => {
+      api.setMessages([{ ...old }, sent, received, { id: 'other', conversation_id: 'conv-2' }]);
+      api.setViewerLastReadMessageId(sent.id);
+      api.setViewerLastReadAt(sent.created_at);
+      api.setMessagesHasNewer(true);
+      finish({ data: empty });
+      await pending;
+    });
+    expect(api.messages.map(m => m.id)).toEqual(['sent', 'received']);
+    expect(api.viewerLastReadMessageId).toBe(sent.id);
+    expect(api.viewerLastReadAt).toBe(sent.created_at);
+    expect(api.messagesHasNewer).toBe(true);
+
+    chatAPI.getMessages.mockResolvedValueOnce({
+      items: [{ id: 'next', conversation_id: 'conv-1', conversation_seq: 4 }],
+      has_newer: true,
+    });
+    await act(async () => { await api.loadNewerMessages(); });
+    expect(chatAPI.getMessages).toHaveBeenCalledWith('conv-1', expect.objectContaining({ after_message_id: received.id }));
+    expect(api.messages.map(m => m.id)).toEqual(['sent', 'received', 'next']);
+
+    getOrFetchSWR.mockResolvedValueOnce({ data: empty });
+    await act(async () => { await api.loadThreadBootstrap('conv-1', { force: true }); });
+    expect(api.messages).toEqual([]);
+    expect(api.viewerLastReadMessageId).toBe('');
+    expect(api.viewerLastReadAt).toBe('');
+    expect(api.messagesHasNewer).toBe(false);
   });
 
   it('prepends older messages via loadOlderMessages', async () => {
@@ -393,6 +481,22 @@ describe('useChatThreadController', () => {
     afterEach(() => {
       vi.useRealTimers();
       vi.restoreAllMocks();
+    });
+
+    it('reports a shared bootstrap failure to a resend but keeps the background refresh silent', async () => {
+      const failure = { response: { status: 503 } };
+      getOrFetchSWR.mockRejectedValue(failure);
+      let api;
+      render(React.createElement(Harness, { onReady: (value) => { api = value; } }));
+      await act(async () => {
+        const refresh = api.loadMessages('conv-1', { silent: true, force: true });
+        const resend = api.loadMessages('conv-1', { silent: true, force: true, requireSuccess: true });
+        const results = await Promise.allSettled([refresh, resend]);
+        expect(results).toEqual([
+          { status: 'fulfilled', value: [] },
+          { status: 'rejected', reason: failure },
+        ]);
+      });
     });
 
     it('retries a transient 503 bootstrap failure and applies the payload', async () => {
@@ -605,6 +709,7 @@ describe('useChatThreadController', () => {
             id: 'msg-9',
             conversation_id: 'conv-1',
             client_message_id: 'cm-1',
+            is_own: true,
             body: 'failed hello',
             created_at: '2026-04-28T08:01:00.000Z',
           },
@@ -778,6 +883,198 @@ describe('useChatThreadController', () => {
       const failed = api.messages.filter((m) => m.id === 'optimistic:1');
       expect(failed).toHaveLength(1);
       expect(failed[0].optimisticStatus).toBe('failed');
+    });
+  });
+
+  describe('recovery of an attached thread', () => {
+    afterEach(() => { chatAPI.getMessages.mockReset(); });
+
+    const page = (first, count, hasNewer) => ({
+      items: Array.from({ length: count }, (_, i) => ({
+        id: `m-${first + i}`, conversation_id: 'conv-1', conversation_seq: first + i,
+      })),
+      has_newer: hasNewer,
+      newer_cursor_message_id: hasNewer ? `m-${first + count - 1}` : null,
+    });
+    const reconnect = () => {
+      for (const status of ['disconnected', 'connected']) {
+        window.dispatchEvent(new CustomEvent(CHAT_SOCKET_STATUS_EVENT, { detail: { status } }));
+      }
+    };
+    const cursors = () => chatAPI.getMessages.mock.calls.map(([, args]) => args.after_message_id);
+    const open = (partial = false, pendingAnchor = false) => {
+      let api;
+      const props = {
+        recovery: true,
+        pendingAnchor,
+        initialThreadCache: { data: { ...page(1, 5, partial), viewer_last_read_message_id: 'm-3' } },
+        onReady: (value) => { api = value; },
+      };
+      const view = render(React.createElement(Harness, props));
+      return {
+        get thread() { return api; },
+        unmount: () => view.unmount(),
+        switchRoom: () => view.rerender(React.createElement(Harness, { ...props, activeConversationId: 'conv-2' })),
+      };
+    };
+
+    it('catches up 75 missing messages after online + reconnect without replacing the loaded window', async () => {
+      chatAPI.getMessages.mockResolvedValueOnce(page(6, 50, true)).mockResolvedValueOnce(page(56, 25, false));
+      const view = open();
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+        reconnect();
+      });
+      expect(cursors()).toEqual(['m-5', 'm-55']);
+      expect(getOrFetchSWR).not.toHaveBeenCalled();
+      expect(view.thread.messages.map(item => item.conversation_seq)).toEqual(Array.from({ length: 80 }, (_, i) => i + 1));
+      expect(view.thread.messagesHasNewer).toBe(false);
+      expect(view.thread.viewerLastReadMessageId).toBe('m-3');
+    });
+
+    it('joins focus to an in-flight reconnect without a second fetch or stale bootstrap', async () => {
+      let finish;
+      chatAPI.getMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const view = open();
+      await act(async () => { reconnect(); });
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        finish(page(6, 1, false));
+      });
+      expect(getOrFetchSWR).not.toHaveBeenCalled();
+      expect(cursors()).toEqual(['m-5']);
+      expect(view.thread.messages.at(-1).id).toBe('m-6');
+    });
+
+    it('appends missed messages while positioning the first unread row without replacing the window', async () => {
+      chatAPI.getMessages.mockResolvedValueOnce(page(6, 2, false));
+      const view = open(false, true);
+      await act(async () => { reconnect(); });
+      expect(cursors()).toEqual(['m-5']);
+      expect(view.thread.messages.map(item => item.conversation_seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(view.thread.viewerLastReadMessageId).toBe('m-3');
+      expect(getOrFetchSWR).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('leaves a detached search window and its read marker alone (anchor %s)', async pending => {
+      const view = open(true, pending);
+      await act(async () => { reconnect(); });
+      expect(cursors()).toEqual([]);
+      expect(view.thread.messagesHasNewer).toBe(true);
+      expect(view.thread.viewerLastReadMessageId).toBe('m-3');
+    });
+
+    it('continues from the response cursor if another disconnect happens during the first request', async () => {
+      let finish;
+      chatAPI.getMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+        .mockResolvedValueOnce(page(7, 1, false));
+      const view = open();
+      await act(async () => { reconnect(); });
+      await act(async () => {
+        reconnect();
+        finish(page(6, 1, false));
+      });
+      expect(cursors()).toEqual(['m-5', 'm-6']);
+      expect(view.thread.messages.slice(-2).map(item => item.id)).toEqual(['m-6', 'm-7']);
+    });
+
+    it('reopens once when the next cursor becomes invalid', async () => {
+      chatAPI.getMessages.mockResolvedValueOnce(page(6, 50, true))
+        .mockResolvedValueOnce({ cursor_invalid: true, items: [] });
+      getOrFetchSWR.mockResolvedValueOnce({ data: page(80, 1, false) });
+      const view = open();
+      await act(async () => { reconnect(); });
+      expect(cursors()).toEqual(['m-5', 'm-55']);
+      expect(getOrFetchSWR).toHaveBeenCalledTimes(1);
+      expect(view.thread.messages.at(-1).id).toBe('m-80');
+    });
+
+    it('can recover again after a second page fails without advancing over the gap', async () => {
+      chatAPI.getMessages.mockResolvedValueOnce(page(6, 50, true))
+        .mockRejectedValueOnce({ response: { status: 503 } })
+        .mockResolvedValueOnce(page(6, 50, true))
+        .mockResolvedValueOnce(page(56, 1, false));
+      const view = open();
+      await act(async () => { reconnect(); });
+      expect(view.thread.messages.at(-1).id).toBe('m-5');
+      await act(async () => { reconnect(); });
+      expect(view.thread.messages.map(item => item.conversation_seq)).toEqual(Array.from({ length: 56 }, (_, i) => i + 1));
+    });
+
+    it('M115 fills a failed second page without another reconnect', async () => {
+      vi.useFakeTimers();
+      try {
+        chatAPI.getMessages.mockResolvedValueOnce(page(6, 50, true))
+          .mockRejectedValueOnce({ response: { status: 503, headers: { 'retry-after': '3' } } })
+          .mockResolvedValueOnce(page(6, 50, true))
+          .mockResolvedValueOnce(page(56, 1, false));
+        const view = open();
+        await act(async () => { reconnect(); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(2999); });
+        expect(cursors()).toEqual(['m-5', 'm-55']);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1001); });
+        expect(view.thread.messages.map((message) => message.conversation_seq)).toEqual(Array.from({ length: 56 }, (_, i) => i + 1));
+        expect(view.thread.viewerLastReadMessageId).toBe('m-3');
+        view.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['switch', 'unmount', 'forbidden', 'exhausted', 'superseded'])('M115 limits catch-up retries: %s', async (mode) => {
+      vi.useFakeTimers();
+      try {
+        chatAPI.getMessages.mockRejectedValue({ response: { status: mode === 'forbidden' ? 403 : 503 } });
+        const view = open();
+        await act(async () => { reconnect(); });
+        if (mode === 'switch') view.switchRoom();
+        if (mode === 'unmount') view.unmount();
+        if (mode === 'superseded') {
+          chatAPI.getMessages.mockResolvedValueOnce(page(6, 1, false));
+          await act(async () => { reconnect(); });
+        }
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(cursors()).toHaveLength(mode === 'exhausted' ? 4 : mode === 'superseded' ? 2 : 1);
+        if (mode !== 'unmount') view.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not start a second page or a queued refresh after switching rooms', async () => {
+      let finish;
+      chatAPI.getMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const view = open();
+      await act(async () => { reconnect(); });
+      await act(async () => { reconnect(); });
+      view.switchRoom();
+      await act(async () => { finish(page(6, 50, true)); });
+      expect(cursors()).toEqual(['m-5']);
+      expect(view.thread.messages.at(-1).id).toBe('m-5');
+    });
+
+    it('does not read any more history after leaving chat during catch-up', async () => {
+      let finish;
+      chatAPI.getMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const view = open();
+      await act(async () => { reconnect(); });
+      view.unmount();
+      await act(async () => { finish(page(6, 50, true)); });
+      expect(cursors()).toEqual(['m-5']);
+    });
+
+    it('bounds a long gap and lets the user continue from the last contiguous row', async () => {
+      chatAPI.getMessages.mockImplementation((_id, options) => {
+        const cursor = Number(options.after_message_id.slice(2));
+        return Promise.resolve(page(cursor + 1, 50, cursor < 305));
+      });
+      const view = open();
+      await act(async () => { reconnect(); });
+      expect(view.thread.messages.at(-1).id).toBe('m-305');
+      expect(view.thread.messagesHasNewer).toBe(true);
+      await act(async () => { await view.thread.loadNewerMessages(); });
+      expect(view.thread.messages.at(-1).id).toBe('m-355');
+      expect(view.thread.messagesHasNewer).toBe(false);
     });
   });
 
@@ -972,4 +1269,33 @@ describe('useChatThreadController', () => {
       );
     });
   });
+
+  it('isolates linked approvals from incremental polling, late responses and stale retries', async () => {
+      let api;
+      const show = (linkedCardId) => React.createElement(Harness, {
+        linkedCardId, onReady: (value) => { api = value; },
+      });
+      const response = (message_id) => ({
+        items: [{ message_id, action_card: { id: `action-${message_id}`, message_id, conversation_id: 'conv-1' } }],
+      });
+      let finish;
+      chatAPI.hydrateThreadMessages.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+        .mockResolvedValueOnce(response('second'));
+      const { rerender } = render(show('first'));
+      let first;
+      act(() => { first = api.loadThreadBootstrap('conv-1'); });
+      rerender(show('second'));
+      await act(async () => { await api.loadThreadBootstrap('conv-1'); });
+      await act(async () => {
+        finish(response('first'));
+        await first;
+        await api.loadMessages('conv-1', { silent: true, afterMessageId: 'second' });
+        await api.loadMessages('conv-1', { silent: true, force: true });
+      });
+      expect(chatAPI.getMessages).not.toHaveBeenCalled();
+      expect(chatAPI.hydrateThreadMessages).toHaveBeenCalledTimes(2);
+      expect(api.messages.map((m) => m.action_card.id)).toEqual(['action-second']);
+      expect(api.olderHistoryExhaustedRef.current.has('conv-1')).toBe(false);
+    });
+
 });
