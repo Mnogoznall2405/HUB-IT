@@ -22,6 +22,7 @@ orch = importlib.import_module("backend.chat.chat_notification_orchestrator")
 chat_push_outbox_service_module = importlib.import_module("backend.chat.push_outbox_service")
 chat_service_module = importlib.import_module("backend.chat.service")
 serialization_module = importlib.import_module("backend.chat.chat_serialization")
+action_cards_module = importlib.import_module("backend.ai_chat.action_cards")
 chat_sticker_service_module = importlib.import_module("backend.chat.telegram_sticker_service")
 hub_service_module = importlib.import_module("backend.services.hub_service")
 chat_push_service_module = importlib.import_module("backend.chat.push_service")
@@ -1136,7 +1137,7 @@ def test_group_views_share_one_fresh_card_after_chat_checkout_ends(chat_env, mon
         observed.append((message_id, len(held)))
         return {"message_id": message_id, "status": "pending" if len(observed) == 1 else "confirmed"}
 
-    monkeypatch.setattr(serialization_module, "get_action_card_for_message", lookup)
+    monkeypatch.setattr(action_cards_module, "get_action_card_for_message", lookup)
     event.listen(engine, "checkout", borrow)
     event.listen(engine, "checkin", release)
     try:
