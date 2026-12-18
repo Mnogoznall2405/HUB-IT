@@ -2,9 +2,11 @@ import { useMemo, useRef } from 'react';
 
 import { buildChatDraftKey } from '../../components/chat/chatHelpers';
 import {
+  buildFolderIdsByConversation,
   buildFolderUnreadCounts,
   filterSidebarConversationsByFolder,
   mergeServerFolderUnreadCounts,
+  resolveConversationFolderKeys,
 } from '../../components/chat/chatFolderUtils';
 
 export function sumConversationUnreadTotal(conversations = []) {
@@ -102,9 +104,9 @@ export function collectWatchedPresenceUserIds({
     (Array.isArray(conversation?.members) ? conversation.members : []).forEach((member) => addPerson(member?.user || member));
   };
 
+  addConversationPeople(activeConversation);
   conversations.slice(0, 20).forEach(addConversationPeople);
   searchChats.slice(0, 10).forEach(addConversationPeople);
-  addConversationPeople(activeConversation);
   searchPeople.slice(0, 10).forEach(addPerson);
   groupUsers.slice(0, 10).forEach(addPerson);
   groupSelectedUsers.slice(0, 10).forEach(addPerson);
@@ -138,15 +140,29 @@ export default function useChatSidebarDerivedState({
 
   // U2: server folder_unread_counts are primary; loaded rows only carry the
   // optimistic delta since the snapshot those counts were taken from.
+  const hasServerCounts = Boolean(folderUnreadCounts);
+  const folderIdsByConversation = useMemo(
+    () => (hasServerCounts ? buildFolderIdsByConversation(conversationIdsByFolder) : null),
+    [conversationIdsByFolder, hasServerCounts],
+  );
   const conversationFilterCounts = useMemo(() => {
-    const localCounts = buildFolderUnreadCounts(conversations, customFolders, conversationIdsByFolder);
+    // The merge replaces these totals; only scan membership for missing badges.
+    const localFolders = hasServerCounts && Array.isArray(customFolders)
+      ? customFolders.filter(folder => !Object.prototype.hasOwnProperty.call(folderUnreadCounts, String(folder?.id || '').trim()))
+      : customFolders;
+    const localCounts = buildFolderUnreadCounts(conversations, localFolders, conversationIdsByFolder);
     if (!folderUnreadCounts) return localCounts;
     if (folderUnreadBaselineRef.current.serverCounts !== folderUnreadCounts) {
       folderUnreadBaselineRef.current = {
         serverCounts: folderUnreadCounts,
         unreadById: new Map(
           (Array.isArray(conversations) ? conversations : [])
-            .map((item) => [String(item?.id || '').trim(), Math.max(0, Number(item?.unread_count || 0))])
+            .map((item) => [String(item?.id || '').trim(), {
+              count: Math.max(0, Number(item?.unread_count || 0)),
+              keys: item?.unread_count
+                ? resolveConversationFolderKeys(item, conversationIdsByFolder, folderIdsByConversation)
+                : [],
+            }])
             .filter(([conversationId]) => Boolean(conversationId)),
         ),
       };
@@ -157,8 +173,9 @@ export default function useChatSidebarDerivedState({
       conversations,
       baselineUnreadById: folderUnreadBaselineRef.current.unreadById,
       conversationIdsByFolder,
+      folderIdsByConversation,
     });
-  }, [conversationIdsByFolder, conversations, customFolders, folderUnreadCounts]);
+  }, [conversationIdsByFolder, conversations, customFolders, folderIdsByConversation, folderUnreadCounts, hasServerCounts]);
 
   const filteredConversations = useMemo(
     () => filterSidebarConversationsByFolder(conversations, conversationFilter, conversationIdsByFolder),
@@ -183,10 +200,12 @@ export default function useChatSidebarDerivedState({
     [watchedPresenceUserIds],
   );
 
+  // Drafts are keyed by membership, not by the most recent message's position.
   const conversationIdsKey = useMemo(
     () => JSON.stringify((Array.isArray(conversations) ? conversations : [])
       .map((item) => String(item?.id || '').trim())
-      .filter(Boolean)),
+      .filter(Boolean)
+      .sort()),
     [conversations],
   );
   const normalizedDraftUserId = String(userId || 'guest').trim() || 'guest';
