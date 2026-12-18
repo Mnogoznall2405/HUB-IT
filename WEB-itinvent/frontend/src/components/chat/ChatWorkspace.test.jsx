@@ -33,7 +33,7 @@ beforeEach(() => {
 describe('complete chat context panel', () => {
   it('shows all desktop members and searches full names', async () => {
     render(panel(), { wrapper });
-    fireEvent.click(screen.getByRole('button', { pressed: false, name: /Участники/ }));
+    expect(screen.getByRole('button', { pressed: true, name: /Участники/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Открыть карточку Участник 25' })).toBeInTheDocument();
     fireEvent.change(screen.getByRole('textbox', { name: 'Найти участника' }), { target: { value: '25' } });
     expect(screen.queryByRole('button', { name: 'Открыть карточку Участник 01' })).not.toBeInTheDocument();
@@ -41,7 +41,7 @@ describe('complete chat context panel', () => {
   });
   it('loads complete members when the inbox only supplied a preview', async () => {
     render(panel({ activeConversation: { ...conversation, members: undefined, member_preview: members.slice(0, 3) } }), { wrapper });
-    fireEvent.click(screen.getByRole('button', { pressed: false, name: /Участники/ }));
+    expect(screen.getByRole('button', { pressed: true, name: /Участники/ })).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: 'Открыть карточку Участник 25' })).toBeInTheDocument();
     expect(api.detail).toHaveBeenCalledWith(conversation.id, expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
@@ -50,6 +50,8 @@ describe('complete chat context panel', () => {
       .mockResolvedValueOnce({ items: [], has_more: false })
       .mockResolvedValueOnce({ items: [photo('one'), photo('two')], has_more: false });
     render(panel(), { wrapper });
+    expect(api.attachments).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^Медиа/ }));
     expect(await screen.findByRole('button', { name: 'Открыть one.jpg' })).toBeInTheDocument();
     fireEvent.scroll(screen.getByTestId('chat-info-scroll'));
     expect(await screen.findByRole('button', { name: 'Открыть two.jpg' })).toBeInTheDocument();
@@ -62,7 +64,8 @@ describe('complete chat context panel', () => {
       .mockResolvedValueOnce({ items: [{ id: 'old', kind: 'task_share', task_preview: { id: 'task-1', title: 'Давняя задача' } }], has_more: false });
     const onOpenTask = vi.fn();
     render(panel({ onOpenTask }), { wrapper });
-    fireEvent.click(screen.getByRole('button', { name: /Задачи/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Другие разделы' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Задачи/ }));
     await waitFor(() => expect(api.messages).toHaveBeenCalledTimes(1));
     fireEvent.scroll(screen.getByTestId('chat-info-scroll'));
     fireEvent.click(await screen.findByRole('button', { name: /Давняя задача/ }));
@@ -74,6 +77,8 @@ describe('complete chat context panel', () => {
     api.attachments.mockImplementationOnce(() => new Promise((resolve) => { resolvePhotos = resolve; }))
       .mockResolvedValueOnce({ items: [], has_more: false });
     render(panel(), { wrapper });
+    expect(api.attachments).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^Медиа/ }));
     fireEvent.click(screen.getByRole('button', { name: /Файлы/ }));
     await waitFor(() => expect(api.attachments).toHaveBeenCalledTimes(3));
     await act(async () => resolvePhotos({ items: [photo('stale')], has_more: true, next_before_attachment_id: 'stale' }));
@@ -86,6 +91,8 @@ describe('complete chat context panel', () => {
       .mockRejectedValueOnce(new Error('Сеть недоступна'))
       .mockResolvedValueOnce({ items: [photo('two')], has_more: false });
     render(panel(), { wrapper });
+    expect(api.attachments).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^Медиа/ }));
     expect(await screen.findByRole('button', { name: 'Открыть one.jpg' })).toBeInTheDocument();
     fireEvent.scroll(screen.getByTestId('chat-info-scroll'));
     await screen.findByRole('alert');
@@ -95,7 +102,8 @@ describe('complete chat context panel', () => {
   });
   it('loads voice attachments through their own attachment filter', async () => {
     render(panel(), { wrapper });
-    fireEvent.click(screen.getByRole('button', { name: /Голосовые/, pressed: false }));
+    fireEvent.click(screen.getByRole('button', { name: 'Другие разделы' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Голосовые/ }));
     await waitFor(() => expect(api.attachments).toHaveBeenLastCalledWith(conversation.id, expect.objectContaining({ kind: 'audio' })));
   });
   it('stops showing loading when complete members arrive from the page detail loader', () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -21,21 +21,19 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import { alpha } from '@mui/material/styles';
+import { alpha, getLuminance } from '@mui/material/styles';
 import { useConfirmDialog } from '../feedback/ConfirmDialogProvider';
 import { useOptionalNotification } from '../../contexts/NotificationContext';
 import useChatPanelHistory from './useChatPanelHistory';
 import useChatPanelMembers from './useChatPanelMembers';
-import ArchiveOutlinedIcon from '@mui/icons-material/ArchiveOutlined';
-import AttachFileRoundedIcon from '@mui/icons-material/AttachFileRounded';
 import AudiotrackRoundedIcon from '@mui/icons-material/AudiotrackRounded';
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import ChevronLeftRoundedIcon from '@mui/icons-material/ChevronLeftRounded';
-import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded';
 import HomeWorkRoundedIcon from '@mui/icons-material/HomeWorkRounded';
 import InsertDriveFileOutlinedIcon from '@mui/icons-material/InsertDriveFileOutlined';
 import KeyboardArrowRightRoundedIcon from '@mui/icons-material/KeyboardArrowRightRounded';
+import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded';
 import FiberManualRecordRoundedIcon from '@mui/icons-material/FiberManualRecordRounded';
 import MeetingRoomRoundedIcon from '@mui/icons-material/MeetingRoomRounded';
 import NotificationsOutlinedIcon from '@mui/icons-material/NotificationsOutlined';
@@ -44,13 +42,11 @@ import PersonOutlineRoundedIcon from '@mui/icons-material/PersonOutlineRounded';
 import PhoneRoundedIcon from '@mui/icons-material/PhoneRounded';
 import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined';
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
-import PushPinOutlinedIcon from '@mui/icons-material/PushPinOutlined';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import StickyNote2OutlinedIcon from '@mui/icons-material/StickyNote2Outlined';
 import TaskAltOutlinedIcon from '@mui/icons-material/TaskAltOutlined';
 import VideoLibraryOutlinedIcon from '@mui/icons-material/VideoLibraryOutlined';
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
-import EditRoundedIcon from '@mui/icons-material/EditRounded';
 import CakeRoundedIcon from '@mui/icons-material/CakeRounded';
 import BusinessRoundedIcon from '@mui/icons-material/BusinessRounded';
 import ChatBubbleOutlineRoundedIcon from '@mui/icons-material/ChatBubbleOutlineRounded';
@@ -60,12 +56,16 @@ import MailOutlineRoundedIcon from '@mui/icons-material/MailOutlineRounded';
 import ChatBrokenMediaThumb from './ChatBrokenMediaThumb';
 import ChatRightPanelHeader from './ChatRightPanelHeader';
 import { chatAPI } from '../../api/client';
+import { CHAT_SOCKET_STATUS_EVENT } from '../../lib/chatSocket';
 import chatConversationDetailsAPI from '../../api/chatConversationDetails';
 import ChatGroupActivityDialog from './ChatGroupActivityDialog';
+import ChatGroupMemberList from './ChatGroupMemberList';
+import { assetCounts, ChatGroupDetailContext, groupAssetVersion, invalidateGroupCounter, readGroupCounter } from './chatGroupProfile';
 import ChatGroupJoinRequestsDialog from './ChatGroupJoinRequestsDialog';
 import ChatGroupReportsDialog from './ChatGroupReportsDialog';
 import ChatGroupRestrictDialog from './ChatGroupRestrictDialog';
 import ChatGroupSlowModeDialog, { describeSlowMode } from './ChatGroupSlowModeDialog';
+import ChatGroupSettings, { ChatGroupActions } from './ChatGroupSettings';
 import { findAddressBookEntryForChatUser, pickAddressBookWorkplace } from '../../lib/addressBookChat';
 import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
 import { ConversationAvatar, PresenceAvatar } from './ChatCommon';
@@ -132,7 +132,17 @@ const SHEET_COLORS = {
 
 function buildSheetVars(ui, theme) {
   const isDarkTheme = theme?.palette?.mode === 'dark';
-  const accent = ui.accentText || (isDarkTheme ? '#64b5f6' : '#3390ec');
+  const rawAccent = ui.accentText || (isDarkTheme ? '#64b5f6' : '#3390ec');
+  let accent = rawAccent;
+  if (!isDarkTheme && ui.accentText) {
+    try {
+      if (getLuminance(ui.accentText) > 0.32) {
+        accent = theme?.palette?.primary?.dark || accent;
+      }
+    } catch {
+      accent = rawAccent;
+    }
+  }
   const panelBg = ui.drawerBg || (isDarkTheme ? '#17212b' : '#ffffff');
   const panelBgStrong = ui.drawerBgStrong || (isDarkTheme ? '#1e2c3a' : '#f7f9fc');
   const panelCardBg = ui.surfaceMuted || ui.drawerBgSoft || (isDarkTheme ? 'rgba(255,255,255,0.045)' : '#f4f7fb');
@@ -456,39 +466,6 @@ function InfoRow({ label, value }) {
   );
 }
 
-function InfoNavRow({ icon, label, value, onClick }) {
-  return (
-    <Box
-      component="button"
-      type="button"
-      onClick={onClick}
-      sx={{
-        appearance: 'none',
-        WebkitAppearance: 'none',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 1.25,
-        width: '100%',
-        px: 2.5,
-        py: 1.4,
-        border: 0,
-        bgcolor: 'transparent',
-        color: 'inherit',
-        cursor: 'pointer',
-        textAlign: 'left',
-        minHeight: 44,
-        borderBottom: 'var(--chat-sheet-panel-divider-width) solid var(--chat-sheet-panel-divider)',
-        '&:hover': { bgcolor: 'var(--chat-sheet-panel-accent-soft)' },
-      }}
-    >
-      <Box sx={{ display: 'inline-flex', color: 'var(--chat-sheet-panel-icon)' }}>{icon}</Box>
-      <Typography sx={{ flex: 1, fontWeight: 700, fontSize: '0.95rem' }}>{label}</Typography>
-      <Typography sx={{ color: 'var(--chat-sheet-panel-muted)', fontWeight: 800 }}>{value}</Typography>
-      <KeyboardArrowRightRoundedIcon sx={{ color: 'var(--chat-sheet-panel-muted)' }} />
-    </Box>
-  );
-}
-
 function ConversationMediaThumb({ item, onOpen }) {
   const src = normalizeChatAttachmentUrl(item?.variant_urls?.thumb || item?.variant_urls?.preview || item?.variant_urls?.poster)
     || buildAttachmentUrl(item.message_id || item.messageId, item.id, { inline: true });
@@ -736,7 +713,7 @@ const formatMutedUntil = (mutedUntil) => {
   });
 };
 
-function ConversationNotificationsToggle({ muted, mutedUntil, disabled, onChange }) {
+function ConversationNotificationsToggle({ muted, mutedUntil, disabled, onChange, compact = false }) {
   const enabled = !muted;
   const toggleDisabled = Boolean(disabled) || typeof onChange !== 'function';
   const [durationAnchor, setDurationAnchor] = useState(null);
@@ -767,8 +744,8 @@ function ConversationNotificationsToggle({ muted, mutedUntil, disabled, onChange
         alignItems: 'center',
         gap: 2.1,
         width: '100%',
-        minHeight: 56,
-        px: 2.8,
+        minHeight: compact ? 48 : 56,
+        px: compact ? 2 : 2.8,
         py: 0.75,
         borderBottom: 'var(--chat-sheet-panel-divider-width) solid var(--chat-sheet-panel-divider)',
       }}
@@ -806,8 +783,9 @@ function ConversationNotificationsToggle({ muted, mutedUntil, disabled, onChange
                 wordBreak: 'break-word',
               }}
             >
-              Уведомления для этого чата
+              {compact ? 'Уведомления' : 'Уведомления для этого чата'}
             </Typography>
+            {compact && enabled ? null : (
             <Typography
               sx={{
                 mt: 0.2,
@@ -820,6 +798,7 @@ function ConversationNotificationsToggle({ muted, mutedUntil, disabled, onChange
                 ? 'Включены'
                 : (mutedUntilLabel ? `Выключены до ${mutedUntilLabel}` : 'Выключены, кроме личных упоминаний')}
             </Typography>
+            )}
           </Box>
         )}
         sx={{
@@ -862,9 +841,10 @@ function PanelTabButton({ label, active, onClick, count = 0 }) {
       onClick={onClick}
       sx={{
         minWidth: 0,
+        minHeight: 44,
         flexShrink: 0,
         px: 1.6,
-        py: 1.2,
+        py: 1,
         color: active ? 'var(--chat-sheet-panel-accent)' : 'var(--chat-sheet-panel-muted)',
         justifyContent: 'center',
         position: 'relative',
@@ -886,7 +866,7 @@ function PanelTabButton({ label, active, onClick, count = 0 }) {
     >
       <Box component="span">
         {label}
-        {count > 0 ? <Box component="span" sx={{ opacity: 0.55, ml: 0.45 }}>({count})</Box> : null}
+        {count > 0 ? <Box component="span" className="chat-panel-tab-count" sx={{ opacity: 0.55, ml: 0.45 }}>({count})</Box> : null}
       </Box>
       {active ? (
         <Box
@@ -905,9 +885,10 @@ function PanelTabButton({ label, active, onClick, count = 0 }) {
   );
 }
 
-function PanelTabsBar({ options, value, onChange, testId, sticky = false }) {
+function PanelTabsBar({ options, value, onChange, testId, sticky = false, containerRef = null }) {
   return (
     <Box
+      ref={containerRef}
       data-testid={testId}
       sx={{
         display: 'flex',
@@ -934,6 +915,80 @@ function PanelTabsBar({ options, value, onChange, testId, sticky = false }) {
           onClick={() => onChange(tab.key)}
         />
       ))}
+    </Box>
+  );
+}
+
+
+function GroupSections({ options, value, onChange, containerRef = null, testId }) {
+  const [anchor, setAnchor] = useState(null);
+  const visible = options.slice(0, 3);
+  const selectedExtra = options.slice(3).find((item) => item.key === value);
+  if (selectedExtra) visible[2] = selectedExtra;
+  const more = options.filter((item) => !visible.includes(item));
+  return (
+    <Box
+      ref={containerRef}
+      data-testid={testId}
+      sx={{
+        position: 'sticky',
+        top: 0,
+        zIndex: 3,
+        display: 'grid',
+        gridTemplateColumns: 'minmax(0,1.25fr) minmax(0,1fr) minmax(0,1.15fr) 44px',
+        alignItems: 'stretch',
+        bgcolor: 'var(--chat-sheet-panel-bg)',
+        borderBottom: '1px solid var(--chat-sheet-panel-divider)',
+        '& > button': {
+          px: 0.25,
+          minWidth: 0,
+          fontSize: 13,
+          minHeight: 44,
+          whiteSpace: 'normal',
+          overflowWrap: 'anywhere',
+        },
+        '@media (max-width: 360px)': {
+          '& .chat-panel-tab-count': { display: 'none' },
+        },
+      }}
+    >
+      {visible.map((item) => (
+        <PanelTabButton
+          key={item.key}
+          label={item.label}
+          count={item.count}
+          active={item.key === value}
+          onClick={() => onChange(item.key)}
+        />
+      ))}
+      <IconButton
+        aria-label="Другие разделы"
+        aria-haspopup="menu"
+        aria-expanded={Boolean(anchor)}
+        onClick={(event) => setAnchor(event.currentTarget)}
+        sx={{ width: 44, height: 44, color: 'var(--chat-sheet-panel-muted)' }}
+      >
+        <KeyboardArrowDownRoundedIcon />
+      </IconButton>
+      <Menu anchorEl={anchor} open={Boolean(anchor)} onClose={() => setAnchor(null)}>
+        {more.map((item) => (
+          <MenuItem
+            key={item.key}
+            sx={{ minHeight: 44, gap: 1.5 }}
+            onClick={() => {
+              setAnchor(null);
+              onChange(item.key);
+            }}
+          >
+            {item.label}
+            {item.count > 0 ? (
+              <Typography component="span" color="text.secondary" sx={{ ml: 'auto' }}>
+                {item.count}
+              </Typography>
+            ) : null}
+          </MenuItem>
+        ))}
+      </Menu>
     </Box>
   );
 }
@@ -1404,6 +1459,7 @@ function AddMemberUserRow({ item, ui, checked, onToggle, accentColor }) {
       component="button"
       type="button"
       onClick={() => onToggle?.(item)}
+      aria-pressed={checked}
       sx={{
         width: '100%',
         px: 1.4,
@@ -1457,9 +1513,20 @@ function SelectedUserChip({ item, ui, onRemove }) {
   const shortName = String(item?.full_name || item?.username || 'Участник').split(' ')[0];
   return (
     <Stack
+      component={ButtonBase}
+      type="button"
+      aria-label={`Убрать ${item?.full_name || item?.username || 'участника'} из выбранных`}
       alignItems="center"
       spacing={0.4}
-      sx={{ flex: '0 0 auto', width: 68, cursor: onRemove ? 'pointer' : 'default', pt: 0.5, pb: 0.25 }}
+      sx={{
+        flex: '0 0 auto',
+        width: 68,
+        cursor: onRemove ? 'pointer' : 'default',
+        pt: 0.5,
+        pb: 0.25,
+        borderRadius: 1.5,
+        '&:focus-visible': { outline: '2px solid currentColor', outlineOffset: 1 },
+      }}
       onClick={() => onRemove?.(item)}
     >
       <Box sx={{ position: 'relative', p: '3px' }}>
@@ -1666,19 +1733,21 @@ export default function ChatContextPanel({
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState('');
   const [summaryRetry, setSummaryRetry] = useState(0);
-  const [assetKind, setAssetKind] = useState(directProfileDialog ? 'profile' : 'media');
+  const [assetKind, setAssetKind] = useState(directProfileDialog ? 'profile' : activeConversation?.kind === 'group' ? 'member' : 'media');
   const profileFocusRef = useRef(null);
   const lastProfileCategoryRef = useRef(null);
   const [profileMuteAnchor, setProfileMuteAnchor] = useState(null);
+
   const [attachmentStreams, setAttachmentStreams] = useState({});
   const [peerWorkplace, setPeerWorkplace] = useState(null);
   const [copiedField, setCopiedField] = useState('');
   const [taskVisibleCount, setTaskVisibleCount] = useState(TASK_PAGE_SIZE);
   const [participantsExpanded, setParticipantsExpanded] = useState(false);
   const [participantSearch, setParticipantSearch] = useState('');
+  const [onlineOnly, setOnlineOnly] = useState(false);
   const [participantProfile, setParticipantProfile] = useState(null);
   const [infoMenuAnchorEl, setInfoMenuAnchorEl] = useState(null);
-  const [exportMenuAnchorEl, setExportMenuAnchorEl] = useState(null);
+  const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [reportsOpen, setReportsOpen] = useState(false);
   const [openReportsCount, setOpenReportsCount] = useState(0);
   const [joinRequestsOpen, setJoinRequestsOpen] = useState(false);
@@ -1695,6 +1764,8 @@ export default function ChatContextPanel({
   const notifyWarning = notifications?.notifyWarning;
   const notifySuccess = notifications?.notifySuccess;
   const mobileTabTouchStartRef = useRef(null);
+  const tabsBarRef = useRef(null);
+  const tabsContainerRef = useRef(null);
   const conversationId = String(activeConversation?.id || '').trim();
   const isDirect = activeConversation?.kind === 'direct';
   const isGroup = activeConversation?.kind === 'group';
@@ -1703,7 +1774,8 @@ export default function ChatContextPanel({
   const taskId = String(activeConversation?.task_id || '').trim();
   const subject = isDirect ? (activeConversation?.direct_peer || activeConversation) : activeConversation;
   const panelVisible = Boolean(open);
-  const memberDetails = useChatPanelMembers(activeConversation, panelVisible);
+  const loadGroupDetail = useContext(ChatGroupDetailContext);
+  const memberDetails = useChatPanelMembers(activeConversation, panelVisible, isGroup ? loadGroupDetail : null);
   const panelHistory = useChatPanelHistory(conversationId, panelVisible && (assetKind === 'task' || assetKind === 'link'), messages);
 
   const participantMembers = useMemo(() => {
@@ -1743,31 +1815,25 @@ export default function ChatContextPanel({
     () => participantMembers.find((member) => Number(member?.user?.id || 0) === currentUserId) || null,
     [currentUserId, participantMembers],
   );
-  const currentMemberRole = normalizeGroupRole(currentMember?.member_role);
+  const currentMemberRole = normalizeGroupRole(activeConversation?.viewer_member_role || currentMember?.member_role);
   const canManageMembers = isGroup && (currentMemberRole === 'owner' || currentMemberRole === 'moderator');
   const canManageOwners = isGroup && currentMemberRole === 'owner';
 
-  const onlineCount = useMemo(
-    () => (
-      isDirect
-        ? participants.filter((person) => Boolean(person?.presence?.is_online)).length
-        : Number.isFinite(Number(activeConversation?.online_member_count))
-          ? Number(activeConversation?.online_member_count || 0)
-          : participants.filter((person) => Boolean(person?.presence?.is_online)).length
-    ),
-    [activeConversation?.online_member_count, isDirect, participants],
+  const participantQuery = participantSearch.trim().toLocaleLowerCase('ru');
+  const matchingParticipantMembers = useMemo(
+    () => participantMembers.filter(({ user }) => (
+      (!onlineOnly || user?.presence?.is_online === true)
+      && (!participantQuery || [user.full_name, user.username, user.department, user.job_title]
+        .join(' ')
+        .toLocaleLowerCase('ru')
+        .includes(participantQuery))
+    )),
+    [participantMembers, onlineOnly, participantQuery],
   );
-  const participantsExpandable = !isDirect && !isNotes && participants.length > PARTICIPANTS_COLLAPSED_COUNT;
-  const visibleParticipantMembers = useMemo(
-    () => (
-      !mobileScreen || participantSearch || participantsExpanded || !participantsExpandable
-        ? participantMembers
-        : participantMembers.slice(0, PARTICIPANTS_COLLAPSED_COUNT)
-    ),
-    [participantMembers, participantsExpandable, participantsExpanded, mobileScreen, participantSearch],
-  );
-  const filteredParticipantMembers = visibleParticipantMembers.filter(({ user }) => !participantSearch.trim()
-    || [user.full_name, user.username, user.department, user.job_title].join(' ').toLocaleLowerCase('ru').includes(participantSearch.trim().toLocaleLowerCase('ru')));
+  const participantsExpandable = mobileScreen && !participantQuery && matchingParticipantMembers.length > PARTICIPANTS_COLLAPSED_COUNT;
+  const filteredParticipantMembers = participantsExpandable && !participantsExpanded
+    ? matchingParticipantMembers.slice(0, PARTICIPANTS_COLLAPSED_COUNT)
+    : matchingParticipantMembers;
 
   const taskItems = useMemo(() => (
     [...panelHistory.items]
@@ -1802,7 +1868,7 @@ export default function ChatContextPanel({
       });
   }, [panelHistory.items]);
 
-  const assetCounts = useMemo(() => ({
+  const assetCountSummary = useMemo(() => ({
     image: Number(summary?.photos_count || 0),
     video: Number(summary?.videos_count || 0),
     file: Number(summary?.files_count || 0),
@@ -1815,21 +1881,28 @@ export default function ChatContextPanel({
   const mobileTabOptions = useMemo(() => (
     (isDirect || isNotes)
       ? [
-          { key: 'media', label: 'Медиа', count: assetCounts.image + assetCounts.video },
-          { key: 'file', label: 'Файлы', count: assetCounts.file },
-          { key: 'link', label: 'Ссылки', count: assetCounts.link },
-          { key: 'audio', label: 'Голосовые', count: assetCounts.audio },
-          { key: 'task', label: 'Задачи', count: assetCounts.task },
+          { key: 'media', label: 'Медиа', count: assetCountSummary.image + assetCountSummary.video },
+          { key: 'file', label: 'Файлы', count: assetCountSummary.file },
+          { key: 'link', label: 'Ссылки', count: assetCountSummary.link },
+          { key: 'audio', label: 'Голосовые', count: assetCountSummary.audio },
+          { key: 'task', label: 'Задачи', count: assetCountSummary.task },
         ]
-      : [
-          { key: 'media', label: 'Медиа', count: assetCounts.image + assetCounts.video },
-          { key: 'file', label: 'Файлы', count: assetCounts.file },
-          { key: 'link', label: 'Ссылки', count: assetCounts.link },
-          { key: 'audio', label: 'Голосовые', count: assetCounts.audio },
-          { key: 'task', label: 'Задачи', count: assetCounts.task },
-          { key: 'member', label: 'Участники', count: assetCounts.member },
+      : isGroup ? [
+          { key: 'member', label: 'Участники', count: assetCountSummary.member },
+          { key: 'media', label: 'Медиа', count: assetCountSummary.image + assetCountSummary.video },
+          { key: 'file', label: 'Файлы', count: assetCountSummary.file },
+          { key: 'link', label: 'Ссылки', count: assetCountSummary.link },
+          { key: 'audio', label: 'Голосовые', count: assetCountSummary.audio },
+          { key: 'task', label: 'Задачи', count: assetCountSummary.task },
+        ] : [
+          { key: 'media', label: 'Медиа', count: assetCountSummary.image + assetCountSummary.video },
+          { key: 'file', label: 'Файлы', count: assetCountSummary.file },
+          { key: 'link', label: 'Ссылки', count: assetCountSummary.link },
+          { key: 'audio', label: 'Голосовые', count: assetCountSummary.audio },
+          { key: 'task', label: 'Задачи', count: assetCountSummary.task },
+          { key: 'member', label: 'Участники', count: assetCountSummary.member },
         ]
-  ), [assetCounts.audio, assetCounts.file, assetCounts.image, assetCounts.link, assetCounts.member, assetCounts.task, assetCounts.video, isDirect, isNotes]);
+  ), [assetCountSummary.audio, assetCountSummary.file, assetCountSummary.image, assetCountSummary.link, assetCountSummary.member, assetCountSummary.task, assetCountSummary.video, isDirect, isGroup, isNotes]);
 
   const attachmentItems = useMemo(() => {
     if (assetKind === 'media') {
@@ -1885,6 +1958,10 @@ export default function ChatContextPanel({
   }, [assetKind, mobileScreen, mobileTabKeys]);
 
   const handleMobileTabTouchStart = useCallback((event) => {
+    if (event.target?.closest?.('input, textarea, select, [role="switch"]')) {
+      mobileTabTouchStartRef.current = null;
+      return;
+    }
     const touch = event.changedTouches?.[0];
     if (!touch) return;
     mobileTabTouchStartRef.current = {
@@ -1909,6 +1986,19 @@ export default function ChatContextPanel({
     stepMobileTab(-1);
   }, [stepMobileTab]);
 
+  const assetVersion = useMemo(() => (isGroup
+    ? groupAssetVersion(messages, activeConversation?.last_message_at)
+    : activeConversation?.last_message_at), [messages, isGroup, activeConversation?.last_message_at]);
+  const [assetReconnect, setAssetReconnect] = useState(0);
+  useEffect(() => {
+    if (!isGroup || !panelVisible) return undefined;
+    const refresh = (event) => {
+      if (event.detail?.status === 'connected') setAssetReconnect(value => value + 1);
+    };
+    window.addEventListener(CHAT_SOCKET_STATUS_EVENT, refresh);
+    return () => window.removeEventListener(CHAT_SOCKET_STATUS_EVENT, refresh);
+  }, [isGroup, panelVisible]);
+
   useEffect(() => {
     if (!conversationId) {
       setSummary(EMPTY_SUMMARY);
@@ -1921,7 +2011,12 @@ export default function ChatContextPanel({
     setSummaryLoading(true);
     setSummaryError('');
 
-    chatAPI.getConversationAssetsSummary(conversationId)
+    const loadSummary = () => chatAPI.getConversationAssetsSummary(conversationId);
+    const request = isGroup
+      ? readGroupCounter(currentUserId, conversationId, currentMemberRole, `assets:${assetVersion}`,
+        async () => assetCounts(await loadSummary()), summaryRetry > 0 || assetReconnect > 0)
+      : loadSummary();
+    request
       .then((payload) => {
         if (requestSeq !== summaryRequestSeqRef.current) return;
         setSummary({ ...EMPTY_SUMMARY, ...(payload || {}) });
@@ -1937,7 +2032,7 @@ export default function ChatContextPanel({
         }
       });
     return () => { summaryRequestSeqRef.current += 1; };
-  }, [conversationId, activeConversation?.last_message_at, summaryRetry]);
+  }, [conversationId, assetVersion, summaryRetry, currentUserId, currentMemberRole, isGroup, assetReconnect]);
 
   useEffect(() => {
     if (!conversationId) {
@@ -1960,8 +2055,27 @@ export default function ChatContextPanel({
   useEffect(() => {
     setParticipantsExpanded(false);
     setParticipantSearch('');
+    setOnlineOnly(false);
     setParticipantProfile(null);
+    if (panelScrollRef.current) panelScrollRef.current.scrollTop = 0;
   }, [conversationId]);
+
+  useEffect(() => {
+    const container = panelScrollRef.current;
+    if (isGroup) {
+      const bar = tabsBarRef.current;
+      if (!container || !bar) return;
+      const barTop = bar.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+      if (container.scrollTop > barTop) container.scrollTop = barTop;
+      return;
+    }
+    const bar = tabsContainerRef.current;
+    const active = bar?.querySelector('[aria-pressed="true"]');
+    if (!bar || !active) return;
+    const delta = active.getBoundingClientRect().left - bar.getBoundingClientRect().left;
+    if (delta < 0) bar.scrollLeft += delta;
+    else if (delta + active.offsetWidth > bar.clientWidth) bar.scrollLeft += delta + active.offsetWidth - bar.clientWidth;
+  }, [assetKind, isGroup]);
 
   const closeMemberActionMenu = useCallback(() => {
     setMemberActionAnchorEl(null);
@@ -2016,15 +2130,18 @@ export default function ChatContextPanel({
     setAddMembersOpen(true);
     setAddMembersSearch('');
     setSelectedAddMembers([]);
-    void loadAddMembersUsers('');
-  }, [canManageMembers, loadAddMembersUsers]);
+    setAddMembersUsers([]);
+    setAddMembersLoading(true);
+  }, [canManageMembers]);
 
   // Закрыть диалог
   const handleCloseAddMembers = useCallback(() => {
+    addMembersRequestSeqRef.current += 1;
     setAddMembersOpen(false);
     setAddMembersSearch('');
     setSelectedAddMembers([]);
     setAddMembersUsers([]);
+    setAddMembersLoading(false);
   }, []);
 
   // Выбрать/снять выбор пользователя
@@ -2059,9 +2176,18 @@ export default function ChatContextPanel({
     if (!addMembersOpen) return undefined;
     const timeoutId = window.setTimeout(() => {
       void loadAddMembersUsers(addMembersSearch);
-    }, 250);
+    }, addMembersSearch ? 250 : 0);
     return () => window.clearTimeout(timeoutId);
   }, [addMembersOpen, addMembersSearch, loadAddMembersUsers]);
+
+  const memberIds = useMemo(
+    () => new Set(participantMembers.map(({ user }) => String(user?.id))),
+    [participantMembers],
+  );
+  const availableAddMembersUsers = useMemo(
+    () => addMembersUsers.filter((item) => !memberIds.has(String(item?.id))),
+    [addMembersUsers, memberIds],
+  );
 
   const handleRenameGroup = useCallback(async () => {
     if (!canManageOwners) return;
@@ -2099,11 +2225,18 @@ export default function ChatContextPanel({
     void runGroupAction(() => onUploadGroupAvatar?.(file));
   }, [notifyWarning, onUploadGroupAvatar, runGroupAction]);
 
-  const handleRemoveAvatar = useCallback(() => {
+  const handleRemoveAvatar = useCallback(async () => {
     if (!canManageOwners) return;
     setInfoMenuAnchorEl(null);
+    const confirmed = await confirmDialog({
+      title: 'Удалить фото группы?',
+      message: 'Фото будет удалено для всех участников группы.',
+      confirmLabel: 'Удалить',
+      destructive: true,
+    });
+    if (!confirmed) return;
     void runGroupAction(() => onRemoveGroupAvatar?.());
-  }, [canManageOwners, onRemoveGroupAvatar, runGroupAction]);
+  }, [canManageOwners, confirmDialog, onRemoveGroupAvatar, runGroupAction]);
 
   const handleEditDescription = useCallback(async () => {
     if (!canManageMembers) return;
@@ -2176,42 +2309,33 @@ export default function ChatContextPanel({
     if (targetUserId <= 0) return;
     void runGroupAction(() => onSetGroupMemberRestriction?.(targetUserId, { restricted: true, durationSeconds }));
   }, [onSetGroupMemberRestriction, restrictTarget, runGroupAction]);
-  // Owner and moderators see how many complaints wait for them; others never ask for the list.
   useEffect(() => {
-    if (!panelVisible || !conversationId || !isGroup || !canManageMembers) {
+    if (!panelVisible || !conversationId || !canManageMembers) {
       setOpenReportsCount(0);
-      return undefined;
-    }
-    let cancelled = false;
-    chatConversationDetailsAPI.listMessageReports(conversationId)
-      .then((data) => { if (!cancelled) setOpenReportsCount(Number(data?.open_count || 0)); })
-      .catch(() => { if (!cancelled) setOpenReportsCount(0); });
-    return () => { cancelled = true; };
-  }, [panelVisible, conversationId, isGroup, canManageMembers]);
-  // Owner and moderators also see how many join requests wait for them.
-  useEffect(() => {
-    if (!panelVisible || !conversationId || !isGroup || !canManageMembers) {
       setJoinRequestsInfo({ count: 0, approvalRequired: false });
       return undefined;
     }
+    // The dialogs own live reads while open. Revalidate when settings open,
+    // not every time the participant list is shown.
+    if (reportsOpen || joinRequestsOpen) return undefined;
     let cancelled = false;
-    chatConversationDetailsAPI.listJoinRequests(conversationId)
-      .then((data) => {
-        if (!cancelled) {
-          setJoinRequestsInfo({
-            count: Number(data?.open_count || 0),
-            approvalRequired: Boolean(data?.approval_required),
-          });
-        }
-      })
+    const read = (name, fetcher) => readGroupCounter(currentUserId, conversationId, currentMemberRole, name, fetcher, groupSettingsOpen);
+    read('reports', async () => {
+      const data = await chatConversationDetailsAPI.listMessageReports(conversationId);
+      return Number(data?.open_count || 0);
+    }).then(count => { if (!cancelled) setOpenReportsCount(count); })
+      .catch(() => { if (!cancelled) setOpenReportsCount(0); });
+    read('requests', async () => {
+      const data = await chatConversationDetailsAPI.listJoinRequests(conversationId);
+      return { count: Number(data?.open_count || 0), approvalRequired: Boolean(data?.approval_required) };
+    }).then(info => { if (!cancelled) setJoinRequestsInfo(info); })
       .catch(() => { if (!cancelled) setJoinRequestsInfo({ count: 0, approvalRequired: false }); });
     return () => { cancelled = true; };
-  }, [panelVisible, conversationId, isGroup, canManageMembers]);
+  }, [panelVisible, conversationId, canManageMembers, currentMemberRole, currentUserId, groupSettingsOpen, reportsOpen, joinRequestsOpen]);
   // Any participant exports a personal chat; the history of a group goes only to owner and moderators.
   const canExportHistory = Boolean(conversationId) && (!isGroup || canManageMembers);
   const handleExportHistory = useCallback(async (format) => {
     setInfoMenuAnchorEl(null);
-    setExportMenuAnchorEl(null);
     try {
       const { blob, fileName, truncated } = await chatConversationDetailsAPI.exportConversation(conversationId, { format });
       const url = URL.createObjectURL(blob);
@@ -2310,15 +2434,16 @@ export default function ChatContextPanel({
     }
   }, [conversationId, patchAttachmentStream]);
 
-  // Сброс лент вложений и рабочего места при смене разговора или новых сообщениях
+  // Keep already loaded pages across unrelated group messages.
   useEffect(() => {
     attachmentStreamsRef.current = {};
     Object.keys(attachmentSeqsRef.current).forEach((kind) => {
       attachmentSeqsRef.current[kind] += 1;
     });
     setAttachmentStreams({});
-    setPeerWorkplace(null);
-  }, [conversationId, activeConversation?.last_message_at]);
+  }, [conversationId, assetVersion, assetReconnect]);
+
+  useEffect(() => { setPeerWorkplace(null); }, [conversationId]);
 
   // Ленивая загрузка активных потоков вложений
   useEffect(() => {
@@ -2408,6 +2533,17 @@ export default function ChatContextPanel({
     if (typeof window !== 'undefined') window.clearTimeout(copiedTimerRef.current);
   }, []);
 
+  useEffect(() => {
+    setGroupSettingsOpen(false);
+    setInfoMenuAnchorEl(null);
+    setAddMembersOpen(false);
+    setSelectedAddMembers([]);
+    setReportsOpen(false);
+    setActivityOpen(false);
+    setJoinRequestsOpen(false);
+    setSlowModeOpen(false);
+  }, [conversationId, panelVisible]);
+
   if (!activeConversation) {
     return embedded ? null : (
       <Box
@@ -2477,12 +2613,55 @@ export default function ChatContextPanel({
       ) : null}
       {assetKind === 'member' && memberDetails.loading ? <Typography role="status">Загрузка участников…</Typography> : null}
       {assetKind === 'member' && memberDetails.error ? <Alert severity="error" action={<Button onClick={memberDetails.retry}>Повторить</Button>}>{memberDetails.error}</Alert> : null}
-      {assetKind === 'member' && participantSearch.trim() && filteredParticipantMembers.length === 0 ? <Typography>Участники не найдены</Typography> : null}
     </Stack>
   );
   const participantSearchField = (
-    <InputBase fullWidth placeholder="Найти участника" value={participantSearch} onChange={(event) => setParticipantSearch(event.target.value)}
-      inputProps={{ 'aria-label': 'Найти участника' }} sx={{ px: 1.5, py: 1, mb: 1, borderRadius: 2, bgcolor: 'var(--chat-sheet-panel-card)' }} />
+    <Stack direction="row" spacing={1} alignItems="center" sx={{ width: '100%', px: 1.5, py: 1 }}>
+      <InputBase
+        fullWidth
+        placeholder="Найти участника"
+        value={participantSearch}
+        onChange={(event) => setParticipantSearch(event.target.value)}
+        startAdornment={<SearchRoundedIcon sx={{ mr: 0.8, fontSize: 20, color: 'var(--chat-sheet-panel-muted)' }} />}
+        endAdornment={participantSearch ? (
+          <IconButton aria-label="Очистить поиск" onClick={() => setParticipantSearch('')} sx={{ width: 44, height: 44, mr: -1 }}>
+            <CloseRoundedIcon sx={{ fontSize: 18 }} />
+          </IconButton>
+        ) : null}
+        inputProps={{ 'aria-label': 'Найти участника', enterKeyHint: 'search' }}
+        sx={{
+          flex: 1,
+          minWidth: 0,
+          minHeight: 44,
+          px: 1.25,
+          borderRadius: '12px',
+          bgcolor: 'var(--chat-sheet-panel-card)',
+          fontSize: 16,
+        }}
+      />
+      {isGroup ? (
+        <ButtonBase
+          aria-pressed={onlineOnly}
+          aria-label="В сети"
+          onClick={() => setOnlineOnly((value) => !value)}
+          sx={{
+            minHeight: 44,
+            px: 1.25,
+            borderRadius: '12px',
+            gap: 0.65,
+            color: onlineOnly ? 'var(--chat-sheet-panel-accent)' : 'var(--chat-sheet-panel-muted)',
+            bgcolor: onlineOnly ? 'var(--chat-sheet-panel-accent-soft)' : 'var(--chat-sheet-panel-card)',
+            fontSize: 13,
+            fontWeight: 700,
+            flexShrink: 0,
+            '&:focus-visible': { outline: '2px solid var(--chat-sheet-panel-accent)', outlineOffset: 2 },
+          }}
+        >
+          <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: onlineOnly ? 'var(--chat-sheet-panel-accent)' : 'var(--chat-sheet-panel-muted)' }} />
+          В сети
+        </ButtonBase>
+      ) : null}
+    </Stack>
   );
   const infoMenuOpen = Boolean(infoMenuAnchorEl);
   const memberActionMenuOpen = Boolean(memberActionAnchorEl && memberActionTarget?.user?.id);
@@ -2523,6 +2702,7 @@ export default function ChatContextPanel({
       transformOrigin={{ vertical: 'top', horizontal: 'right' }}
       PaperProps={{
         sx: {
+          ...buildSheetVars(ui, theme),
           mt: 0.5,
           minWidth: 230,
           borderRadius: 2.5,
@@ -2531,6 +2711,7 @@ export default function ChatContextPanel({
           border: '1px solid var(--chat-sheet-panel-divider)',
           boxShadow: 'var(--chat-sheet-panel-menu-shadow)',
           '& .MuiMenuItem-root': {
+            minHeight: 44,
             color: 'var(--chat-sheet-panel-text)',
           },
         },
@@ -2559,7 +2740,8 @@ export default function ChatContextPanel({
             const targetUserId = memberActionUserId;
             closeMemberActionMenu();
             const confirmed = await confirmDialog({
-              title: 'Передать владельца группы этому участнику?',
+              title: 'Передать владение группой?',
+              message: `Новым владельцем станет ${memberActionUser?.full_name || memberActionUser?.username || 'выбранный участник'}.`,
               confirmLabel: 'Передать',
               destructive: true,
             });
@@ -2567,7 +2749,7 @@ export default function ChatContextPanel({
             void runGroupAction(() => onTransferGroupOwnership?.(targetUserId));
           }}
         >
-          Передать ownership
+          Передать владение
         </MenuItem>
       ) : null}
       {canTransferSelectedOwnership ? (
@@ -2621,7 +2803,7 @@ export default function ChatContextPanel({
             if (!confirmed) return;
             void runGroupAction(() => onRemoveGroupMember?.(targetUserId));
           }}
-          sx={{ color: 'var(--chat-sheet-warning, #d64b4b) !important' }}
+          sx={{ color: `${theme.palette.error.main} !important` }}
         >
           Исключить из группы
         </MenuItem>
@@ -2630,6 +2812,369 @@ export default function ChatContextPanel({
         <MenuItem disabled>Нет доступных действий</MenuItem>
       ) : null}
     </Menu>
+  );
+
+  const addMembersDialog = canManageMembers && addMembersOpen ? (
+    <Dialog
+      open={addMembersOpen}
+      onClose={handleCloseAddMembers}
+      maxWidth={false}
+      aria-label="Добавить участников"
+      PaperProps={{
+        'aria-label': 'Добавить участников',
+        'aria-labelledby': undefined,
+        sx: {
+          ...buildSheetVars(ui, theme),
+          bgcolor: 'var(--chat-sheet-panel-bg)',
+          color: 'var(--chat-sheet-panel-text)',
+          m: 1.5,
+          width: 'min(440px, calc(100% - 24px))',
+          maxWidth: 'calc(100vw - 24px)',
+          borderRadius: '16px',
+          maxHeight: 'calc(100dvh - 24px)',
+          backgroundImage: 'none',
+        },
+      }}
+    >
+      <DialogTitle sx={{ px: 2, py: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Typography component="span" variant="subtitle1" sx={{ fontWeight: 800, flex: 1 }}>
+          Добавить участников
+        </Typography>
+        <IconButton aria-label="Закрыть добавление участников" onClick={handleCloseAddMembers} size="small" sx={{ width: 44, height: 44 }}>
+          <CloseRoundedIcon />
+        </IconButton>
+      </DialogTitle>
+
+      <DialogContent sx={{ px: 0, py: 0, minHeight: 0, maxHeight: 'min(480px, calc(100dvh - 164px))', display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
+        {/* Полоска выбранных */}
+        {selectedAddMembers.length > 0 ? (
+          <Box
+            sx={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'flex-start',
+              gap: 0.5,
+              overflowX: 'auto',
+              px: 1,
+              pt: 1.25,
+              pb: 1,
+              minHeight: 88,
+              borderBottom: `1px solid ${ui.borderSoft || alpha(ui.accentText || '#3390ec', 0.1)}`,
+              scrollbarWidth: 'none',
+              '&::-webkit-scrollbar': { display: 'none' },
+            }}
+          >
+            {selectedAddMembers.map((item) => (
+              <SelectedUserChip
+                key={item.id}
+                item={item}
+                ui={ui}
+                onRemove={handleRemoveSelectedAddMember}
+              />
+            ))}
+          </Box>
+        ) : null}
+
+        {/* Поиск */}
+        <Box
+          sx={{
+            px: 1,
+            py: 1,
+            borderBottom: `1px solid ${ui.borderSoft || alpha(ui.accentText || '#3390ec', 0.1)}`,
+          }}
+        >
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 1,
+              bgcolor: alpha(ui.textSecondary || '#6b7280', 0.12),
+              borderRadius: 3,
+              px: 1.2,
+              py: 0.6,
+            }}
+          >
+            <SearchRoundedIcon sx={{ fontSize: 20, color: ui.textSecondary, flexShrink: 0 }} />
+            <InputBase
+              inputRef={addMembersSearchRef}
+              fullWidth
+              autoFocus={!mobileScreen}
+              value={addMembersSearch}
+              onChange={(event) => setAddMembersSearch(event.target.value)}
+              placeholder="Поиск"
+              inputProps={{ 'aria-label': 'Поиск участников', enterKeyHint: 'search' }}
+              sx={{
+                fontSize: '16px',
+                color: ui.textStrong,
+                '& input::placeholder': { color: ui.textSecondary, opacity: 1 },
+              }}
+            />
+            {addMembersSearch ? (
+              <IconButton aria-label="Очистить поиск" size="small" onClick={() => setAddMembersSearch('')} sx={{ width: 44, height: 44, mr: -0.8 }}>
+                <CloseRoundedIcon sx={{ fontSize: 16, color: ui.textSecondary }} />
+              </IconButton>
+            ) : null}
+          </Box>
+        </Box>
+
+        {/* Список пользователей */}
+        <Box sx={{ flex: '1 1 auto', minHeight: 72, overflowY: 'auto' }}>
+          {addMembersLoading ? (
+            <Stack spacing={1} sx={{ p: 2 }}>
+              {[...Array(5)].map((_, i) => (
+                <Skeleton key={i} variant="rectangular" height={56} sx={{ borderRadius: 1 }} />
+              ))}
+            </Stack>
+          ) : availableAddMembersUsers.length === 0 ? (
+            <Stack alignItems="center" justifyContent="center" sx={{ py: 5 }}>
+              <Typography variant="body2" sx={{ color: ui.textSecondary }}>
+                {addMembersUsers.length > 0 ? 'Все найденные уже в группе' : 'Никого не найдено'}
+              </Typography>
+            </Stack>
+          ) : (
+            availableAddMembersUsers.map((item, index) => {
+              const isSelected = selectedAddMembers.some(
+                (u) => String(u?.id || '') === String(item?.id || '')
+              );
+              return (
+                <Box key={item.id}>
+                  {index > 0 ? <Box sx={{ borderTop: `1px solid ${alpha(ui.borderSoft || '#334155', 0.5)}` }} /> : null}
+                  <AddMemberUserRow
+                    item={item}
+                    ui={ui}
+                    checked={isSelected}
+                    onToggle={handleToggleAddMember}
+                    accentColor={ui.accentText || '#3390ec'}
+                  />
+                </Box>
+              );
+            })
+          )}
+        </Box>
+      </DialogContent>
+
+      <DialogActions sx={{ px: 2, py: 1.5, gap: 1 }}>
+        <Button
+          onClick={handleCloseAddMembers}
+          sx={{ textTransform: 'none', fontWeight: 700, color: ui.accentText }}
+        >
+          Отмена
+        </Button>
+        <Button
+          variant="text"
+          onClick={handleConfirmAddMembers}
+          disabled={selectedAddMembers.length === 0 || groupActionBusy}
+          sx={{ textTransform: 'none', fontWeight: 700, color: ui.accentText }}
+        >
+          Добавить {selectedAddMembers.length > 0 ? `(${selectedAddMembers.length})` : ''}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  ) : null;
+
+  const groupActions = isGroup ? (
+    <ChatGroupActions
+      onSearch={onOpenSearch ? () => {
+        (onClose || onToggleOpen)?.();
+        onOpenSearch();
+      } : null}
+      onAdd={canManageMembers ? handleOpenAddMembers : null}
+      onSettings={() => setGroupSettingsOpen(true)}
+      busy={groupActionBusy}
+      pending={canManageMembers ? openReportsCount + joinRequestsInfo.count : 0}
+    />
+  ) : null;
+  const groupSettings = isGroup && groupSettingsOpen ? (
+    <ChatGroupSettings
+      open
+      onClose={() => setGroupSettingsOpen(false)}
+      sheetVars={buildSheetVars(ui, theme)}
+      title={activeConversation.title}
+      role={currentMemberRole}
+      busy={groupActionBusy}
+      closed={groupClosed}
+      managersOnly={postingManagersOnly}
+      files={membersSendFiles}
+      slow={slowModeSeconds > 0 ? describeSlowMode(slowModeSeconds) : 'Выкл.'}
+      reports={openReportsCount}
+      requests={joinRequestsInfo.count}
+      actions={{
+        rename: handleRenameGroup,
+        avatar: handleChangeAvatar,
+        removeAvatar: activeConversation.avatar_url ? handleRemoveAvatar : null,
+        description: handleEditDescription,
+        invite: handleCreateInviteLink,
+        activity: () => setActivityOpen(true),
+        reports: () => {
+          invalidateGroupCounter(currentUserId, conversationId, currentMemberRole, 'reports');
+          setReportsOpen(true);
+        },
+        requests: () => {
+          invalidateGroupCounter(currentUserId, conversationId, currentMemberRole, 'requests');
+          setJoinRequestsOpen(true);
+        },
+        posting: handleTogglePostingPolicy,
+        slow: () => setSlowModeOpen(true),
+        files: handleToggleMembersFiles,
+        close: handleToggleGroupClosed,
+        txt: () => handleExportHistory('txt'),
+        json: () => handleExportHistory('json'),
+      }}
+    />
+  ) : null;
+  const infoMenu = (
+    <Menu
+      anchorEl={infoMenuAnchorEl}
+      open={infoMenuOpen}
+      onClose={() => setInfoMenuAnchorEl(null)}
+      anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+      transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+      PaperProps={{
+        sx: {
+          ...buildSheetVars(ui, theme),
+          mt: 0.5,
+          minWidth: 220,
+          borderRadius: 2.5,
+          bgcolor: 'var(--chat-sheet-panel-menu-bg)',
+          color: 'var(--chat-sheet-panel-text)',
+          border: '1px solid var(--chat-sheet-panel-divider)',
+          boxShadow: 'var(--chat-sheet-panel-menu-shadow)',
+          '& .MuiMenuItem-root': {
+            color: 'var(--chat-sheet-panel-text)',
+          },
+        },
+      }}
+    >
+      {!isGroup && onOpenSearch ? (
+        <MenuItem onClick={() => { setInfoMenuAnchorEl(null); onOpenSearch?.(); }}>
+          Поиск в чате
+        </MenuItem>
+      ) : null}
+      <MenuItem onClick={() => { setInfoMenuAnchorEl(null); onUpdateConversationSettings?.({ is_pinned: !activeConversation?.is_pinned }); }}>
+        {activeConversation?.is_pinned ? 'Открепить чат' : 'Закрепить чат'}
+      </MenuItem>
+      <MenuItem onClick={() => { setInfoMenuAnchorEl(null); onUpdateConversationSettings?.({ is_archived: !activeConversation?.is_archived }); }}>
+        {activeConversation?.is_archived ? 'Вернуть из архива' : 'Переместить в архив'}
+      </MenuItem>
+      {!isGroup && canExportHistory ? (
+        <MenuItem onClick={() => void handleExportHistory('txt')} data-testid="chat-export-history-txt">
+          Выгрузить историю (текст)
+        </MenuItem>
+      ) : null}
+      {!isGroup && canExportHistory ? (
+        <MenuItem onClick={() => void handleExportHistory('json')} data-testid="chat-export-history-json">
+          Выгрузить историю (JSON)
+        </MenuItem>
+      ) : null}
+      {isGroup && currentMemberRole !== 'owner' ? (
+        <MenuItem onClick={handleLeaveGroup} sx={{ color: `${theme.palette.error.main} !important` }}>
+          Покинуть беседу
+        </MenuItem>
+      ) : null}
+    </Menu>
+  );
+
+  const participantDialog = (
+    <Dialog
+      open={Boolean(participantProfile)}
+      onClose={() => setParticipantProfile(null)}
+      maxWidth={false}
+      aria-label={profileDialogTitle}
+      PaperProps={{
+        'aria-label': profileDialogTitle,
+        'aria-labelledby': undefined,
+        sx: {
+          ...buildSheetVars(ui, theme),
+          bgcolor: 'var(--chat-sheet-panel-bg)',
+          color: 'var(--chat-sheet-panel-text)',
+          borderRadius: '16px',
+          m: 1.5,
+          width: 'min(420px, calc(100% - 24px))',
+          maxWidth: 'calc(100vw - 24px)',
+          maxHeight: 'calc(100dvh - 24px)',
+          overflow: 'hidden',
+          overflowWrap: 'anywhere',
+          backgroundImage: 'none',
+        },
+      }}
+    >
+      <DialogTitle
+        id="chat-participant-profile-title"
+        sx={{ px: 2.2, py: 1.6, display: 'flex', alignItems: 'center', gap: 1 }}
+      >
+        <Typography component="span" variant="subtitle1" sx={{ fontWeight: 800, flex: 1 }}>
+          {profileDialogTitle}
+        </Typography>
+        <IconButton
+          aria-label={closeProfileLabel}
+          onClick={() => setParticipantProfile(null)}
+          size="small"
+          sx={{ width: 44, height: 44 }}
+        >
+          <CloseRoundedIcon />
+        </IconButton>
+      </DialogTitle>
+      <DialogContent sx={{ px: 2.2, pb: 2.2 }}>
+        <Stack alignItems="center" spacing={1.1} sx={{ pb: 2 }}>
+          <PresenceAvatar
+            item={participantProfile?.user}
+            online={Boolean(participantProfile?.user?.presence?.is_online)}
+            size={72}
+          />
+          <Typography sx={{ fontSize: '1.12rem', fontWeight: 850, textAlign: 'center' }}>
+            {participantProfile?.user?.full_name || participantProfile?.user?.username || 'Пользователь'}
+          </Typography>
+          <Typography sx={{ color: ui.textSecondary, fontSize: '0.84rem', textAlign: 'center' }}>
+            {formatPresenceText(participantProfile?.user?.presence)}
+          </Typography>
+        </Stack>
+        <Stack spacing={1.35}>
+          <Box>
+            <Typography variant="caption" sx={{ color: ui.textSecondary }}>Должность</Typography>
+            <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
+              {participantProfile?.user?.job_title || 'Не указана'}
+            </Typography>
+          </Box>
+          <Box>
+            <Typography variant="caption" sx={{ color: ui.textSecondary }}>Подразделение</Typography>
+            <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
+              {participantProfile?.user?.department || 'Не указано'}
+            </Typography>
+          </Box>
+          <Box>
+            <Typography variant="caption" sx={{ color: ui.textSecondary }}>Город</Typography>
+            <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
+              {participantProfile?.user?.city || 'Не указан'}
+            </Typography>
+          </Box>
+          <Box>
+            <Typography variant="caption" sx={{ color: ui.textSecondary }}>Корпоративная почта</Typography>
+            <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
+              {participantProfile?.user?.corporate_email || 'Не указана'}
+            </Typography>
+          </Box>
+          <Box>
+            <Typography variant="caption" sx={{ color: ui.textSecondary }}>Корпоративный телефон</Typography>
+            <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
+              {participantProfile?.user?.corporate_phone || 'Не указан'}
+            </Typography>
+          </Box>
+          {isGroup ? (
+            <Box>
+              <Typography variant="caption" sx={{ color: ui.textSecondary }}>Роль в группе</Typography>
+              <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
+                {GROUP_ROLE_LABELS[normalizeGroupRole(participantProfile?.member_role)]}
+              </Typography>
+            </Box>
+          ) : null}
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ px: 2.2, pb: 1.8 }}>
+        <Button onClick={() => setParticipantProfile(null)} sx={{ textTransform: 'none', fontWeight: 750 }}>
+          Закрыть
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 
   if (directProfileDialog) {
@@ -2769,7 +3314,7 @@ export default function ChatContextPanel({
     );
   }
 
-  if (mobileScreen) {
+  if (mobileScreen && !isGroup) {
     return (
       <Box
         sx={{
@@ -2809,13 +3354,6 @@ export default function ChatContextPanel({
           </Typography>
 
           <Stack direction="row" spacing={0.25} alignItems="center">
-            <MobileProfileActionButton
-              ariaLabel="Редактировать"
-              onClick={handleRenameGroup}
-              disabled={!canManageOwners || groupActionBusy}
-            >
-              <EditRoundedIcon sx={{ fontSize: 24 }} />
-            </MobileProfileActionButton>
             <MobileProfileActionButton
               ariaLabel="Ещё"
               onClick={(event) => setInfoMenuAnchorEl(event.currentTarget)}
@@ -2881,6 +3419,8 @@ export default function ChatContextPanel({
                 lineHeight: 1.08,
                 fontWeight: 800,
                 letterSpacing: '-0.03em',
+                overflowWrap: 'anywhere',
+                maxWidth: '100%',
               }}
             >
               {activeConversation?.title || 'Без имени'}
@@ -2897,24 +3437,8 @@ export default function ChatContextPanel({
             >
               {isNotes
                 ? 'Сохраняйте ссылки, файлы и напоминания для себя'
-                : (conversationHeaderSubtitle || (isDirect && subject?.presence?.is_online ? 'в сети' : 'был(а) недавно'))}
+                : (conversationHeaderSubtitle || formatPresenceText(subject?.presence))}
             </Typography>
-          {isGroup && String(activeConversation?.description || '').trim() ? (
-            <Typography
-              data-testid="chat-group-description"
-              sx={{
-                mt: 1,
-                px: 1,
-                fontSize: '0.95rem',
-                lineHeight: 1.35,
-                textAlign: 'center',
-                whiteSpace: 'pre-wrap',
-                color: 'var(--chat-sheet-panel-muted)',
-              }}
-            >
-              {activeConversation.description}
-            </Typography>
-          ) : null}
           </Box>
 
           <Box sx={{ pb: 1.2 }}>
@@ -2993,12 +3517,6 @@ export default function ChatContextPanel({
                   icon={<PersonOutlineRoundedIcon sx={{ fontSize: 22 }} />}
                   label="Участники"
                   value={String(Number(activeConversation?.member_count || participants.length || 0))}
-                  onClick={() => setAssetKind('member')}
-                />
-                <MobileProfileInfoRow
-                  icon={<FiberManualRecordRoundedIcon sx={{ fontSize: 14, color: '#22c55e' }} />}
-                  label="Сейчас в сети"
-                  value={String(onlineCount)}
                   onClick={() => setAssetKind('member')}
                 />
               </>
@@ -3098,29 +3616,9 @@ export default function ChatContextPanel({
                 </Typography>
               ) : (
                 <Stack spacing={0} sx={{ py: 0.8 }}>
-                  {canManageMembers ? (
-                    <Box sx={{ px: 2.6, py: 1 }}>
-                      <Button
-                        fullWidth
-                        variant="contained"
-                        onClick={handleOpenAddMembers}
-                        disabled={groupActionBusy}
-                        sx={{
-                          borderRadius: 999,
-                          textTransform: 'none',
-                          bgcolor: 'var(--chat-sheet-panel-accent)',
-                          fontWeight: 800,
-                        }}
-                      >
-                        Добавить участника
-                      </Button>
-                    </Box>
-                  ) : null}
                   {filteredParticipantMembers.map((member) => {
                     const person = member?.user || {};
                     const role = normalizeGroupRole(member?.member_role);
-                    const canOpenActions = isGroup && member?.user?.id && Number(member.user.id) !== currentUserId
-                      && (canManageOwners || (canManageMembers && role === 'member'));
                     return (
                       <Box
                         key={`${conversationId}-person-${person.id}`}
@@ -3194,17 +3692,6 @@ export default function ChatContextPanel({
                             </Typography>
                           </Box>
                         </ButtonBase>
-                        {canOpenActions ? (
-                          <IconButton
-                            size="small"
-                            aria-label={`Действия участника ${person?.full_name || person?.username || ''}`}
-                            onClick={(event) => handleOpenMemberActions(event, member)}
-                            disabled={groupActionBusy}
-                            sx={{ color: 'var(--chat-sheet-panel-soft)' }}
-                          >
-                            <MoreVertRoundedIcon fontSize="small" />
-                          </IconButton>
-                        ) : null}
                       </Box>
                     );
                   })}
@@ -3232,221 +3719,95 @@ export default function ChatContextPanel({
           </Box>
         </Box>
 
-        <Menu
-          anchorEl={infoMenuAnchorEl}
-          open={infoMenuOpen}
-          onClose={() => setInfoMenuAnchorEl(null)}
-          anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-          transformOrigin={{ vertical: 'top', horizontal: 'right' }}
-          PaperProps={{
-            sx: {
-              mt: 0.5,
-              minWidth: 220,
-              borderRadius: 2.5,
-              bgcolor: 'var(--chat-sheet-panel-menu-bg)',
-              color: 'var(--chat-sheet-panel-text)',
-              border: '1px solid var(--chat-sheet-panel-divider)',
-              boxShadow: 'var(--chat-sheet-panel-menu-shadow)',
-              '& .MuiMenuItem-root': {
-                color: 'var(--chat-sheet-panel-text)',
-              },
-            },
-          }}
-        >
-          {onOpenSearch ? (
-            <MenuItem onClick={() => { setInfoMenuAnchorEl(null); onOpenSearch?.(); }}>
-              Поиск в чате
-            </MenuItem>
-          ) : null}
-          <MenuItem onClick={() => { setInfoMenuAnchorEl(null); onUpdateConversationSettings?.({ is_pinned: !activeConversation?.is_pinned }); }}>
-            {activeConversation?.is_pinned ? 'Открепить чат' : 'Закрепить чат'}
-          </MenuItem>
-          <MenuItem onClick={() => { setInfoMenuAnchorEl(null); onUpdateConversationSettings?.({ is_archived: !activeConversation?.is_archived }); }}>
-            {activeConversation?.is_archived ? 'Вернуть из архива' : 'Переместить в архив'}
-          </MenuItem>
-          {canManageOwners ? (
-            <MenuItem onClick={handleRenameGroup}>
-              Переименовать группу
-            </MenuItem>
-          ) : null}
-          {canManageOwners ? (
-            <MenuItem onClick={handleChangeAvatar}>
-              Сменить фото группы
-            </MenuItem>
-          ) : null}
-          {isGroup && canManageMembers ? (
-            <MenuItem onClick={handleEditDescription}>
-              Изменить описание
-            </MenuItem>
-          ) : null}
-          {isGroup && canManageOwners && !groupClosed ? (
-            <MenuItem onClick={handleTogglePostingPolicy}>
-              {postingManagersOnly ? 'Разрешить писать всем' : 'Писать могут только админы'}
-            </MenuItem>
-          ) : null}
-          {isGroup && canManageOwners && !groupClosed ? (
-            <MenuItem
-              onClick={() => {
-                setInfoMenuAnchorEl(null);
-                setSlowModeOpen(true);
-              }}
-            >
-              {slowModeSeconds > 0 ? `Медленный режим: ${describeSlowMode(slowModeSeconds)}` : 'Медленный режим'}
-            </MenuItem>
-          ) : null}
-          {isGroup && canManageMembers ? (
-            <MenuItem onClick={handleCreateInviteLink}>
-              Ссылка-приглашение
-            </MenuItem>
-          ) : null}
-          {isGroup && canManageMembers ? (
-            <MenuItem
-              onClick={() => {
-                setInfoMenuAnchorEl(null);
-                setActivityOpen(true);
-              }}
-            >
-              Журнал действий
-            </MenuItem>
-          ) : null}
-          {isGroup && canManageMembers ? (
-            <MenuItem
-              onClick={() => {
-                setInfoMenuAnchorEl(null);
-                setReportsOpen(true);
-              }}
-            >
-              {openReportsCount > 0 ? `Жалобы (${openReportsCount})` : 'Жалобы'}
-            </MenuItem>
-          ) : null}
-          {isGroup && canManageMembers ? (
-            <MenuItem
-              onClick={() => {
-                setInfoMenuAnchorEl(null);
-                setJoinRequestsOpen(true);
-              }}
-            >
-              {joinRequestsInfo.count > 0 ? `Заявки (${joinRequestsInfo.count})` : 'Заявки на вступление'}
-            </MenuItem>
-          ) : null}
-          {canExportHistory ? (
-            <MenuItem onClick={() => void handleExportHistory('txt')} data-testid="chat-export-history-txt">
-              Выгрузить историю (текст)
-            </MenuItem>
-          ) : null}
-          {canExportHistory ? (
-            <MenuItem onClick={() => void handleExportHistory('json')} data-testid="chat-export-history-json">
-              Выгрузить историю (JSON)
-            </MenuItem>
-          ) : null}
-          {isGroup && canManageOwners && !groupClosed ? (
-            <MenuItem onClick={handleToggleMembersFiles}>
-              {membersSendFiles ? 'Запретить файлы участникам' : 'Разрешить файлы участникам'}
-            </MenuItem>
-          ) : null}
-          {isGroup && canManageOwners ? (
-            <MenuItem onClick={handleToggleGroupClosed}>
-              {groupClosed ? 'Открыть группу' : 'Закрыть группу'}
-            </MenuItem>
-          ) : null}
-          {canManageOwners && activeConversation?.avatar_url ? (
-            <MenuItem onClick={handleRemoveAvatar}>
-              Удалить фото группы
-            </MenuItem>
-          ) : null}
-          {isGroup && currentMemberRole !== 'owner' ? (
-            <MenuItem onClick={handleLeaveGroup} sx={{ color: 'var(--chat-sheet-warning, #d64b4b) !important' }}>
-              Покинуть беседу
-            </MenuItem>
-          ) : null}
-        </Menu>
-        {memberActionsMenu}
-        {isGroup && canManageMembers ? (
-          <ChatGroupActivityDialog
-            open={activityOpen}
-            conversationId={activeConversation?.id}
-            onClose={() => setActivityOpen(false)}
-          />
-        ) : null}
-        {isGroup && canManageMembers ? (
-          <ChatGroupReportsDialog
-            open={reportsOpen}
-            conversationId={activeConversation?.id}
-            onClose={() => setReportsOpen(false)}
-            onChanged={setOpenReportsCount}
-          />
-        ) : null}
-        {isGroup && canManageMembers ? (
-          <ChatGroupJoinRequestsDialog
-            open={joinRequestsOpen}
-            conversationId={activeConversation?.id}
-            onClose={() => setJoinRequestsOpen(false)}
-            onChanged={setJoinRequestsInfo}
-          />
-        ) : null}
-        {isGroup && canManageOwners ? (
-          <ChatGroupSlowModeDialog
-            open={slowModeOpen}
-            currentSeconds={slowModeSeconds}
-            busy={groupActionBusy}
-            onClose={() => setSlowModeOpen(false)}
-            onSubmit={handleSubmitSlowMode}
-          />
-        ) : null}
-        {isGroup && canManageMembers ? (
-          <ChatGroupRestrictDialog
-            open={Boolean(restrictTarget)}
-            memberName={String(restrictTarget?.user?.full_name || restrictTarget?.user?.username || '').trim()}
-            busy={groupActionBusy}
-            onClose={() => setRestrictTarget(null)}
-            onSubmit={handleSubmitRestriction}
-          />
-        ) : null}
-        <input
-          ref={avatarInputRef}
-          type="file"
-          accept="image/*"
-          hidden
-          data-testid="group-avatar-input"
-          onChange={handleAvatarFileChange}
-        />
+        {participantDialog}
+        {infoMenu}
       </Box>
     );
   }
 
-  return (
+  const panel = (
     <Box
       sx={{
         ...buildSheetVars(ui, theme),
-        width: embedded ? '100%' : `min(${PANEL_WIDTH}px, 100vw)`,
-        minWidth: embedded ? 0 : `min(${PANEL_WIDTH}px, 100vw)`,
+        width: isGroup ? '100%' : embedded ? '100%' : `min(${PANEL_WIDTH}px, 100vw)`,
+        minWidth: isGroup ? 0 : embedded ? 0 : `min(${PANEL_WIDTH}px, 100vw)`,
         height: '100%',
         minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
-        borderLeft: embedded ? 'none' : `1px solid ${SHEET_COLORS.border}`,
+        borderLeft: isGroup || embedded ? 'none' : `1px solid ${SHEET_COLORS.border}`,
         bgcolor: 'var(--chat-sheet-panel-bg)',
         color: 'var(--chat-sheet-panel-text)',
+        pt: isGroup && mobileScreen ? 'env(safe-area-inset-top)' : 0,
+        pb: isGroup && mobileScreen ? 'env(safe-area-inset-bottom)' : 0,
+        overscrollBehavior: 'contain',
       }}
     >
       {/* Шапка */}
-      <ChatRightPanelHeader
-        title="Информация"
-        onClose={embedded ? onClose : onToggleOpen}
-        closeLabel="Закрыть информацию"
-        actions={(
-          <IconButton aria-label="Ещё" onClick={(event) => setInfoMenuAnchorEl(event.currentTarget)} sx={{ width: 44, height: 44 }}>
+      {isGroup ? (
+        <Stack
+          direction="row"
+          alignItems="center"
+          justifyContent="space-between"
+          sx={{
+            minHeight: 44,
+            px: 1,
+            flexShrink: 0,
+            bgcolor: 'var(--chat-sheet-panel-bg-strong)',
+            color: 'var(--chat-sheet-panel-text)',
+          }}
+        >
+          <IconButton
+            aria-label="Закрыть информацию"
+            onClick={onClose || onToggleOpen}
+            sx={{ width: 44, height: 44, color: 'inherit' }}
+          >
+            {mobileScreen ? <ChevronLeftRoundedIcon /> : <CloseRoundedIcon />}
+          </IconButton>
+          <IconButton
+            aria-label="Ещё"
+            aria-haspopup="menu"
+            aria-expanded={infoMenuOpen}
+            onClick={(event) => setInfoMenuAnchorEl(event.currentTarget)}
+            sx={{ width: 44, height: 44, color: 'inherit' }}
+          >
             <MoreVertRoundedIcon />
           </IconButton>
-        )}
-      />
+        </Stack>
+      ) : (
+        <ChatRightPanelHeader
+          title="Информация"
+          onClose={embedded ? onClose : onToggleOpen}
+          closeLabel="Закрыть информацию"
+          actions={(
+            <IconButton aria-label="Ещё" aria-haspopup="menu" onClick={(event) => setInfoMenuAnchorEl(event.currentTarget)} sx={{ width: 44, height: 44 }}>
+              <MoreVertRoundedIcon />
+            </IconButton>
+          )}
+        />
+      )}
 
       {/* Профиль */}
       <Box
         ref={panelScrollRef}
         onScroll={handlePanelScroll}
         data-testid="chat-info-scroll"
-        sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}
+        className={isGroup ? 'chat-scroll-hidden' : undefined}
+        tabIndex={isGroup ? 0 : undefined}
+        role={isGroup ? 'region' : undefined}
+        aria-label={isGroup ? 'Сведения о группе' : undefined}
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          overscrollBehaviorY: 'contain',
+          scrollPaddingTop: isGroup ? '48px' : undefined,
+          scrollbarWidth: isGroup ? 'none' : undefined,
+          msOverflowStyle: isGroup ? 'none' : undefined,
+          '&::-webkit-scrollbar': isGroup ? { display: 'none', width: 0, height: 0 } : undefined,
+          '&:focus-visible': isGroup ? { outline: '2px solid var(--chat-sheet-panel-accent)', outlineOffset: -2 } : undefined,
+        }}
       >
       <Box
         component={isDirect ? ButtonBase : 'div'}
@@ -3456,11 +3817,13 @@ export default function ChatContextPanel({
         sx={{
           width: '100%',
           px: 2,
-          py: 2.5,
+          pt: isGroup ? 0 : 2.5,
+          pb: isGroup ? '14px' : 2.5,
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          gap: 1,
+          gap: isGroup ? 0.5 : 1,
+          bgcolor: isGroup ? 'var(--chat-sheet-panel-bg-strong)' : 'transparent',
           borderBottom: 'var(--chat-sheet-panel-divider-width) solid var(--chat-sheet-panel-divider)',
           '&:focus-visible': {
             outline: '2px solid var(--chat-sheet-accent)',
@@ -3471,9 +3834,23 @@ export default function ChatContextPanel({
         <ConversationAvatar
           conversation={activeConversation}
           online={Boolean(isDirect && activeConversation?.direct_peer?.presence?.is_online)}
-          size={96}
+          size={isGroup ? 76 : 96}
+          sx={isGroup ? {
+            '& > .MuiBox-root:first-of-type': { fontSize: 28, fontWeight: 650 },
+          } : undefined}
         />
-        <Typography sx={{ fontWeight: 800, fontSize: '1.3rem', letterSpacing: '-0.015em', textAlign: 'center' }}>
+        <Typography
+          component={isGroup ? 'h2' : 'div'}
+          sx={isGroup ? {
+            mt: 1,
+            fontWeight: 700,
+            fontSize: 18,
+            lineHeight: 1.25,
+            textAlign: 'center',
+            overflowWrap: 'anywhere',
+            maxWidth: '100%',
+          } : { fontWeight: 800, fontSize: '1.3rem', letterSpacing: '-0.015em', textAlign: 'center', overflowWrap: 'anywhere', maxWidth: '100%' }}
+        >
           {activeConversation?.title || 'Без имени'}
         </Typography>
         <Typography
@@ -3483,13 +3860,14 @@ export default function ChatContextPanel({
               : 'var(--chat-sheet-panel-muted)',
             textAlign: 'center',
             px: 1,
+            fontSize: isGroup ? 13 : undefined,
           }}
         >
           {isNotes
             ? 'Сохраняйте ссылки, файлы и напоминания для себя'
             : isTask
               ? 'Участники синхронизируются с карточкой задачи'
-              : (conversationHeaderSubtitle || (isGroup ? `${assetCounts.member} участников` : (isDirect && subject?.presence?.is_online ? 'в сети' : 'был(а) недавно')))}
+              : (conversationHeaderSubtitle || (isGroup ? `${assetCountSummary.member} участников` : formatPresenceText(subject?.presence)))}
         </Typography>
           {isGroup && String(activeConversation?.description || '').trim() ? (
             <Typography
@@ -3497,10 +3875,12 @@ export default function ChatContextPanel({
               sx={{
                 mt: 1,
                 px: 1,
-                fontSize: '0.95rem',
+                fontSize: isGroup ? '14px' : '0.95rem',
                 lineHeight: 1.35,
                 textAlign: 'center',
                 whiteSpace: 'pre-wrap',
+                overflowWrap: 'anywhere',
+                maxWidth: '100%',
                 color: 'var(--chat-sheet-panel-muted)',
               }}
             >
@@ -3517,171 +3897,7 @@ export default function ChatContextPanel({
             Открыть задачу
           </Button>
         ) : null}
-        {isGroup && (canManageOwners || currentMemberRole !== 'owner') ? (
-          <Stack direction="row" spacing={1} sx={{ width: '100%', justifyContent: 'center', flexWrap: 'wrap' }}>
-            {canManageOwners ? (
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={handleRenameGroup}
-                disabled={groupActionBusy}
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                Переименовать
-              </Button>
-            ) : null}
-            {canManageOwners ? (
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={handleChangeAvatar}
-                disabled={groupActionBusy}
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                Фото
-              </Button>
-            ) : null}
-            {canManageMembers ? (
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={handleEditDescription}
-                disabled={groupActionBusy}
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                Описание
-              </Button>
-            ) : null}
-            {canManageMembers ? (
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={handleCreateInviteLink}
-                disabled={groupActionBusy}
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                Ссылка
-              </Button>
-            ) : null}
-            {canManageMembers ? (
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={() => setActivityOpen(true)}
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                Журнал
-              </Button>
-            ) : null}
-            {canManageMembers ? (
-              <Button
-                size="small"
-                variant="outlined"
-                color={openReportsCount > 0 ? 'warning' : 'primary'}
-                onClick={() => setReportsOpen(true)}
-                data-testid="chat-group-reports-button"
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                {openReportsCount > 0 ? `Жалобы (${openReportsCount})` : 'Жалобы'}
-              </Button>
-            ) : null}
-            {canManageMembers ? (
-              <Button
-                size="small"
-                variant="outlined"
-                color={joinRequestsInfo.count > 0 ? 'warning' : 'primary'}
-                onClick={() => setJoinRequestsOpen(true)}
-                data-testid="chat-group-join-requests-button"
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                {joinRequestsInfo.count > 0 ? `Заявки (${joinRequestsInfo.count})` : 'Заявки'}
-              </Button>
-            ) : null}
-            {canManageOwners && !groupClosed ? (
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={handleTogglePostingPolicy}
-                disabled={groupActionBusy}
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                {postingManagersOnly ? 'Писать всем' : 'Только админы'}
-              </Button>
-            ) : null}
-            {canManageOwners && !groupClosed ? (
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={() => setSlowModeOpen(true)}
-                disabled={groupActionBusy}
-                data-testid="chat-group-slow-mode-button"
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                {slowModeSeconds > 0 ? `Медленно: ${describeSlowMode(slowModeSeconds)}` : 'Медленный режим'}
-              </Button>
-            ) : null}
-            {canExportHistory ? (
-              <>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  onClick={(event) => setExportMenuAnchorEl(event.currentTarget)}
-                  data-testid="chat-export-history-button"
-                  sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-                >
-                  Выгрузить
-                </Button>
-                <Menu
-                  anchorEl={exportMenuAnchorEl}
-                  open={Boolean(exportMenuAnchorEl)}
-                  onClose={() => setExportMenuAnchorEl(null)}
-                >
-                  <MenuItem onClick={() => void handleExportHistory('txt')} data-testid="chat-export-history-txt">
-                    История в текстовом файле
-                  </MenuItem>
-                  <MenuItem onClick={() => void handleExportHistory('json')} data-testid="chat-export-history-json">
-                    История в JSON
-                  </MenuItem>
-                </Menu>
-              </>
-            ) : null}
-            {canManageOwners && !groupClosed ? (
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={handleToggleMembersFiles}
-                disabled={groupActionBusy}
-                data-testid="chat-group-files-button"
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                {membersSendFiles ? 'Запретить файлы' : 'Разрешить файлы'}
-              </Button>
-            ) : null}
-            {canManageOwners ? (
-              <Button
-                size="small"
-                variant="outlined"
-                color={groupClosed ? 'primary' : 'error'}
-                onClick={handleToggleGroupClosed}
-                disabled={groupActionBusy}
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                {groupClosed ? 'Открыть группу' : 'Закрыть группу'}
-              </Button>
-            ) : null}
-            {canManageMembers ? (
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={() => setAddMembersOpen(true)}
-                disabled={groupActionBusy}
-                sx={{ borderRadius: 999, textTransform: 'none', fontWeight: 700 }}
-              >
-                Добавить
-              </Button>
-            ) : null}
-          </Stack>
-        ) : null}
+        {groupActions}
       </Box>
 
       {/* Контент */}
@@ -3762,43 +3978,45 @@ export default function ChatContextPanel({
               value={String(Number(activeConversation?.member_count || participants.length || 0))}
             />
           </>
-        ) : (
-          <>
-            <InfoNavRow
-              icon={<PersonOutlineRoundedIcon sx={{ fontSize: 20 }} />}
-              label="Участники"
-              value={Number(activeConversation?.member_count || participants.length || 0)}
-              onClick={() => setAssetKind('member')}
-            />
-            <InfoNavRow
-              icon={<FiberManualRecordRoundedIcon sx={{ fontSize: 14, color: '#22c55e' }} />}
-              label="Сейчас в сети"
-              value={onlineCount}
-              onClick={() => setAssetKind('member')}
-            />
-          </>
-        )}
+        ) : null}
 
         <ConversationNotificationsToggle
           muted={activeConversation?.is_muted}
           mutedUntil={activeConversation?.muted_until}
           disabled={settingsUpdating}
           onChange={onUpdateConversationSettings}
+          compact={isGroup}
         />
 
         {/* Медиа и содержимое — табы как в Telegram */}
         <Box sx={{ borderTop: 'var(--chat-sheet-panel-divider-width) solid var(--chat-sheet-panel-divider)' }}>
           {/* Табы — одна строка с горизонтальной прокруткой */}
-          <PanelTabsBar
-            testId="chat-context-tabs"
-            options={mobileTabOptions}
-            value={assetKind}
-            onChange={setAssetKind}
-            sticky
-          />
+          {isGroup ? <Box ref={tabsBarRef} /> : null}
+          {isGroup ? (
+            <GroupSections
+              testId={mobileScreen ? 'chat-context-mobile-tabs' : 'chat-context-tabs'}
+              options={mobileTabOptions}
+              value={assetKind}
+              onChange={setAssetKind}
+            />
+          ) : (
+            <PanelTabsBar
+              containerRef={tabsContainerRef}
+              testId={mobileScreen ? 'chat-context-mobile-tabs' : 'chat-context-tabs'}
+              options={mobileTabOptions}
+              value={assetKind}
+              onChange={setAssetKind}
+              sticky
+            />
+          )}
 
           {/* Сетка медиа / список ссылок и задач */}
-          <Box sx={{ minHeight: 120 }}>
+          <Box
+            data-testid={mobileScreen ? 'chat-context-mobile-tab-content' : undefined}
+            onTouchStart={handleMobileTabTouchStart}
+            onTouchEnd={handleMobileTabTouchEnd}
+            sx={{ minHeight: 120 }}
+          >
             {attachmentsLoading && !attachmentItems.length && isAttachmentKind ? (
               assetKind === 'media' ? <SheetGridSkeleton /> : <SheetListSkeleton rows={5} />
             ) : null}
@@ -3859,125 +4077,143 @@ export default function ChatContextPanel({
               )
             ) : assetKind === 'member' ? (
               participants.length === 0 ? (
-                <Typography sx={{ color: 'var(--chat-sheet-panel-soft)', textAlign: 'center', py: 4, fontSize: '0.9rem' }}>
-                  {memberDetails.loading ? 'Загрузка участников…' : memberDetails.error ? 'Список участников недоступен' : 'Нет участников'}
-                </Typography>
+                !memberDetails.loading && !memberDetails.error ? (
+                  <Typography sx={{ color: 'var(--chat-sheet-panel-soft)', textAlign: 'center', py: 4, fontSize: '0.9rem' }}>
+                    Нет участников
+                  </Typography>
+                ) : null
               ) : (
-                <Stack spacing={0.5} sx={{ px: 1.5, py: 0.75 }}>
+                <Stack spacing={0} sx={{ py: 0.5 }}>
                   {participantSearchField}
-                  {canManageMembers ? (
-                    <Button
-                      fullWidth
-                      variant="contained"
-                      onClick={handleOpenAddMembers}
-                      disabled={groupActionBusy}
-                      sx={{
-                        mb: 1,
-                        borderRadius: 999,
-                        textTransform: 'none',
-                        bgcolor: 'var(--chat-sheet-panel-accent)',
-                        fontWeight: 800,
-                      }}
-                    >
-                      Добавить участника
-                    </Button>
+                  {!memberDetails.loading && !memberDetails.error && matchingParticipantMembers.length === 0 ? (
+                    <Typography role="status" sx={{ px: 2, py: 3, textAlign: 'center', color: 'var(--chat-sheet-panel-soft)', fontSize: '0.9rem' }}>
+                      {participantQuery ? 'Участники не найдены' : onlineOnly ? 'Сейчас никого нет в сети' : 'Участники не найдены'}
+                    </Typography>
                   ) : null}
-                  {filteredParticipantMembers.map((member) => {
-                    const person = member?.user || {};
-                    const role = normalizeGroupRole(member?.member_role);
-                    const canOpenActions = isGroup && member?.user?.id && Number(member.user.id) !== currentUserId
-                      && (canManageOwners || (canManageMembers && role === 'member'));
-                    return (
-                      <Box
-                        key={`${conversationId}-member-${person.id}`}
-                        sx={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 0.5,
-                          px: 0.65,
-                          py: 0.3,
-                          borderRadius: 1.2,
-                          bgcolor: 'var(--chat-sheet-panel-card)',
-                        }}
-                      >
-                        <ButtonBase
-                          aria-label={`Открыть карточку ${person?.full_name || person?.username || 'пользователя'}`}
-                          onClick={() => setParticipantProfile(member)}
+                  <ChatGroupMemberList key={conversationId} enabled={isGroup} members={filteredParticipantMembers} scrollRef={panelScrollRef}>
+                    {(member) => {
+                      const person = member?.user || {};
+                      const role = normalizeGroupRole(member?.member_role);
+                      const canOpenActions = isGroup && member?.user?.id && Number(member.user.id) !== currentUserId
+                        && ['member', 'moderator'].includes(role)
+                        && (canManageOwners || (canManageMembers && role === 'member'));
+                      return (
+                        <Box
+                          key={`${conversationId}-member-${person.id}`}
                           sx={{
-                            minWidth: 0,
-                            minHeight: 48,
-                            flex: 1,
-                            gap: 1.2,
-                            px: 0.8,
-                            justifyContent: 'flex-start',
-                            borderRadius: 1.2,
-                            textAlign: 'left',
-                            '&:hover': { bgcolor: 'var(--chat-sheet-panel-bg-hover)' },
-                            '&.Mui-focusVisible': { outline: '2px solid var(--chat-sheet-panel-accent)', outlineOffset: 1 },
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 0.5,
+                            px: 1.75,
+                            py: 0.25,
                           }}
                         >
-                          <PresenceAvatar item={person} online={Boolean(person?.presence?.is_online)} size={40} />
-                          <Box sx={{ flex: 1, minWidth: 0 }}>
-                            <Stack direction="row" alignItems="center" spacing={0.75} useFlexGap flexWrap="wrap" sx={{ minWidth: 0 }}>
-                              <Typography sx={{ color: 'var(--chat-sheet-panel-text)', fontSize: '0.9rem', fontWeight: 700, overflowWrap: 'anywhere' }}>
-                                {person?.full_name || person?.username || 'Пользователь'}
-                              </Typography>
-                              {role !== 'member' ? (
-                                <Box
-                                  component="span"
-                                  sx={{
-                                    px: 0.7,
-                                    py: 0.15,
-                                    borderRadius: 999,
-                                    bgcolor: role === 'owner' ? 'var(--chat-sheet-panel-accent-soft)' : 'var(--chat-sheet-panel-bg-strong)',
-                                    color: role === 'owner' ? 'var(--chat-sheet-panel-accent)' : 'var(--chat-sheet-panel-soft)',
-                                    fontSize: '0.66rem',
-                                    fontWeight: 800,
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  {GROUP_ROLE_LABELS[role]}
-                                </Box>
-                              ) : null}
-                              {member?.is_restricted ? (
-                                <Box
-                                  component="span"
-                                  data-testid="chat-member-restricted"
-                                  title="Не может писать в группе"
-                                  sx={{
-                                    px: 0.7,
-                                    py: 0.15,
-                                    borderRadius: 999,
-                                    border: '1px solid currentColor',
-                                    color: 'var(--chat-sheet-warning, #d64b4b)',
-                                    fontSize: '0.66rem',
-                                    fontWeight: 800,
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  ограничен
-                                </Box>
-                              ) : null}
-                            </Stack>
-                            <Typography sx={{ color: 'var(--chat-sheet-panel-soft)', fontSize: '0.75rem' }} noWrap>
-                              {getPersonContextLine(person)}
-                            </Typography>
-                          </Box>
-                        </ButtonBase>
-                        {canOpenActions ? (
-                          <IconButton
-                            size="small"
-                            aria-label={`Действия участника ${person?.full_name || person?.username || ''}`}
-                            onClick={(event) => handleOpenMemberActions(event, member)}
-                            disabled={groupActionBusy}
-                            sx={{ color: 'var(--chat-sheet-panel-icon)' }}
+                          <ButtonBase
+                            aria-label={`Открыть карточку ${person?.full_name || person?.username || 'пользователя'}`}
+                            onClick={() => setParticipantProfile(member)}
+                            sx={{
+                              minWidth: 0,
+                              minHeight: 56,
+                              flex: 1,
+                              gap: 1.5,
+                              px: 0.75,
+                              justifyContent: 'flex-start',
+                              borderRadius: 1.5,
+                              textAlign: 'left',
+                              '&:hover': { bgcolor: 'var(--chat-sheet-bg-hover)' },
+                              '&.Mui-focusVisible': { outline: '2px solid var(--chat-sheet-panel-accent)', outlineOffset: 1 },
+                            }}
                           >
-                            <MoreVertRoundedIcon fontSize="small" />
-                          </IconButton>
-                        ) : null}
-                      </Box>
-                    );
-                  })}
+                            <PresenceAvatar item={person} online={Boolean(person?.presence?.is_online)} size={42} colorSeed={isGroup ? person.id : undefined} />
+                            <Box sx={{ flex: 1, minWidth: 0 }}>
+                              <Stack direction="row" alignItems="center" spacing={0.75} useFlexGap flexWrap="wrap" sx={{ minWidth: 0 }}>
+                                <Typography sx={{ color: 'var(--chat-sheet-panel-text)', fontSize: '14px', fontWeight: 700, overflowWrap: 'anywhere' }}>
+                                  {person?.full_name || person?.username || 'Пользователь'}
+                                </Typography>
+                                {isGroup && role !== 'member' ? (
+                                  <Box
+                                    component="span"
+                                    sx={{
+                                      px: 0.7,
+                                      py: 0.15,
+                                      borderRadius: 999,
+                                      bgcolor: role === 'owner' ? 'var(--chat-sheet-panel-accent-soft)' : 'var(--chat-sheet-panel-bg-strong)',
+                                      color: role === 'owner' ? 'var(--chat-sheet-panel-accent)' : 'var(--chat-sheet-panel-muted)',
+                                      fontSize: '11px',
+                                      fontWeight: 600,
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {GROUP_ROLE_LABELS[role]}
+                                  </Box>
+                                ) : null}
+                                {isGroup && member?.is_restricted ? (
+                                  <Box
+                                    component="span"
+                                    data-testid="chat-member-restricted"
+                                    title="Не может писать в группе"
+                                    sx={{
+                                      px: 0.7,
+                                      py: 0.15,
+                                      borderRadius: 999,
+                                      border: '1px solid currentColor',
+                                      color: theme.palette.error.main,
+                                      fontSize: '0.66rem',
+                                      fontWeight: 800,
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    ограничен
+                                  </Box>
+                                ) : null}
+                              </Stack>
+                              <Typography
+                                sx={{
+                                  mt: 0.1,
+                                  color: isGroup && person?.presence?.is_online ? 'var(--chat-sheet-panel-accent)' : 'var(--chat-sheet-panel-muted)',
+                                  fontSize: '13px',
+                                }}
+                                noWrap
+                              >
+                                {isGroup ? formatPresenceText(person?.presence) : getPersonContextLine(person)}
+                              </Typography>
+                            </Box>
+                          </ButtonBase>
+                          {canOpenActions ? (
+                            <IconButton
+                              size="small"
+                              aria-label={`Действия участника ${person?.full_name || person?.username || ''}`}
+                              onClick={(event) => handleOpenMemberActions(event, member)}
+                              disabled={groupActionBusy}
+                              sx={{ width: 44, height: 44, color: 'var(--chat-sheet-panel-icon)' }}
+                            >
+                              <MoreVertRoundedIcon fontSize="small" />
+                            </IconButton>
+                          ) : null}
+                        </Box>
+                      );
+                    }}
+                  </ChatGroupMemberList>
+                  {participantsExpandable ? (
+                    <Box sx={{ px: 1.75, py: 0.75 }}>
+                      <Button
+                        fullWidth
+                        variant="text"
+                        aria-expanded={participantsExpanded}
+                        onClick={() => setParticipantsExpanded((current) => !current)}
+                        sx={{
+                          minHeight: 44,
+                          borderRadius: 999,
+                          textTransform: 'none',
+                          color: 'var(--chat-sheet-panel-accent)',
+                          fontWeight: 700,
+                        }}
+                      >
+                        {participantsExpanded ? 'Свернуть' : 'Показать всех'}
+                      </Button>
+                    </Box>
+                  ) : null}
+
                 </Stack>
               )
             ) : null}
@@ -3987,111 +4223,7 @@ export default function ChatContextPanel({
       </Box>
 
       </Box>
-      {isGroup && currentMemberRole !== 'owner' ? (
-        <Box sx={{ px: 1.5, py: 1.25, borderTop: 'var(--chat-sheet-panel-divider-width) solid var(--chat-sheet-panel-divider)' }}>
-          <Button
-            fullWidth
-            color="error"
-            variant="text"
-            onClick={handleLeaveGroup}
-            disabled={groupActionBusy}
-            sx={{ textTransform: 'none', fontWeight: 800, minHeight: 44 }}
-          >
-            Покинуть беседу
-          </Button>
-        </Box>
-      ) : null}
-
-      <Dialog
-        open={Boolean(participantProfile)}
-        onClose={() => setParticipantProfile(null)}
-        fullWidth
-        maxWidth="xs"
-        aria-labelledby="chat-participant-profile-title"
-        PaperProps={{
-          sx: {
-            bgcolor: ui.panelBg || ui.drawerBg,
-            color: ui.textStrong,
-            borderRadius: 2.5,
-          },
-        }}
-      >
-        <DialogTitle
-          id="chat-participant-profile-title"
-          sx={{ px: 2.2, py: 1.6, display: 'flex', alignItems: 'center', gap: 1 }}
-        >
-          <Typography component="span" variant="subtitle1" sx={{ fontWeight: 800, flex: 1 }}>
-            {profileDialogTitle}
-          </Typography>
-          <IconButton
-            aria-label={closeProfileLabel}
-            onClick={() => setParticipantProfile(null)}
-            size="small"
-          >
-            <CloseRoundedIcon />
-          </IconButton>
-        </DialogTitle>
-        <DialogContent sx={{ px: 2.2, pb: 2.2 }}>
-          <Stack alignItems="center" spacing={1.1} sx={{ pb: 2 }}>
-            <PresenceAvatar
-              item={participantProfile?.user}
-              online={Boolean(participantProfile?.user?.presence?.is_online)}
-              size={72}
-            />
-            <Typography sx={{ fontSize: '1.12rem', fontWeight: 850, textAlign: 'center' }}>
-              {participantProfile?.user?.full_name || participantProfile?.user?.username || 'Пользователь'}
-            </Typography>
-            <Typography sx={{ color: ui.textSecondary, fontSize: '0.84rem', textAlign: 'center' }}>
-              {formatPresenceText(participantProfile?.user?.presence)}
-            </Typography>
-          </Stack>
-          <Stack spacing={1.35}>
-            <Box>
-              <Typography variant="caption" sx={{ color: ui.textSecondary }}>Должность</Typography>
-              <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
-                {participantProfile?.user?.job_title || 'Не указана'}
-              </Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" sx={{ color: ui.textSecondary }}>Подразделение</Typography>
-              <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
-                {participantProfile?.user?.department || 'Не указано'}
-              </Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" sx={{ color: ui.textSecondary }}>Город</Typography>
-              <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
-                {participantProfile?.user?.city || 'Не указан'}
-              </Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" sx={{ color: ui.textSecondary }}>Корпоративная почта</Typography>
-              <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
-                {participantProfile?.user?.corporate_email || 'Не указана'}
-              </Typography>
-            </Box>
-            <Box>
-              <Typography variant="caption" sx={{ color: ui.textSecondary }}>Корпоративный телефон</Typography>
-              <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
-                {participantProfile?.user?.corporate_phone || 'Не указан'}
-              </Typography>
-            </Box>
-            {isGroup ? (
-              <Box>
-                <Typography variant="caption" sx={{ color: ui.textSecondary }}>Роль в группе</Typography>
-                <Typography sx={{ mt: 0.15, fontWeight: 650 }}>
-                  {GROUP_ROLE_LABELS[normalizeGroupRole(participantProfile?.member_role)]}
-                </Typography>
-              </Box>
-            ) : null}
-          </Stack>
-        </DialogContent>
-        <DialogActions sx={{ px: 2.2, pb: 1.8 }}>
-          <Button onClick={() => setParticipantProfile(null)} sx={{ textTransform: 'none', fontWeight: 750 }}>
-            Закрыть
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {participantDialog}
 
       {isGroup && canManageMembers ? (
         <ChatGroupActivityDialog
@@ -4134,161 +4266,10 @@ export default function ChatContextPanel({
           onSubmit={handleSubmitSlowMode}
         />
       ) : null}
-      {/* Диалог добавления участников */}
-      <Dialog
-        open={addMembersOpen}
-        onClose={handleCloseAddMembers}
-        fullWidth
-        maxWidth="sm"
-        PaperProps={{
-          sx: {
-            bgcolor: ui.panelBg || ui.drawerBg,
-            color: ui.textStrong,
-            borderRadius: 2,
-          },
-        }}
-      >
-        <DialogTitle sx={{ px: 2, py: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 800, flex: 1 }}>
-            Добавить участников
-          </Typography>
-          <IconButton onClick={handleCloseAddMembers} size="small">
-            <CloseRoundedIcon />
-          </IconButton>
-        </DialogTitle>
 
-        <DialogContent sx={{ px: 0, py: 0, minHeight: 400, display: 'flex', flexDirection: 'column' }}>
-          {/* Полоска выбранных */}
-          {selectedAddMembers.length > 0 ? (
-            <Box
-              sx={{
-                display: 'flex',
-                flexDirection: 'row',
-                alignItems: 'flex-start',
-                gap: 0.5,
-                overflowX: 'auto',
-                px: 1,
-                pt: 1.25,
-                pb: 1,
-                minHeight: 88,
-                borderBottom: `1px solid ${ui.borderSoft || alpha(ui.accentText || '#3390ec', 0.1)}`,
-                scrollbarWidth: 'none',
-                '&::-webkit-scrollbar': { display: 'none' },
-              }}
-            >
-              {selectedAddMembers.map((item) => (
-                <SelectedUserChip
-                  key={item.id}
-                  item={item}
-                  ui={ui}
-                  onRemove={handleRemoveSelectedAddMember}
-                />
-              ))}
-            </Box>
-          ) : null}
-
-          {/* Поиск */}
-          <Box
-            sx={{
-              px: 1,
-              py: 1,
-              borderBottom: `1px solid ${ui.borderSoft || alpha(ui.accentText || '#3390ec', 0.1)}`,
-            }}
-          >
-            <Box
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 1,
-                bgcolor: alpha(ui.textSecondary || '#6b7280', 0.12),
-                borderRadius: 3,
-                px: 1.2,
-                py: 0.6,
-              }}
-            >
-              <SearchRoundedIcon sx={{ fontSize: 20, color: ui.textSecondary, flexShrink: 0 }} />
-              <InputBase
-                inputRef={addMembersSearchRef}
-                fullWidth
-                autoFocus={!mobileScreen}
-                value={addMembersSearch}
-                onChange={(event) => setAddMembersSearch(event.target.value)}
-                placeholder="Поиск"
-                inputProps={{ 'aria-label': 'Поиск участников', enterKeyHint: 'search' }}
-                sx={{
-                  fontSize: '0.97rem',
-                  color: ui.textStrong,
-                  '& input::placeholder': { color: ui.textSecondary, opacity: 1 },
-                }}
-              />
-              {addMembersSearch ? (
-                <IconButton size="small" onClick={() => setAddMembersSearch('')} sx={{ p: 0.2 }}>
-                  <CloseRoundedIcon sx={{ fontSize: 16, color: ui.textSecondary }} />
-                </IconButton>
-              ) : null}
-            </Box>
-          </Box>
-
-          {/* Список пользователей */}
-          <Box sx={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
-            {addMembersLoading ? (
-              <Stack spacing={1} sx={{ p: 2 }}>
-                {[...Array(5)].map((_, i) => (
-                  <Skeleton key={i} variant="rectangular" height={56} sx={{ borderRadius: 1 }} />
-                ))}
-              </Stack>
-            ) : addMembersUsers.length === 0 ? (
-              <Stack alignItems="center" justifyContent="center" sx={{ py: 5 }}>
-                <Typography variant="body2" sx={{ color: ui.textSecondary }}>
-                  Никого не найдено
-                </Typography>
-              </Stack>
-            ) : (
-              addMembersUsers.map((item, index) => {
-                // Не показывать уже добавленных участников
-                const isAlreadyMember = participantMembers.some(
-                  (m) => String(m?.user?.id || '') === String(item?.id || '')
-                );
-                if (isAlreadyMember) return null;
-
-                const isSelected = selectedAddMembers.some(
-                  (u) => String(u?.id || '') === String(item?.id || '')
-                );
-                return (
-                  <Box key={item.id}>
-                    {index > 0 ? <Box sx={{ borderTop: `1px solid ${alpha(ui.borderSoft || '#334155', 0.5)}` }} /> : null}
-                    <AddMemberUserRow
-                      item={item}
-                      ui={ui}
-                      checked={isSelected}
-                      onToggle={handleToggleAddMember}
-                      accentColor={ui.accentText || '#3390ec'}
-                    />
-                  </Box>
-                );
-              })
-            )}
-          </Box>
-        </DialogContent>
-
-        <DialogActions sx={{ px: 2, py: 1.5, gap: 1 }}>
-          <Button
-            onClick={handleCloseAddMembers}
-            sx={{ textTransform: 'none', fontWeight: 700, color: ui.accentText }}
-          >
-            Отмена
-          </Button>
-          <Button
-            variant="text"
-            onClick={handleConfirmAddMembers}
-            disabled={selectedAddMembers.length === 0 || groupActionBusy}
-            sx={{ textTransform: 'none', fontWeight: 700, color: ui.accentText }}
-          >
-            Добавить {selectedAddMembers.length > 0 ? `(${selectedAddMembers.length})` : ''}
-          </Button>
-        </DialogActions>
-      </Dialog>
-
+      {groupSettings}
+      {addMembersDialog}
+      {infoMenu}
       {memberActionsMenu}
       <input
         ref={avatarInputRef}
@@ -4299,5 +4280,33 @@ export default function ChatContextPanel({
         onChange={handleAvatarFileChange}
       />
     </Box>
+  );
+
+  if (!isGroup || mobileScreen) return panel;
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose || onToggleOpen}
+      aria-label="Профиль группы"
+      maxWidth={false}
+      PaperProps={{
+        'aria-label': 'Профиль группы',
+        'aria-labelledby': undefined,
+        sx: {
+          width: 420,
+          maxWidth: 'calc(100vw - 24px)',
+          m: 1.5,
+          height: 'min(740px, calc(100dvh - 40px))',
+          maxHeight: 'calc(100dvh - 24px)',
+          borderRadius: '16px',
+          overflow: 'hidden',
+          backgroundImage: 'none',
+          bgcolor: ui.drawerBg,
+        },
+      }}
+    >
+      {panel}
+    </Dialog>
   );
 }
