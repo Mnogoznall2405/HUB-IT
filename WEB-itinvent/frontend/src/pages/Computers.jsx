@@ -1,4 +1,4 @@
-﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -6,13 +6,14 @@ import {
   Chip,
   Collapse,
   CircularProgress,
-  Drawer,
   FormControl,
   FormControlLabel,
   Grid,
   IconButton,
   InputLabel,
   LinearProgress,
+  ListSubheader,
+  Menu,
   MenuItem,
   Paper,
   Select,
@@ -22,27 +23,55 @@ import {
   TextField,
   Tooltip,
   Typography,
+  useMediaQuery,
 } from '@mui/material';
-import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import RefreshIcon from '@mui/icons-material/Refresh';
+import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
+import QueryStatsRoundedIcon from '@mui/icons-material/QueryStatsRounded';
+import HandymanOutlinedIcon from '@mui/icons-material/HandymanOutlined';
+import FolderOpenOutlinedIcon from '@mui/icons-material/FolderOpenOutlined';
+import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
 import LanIcon from '@mui/icons-material/Lan';
+import LanOutlinedIcon from '@mui/icons-material/LanOutlined';
 import MailOutlineIcon from '@mui/icons-material/MailOutline';
+import MemoryOutlinedIcon from '@mui/icons-material/MemoryOutlined';
+import SystemUpdateAltOutlinedIcon from '@mui/icons-material/SystemUpdateAltOutlined';
+import MonitorOutlinedIcon from '@mui/icons-material/MonitorOutlined';
 import StorageIcon from '@mui/icons-material/Storage';
-import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import MainLayout from '../components/layout/MainLayout';
 import PageShell from '../components/layout/PageShell';
 import PageTopBar from '../components/layout/PageTopBar';
 import { equipmentAPI } from '../api/client';
 import ComputerSecurityPanel from '../components/computers/ComputerSecurityPanel';
+import ComputerDiagnostics, { HardwareCopyButton, HardwareSection } from '../components/computers/ComputerDiagnostics';
+import { diskFacts, hasUncorrectedErrors, monitorDescription } from '../components/computers/hardwareFacts';
+import { SmartHistory, WindowsStability } from '../components/computers/ComputerStability';
+import ComputerUpdates from '../components/computers/ComputerUpdates';
 import ComputerSoftwareList from '../components/computers/ComputerSoftwareList';
 import ComputerUsbList from '../components/computers/ComputerUsbList';
+import ComputerDrawer, { DetailCard, DrawerSectionButton } from '../components/computers/ComputerDrawer';
+import HardwareChanges from '../components/computers/HardwareChanges';
+import ComputerStatus, { statusLabel } from '../components/computers/ComputerStatus';
+import ResourceMeter from '../components/computers/ResourceMeter';
+import FleetWorkspace, { FLEET_EXTRA_FILTERS, FLEET_METRICS } from '../components/computers/FleetWorkspace';
+import FleetAnalytics from '../components/computers/FleetAnalytics';
+import useFleetSummary from '../components/computers/useFleetSummary';
+import { DEFAULT_FLEET_COLUMNS } from '../components/computers/FleetTable';
+import {
+  DiagnosticSection,
+  Property,
+  PropertyList,
+  formatNumber,
+  number,
+  rows as objectRows,
+} from '../components/computers/DiagnosticSections';
 import SoftwareFleetSearchDialog from '../components/computers/SoftwareFleetSearchDialog';
 import UsbFleetSearchDialog from '../components/computers/UsbFleetSearchDialog';
 import FleetHealthDialog from '../components/computers/FleetHealthDialog';
 import { useAuth } from '../contexts/AuthContext';
-import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import { useTheme } from '@mui/material/styles';
 import { buildOfficeUiTokens, getOfficePanelSx } from '../theme/officeUiTokens';
 
@@ -54,7 +83,7 @@ const AUTO_REFRESH_STEP_SEC = 30;
 const AUTO_REFRESH_MAX_SEC = 300;
 // Возврат на вкладку не запускает загрузку, если данные свежее этого порога.
 const VISIBILITY_REFRESH_MIN_GAP_SEC = 30;
-const SEARCH_DEBOUNCE_MS = 500;
+const SEARCH_DEBOUNCE_MS = 300;
 const SEARCH_MIN_QUERY_LEN = 2;
 const COMPUTERS_PAGE_SIZE = 50;
 const BACKGROUND_REFRESH_MAX_ITEMS = 200;
@@ -75,6 +104,37 @@ const FAST_SEARCH_PRESET_FIELDS = ['identity', 'user'];
 const SEARCH_FIELD_LABELS = Object.fromEntries(COMPUTER_SEARCH_FIELD_OPTIONS.map((item) => [item.key, item.label]));
 const RECENT_SEARCHES_STORAGE_KEY = 'computers_recent_searches_v1';
 const RECENT_SEARCHES_MAX = 8;
+const VERSION_QUERY_RE = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
+const UPDATE_QUICK_KEYS = ['updates', 'agent_update', 'desktop_update', 'desktop_missing'];
+const QUICK_LABELS = Object.fromEntries([...FLEET_METRICS, ...FLEET_EXTRA_FILTERS]);
+
+function isVersionQuery(value) {
+  return VERSION_QUERY_RE.test(String(value || '').trim());
+}
+
+function workspaceStorageKey(userId) {
+  return `computers.workspace.v2:${userId || 'anon'}`;
+}
+
+function readWorkspacePrefs(userId) {
+  try {
+    const parsed = JSON.parse(readLocalStorageItem(workspaceStorageKey(userId)) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistWorkspacePrefs(userId, prefs) {
+  try {
+    const safe = {
+      view: prefs.view === 'tiles' ? 'tiles' : 'table',
+      columns: Array.isArray(prefs.columns) ? prefs.columns.filter((key) => typeof key === 'string').slice(0, 24) : [],
+      grouping: Boolean(prefs.grouping),
+    };
+    localStorage.setItem(workspaceStorageKey(userId), JSON.stringify(safe));
+  } catch { /* localStorage недоступен */ }
+}
 
 function readLocalStorageItem(key) {
   try {
@@ -182,6 +242,7 @@ function formatAge(seconds) {
 }
 
 function toPercent(value) {
+  if (value == null || typeof value === 'boolean' || (typeof value === 'string' && !value.trim())) return null;
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return null;
   if (parsed < 0) return 0;
@@ -209,17 +270,26 @@ function resolveRuntimeMetrics(pc) {
   return { cpu, ram, uptimeSeconds, lastRebootAt };
 }
 
+function rebootStatus(ops, uptime) {
+  const reasons = Array.isArray(ops?.pending_reboot_reasons) ? ops.pending_reboot_reasons : [];
+  if (reasons.some((r) => r === 'windows_update_reboot_required' || r === 'cbs_reboot_pending')) return { color: 'warning', text: 'Для завершения обновлений Windows нужна перезагрузка' };
+  if (reasons.length && reasons.every((r) => r === 'pending_file_rename')) return { color: 'info', text: 'Ожидаются операции с файлами при перезагрузке' };
+  if (ops?.pending_reboot === true || reasons.length) return { color: 'warning', text: 'Ожидается перезагрузка, причина не уточнена' };
+  if (uptime >= 7 * 86400) return { color: 'info', text: 'Компьютер работает без перезагрузки не менее 7 дней' };
+  return null;
+}
+
 function smartHealthColor(status) {
   const normalized = String(status || '').trim().toLowerCase();
   if (!normalized) return 'default';
-  if (normalized.includes('healthy') || normalized.includes('ok') || normalized.includes('good')) return 'success';
-  if (normalized.includes('warning') || normalized.includes('degrad') || normalized.includes('pred')) return 'warning';
   if (normalized.includes('critical') || normalized.includes('unhealthy') || normalized.includes('fail')) return 'error';
+  if (normalized.includes('warning') || normalized.includes('degrad') || normalized.includes('pred')) return 'warning';
+  if (['healthy', 'ok', 'good'].includes(normalized)) return 'success';
   return 'default';
 }
 
 function getStorageHealthStats(pc) {
-  const rows = Array.isArray(pc?.storage) ? pc.storage : [];
+  const rows = Array.isArray(pc?.storage) ? pc.storage.filter((disk) => disk && typeof disk === 'object') : [];
   let problemCount = 0;
   rows.forEach((disk) => {
     const color = smartHealthColor(disk?.health_status);
@@ -228,20 +298,6 @@ function getStorageHealthStats(pc) {
     }
   });
   return { total: rows.length, problemCount };
-}
-
-function statusColor(status) {
-  if (status === 'online') return 'success';
-  if (status === 'stale') return 'warning';
-  if (status === 'offline') return 'error';
-  return 'default';
-}
-
-function statusLabel(status) {
-  if (status === 'online') return 'В сети';
-  if (status === 'stale') return 'Нет свежих';
-  if (status === 'offline') return 'Оффлайн';
-  return 'Неизвестно';
 }
 
 function firstIpv4(value) {
@@ -430,7 +486,7 @@ function resolveOutlookMeta(pc) {
   const activePrimary = activeStores[0] || active || null;
   const activeSizeMax = activeStores.length > 0
     ? Math.max(...activeStores.map((row) => Number(row?.size_bytes || 0)))
-    : Number(activePrimary?.size_bytes || 0);
+    : Number(activePrimary?.size_bytes ?? candidate?.size_bytes ?? 0);
   return {
     status: String(pc?.outlook_status || raw?.status || 'unknown').toLowerCase(),
     confidence: String(pc?.outlook_confidence || raw?.confidence || 'low').toLowerCase(),
@@ -448,6 +504,7 @@ function resolveOutlookMeta(pc) {
 }
 
 function toFiniteNumber(value) {
+  if (value == null || typeof value === 'boolean' || (typeof value === 'string' && !value.trim())) return null;
   const num = Number(value);
   return Number.isFinite(num) ? num : null;
 }
@@ -587,6 +644,7 @@ function resolveUserProfileSizes(pc) {
   const totalSizeBytes = Number(raw?.total_size_bytes || profiles.reduce((sum, row) => sum + row.totalSizeBytes, 0));
   return {
     collectedAt: Number(raw?.collected_at || 0),
+    durationMs: Number(raw?.duration_ms || 0),
     profilesCount: Number(raw?.profiles_count || profiles.length),
     totalSizeBytes,
     profiles,
@@ -662,7 +720,7 @@ function evictSeenChangesMap(map) {
 
 function readSeenChangesMap() {
   try {
-    const raw = localStorage.getItem(SEEN_CHANGES_STORAGE_KEY);
+    const raw = readLocalStorageItem(SEEN_CHANGES_STORAGE_KEY);
     if (!raw) return {};
     const data = JSON.parse(raw);
     if (!data || typeof data !== 'object') return {};
@@ -738,9 +796,15 @@ const ComputerCard = React.memo(function ComputerCard({ pc, meta, unseen, ui, on
   return (
     <Grid item xs={12} sm={6} md={4} lg={3} xl={2}>
       <Paper
+        component="button"
+        type="button"
         variant="outlined"
         onClick={() => onOpen(pc)}
         sx={{
+          width: '100%',
+          textAlign: 'start',
+          font: 'inherit',
+          '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' },
           ...getOfficePanelSx(ui, {
             p: 1.1,
             height: '100%',
@@ -758,7 +822,7 @@ const ComputerCard = React.memo(function ComputerCard({ pc, meta, unseen, ui, on
           <Typography variant="subtitle2" sx={{ fontWeight: 700, pr: 1, lineHeight: 1.25, wordBreak: 'break-word' }}>
             {pc.hostname || 'Неизвестный ПК'}
           </Typography>
-          <Chip size="small" color={statusColor(pc.status)} label={statusLabel(pc.status)} />
+          <ComputerStatus status={pc.status} />
         </Box>
 
         {pc.is_unassigned && (
@@ -855,10 +919,10 @@ const ComputerCard = React.memo(function ComputerCard({ pc, meta, unseen, ui, on
   );
 });
 
-function Computers() {
+function ComputersWorkspace() {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
-  const { hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
   const canViewAllComputers = hasPermission('computers.read_all');
   const canManageComputers = hasPermission('computers.manage');
 
@@ -868,6 +932,7 @@ function Computers() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState(false);
   const [hideActionLoading, setHideActionLoading] = useState(false);
   const [selected, setSelected] = useState(null);
   const [open, setOpen] = useState(false);
@@ -876,7 +941,6 @@ function Computers() {
   const [fleetHealthOpen, setFleetHealthOpen] = useState(false);
 
   const [searchParams] = useSearchParams();
-  const navigate = useNavigate();
   // Ссылка из карточки объекта ИТ: ?open=<MAC> сразу открывает карточку ПК, ?back=<путь> даёт кнопку «Назад».
   const openMacParam = String(searchParams.get('open') || '').trim();
   const backParam = String(searchParams.get('back') || '');
@@ -885,7 +949,7 @@ function Computers() {
   const initialQ = normalizeComputersSearchInput(searchParams.get('q') || '');
   const [q, setQ] = useState(initialQ);
   const [debouncedQuery, setDebouncedQuery] = useState(initialQ);
-  const [searchFields, setSearchFields] = useState(DEFAULT_COMPUTER_SEARCH_FIELDS);
+  const [searchFields, setSearchFields] = useState(FAST_SEARCH_PRESET_FIELDS);
   const [recentSearches, setRecentSearches] = useState(() => readRecentSearches());
   const [searchMeta, setSearchMeta] = useState({ total: 0, limit: COMPUTERS_PAGE_SIZE, offset: 0, has_more: false, next_offset: null });
   const [searchSummary, setSearchSummary] = useState(null);
@@ -907,11 +971,31 @@ function Computers() {
   // Накопленный набор филиалов: не сужается от других фильтров и сбрасывается при смене БД.
   const [knownBranches, setKnownBranches] = useState([]);
   const [lastUpdatedAt, setLastUpdatedAt] = useState(null);
+  const [summaryRevision, bumpSummaryRevision] = React.useReducer((n) => n + 1, 0);
+  const [quick, setQuick] = useState('');
+  const [room, setRoom] = useState('');
+  const [analytics, setAnalytics] = useState(false);
+  const compactHeader = useMediaQuery(theme.breakpoints.down('md'));
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [staleError, setStaleError] = useState(false);
+  const workspacePrefs = useMemo(() => readWorkspacePrefs(user?.id), [user?.id]);
+  const [viewMode, setViewMode] = useState(workspacePrefs.view === 'tiles' ? 'tiles' : 'table');
+  const [columns, setColumns] = useState(() => {
+    const saved = Array.isArray(workspacePrefs.columns) ? workspacePrefs.columns : [];
+    return saved.length > 0 ? saved : DEFAULT_FLEET_COLUMNS;
+  });
+  const [activeSection, setActiveSection] = useState('overview');
+  const [viewSettingsAnchor, setViewSettingsAnchor] = useState(null);
+  const diagnosticsRef = useRef(null);
+  const [toolsAnchor, setToolsAnchor] = useState(null);
+  const activeSectionRef = useRef('overview');
+  const detailCacheRef = useRef(new Map());
+  const overviewCacheRef = useRef(new Map());
 
   const requestIdRef = useRef(0);
   const abortControllerRef = useRef(null);
   const inFlightRef = useRef(false);
-  const loadMoreSentinelRef = useRef(null);
   const pollTimerRef = useRef(null);
   const loadedCountRef = useRef(0);
   const retryDelaySecRef = useRef(AUTO_REFRESH_BASE_SEC);
@@ -922,20 +1006,12 @@ function Computers() {
   const detailAbortRef = useRef(null);
   const loadMorePendingRef = useRef(false);
   const handleLoadMoreRef = useRef(null);
-  const etagsRef = useRef(new Map());
+  const headRef = useRef(null);
   // Актуальный список (синхронно с commitComputers), чтобы фоновое обновление не теряло хвост.
   const computersRef = useRef([]);
   // Ключ фильтров, для которого загружен список: хвост сохраняем только при том же запросе.
   const loadedScopeKeyRef = useRef('');
   const lastLoadOkAtRef = useRef(0);
-  const mountedRef = useRef(true);
-  const showDashboardRef = useRef(showDashboard);
-
-  useEffect(() => () => { mountedRef.current = false; }, []);
-
-  useEffect(() => {
-    showDashboardRef.current = showDashboard;
-  }, [showDashboard]);
 
   const scope = canViewAllComputers && showAllComputers ? 'all' : 'selected';
   const searchDebouncePending = normalizeComputersSearchInput(q) !== normalizeComputersSearchInput(debouncedQuery);
@@ -949,17 +1025,49 @@ function Computers() {
     }
   }, []);
 
-  const searchFilterParams = useMemo(() => ({
+
+  const fleetSummaryFilters = useMemo(() => {
+    const versionQuery = debouncedQuery && isVersionQuery(debouncedQuery);
+    const params = {
+      scope,
+      branch: branch !== 'all' ? branch : undefined,
+      status: status !== 'all' ? status : undefined,
+      outlookStatus: outlookStatus !== 'all' ? outlookStatus : undefined,
+      q: debouncedQuery && !versionQuery ? debouncedQuery : undefined,
+      searchFields,
+      changedOnly,
+      hiddenOnly,
+      hideVm172,
+      view: 'workspace',
+    };
+    if (room) params.room = room;
+    if (versionQuery) params.version_q = debouncedQuery;
+    return params;
+  }, [branch, changedOnly, debouncedQuery, hiddenOnly, hideVm172, outlookStatus, room, scope, searchFields, status]);
+
+  const canReadScan = hasPermission('scan.read');
+  const {
+    summary: fleetSummary,
+    catalog: updateCatalog,
+    loading: fleetSummaryLoading,
+    error: fleetSummaryError,
+  } = useFleetSummary({
+    filters: fleetSummaryFilters,
     scope,
-    branch: branch !== 'all' ? branch : undefined,
-    status: status !== 'all' ? status : undefined,
-    outlookStatus: outlookStatus !== 'all' ? outlookStatus : undefined,
-    q: debouncedQuery || undefined,
-    searchFields,
-    changedOnly,
-    hiddenOnly,
-    hideVm172,
-  }), [branch, changedOnly, debouncedQuery, hiddenOnly, hideVm172, outlookStatus, scope, searchFields, status]);
+    canReadScan,
+    analytics,
+    revision: summaryRevision,
+    // Дорогие агрегаты парка — только когда сводка видна (аудит-фикс main).
+    enabled: showDashboard,
+  });
+  const catalog = UPDATE_QUICK_KEYS.includes(quick) ? updateCatalog : null;
+  const searchFilterParams = useMemo(() => ({
+    ...fleetSummaryFilters,
+    quick: quick || undefined,
+    desktop_target: catalog?.desktop?.version,
+    agent_target: catalog?.agent?.version,
+    desktop_published: catalog?.desktop?.published_at,
+  }), [fleetSummaryFilters, quick, catalog]);
 
   useEffect(() => {
     qRef.current = q;
@@ -972,13 +1080,11 @@ function Computers() {
   const loadChangesDeferred = useCallback(() => {
     equipmentAPI.getAgentComputerChanges(50)
       .then((changeData) => {
-        if (!mountedRef.current) return;
         if (changeData && typeof changeData === 'object') {
           setChanges(changeData);
         }
       })
       .catch((err) => {
-        if (!mountedRef.current) return;
         console.error('Computers changes load failed', err);
       });
   }, []);
@@ -1042,13 +1148,11 @@ function Computers() {
   } = {}) => {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
-    if (!append && abortControllerRef.current) {
+    if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
     const controller = new AbortController();
-    if (!append) {
-      abortControllerRef.current = controller;
-    }
+    abortControllerRef.current = controller;
     inFlightRef.current = true;
     const showFullLoader = Boolean(withLoader) && !hasInitializedRef.current;
     const showRefreshOverlay = !append && !showFullLoader && (!silent || Boolean(withLoader));
@@ -1063,30 +1167,25 @@ function Computers() {
         sortDir: 'asc',
         limit,
         offset,
-        // Агрегаты по выдаче дорогие на scope=all — запрашиваем только при видимом дашборде.
-        includeSummary: showDashboardRef.current,
+        includeSummary: false,
       };
-      const etagKey = JSON.stringify(requestOptions);
+      const key = JSON.stringify(requestOptions);
       const pcPayload = await equipmentAPI.searchAgentComputers({
         ...requestOptions,
-        etag: etagsRef.current.get(etagKey),
+        etag: !append && headRef.current?.key === key ? headRef.current.etag : undefined,
         requestId: `cmp-${requestId}`,
-        signal: append ? undefined : controller.signal,
+        signal: controller.signal,
       });
       if (requestId !== requestIdRef.current) return false;
       if (pcPayload?.notModified) {
-        const okAt = Date.now();
-        setLastUpdatedAt(okAt);
-        lastLoadOkAtRef.current = okAt;
+        lastLoadOkAtRef.current = Date.now();
+        setLastUpdatedAt(lastLoadOkAtRef.current);
         retryDelaySecRef.current = AUTO_REFRESH_BASE_SEC;
+        setLoadError(false);
+        setStaleError(false);
         return true;
       }
-      if (pcPayload?.etag) {
-        etagsRef.current.set(etagKey, pcPayload.etag);
-        if (etagsRef.current.size > 20) {
-          etagsRef.current.delete(etagsRef.current.keys().next().value);
-        }
-      }
+      headRef.current = !append && pcPayload?.etag ? { key, etag: pcPayload.etag } : null;
       const items = Array.isArray(pcPayload?.items) ? pcPayload.items : (Array.isArray(pcPayload) ? pcPayload : []);
       const prevList = computersRef.current;
       const scopeKey = JSON.stringify({ ...searchFilterParams, sortBy: 'hostname', sortDir: 'asc' });
@@ -1142,12 +1241,19 @@ function Computers() {
         });
       }
       retryDelaySecRef.current = AUTO_REFRESH_BASE_SEC;
+      setLoadError(false);
+      setStaleError(false);
       return true;
     } catch (err) {
       if (isRequestAbortedError(err) || requestId !== requestIdRef.current) {
         return false;
       }
       console.error('Computers load failed', err);
+      if (computersRef.current.length > 0) {
+        setStaleError(true);
+      } else {
+        setLoadError(true);
+      }
       retryDelaySecRef.current = Math.min(retryDelaySecRef.current + AUTO_REFRESH_STEP_SEC, AUTO_REFRESH_MAX_SEC);
       return false;
     } finally {
@@ -1164,6 +1270,13 @@ function Computers() {
     }
   }, [commitComputers, searchFilterParams]);
 
+  const loadRef = useRef(load);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
+
+  const searchParamsKey = JSON.stringify(searchFilterParams);
+
   const scheduleNextPoll = useCallback((delaySec) => {
     clearPollTimer();
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
@@ -1178,7 +1291,8 @@ function Computers() {
         scheduleNextPoll(Math.min(5, retryDelaySecRef.current));
         return;
       }
-      await load({
+      bumpSummaryRevision();
+      await loadRef.current({
         withLoader: false,
         silent: true,
         append: false,
@@ -1188,9 +1302,10 @@ function Computers() {
       loadChangesDeferred();
       scheduleNextPoll(retryDelaySecRef.current);
     }, Math.max(1, nextDelaySec) * 1000);
-  }, [clearPollTimer, getBackgroundRefreshLimit, load, loadChangesDeferred]);
+  }, [clearPollTimer, getBackgroundRefreshLimit, loadChangesDeferred]);
 
   const handleManualRefresh = useCallback(async () => {
+    bumpSummaryRevision();
     await load({ withLoader: true, silent: false, append: false, offset: 0, limit: getBackgroundRefreshLimit() });
     loadChangesDeferred();
     scheduleNextPoll(retryDelaySecRef.current);
@@ -1211,29 +1326,55 @@ function Computers() {
     handleLoadMoreRef.current = handleLoadMore;
   }, [handleLoadMore]);
 
-  useEffect(() => {
-    const sentinel = loadMoreSentinelRef.current;
-    if (!sentinel || loading || loadingMore || refreshing || !searchMeta.has_more) return undefined;
-    if (typeof IntersectionObserver !== 'function') return undefined;
-
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        void handleLoadMore();
+  const closeDetail = useCallback(() => {
+    const mac = String(selectedRef.current?.mac_address || '').trim();
+    if (mac) {
+      const key = detailCacheKeyRef.current?.(mac);
+      const entry = key ? detailCacheRef.current.get(key) : null;
+      const overviewPayload = entry?.get('overview');
+      if (key && overviewPayload) {
+        overviewCacheRef.current.set(key, { payload: overviewPayload, at: Date.now() });
+        if (overviewCacheRef.current.size > 8) {
+          overviewCacheRef.current.delete(overviewCacheRef.current.keys().next().value);
+        }
       }
-    }, {
-      root: null,
-      rootMargin: '480px 0px',
-      threshold: 0.01,
-    });
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [handleLoadMore, loading, loadingMore, refreshing, searchMeta.has_more]);
+      if (key) detailCacheRef.current.delete(key);
+    }
+    setOpen(false);
+    setSelected(null);
+    setDetailError(false);
+    setActiveSection('overview');
+    pinnedKeyRef.current = '';
+    if (detailAbortRef.current) {
+      detailAbortRef.current.abort();
+    }
+  }, []);
 
-  const openComputerDetail = useCallback(async (pc) => {
-    if (!pc) return;
-    setSelected(pc);
-    setOpen(true);
-    setDetailLoading(true);
+  const detailCacheKey = useCallback((mac) => `${scope}:${String(mac || '').trim().toLowerCase()}`, [scope]);
+  const selectedRef = useRef(null);
+  const detailCacheKeyRef = useRef(detailCacheKey);
+  useEffect(() => {
+    detailCacheKeyRef.current = detailCacheKey;
+  }, [detailCacheKey]);
+
+  const cacheSectionPayload = useCallback((mac, section, payload) => {
+    const key = detailCacheKey(mac);
+    let entry = detailCacheRef.current.get(key);
+    if (!entry) {
+      entry = new Map();
+      detailCacheRef.current.set(key, entry);
+    }
+    entry.set(section, payload);
+    // Полный legacy-ответ покрывает все разделы — лишние запросы не нужны.
+    if (payload && typeof payload === 'object'
+      && 'software_inventory' in payload && 'security' in payload && 'user_profile_sizes' in payload) {
+      for (const name of ['overview', 'system', 'software', 'files', 'security', 'agent']) {
+        if (!entry.has(name)) entry.set(name, payload);
+      }
+    }
+  }, [detailCacheKey]);
+
+  const fetchSection = useCallback(async (macAddress, section, { background = false } = {}) => {
     const requestId = detailRequestIdRef.current + 1;
     detailRequestIdRef.current = requestId;
     if (detailAbortRef.current) {
@@ -1241,24 +1382,178 @@ function Computers() {
     }
     const controller = new AbortController();
     detailAbortRef.current = controller;
+    if (!background) setDetailLoading(true);
+    const normalizeMac = (value) => String(value || '').replace(/[:-]/g, '').toUpperCase();
     try {
-      const macAddress = String(pc.mac_address || '').trim();
-      if (!macAddress) return;
-      const fullPayload = await equipmentAPI.getAgentComputer(macAddress, { scope, signal: controller.signal });
-      if (detailRequestIdRef.current !== requestId) return;
-      if (fullPayload && typeof fullPayload === 'object') {
-        setSelected(fullPayload);
+      const payload = await equipmentAPI.getAgentComputer(macAddress, { scope, section, signal: controller.signal });
+      if (detailRequestIdRef.current !== requestId || controller.signal.aborted) return;
+      if (payload && typeof payload === 'object' && normalizeMac(payload.mac_address) && normalizeMac(payload.mac_address) === normalizeMac(macAddress)) {
+        cacheSectionPayload(macAddress, section, payload);
+        setSelected((old) => (old?.mac_address === macAddress ? { ...old, ...payload } : old));
+      } else if (!background) {
+        setDetailError(true);
       }
     } catch (err) {
-      if (!isRequestAbortedError(err)) {
-        console.error('Computer detail load failed', err);
+      if (!isRequestAbortedError(err) && detailRequestIdRef.current === requestId) {
+        const statusCode = err?.response?.status;
+        if (!background || statusCode === 403 || statusCode === 404) {
+          console.error('Computer detail load failed', err);
+          setDetailError(true);
+        }
       }
     } finally {
-      if (detailRequestIdRef.current === requestId) {
+      if (detailRequestIdRef.current === requestId && !background) {
         setDetailLoading(false);
       }
     }
-  }, [scope]);
+  }, [cacheSectionPayload, scope]);
+
+  const openComputerDetail = useCallback(async (pc, section = 'overview') => {
+    if (!pc) return;
+    setActiveSection(section);
+    setDetailError(false);
+    const macAddress = String(pc.mac_address || '').trim();
+    // Мгновенно показываем идентичность из строки списка, пока грузится раздел.
+    setSelected((old) => (old?.mac_address === pc.mac_address ? { ...old, ...pc } : pc));
+    setOpen(true);
+    if (!macAddress) {
+      setDetailError(true);
+      return;
+    }
+    const key = detailCacheKey(macAddress);
+    const cached = detailCacheRef.current.get(key)?.get(section);
+    if (cached) {
+      setSelected((old) => (old?.mac_address === pc.mac_address ? { ...old, ...cached } : old));
+      setDetailLoading(false);
+      return;
+    }
+    if (section === 'overview') {
+      const instant = overviewCacheRef.current.get(key);
+      if (instant && Date.now() - instant.at <= 30_000) {
+        setSelected((old) => (old?.mac_address === pc.mac_address ? { ...old, ...instant.payload } : old));
+        setDetailLoading(false);
+        await fetchSection(macAddress, section, { background: true });
+        return;
+      }
+    }
+    await fetchSection(macAddress, section);
+  }, [detailCacheKey, fetchSection]);
+
+  const handleTabChange = useCallback((section) => {
+    setActiveSection(section);
+    setDetailError(false);
+    detailRequestIdRef.current += 1;
+    detailAbortRef.current?.abort();
+    const macAddress = String(selected?.mac_address || '').trim();
+    if (!macAddress) return;
+    const cached = detailCacheRef.current.get(detailCacheKey(macAddress))?.get(section);
+    if (cached) {
+      // Кэшированный раздел заполняет пробелы, но не затирает более свежие поля selected.
+      setSelected((old) => (old?.mac_address === macAddress ? { ...cached, ...old } : old));
+      setDetailLoading(false);
+      return;
+    }
+    void fetchSection(macAddress, section);
+  }, [detailCacheKey, fetchSection, selected?.mac_address]);
+
+  useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
+
+  useEffect(() => {
+    activeSectionRef.current = activeSection;
+  }, [activeSection]);
+
+  const profilesPending = selected?.agent_runtime?.profile_refresh_pending === true;
+  const [profileRefreshExpired, setProfileRefreshExpired] = useState(false);
+  const [requested, setRequested] = useState(null);
+  const [refreshExpired, setRefreshExpired] = useState(false);
+  const profileDeadlineRef = useRef(null);
+  const waitId = open && requested?.mac === selected?.mac_address && requested?.scope === scope
+    && requested?.id && requested.id !== selected?.last_inventory_refresh_id ? requested.id : '';
+  const refreshComplete = Boolean(open && requested?.id && requested.mac === selected?.mac_address
+    && requested.scope === scope && requested.id === selected?.last_inventory_refresh_id);
+  useEffect(() => {
+    if (!refreshComplete) return;
+    const mac = String(selectedRef.current?.mac_address || '').trim();
+    if (mac) detailCacheRef.current.delete(detailCacheKeyRef.current?.(mac) || '');
+  }, [refreshComplete]);
+
+  const acceptRefresh = useCallback((request) => {
+    setRefreshExpired(false);
+    if (!request) {
+      setRequested(null);
+      return;
+    }
+    const start = Number(request.requested_at);
+    const seconds = Number(request.expires_at) - start;
+    const duration = Number.isFinite(seconds) ? Math.max(0, Math.min(600, seconds)) : 600;
+    const now = Date.now();
+    const elapsed = now / 1000 - start;
+    const remaining = Number.isFinite(start) && start > 0 && elapsed >= 0 && elapsed <= duration
+      ? duration - elapsed : duration;
+    setRequested({ ...request, deadline: now + remaining * 1000 });
+  }, []);
+  useEffect(() => {
+    setRequested((previous) => (open && previous?.mac === selected?.mac_address && previous?.scope === scope ? previous : null));
+    setRefreshExpired(false);
+  }, [open, selected?.mac_address, scope]);
+  useEffect(() => {
+    const mac = selected?.mac_address;
+    const key = `${scope}:${mac || ''}`;
+    if (!open || !mac || !profilesPending) {
+      profileDeadlineRef.current = null;
+      setProfileRefreshExpired(false);
+    } else if (profileDeadlineRef.current?.key !== key) {
+      profileDeadlineRef.current = { key, at: Date.now() + 180_000 };
+      setProfileRefreshExpired(false);
+    }
+    const activeProfile = profilesPending && !profileRefreshExpired;
+    if (!open || detailLoading || (!activeProfile && !waitId) || !mac) return undefined;
+    const controller = new AbortController();
+    let timer;
+    const profileDeadline = activeProfile ? window.setTimeout(
+      () => setProfileRefreshExpired(true),
+      Math.max(0, profileDeadlineRef.current.at - Date.now()),
+    ) : undefined;
+    const manualDeadline = waitId ? window.setTimeout(() => {
+      setRequested(null);
+      setRefreshExpired(true);
+    }, Math.max(0, requested.deadline - Date.now())) : undefined;
+    let delay = waitId ? 2_000 : 10_000;
+    const refresh = async () => {
+      if (waitId && document.visibilityState === 'hidden') {
+        timer = window.setTimeout(refresh, 2_000);
+        return;
+      }
+      try {
+        const result = await equipmentAPI.getAgentComputer(mac, { scope, refreshProgress: Boolean(waitId), section: activeSectionRef.current, signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (result && typeof result === 'object' && result.mac_address === mac) {
+          // После обновления отчёта старые разделы инвалидируются,
+          // в кэше остаётся только свежий ответ активного раздела.
+          const hostKey = detailCacheKeyRef.current?.(mac);
+          if (hostKey) {
+            const entry = new Map();
+            entry.set(activeSectionRef.current, result);
+            detailCacheRef.current.set(hostKey, entry);
+          }
+          setSelected((old) => (old?.mac_address === mac && !controller.signal.aborted ? { ...old, ...result } : old));
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+      }
+      delay = Math.min(delay * 2, 10_000);
+      if (!controller.signal.aborted) timer = window.setTimeout(refresh, delay);
+    };
+    timer = window.setTimeout(refresh, delay);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(profileDeadline);
+      window.clearTimeout(manualDeadline);
+      controller.abort();
+    };
+  }, [open, detailLoading, profilesPending, profileRefreshExpired, selected?.mac_address, scope, waitId, requested?.deadline, activeSection]);
 
   const handleHideSelected = useCallback(async () => {
     const macAddress = String(selected?.mac_address || '').trim();
@@ -1266,7 +1561,10 @@ function Computers() {
     setHideActionLoading(true);
     try {
       await equipmentAPI.hideComputer(macAddress);
+      bumpSummaryRevision();
       dropComputerFromList(selected);
+      detailCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
+      overviewCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
       setOpen(false);
       setSelected(null);
       await load({ withLoader: false, silent: false, append: false, offset: 0, limit: getBackgroundRefreshLimit() });
@@ -1283,7 +1581,10 @@ function Computers() {
     setHideActionLoading(true);
     try {
       await equipmentAPI.unhideComputer(macAddress);
+      bumpSummaryRevision();
       dropComputerFromList(selected);
+      detailCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
+      overviewCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
       setOpen(false);
       setSelected(null);
       await load({ withLoader: false, silent: false, append: false, offset: 0, limit: getBackgroundRefreshLimit() });
@@ -1307,7 +1608,10 @@ function Computers() {
     setHideActionLoading(true);
     try {
       await equipmentAPI.deleteComputer(macAddress);
+      bumpSummaryRevision();
       dropComputerFromList(selected);
+      detailCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
+      overviewCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
       setOpen(false);
       setSelected(null);
       await load({ withLoader: false, silent: false, append: false, offset: 0, limit: getBackgroundRefreshLimit() });
@@ -1333,7 +1637,7 @@ function Computers() {
     let isActive = true;
     const init = async () => {
       loadedCountRef.current = 0;
-      await load({
+      await loadRef.current({
         withLoader: !hasInitializedRef.current,
         silent: false,
         append: false,
@@ -1358,7 +1662,8 @@ function Computers() {
         detailAbortRef.current.abort();
       }
     };
-  }, [clearPollTimer, load, loadChangesDeferred, scheduleNextPoll]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParamsKey, clearPollTimer, loadChangesDeferred, scheduleNextPoll]);
 
   useEffect(() => {
     const handleVisibilityChange = async () => {
@@ -1377,7 +1682,8 @@ function Computers() {
         scheduleNextPoll(Math.max(1, retryDelaySecRef.current - Math.max(0, sinceLastOkSec)));
         return;
       }
-      await load({
+      bumpSummaryRevision();
+      await loadRef.current({
         withLoader: false,
         silent: true,
         append: false,
@@ -1389,42 +1695,7 @@ function Computers() {
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [clearPollTimer, getBackgroundRefreshLimit, load, loadChangesDeferred, scheduleNextPoll]);
-
-  useEffect(() => {
-    const reloadAfterDbSwitch = async () => {
-      let guard = 0;
-      while (inFlightRef.current && guard < 30) {
-        // eslint-disable-next-line no-await-in-loop
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        guard += 1;
-      }
-      setSelected(null);
-      setOpen(false);
-      loadedCountRef.current = 0;
-      loadedScopeKeyRef.current = '';
-      setKnownBranches([]);
-      await load({ withLoader: true, silent: false, append: false, offset: 0, limit: COMPUTERS_PAGE_SIZE });
-      loadChangesDeferred();
-      scheduleNextPoll(AUTO_REFRESH_BASE_SEC);
-    };
-
-    const handleDatabaseChanged = async () => {
-      await reloadAfterDbSwitch();
-    };
-
-    const handleStorage = async (event) => {
-      if (event.key !== 'selected_database') return;
-      await reloadAfterDbSwitch();
-    };
-
-    window.addEventListener('database-changed', handleDatabaseChanged);
-    window.addEventListener('storage', handleStorage);
-    return () => {
-      window.removeEventListener('database-changed', handleDatabaseChanged);
-      window.removeEventListener('storage', handleStorage);
-    };
-  }, [load, loadChangesDeferred, scheduleNextPoll]);
+  }, [clearPollTimer, getBackgroundRefreshLimit, loadChangesDeferred, scheduleNextPoll]);
 
   useEffect(() => {
     writeLocalStorageItem('computers_show_dashboard', showDashboard ? '1' : '0');
@@ -1452,6 +1723,25 @@ function Computers() {
     writeLocalStorageItem('computers_scope_all', showAllComputers ? '1' : '0');
   }, [canViewAllComputers, showAllComputers]);
 
+  const prevScopeRef = useRef(scope);
+  useLayoutEffect(() => {
+    if (prevScopeRef.current === scope) return;
+    prevScopeRef.current = scope;
+    headRef.current = null;
+    // Смена области немедленно стирает чужие данные, не дожидаясь новых ответов.
+    if (abortControllerRef.current) abortControllerRef.current.abort();
+    if (detailAbortRef.current) detailAbortRef.current.abort();
+    detailCacheRef.current.clear();
+    overviewCacheRef.current.clear();
+    commitComputers([]);
+    setSelected(null);
+    setOpen(false);
+    setChanges({ totals: {}, daily: [] });
+    setKnownBranches([]);
+    loadedCountRef.current = 0;
+    loadedScopeKeyRef.current = '';
+  }, [scope, commitComputers]);
+
   useEffect(() => {
     if (!selected) return;
     const currentKey = pcChangeKey(selected);
@@ -1477,6 +1767,20 @@ function Computers() {
   }, [open]);
 
   useEffect(() => {
+    persistWorkspacePrefs(user?.id, { view: viewMode, columns, grouping: showLocation });
+  }, [user?.id, viewMode, columns, showLocation]);
+
+  const handleColumnsChange = useCallback((key, enabled) => {
+    setColumns((prev) => {
+      const current = Array.isArray(prev) ? prev : DEFAULT_FLEET_COLUMNS;
+      if (enabled) {
+        return current.includes(key) ? current : [...current, key];
+      }
+      return current.filter((item) => item !== key);
+    });
+  }, []);
+
+  useEffect(() => {
     writeLocalStorageItem(SEEN_CHANGES_STORAGE_KEY, JSON.stringify(seenChangesByPc));
   }, [seenChangesByPc]);
 
@@ -1498,17 +1802,17 @@ function Computers() {
     });
   }, []);
 
-  const markAllChangesSeen = useCallback(() => {
+  const markShownChangesSeen = useCallback((items) => {
     setSeenChangesByPc((prev) => {
       const next = { ...(prev || {}) };
-      computers.forEach((pc) => {
+      items.forEach((pc) => {
         const ts = Number(pc?.last_change_at || 0);
         if (!pc?.has_hardware_changes || !ts) return;
         next[pcChangeKey(pc)] = Math.max(Number(next[pcChangeKey(pc)] || 0), ts);
       });
       return evictSeenChangesMap(next);
     });
-  }, [computers]);
+  }, []);
 
   const handleOpenComputer = useCallback((pc) => {
     markPcChangesSeen(pc);
@@ -1516,12 +1820,22 @@ function Computers() {
     void openComputerDetail(pc);
   }, [markPcChangesSeen, openComputerDetail]);
 
-  const deepLinkOpenedRef = useRef(false);
+  const deepLinkOpenedRef = useRef('');
   useEffect(() => {
-    if (!openMacParam || deepLinkOpenedRef.current) return;
-    deepLinkOpenedRef.current = true;
-    pinnedKeyRef.current = pcChangeKey({ mac_address: openMacParam });
-    void openComputerDetail({ mac_address: openMacParam, hostname: searchParams.get('q') || '' });
+    if (!openMacParam) {
+      deepLinkOpenedRef.current = '';
+      return undefined;
+    }
+    if (deepLinkOpenedRef.current === openMacParam) return undefined;
+    let active = true;
+    // StrictMode replays mount effects and cancels the first detail request.
+    Promise.resolve().then(() => {
+      if (!active) return;
+      deepLinkOpenedRef.current = openMacParam;
+      pinnedKeyRef.current = pcChangeKey({ mac_address: openMacParam });
+      void openComputerDetail({ mac_address: openMacParam, hostname: searchParams.get('q') || '' });
+    });
+    return () => { active = false; };
   }, [openMacParam, openComputerDetail, searchParams]);
 
   const branches = useMemo(() => {
@@ -1595,80 +1909,958 @@ function Computers() {
       .map(([label, value]) => ({ label, value }));
   }, [filtered, searchSummary]);
 
-  const changeRows = useMemo(() => {
-    // MiniBars показывает первые 8 строк, а сервер отдаёт 30 дней по возрастанию — берём последние 8.
-    const daily = Array.isArray(changes.daily) ? changes.daily.slice(-8) : [];
-    return daily.map((row) => {
-      const [, month, day] = String(row.date || '').split('-');
-      return { label: month && day ? `${day}.${month}` : String(row.date || ''), value: Number(row.count || 0) };
-    });
-  }, [changes.daily]);
-
-  const totals = changes.totals || {};
   const unseenChangedPcs = useMemo(() => {
     return computers.filter((pc) => {
       if (!pc?.has_hardware_changes) return false;
       return hasUnseenChanges(pc);
-    });
-  }, [computers, seenChangesByPc]);
-  const unseenChangedNames = useMemo(() => (
-    [...new Set(unseenChangedPcs.map((pc) => String(pc?.hostname || '').trim() || 'Неизвестный ПК'))]
-  ), [unseenChangedPcs]);
+    }).sort((a, b) => b.last_change_at - a.last_change_at);
+  }, [computers, hasUnseenChanges]);
   const selectedRuntime = useMemo(() => resolveRuntimeMetrics(selected), [selected]);
+  const reboot = rebootStatus(selected?.ops_health, selectedRuntime.uptimeSeconds);
   const selectedStorageStats = useMemo(() => getStorageHealthStats(selected), [selected]);
   const selectedOutlook = useMemo(() => resolveOutlookMeta(selected), [selected]);
-  const selectedDriveUsage = useMemo(() => resolveCardDriveUsage(selected), [selected]);
   const selectedOutlookUsage = useMemo(() => resolveOutlookArchiveUsage(selectedOutlook), [selectedOutlook]);
   const selectedOutlookFiles = useMemo(() => resolveOutlookFiles(selectedOutlook), [selectedOutlook]);
   const selectedUserProfileSizes = useMemo(() => resolveUserProfileSizes(selected), [selected]);
   const selectedNetworkDevices = useMemo(() => resolveNetworkDevices(selected), [selected]);
   const toggleLocationGroup = useCallback((branchName, locationName) => {
     const key = `${branchName}__${locationName}`;
-    setExpandedLocations((prev) => ({ ...(prev || {}), [key]: !Boolean(prev?.[key]) }));
+    setExpandedLocations((prev) => ({ ...(prev || {}), [key]: prev?.[key] === false }));
   }, []);
   const toggleUserProfileFolders = useCallback((profileKey) => {
     setExpandedUserProfiles((prev) => ({ ...(prev || {}), [profileKey]: !Boolean(prev?.[profileKey]) }));
   }, []);
 
+  const selectedLogicalDiskRows = objectRows(selected?.logical_disks);
+  const selectedStorageRows = objectRows(selected?.storage);
+  const selectedMonitorRows = objectRows(selected?.monitors);
+  const outlookActiveMeasured = selectedOutlook.activeStores.some((row) => number(row?.size_bytes) !== null)
+    || (!selectedOutlook.activeStores.length && number(selectedOutlook.activeCandidate?.size_bytes) !== null)
+    || number(selected?.outlook_active_size_bytes) !== null;
+  const outlookCollected = Boolean(
+    (selected?.outlook && typeof selected.outlook === 'object' && Object.keys(selected.outlook).length > 0)
+    || selected?.outlook_status
+    || number(selected?.outlook_total_size_bytes) !== null
+    || number(selected?.outlook_active_size_bytes) !== null
+    || number(selected?.outlook_archives_count) !== null
+    || number(selected?.outlook_active_stores_count) !== null,
+  );
+  const systemDriveFreeGb = number(selected?.ops_health?.system_drive_free_gb);
+  const hasSystemDetails = Boolean(selected && (
+    ['inventory_model_name', 'inventory_inv_no', 'cpu_model', 'ram_gb', 'system_serial'].some((field) => selected[field] !== null && selected[field] !== undefined && selected[field] !== '')
+    || selectedRuntime.cpu !== null || selectedRuntime.ram !== null || selectedRuntime.uptimeSeconds !== null || selectedRuntime.lastRebootAt
+    || systemDriveFreeGb !== null
+    || (selected.ops_health && typeof selected.ops_health === 'object' && Object.keys(selected.ops_health).length > 0)
+  ));
+  const overviewIndicators = selected ? [
+    selected.has_hardware_changes && hasUnseenChanges(selected) ? { key: 'changes', color: 'warning', label: 'Есть изменения' } : null,
+    selected.is_hidden || selected.hidden_at ? { key: 'archive', color: 'warning', label: 'В архиве', outlined: true } : null,
+    selected.ops_health?.low_disk ? { key: 'low-disk', color: 'error', label: 'Мало места' } : null,
+    selectedStorageStats.problemCount > 0 ? { key: 'smart', color: 'warning', label: `SMART: проблем ${selectedStorageStats.problemCount}` } : null,
+    selected.ops_health?.legacy_itinvent_present ? { key: 'legacy', color: 'warning', label: 'Legacy IT-Invent', outlined: true } : null,
+    ['warning', 'critical'].includes(selectedOutlook.status) ? { key: 'outlook', color: outlookStatusColor(selectedOutlook.status), label: `Outlook: ${outlookStatusLabel(selectedOutlook.status)}` } : null,
+  ].filter(Boolean) : [];
+
+  const networkDevicesBlock = (
+    <>
+    {selectedNetworkDevices.length > 0 ? (
+        <Box sx={{ mx: -2, minWidth: 0 }}>
+          <DiagnosticSection
+            title="Сетевые устройства"
+            icon={<LanOutlinedIcon fontSize="small" />}
+            note={selectedNetworkDevices.length > 0 ? String(selectedNetworkDevices.length) : 'нет данных'}
+          >
+            {selectedNetworkDevices.length > 0 ? (
+              <Box sx={{ borderTop: 1, borderColor: 'divider' }}>
+                {selectedNetworkDevices.map((device, idx) => {
+                  const status = networkDeviceStatusMeta(device);
+                  const details = networkDeviceDetails(device);
+                  return (
+                    <Box
+                      key={`${device.name || device.description || 'network-device'}-${device.interface_index || idx}`}
+                      sx={{ py: 0.9, borderBottom: idx === selectedNetworkDevices.length - 1 ? 0 : 1, borderColor: 'divider', minWidth: 0 }}
+                    >
+                      <Stack direction="row" spacing={0.8} justifyContent="space-between" alignItems="flex-start" useFlexGap flexWrap="wrap">
+                        <Box sx={{ minWidth: 0, flex: 1 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
+                            {device.name || device.description || 'Без названия'}
+                          </Typography>
+                          {device.description && device.description !== device.name ? (
+                            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', overflowWrap: 'anywhere' }}>
+                              {device.description}
+                            </Typography>
+                          ) : null}
+                        </Box>
+                        <Stack direction="row" spacing={0.5} flexWrap="wrap" justifyContent="flex-end" useFlexGap>
+                          <Chip size="small" variant="outlined" label={NETWORK_DEVICE_TYPE_LABELS[device.device_type] || NETWORK_DEVICE_TYPE_LABELS.other} />
+                          <Chip size="small" color={status.color} label={status.label} />
+                        </Stack>
+                      </Stack>
+                      {details ? (
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.35, overflowWrap: 'anywhere' }}>
+                          {details}
+                        </Typography>
+                      ) : null}
+                    </Box>
+                  );
+                })}
+              </Box>
+            ) : (
+              <Typography variant="body2" color="text.secondary">Сетевые устройства не обнаружены.</Typography>
+            )}
+          </DiagnosticSection>
+        </Box>
+        ) : null}
+    </>
+  );
+
+  const ramCapacity = number(selected?.ram_gb);
+  const desktop = selected?.desktop_observation;
+
+  const overviewBody = selected ? (
+    <>
+      <DetailCard
+        title="Система и ресурсы"
+        icon={<MemoryOutlinedIcon color="inherit" fontSize="small" />}
+        aside={<DrawerSectionButton section="system" size="small">Все характеристики</DrawerSectionButton>}
+      >
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0,1fr)', sm: 'repeat(3,minmax(0,1fr))' }, gap: 2 }}>
+          <ResourceMeter label="Процессор" accessibleName="Загрузка процессора" value={selected.cpu_load_percent ?? selected.health?.cpu_load_percent} detail={selected.cpu_model} />
+          <ResourceMeter
+            label="Память"
+            accessibleName="Занято памяти"
+            value={selected.ram_used_percent ?? selected.health?.ram_used_percent}
+            detail={ramCapacity ? `Установлено ${formatNumber(ramCapacity)} ГБ` : null}
+          />
+          <ResourceMeter
+            label="Системный диск"
+            accessibleName="Занято на системном диске"
+            disk
+            value={selected.ops_health?.system_drive_percent}
+            detail={systemDriveFreeGb !== null ? `Свободно ${formatNumber(systemDriveFreeGb, { maximumFractionDigits: 1 })} ГБ` : null}
+          />
+        </Box>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 2, rowGap: 0.5, pt: 1.25, borderTop: 1, borderColor: 'divider' }}>
+          <Typography variant="body2">{selected.os_info?.caption || selected.os_info?.release || selected.os_name || 'Версия Windows неизвестна'}</Typography>
+          {selectedRuntime.uptimeSeconds !== null && (
+            <Typography variant="body2" color="text.secondary">Время работы: {formatAge(selectedRuntime.uptimeSeconds)}</Typography>
+          )}
+        </Box>
+      </DetailCard>
+      <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: 'minmax(0,1fr)', md: 'repeat(2,minmax(0,1fr))' }, minWidth: 0 }}>
+        <DetailCard title="Агент и отчёты" icon={<SystemUpdateAltOutlinedIcon color="inherit" fontSize="small" />}>
+          <PropertyList>
+            <Property label="Агент">{selected.agent_runtime?.agent_version || selected.agent_version || 'Нет данных'}</Property>
+            <Property label="Desktop">
+              {desktop?.version || (desktop?.state === 'absent' ? 'Не установлен' : 'Нет данных')}
+              {desktop?.version && (
+                <Typography component="span" variant="caption" color="text.secondary" display="block">
+                  {desktop.state === 'unknown' ? 'Требует проверки' : 'Последние данные'}{desktop.checked_at ? `: ${formatTs(desktop.checked_at)}` : ''}
+                  {{ agent: ' · агент', inventory: ' · инвентарь' }[desktop.source] || ''}
+                </Typography>
+              )}
+            </Property>
+            <Property label="Полный отчёт">{selected.last_full_snapshot_at ? formatTs(selected.last_full_snapshot_at) : 'Нет данных'}</Property>
+          </PropertyList>
+          {Array.isArray(selected.diagnostics?.issues) && selected.diagnostics.issues.length > 0 ? (
+            <Stack spacing={0.3}>
+              {selected.diagnostics.issues.slice(0, 3).map((issue, idx) => (
+                <Typography key={`${issue.code || idx}`} variant="caption" color="warning.main" sx={{ fontWeight: 600 }}>
+                  {issue.title || issue.code}
+                </Typography>
+              ))}
+            </Stack>
+          ) : null}
+          <Box>
+            <DrawerSectionButton section="agent" size="small" variant="outlined">Управление и обновления</DrawerSectionButton>
+          </Box>
+        </DetailCard>
+        <DetailCard title="Пользователь и сеть" icon={<LanOutlinedIcon color="inherit" fontSize="small" />}>
+          <PropertyList>
+            <Property label="Логин">{selected.user_login || selected.current_user}</Property>
+            <Property label="MAC">{selected.mac_address}</Property>
+            <Property label="Филиал">{selected.branch_name}</Property>
+            <Property label="Размещение">{selected.location_name || selected.network_link?.site_name}</Property>
+            <Property label="База">{selected.database_name || selected.database_id}</Property>
+            <Property label="Последняя связь">{number(selected.age_seconds) !== null ? `${formatAge(selected.age_seconds)} назад` : undefined}</Property>
+          </PropertyList>
+        </DetailCard>
+      </Box>
+
+      {overviewIndicators.length > 0 ? (
+        <Stack direction="row" spacing={0.7} useFlexGap flexWrap="wrap">
+          {overviewIndicators.map((item) => (
+            <Chip key={item.key} size="small" color={item.color} variant={item.outlined ? 'outlined' : 'filled'} label={item.label} />
+          ))}
+        </Stack>
+      ) : null}
+      {reboot ? <Alert severity={reboot.color} role="status" sx={{ overflowWrap: 'anywhere' }}>{reboot.text}</Alert> : null}
+      {profilesPending ? (
+        <Box>
+          <DrawerSectionButton section="files" size="small" variant="outlined" sx={{ minHeight: 36 }}>
+            {profileRefreshExpired ? 'Размеры профилей не обновлены' : 'Обновляются размеры профилей'}
+          </DrawerSectionButton>
+        </Box>
+      ) : null}
+
+    </>
+  ) : null;
+
+  const agentBody = selected ? (
+    <>
+      {open && !detailLoading && !detailError && !hiddenOnly && !selected.is_hidden && !selected.hidden_at && selected.hostname && selected.mac_address && hasPermission('scan.read') ? (
+        <ComputerUpdates
+          key={`${scope}:${selected.mac_address}:${selected.hostname}`}
+          pc={selected}
+          canQueue={hasPermission('scan.tasks')}
+          autoOpen
+          onCheckVersion={canManageComputers && selected.agent_runtime?.inventory_refresh_supported === true ? () => diagnosticsRef.current?.request() : null}
+          checkPending={Boolean(waitId)}
+          reportComplete={refreshComplete}
+        />
+      ) : null}
+      {open && !detailLoading && typeof selected.mac_address === 'string'
+        && /^[0-9a-f]{12}$/i.test(selected.mac_address.replace(/[:-]/g, '')) ? (
+        <ComputerDiagnostics
+          key={`${scope}:${selected.mac_address}`}
+          ref={diagnosticsRef}
+          pc={selected}
+          scope={scope}
+          canManage={canManageComputers}
+          admin={user?.role === 'admin'}
+          canTask={hasPermission('tasks.create') || hasPermission('tasks.write')}
+          canPurchase={hasPermission('warehouse_1c.it_requests.read')}
+          onRefresh={acceptRefresh}
+          waiting={Boolean(waitId)}
+          refreshDeadline={waitId ? requested.deadline : null}
+          refreshExpired={refreshExpired}
+          refreshComplete={refreshComplete}
+          refreshRequest={waitId || refreshComplete ? requested : null}
+        />
+      ) : null}
+    </>
+  ) : null;
+
+  const hasRecentChanges = Array.isArray(selected?.recent_changes) && selected.recent_changes.length > 0;
+  const historyCard = selected ? (
+    <DetailCard title="Изменения" icon={<HistoryOutlinedIcon sx={{ color: 'text.secondary' }} fontSize="small" />}>
+      {hasRecentChanges ? (
+        <Box sx={{ borderTop: 1, borderColor: 'divider' }}>
+          {selected.recent_changes.map((event, idx) => (
+            <Box key={event.event_id || idx} sx={{ py: 0.9, borderBottom: idx === selected.recent_changes.length - 1 ? 0 : 1, borderColor: 'divider' }}>
+              <Typography variant="caption" sx={{ display: 'block', fontWeight: 700, mb: 0.35 }}>
+                {formatTs(event.detected_at)}
+              </Typography>
+              <Stack spacing={0.3}>
+                {summarizeChangeEvent(event).map((line, lineIdx) => (
+                  <Typography key={`${event.event_id || idx}-${lineIdx}`} variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                    {line}
+                  </Typography>
+                ))}
+              </Stack>
+            </Box>
+          ))}
+        </Box>
+      ) : (
+        <Typography variant="body2" color="text.secondary">Подробных изменений за период нет.</Typography>
+      )}
+    </DetailCard>
+  ) : null;
+
+  const hasRuntimeInfo = Boolean(selectedRuntime.lastRebootAt || selectedRuntime.uptimeSeconds !== null
+    || selectedRuntime.cpu !== null || selectedRuntime.ram !== null || systemDriveFreeGb !== null || reboot
+    || selected?.ops_health?.pending_reboot === false || selected?.ops_health?.last_reboot_reminder_at || selected?.ops_health?.agent_task_name);
+
+  const systemBody = selected ? (
+    <>
+      {hasRecentChanges ? historyCard : null}
+      <DetailCard title="Система" icon={<MemoryOutlinedIcon sx={{ color: 'text.secondary' }} fontSize="small" />} aside={<HardwareCopyButton key={selected.mac_address} pc={selected} />}>
+        {hasSystemDetails && (
+        <Stack spacing={1.2} sx={{ minWidth: 0 }}>
+          <PropertyList>
+            <Property label="Модель ITinvent">{selected.inventory_model_name}</Property>
+            {selected.network_link?.device_code ? (
+              <Property label="Подключение">{[selected.network_link.device_code, selected.network_link.port_name, selected.network_link.socket_code].filter(Boolean).join(' / ')}</Property>
+            ) : null}
+            <Property label="Инвентарный №">{selected.inventory_inv_no}</Property>
+            <Property label="CPU">{selected.cpu_model}</Property>
+            <Property label="RAM">{selected.ram_gb ? `${selected.ram_gb} ГБ` : undefined}</Property>
+            <Property label="S/N BIOS">{selected.system_serial}</Property>
+          </PropertyList>
+          {hasRuntimeInfo && (
+            <Typography component="h4" variant="subtitle2" fontWeight={700} sx={{ pt: 1.5, borderTop: 1, borderColor: 'divider' }}>Состояние системы</Typography>
+          )}
+          <PropertyList>
+            <Property label="Последняя перезагрузка">{selectedRuntime.lastRebootAt ? formatTs(selectedRuntime.lastRebootAt) : undefined}</Property>
+            <Property label="Время работы">{selectedRuntime.uptimeSeconds !== null ? formatAge(selectedRuntime.uptimeSeconds) : undefined}</Property>
+            <Property label="Загрузка CPU">{selectedRuntime.cpu !== null ? formatPercent(selectedRuntime.cpu) : undefined}</Property>
+            <Property label="Загрузка RAM">{selectedRuntime.ram !== null ? formatPercent(selectedRuntime.ram) : undefined}</Property>
+            <Property label="Свободно на диске">{systemDriveFreeGb !== null ? `${formatNumber(systemDriveFreeGb, { maximumFractionDigits: 1 })} ГБ` : undefined}</Property>
+            <Property label="Перезагрузка">{reboot ? reboot.text : selected.ops_health?.pending_reboot === false ? 'не требуется' : undefined}</Property>
+            <Property label="Напоминание">{selected.ops_health?.last_reboot_reminder_at ? formatTs(selected.ops_health.last_reboot_reminder_at) : undefined}</Property>
+            <Property label="Задача агента">{selected.ops_health?.agent_task_name}</Property>
+          </PropertyList>
+          {selected.inventory_inv_no ? (
+            <Box>
+              <Button
+                component={RouterLink}
+                to={`/database?inv_no=${encodeURIComponent(selected.inventory_inv_no)}${selected.database_id ? `&db_id=${encodeURIComponent(selected.database_id)}` : ''}`}
+                size="small"
+                sx={{ minHeight: 36 }}
+              >
+                Открыть карточку в базе
+              </Button>
+            </Box>
+          ) : null}
+          {(selected.ops_health?.low_disk || selected.ops_health?.legacy_itinvent_present) ? (
+            <Stack direction="row" spacing={0.7} useFlexGap flexWrap="wrap">
+              {selected.ops_health?.low_disk ? <Chip size="small" color="error" label="Мало места" /> : null}
+              {selected.ops_health?.legacy_itinvent_present ? <Chip size="small" color="warning" variant="outlined" label="Legacy IT-Invent" /> : null}
+            </Stack>
+          ) : null}
+        </Stack>
+        )}
+        <WindowsStability pc={selected} />
+        <HardwareSection
+          passport={selected.hardware_passport}
+          inline
+          fallback={!hasSystemDetails ? <Typography variant="body2" color="text.secondary">Данные о системе ещё не собраны.</Typography> : null}
+        />
+      </DetailCard>
+
+      {networkDevicesBlock}
+
+      <DetailCard title="Диски" icon={<StorageIcon sx={{ color: 'text.secondary' }} fontSize="small" />}>
+        <Stack spacing={1.4} sx={{ minWidth: 0 }}>
+          <Box>
+            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>Логические диски</Typography>
+            {selectedLogicalDiskRows.length > 0 ? (
+              <Box sx={{ mt: 0.6, borderTop: 1, borderColor: 'divider' }}>
+                {selectedLogicalDiskRows.map((disk, i) => {
+                  const usage = resolveLogicalDiskUsage(disk);
+                  if (!usage) return null;
+                  return (
+                    <Box key={`${usage.mountpoint}_${i}`} sx={{ py: 0.9, borderBottom: i === selectedLogicalDiskRows.length - 1 ? 0 : 1, borderColor: 'divider' }}>
+                      <ResourceMeter
+                        disk
+                        label={[usage.mountpoint, usage.fstype !== '-' && usage.fstype].filter(Boolean).join(' · ')}
+                        accessibleName={`Занято на диске ${usage.mountpoint}`}
+                        value={usage.usedPercent}
+                        detail={[
+                          usage.usedGb !== null && usage.totalGb !== null && `Занято ${formatNumber(usage.usedGb, { maximumFractionDigits: 1 })} / ${formatNumber(usage.totalGb, { maximumFractionDigits: 1 })} ГБ`,
+                          usage.freeGb !== null && `Свободно ${formatNumber(usage.freeGb, { maximumFractionDigits: 1 })} ГБ`,
+                        ].filter(Boolean).join(' · ')}
+                      />
+                    </Box>
+                  );
+                })}
+              </Box>
+            ) : (
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.6 }}>Логические диски не обнаружены.</Typography>
+            )}
+          </Box>
+
+          <Box>
+            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>Физические диски (SMART)</Typography>
+            {selectedStorageRows.length > 0 ? (
+              <>
+                <Box sx={{ mt: 0.6, borderTop: 1, borderColor: 'divider' }}>
+                  {selectedStorageRows.map((disk, i) => {
+                    const healthStatus = String(disk?.health_status || 'Неизвестно');
+                    const facts = diskFacts(disk);
+                    const diskTitle = resolveDiskTitle(disk);
+                    const sizeLabel = resolveDiskSizeLabel(disk);
+                    return (
+                      <Box key={`${disk.serial_number || disk.display_name || disk.model || 'disk'}-${i}`} sx={{ py: 0.9, borderBottom: i === selectedStorageRows.length - 1 ? 0 : 1, borderColor: 'divider', minWidth: 0 }}>
+                        <Stack direction="row" spacing={0.8} justifyContent="space-between" alignItems="flex-start" useFlexGap flexWrap="wrap" sx={{ mb: 0.35 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700, minWidth: 0, flex: 1, overflowWrap: 'anywhere' }}>{diskTitle}</Typography>
+                          <Chip size="small" color={smartHealthColor(healthStatus)} label={healthStatus} />
+                        </Stack>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', overflowWrap: 'anywhere' }}>
+                          S/N: {disk.serial_number || '-'}
+                          {disk.media_type ? ` · Тип: ${disk.media_type}` : ''}
+                          {disk.bus_type ? ` · Интерфейс: ${disk.bus_type}` : ''}
+                          {sizeLabel ? ` · Размер: ${sizeLabel}` : ''}
+                        </Typography>
+                        {facts.map((line) => (
+                          <Typography key={line} variant="body2" sx={{ mt: 0.5, overflowWrap: 'anywhere', fontVariantNumeric: 'tabular-nums' }}>{line}</Typography>
+                        ))}
+                        {hasUncorrectedErrors(disk) && (
+                          <Alert severity="warning" sx={{ mt: 1, py: 0, overflowWrap: 'anywhere' }}>
+                            Есть неисправленные ошибки. Сравните счётчики со следующим отчётом.
+                          </Alert>
+                        )}
+                        <SmartHistory disk={disk} />
+                      </Box>
+                    );
+                  })}
+                </Box>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.7 }}>
+                  Дисков: {selectedStorageStats.total}
+                  {selectedStorageStats.problemCount > 0 ? ` · Проблемных: ${selectedStorageStats.problemCount} (по статусу Windows)` : ''}
+                </Typography>
+              </>
+            ) : (
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.6 }}>
+                SMART/физические диски не обнаружены.
+              </Typography>
+            )}
+          </Box>
+        </Stack>
+      </DetailCard>
+
+      <DetailCard title="Мониторы" icon={<MonitorOutlinedIcon sx={{ color: 'text.secondary' }} fontSize="small" />}>
+        {selectedMonitorRows.length > 0 ? (
+          <Box sx={{ borderTop: 1, borderColor: 'divider' }}>
+            {selectedMonitorRows.map((mon, i) => {
+              const { title, preferred } = monitorDescription(mon);
+              return (
+                <Box key={`${mon.serial_number || mon.product_code || 'monitor'}-${i}`} sx={{ py: 1, borderBottom: i === selectedMonitorRows.length - 1 ? 0 : 1, borderColor: 'divider', minWidth: 0 }}>
+                  <Typography variant="body2" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
+                    {title}
+                  </Typography>
+                  {preferred && <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{preferred}</Typography>}
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', overflowWrap: 'anywhere' }}>
+                    S/N: {mon.serial_number || '-'} {mon.serial_source ? `(${mon.serial_source})` : ''}
+                  </Typography>
+                  {mon.inventory_inv_no ? (
+                    <>
+                      <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, overflowWrap: 'anywhere' }}>
+                        {`Инв. №: ${mon.inventory_inv_no}${mon.inventory_model_name ? ` · ${mon.inventory_model_name}` : ''}`}
+                      </Typography>
+                      <Button
+                        component={RouterLink}
+                        to={`/database?inv_no=${encodeURIComponent(mon.inventory_inv_no)}${(mon.inventory_db_id || selected.database_id) ? `&db_id=${encodeURIComponent(mon.inventory_db_id || selected.database_id)}` : ''}`}
+                        size="small"
+                        sx={{ mt: 0.2, minHeight: 36, px: 0.5 }}
+                      >
+                        Открыть в базе
+                      </Button>
+                    </>
+                  ) : null}
+                </Box>
+              );
+            })}
+          </Box>
+        ) : (
+          <Typography variant="body2" color="text.secondary">Мониторы не обнаружены.</Typography>
+        )}
+      </DetailCard>
+
+      <ComputerUsbList usb={selected.usb_devices} />
+
+      {hasRecentChanges ? null : historyCard}
+    </>
+  ) : null;
+
+  const filesBody = selected ? (
+    <>
+      <DetailCard title="Профили пользователей" icon={<FolderOpenOutlinedIcon sx={{ color: 'text.secondary' }} fontSize="small" />}>
+        <Stack spacing={1} sx={{ minWidth: 0 }}>
+          {profilesPending && (
+            <Typography role="status" data-testid="profile-status" variant="body2" color="text.secondary">
+              {profileRefreshExpired
+                ? 'Свежие размеры не получены. Откройте карточку позже.'
+                : selectedUserProfileSizes.collectedAt ? 'Идёт пересчёт. Показаны предыдущие размеры профилей.' : 'Агент подсчитывает размеры профилей.'}
+            </Typography>
+          )}
+          {(selectedUserProfileSizes.collectedAt || selectedUserProfileSizes.profiles.length > 0) && (
+            <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap" useFlexGap>
+              <Chip size="small" label={`Всего: ${formatBytesCompact(selectedUserProfileSizes.totalSizeBytes)}`} />
+              <Chip size="small" variant="outlined" label={`Профилей: ${selectedUserProfileSizes.profilesCount}`} />
+              {selectedUserProfileSizes.partial && (
+                <Tooltip title={USER_PROFILE_PARTIAL_HINT}>
+                  <Chip size="small" color="warning" label="Расчет не полный" />
+                </Tooltip>
+              )}
+              <Typography variant="caption" color="text.secondary">
+                Обновлено: {selectedUserProfileSizes.collectedAt ? formatTs(selectedUserProfileSizes.collectedAt) : '-'}
+              </Typography>
+              {Number.isFinite(selectedUserProfileSizes.durationMs) && selectedUserProfileSizes.durationMs > 0 && (
+                <Typography variant="caption" color="text.secondary">
+                  Время подсчёта: {(selectedUserProfileSizes.durationMs / 1000).toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} с
+                </Typography>
+              )}
+              <FormControlLabel
+                control={(
+                  <Switch
+                    size="small"
+                    checked={hideSystemUserProfileFolders}
+                    onChange={(event) => setHideSystemUserProfileFolders(event.target.checked)}
+                  />
+                )}
+                label={(
+                  <Tooltip describeChild title="Скрывает AppData, dot-папки и служебные каталоги профиля только в интерфейсе">
+                    <Typography variant="caption" component="span">Скрыть системные</Typography>
+                  </Tooltip>
+                )}
+                sx={{ ml: 0, mr: 0 }}
+              />
+            </Stack>
+          )}
+          {profilesPending && !selectedUserProfileSizes.collectedAt ? null
+            : selectedUserProfileSizes.profiles.length > 0 ? (
+            <Box sx={{ borderTop: 1, borderColor: 'divider' }}>
+              {selectedUserProfileSizes.profiles.slice(0, 8).map((profile, idx) => {
+                const profileKey = getUserProfileKey(profile, idx);
+                const foldersExpanded = Boolean(expandedUserProfiles[profileKey]);
+                const visibleFolders = getUserProfileFolders(profile, hideSystemUserProfileFolders);
+                const folderSummary = formatUserProfileFolderSummary(profile, hideSystemUserProfileFolders);
+                const allFolderCount = profile.topLevelFolders.length;
+                const folderCount = visibleFolders.length;
+                const hiddenSystemFolderCount = Math.max(0, allFolderCount - folderCount);
+                const folderButtonCount = hiddenSystemFolderCount > 0 ? `${folderCount} из ${allFolderCount}` : String(allFolderCount);
+                return (
+                  <Box key={profileKey} sx={{ py: 1, borderBottom: idx === Math.min(selectedUserProfileSizes.profiles.length, 8) - 1 ? 0 : 1, borderColor: 'divider', minWidth: 0 }}>
+                    <Stack spacing={0.7}>
+                      <Stack direction="row" spacing={0.9} justifyContent="space-between" alignItems="flex-start" useFlexGap flexWrap="wrap">
+                        <Box sx={{ minWidth: 0, flex: 1 }}>
+                          <Tooltip title={profile.profilePath || '-'}>
+                            <Typography variant="body2" sx={{ display: 'block', fontWeight: 700, overflowWrap: 'anywhere' }}>
+                              {profile.userName || profile.profilePath || '-'}
+                            </Typography>
+                          </Tooltip>
+                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.1 }}>
+                            {profile.filesCount} файлов · {profile.dirsCount} папок{profile.errorsCount > 0 ? ` · ошибок: ${profile.errorsCount}` : ''}
+                          </Typography>
+                          {!!folderSummary && (
+                            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.1, overflowWrap: 'anywhere' }}>
+                              {folderSummary}
+                            </Typography>
+                          )}
+                        </Box>
+                        <Stack alignItems="flex-end" spacing={0.3} sx={{ flexShrink: 0 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700 }}>{formatBytesCompact(profile.totalSizeBytes)}</Typography>
+                          {profile.partial && (
+                            <Tooltip title={USER_PROFILE_PARTIAL_HINT}>
+                              <Chip size="small" color="warning" label="Частично" sx={{ height: 22 }} />
+                            </Tooltip>
+                          )}
+                        </Stack>
+                      </Stack>
+
+                      {allFolderCount > 0 && (
+                        <Box>
+                          <Button
+                            type="button"
+                            size="small"
+                            variant="text"
+                            onClick={() => toggleUserProfileFolders(profileKey)}
+                            endIcon={foldersExpanded ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
+                            aria-expanded={foldersExpanded}
+                            aria-controls={`profile-folders-${idx}`}
+                            sx={{ px: 0.2, py: 0.4, minHeight: { xs: 44, sm: 36 }, fontSize: '0.78rem' }}
+                          >
+                            {foldersExpanded ? 'Скрыть папки' : `${hideSystemUserProfileFolders ? 'Показать папки' : 'Показать все папки'} (${folderButtonCount})`}
+                          </Button>
+                          <Collapse in={foldersExpanded} timeout="auto" unmountOnExit>
+                            <Box id={`profile-folders-${idx}`} sx={{ mt: 0.5, borderTop: 1, borderColor: 'divider' }}>
+                              {hiddenSystemFolderCount > 0 && (
+                                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', py: 0.7 }}>
+                                  Скрыто системных: {hiddenSystemFolderCount}
+                                </Typography>
+                              )}
+                              {folderCount === 0 ? (
+                                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', py: 0.7 }}>
+                                  Все папки скрыты фильтром.
+                                </Typography>
+                              ) : visibleFolders.map((folder, folderIdx) => {
+                                const share = getUserProfileFolderShare(folder, profile);
+                                return (
+                                  <Box
+                                    key={`${folder.path || folder.name || folderIdx}`}
+                                    sx={{
+                                      py: 0.75,
+                                      borderBottom: folderIdx === visibleFolders.length - 1 ? 0 : 1,
+                                      borderColor: 'divider',
+                                    }}
+                                  >
+                                    <Stack direction="row" spacing={0.9} justifyContent="space-between" alignItems="flex-start" useFlexGap flexWrap="wrap">
+                                      <Box sx={{ minWidth: 0, flex: 1 }}>
+                                        <Tooltip title={folder.path || folder.name || '-'}>
+                                          <Typography variant="caption" sx={{ display: 'block', fontWeight: 700, overflowWrap: 'anywhere' }}>
+                                            {formatUserProfileFolderName(folder.name)}
+                                          </Typography>
+                                        </Tooltip>
+                                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                                          {folder.filesCount || 0} файлов · {folder.dirsCount || 0} папок{folder.errorsCount > 0 ? ` · ошибок: ${folder.errorsCount}` : ''}
+                                        </Typography>
+                                      </Box>
+                                      <Stack alignItems="flex-end" spacing={0.3} sx={{ flexShrink: 0, minWidth: 86 }}>
+                                        <Typography variant="caption" sx={{ fontWeight: 700 }}>{formatBytesCompact(folder.sizeBytes)}</Typography>
+                                        {folder.partial && (
+                                          <Tooltip title={USER_PROFILE_PARTIAL_HINT}>
+                                            <Chip size="small" color="warning" label="Частично" sx={{ height: 20 }} />
+                                          </Tooltip>
+                                        )}
+                                      </Stack>
+                                    </Stack>
+                                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.7, mt: 0.45 }}>
+                                      <LinearProgress
+                                        aria-label={`Доля папки ${formatUserProfileFolderName(folder.name)} в профиле`}
+                                        variant="determinate"
+                                        value={share}
+                                        sx={{ flex: 1, height: 5, borderRadius: 4 }}
+                                      />
+                                      <Typography variant="caption" color="text.secondary" sx={{ minWidth: 34, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                                        {share}%
+                                      </Typography>
+                                    </Box>
+                                  </Box>
+                                );
+                              })}
+                            </Box>
+                          </Collapse>
+                        </Box>
+                      )}
+                    </Stack>
+                  </Box>
+                );
+              })}
+            </Box>
+          ) : (
+            <Typography variant="body2" color="text.secondary">Размеры профилей еще не собраны.</Typography>
+          )}
+        </Stack>
+      </DetailCard>
+
+      <DetailCard title="Outlook" icon={<MailOutlineIcon sx={{ color: 'text.secondary' }} fontSize="small" />}>
+        <Stack spacing={1} sx={{ minWidth: 0 }}>
+          {!outlookCollected ? (
+            <Typography variant="body2" color="text.secondary">Данные Outlook ещё не собраны.</Typography>
+          ) : (
+          <>
+          <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap" useFlexGap>
+            <Chip size="small" color={outlookStatusColor(selectedOutlook.status)} label={outlookStatusLabel(selectedOutlook.status)} />
+            <Typography variant="caption" color="text.secondary">
+              Всего: {formatBytesCompact(selectedOutlook.totalSizeBytes)} · Активных: {selectedOutlook.activeStoresCount || selectedOutlook.activeStores.length} · Архивов: {selectedOutlook.archivesCount}
+            </Typography>
+          </Stack>
+          <Box>
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: outlookActiveMeasured ? 0.25 : 0 }}>
+              {outlookActiveMeasured
+                ? `Макс. активный файл Outlook: ${selectedOutlookUsage.usedGb.toFixed(1)} / ${selectedOutlookUsage.limitGb.toFixed(0)} ГБ`
+                : 'Макс. активный файл Outlook: размер неизвестен'}
+            </Typography>
+            {outlookActiveMeasured ? (
+              <LinearProgress
+                aria-label="Заполнение лимита активного файла Outlook"
+                variant="determinate"
+                value={selectedOutlookUsage.percent}
+                color={selectedOutlookUsage.percent >= 100 ? 'error' : (selectedOutlookUsage.percent >= 85 ? 'warning' : 'success')}
+                sx={{ height: 5, borderRadius: 3 }}
+              />
+            ) : null}
+          </Box>
+          {selectedOutlookFiles.length > 0 ? (
+            <Box sx={{ borderTop: 1, borderColor: 'divider' }}>
+              {selectedOutlookFiles.map((file, idx) => (
+                <Box
+                  key={`${file.kind}_${file.path || idx}`}
+                  sx={{ py: 0.9, borderBottom: idx === selectedOutlookFiles.length - 1 ? 0 : 1, borderColor: 'divider', minWidth: 0 }}
+                >
+                  <Stack direction="row" spacing={0.9} justifyContent="space-between" alignItems="flex-start" useFlexGap flexWrap="wrap">
+                    <Box sx={{ minWidth: 0, flex: 1 }}>
+                      <Tooltip title={file.path || '-'}>
+                        <Typography variant="body2" sx={{ display: 'block', fontWeight: 600, overflowWrap: 'anywhere' }}>
+                          {file.path || '-'}
+                        </Typography>
+                      </Tooltip>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.1 }}>
+                        {file.lastModifiedAt ? `Обновлено: ${formatTs(file.lastModifiedAt)}` : 'Дата изменения: -'}
+                      </Typography>
+                    </Box>
+                    <Stack alignItems="flex-end" spacing={0.3} sx={{ flexShrink: 0 }}>
+                      <Chip
+                        size="small"
+                        label={file.kind === 'active' ? 'Активный' : 'Архив'}
+                        color={file.kind === 'active' ? 'primary' : 'default'}
+                        sx={{ height: 22 }}
+                      />
+                      <Typography variant="caption" color="text.secondary">
+                        {formatBytesCompact(file.sizeBytes)}
+                      </Typography>
+                    </Stack>
+                  </Stack>
+                </Box>
+              ))}
+            </Box>
+          ) : (
+            <Typography variant="body2" color="text.secondary">Файлы Outlook не обнаружены.</Typography>
+          )}
+          </>
+          )}
+        </Stack>
+      </DetailCard>
+    </>
+  ) : null;
+
+
+  const updateTargetsReady = Boolean(updateCatalog?.desktop?.version || updateCatalog?.agent?.version);
+  const activeFilterCount = [
+    debouncedQuery,
+    status !== 'all' ? status : '',
+    outlookStatus !== 'all' ? outlookStatus : '',
+    branch !== 'all' ? branch : '',
+    changedOnly ? 'changed' : '',
+    hiddenOnly ? 'hidden' : '',
+    quick,
+    room,
+  ].filter(Boolean).length;
+
+  const handleResetFilters = useCallback(() => {
+    setQ('');
+    setDebouncedQuery('');
+    setStatus('all');
+    setOutlookStatus('all');
+    setBranch('all');
+    setChangedOnly(false);
+    setHiddenOnly(false);
+    setQuick('');
+    setRoom('');
+    setSearchFields(FAST_SEARCH_PRESET_FIELDS);
+  }, []);
+
+  const activeChipsNode = (
+    <Stack direction="row" spacing={0.6} useFlexGap flexWrap="wrap" aria-label="Активные фильтры" sx={{ minWidth: 0, maxWidth: '100%' }}>
+      {debouncedQuery ? <Chip size="small" label={`Поиск: ${debouncedQuery}`} onDelete={() => { setQ(''); setDebouncedQuery(''); }} /> : null}
+      {quick ? <Chip size="small" color="primary" label={QUICK_LABELS[quick]} onDelete={() => setQuick('')} /> : null}
+      {room ? <Chip size="small" label={`Кабинет: ${room}`} onDelete={() => setRoom('')} /> : null}
+      {branch !== 'all' ? <Chip size="small" label={`Филиал: ${branch}`} onDelete={() => { setBranch('all'); setRoom(''); }} /> : null}
+      {status !== 'all' ? <Chip size="small" label={`Статус: ${statusLabel(status)}`} onDelete={() => setStatus('all')} /> : null}
+      {outlookStatus !== 'all' ? <Chip size="small" label={`Outlook: ${outlookStatusLabel(outlookStatus)}`} onDelete={() => setOutlookStatus('all')} /> : null}
+      {changedOnly ? <Chip size="small" label="С изменениями" onDelete={() => setChangedOnly(false)} /> : null}
+      {hiddenOnly ? <Chip size="small" color="warning" label="Архив" onDelete={() => setHiddenOnly(false)} /> : null}
+    </Stack>
+  );
+
+  const filterPanelNode = (
+    <Paper variant="outlined" sx={{ p: 1.5, mt: 1 }}>
+      <Grid container spacing={1.5}>
+        <Grid item xs={12} md={6}>
+          <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap" useFlexGap>
+            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
+              Искать в
+            </Typography>
+            {COMPUTER_SEARCH_FIELD_OPTIONS.map((option) => {
+              const active = searchFields.includes(option.key);
+              return (
+                <Chip
+                  key={option.key}
+                  size="small"
+                  clickable
+                  color={active ? 'primary' : 'default'}
+                  variant={active ? 'filled' : 'outlined'}
+                  label={option.label}
+                  onClick={() => toggleSearchField(option.key)}
+                  sx={{ height: 26 }}
+                />
+              );
+            })}
+            <Chip
+              size="small"
+              clickable
+              color={isFastSearchPreset ? 'success' : 'default'}
+              variant={isFastSearchPreset ? 'filled' : 'outlined'}
+              label="Быстрый: ПК/пользователь"
+              onClick={() => setSearchFields(isFastSearchPreset ? DEFAULT_COMPUTER_SEARCH_FIELDS : FAST_SEARCH_PRESET_FIELDS)}
+              sx={{ height: 26 }}
+            />
+          </Stack>
+          {recentSearches.length > 0 ? (
+            <Stack direction="row" spacing={0.6} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 0.8 }}>
+              <Typography variant="caption" color="text.secondary">
+                Недавние:
+              </Typography>
+              {recentSearches.map((queryText) => (
+                <Chip
+                  key={queryText}
+                  size="small"
+                  variant="outlined"
+                  label={queryText}
+                  onClick={() => handleRecentSearchClick(queryText)}
+                  onDelete={() => handleRecentSearchRemove(queryText)}
+                  sx={{ height: 24 }}
+                />
+              ))}
+            </Stack>
+          ) : null}
+        </Grid>
+        <Grid item xs={6} sm={4} md={2}>
+          <FormControl fullWidth size="small">
+            <InputLabel>Статус</InputLabel>
+            <Select value={status} label="Статус" onChange={(e) => setStatus(e.target.value)}>
+              <MenuItem value="all">Все</MenuItem>
+              <MenuItem value="online">В сети</MenuItem>
+              <MenuItem value="stale">Нет свежих</MenuItem>
+              <MenuItem value="offline">Оффлайн</MenuItem>
+              <MenuItem value="unknown">Неизвестно</MenuItem>
+            </Select>
+          </FormControl>
+        </Grid>
+        <Grid item xs={6} sm={4} md={2}>
+          <FormControl fullWidth size="small">
+            <InputLabel>Outlook</InputLabel>
+            <Select value={outlookStatus} label="Outlook" onChange={(e) => setOutlookStatus(e.target.value)}>
+              <MenuItem value="all">Все</MenuItem>
+              <MenuItem value="ok">OK</MenuItem>
+              <MenuItem value="warning">Предупреждение</MenuItem>
+              <MenuItem value="critical">Критично</MenuItem>
+              <MenuItem value="unknown">Неизвестно</MenuItem>
+            </Select>
+          </FormControl>
+        </Grid>
+        <Grid item xs={12} sm={4} md={2}>
+          <FormControl fullWidth size="small">
+            <InputLabel>Филиал</InputLabel>
+            <Select value={branch} label="Филиал" onChange={(e) => { setBranch(e.target.value); setRoom(''); }}>
+              <MenuItem value="all">Все</MenuItem>
+              {branches.map((branchName) => (
+                <MenuItem key={branchName} value={branchName}>{branchName}</MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        </Grid>
+        <Grid item xs={12}>
+          <Stack direction="row" spacing={1.2} alignItems="center" flexWrap="wrap" useFlexGap>
+            <FormControlLabel
+              control={<Switch size="small" checked={changedOnly} onChange={(e) => setChangedOnly(e.target.checked)} />}
+              label="Изменения"
+            />
+            <Chip
+              size="small"
+              clickable
+              color={hideVm172 ? 'primary' : 'default'}
+              variant={hideVm172 ? 'filled' : 'outlined'}
+              label="Скрыть 172/VM"
+              onClick={() => setHideVm172((prev) => !prev)}
+              sx={{ height: 28 }}
+            />
+            <Chip
+              size="small"
+              clickable
+              color={hiddenOnly ? 'warning' : 'default'}
+              variant={hiddenOnly ? 'filled' : 'outlined'}
+              label="Архив"
+              onClick={() => setHiddenOnly((prev) => !prev)}
+              sx={{ height: 28 }}
+            />
+          </Stack>
+        </Grid>
+      </Grid>
+    </Paper>
+  );
+
+  const tilesContent = (
+    <Stack spacing={1.5}>
+      {grouped.map((branchGroup) => (
+        <Paper key={branchGroup.branchName} variant="outlined" sx={{ p: 1.2 }}>
+          <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1 }}>{branchGroup.branchName}</Typography>
+          <Stack spacing={1}>
+            {branchGroup.locations.map((locationGroup) => {
+              const locationKey = `${branchGroup.branchName}__${locationGroup.locationName}`;
+              const collapsed = expandedLocations[locationKey] === false;
+              return (
+                <Paper key={locationKey} variant="outlined" sx={{ p: 1 }}>
+                  <Box
+                    component="button"
+                    type="button"
+                    aria-expanded={!collapsed}
+                    onClick={() => toggleLocationGroup(branchGroup.branchName, locationGroup.locationName)}
+                    sx={{
+                      display: 'flex',
+                      width: '100%',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      cursor: 'pointer',
+                      userSelect: 'none',
+                      border: 0,
+                      bgcolor: 'transparent',
+                      p: 0,
+                      font: 'inherit',
+                      color: 'inherit',
+                      minHeight: 36,
+                      '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 },
+                    }}
+                  >
+                    <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                      {locationGroup.locationName}
+                    </Typography>
+                    <Chip size="small" label={`${locationGroup.items.length} ПК`} />
+                  </Box>
+                  <Collapse in={!collapsed} timeout="auto">
+                    <Grid container spacing={1.2} sx={{ mt: 0.5 }}>
+                      {locationGroup.items.map((pc, idx) => {
+                        const cardKey = pcChangeKey(pc);
+                        return (
+                          <ComputerCard
+                            key={cardKey !== 'host:' ? cardKey : `row-${idx}`}
+                            pc={pc}
+                            meta={getCardMeta(pc)}
+                            unseen={hasUnseenChanges(pc)}
+                            ui={ui}
+                            onOpen={handleOpenComputer}
+                          />
+                        );
+                      })}
+                    </Grid>
+                  </Collapse>
+                </Paper>
+              );
+            })}
+          </Stack>
+        </Paper>
+      ))}
+    </Stack>
+  );
+
   return (
     <MainLayout headerMode="integrated">
       <PageShell sx={{ width: '100%', pb: 2 }}>
         <PageTopBar
-          title="Дашборд компьютеров"
-          sx={{ mb: 2 }}
+          title="Компьютеры"
+          sx={{ mb: 1.5 }}
           actions={(
-          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 1, ml: 'auto' }}>
-            {canViewAllComputers && (
-              <FormControlLabel
-                sx={{ m: 0 }}
-                control={<Switch checked={showAllComputers} onChange={(e) => setShowAllComputers(e.target.checked)} />}
-                label={showAllComputers ? 'Показаны все базы' : 'Только текущая база'}
-              />
-            )}
-            <FormControlLabel
-              sx={{ m: 0 }}
-              control={<Switch checked={showLocation} onChange={(e) => setShowLocation(e.target.checked)} />}
-              label="Показывать местоположение"
+          <Box sx={{
+            display: 'flex', alignItems: 'center', flexWrap: 'wrap', justifyContent: { xs: 'space-between', sm: 'flex-end' },
+            gap: { xs: 0.25, sm: 0.75 }, ml: 'auto', minWidth: 0, width: { xs: '100%', sm: 'auto' },
+            '& .MuiIconButton-root': { width: { xs: 44, sm: 36 }, height: { xs: 44, sm: 36 } },
+            '& .MuiButtonBase-root:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 },
+          }}>
+            <Box sx={{ display: { xs: 'none', md: 'block' }, textAlign: 'right', mr: 1 }}>
+              {canViewAllComputers && (
+                <Typography variant="caption" display="block" sx={{ fontWeight: 600 }}>{showAllComputers ? 'Все базы' : 'Текущая база'}</Typography>
+              )}
+              {lastUpdatedAt ? (
+                <Typography variant="caption" color="text.secondary" display="block">Обновлено: {formatUpdatedAgo(lastUpdatedAt)}</Typography>
+              ) : null}
+            </Box>
+            <HardwareChanges
+              items={unseenChangedPcs}
+              totals={changes.totals}
+              loading={loading}
+              unavailable={loadError && !computers.length}
+              onMark={markShownChangesSeen}
+              onInspect={(pc) => { markPcChangesSeen(pc); void openComputerDetail(pc, 'system'); }}
             />
-            <FormControlLabel
-              sx={{ m: 0 }}
-              control={<Switch checked={showDashboard} onChange={(e) => setShowDashboard(e.target.checked)} />}
-              label="Показывать дашборд"
-            />
-            {lastUpdatedAt ? (
-              <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
-                Обновлено: {formatUpdatedAgo(lastUpdatedAt)}
-              </Typography>
-            ) : null}
-            <Button size="small" variant="outlined" onClick={() => setSoftwareSearchOpen(true)}>
-              Поиск ПО
-            </Button>
-            <Button size="small" variant="outlined" onClick={() => setUsbSearchOpen(true)}>
-              Поиск USB
-            </Button>
-            <Button size="small" variant="outlined" onClick={() => setFleetHealthOpen(true)}>
-              Панель парка
-            </Button>
+            <Tooltip title="Аналитика">
+              <Button
+                aria-label="Аналитика" color={analytics ? 'primary' : 'inherit'} variant={analytics ? 'contained' : 'text'} size="small"
+                onClick={() => setAnalytics((prev) => !prev)} aria-pressed={analytics}
+                sx={{ gap: 0.75, px: 1, minWidth: { xs: 44, sm: 36 }, minHeight: { xs: 44, sm: 36 } }}
+              >
+                <QueryStatsRoundedIcon fontSize="small" />{!compactHeader && 'Аналитика'}
+              </Button>
+            </Tooltip>
+            <Tooltip title="Инструменты">
+              <Button
+                aria-label="Инструменты" variant="outlined" size="small" aria-haspopup="menu"
+                onClick={(event) => setToolsAnchor(event.currentTarget)}
+                sx={{ gap: 0.75, px: 1, minWidth: { xs: 44, sm: 36 }, minHeight: { xs: 44, sm: 36 }, color: 'text.primary' }}
+              >
+                <HandymanOutlinedIcon fontSize="small" />{!compactHeader && 'Инструменты'}
+              </Button>
+            </Tooltip>
             <Tooltip title="Обновить данные">
               <span>
                 <IconButton aria-label="Обновить данные" size="small" onClick={handleManualRefresh} disabled={loading} color="primary">
@@ -1676,884 +2868,168 @@ function Computers() {
                 </IconButton>
               </span>
             </Tooltip>
+            <Tooltip title="Настройки вида">
+              <IconButton
+                aria-label="Настройки вида"
+                aria-haspopup="menu"
+                size="small"
+                onClick={(event) => setViewSettingsAnchor(event.currentTarget)}
+              >
+                <TuneRoundedIcon />
+              </IconButton>
+            </Tooltip>
+            <Menu
+              anchorEl={viewSettingsAnchor}
+              open={Boolean(viewSettingsAnchor)}
+              onClose={() => setViewSettingsAnchor(null)}
+              MenuListProps={{ 'aria-label': 'Настройки вида' }}
+            >
+              {compactHeader && (lastUpdatedAt || canViewAllComputers) ? (
+                <ListSubheader component="div" sx={{ lineHeight: 1.5, py: 0.5 }}>
+                  {canViewAllComputers ? (
+                    <Box component="span" display="block" sx={{ fontWeight: 600 }}>{showAllComputers ? 'Все базы' : 'Текущая база'}</Box>
+                  ) : null}
+                  {lastUpdatedAt ? <Box component="span" display="block">{'Обновлено: '}{formatUpdatedAgo(lastUpdatedAt)}</Box> : null}
+                </ListSubheader>
+              ) : null}
+              {canViewAllComputers ? (
+                <MenuItem onClick={() => setShowAllComputers((prev) => !prev)}>
+                  <FormControlLabel
+                    sx={{ m: 0, pointerEvents: 'none' }}
+                    control={<Switch size="small" checked={showAllComputers} />}
+                    label="Все базы"
+                  />
+                </MenuItem>
+              ) : null}
+              <MenuItem role="menuitemcheckbox" aria-checked={showDashboard} onClick={() => setShowDashboard((prev) => !prev)}>
+                <Switch checked={showDashboard} size="small" tabIndex={-1} sx={{ pointerEvents: 'none' }} />
+                Сводка парка
+              </MenuItem>
+              <MenuItem onClick={() => setShowLocation((prev) => !prev)}>
+                <FormControlLabel
+                  sx={{ m: 0, pointerEvents: 'none' }}
+                  control={<Switch size="small" checked={showLocation} />}
+                  label="Группировка по местоположению"
+                />
+              </MenuItem>
+            </Menu>
+            <Menu
+              anchorEl={toolsAnchor}
+              open={Boolean(toolsAnchor)}
+              onClose={() => setToolsAnchor(null)}
+              MenuListProps={{ 'aria-label': 'Инструменты' }}
+            >
+              <MenuItem onClick={() => { setToolsAnchor(null); setSoftwareSearchOpen(true); }}>Поиск ПО</MenuItem>
+              <MenuItem onClick={() => { setToolsAnchor(null); setUsbSearchOpen(true); }}>Поиск USB</MenuItem>
+              <MenuItem onClick={() => { setToolsAnchor(null); setFleetHealthOpen(true); }}>Панель парка</MenuItem>
+            </Menu>
           </Box>
           )}
         />
 
-        {!loading && unseenChangedPcs.length > 0 && (
-          <Alert severity="warning" icon={<WarningAmberIcon fontSize="inherit" />} sx={{ mb: 2 }}>
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.8 }}>
-              <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                Новые изменения оборудования на ПК: {unseenChangedPcs.length}
-              </Typography>
-              <Typography variant="body2">
-                {unseenChangedNames.slice(0, 8).join(', ')}
-                {unseenChangedNames.length > 8 ? ` и еще ${unseenChangedNames.length - 8}` : ''}
-              </Typography>
-              <Box>
-                <Button size="small" variant="outlined" color="warning" onClick={markAllChangesSeen}>
-                  Отметить все как просмотренные
-                </Button>
-              </Box>
-              <Typography variant="caption" color="text.secondary">
-                24ч: {Number(totals.changed_24h || 0)} · 7д: {Number(totals.changed_7d || 0)} · 30д: {Number(totals.changed_30d || 0)}
-              </Typography>
-            </Box>
-          </Alert>
-        )}
 
-        {showDashboard && (
-          <>
-            <Grid container spacing={2} sx={{ mb: 2 }}>
-              <Grid item xs={12} sm={6} md={2.4}>
-                <StatCard title="Всего ПК" value={Number(searchSummary?.total ?? searchMeta.total ?? filtered.length)} helper="по текущим фильтрам" />
-              </Grid>
-              <Grid item xs={12} sm={6} md={2.4}>
-                <StatCard title="В сети" value={statusRows[0]?.value || 0} helper="heartbeat до 12 минут" color="success.main" />
-              </Grid>
-              <Grid item xs={12} sm={6} md={2.4}>
-                <StatCard title="Оффлайн" value={statusRows[2]?.value || 0} helper="более 60 минут" color="error.main" />
-              </Grid>
-              <Grid item xs={12} sm={6} md={2.4}>
-                <StatCard title="Без привязки" value={Number(searchSummary?.unassigned || 0)} helper="агент виден, база не определена" color="warning.main" />
-              </Grid>
-              <Grid item xs={12} sm={6} md={2.4}>
-                <StatCard title="С изменениями" value={Number(totals.changed_30d || 0)} helper="уникальные ПК за 30 дней" color="warning.main" />
-              </Grid>
-            </Grid>
-
-            <Grid container spacing={2} sx={{ mb: 2 }}>
-              <Grid item xs={12} md={4}><MiniBars title="Статусы" rows={statusRows} color="#2e7d32" /></Grid>
-              <Grid item xs={12} md={4}><MiniBars title="Филиалы" rows={branchRows} color="#1565c0" /></Grid>
-              <Grid item xs={12} md={4}><MiniBars title="Изменения по дням" rows={changeRows} color="#ed6c02" /></Grid>
-            </Grid>
-          </>
-        )}
-
-        <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
-          <Grid container spacing={2}>
-            <Grid item xs={12} md={4}>
-              <TextField
-                size="small"
-                fullWidth
-                label="Поиск"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key !== 'Enter') return;
-                  const normalized = normalizeComputersSearchInput(e.currentTarget.value);
-                  if (!normalized) return;
-                  setDebouncedQuery(normalized);
-                }}
-                onPaste={(e) => {
-                  const pasted = e.clipboardData?.getData('text');
-                  if (pasted == null) return;
-                  e.preventDefault();
-                  setQ(normalizeComputersSearchInput(pasted));
-                }}
-                placeholder="ПК, ФИО, профиль, PST/OST, IP, MAC"
-                helperText={searchHelperText}
-              />
-            </Grid>
-            <Grid item xs={12} md={8}>
-              <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap" useFlexGap>
-                <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
-                  Искать в
-                </Typography>
-                {COMPUTER_SEARCH_FIELD_OPTIONS.map((option) => {
-                  const active = searchFields.includes(option.key);
-                  return (
-                    <Chip
-                      key={option.key}
-                      size="small"
-                      clickable
-                      color={active ? 'primary' : 'default'}
-                      variant={active ? 'filled' : 'outlined'}
-                      label={option.label}
-                      onClick={() => toggleSearchField(option.key)}
-                      sx={{ height: 26 }}
-                    />
-                  );
-                })}
-                <Chip
-                  size="small"
-                  clickable
-                  color={isFastSearchPreset ? 'success' : 'default'}
-                  variant={isFastSearchPreset ? 'filled' : 'outlined'}
-                  label="Быстрый: ПК/пользователь"
-                  onClick={() =>
-                    setSearchFields(isFastSearchPreset ? DEFAULT_COMPUTER_SEARCH_FIELDS : FAST_SEARCH_PRESET_FIELDS)
-                  }
-                  sx={{ height: 26 }}
-                />
-              </Stack>
-              {recentSearches.length > 0 ? (
-                <Stack direction="row" spacing={0.6} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 0.8 }}>
-                  <Typography variant="caption" color="text.secondary">
-                    Недавние:
-                  </Typography>
-                  {recentSearches.map((queryText) => (
-                    <Chip
-                      key={queryText}
-                      size="small"
-                      variant="outlined"
-                      label={queryText}
-                      onClick={() => handleRecentSearchClick(queryText)}
-                      onDelete={() => handleRecentSearchRemove(queryText)}
-                      sx={{ height: 24 }}
-                    />
-                  ))}
-                </Stack>
-              ) : null}
-            </Grid>
-            <Grid item xs={12} sm={6} md={2}>
-              <FormControl fullWidth size="small">
-                <InputLabel>Статус</InputLabel>
-                <Select value={status} label="Статус" onChange={(e) => setStatus(e.target.value)}>
-                  <MenuItem value="all">Все</MenuItem>
-                  <MenuItem value="online">В сети</MenuItem>
-                  <MenuItem value="stale">Нет свежих</MenuItem>
-                  <MenuItem value="offline">Оффлайн</MenuItem>
-                  <MenuItem value="unknown">Неизвестно</MenuItem>
-                </Select>
-              </FormControl>
-            </Grid>
-            <Grid item xs={12} sm={6} md={2}>
-              <FormControl fullWidth size="small">
-                <InputLabel>Outlook</InputLabel>
-                <Select value={outlookStatus} label="Outlook" onChange={(e) => setOutlookStatus(e.target.value)}>
-                  <MenuItem value="all">Все</MenuItem>
-                  <MenuItem value="ok">OK</MenuItem>
-                  <MenuItem value="warning">Предупреждение</MenuItem>
-                  <MenuItem value="critical">Критично</MenuItem>
-                  <MenuItem value="unknown">Неизвестно</MenuItem>
-                </Select>
-              </FormControl>
-            </Grid>
-            <Grid item xs={12} sm={6} md={3}>
-              <FormControl fullWidth size="small">
-                <InputLabel>Филиал</InputLabel>
-                <Select value={branch} label="Филиал" onChange={(e) => setBranch(e.target.value)}>
-                  <MenuItem value="all">Все</MenuItem>
-                  {branches.map((branchName) => (
-                    <MenuItem key={branchName} value={branchName}>{branchName}</MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            </Grid>
-            <Grid item xs={12} md={1}>
-              <FormControlLabel
-                control={<Switch checked={changedOnly} onChange={(e) => setChangedOnly(e.target.checked)} />}
-                label="Изменения"
-              />
-            </Grid>
-            <Grid item xs={12}>
-              <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap" useFlexGap>
-                <Chip
-                  size="small"
-                  clickable
-                  color={hideVm172 ? 'primary' : 'default'}
-                  variant={hideVm172 ? 'filled' : 'outlined'}
-                  label="Скрыть 172/VM"
-                  onClick={() => setHideVm172((prev) => !prev)}
-                  sx={{ height: 28 }}
-                />
-                <Chip
-                  size="small"
-                  clickable
-                  color={hiddenOnly ? 'warning' : 'default'}
-                  variant={hiddenOnly ? 'filled' : 'outlined'}
-                  label="Архив"
-                  onClick={() => setHiddenOnly((prev) => !prev)}
-                  sx={{ height: 28 }}
-                />
-              </Stack>
-              {hideVm172 ? (
-                <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 0.8 }} data-testid="computers-hide-vm-hint">
-                  <Typography variant="caption" color="warning.main" sx={{ fontWeight: 600 }}>
-                    Скрыты VM-хосты 172.*, возможно часть ПК не видна.
-                  </Typography>
-                  <Button size="small" variant="text" onClick={() => setHideVm172(false)} sx={{ minHeight: 24, py: 0 }}>
-                    Показать
-                  </Button>
-                </Stack>
-              ) : null}
-            </Grid>
-          </Grid>
-        </Paper>
-
-        {(refreshing || searchDebouncePending) && !loading ? (
-          <LinearProgress sx={{ mb: 1.5, borderRadius: 1 }} />
+        {fleetSummaryError && !fleetSummary ? (
+          <Alert severity="warning" sx={{ mb: 1.5 }}>Сводка парка временно недоступна — счётчики не показаны.</Alert>
         ) : null}
 
-        {loading ? (
-          <Stack spacing={1.5}>
-            {[0, 1].map((groupIdx) => (
-              <Paper key={groupIdx} variant="outlined" sx={{ p: 1.2 }}>
-                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
-                  <Skeleton variant="text" width="18%" height={26} />
-                  <Skeleton variant="rounded" width={64} height={24} />
-                </Box>
-                <Grid container spacing={1.2}>
-                  {[0, 1, 2, 3].map((cardIdx) => (
-                    <Grid item xs={12} sm={6} md={4} lg={3} xl={2} key={cardIdx}>
-                      <Skeleton variant="rounded" height={148} />
-                    </Grid>
-                  ))}
-                </Grid>
-              </Paper>
-            ))}
-          </Stack>
-        ) : grouped.length === 0 ? (
-          <Paper variant="outlined" sx={{ p: 4, textAlign: 'center' }}>
-            <Typography color="text.secondary">Нет данных по выбранным фильтрам.</Typography>
-            {hideVm172 ? (
-              <Typography variant="caption" color="warning.main" sx={{ display: 'block', mt: 1 }}>
-                Возможно, фильтр «Скрыть 172/VM» скрывает нужные ПК.
-              </Typography>
-            ) : null}
-          </Paper>
-        ) : (
-          <Stack spacing={1.5}>
-            {grouped.map((branchGroup) => (
-              <Paper key={branchGroup.branchName} variant="outlined" sx={{ p: 1.2 }}>
-                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
-                  <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>{branchGroup.branchName}</Typography>
-                  <Chip
-                    size="small"
-                    label={`${branchGroup.locations.reduce((acc, location) => acc + location.items.length, 0)} ПК`}
-                  />
-                </Box>
-
-                <Stack spacing={1}>
-                  {branchGroup.locations.map((locationGroup) => {
-                    const locationKey = `${branchGroup.branchName}__${locationGroup.locationName}`;
-                    const isExpanded = Boolean(expandedLocations[locationKey]);
-                    return (
-                      <Paper key={locationKey} variant="outlined" sx={{ p: 1 }}>
-                        <Box
-                          onClick={() => toggleLocationGroup(branchGroup.branchName, locationGroup.locationName)}
-                          sx={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            cursor: 'pointer',
-                            userSelect: 'none',
-                          }}
-                        >
-                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                            {locationGroup.locationName}
-                          </Typography>
-                          <Chip size="small" label={isExpanded ? `Скрыть (${locationGroup.items.length})` : `Показать (${locationGroup.items.length})`} />
-                        </Box>
-
-                        <Collapse in={isExpanded} timeout="auto" unmountOnExit>
-                          <Grid container spacing={1.2} sx={{ mt: 0.5 }}>
-                            {locationGroup.items.map((pc, idx) => {
-                              const cardKey = pcChangeKey(pc);
-                              return (
-                                <ComputerCard
-                                  key={cardKey !== 'host:' ? cardKey : `row-${idx}`}
-                                  pc={pc}
-                                  meta={getCardMeta(pc)}
-                                  unseen={hasUnseenChanges(pc)}
-                                  ui={ui}
-                                  onOpen={handleOpenComputer}
-                                />
-                              );
-                            })}
-                          </Grid>
-                        </Collapse>
-                      </Paper>
-                    );
-                  })}
-                </Stack>
-              </Paper>
-            ))}
-            {searchMeta.has_more ? (
-              <Box
-                ref={loadMoreSentinelRef}
-                data-testid="computers-load-more-sentinel"
-                aria-live="polite"
-                sx={{ minHeight: 52, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 0.7, py: 1 }}
-              >
-                <Typography variant="caption" color="text.secondary">
-                  Показано {computers.length} из {searchMeta.total}
-                </Typography>
-                <Stack direction="row" spacing={0.8} alignItems="center">
-                  {loadingMore ? <CircularProgress size={16} thickness={5} /> : null}
-                  <Typography variant="caption" color="text.secondary">
-                    {loadingMore ? 'Подгружаем компьютеры в фоне…' : 'Следующие компьютеры подгрузятся автоматически'}
-                  </Typography>
-                </Stack>
-              </Box>
-            ) : searchMeta.total > computers.length ? (
-              <Typography variant="caption" color="text.secondary" sx={{ textAlign: 'center', py: 1 }}>
-                Показано {computers.length} из {searchMeta.total}
-              </Typography>
-            ) : null}
-          </Stack>
-        )}
-
-        <Drawer
-          anchor="right"
-          open={open}
-          onClose={() => {
-            setOpen(false);
-            setSelected(null);
-            pinnedKeyRef.current = '';
-            if (detailAbortRef.current) {
-              detailAbortRef.current.abort();
-            }
+        <FleetWorkspace
+          computers={filtered}
+          summary={fleetSummary}
+          catalog={updateCatalog}
+          summaryLoading={fleetSummaryLoading}
+          loading={loading}
+          refreshing={refreshing || searchDebouncePending}
+          loadError={loadError}
+          staleError={staleError}
+          onRetry={() => load({ withLoader: true, silent: false, append: false, offset: 0, limit: COMPUTERS_PAGE_SIZE })}
+          searchMeta={searchMeta}
+          loadingMore={loadingMore}
+          onLoadMore={() => { void handleLoadMore(); }}
+          quick={quick}
+          onQuickChange={(key) => {
+            if (key !== 'desktop_missing' && UPDATE_QUICK_KEYS.includes(key) && !updateTargetsReady) return;
+            setQuick(key);
           }}
-        >
-          <Box sx={{ width: { xs: '100vw', sm: 560 }, maxWidth: '100vw', p: { xs: 2, sm: 2.5 }, bgcolor: 'background.default', height: '100%', overflowY: 'auto' }}>
-            {!selected ? null : (
-              <Stack spacing={1.4}>
-                {backTo ? (
-                  <Box>
-                    <Button size="small" startIcon={<ArrowBackRoundedIcon />} onClick={() => navigate(backTo)}>
-                      Назад
-                    </Button>
-                  </Box>
-                ) : null}
-                {detailLoading ? <LinearProgress sx={{ mb: 0.5 }} /> : null}
-                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1.5 }}>
-                  <Typography variant="h6" sx={{ fontWeight: 700, mb: 0.6 }}>
-                    {selected.hostname || 'Неизвестный ПК'}
-                  </Typography>
-                  <Stack direction="row" spacing={0.8} flexWrap="wrap" useFlexGap sx={{ mb: 0.7 }}>
-                    <Chip size="small" color={statusColor(selected.status)} label={statusLabel(selected.status)} />
-                    <Chip size="small" color={outlookStatusColor(selectedOutlook.status)} label={`Outlook: ${outlookStatusLabel(selectedOutlook.status)}`} />
-                    {selected.has_hardware_changes && hasUnseenChanges(selected) ? (
-                      <Chip size="small" color="warning" label="Есть изменения" />
-                    ) : null}
-                    {selected.is_hidden || selected.hidden_at ? (
-                      <Chip size="small" color="warning" variant="outlined" label="В архиве" />
-                    ) : null}
-                  </Stack>
-                  {canManageComputers ? <Stack direction="row" spacing={0.8} flexWrap="wrap" useFlexGap sx={{ mb: 0.8 }}>
-                    {selected.is_hidden || selected.hidden_at || hiddenOnly ? (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        color="success"
-                        disabled={hideActionLoading || detailLoading}
-                        onClick={() => { void handleUnhideSelected(); }}
-                      >
-                        Из архива
-                      </Button>
-                    ) : (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        color="warning"
-                        disabled={hideActionLoading || detailLoading}
-                        onClick={() => { void handleHideSelected(); }}
-                      >
-                        В архив
-                      </Button>
-                    )}
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      color="error"
-                      disabled={hideActionLoading || detailLoading}
-                      onClick={() => { void handleDeleteSelected(); }}
-                    >
-                      Удалить
-                    </Button>
-                  </Stack> : null}
-                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.8 }}>
-                    Последняя активность: {formatTs(selected.last_seen_at || selected.timestamp)} · Возраст: {formatAge(selected.age_seconds)}
-                  </Typography>
-                  <Stack spacing={0.65}>
-                    <Box>
-                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.2 }}>
-                        {selectedDriveUsage
-                          ? `Хранилище ${selectedDriveUsage.mountpoint}: ${selectedDriveUsage.usedGb !== null ? `${selectedDriveUsage.usedGb.toFixed(1)} / ${selectedDriveUsage.totalGb?.toFixed(1) || '-'} ГБ` : `${selectedDriveUsage.usedPercent ?? 0}%`}${selectedDriveUsage.isFallback ? ' (по первому диску)' : ''}`
-                          : 'Хранилище C: нет данных'}
-                      </Typography>
-                      <LinearProgress
-                        variant="determinate"
-                        value={selectedDriveUsage?.usedPercent ?? 0}
-                        color={(selectedDriveUsage?.usedPercent ?? 0) >= 90 ? 'error' : ((selectedDriveUsage?.usedPercent ?? 0) >= 75 ? 'warning' : 'primary')}
-                        sx={{ height: 6, borderRadius: 3 }}
-                      />
-                    </Box>
-                    <Box>
-                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.2 }}>
-                        {`Макс. архив Outlook: ${selectedOutlookUsage.usedGb.toFixed(1)} / ${selectedOutlookUsage.limitGb.toFixed(0)} ГБ`}
-                      </Typography>
-                      <LinearProgress
-                        variant="determinate"
-                        value={selectedOutlookUsage.percent}
-                        color={selectedOutlookUsage.percent >= 100 ? 'error' : (selectedOutlookUsage.percent >= 85 ? 'warning' : 'success')}
-                        sx={{ height: 6, borderRadius: 3 }}
-                      />
-                    </Box>
-                  </Stack>
-                </Paper>
+          q={q}
+          onQueryChange={setQ}
+          onQueryKeyDown={(e) => {
+            if (e.key !== 'Enter') return;
+            const normalized = normalizeComputersSearchInput(e.currentTarget.value);
+            if (!normalized) return;
+            setDebouncedQuery(normalized);
+          }}
+          onQueryPaste={(e) => {
+            const pasted = e.clipboardData?.getData('text');
+            if (pasted == null) return;
+            e.preventDefault();
+            setQ(normalizeComputersSearchInput(pasted));
+          }}
+          filtersOpen={filtersOpen}
+          onToggleFilters={() => setFiltersOpen((prev) => !prev)}
+          activeFilterCount={activeFilterCount}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
+          columns={columns}
+          onColumnsChange={handleColumnsChange}
+          analyticsOpen={analytics}
+          analyticsNode={<FleetAnalytics summary={fleetSummary} changes={changes} />}
+          filterPanel={filterPanelNode}
+          tiles={tilesContent}
+          branch={branch}
+          onBranchChange={setBranch}
+          room={room}
+          onRoomChange={setRoom}
+          hiddenOnly={hiddenOnly}
+          activeChips={{ node: activeChipsNode, toggleArchive: () => setHiddenOnly((prev) => !prev) }}
+          hideVm172={hideVm172}
+          onShowVm={() => setHideVm172(false)}
+          onOpen={handleOpenComputer}
+          onOpenSection={(pc, section) => {
+            markPcChangesSeen(pc);
+            void openComputerDetail(pc, section);
+          }}
+          onResetFilters={handleResetFilters}
+          scope={scope}
+          canReadScan={hasPermission('scan.read')}
+          canManageComputers={canManageComputers}
+          showDashboard={showDashboard}
+        />
 
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Пользователь и сеть</Typography>
-                <Paper variant="outlined" sx={{ p: 1.4 }}>
-                  <Typography variant="body2">ФИО: {selected.user_full_name || '-'}</Typography>
-                  <Typography variant="body2">Логин: {selected.user_login || selected.current_user || '-'}</Typography>
-                  <Typography variant="body2">IP: {resolvePcIp(selected) || '-'}</Typography>
-                  <Typography variant="body2">MAC: {selected.mac_address || '-'}</Typography>
-                  <Typography variant="body2">Филиал: {selected.branch_name || '-'}</Typography>
-                  <Typography variant="body2">Местоположение: {selected.location_name || selected.network_link?.site_name || '-'}</Typography>
-                  <Typography variant="body2">База: {selected.database_name || selected.database_id || '-'}</Typography>
-                  <Typography variant="body2">
-                    Подключение: {selected.network_link?.device_code ? `${selected.network_link.device_code} / ${selected.network_link.port_name || 'порт ?'} / ${selected.network_link.socket_code || 'розетка ?'}` : 'не определено'}
-                  </Typography>
-                  <Box sx={{ borderTop: 1, borderColor: 'divider', mt: 1.1, pt: 1.1 }}>
-                    <Typography variant="body2" sx={{ fontWeight: 700, mb: selectedNetworkDevices.length > 0 ? 0.8 : 0 }}>
-                      Сетевые устройства: {selectedNetworkDevices.length || 'нет данных'}
-                    </Typography>
-                    {selectedNetworkDevices.length > 0 ? (
-                      <Stack spacing={0.7}>
-                        {selectedNetworkDevices.map((device, idx) => {
-                          const status = networkDeviceStatusMeta(device);
-                          const details = networkDeviceDetails(device);
-                          return (
-                            <Paper
-                              key={`${device.name || device.description || 'network-device'}-${device.interface_index || idx}`}
-                              variant="outlined"
-                              sx={{ p: 0.8 }}
-                            >
-                              <Stack direction="row" spacing={0.8} justifyContent="space-between" alignItems="flex-start">
-                                <Box sx={{ minWidth: 0, flex: 1 }}>
-                                  <Typography variant="caption" sx={{ display: 'block', fontWeight: 700 }}>
-                                    {device.name || device.description || 'Без названия'}
-                                  </Typography>
-                                  {device.description && device.description !== device.name ? (
-                                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                                      {device.description}
-                                    </Typography>
-                                  ) : null}
-                                </Box>
-                                <Stack direction="row" spacing={0.5} flexWrap="wrap" justifyContent="flex-end" useFlexGap>
-                                  <Chip
-                                    size="small"
-                                    variant="outlined"
-                                    label={NETWORK_DEVICE_TYPE_LABELS[device.device_type] || NETWORK_DEVICE_TYPE_LABELS.other}
-                                  />
-                                  <Chip size="small" color={status.color} label={status.label} />
-                                </Stack>
-                              </Stack>
-                              {details ? (
-                                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.45 }}>
-                                  {details}
-                                </Typography>
-                              ) : null}
-                            </Paper>
-                          );
-                        })}
-                      </Stack>
-                    ) : null}
-                  </Box>
-                </Paper>
-
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Профили пользователей</Typography>
-                <Paper variant="outlined" sx={{ p: 1.4 }}>
-                  <Stack spacing={0.9}>
-                    <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap" useFlexGap>
-                      <Chip size="small" label={`Всего: ${formatBytesCompact(selectedUserProfileSizes.totalSizeBytes)}`} />
-                      <Chip size="small" variant="outlined" label={`Профилей: ${selectedUserProfileSizes.profilesCount}`} />
-                      {selectedUserProfileSizes.partial && (
-                        <Tooltip title={USER_PROFILE_PARTIAL_HINT}>
-                          <Chip size="small" color="warning" label="Расчет не полный" />
-                        </Tooltip>
-                      )}
-                      <Typography variant="caption" color="text.secondary">
-                        Обновлено: {selectedUserProfileSizes.collectedAt ? formatTs(selectedUserProfileSizes.collectedAt) : '-'}
-                      </Typography>
-                      <FormControlLabel
-                        control={(
-                          <Switch
-                            size="small"
-                            checked={hideSystemUserProfileFolders}
-                            onChange={(event) => setHideSystemUserProfileFolders(event.target.checked)}
-                          />
-                        )}
-                        label={(
-                          <Tooltip describeChild title="Скрывает AppData, dot-папки и служебные каталоги профиля только в интерфейсе">
-                            <Typography variant="caption" component="span">Скрыть системные</Typography>
-                          </Tooltip>
-                        )}
-                        sx={{ ml: 0, mr: 0 }}
-                      />
-                    </Stack>
-                    {detailLoading ? (
-                      <Typography variant="body2" color="text.secondary">Загрузка размеров профилей…</Typography>
-                    ) : selectedUserProfileSizes.profiles.length > 0 ? (
-                      <Stack spacing={0.7}>
-                        {selectedUserProfileSizes.profiles.slice(0, 8).map((profile, idx) => {
-                          const profileKey = getUserProfileKey(profile, idx);
-                          const foldersExpanded = Boolean(expandedUserProfiles[profileKey]);
-                          const visibleFolders = getUserProfileFolders(profile, hideSystemUserProfileFolders);
-                          const folderSummary = formatUserProfileFolderSummary(profile, hideSystemUserProfileFolders);
-                          const allFolderCount = profile.topLevelFolders.length;
-                          const folderCount = visibleFolders.length;
-                          const hiddenSystemFolderCount = Math.max(0, allFolderCount - folderCount);
-                          const folderButtonCount = hiddenSystemFolderCount > 0 ? `${folderCount} из ${allFolderCount}` : String(allFolderCount);
-                          return (
-                            <Paper key={profileKey} variant="outlined" sx={{ p: 0.85 }}>
-                              <Stack spacing={0.8}>
-                                <Stack direction="row" spacing={0.9} justifyContent="space-between" alignItems="flex-start">
-                                  <Box sx={{ minWidth: 0, flex: 1 }}>
-                                    <Tooltip title={profile.profilePath || '-'}>
-                                      <Typography variant="caption" sx={{ display: 'block', fontWeight: 700 }} noWrap>
-                                        {profile.userName || profile.profilePath || '-'}
-                                      </Typography>
-                                    </Tooltip>
-                                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.1 }}>
-                                      {profile.filesCount} файлов · {profile.dirsCount} папок{profile.errorsCount > 0 ? ` · ошибок: ${profile.errorsCount}` : ''}
-                                    </Typography>
-                                    {!!folderSummary && (
-                                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.1 }} noWrap>
-                                        {folderSummary}
-                                      </Typography>
-                                    )}
-                                  </Box>
-                                  <Stack alignItems="flex-end" spacing={0.3} sx={{ flexShrink: 0 }}>
-                                    <Typography variant="caption" sx={{ fontWeight: 700 }}>{formatBytesCompact(profile.totalSizeBytes)}</Typography>
-                                    {profile.partial && (
-                                      <Tooltip title={USER_PROFILE_PARTIAL_HINT}>
-                                        <Chip size="small" color="warning" label="Частично" sx={{ height: 22 }} />
-                                      </Tooltip>
-                                    )}
-                                  </Stack>
-                                </Stack>
-
-                                {allFolderCount > 0 && (
-                                  <Box>
-                                    <Button
-                                      type="button"
-                                      size="small"
-                                      variant="text"
-                                      onClick={() => toggleUserProfileFolders(profileKey)}
-                                      endIcon={foldersExpanded ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
-                                      aria-expanded={foldersExpanded}
-                                      aria-controls={`profile-folders-${idx}`}
-                                      sx={{ px: 0.2, py: 0.1, minHeight: 24, fontSize: '0.75rem' }}
-                                    >
-                                      {foldersExpanded ? 'Скрыть папки' : `${hideSystemUserProfileFolders ? 'Показать папки' : 'Показать все папки'} (${folderButtonCount})`}
-                                    </Button>
-                                    <Collapse in={foldersExpanded} timeout="auto" unmountOnExit>
-                                      <Box id={`profile-folders-${idx}`} sx={{ mt: 0.7, borderTop: 1, borderColor: 'divider' }}>
-                                        {hiddenSystemFolderCount > 0 && (
-                                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', py: 0.7 }}>
-                                            Скрыто системных: {hiddenSystemFolderCount}
-                                          </Typography>
-                                        )}
-                                        {folderCount === 0 ? (
-                                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', py: 0.7 }}>
-                                            Все папки скрыты фильтром.
-                                          </Typography>
-                                        ) : visibleFolders.map((folder, folderIdx) => {
-                                          const share = getUserProfileFolderShare(folder, profile);
-                                          return (
-                                            <Box
-                                              key={`${folder.path || folder.name || folderIdx}`}
-                                              sx={{
-                                                py: 0.75,
-                                                borderBottom: folderIdx === visibleFolders.length - 1 ? 0 : 1,
-                                                borderColor: 'divider',
-                                              }}
-                                            >
-                                              <Stack direction="row" spacing={0.9} justifyContent="space-between" alignItems="flex-start">
-                                                <Box sx={{ minWidth: 0, flex: 1 }}>
-                                                  <Tooltip title={folder.path || folder.name || '-'}>
-                                                    <Typography variant="caption" sx={{ display: 'block', fontWeight: 700 }} noWrap>
-                                                      {formatUserProfileFolderName(folder.name)}
-                                                    </Typography>
-                                                  </Tooltip>
-                                                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                                                    {folder.filesCount || 0} файлов · {folder.dirsCount || 0} папок{folder.errorsCount > 0 ? ` · ошибок: ${folder.errorsCount}` : ''}
-                                                  </Typography>
-                                                </Box>
-                                                <Stack alignItems="flex-end" spacing={0.3} sx={{ flexShrink: 0, minWidth: 86 }}>
-                                                  <Typography variant="caption" sx={{ fontWeight: 700 }}>{formatBytesCompact(folder.sizeBytes)}</Typography>
-                                                  {folder.partial && (
-                                                    <Tooltip title={USER_PROFILE_PARTIAL_HINT}>
-                                                      <Chip size="small" color="warning" label="Частично" sx={{ height: 20 }} />
-                                                    </Tooltip>
-                                                  )}
-                                                </Stack>
-                                              </Stack>
-                                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.7, mt: 0.45 }}>
-                                                <LinearProgress
-                                                  variant="determinate"
-                                                  value={share}
-                                                  sx={{ flex: 1, height: 5, borderRadius: 4 }}
-                                                />
-                                                <Typography variant="caption" color="text.secondary" sx={{ minWidth: 34, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                                                  {share}%
-                                                </Typography>
-                                              </Box>
-                                            </Box>
-                                          );
-                                        })}
-                                      </Box>
-                                    </Collapse>
-                                  </Box>
-                                )}
-                              </Stack>
-                            </Paper>
-                          );
-                        })}
-                      </Stack>
-                    ) : (
-                      <Typography variant="body2" color="text.secondary">Размеры профилей еще не собраны.</Typography>
-                    )}
-                  </Stack>
-                </Paper>
-
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Система</Typography>
-                <Paper variant="outlined" sx={{ p: 1.4 }}>
-                  <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>Модель ITinvent: {selected.inventory_model_name || '-'}</Typography>
-                  <Typography variant="body2">Инвентарный №: {selected.inventory_inv_no || '-'}</Typography>
-                  {selected.inventory_inv_no ? (
-                    <Button
-                      component={RouterLink}
-                      to={`/database?inv_no=${encodeURIComponent(selected.inventory_inv_no)}${selected.database_id ? `&db_id=${encodeURIComponent(selected.database_id)}` : ''}`}
-                      size="small"
-                      sx={{ mt: 0.4 }}
-                    >
-                      Открыть карточку в базе
-                    </Button>
-                  ) : null}
-                  <Typography variant="body2">CPU: {selected.cpu_model || '-'}</Typography>
-                  <Typography variant="body2">RAM: {selected.ram_gb ? `${selected.ram_gb} ГБ` : '-'}</Typography>
-                  <Typography variant="body2">Серийный номер BIOS: {selected.system_serial || '-'}</Typography>
-                  <Typography variant="body2">Последняя перезагрузка: {selectedRuntime.lastRebootAt ? formatTs(selectedRuntime.lastRebootAt) : '-'}</Typography>
-                  <Typography variant="body2">Время работы: {selectedRuntime.uptimeSeconds !== null ? formatAge(selectedRuntime.uptimeSeconds) : '-'}</Typography>
-                  <Typography variant="body2">Загрузка CPU: {formatPercent(selectedRuntime.cpu)}</Typography>
-                  <Typography variant="body2">Загрузка RAM: {formatPercent(selectedRuntime.ram)}</Typography>
-                </Paper>
-
-                {selected?.ops_health && typeof selected.ops_health === 'object' ? (
-                  <>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Ops health</Typography>
-                    <Paper variant="outlined" sx={{ p: 1.4 }}>
-                      <Stack direction="row" spacing={0.7} useFlexGap flexWrap="wrap" sx={{ mb: 0.8 }}>
-                        {selected.ops_health.low_disk ? <Chip size="small" color="error" label="Мало места" /> : null}
-                        {selected.ops_health.pending_reboot ? <Chip size="small" color="warning" label="Нужен reboot" /> : null}
-                        {selected.ops_health.legacy_itinvent_present ? (
-                          <Chip size="small" color="warning" variant="outlined" label="Legacy IT-Invent" />
-                        ) : null}
-                      </Stack>
-                      <Typography variant="body2">
-                        Свободно на системном диске:{' '}
-                        {selected.ops_health.system_drive_free_gb != null
-                          ? `${Number(selected.ops_health.system_drive_free_gb).toFixed(1)} ГБ`
-                          : '-'}
-                      </Typography>
-                      <Typography variant="body2">
-                        Pending reboot: {selected.ops_health.pending_reboot ? 'да' : 'нет'}
-                        {Array.isArray(selected.ops_health.pending_reboot_reasons) && selected.ops_health.pending_reboot_reasons.length
-                          ? ` (${selected.ops_health.pending_reboot_reasons.join(', ')})`
-                          : ''}
-                      </Typography>
-                      <Typography variant="body2">
-                        Reminder: {selected.ops_health.last_reboot_reminder_at ? formatTs(selected.ops_health.last_reboot_reminder_at) : '-'}
-                      </Typography>
-                      <Typography variant="body2">
-                        Задача агента: {selected.ops_health.agent_task_name || '-'}
-                      </Typography>
-                    </Paper>
-                  </>
-                ) : null}
-
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Outlook</Typography>
-                <Paper variant="outlined" sx={{ p: 1.4 }}>
-                  <Stack spacing={0.9}>
-                    <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap" useFlexGap>
-                      <Chip size="small" color={outlookStatusColor(selectedOutlook.status)} label={outlookStatusLabel(selectedOutlook.status)} />
-                      <Typography variant="caption" color="text.secondary">
-                        Всего: {formatBytesCompact(selectedOutlook.totalSizeBytes)} · Активных: {selectedOutlook.activeStoresCount || selectedOutlook.activeStores.length} · Архивов: {selectedOutlook.archivesCount}
-                      </Typography>
-                    </Stack>
-                    {selectedOutlookFiles.length > 0 ? (
-                      <Stack spacing={0.7}>
-                        {selectedOutlookFiles.map((file, idx) => (
-                          <Paper
-                            key={`${file.kind}_${file.path || idx}`}
-                            variant="outlined"
-                            sx={{ p: 0.85, borderColor: file.kind === 'active' ? 'primary.main' : 'divider' }}
-                          >
-                            <Stack direction="row" spacing={0.9} justifyContent="space-between" alignItems="flex-start">
-                              <Box sx={{ minWidth: 0, flex: 1 }}>
-                                <Tooltip title={file.path || '-'}>
-                                  <Typography variant="caption" sx={{ display: 'block', fontWeight: 600 }} noWrap>
-                                    {file.path || '-'}
-                                  </Typography>
-                                </Tooltip>
-                                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.1 }}>
-                                  {file.lastModifiedAt ? `Обновлено: ${formatTs(file.lastModifiedAt)}` : 'Дата изменения: -'}
-                                </Typography>
-                              </Box>
-                              <Stack alignItems="flex-end" spacing={0.3} sx={{ flexShrink: 0 }}>
-                                <Chip
-                                  size="small"
-                                  label={file.kind === 'active' ? 'Активный' : 'Архив'}
-                                  color={file.kind === 'active' ? 'primary' : 'default'}
-                                  sx={{ height: 22 }}
-                                />
-                                <Typography variant="caption" color="text.secondary">
-                                  {formatBytesCompact(file.sizeBytes)}
-                                </Typography>
-                              </Stack>
-                            </Stack>
-                          </Paper>
-                        ))}
-                      </Stack>
-                    ) : (
-                      <Typography variant="body2" color="text.secondary">Файлы Outlook не обнаружены.</Typography>
-                    )}
-                  </Stack>
-                </Paper>
-
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Мониторы</Typography>
-                {Array.isArray(selected.monitors) && selected.monitors.length > 0 ? (
-                  selected.monitors.map((mon, i) => (
-                    <Paper key={i} variant="outlined" sx={{ p: 1.2 }}>
-                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                        {mon.manufacturer || 'Неизвестно'} {mon.product_code || ''}
-                      </Typography>
-                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                        S/N: {mon.serial_number || '-'} {mon.serial_source ? `(${mon.serial_source})` : ''}
-                      </Typography>
-                      {mon.inventory_inv_no ? (
-                        <>
-                          <Typography variant="caption" sx={{ display: 'block', fontWeight: 600 }}>
-                            {`Инв. №: ${mon.inventory_inv_no}${mon.inventory_model_name ? ` · ${mon.inventory_model_name}` : ''}`}
-                          </Typography>
-                          <Button
-                            component={RouterLink}
-                            to={`/database?inv_no=${encodeURIComponent(mon.inventory_inv_no)}${(mon.inventory_db_id || selected.database_id) ? `&db_id=${encodeURIComponent(mon.inventory_db_id || selected.database_id)}` : ''}`}
-                            size="small"
-                            sx={{ mt: 0.2 }}
-                          >
-                            Открыть в базе
-                          </Button>
-                        </>
-                      ) : null}
-                    </Paper>
-                  ))
-                ) : (
-                  <Paper variant="outlined" sx={{ p: 1.2 }}>
-                    <Typography variant="body2" color="text.secondary">Мониторы не обнаружены.</Typography>
-                  </Paper>
-                )}
-
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Диски</Typography>
-                <Paper variant="outlined" sx={{ p: 1.4 }}>
-                  <Stack spacing={1.1}>
-                    <Box>
-                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>Логические диски</Typography>
-                      {Array.isArray(selected.logical_disks) && selected.logical_disks.length > 0 ? (
-                        <Stack spacing={0.9} sx={{ mt: 0.6 }}>
-                          {selected.logical_disks.map((disk, i) => {
-                            const usage = resolveLogicalDiskUsage(disk);
-                            return (
-                              <Box key={`${disk.mountpoint || 'disk'}_${i}`}>
-                                <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.2, gap: 1 }}>
-                                  <Typography variant="caption" sx={{ fontWeight: 600 }}>
-                                    {usage?.mountpoint || '-'} ({usage?.fstype || '-'})
-                                  </Typography>
-                                  <Typography variant="caption" color="text.secondary">
-                                    {usage?.usedGb !== null ? `${usage.usedGb.toFixed(1)} / ${usage.totalGb?.toFixed(1) || '-'} ГБ` : '-'}
-                                  </Typography>
-                                </Box>
-                                <LinearProgress variant="determinate" value={usage?.usedPercent ?? 0} sx={{ height: 6, borderRadius: 3 }} />
-                              </Box>
-                            );
-                          })}
-                        </Stack>
-                      ) : (
-                        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.6 }}>Логические диски не обнаружены.</Typography>
-                      )}
-                    </Box>
-
-                    <Box>
-                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>Физические диски (SMART)</Typography>
-                      {Array.isArray(selected.storage) && selected.storage.length > 0 ? (
-                        <Stack spacing={0.8} sx={{ mt: 0.6 }}>
-                          {selected.storage.map((disk, i) => {
-                            const healthStatus = String(disk?.health_status || 'Неизвестно');
-                            const wearRaw = Number(disk?.wear_out_percentage);
-                            const tempRaw = Number(disk?.temperature);
-                            const diskTitle = resolveDiskTitle(disk);
-                            const sizeLabel = resolveDiskSizeLabel(disk) || '-';
-                            return (
-                              <Paper key={`${disk.serial_number || disk.display_name || disk.model || 'disk'}-${i}`} variant="outlined" sx={{ p: 1.1 }}>
-                                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, mb: 0.5 }}>
-                                  <Typography variant="body2" sx={{ fontWeight: 600 }}>{diskTitle}</Typography>
-                                  <Chip size="small" color={smartHealthColor(healthStatus)} label={healthStatus} />
-                                </Box>
-                                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                                  S/N: {disk.serial_number || '-'} · Media: {disk.media_type || '-'} · Bus: {disk.bus_type || '-'} · Size: {sizeLabel}
-                                </Typography>
-                                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                                  Износ: {Number.isFinite(wearRaw) ? `${wearRaw}%` : '-'} · Температура: {Number.isFinite(tempRaw) ? `${tempRaw}C` : '-'}
-                                </Typography>
-                              </Paper>
-                            );
-                          })}
-                          <Typography variant="caption" color="text.secondary">
-                            Дисков: {selectedStorageStats.total} · Проблемных: {selectedStorageStats.problemCount}
-                          </Typography>
-                        </Stack>
-                      ) : (
-                        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.6 }}>
-                          SMART/физические диски не обнаружены.
-                        </Typography>
-                      )}
-                    </Box>
-                  </Stack>
-                </Paper>
-
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Установленное ПО</Typography>
-                {detailLoading ? null : <ComputerSoftwareList software={selected.software_inventory} />}
-
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>USB-устройства</Typography>
-                {detailLoading ? null : <ComputerUsbList usb={selected.usb_devices} />}
-
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Безопасность и агент</Typography>
-                {detailLoading ? null : <ComputerSecurityPanel security={selected.security} agentRuntime={selected.agent_runtime} />}
-
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Изменения</Typography>
-                {Array.isArray(selected.recent_changes) && selected.recent_changes.length > 0 ? (
-                  selected.recent_changes.map((event, idx) => (
-                    <Paper key={event.event_id || idx} variant="outlined" sx={{ p: 1.2 }}>
-                      <Typography variant="caption" sx={{ display: 'block', fontWeight: 700, mb: 0.4 }}>
-                        {formatTs(event.detected_at)}
-                      </Typography>
-                      <Stack spacing={0.3}>
-                        {summarizeChangeEvent(event).map((line, lineIdx) => (
-                          <Typography key={`${event.event_id || idx}-${lineIdx}`} variant="caption" color="text.secondary">
-                            {line}
-                          </Typography>
-                        ))}
-                      </Stack>
-                    </Paper>
-                  ))
-                ) : (
-                  <Paper variant="outlined" sx={{ p: 1.2 }}>
-                    <Typography variant="body2" color="text.secondary">Подробных изменений за период нет.</Typography>
-                  </Paper>
-                )}
-              </Stack>
-            )}
-          </Box>
-        </Drawer>
+        {selected ? (
+          <ComputerDrawer
+            key={`${scope}:${pcChangeKey(selected)}`}
+            open={open}
+            pc={selected}
+            status={<ComputerStatus status={selected.status} />}
+            ip={resolvePcIp(selected)}
+            branch={selected.branch_name || ''}
+            inventoryNo={selected.inventory_inv_no || ''}
+            backTo={backTo}
+            onClose={closeDetail}
+            loading={detailLoading}
+            error={detailError}
+            onRetry={() => openComputerDetail(selected, activeSection)}
+            active={activeSection}
+            onTabChange={handleTabChange}
+            actions={canManageComputers ? {
+              archived: Boolean(selected.is_hidden || selected.hidden_at || hiddenOnly),
+              busy: hideActionLoading,
+              onArchive: selected.is_hidden || selected.hidden_at || hiddenOnly ? handleUnhideSelected : handleHideSelected,
+              onDelete: handleDeleteSelected,
+            } : null}
+            overview={overviewBody}
+            system={systemBody}
+            files={filesBody}
+            software={!detailLoading && <ComputerSoftwareList key={selected.mac_address} software={selected.software_inventory} history={selected.software_history} />}
+            security={!detailLoading && <ComputerSecurityPanel security={selected.security} agentRuntime={selected.agent_runtime} />}
+            agent={agentBody}
+          />
+        ) : null}
         <SoftwareFleetSearchDialog
           open={softwareSearchOpen}
           onClose={() => setSoftwareSearchOpen(false)}
           scope={scope}
+          canCatalog={user?.role === 'admin' && hasPermission('scan.read')}
         />
         <UsbFleetSearchDialog
           open={usbSearchOpen}
@@ -2564,10 +3040,28 @@ function Computers() {
           open={fleetHealthOpen}
           onClose={() => setFleetHealthOpen(false)}
           scope={scope}
+          onOpenComputer={(pc) => {
+            setFleetHealthOpen(false);
+            pinnedKeyRef.current = pcChangeKey(pc);
+            handleOpenComputer(pc);
+          }}
         />
       </PageShell>
     </MainLayout>
   );
 }
 
-export default Computers;
+export default function Computers() {
+  const { user } = useAuth();
+  const [generation, bump] = React.useReducer((n) => n + 1, 0);
+  useEffect(() => {
+    const changed = (e) => { if (e.type !== 'storage' || e.key === 'selected_database') bump(); };
+    window.addEventListener('database-changed', changed);
+    window.addEventListener('storage', changed);
+    return () => {
+      window.removeEventListener('database-changed', changed);
+      window.removeEventListener('storage', changed);
+    };
+  }, []);
+  return <ComputersWorkspace key={`${user?.id}:${generation}`} />;
+}

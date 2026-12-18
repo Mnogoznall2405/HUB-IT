@@ -1,8 +1,58 @@
+using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.Win32;
 using Hub.Agent.Core.Configuration;
 using Hub.Agent.Core.Support;
+using Query = System.Func<string, string, System.Collections.Generic.List<System.Collections.Generic.Dictionary<string, object?>>>;
 
 namespace Hub.Agent.Core.Inventory.Collectors;
+
+internal sealed class SecurityTimings
+{
+    private readonly Dictionary<string, long> _elapsed = new();
+    private string? _current;
+    private long _started;
+
+    internal T Measure<T>(string name, Func<T> read)
+    {
+        lock (_elapsed)
+        {
+            _current = name;
+            _started = Stopwatch.GetTimestamp();
+        }
+
+        try
+        {
+            return read();
+        }
+        finally
+        {
+            lock (_elapsed)
+            {
+                _elapsed[name] = (long)Stopwatch.GetElapsedTime(_started).TotalMilliseconds;
+                _current = null;
+            }
+        }
+    }
+
+    internal void CopyTo(Dictionary<string, object?> runtime)
+    {
+        lock (_elapsed)
+        {
+            var snapshot = new Dictionary<string, long>(_elapsed);
+            if (_current is not null)
+            {
+                snapshot[_current] = (long)Stopwatch.GetElapsedTime(_started).TotalMilliseconds;
+                runtime["security_pending"] = _current;
+            }
+
+            if (snapshot.Count != 0)
+            {
+                runtime["security_ms"] = snapshot;
+            }
+        }
+    }
+}
 
 /// <summary>Antivirus, BitLocker, firewall, Defender, RDP, local admins, Secure Boot and TPM.</summary>
 public static class SecurityCollector
@@ -25,11 +75,33 @@ public static class SecurityCollector
     };
 
     public static Dictionary<string, object?> Collect(AgentConfig config)
+        => Collect(config, new SecurityTimings(), Wmi.Query, ReadMembership);
+
+    internal static Dictionary<string, object?> Collect(AgentConfig config, SecurityTimings timings)
+        => Collect(config, timings, Wmi.Query, ReadMembership);
+
+    internal static Dictionary<string, object?> Collect(
+        AgentConfig config,
+        SecurityTimings timings,
+        Query query,
+        Func<int, (int ExitCode, string Stdout, string Stderr)> readMembership)
+        => Collect(config, timings, query, readMembership, TryReadDword);
+
+    internal static Dictionary<string, object?> Collect(
+        AgentConfig config,
+        SecurityTimings timings,
+        Query query,
+        Func<int, (int ExitCode, string Stdout, string Stderr)> readMembership,
+        Func<RegistryHive, string, string, long?> readDword)
     {
+        var antivirus = timings.Measure("antivirus", () => Antivirus(query));
+        var volumes = timings.Measure("bitlocker", () => query(
+            Wmi.VolumeEncryption,
+            "SELECT DriveLetter,ProtectionStatus,ConversionStatus FROM Win32_EncryptableVolume"));
         var security = new Dictionary<string, object?>
         {
-            ["antivirus"] = Antivirus(),
-            ["bitlocker"] = SystemDriveBitLocker(),
+            ["antivirus"] = antivirus,
+            ["bitlocker"] = SystemDriveBitLocker(volumes),
         };
 
         if (!config.SecurityPostureEnabled)
@@ -37,7 +109,12 @@ public static class SecurityCollector
             return security;
         }
 
-        foreach (var (key, value) in Posture())
+        foreach (var (key, value) in Posture(
+                     volumes,
+                     timings,
+                     query,
+                     () => LocalAdmins(readMembership(Math.Clamp(config.RunCommandTimeoutSec, 1, 6))),
+                     readDword))
         {
             security[key] = value;
         }
@@ -45,10 +122,10 @@ public static class SecurityCollector
         return security;
     }
 
-    private static List<Dictionary<string, object?>> Antivirus()
+    private static List<Dictionary<string, object?>> Antivirus(Query query)
     {
         var items = new List<Dictionary<string, object?>>();
-        foreach (var row in Wmi.Query(Wmi.SecurityCenter2, "SELECT displayName,productState FROM AntiVirusProduct"))
+        foreach (var row in query(Wmi.SecurityCenter2, "SELECT displayName,productState FROM AntiVirusProduct"))
         {
             items.Add(new Dictionary<string, object?>
             {
@@ -60,7 +137,7 @@ public static class SecurityCollector
         return items;
     }
 
-    private static Dictionary<string, object?> SystemDriveBitLocker()
+    private static Dictionary<string, object?> SystemDriveBitLocker(List<Dictionary<string, object?>> volumes)
     {
         var result = new Dictionary<string, object?>
         {
@@ -68,7 +145,7 @@ public static class SecurityCollector
             ["system_drive_status"] = string.Empty,
         };
 
-        var volume = Volumes().FirstOrDefault(row =>
+        var volume = volumes.FirstOrDefault(row =>
             string.Equals(Text.Sanitize(Wmi.Str(row, "DriveLetter")), "C:", StringComparison.OrdinalIgnoreCase));
         if (volume is null)
         {
@@ -84,14 +161,16 @@ public static class SecurityCollector
         return result;
     }
 
-    private static IEnumerable<Dictionary<string, object?>> Volumes()
-        => Wmi.Query(Wmi.VolumeEncryption, "SELECT DriveLetter,ProtectionStatus,ConversionStatus FROM Win32_EncryptableVolume");
-
-    private static Dictionary<string, object?> Posture()
+    private static Dictionary<string, object?> Posture(
+        List<Dictionary<string, object?>> volumes,
+        SecurityTimings timings,
+        Query query,
+        Func<List<string>> localAdmins,
+        Func<RegistryHive, string, string, long?> readDword)
     {
         var posture = new Dictionary<string, object?>();
 
-        var firewall = Wmi.Query(Wmi.StandardCimv2, "SELECT Name,Enabled FROM MSFT_NetFirewallProfile");
+        var firewall = timings.Measure("firewall", () => query(Wmi.StandardCimv2, "SELECT Name,Enabled FROM MSFT_NetFirewallProfile"));
         if (firewall.Count > 0)
         {
             posture["firewall"] = firewall
@@ -104,16 +183,16 @@ public static class SecurityCollector
         }
         else
         {
-            var fallback = FirewallFromRegistry();
+            var fallback = FirewallFromRegistry(readDword);
             if (fallback.Count > 0)
             {
                 posture["firewall"] = fallback;
             }
         }
 
-        var defender = Wmi.Query(
+        var defender = timings.Measure("defender", () => query(
             Wmi.Defender,
-            "SELECT RealTimeProtectionEnabled,AntivirusSignatureLastUpdated,AntivirusSignatureVersion FROM MSFT_MpComputerStatus");
+            "SELECT RealTimeProtectionEnabled,AntivirusSignatureLastUpdated,AntivirusSignatureVersion FROM MSFT_MpComputerStatus"));
         if (defender.Count > 0)
         {
             var row = defender[0];
@@ -129,23 +208,19 @@ public static class SecurityCollector
             }
         }
 
-        if (TryReadDword(RegistryHive.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Terminal Server", "fDenyTSConnections") is { } deny)
+        if (readDword(RegistryHive.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Terminal Server", "fDenyTSConnections") is { } deny)
         {
             posture["rdp_enabled"] = deny == 0;
         }
 
-        var admins = LocalAdmins();
-        if (admins.Count > 0)
-        {
-            posture["local_admins"] = admins;
-        }
+        posture["local_admins"] = timings.Measure("local_admins", localAdmins);
 
-        if (TryReadDword(RegistryHive.LocalMachine, @"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled") is { } secureBoot)
+        if (readDword(RegistryHive.LocalMachine, @"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled") is { } secureBoot)
         {
             posture["secure_boot"] = secureBoot == 1;
         }
 
-        var tpm = Wmi.Query(Wmi.Tpm, "SELECT IsPresent,IsEnabled_InitialValue,IsActivated_InitialValue FROM Win32_Tpm");
+        var tpm = timings.Measure("tpm", () => query(Wmi.Tpm, "SELECT IsPresent,IsEnabled_InitialValue,IsActivated_InitialValue FROM Win32_Tpm"));
         if (tpm.Count > 0)
         {
             var row = tpm[0];
@@ -166,7 +241,6 @@ public static class SecurityCollector
             };
         }
 
-        var volumes = Volumes().ToList();
         if (volumes.Count > 0)
         {
             posture["bitlocker_volumes"] = volumes
@@ -193,7 +267,7 @@ public static class SecurityCollector
         return posture;
     }
 
-    private static List<Dictionary<string, object?>> FirewallFromRegistry()
+    private static List<Dictionary<string, object?>> FirewallFromRegistry(Func<RegistryHive, string, string, long?> readDword)
     {
         var result = new List<Dictionary<string, object?>>();
         var profiles = new (string Name, string Path)[]
@@ -205,7 +279,7 @@ public static class SecurityCollector
 
         foreach (var (name, path) in profiles)
         {
-            if (TryReadDword(RegistryHive.LocalMachine, path, "EnableFirewall") is not { } enabled)
+            if (readDword(RegistryHive.LocalMachine, path, "EnableFirewall") is not { } enabled)
             {
                 continue;
             }
@@ -220,56 +294,37 @@ public static class SecurityCollector
         return result;
     }
 
-    private static List<string> LocalAdmins()
+    private static (int ExitCode, string Stdout, string Stderr) ReadMembership(int seconds)
     {
-        var names = new List<string>();
-        var rows = Wmi.Query(Wmi.CimV2, "SELECT GroupComponent,PartComponent FROM Win32_GroupUser");
-        foreach (var row in rows)
-        {
-            var group = Wmi.Str(row, "GroupComponent");
-            if (!group.Contains("Name=\"Administrators\"", StringComparison.OrdinalIgnoreCase)
-                && !group.Contains("Name=\"Администраторы\"", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var part = Wmi.Str(row, "PartComponent");
-            var domain = ExtractCimValue(part, "Domain");
-            var name = ExtractCimValue(part, "Name");
-            if (name.Length == 0)
-            {
-                continue;
-            }
-
-            names.Add(domain.Length > 0 ? $"{domain}\\{name}" : name);
-        }
-
-        return names.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(value => value, StringComparer.OrdinalIgnoreCase).ToList();
+        const string command = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ErrorActionPreference='Stop'; " +
+            "$names=@(Microsoft.PowerShell.LocalAccounts\\Get-LocalGroupMember -SID S-1-5-32-544 | ForEach-Object { [string]$_.Name }); " +
+            "ConvertTo-Json -InputObject $names -Compress";
+        var shell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+        return ProcessRunner.RunResult(shell, new[] { "-NoProfile", "-NonInteractive", "-Command", command }, seconds);
     }
 
-    private static string ExtractCimValue(string component, string key)
+    private static List<string> LocalAdmins((int ExitCode, string Stdout, string Stderr) result)
     {
-        var marker = key + "=";
-        var index = component.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-        if (index < 0)
+        if (result.ExitCode != 0 && result.Stderr == "timeout")
         {
-            return string.Empty;
+            throw new TimeoutException();
         }
 
-        var tail = component[(index + marker.Length)..].TrimStart();
-        if (tail.Length == 0)
+        if (result.ExitCode != 0 || string.IsNullOrWhiteSpace(result.Stdout))
         {
-            return string.Empty;
+            throw new InvalidDataException();
         }
 
-        if (tail[0] == '"')
+        var names = JsonSerializer.Deserialize<string[]>(result.Stdout.TrimStart('\uFEFF'));
+        if (names is null || names.Any(string.IsNullOrWhiteSpace))
         {
-            var end = tail.IndexOf('"', 1);
-            return end > 0 ? tail[1..end] : string.Empty;
+            throw new InvalidDataException();
         }
 
-        var separator = tail.IndexOfAny(new[] { ',', '}' });
-        return separator < 0 ? tail : tail[..separator];
+        return names.Select(name => name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     private static long? TryReadDword(RegistryHive hive, string path, string name)

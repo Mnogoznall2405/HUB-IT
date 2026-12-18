@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -42,14 +41,16 @@ public static class ProfileSizesCollector
         AgentLog log,
         bool allowScan,
         bool forceRefresh = false,
-        bool persistState = true)
+        bool persistState = true,
+        CancellationToken cancellationToken = default,
+        bool background = false)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var limits = Limits();
         var cached = LoadCache(paths, log);
-        var cachedAt = cached is null ? 0 : Text.ToLong(cached["collected_at"], 0);
+        var cachedAt = cached is null ? 0 : Text.ToLong(cached.GetValueOrDefault("collected_at"), 0);
 
-        if (cached is not null && !forceRefresh && cachedAt > 0 && now - cachedAt < TtlSeconds && CacheMatches(cached, limits))
+        if (cached is not null && !forceRefresh && !NeedsRefresh(cached, now))
         {
             return cached;
         }
@@ -59,23 +60,60 @@ public static class ProfileSizesCollector
             return cached is not null && cachedAt > 0 ? cached : EmptyPayload();
         }
 
-        var total = Stopwatch.StartNew();
-        var totalDeadline = total.Elapsed + TimeSpan.FromSeconds(
+        Dictionary<string, object?> payload;
+        try
+        {
+            payload = Measure(EnumerateProfiles(MaxProfiles, cancellationToken), limits, now, TimeProvider.System, cancellationToken);
+        }
+        catch (IOException ex) when (!background)
+        {
+            log.Warn($"User profile sizes root unavailable: {ex.GetType().Name}");
+            return cached is not null && cachedAt > 0 ? cached : EmptyPayload();
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (persistState)
+        {
+            SaveCache(paths, payload, log);
+        }
+        log.Info(
+            $"User profile sizes collected: profiles={payload["profiles_count"]} " +
+            $"total_bytes={payload["total_size_bytes"]} partial={payload["partial"]} duration_ms={payload["duration_ms"]}");
+
+        return payload;
+    }
+
+    internal static bool NeedsRefresh(Dictionary<string, object?> cached, long now)
+    {
+        var at = Text.ToLong(cached.GetValueOrDefault("collected_at"), 0);
+        return at <= 0 || at > now || now - at >= TtlSeconds || !CacheMatches(cached, Limits());
+    }
+
+    internal static Dictionary<string, object?> Measure(
+        IEnumerable<string> profilePaths,
+        Dictionary<string, object?> limits,
+        long now,
+        TimeProvider clock,
+        CancellationToken cancellationToken)
+    {
+        var origin = clock.GetTimestamp();
+        TimeSpan Elapsed() => clock.GetElapsedTime(origin);
+        var totalDeadline = TimeSpan.FromSeconds(
             Text.ToInt(Text.Sanitize(limits.GetValueOrDefault("total_budget_sec")), DefaultTotalBudgetSec));
         var profiles = new List<Dictionary<string, object?>>();
         var partial = false;
         var partialReasons = new List<string>();
 
-        foreach (var profilePath in EnumerateProfiles(MaxProfiles))
+        foreach (var profilePath in profilePaths)
         {
-            if (total.Elapsed >= totalDeadline)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Elapsed() >= totalDeadline)
             {
                 partial = true;
                 AddPartialReason(partialReasons, "total_timeout");
                 break;
             }
 
-            var item = CollectProfile(profilePath, totalDeadline, limits);
+            var item = CollectProfile(profilePath, totalDeadline, limits, Elapsed, cancellationToken);
             profiles.Add(item);
             partial = partial || item["partial"] is true;
             foreach (var reason in (List<string>)(item["partial_reasons"] ?? new List<string>()))
@@ -83,13 +121,14 @@ public static class ProfileSizesCollector
                 AddPartialReason(partialReasons, reason);
             }
 
-            if (total.Elapsed >= totalDeadline && item["partial"] is true)
+            if (Elapsed() >= totalDeadline && item["partial"] is true)
             {
                 AddPartialReason(partialReasons, "total_timeout");
             }
         }
 
-        var payload = new Dictionary<string, object?>
+        cancellationToken.ThrowIfCancellationRequested();
+        return new Dictionary<string, object?>
         {
             ["cache_version"] = CacheVersion,
             ["collected_at"] = now,
@@ -98,19 +137,9 @@ public static class ProfileSizesCollector
             ["profiles"] = profiles,
             ["partial"] = partial,
             ["partial_reasons"] = partialReasons,
-            ["duration_ms"] = (long)total.ElapsedMilliseconds,
+            ["duration_ms"] = (long)Elapsed().TotalMilliseconds,
             ["limits"] = limits,
         };
-
-        if (persistState)
-        {
-            SaveCache(paths, payload, log);
-        }
-        log.Info(
-            $"User profile sizes collected: profiles={payload["profiles_count"]} " +
-            $"total_bytes={payload["total_size_bytes"]} partial={partial}");
-
-        return payload;
     }
 
     private static Dictionary<string, object?> EmptyPayload() => new()
@@ -139,17 +168,25 @@ public static class ProfileSizesCollector
         return Math.Max(1, Text.ToInt(raw, fallback));
     }
 
-    private static IEnumerable<string> EnumerateProfiles(int limit)
+    private static IEnumerable<string> EnumerateProfiles(int limit, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         const string usersRoot = @"C:\Users";
         if (!Directory.Exists(usersRoot))
         {
-            return Array.Empty<string>();
+            throw new IOException("Profile root is unavailable");
         }
 
+        List<string> profiles;
         try
         {
-            return Directory.EnumerateDirectories(usersRoot)
+            cancellationToken.ThrowIfCancellationRequested();
+            profiles = Directory.EnumerateDirectories(usersRoot)
+                .Select(path =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return path;
+                })
                 .OrderBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
                 .Where(path =>
                 {
@@ -171,23 +208,32 @@ public static class ProfileSizesCollector
                 .Take(limit)
                 .ToList();
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return Array.Empty<string>();
+            throw new IOException("Profile root cannot be read", ex);
+        }
+
+        foreach (var profile in profiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return profile;
         }
     }
 
     private static Dictionary<string, object?> CollectProfile(
         string profilePath,
         TimeSpan totalDeadline,
-        IReadOnlyDictionary<string, object?> limits)
+        IReadOnlyDictionary<string, object?> limits,
+        Func<TimeSpan> elapsed,
+        CancellationToken cancellationToken)
     {
-        var started = Stopwatch.StartNew();
-        var profileDeadline = TimeSpan.FromSeconds(Math.Min(
-            totalDeadline.TotalSeconds,
-            started.Elapsed.TotalSeconds + Text.ToInt(
-                Text.Sanitize(limits.GetValueOrDefault("profile_budget_sec")),
-                DefaultProfileBudgetSec)));
+        var started = elapsed();
+        var profileDeadline = started + TimeSpan.FromSeconds(Text.ToInt(
+            Text.Sanitize(limits.GetValueOrDefault("profile_budget_sec")), DefaultProfileBudgetSec));
+        if (profileDeadline > totalDeadline)
+        {
+            profileDeadline = totalDeadline;
+        }
         var maxEntries = Text.ToInt(
             Text.Sanitize(limits.GetValueOrDefault("max_entries_per_profile")),
             DefaultMaxEntriesPerProfile);
@@ -204,11 +250,17 @@ public static class ProfileSizesCollector
         List<string> children;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             children = Directory.EnumerateFileSystemEntries(profilePath)
+                .Select(path =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return path;
+                })
                 .OrderBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             children = new List<string>();
             errorsCount++;
@@ -216,7 +268,8 @@ public static class ProfileSizesCollector
 
         foreach (var child in children)
         {
-            if (started.Elapsed >= profileDeadline)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (elapsed() >= profileDeadline)
             {
                 partial = true;
                 AddPartialReason(partialReasons, "timeout");
@@ -268,7 +321,7 @@ public static class ProfileSizesCollector
             }
 
             var remaining = (int)Math.Max(1, maxEntries - entriesSeen);
-            var folder = CollectTreeSize(child, profileDeadline, remaining);
+            var folder = CollectTreeSize(child, profileDeadline, remaining, elapsed, cancellationToken);
             entriesSeen += folder.Entries;
             totalSize += folder.Size;
             filesCount += folder.Files;
@@ -306,7 +359,7 @@ public static class ProfileSizesCollector
             ["files_count"] = filesCount,
             ["dirs_count"] = dirsCount,
             ["errors_count"] = errorsCount,
-            ["duration_ms"] = started.ElapsedMilliseconds,
+            ["duration_ms"] = (long)(elapsed() - started).TotalMilliseconds,
             ["partial"] = partial,
             ["partial_reason"] = partialReasons.FirstOrDefault() ?? string.Empty,
             ["partial_reasons"] = partialReasons,
@@ -315,7 +368,12 @@ public static class ProfileSizesCollector
 
     private sealed record TreeSize(long Size, long Files, long Dirs, long Errors, long Entries, bool Partial, List<string> PartialReasons);
 
-    private static TreeSize CollectTreeSize(string root, TimeSpan deadline, int maxEntries)
+    private static TreeSize CollectTreeSize(
+        string root,
+        TimeSpan deadline,
+        int maxEntries,
+        Func<TimeSpan> elapsed,
+        CancellationToken cancellationToken)
     {
         long size = 0;
         long files = 0;
@@ -324,14 +382,13 @@ public static class ProfileSizesCollector
         long entries = 0;
         var partial = false;
         var reasons = new List<string>();
-        var stopwatch = Stopwatch.StartNew();
-
         var stack = new Stack<string>();
         stack.Push(root);
 
         while (stack.Count > 0)
         {
-            if (stopwatch.Elapsed >= deadline)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (elapsed() >= deadline)
             {
                 partial = true;
                 AddPartialReason(reasons, "timeout");
@@ -384,7 +441,8 @@ public static class ProfileSizesCollector
             {
                 foreach (var child in Directory.EnumerateFileSystemEntries(current))
                 {
-                    if (stopwatch.Elapsed >= deadline)
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (elapsed() >= deadline)
                     {
                         partial = true;
                         AddPartialReason(reasons, "timeout");
@@ -438,7 +496,7 @@ public static class ProfileSizesCollector
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 errors++;
             }
