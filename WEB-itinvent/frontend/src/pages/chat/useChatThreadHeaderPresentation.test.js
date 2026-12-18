@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 
 import { patchConversationWithPresence } from './useChatConversationSyncCallbacks';
-import {
+import useChatThreadHeaderPresentation, {
   resolveAiAwareTypingLine,
   resolveConversationHeaderSubtitle,
 } from './useChatThreadHeaderPresentation';
@@ -28,6 +29,19 @@ describe('useChatThreadHeaderPresentation helpers', () => {
       activeAiStatusDisplay: { visible: false },
       typingLine: 'typing',
     })).toBe('typing');
+  });
+
+  it('updates the last visit while the same conversation stays open', () => {
+    vi.useFakeTimers();
+    try {
+      const presence = { is_online: false, last_seen_at: new Date().toISOString() };
+      const activeConversation = { kind: 'direct', direct_peer: { id: 7, presence } };
+      const { result, unmount } = renderHook(() => useChatThreadHeaderPresentation({ activeConversation }));
+      expect(result.current.conversationHeaderSubtitle).toBe('Был(а) только что');
+      act(() => vi.advanceTimersByTime(120_000));
+      expect(result.current.conversationHeaderSubtitle).toBe('Был(а) 2 мин назад');
+      unmount();
+    } finally { vi.useRealTimers(); }
   });
 });
 

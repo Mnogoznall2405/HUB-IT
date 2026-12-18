@@ -1,9 +1,10 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ChatMessageList, { shouldGroupMessages } from './ChatMessageList';
+import { getChatThreadRenderWindow } from '../../lib/chat/chatThreadRenderWindow';
 
 vi.mock('./ChatBubble', () => ({
   MemoChatBubble: ({ message, onOpenAttachmentPreview }) => (
@@ -99,18 +100,44 @@ describe('ChatMessageList', () => {
     expect(firstMessageRow.style.containIntrinsicSize).toBe('');
   });
 
-  it('passes onOpenAttachmentPreview to bubbles and invokes it on click', () => {
-    const onOpenAttachmentPreview = vi.fn();
-    const messages = buildMessages(45);
+  it('keeps the focused row and frozen unread anchor across ID replacement, search and prepend', () => {
+    const messages = buildMessages(10000);
+    const props = buildProps({ messages, unreadAnchorId: 'msg-5001' });
+    const view = () => <ThemeProvider theme={theme}><ChatMessageList {...props} /></ThemeProvider>;
+    const { rerender } = render(view());
+    const controller = getChatThreadRenderWindow(props.threadScrollRef.current);
+    expect(screen.queryByTestId('bubble-msg-5001')).not.toBeInTheDocument();
 
-    renderWithTheme(
-      <ChatMessageList
-        {...buildProps({
-          messages,
-          effectiveLastReadMessageId: 'msg-45',
-          onOpenAttachmentPreview,
-        })}
-      />,
+    const updated = messages.slice();
+    updated[4999] = { ...updated[4999], id: 'confirmed', body: 'Confirmed message' };
+    props.messages = updated;
+    rerender(view());
+    expect(controller.ensureMessageRendered('msg-5000')).toBe(false);
+    const onRendered = vi.fn();
+    act(() => controller.ensureMessageRendered(' confirmed ', onRendered));
+    expect(onRendered).toHaveBeenCalledOnce();
+    const focused = screen.getByText('Confirmed message');
+    focused.focus();
+
+    props.messages = [buildMessage(0), ...updated, buildMessage(10001)];
+    props.effectiveLastReadMessageId = 'msg-10001';
+    rerender(view());
+    expect(focused).toHaveFocus();
+    expect(screen.getByRole('separator').nextElementSibling).toContainElement(screen.getByTestId('bubble-msg-5001'));
+    expect(controller.isMessageRendered('msg-10001')).toBe(false);
+    act(() => controller.showLatest());
+    expect(screen.getByTestId('bubble-msg-10001')).toBeInTheDocument();
+    expect(screen.queryByRole('separator')).not.toBeInTheDocument();
+  });
+
+  it('opens the attachment with the latest callback even when messages stay unchanged', () => {
+    const onOpenAttachmentPreview = vi.fn();
+    const props = buildProps({ messages: buildMessages(45), effectiveLastReadMessageId: 'msg-45' });
+    const { rerender } = renderWithTheme(<ChatMessageList {...props} />);
+    rerender(
+      <ThemeProvider theme={theme}>
+        <ChatMessageList {...props} onOpenAttachmentPreview={onOpenAttachmentPreview} />
+      </ThemeProvider>,
     );
 
     fireEvent.click(screen.getByTestId('bubble-msg-2'));

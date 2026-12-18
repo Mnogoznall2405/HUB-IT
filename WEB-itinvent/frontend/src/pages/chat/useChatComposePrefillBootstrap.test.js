@@ -27,14 +27,17 @@ describe('useChatComposePrefillBootstrap helpers', () => {
       handled: false,
     })).toBe(false);
     expect(shouldHandleComposePrefillRoute({
+      chatFeatureEnabled: true,
       locationSearch: '?conversation=c1',
       handled: false,
     })).toBe(false);
     expect(shouldHandleComposePrefillRoute({
+      chatFeatureEnabled: true,
       locationSearch: '?compose=prefill',
       handled: true,
     })).toBe(false);
     expect(shouldHandleComposePrefillRoute({
+      chatFeatureEnabled: true,
       locationSearch: '?compose=prefill',
       handled: false,
     })).toBe(true);
@@ -129,4 +132,3 @@ describe('useChatComposePrefillBootstrap helpers', () => {
     expect(notifyApiError).toHaveBeenCalledWith(error, 'Не удалось открыть чат для отправки файла.');
   });
 });
-

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Checkbox,
@@ -42,6 +42,7 @@ import ChatFolderTabs from './ChatFolderTabs';
 import ChatGroupCreateFlow from './ChatGroupCreateFlow';
 import ChatNewMessagePicker from './ChatNewMessagePicker';
 import ChatSidebarDesktopHeader from './ChatSidebarDesktopHeader';
+import ChatSidebarList from './ChatSidebarList';
 import { useChatSidebarSizing } from './ChatSidebarSizingContext';
 import { buildChatFolderTabList, getConversationFolderIds } from './chatFolderUtils';
 import { GENERAL_AI_OPENING_ID, groupAiSidebarRowsByDate } from './chatAiSidebarModel';
@@ -422,6 +423,13 @@ function ChatSidebar({
     if (typeof sidebarScrollRef === 'function') sidebarScrollRef(node);
     else sidebarScrollRef.current = node;
   }, [setScrollElement, sidebarScrollRef]);
+  const lastFolder = useRef(activeFolderKey);
+  useLayoutEffect(() => {
+    if (lastFolder.current !== activeFolderKey && sidebarListScrollElement) {
+      sidebarListScrollElement.scrollTop = 0;
+    }
+    lastFolder.current = activeFolderKey;
+  }, [activeFolderKey, sidebarListScrollElement]);
   const taskSections = useMemo(() => {
     if (String(activeFolderKey || '').trim() !== 'tasks') return null;
     const active = [];
@@ -1162,7 +1170,7 @@ function ChatSidebar({
           composeFab && !composeActive && !collapsed && !compact ? 'pb-16' : 'pb-4',
         )}
         data-testid="chat-sidebar-list-scroll"
-        style={{ touchAction: isMobile ? 'pan-y' : undefined }}
+        style={{ position: 'relative', touchAction: isMobile ? 'pan-y' : undefined }}
       >
         <div
           style={{
@@ -1179,11 +1187,15 @@ function ChatSidebar({
                 active={String(bot.conversation_id) === String(activeConversationId)} onOpenConversation={handleOpenConversation}
                 onPrefetchConversation={onPrefetchConversation} openingAiBotId={openingAiBotId} onOpenAiBot={onOpenAiBot}
                 onOpenConversationMenu={handleOpenFolderMenu} reducedMotion />
-            )) : conversations.map((item) => (
-              <ConversationRow key={item.id} item={item} ui={ui} theme={theme} active={item.id === activeConversationId}
-                onOpenConversation={handleOpenConversation} onPrefetchConversation={onPrefetchConversation}
-                onOpenFolderMenu={handleOpenFolderMenu} draftPreview={draftsByConversation?.[item.id] || ''} reducedMotion />
-            ))}
+            )) : (
+              <ChatSidebarList key={activeFolderKey} items={conversations} scrollElement={sidebarListScrollElement}>
+                {(item) => (
+                  <ConversationRow key={item.id} item={item} ui={ui} theme={theme} active={item.id === activeConversationId}
+                    onOpenConversation={handleOpenConversation} onPrefetchConversation={onPrefetchConversation}
+                    onOpenFolderMenu={handleOpenFolderMenu} draftPreview={draftsByConversation?.[item.id] || ''} reducedMotion />
+                )}
+              </ChatSidebarList>
+            )}
           </div>
         ) : workspace === 'ai' ? (
           <div className={compactMobile ? 'pt-2' : 'pt-3'}>
@@ -1337,23 +1349,32 @@ function ChatSidebar({
                       />
                     )) : null}
                   </>
-                ) : conversations.map((item, index) => (
-                  <ConversationRow
-                    key={item.id}
-                    item={item}
-                    theme={theme}
-                    ui={ui}
-                    active={item.id === activeConversationId}
-                    onOpenConversation={handleOpenConversation}
-                    onPrefetchConversation={onPrefetchConversation}
-                    onOpenFolderMenu={handleOpenFolderMenu}
-                    draftPreview={draftsByConversation?.[item.id] || ''}
-                    compactMobile={compactMobile}
-                    index={index}
-                    reducedMotion={reducedMotion}
-                    skipEnterAnimation={skipRowEnterAnimation}
-                  />
-                ))}
+                ) : (
+                  <ChatSidebarList
+                    items={conversations}
+                    scrollElement={sidebarListScrollElement}
+                    hasSupportEntry={showSupportEntry}
+                  >
+                    {(item, index, windowed) => (
+                      <ConversationRow
+                        key={item.id}
+                        item={item}
+                        theme={theme}
+                        ui={ui}
+                        active={item.id === activeConversationId}
+                        onOpenConversation={handleOpenConversation}
+                        onPrefetchConversation={onPrefetchConversation}
+                        onOpenFolderMenu={handleOpenFolderMenu}
+                        draftPreview={draftsByConversation?.[item.id] || ''}
+                        compactMobile={compactMobile}
+                        // Only enter animation needs the index. Keep shifted window rows memoized.
+                        index={windowed ? undefined : index}
+                        reducedMotion={reducedMotion}
+                        skipEnterAnimation={windowed || skipRowEnterAnimation}
+                      />
+                    )}
+                  </ChatSidebarList>
+                )}
               </motion.div>
             )}
           </AnimatePresence>

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WEB_ROOT = PROJECT_ROOT / "WEB-itinvent"
@@ -18,8 +18,10 @@ if str(WEB_ROOT) not in sys.path:
 
 chat_db_module = importlib.import_module("backend.chat.db")
 chat_models_module = importlib.import_module("backend.chat.models")
+orch = importlib.import_module("backend.chat.chat_notification_orchestrator")
 chat_push_outbox_service_module = importlib.import_module("backend.chat.push_outbox_service")
 chat_service_module = importlib.import_module("backend.chat.service")
+serialization_module = importlib.import_module("backend.chat.chat_serialization")
 chat_sticker_service_module = importlib.import_module("backend.chat.telegram_sticker_service")
 hub_service_module = importlib.import_module("backend.services.hub_service")
 chat_push_service_module = importlib.import_module("backend.chat.push_service")
@@ -95,6 +97,9 @@ def chat_env(temp_dir, monkeypatch):
     monkeypatch.setattr(hub_service_module.user_service, "get_by_id", lambda user_id: users_by_id.get(int(user_id)))
     monkeypatch.setattr(chat_service_module.user_service, "list_users", lambda: list(users))
     monkeypatch.setattr(chat_service_module.user_service, "get_by_id", lambda user_id: users_by_id.get(int(user_id)))
+    # The fixture directory reuses IDs already cached during application startup.
+    monkeypatch.setattr(chat_service_module.user_service, "_identity_cache_by_id", {})
+    monkeypatch.setattr(chat_service_module.user_service, "_identity_cache_by_username", {})
     monkeypatch.setattr(chat_service_module.user_service, "to_public_user", lambda raw: dict(raw))
 
     hub_service = hub_service_module.HubService()
@@ -793,11 +798,15 @@ def test_upload_session_new_session_with_same_client_message_id_dedups(chat_env)
     assert not (chat_env["attachments_root"] / conversation["id"] / orphan_name).exists()
 
 
-def test_chat_push_subscription_receives_message_push_payload(chat_env, monkeypatch):
-    service = chat_env["service"]
-    conversation = chat_env["direct"]
+@pytest.fixture
+def fake_push_delivery(monkeypatch):
     sent_payloads = []
 
+    def resolve(host, port, **kwargs):
+        assert (host, port) == ("push.example", 443)
+        return [(0, 0, 0, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(chat_push_service_module.socket, "getaddrinfo", resolve)
     monkeypatch.setattr(chat_push_service_module.config.web_push, "public_key", "public-demo", raising=False)
     monkeypatch.setattr(chat_push_service_module.config.web_push, "private_key", "private-demo", raising=False)
     monkeypatch.setattr(chat_push_service_module.config.web_push, "subject", "mailto:test@example.com", raising=False)
@@ -807,6 +816,13 @@ def test_chat_push_subscription_receives_message_push_payload(chat_env, monkeypa
         return None
 
     monkeypatch.setattr(chat_push_service_module, "webpush", fake_webpush)
+    return sent_payloads
+
+
+def test_chat_push_subscription_receives_message_push_payload(chat_env, fake_push_delivery):
+    service = chat_env["service"]
+    conversation = chat_env["direct"]
+    sent_payloads = fake_push_delivery
 
     config_payload = service.get_push_config()
     assert config_payload["enabled"] is True
@@ -846,20 +862,10 @@ def test_chat_push_subscription_receives_message_push_payload(chat_env, monkeypa
     assert removed["removed"] is True
 
 
-def test_send_message_defer_push_notifications_enqueues_outbox_jobs(chat_env, monkeypatch):
+def test_send_message_defer_push_notifications_enqueues_outbox_jobs(chat_env, fake_push_delivery):
     service = chat_env["service"]
     conversation = chat_env["direct"]
-    sent_payloads = []
-
-    monkeypatch.setattr(chat_push_service_module.config.web_push, "public_key", "public-demo", raising=False)
-    monkeypatch.setattr(chat_push_service_module.config.web_push, "private_key", "private-demo", raising=False)
-    monkeypatch.setattr(chat_push_service_module.config.web_push, "subject", "mailto:test@example.com", raising=False)
-
-    def fake_webpush(**kwargs):
-        sent_payloads.append(kwargs)
-        return None
-
-    monkeypatch.setattr(chat_push_service_module, "webpush", fake_webpush)
+    sent_payloads = fake_push_delivery
 
     service.upsert_push_subscription(
         current_user_id=2,
@@ -1074,6 +1080,75 @@ def test_send_message_ack_defers_targeted_message_presence_lookup(chat_env, monk
 
     service.get_messages_for_users(message_id=created["id"], user_ids=[1, 2])
     assert captured_user_id_sets == [[1]]
+
+
+def test_group_message_views_preserve_exact_and_cursor_receipts_for_author_only(chat_env):
+    service = chat_env["service"]
+    room = service.create_group_conversation(current_user_id=1, title="Ops", member_user_ids=[2, 3])
+    message = service.send_message(
+        current_user_id=1, conversation_id=room["id"], body="Check receipts", defer_push_notifications=True,
+    )
+    with chat_db_module.chat_session() as session:
+        state = chat_models_module.ChatConversationUserState
+        stored = session.get(chat_models_module.ChatMessage, message["id"])
+        for uid in (2, 3):
+            viewer = session.execute(select(state).where(
+                state.conversation_id == room["id"], state.user_id == uid,
+            )).scalar_one_or_none()
+            if viewer is None:
+                viewer = state(conversation_id=room["id"], user_id=uid)
+                session.add(viewer)
+            viewer.last_read_seq = stored.conversation_seq
+            viewer.last_read_at = stored.created_at if uid == 2 else None
+
+    def views():
+        return service.get_messages_for_users(message_id=message["id"], user_ids=[1, 2, 2, 3, 99999])
+
+    assert views()[1]["read_by_count"] == 1
+    with chat_db_module.chat_session() as session:
+        session.add(chat_models_module.ChatMessageRead(
+            conversation_id=room["id"], message_id=message["id"], user_id=3,
+        ))
+    result = views()
+    assert set(result) == {1, 2, 3}
+    assert result[1]["read_by_count"] == 2 and result[1]["delivery_status"] == "read"
+    for uid in (2, 3):
+        assert result[uid]["read_by_count"] == 0 and result[uid]["delivery_status"] is None
+
+
+def test_group_views_share_one_fresh_card_after_chat_checkout_ends(chat_env, monkeypatch):
+    service = chat_env["service"]
+    room = service.create_group_conversation(current_user_id=1, title="Ops", member_user_ids=[2, 3])
+    created = service.send_message(
+        current_user_id=1, conversation_id=room["id"], body="Status", defer_push_notifications=True,
+    )
+    engine = chat_db_module.get_chat_read_engine()
+    held = set()
+    observed = []
+
+    def borrow(_dbapi, record, _proxy):
+        held.add(record)
+
+    def release(_dbapi, record):
+        held.discard(record)
+
+    def lookup(message_id):
+        observed.append((message_id, len(held)))
+        return {"message_id": message_id, "status": "pending" if len(observed) == 1 else "confirmed"}
+
+    monkeypatch.setattr(serialization_module, "get_action_card_for_message", lookup)
+    event.listen(engine, "checkout", borrow)
+    event.listen(engine, "checkin", release)
+    try:
+        for expected in ("pending", "confirmed"):
+            views = service.get_messages_for_users(message_id=created["id"], user_ids=[1, 2, 3])
+            assert {v["action_card"]["status"] for v in views.values()} == {expected}
+            assert views[1]["action_card"] is not views[2]["action_card"]
+            assert views[1]["is_own"] and not views[2]["is_own"]
+    finally:
+        event.remove(engine, "checkout", borrow)
+        event.remove(engine, "checkin", release)
+    assert observed == [(created["id"], 0), (created["id"], 0)]
 
 
 def test_get_messages_for_users_reuses_sender_and_recipient_views(chat_env, monkeypatch):
@@ -1526,6 +1601,46 @@ def test_ordinary_message_creates_no_hub_rows_when_ordinary_disabled(chat_env, m
     # not hub_notifications (exercised separately in mark_read / delivery tests).
 
 
+def test_hub_only_notification_releases_chat_before_preferences(chat_env, monkeypatch):
+    service = chat_env["service"]
+    room = service.create_group_conversation(current_user_id=1, title="Ops", member_user_ids=[2, 3])
+    created = service.send_message(current_user_id=1, conversation_id=room["id"], body="Ping", defer_push_notifications=True)
+    read = chat_db_module.get_chat_read_engine()
+    write = chat_db_module.get_chat_write_engine()
+    held = set()
+    observed = []
+
+    def borrow(_dbapi, record, _proxy):
+        held.add(record)
+
+    def release(_dbapi, record):
+        held.discard(record)
+
+    def preferences(*, user_ids, channel):
+        observed.append((set(user_ids), len(held)))
+        return {2}
+
+    monkeypatch.setattr(orch.notification_preferences_service, "enabled_user_ids", preferences)
+    for engine in (read, write):
+        event.listen(engine, "checkout", borrow)
+        event.listen(engine, "checkin", release)
+    try:
+        stats = service._create_chat_notifications(
+            sender_user_id=1, conversation_id=room["id"], message_id=created["id"],
+            event_type="chat.message_received", title="Ping", body="Ping", mentioned_user_ids=[2],
+            defer_push_notifications=True, create_hub_notifications=True, enqueue_push_outbox=False,
+        )
+    finally:
+        for engine in (read, write):
+            event.remove(engine, "checkout", borrow)
+            event.remove(engine, "checkin", release)
+    assert observed == [({2, 3}, 0)]
+    assert stats["hub_count"] == stats["important_hub_rows_created"] == 1
+    assert stats["push_count"] == 0
+    items = chat_env["hub_service"].poll_notifications(user_id=2, limit=20)["items"]
+    assert any(item["event_type"] == "chat.mention" and item["entity_id"] == room["id"] for item in items)
+
+
 def test_mention_still_creates_hub_row_when_ordinary_disabled(chat_env, monkeypatch):
     _disable_ordinary_hub_notifications(monkeypatch)
     service = chat_env["service"]
@@ -1734,15 +1849,16 @@ def test_forward_cleans_partial_materialization(chat_env, monkeypatch, failure_a
     source = service.send_files(current_user_id=1, conversation_id=cid,
         uploads=[_upload("one.txt", b"one", "text/plain"), _upload("two.txt", b"two", "text/plain")])
     before = set(service._attachments_root.rglob("*"))
-    original_copy = materializer.shutil.copy2
+    import backend.chat.media_storage as media_storage
+    original_copy = media_storage.shutil.copyfileobj
     calls = []
-    def failing_copy(src, dst):
-        calls.append(dst)
+    def failing_copy(src, dst, *args, **kwargs):
+        calls.append(dst.name)
         if len(calls) == failure_at:
-            Path(dst).write_bytes(b"partial")
+            dst.write(b"partial")
             raise OSError("simulated disk failure")
-        return original_copy(src, dst)
-    monkeypatch.setattr(materializer.shutil, "copy2", failing_copy)
+        return original_copy(src, dst, *args, **kwargs)
+    monkeypatch.setattr(media_storage.shutil, "copyfileobj", failing_copy)
     with pytest.raises(OSError, match="simulated disk failure"):
         service.forward_message(current_user_id=2, conversation_id=cid, source_message_id=source["id"])
     assert set(service._attachments_root.rglob("*")) == before
@@ -1896,3 +2012,110 @@ def test_failure_after_commit_keeps_attachment_bytes_and_retry_returns_same_mess
         current_user_id=2, message_id=retried["id"], attachment_id=retried["attachments"][0]["id"],
     )
     assert Path(download["path"]).read_bytes() == b"%PDF-1.4 kept"
+
+
+def test_upload_session_uses_persisted_chunk_size_and_deduplicates_digest(chat_env, monkeypatch):
+    service = chat_env["service"]
+    conversation = chat_env["direct"]
+    payload = b"0123456789"
+    monkeypatch.setattr(chat_service_module, "_CHAT_UPLOAD_SESSION_CHUNK_BYTES", 4)
+    created = service.create_upload_session(
+        current_user_id=1,
+        conversation_id=conversation["id"],
+        files=[{"file_name": "report.pdf", "mime_type": "application/pdf", "size": len(payload)}],
+    )
+    session_id = created["session_id"]
+    file_id = created["files"][0]["file_id"]
+    assert service._load_upload_session_manifest(session_id)["chunk_size_bytes"] == 4
+
+    monkeypatch.setattr(chat_service_module, "_CHAT_UPLOAD_SESSION_CHUNK_BYTES", 3)
+    first = service.upload_session_chunk(
+        current_user_id=1, session_id=session_id, file_id=file_id,
+        chunk_index=0, offset=0, payload=payload[:4],
+    )
+    duplicate = service.upload_session_chunk(
+        current_user_id=1, session_id=session_id, file_id=file_id,
+        chunk_index=0, offset=0, payload=payload[:4],
+    )
+    assert first["already_present"] is False
+    assert duplicate["already_present"] is True
+    manifest = service._load_upload_session_manifest(session_id)
+    assert len(manifest["files"][0]["chunk_sha256"]) == 1
+
+    service.upload_session_chunk(
+        current_user_id=1, session_id=session_id, file_id=file_id,
+        chunk_index=1, offset=4, payload=payload[4:8],
+    )
+    service.upload_session_chunk(
+        current_user_id=1, session_id=session_id, file_id=file_id,
+        chunk_index=2, offset=8, payload=payload[8:],
+    )
+    completed = service.complete_upload_session(current_user_id=1, session_id=session_id)
+
+    manifest = service._load_upload_session_manifest(session_id)
+    assert len(manifest["files"][0]["chunk_sha256"]) == 3
+    attachment_id = completed["attachments"][0]["id"]
+    download = service.get_attachment_for_download(
+        current_user_id=1,
+        message_id=completed["id"],
+        attachment_id=attachment_id,
+    )
+    assert Path(download["path"]).read_bytes() == payload
+
+def test_upload_session_duplicate_can_repair_confirmed_chunk_damage(chat_env, monkeypatch):
+    service = chat_env["service"]
+    conversation = chat_env["direct"]
+    payload = b"abcdefgh"
+    monkeypatch.setattr(chat_service_module, "_CHAT_UPLOAD_SESSION_CHUNK_BYTES", 4)
+    created = service.create_upload_session(
+        current_user_id=1,
+        conversation_id=conversation["id"],
+        files=[{"file_name": "report.pdf", "mime_type": "application/pdf", "size": len(payload)}],
+    )
+    session_id = created["session_id"]
+    file_id = created["files"][0]["file_id"]
+    for index in range(2):
+        service.upload_session_chunk(
+            current_user_id=1,
+            session_id=session_id,
+            file_id=file_id,
+            chunk_index=index,
+            offset=index * 4,
+            payload=payload[index * 4:(index + 1) * 4],
+        )
+
+    part_path = service._upload_sessions.part_path(session_id, file_id)
+    damaged = part_path.read_bytes()
+    part_path.write_bytes(b"XXXX" + damaged[4:])
+
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        service.complete_upload_session(current_user_id=1, session_id=session_id)
+    with pytest.raises(ValueError, match="previously uploaded bytes"):
+        service.upload_session_chunk(
+            current_user_id=1,
+            session_id=session_id,
+            file_id=file_id,
+            chunk_index=0,
+            offset=0,
+            payload=b"YYYY",
+        )
+
+    repaired = service.upload_session_chunk(
+        current_user_id=1,
+        session_id=session_id,
+        file_id=file_id,
+        chunk_index=0,
+        offset=0,
+        payload=payload[:4],
+    )
+    assert repaired["already_present"] is True
+    assert part_path.read_bytes() == payload
+
+    completed = service.complete_upload_session(current_user_id=1, session_id=session_id)
+    attachment_id = completed["attachments"][0]["id"]
+    download = service.get_attachment_for_download(
+        current_user_id=1,
+        message_id=completed["id"],
+        attachment_id=attachment_id,
+    )
+    assert Path(download["path"]).read_bytes() == payload

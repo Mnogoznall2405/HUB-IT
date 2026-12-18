@@ -1,4 +1,5 @@
 import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
+import { chatRevision } from '../../lib/chat/chatRevision';
 export { groupAiSidebarRowsByDate } from '../../components/chat/chatAiSidebarModel';
 export { resolveActiveAiBotRecord } from '../../components/chat/chatHelpers';
 
@@ -31,10 +32,10 @@ export const mergeAiStatusPayload = (current, payload, fallbackConversationId = 
   const incomingRun = String(nextPayload.run_id || '').trim();
   const previousRun = String(previous.run_id || '').trim();
   const newRun = Boolean(incomingRun && previousRun && incomingRun !== previousRun);
-  const previousTime = Date.parse(previous.updated_at || '');
-  const nextTime = Date.parse(nextPayload.updated_at || '');
-  const previousCreated = Date.parse(previous.run_created_at || '');
-  const nextCreated = Date.parse(nextPayload.run_created_at || '');
+  const previousTime = chatRevision(previous.updated_at);
+  const nextTime = chatRevision(nextPayload.updated_at);
+  const previousCreated = chatRevision(previous.run_created_at);
+  const nextCreated = chatRevision(nextPayload.run_created_at);
   const terminal = ['completed', 'failed', 'cancelled'];
   if ((incomingRun && previous._previous_run_ids?.includes(incomingRun))
     || (newRun && Number.isFinite(previousCreated) && Number.isFinite(nextCreated) && nextCreated < previousCreated)

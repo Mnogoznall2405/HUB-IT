@@ -3,7 +3,9 @@ import { lazy, Suspense } from 'react';
 
 import { CHAT_FILE_ACCEPT } from '../../components/chat/chatHelpers';
 import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
-import OpenCodeMyFilesPicker from '../../components/chat/OpenCodeMyFilesPicker';
+import lazyChatSurface from '../../components/chat/lazyChatSurface';
+
+const OpenCodeMyFilesPicker = lazyChatSurface(() => import('../../components/chat/OpenCodeMyFilesPicker'), { inline: true });
 
 // The AI mail editor pulls DOMPurify into the graph (~54 kB gzip); load it on
 // first open so it stays out of the chat chunk.

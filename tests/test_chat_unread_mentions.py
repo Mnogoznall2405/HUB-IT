@@ -175,6 +175,48 @@ def test_delivery_state_creates_mention_rows_and_recounts(chat_db):
         assert int(_state(session, 2).unread_mention_count) == 1
 
 
+def test_late_delivery_preserves_unchanged_state_and_recounts_mentions(chat_db):
+    later = NOW.replace(hour=1)
+    with chat_db_module.chat_session() as session:
+        _seed_conversation(session, member_ids=(1, 2, 3, 4, 5))
+        first = _add_message(session, seq=1)
+        _add_message(session, seq=2)
+        for uid, unread in ((2, 2), (3, 2), (4, 1)):
+            session.add(ChatConversationUserState(
+                conversation_id="conv-1", user_id=uid, unread_count=unread, updated_at=later,
+            ))
+    with chat_db_module.chat_session() as session:
+        stats = chat_delivery_module.apply_message_delivery_state_after_commit(
+            session=session, conversation_id="conv-1", message_id=first.id, sender_user_id=1,
+            member_user_ids=[1, 2, 3, 4, 5], conversation_seq=1, seen_at=NOW, mentioned_user_ids=[3, 5],
+        )
+        assert stats == {"recipients_updated": 4, "tip_seq": 2}
+    with chat_db_module.chat_session() as session:
+        assert _state(session, 2).updated_at.replace(tzinfo=timezone.utc) == later
+        for uid in (2, 3, 4, 5):
+            state = _state(session, uid)
+            assert (state.unread_count, state.unread_mention_count) == (2, int(uid in (3, 5)))
+
+
+def test_replayed_sender_job_preserves_newer_read_and_unread_tail(chat_db):
+    with chat_db_module.chat_session() as session:
+        _seed_conversation(session)
+        messages = [_add_message(session, seq=i, sender=sender) for i, sender in enumerate((1, 2, 1, 2), 1)]
+    for seq in (4, 3, 2, 1, 3):
+        message = messages[seq - 1]
+        with chat_db_module.chat_session() as session:
+            chat_delivery_module.apply_message_delivery_state_after_commit(
+                session=session, conversation_id="conv-1", message_id=message.id,
+                sender_user_id=message.sender_user_id, member_user_ids=[1, 2, 3],
+                conversation_seq=seq, seen_at=NOW, mentioned_user_ids=[1] if seq == 4 else [],
+            )
+    with chat_db_module.chat_session() as session:
+        for uid, seq in ((1, 3), (2, 4)):
+            state = _state(session, uid)
+            assert (state.last_read_seq, state.last_read_message_id) == (seq, messages[seq - 1].id)
+            assert (state.unread_count, state.unread_mention_count) == (4 - seq, 4 - seq)
+
+
 def test_read_state_recounts_unread_tail(chat_db):
     with chat_db_module.chat_session() as session:
         _seed_conversation(session)
@@ -292,6 +334,9 @@ def chat_env(temp_dir, monkeypatch):
     monkeypatch.setattr(hub_service_module.user_service, "get_by_id", lambda user_id: users_by_id.get(int(user_id)))
     monkeypatch.setattr(chat_service_module.user_service, "list_users", lambda: list(users))
     monkeypatch.setattr(chat_service_module.user_service, "get_by_id", lambda user_id: users_by_id.get(int(user_id)))
+    # The fixture directory reuses IDs already cached during application startup.
+    monkeypatch.setattr(chat_service_module.user_service, "_identity_cache_by_id", {})
+    monkeypatch.setattr(chat_service_module.user_service, "_identity_cache_by_username", {})
     monkeypatch.setattr(
         chat_service_module.user_service,
         "get_users_map_by_ids",
@@ -365,3 +410,29 @@ def test_send_message_mention_flows_through_outbox(chat_env):
     assert marked["changed"] is True
     summaries = service.get_unread_summaries(user_ids=[2])
     assert int(summaries[2]["mentions_unread_total"]) == 0
+
+
+def test_mentions_use_current_cached_names_and_refresh_expired_members(monkeypatch):
+    directory = chat_service_module.user_service
+    mentions = importlib.import_module("backend.chat.chat_mentions")
+    monkeypatch.setattr(directory, "_use_app_database", True)
+    monkeypatch.setattr(directory, "_identity_cache_by_id", {})
+    monkeypatch.setattr(directory, "_identity_cache_by_username", {})
+    directory._cache_identity({"id": 2, "username": "other", "full_name": "Bob Peer"})
+    directory._cache_identity({"id": 3, "username": "old", "full_name": None})
+    stamp, cached = directory._identity_cache_by_id[3]
+    directory._identity_cache_by_id[3] = (stamp - directory._identity_cache_ttl_sec - 1, cached)
+    directory._cache_identity({"id": 4, "username": "outside", "full_name": "Bob Peer"})
+    directory._cache_identity({"id": 1, "username": "self", "full_name": "Bob Peer"})
+    rows = {2: {"username": "other", "full_name": "Bob Peer"}, 3: {"username": "new", "full_name": None}}
+    monkeypatch.setattr(directory, "get_users_map_by_ids", lambda ids: {uid: rows[uid] for uid in ids if uid in rows})
+
+    def resolve(body):
+        return mentions.resolve_mentioned_member_user_ids(member_user_ids=[1, 2, 2, 3], sender_user_id=1, body=body)
+
+    assert resolve("@BOB_PEER @New @self @outside") == {2, 3}
+    assert resolve("@old") == set()
+    directory._cache_identity({"id": 2, "username": "new", "full_name": "Renamed"})
+    rows[2] = {"username": "new", "full_name": "Renamed"}
+    assert resolve("@Bob_Peer") == set()
+    assert resolve("@new") == {2, 3}

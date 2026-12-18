@@ -54,12 +54,12 @@ export default function useChatThreadMessageMerge({
     // same client_message_id so a thread refresh never restores the bubble.
     // A late local "failed" update for an already persisted send is dropped
     // by the merge above, and its fresh registry entry is pruned here too.
-    const persistedClientIds = collectPersistedThreadClientIds(incoming);
-    const alreadyPersisted = collectPersistedThreadClientIds(messagesRef?.current);
-    incoming.forEach((message) => {
-      const clientId = String(message?.client_message_id || '').trim();
-      if (clientId && alreadyPersisted.has(clientId)) persistedClientIds.add(clientId);
-    });
+    if (!failedThreadMessagesRef?.current?.get(activeConversationId)?.size) return;
+    const persistedClientIds = collectPersistedThreadClientIds(incoming, activeConversationId);
+    if (incoming.some(item => item?.isOptimistic)) {
+      collectPersistedThreadClientIds(messagesRef?.current, activeConversationId)
+        .forEach(clientId => persistedClientIds.add(clientId));
+    }
     pruneFailedThreadMessagesRegistry(
       failedThreadMessagesRef?.current,
       activeConversationId,

@@ -74,7 +74,7 @@ def _patch_orchestrator_deps(monkeypatch, *, mentioned=False):
 
     class _Session:
         def execute(self, *_args, **_kwargs):
-            return SimpleNamespace(scalars=lambda: iter(states))
+            return SimpleNamespace(all=lambda: states)
 
         def __enter__(self):
             return self

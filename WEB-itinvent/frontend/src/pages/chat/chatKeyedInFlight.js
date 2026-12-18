@@ -8,14 +8,14 @@ export function createKeyedInFlightController() {
   /** @type {Map<string, { dirty: boolean, promise: Promise<any> }>} */
   const inflight = new Map();
 
-  const run = (key, factory) => {
+  const run = (key, factory, { passive = false } = {}) => {
     const normalizedKey = String(key || '').trim();
     if (!normalizedKey || typeof factory !== 'function') {
       return Promise.resolve(factory?.());
     }
     const existing = inflight.get(normalizedKey);
     if (existing?.promise) {
-      existing.dirty = true;
+      if (!passive) existing.dirty = true;
       return existing.promise;
     }
     const entry = { dirty: false, promise: null };
@@ -23,6 +23,9 @@ export function createKeyedInFlightController() {
       let lastResult;
       let isTrailing = false;
       try {
+        // Focus/online may coincide with a reconnect. Fold signals that arrive
+        // before the first read starts into it, not into a second read.
+        if (passive) await Promise.resolve();
         do {
           entry.dirty = false;
           lastResult = await factory({ isTrailing });

@@ -110,25 +110,33 @@ describe('useChatConversationActionsController', () => {
     expect(upsertSearchConversation).toHaveBeenCalledWith(expect.objectContaining({ title: 'New title' }));
   });
 
-  it('updateConversationSettings calls API and upserts search', async () => {
-    chatAPI.updateConversationSettings.mockResolvedValue({ id: 'c1', title: 'New' });
-    const setConversations = vi.fn((updater) => updater([{ id: 'c1', title: 'Old' }]));
-    const upsertSearchConversation = vi.fn();
+  it('applies a late mute without reverting a newer preview, mention or pin in the list and search', async () => {
+    const row = { id: 'c1', last_message_seq: 7, unread_mention_count: 1, is_pinned: true };
+    let finish;
+    chatAPI.updateConversationSettings.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    let sidebar = [row];
+    let search = [row];
+    let details = { c1: { ...row, members: [1, 2] } };
 
     const { result } = renderHook(() => useChatConversationActionsController({
       activeConversationId: 'c1',
       handleRemoteConversationRemoved: vi.fn(),
       notifyApiError: vi.fn(),
       notifyInfo: vi.fn(),
-      setConversations,
-      upsertSearchConversation,
+      setConversations: (update) => { sidebar = update(sidebar); },
+      patchSearchConversations: (patch) => { search = search.map(patch); },
+      setConversationDetailsById: (update) => { details = update(details); },
+      upsertSearchConversation: (item) => { search = [item]; },
     }));
 
     await act(async () => {
-      await result.current.updateConversationSettings({ muted: true });
+      const pending = result.current.updateConversationSettings({ is_muted: true });
+      finish({ id: 'c1', last_message_seq: 6, unread_mention_count: 0, is_muted: true, is_pinned: false });
+      await pending;
     });
 
-    expect(chatAPI.updateConversationSettings).toHaveBeenCalledWith('c1', { muted: true });
-    expect(upsertSearchConversation).toHaveBeenCalledWith({ id: 'c1', title: 'New' });
+    expect(sidebar[0]).toMatchObject({ ...row, is_muted: true });
+    expect(search[0]).toMatchObject({ ...row, is_muted: true });
+    expect(details.c1).toMatchObject({ ...row, is_muted: true, members: [1, 2] });
   });
 });

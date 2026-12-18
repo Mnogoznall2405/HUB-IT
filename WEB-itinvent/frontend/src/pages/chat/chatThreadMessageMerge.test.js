@@ -6,11 +6,13 @@ import {
   revokeOptimisticObjectUrls,
 } from './chatOptimisticMessages';
 import {
+  collectPersistedThreadClientIds,
   pruneFailedThreadMessagesRegistry,
   removeThreadMessageFromList,
   resolveThreadMessageMerge,
   upsertThreadMessagesInList,
 } from './chatThreadMessageMerge';
+import { hasPersistedThreadMessageEquivalent, reconcileThreadMessages } from './chatThreadMessages';
 import { withStableThreadMessageRenderKey } from './chatOptimisticMessages';
 
 describe('chatThreadMessageMerge helpers', () => {
@@ -119,6 +121,51 @@ describe('chatThreadMessageMerge helpers', () => {
       withStableMessageRenderKey: withStableThreadMessageRenderKey,
     });
     const copiesOf = (list) => list.filter((item) => item.client_message_id === 'client-2');
+
+    it('merges a newer page like individual events even across a pending send, duplicate or gap', () => {
+      const third = { ...serverCopy, id: 'm3', conversation_seq: 3, is_own: false };
+      const edited = { ...third, body: 'edited' };
+      const legacy = { id: 'old', conversation_id: 'c1', created_at: '2025-01-01T00:00:00Z' };
+      for (const [current, page] of [
+        [base, [serverCopy, third]],
+        [[...base, failedBubble], [serverCopy, third]],
+        [base, [serverCopy, third, edited]],
+        [base, [third, serverCopy]],
+        [[...base, third], [serverCopy, edited]],
+        [[...base, legacy], [serverCopy, third]],
+      ]) {
+        const result = merge(current, page);
+        expect(result).toEqual(page.reduce((rows, item) => merge(rows, [item]), current));
+        expect(result.filter(row => row.id === 'm3')).toHaveLength(1);
+        expect(result.find(row => row.id === 'm1')).toBe(base[0]);
+      }
+    });
+
+    it('keeps another author with the same key separate across live events, failure and history', () => {
+      const other = { ...serverCopy, id: 'peer', sender: { id: 8 }, is_own: false, conversation_seq: 1 };
+      const mine = { ...serverCopy, sender: { id: 7 } };
+      const pending = { ...failedBubble, optimisticStatus: 'sending', sender: { id: 7 } };
+      expect(hasPersistedThreadMessageEquivalent([other], mine)).toBe(false);
+      expect(hasPersistedThreadMessageEquivalent([mine], other)).toBe(false);
+      expect(collectPersistedThreadClientIds([other]).has('client-2')).toBe(false);
+      const live = merge([pending], [other]);
+      expect(live.map(item => item.id)).toEqual(['peer', pending.id]);
+      const failed = merge([other], [failedBubble]);
+      const restored = reconcileThreadMessages(failed, [other], { conversationId: 'c1' });
+      expect(restored.map(item => item.id)).toEqual(['peer', failedBubble.id]);
+      expect(restored[0].renderKey).not.toBe(failedBubble.renderKey);
+      for (const order of [[mine, other], [other, mine]]) {
+        const settled = merge(restored, order);
+        expect(settled.map(item => item.id)).toEqual(['peer', 'm2']);
+        expect(settled[1].renderKey).toBe(failedBubble.renderKey);
+      }
+    });
+
+    it('does not settle an unsent message from a partial event with no author', () => {
+      const partial = { id: 'peer', conversation_id: 'c1', client_message_id: 'client-2' };
+      expect(merge([failedBubble], [partial])).toContain(failedBubble);
+      expect(collectPersistedThreadClientIds([partial]).size).toBe(0);
+    });
 
     it('collapses a failed bubble and an already appended server copy on the next update', () => {
       // Trace of the flaky E2E run: the newer page appended the server copy

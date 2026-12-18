@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import sys
 import threading
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +21,7 @@ def _make_presence_service() -> ChatPresenceService:
     # Fake host with only what _get_presence_map touches: no DB, Redis or network.
     host = SimpleNamespace(
         _cache_lock=threading.RLock(),
-        _presence_cache={},
+        _presence_cache=OrderedDict(),
         _PRESENCE_CACHE_TTL_SEC=15,
         _build_presence_payload=lambda **kwargs: {
             "is_online": bool(kwargs["is_online"]),
@@ -75,3 +77,89 @@ def test_presence_map_with_ids_uses_targeted_lookup(monkeypatch):
 
     assert calls == [[7]]
     assert result[7]["is_online"] is True
+
+
+def test_presence_refresh_only_reads_changed_members_and_rejects_stale_fill(monkeypatch):
+    from backend.chat import realtime
+    from backend.chat.service import ChatService
+
+    presence = _make_presence_service()
+    host = presence._service
+    calls = []
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(presence_module, "_utc_now", lambda: now)
+    monkeypatch.setattr(realtime, "get_chat_presence_snapshot", lambda ids: {})
+    monkeypatch.setattr(realtime, "get_chat_socket_last_seen", lambda uid: None)
+
+    def sessions(user_ids, active_only=False):
+        calls.append(sorted(user_ids))
+        if len(calls) == 2:
+            # The user disconnects while their old session query is in flight.
+            ChatService.invalidate_presence_cache(host, user_id=7)
+        return [
+            {"user_id": uid, "status": "active" if len(calls) < 3 else "terminated",
+             "last_seen_at": now.isoformat()}
+            for uid in user_ids if uid != 9
+        ]
+
+    monkeypatch.setattr(presence_module.session_service, "list_sessions_by_user_ids", sessions)
+    first = presence._get_presence_map(user_ids=[7, 8, 9])
+    assert set(first) == {7, 8}
+    first[8]["is_online"] = False
+    ChatService.invalidate_presence_cache(host, user_id=7)
+    presence._get_presence_map(user_ids=[7, 8, 9])
+    assert calls == [[7, 8, 9], [7, 9]]
+    now += timedelta(seconds=5)
+    result = presence._get_presence_map(user_ids=[7, 8])
+    assert calls[-1] == [7] and not result[7]["is_online"] and result[8]["is_online"]
+    now += timedelta(seconds=10)
+    assert set(presence._get_presence_map(user_ids=[7, 8, 9])) == {7, 8}
+    assert calls == [[7, 8, 9], [7, 9], [7], [8, 9]]
+
+
+def test_remote_presence_invalidates_even_before_any_local_watch(monkeypatch):
+    from backend.chat import realtime
+    from backend.chat.service import chat_service
+
+    monkeypatch.setattr(chat_service, "_presence_cache", OrderedDict())
+    monkeypatch.setattr(realtime, "get_chat_presence_snapshot", lambda ids: {})
+    monkeypatch.setattr(realtime, "get_chat_socket_last_seen", lambda uid: None)
+    sessions = [{"user_id": 7, "status": "terminated", "last_seen_at": datetime.now(timezone.utc).isoformat()}]
+    monkeypatch.setattr(presence_module.session_service, "list_sessions_by_user_ids", lambda *a, **kw: sessions)
+    assert not chat_service._get_presence_map(user_ids=[7])[7]["is_online"]
+    sessions[0]["status"] = "active"
+    asyncio.run(realtime.ChatRealtimeManager().handle_distributed_event({
+        "distribution": "presence_watch", "event_type": "chat.presence.updated", "watched_user_id": 7,
+    }))
+    assert chat_service.get_presence(user_id=7)["is_online"]
+
+
+def test_cached_group_and_direct_activity_never_impersonate_a_member(monkeypatch):
+    service = _make_presence_service()
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=2)
+    offline = {"is_online": False, "last_seen_at": old}
+    monkeypatch.setattr(service, "_get_presence_map", lambda **kwargs: {7: offline})
+    group, direct = service.refresh_presence_on_conversation_items([
+        {"last_message_at": now.isoformat(), "member_preview": [{"user": {"id": 7}}]},
+        {"updated_at": now.isoformat(), "direct_peer": {"id": 7}},
+    ])
+    assert group["member_preview"][0]["user"]["presence"] == offline
+    assert direct["direct_peer"]["presence"] == offline
+
+
+def test_last_socket_beats_older_session_but_not_another_live_device(monkeypatch):
+    from backend.chat import realtime
+
+    now = datetime.now(timezone.utc)
+    closed = now - timedelta(seconds=5)
+    monkeypatch.setattr(presence_module, "_utc_now", lambda: now)
+    monkeypatch.setattr(realtime, "get_chat_socket_last_seen", lambda uid: closed)
+    monkeypatch.setattr(realtime, "get_chat_presence_snapshot", lambda ids: {8: now})
+    sessions = [{"user_id": uid, "last_seen_at": (now - timedelta(seconds=age)).isoformat(), "status": "active"}
+                for uid, age in [(7, 15), (8, 15), (10, 1)]]
+    monkeypatch.setattr(presence_module.session_service, "list_sessions_by_user_ids", lambda *a, **kw: sessions)
+    result = _make_presence_service()._get_presence_map(user_ids=[7, 8, 9, 10])
+    assert result[7] == result[9] == {"is_online": False, "last_seen_at": closed}
+    assert result[8] == {"is_online": True, "last_seen_at": now}
+    assert result[10]["is_online"]

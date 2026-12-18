@@ -41,6 +41,7 @@ def test_get_messages_rejects_conflicting_cursors(store: ChatThreadReadStore) ->
 
 def test_get_messages_returns_cached_latest_payload(store: ChatThreadReadStore, service: MagicMock) -> None:
     cached = {"items": [{"id": "m-1"}], "cursor_invalid": False}
+    service._cache.shared_thread_writers = False
     service._cache_get.return_value = cached
 
     result = store.get_messages(
@@ -71,6 +72,7 @@ def test_serialize_thread_messages_payload_lightweight(
     conversation = SimpleNamespace(id="conv-1", kind="group")
     message = SimpleNamespace(
         id="m-1",
+        kind="text",
         sender_user_id=2,
         reply_to_message_id=None,
         forward_from_message_id=None,

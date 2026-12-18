@@ -357,3 +357,136 @@ def test_legacy_schema_bootstrap_creates_preview_queue_in_runtime_schema(temp_di
 
     assert inspect(engine).has_table("chat_attachment_previews", schema=None)
     raw_engine.dispose()
+
+
+def _prepare_video_preview_job(env, monkeypatch, *, probe_result=None, probe_error=None, source_size=None):
+    video_compress_module = importlib.import_module("backend.chat.video_compress")
+    attachment_id, _message_id = _add_attachment(
+        env,
+        attachment_id="attachment-video",
+        filename="clip.mp4",
+        mime_type="video/mp4",
+        media_kind="video",
+    )
+    source_dir = env["attachments_root"] / "conversation-1"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    source_path = source_dir / "attachment-video_clip.mp4"
+    source_path.write_bytes(b"fake video bytes")
+    if source_size is not None:
+        with source_path.open("r+b") as handle:
+            handle.truncate(int(source_size))
+        with env["session_factory"]() as session:
+            attachment = session.get(models.ChatMessageAttachment, attachment_id)
+            attachment.file_size = int(source_size)
+
+    def fake_extract(_source, output_path):
+        Image.new("RGB", (32, 18), "#102030").save(output_path, format="JPEG")
+        return output_path
+
+    monkeypatch.setattr(video_compress_module, "extract_poster_frame", fake_extract)
+    if probe_error is not None:
+        def failing_probe(_path):
+            raise probe_error
+        monkeypatch.setattr(video_compress_module, "probe_video_info", failing_probe)
+    else:
+        monkeypatch.setattr(video_compress_module, "probe_video_info", lambda _path: dict(probe_result or {}))
+    return attachment_id
+
+
+def test_video_preview_worker_populates_missing_bounded_metadata(preview_env, monkeypatch):
+    attachment_id = _prepare_video_preview_job(
+        preview_env,
+        monkeypatch,
+        probe_result={"width": 99999, "height": 2000, "duration": 1.2},
+    )
+
+    job = preview_env["service"].claim_next_job(worker_id="worker-video")
+    assert job is not None
+    assert preview_env["service"].process_job(job) == preview_module.PREVIEW_STATUS_READY
+
+    with preview_env["session_factory"]() as session:
+        attachment = session.get(models.ChatMessageAttachment, attachment_id)
+        poster = preview_env["attachments_root"] / "conversation-1" / ".variants" / "attachment-video-poster.png"
+    assert attachment.width == 65535
+    assert attachment.height == 2000
+    assert attachment.duration_seconds == 1
+    assert poster.is_file() and poster.stat().st_size > 0
+
+
+def test_video_preview_worker_preserves_existing_metadata_and_invalid_probe_is_safe(preview_env, monkeypatch):
+    attachment_id = _prepare_video_preview_job(
+        preview_env,
+        monkeypatch,
+        probe_error=RuntimeError("probe unavailable"),
+    )
+    with preview_env["session_factory"]() as session:
+        attachment = session.get(models.ChatMessageAttachment, attachment_id)
+        attachment.width = 1920
+        attachment.height = 1080
+        attachment.duration_seconds = 7
+
+    job = preview_env["service"].claim_next_job(worker_id="worker-video-existing")
+    assert job is not None
+    assert preview_env["service"].process_job(job) == preview_module.PREVIEW_STATUS_READY
+
+    with preview_env["session_factory"]() as session:
+        attachment = session.get(models.ChatMessageAttachment, attachment_id)
+    assert attachment.width == 1920
+    assert attachment.height == 1080
+    assert attachment.duration_seconds == 7
+
+def test_video_preview_worker_generates_optional_playback_variant(preview_env, monkeypatch):
+    video_compress_module = importlib.import_module("backend.chat.video_compress")
+    media_storage_module = importlib.import_module("backend.chat.media_storage")
+    attachment_id = _prepare_video_preview_job(
+        preview_env,
+        monkeypatch,
+        probe_result={"width": 1920, "height": 1080, "duration": 2},
+        source_size=video_compress_module.PLAYBACK_MIN_BYTES,
+    )
+    monkeypatch.setenv("CHAT_VIDEO_PLAYBACK_HEIGHT", "720")
+    monkeypatch.setattr(media_storage_module, "smb_enabled", lambda: True)
+    calls = []
+
+    def fake_encode(source_path, target_path, height):
+        calls.append((source_path, target_path, height))
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_bytes(b"optimized")
+        return True
+
+    monkeypatch.setattr(video_compress_module, "encode_playback", fake_encode)
+    job = preview_env["service"].claim_next_job(worker_id="worker-video-playback")
+    assert job is not None
+    assert job.media_kind == "video"
+    assert preview_env["service"].process_job(job) == preview_module.PREVIEW_STATUS_READY
+
+    assert len(calls) == 1
+    assert calls[0][2] == 720
+    assert calls[0][1].name == "attachment-video-play720.mp4"
+    assert calls[0][1].is_file()
+    with preview_env["session_factory"]() as session:
+        attachment = session.get(models.ChatMessageAttachment, attachment_id)
+    assert attachment.width == 1920
+
+
+def test_fallback_video_poster_without_tools_is_bounded_jpeg(tmp_path):
+    from backend.chat.attachment_media import ChatAttachmentMedia
+
+    media = ChatAttachmentMedia(attachments_root=lambda: tmp_path)
+    attachment = SimpleNamespace(
+        id="abc",
+        storage_name="missing-video.mp4",
+        width=65535,
+        height=40000,
+    )
+    result = media.ensure_video_poster_variant(
+        conversation_id="conv-fallback",
+        attachment=attachment,
+        source_path=tmp_path / "missing-video.mp4",
+    )
+
+    assert result["mime_type"] == "image/jpeg"
+    with Image.open(result["path"]) as image:
+        assert image.format == "JPEG"
+        assert max(image.size) <= 720
+        assert image.size[0] > 0 and image.size[1] > 0

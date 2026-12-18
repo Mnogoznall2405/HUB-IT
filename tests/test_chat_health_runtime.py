@@ -97,9 +97,10 @@ def test_chat_service_health_includes_realtime_mode_and_outbox_age(monkeypatch):
             "get_metrics": staticmethod(lambda: {"index_age_sec": 21.5}),
         })(),
     })())
-    monkeypatch.setitem(sys.modules, "backend.ai_chat.service", type("_AiChatModule", (), {
-        "get_ai_chat_runtime_metrics": staticmethod(lambda: {"last_run_duration_ms": 3456.7}),
-    })())
+    monkeypatch.setitem(sys.modules, "backend.ai_chat.service", None)
+    ai_metrics = importlib.import_module("backend.ai_chat.runtime_metrics")
+    monkeypatch.setattr(ai_metrics, "last_run_duration_ms", 3456.74)
+    monkeypatch.setattr(chat_service_module.chat_service, "_health_cache", None)
     monkeypatch.setenv("AI_CHAT_WORKER_CONCURRENCY", "3")
 
     payload = chat_service_module.chat_service.get_health()

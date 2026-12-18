@@ -33,6 +33,70 @@ const invite = (state, call, extra = {}) => callsReducer(state, {
 });
 
 describe('callsReducer', () => {
+  const update = (state, call) => callsReducer(state, { type: 'updated', call, selfUserId: SELF });
+  const refresh = (state, call) => callsReducer(state, { type: 'callSeen', conversationId: 'conv1', call });
+
+  it('never restores the Join button from a delayed active snapshot of an ended call', () => {
+    const ended = update(INITIAL_CALLS_STATE, makeCall({ status: 'ended' }));
+    expect(update(ended, makeCall({ status: 'active' })).knownCalls.conv1).toBeUndefined();
+  });
+
+  it('does not remove a newer group call when an old refresh resolves', () => {
+    const ended = update(INITIAL_CALLS_STATE, makeCall({ status: 'ended' }));
+    const current = update(ended, makeCall({ id: 'c2', status: 'active' }));
+    expect(refresh(current, makeCall()).knownCalls.conv1?.id).toBe('c2');
+  });
+
+  it('ignores an empty lookup started before the incoming call', () => {
+    const ringing = invite(INITIAL_CALLS_STATE, makeCall());
+    const late = callsReducer(ringing, { type: 'callSeen', conversationId: 'conv1', call: null, expected: null });
+    expect(late.knownCalls.conv1?.id).toBe('c1');
+    expect(refresh(late, null).knownCalls.conv1).toBeUndefined();
+  });
+
+  it('keeps the answered state if the HTTP start response arrives after the answer', () => {
+    const starting = callsReducer(INITIAL_CALLS_STATE, {
+      type: 'sessionStarting', conversationId: 'conv1', media: 'audio', role: 'caller',
+    });
+    const answered = update(starting, makeCall({ status: 'active', initiator_user_id: 7 }));
+    const attached = callsReducer(answered, { type: 'sessionAttached', call: makeCall({ initiator_user_id: 7 }) });
+    expect(attached.session.call.status).toBe('active');
+  });
+
+  it('allows a declined group call to be rejoined without ringing again', () => {
+    const dismissed = callsReducer(invite(INITIAL_CALLS_STATE, makeCall()), { type: 'incomingDismiss' });
+    const active = refresh(dismissed, makeCall({ status: 'active' }));
+    expect(active.knownCalls.conv1?.status).toBe('active');
+    expect(invite(active, makeCall()).incoming).toBeNull();
+  });
+
+  it('does not ring again after the user answers on another device', () => {
+    const answered = update(invite(INITIAL_CALLS_STATE, makeCall()), makeCall({
+      status: 'active', participants: [{ user_id: 7, state: 'joined' }],
+    }));
+    expect(invite(answered, makeCall()).incoming).toBeNull();
+  });
+
+  it('does not restart the dial timeout when an old ringing update follows an answer', () => {
+    const starting = callsReducer(INITIAL_CALLS_STATE, {
+      type: 'sessionStarting', conversationId: 'conv1', media: 'audio', role: 'caller',
+    });
+    const connected = callsReducer(starting, {
+      type: 'sessionAttached', call: makeCall({ status: 'active', initiator_user_id: 7 }),
+    });
+    expect(update(connected, makeCall({ initiator_user_id: 7 })).session.call.status).toBe('active');
+  });
+
+  it('keeps the newer participant list after reconnect, even within one millisecond', () => {
+    const snapshot = (state, micros) => makeCall({
+      status: 'active', updated_at: `2026-05-01T09:00:00.${micros}+00:00`, participants: [{ user_id: 7, state }],
+    });
+    const current = update(INITIAL_CALLS_STATE, snapshot('joined', '200500'));
+    const reconnected = refresh(current, snapshot('left', '200900'));
+    const replayed = update(reconnected, snapshot('joined', '200500'));
+    expect(replayed.knownCalls.conv1.participants[0].state).toBe('left');
+  });
+
   it('ignores an invite that echoes our own outgoing call', () => {
     const own = makeCall({ initiator_user_id: 7 });
     expect(invite(INITIAL_CALLS_STATE, own).incoming).toBeNull();

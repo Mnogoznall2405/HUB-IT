@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { getConversationHeaderSubtitle } from '../../components/chat/chatHelpers';
 
@@ -31,15 +31,25 @@ export default function useChatThreadHeaderPresentation({
   typingLine,
   typingUsers,
 }) {
-  const conversationHeaderSubtitle = useMemo(
-    () => resolveConversationHeaderSubtitle({ typingUsers, activeConversation, aiStatus: activeAiStatus }),
-    [activeAiStatus, activeConversation, typingUsers],
-  );
-
-  const conversationMetaSubtitle = useMemo(
-    () => getConversationHeaderSubtitle(activeConversation, activeAiStatus),
-    [activeAiStatus, activeConversation],
-  );
+  const lastSeen = activeConversation?.direct_peer?.presence?.last_seen_at;
+  const online = activeConversation?.direct_peer?.presence?.is_online;
+  const [, setMinute] = useState(0);
+  useEffect(() => {
+    if (!lastSeen || online) return undefined;
+    const refresh = () => setMinute(value => value + 1);
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [lastSeen, online]);
+  const conversationMetaSubtitle = getConversationHeaderSubtitle(activeConversation, activeAiStatus);
+  const conversationHeaderSubtitle = resolveConversationHeaderSubtitle({
+    typingUsers,
+    activeConversation,
+    aiStatus: activeAiStatus,
+  });
 
   const aiAwareTypingLine = useMemo(
     () => resolveAiAwareTypingLine({

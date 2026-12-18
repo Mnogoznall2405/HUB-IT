@@ -1,3 +1,5 @@
+import { chatRevision } from './chatRevision';
+
 const DELIVERY_STATUS_RANK = {
   sending: 1,
   sent: 2,
@@ -28,8 +30,8 @@ export function mergeThreadActionCard(existing, incoming, { lean = false, delete
   if (deleted) return null;
   if (incoming === undefined || (lean && incoming === null)) return existing;
   if (existing?.id && existing.id === incoming?.id) {
-    const previousTime = Date.parse(existing.updated_at || '');
-    const nextTime = Date.parse(incoming.updated_at || '');
+    const previousTime = chatRevision(existing.updated_at);
+    const nextTime = chatRevision(incoming.updated_at);
     if (Number.isFinite(previousTime) && (!Number.isFinite(nextTime) || nextTime < previousTime)) return existing;
   }
   return incoming;
@@ -146,4 +148,3 @@ export function resolveServerMessageFromSendAck(response, {
 
   return mergeIncomingThreadMessage(optimisticMessage, leanCandidate);
 }
-

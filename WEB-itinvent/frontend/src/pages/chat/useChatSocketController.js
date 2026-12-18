@@ -173,6 +173,7 @@ export default function useChatSocketController({
 
 export function useChatSocketControllerEvents({
   activeConversation,
+  activeAiStatus,
   activeConversationIdRef,
   aiRunStartedAtByConversationRef,
   applyMessageReadDelta,
@@ -217,6 +218,7 @@ export function useChatSocketControllerEvents({
 }) {
   useChatSocketEvents({
     activeConversation,
+    activeAiStatus,
     activeConversationIdRef,
     aiRunStartedAtByConversationRef,
     applyMessageReadDelta,
