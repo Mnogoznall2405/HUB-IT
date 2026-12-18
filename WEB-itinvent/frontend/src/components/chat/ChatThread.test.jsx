@@ -645,6 +645,53 @@ describe('ChatBubble', () => {
     expect(onOpenMessageMenu).not.toHaveBeenCalled();
   });
 
+  const renderMailAnchorCard = (anchor) => {
+    const preview = {
+      title: 'Отправка письма',
+      mail: { to: ['ivanov@example.com'], subject: 'Subject', body: 'Full body text' },
+    };
+    if (anchor) preview.review = { recipient_anchor: anchor };
+    return renderWithTheme(
+      <ChatBubble
+        conversationKind="ai"
+        compactMobile
+        message={{
+          id: `msg-anchor-${anchor || 'none'}`,
+          kind: 'text',
+          body: 'Mail draft',
+          body_format: 'markdown',
+          is_own: false,
+          action_card: { id: `action-${anchor || 'none'}`, action_type: 'office.mail.send', status: 'pending', preview },
+        }}
+        navigate={vi.fn()}
+        theme={theme}
+        ui={ui}
+        onOpenReads={vi.fn()}
+        onOpenAttachmentPreview={vi.fn()}
+        onReplyMessage={vi.fn()}
+        onConfirmAction={vi.fn()}
+        onCancelAction={vi.fn()}
+        onEditAction={vi.fn()}
+      />,
+    );
+  };
+
+  it('renders the red recipient-anchor banner when the model picked the recipient itself', () => {
+    renderMailAnchorCard('unanchored');
+    expect(screen.getByRole('alert').textContent).toContain('не назван');
+  });
+
+  it('renders the degraded anchor banner when the input was unavailable', () => {
+    renderMailAnchorCard('no_input');
+    expect(screen.getByRole('alert').textContent).toContain('Не удалось сличить получателя');
+  });
+
+  it('renders no anchor banner for anchored or legacy cards', () => {
+    renderMailAnchorCard('anchored');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('Кому: ivanov@example.com')).toBeInTheDocument();
+  });
+
   it('renders the pinned saved document name, size and digest prefix in a mail card', () => {
     const sha = 'ab12cd34ef56' + '0'.repeat(52);
     renderWithTheme(

@@ -2174,3 +2174,51 @@ describe('opencode frame bridge mail prompt hold', () => {
     expect(apiRequests(harness.postToHost)).toHaveLength(0);
   });
 });
+describe('opencode frame bridge prompt observation', () => {
+  const OBS_SESSION = `ses_${'o'.repeat(26)}`;
+  const OBS_INPUT = `msg_${'y'.repeat(26)}`;
+  const OBS_PATH = `/api/session/${OBS_SESSION}/prompt`;
+  const OBS_TEXT = 'привет, отправь письмо пахотину что он молодец';
+
+  const utf8b64 = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+  const obsRequest = (requestId, body, overrides = {}) => requestMessage({
+    requestId,
+    path: OBS_PATH,
+    url: `https://hub-opencode.local${OBS_PATH}`,
+    bodyBase64: utf8b64(JSON.stringify({ id: OBS_INPUT, text: OBS_TEXT, ...body })),
+    ...overrides,
+  });
+
+  it('reports genuine composer submissions with session and text', () => {
+    const onPromptObserved = vi.fn();
+    const harness = createHarness({ onPromptObserved });
+    startReadyBridge(harness);
+
+    harness.controller.handleFrameMessage({ source: harness.frameWindow, data: obsRequest('req_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1', {}) });
+
+    expect(onPromptObserved).toHaveBeenCalledTimes(1);
+    expect(onPromptObserved).toHaveBeenCalledWith({ sessionId: OBS_SESSION, inputId: OBS_INPUT, text: OBS_TEXT });
+  });
+
+  it('never reports automation, queued or file-carrying submissions', () => {
+    const onPromptObserved = vi.fn();
+    const harness = createHarness({ onPromptObserved });
+    startReadyBridge(harness);
+
+    harness.controller.handleFrameMessage({ source: harness.frameWindow, data: obsRequest('req_a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2', { metadata: { automation: true } }) });
+    harness.controller.handleFrameMessage({ source: harness.frameWindow, data: obsRequest('req_a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3', { delivery: 'queue' }) });
+    harness.controller.handleFrameMessage({ source: harness.frameWindow, data: obsRequest('req_a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4', { files: [{ id: 'f1' }] }) });
+
+    expect(onPromptObserved).not.toHaveBeenCalled();
+  });
+
+  it('a throwing observation callback never affects the relay', () => {
+    const onPromptObserved = vi.fn(() => { throw new Error('observer broke'); });
+    const harness = createHarness({ onPromptObserved });
+    startReadyBridge(harness);
+
+    expect(() => harness.controller.handleFrameMessage({ source: harness.frameWindow, data: obsRequest('req_a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5', {}) })).not.toThrow();
+    expect(onPromptObserved).toHaveBeenCalledTimes(1);
+  });
+});
+

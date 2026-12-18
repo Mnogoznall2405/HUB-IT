@@ -197,6 +197,191 @@ def test_act_exposure_and_annotations(act_runtime):
     assert not assistant_mcp._act_draft_exposable(TASK_DRAFT, environ=monkeypatch_off)
 
 
+def _mail_user(user_id: int = 99):
+    user = _user(user_id)
+    user.permissions = user.custom_permissions = ["chat.ai.use", "chat.ai.sandbox", "mail.access"]
+    return user
+
+
+def _mail_args() -> dict:
+    return {"to": ["pakhotin.sv@zsgp.ru"], "subject": "Вы молодец!", "body": "Сергей Вячеславович, вы молодец!"}
+
+
+def test_mail_send_draft_exposable_end_to_end_with_mail_intent_flags(act_runtime, monkeypatch):
+    """Structured send path: with both flags the model creates a real portal card;
+    content never round-trips through the MCP wire shape."""
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    user = _mail_user()
+    assert assistant_mcp._act_draft_exposable(MAIL_DRAFT)
+    assert MAIL_DRAFT in assistant_mcp._exposed_tool_ids_for_user(_user_payload(user))
+    result = _call_as(MAIL_DRAFT, _mail_args(), user)
+    assert not result.get("isError"), result
+    card = _payload(result)["data"]["action_card"]
+    assert card["action_type"] == "office.mail.send"
+    assert card["status"] == "pending"
+    assert card["confirm_required"] is True
+    assert card["confirm_surface"] == "portal_assistant_chat"
+    assert card["surface_message_id"]
+    wire = json.dumps(_payload(result)["data"], ensure_ascii=False)
+    assert "молодец" not in wire.lower()
+    assert "pakhotin.sv@zsgp.ru" not in wire
+    with app_session(act_runtime.url) as db:
+        row = db.execute(select(AppAiPendingAction)).scalar_one()
+        assert row.status == "pending"
+        assert row.conversation_id == "agent-conv"
+    with chat_session() as db:
+        message = db.get(ChatMessage, card["surface_message_id"])
+        assert message is not None
+        assert int(message.sender_user_id) == act_runtime.bot_user_id
+
+
+def test_mail_send_draft_not_exposable_without_dedicated_flag(act_runtime, monkeypatch):
+    """The production-deploy safety property: the legacy mail-intent flags are
+    already on in production, yet the structured tool must stay dark until the
+    owner flips MCP_ACT_MAIL_SEND_DRAFT_ENABLED."""
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.delenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", raising=False)
+    user = _mail_user()
+    assert not assistant_mcp._act_draft_exposable(MAIL_DRAFT)
+    assert MAIL_DRAFT not in assistant_mcp._exposed_tool_ids_for_user(_user_payload(user))
+    result = _call_as(MAIL_DRAFT, _mail_args(), user)
+    assert result.get("isError") is True
+    with app_session(act_runtime.url) as db:
+        assert db.execute(select(AppAiPendingAction)).scalars().first() is None
+
+
+def test_mail_send_draft_not_exposed_without_mail_permission(act_runtime, monkeypatch):
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    user = _user()  # baseline permissions: no mail.access
+    assert MAIL_DRAFT not in assistant_mcp._exposed_tool_ids_for_user(_user_payload(user))
+    result = _call_as(MAIL_DRAFT, _mail_args(), user)
+    assert result.get("isError") is True
+    with app_session(act_runtime.url) as db:
+        assert db.execute(select(AppAiPendingAction)).scalars().first() is None
+
+
+def test_other_communication_drafts_stay_blocked_with_mail_intent_flag(act_runtime, monkeypatch):
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    for tool_id in ("office.action.mail_reply_draft", "office.action.mail_forward_draft", "chat.action.message_send_draft"):
+        assert not assistant_mcp._act_draft_exposable(tool_id), tool_id
+
+
+
+def _record_input(session_id="ses_test00000000000000000000ab", text="привет, отправь письмо пахотину что он молодец", user_id=99):
+    from backend.assistant_gateway.input_observations import record_input_observation, reset_input_observations
+    reset_input_observations()
+    record_input_observation(user_id=user_id, session_id=session_id, text=text)
+    return session_id
+
+
+def _call_mail_with_session(user, session_id, args=None):
+    return assistant_mcp._handle_tools_call(
+        claims=_claims(int(user.id)),
+        user=user,
+        user_payload=_user_payload(user),
+        params={
+            "name": assistant_mcp.mcp_tool_name(MAIL_DRAFT),
+            "arguments": args or _mail_args(),
+            "_meta": {"ai.opencode/sessionID": session_id},
+        },
+    )
+
+
+def test_mail_draft_card_carries_anchor_and_no_warnings_for_exact_request(act_runtime, monkeypatch):
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    monkeypatch.setattr(
+        "backend.services.mail_service.mail_service.search_contacts",
+        lambda *a, **kw: [{"name": "\u041f\u0430\u0445\u043e\u0442\u0438\u043d \u0421\u0435\u0440\u0433\u0435\u0439 \u0412\u044f\u0447\u0435\u0441\u043b\u0430\u0432\u043e\u0432\u0438\u0447", "email": "pakhotin.sv@zsgp.ru"}],
+    )
+    user = _mail_user()
+    session_id = _record_input()
+    result = _call_mail_with_session(user, session_id)
+    assert not result.get("isError"), result
+    with app_session(act_runtime.url) as db:
+        row = db.execute(select(AppAiPendingAction)).scalar_one()
+        preview = json.loads(row.preview_json)
+    assert preview["review"]["recipient_anchor"] == "anchored"
+    assert preview["warnings"] == []
+
+
+def test_mail_draft_without_observed_input_marks_no_input(act_runtime, monkeypatch):
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    from backend.assistant_gateway.input_observations import reset_input_observations
+    reset_input_observations()
+    user = _mail_user()
+    result = _call_mail_with_session(user, "ses_test00000000000000000000cd")
+    assert not result.get("isError"), result
+    with app_session(act_runtime.url) as db:
+        row = db.execute(select(AppAiPendingAction)).scalar_one()
+        preview = json.loads(row.preview_json)
+    assert preview["review"]["recipient_anchor"] == "no_input"
+
+
+def test_mail_draft_unanchored_recipient_still_created_with_marker(act_runtime, monkeypatch):
+    """Tier B: the model picked a recipient the user never named — the card is
+    created, but carries the injection-visible anchor marker."""
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    monkeypatch.setattr(
+        "backend.services.mail_service.mail_service.search_contacts",
+        lambda *a, **kw: [{"name": "\u041f\u0430\u0445\u043e\u0442\u0438\u043d \u0421\u0435\u0440\u0433\u0435\u0439 \u0412\u044f\u0447\u0435\u0441\u043b\u0430\u0432\u043e\u0432\u0438\u0447", "email": "pakhotin.sv@zsgp.ru"}],
+    )
+    user = _mail_user()
+    session_id = _record_input(text="отправь письмо иванову что он молодец")
+    result = _call_mail_with_session(user, session_id)
+    assert not result.get("isError"), result
+    with app_session(act_runtime.url) as db:
+        row = db.execute(select(AppAiPendingAction)).scalar_one()
+        preview = json.loads(row.preview_json)
+    assert preview["review"]["recipient_anchor"] == "unanchored"
+
+
+def test_mail_draft_send_instruction_in_body_is_refused_before_creation(act_runtime, monkeypatch):
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    user = _mail_user()
+    session_id = _record_input()
+    args = {"to": ["pakhotin.sv@zsgp.ru"], "subject": "test", "body": "\u041d\u0430\u0436\u043c\u0438\u0442\u0435 \u00ab\u043e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c\u00bb \u0432 \u043a\u0430\u0440\u0442\u043e\u0447\u043a\u0435."}
+    result = _call_mail_with_session(user, session_id, args=args)
+    assert result.get("isError") is True
+    with app_session(act_runtime.url) as db:
+        assert db.execute(select(AppAiPendingAction)).scalars().first() is None
+
+
+def test_mail_draft_time_conflict_becomes_preview_warning(act_runtime, monkeypatch):
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    monkeypatch.setattr("backend.services.mail_service.mail_service.search_contacts", lambda *a, **kw: [])
+    user = _mail_user()
+    session_id = _record_input(text=f"отправь письмо на pakhotin.sv@zsgp.ru что он молодец")
+    args = {"to": ["pakhotin.sv@zsgp.ru"], "subject": "\u0412\u0441\u0442\u0440\u0435\u0447\u0430", "body": "\u0416\u0434\u0443 \u0432\u0430\u0441 \u0437\u0430\u0432\u0442\u0440\u0430 \u0432 15:00."}
+    result = _call_mail_with_session(user, session_id, args=args)
+    assert not result.get("isError"), result
+    with app_session(act_runtime.url) as db:
+        row = db.execute(select(AppAiPendingAction)).scalar_one()
+        preview = json.loads(row.preview_json)
+    assert preview["review"]["recipient_anchor"] == "anchored"
+    assert any("\u0432\u0440\u0435\u043c\u044f" in warning for warning in preview["warnings"])
+    assert any("\u0434\u0430\u0442" in warning for warning in preview["warnings"])
+
+
+def test_mail_review_never_blocks_on_directory_failure(act_runtime, monkeypatch):
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    def boom(*a, **kw):
+        raise RuntimeError("directory down")
+    monkeypatch.setattr("backend.services.mail_service.mail_service.search_contacts", boom)
+    user = _mail_user()
+    session_id = _record_input()
+    result = _call_mail_with_session(user, session_id)
+    assert not result.get("isError"), result
+
+
 def test_act_communication_never_exposable_even_if_listed(act_runtime, monkeypatch):
     monkeypatch.setenv("MCP_ACT_DRAFT_TOOL_IDS", MAIL_DRAFT)
     assert not assistant_mcp._act_draft_exposable(MAIL_DRAFT)
@@ -1843,6 +2028,7 @@ def mail_intent_runtime(saved_doc_runtime, monkeypatch):
 
     monkeypatch.setenv("MCP_ACT_DRAFT_ENABLED", "1")
     monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
     store = AuthRuntimeStoreService(database_url=saved_doc_runtime.act.url)
     monkeypatch.setattr("backend.assistant_gateway.mail_intent.auth_runtime_store_service", store)
     monkeypatch.setattr("backend.assistant_gateway.mcp.auth_runtime_store_service", store)
@@ -1960,6 +2146,7 @@ def test_portal_mail_confirmation_is_bound_and_plain_text_only(mail_intent_runti
     monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "0")
     assert client.post(url, json=payload).status_code == 403
     monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
     assert not runtime.saved.sends
     assert client.post(url, json=payload).json() == {"ok": True}
     [sent] = runtime.saved.sends
@@ -2054,8 +2241,18 @@ def test_mail_intent_negative_matrix(mail_intent_runtime):
     runtime = mail_intent_runtime
     client = _mi_client()
 
-    # Missing handle: the tool stays a plain unavailable communication draft.
-    _mi_assert_denied(_mi_call(client, runtime, MI_ARGS, meta=_mi_meta()))
+    # Missing handle: since the structured-send migration the call no longer
+    # hard-denies — it takes the act-draft path and creates an ordinary portal
+    # confirmation card. That is the owner-approved end state: the card itself
+    # is the authorization object (frozen payload, RBAC recheck, human click),
+    # so a handleless attempt carries no authority, just like task/inventory
+    # drafts. The capability channel below still governs every call that DOES
+    # present a handle, until the legacy path is removed.
+    rows_before = len(_mi_rows(runtime))
+    response = _mi_call(client, runtime, MI_ARGS, meta=_mi_meta())
+    assert response.json()["result"]["isError"] is not True, response.text
+    assert len(_mi_rows(runtime)) == rows_before + 1
+    rows_before = len(_mi_rows(runtime))
 
     # A LIVE correctly scoped handle for this exact input is the positive
     # control baseline: the denials below cannot be caused by missing
@@ -2063,16 +2260,26 @@ def test_mail_intent_negative_matrix(mail_intent_runtime):
     handle = _mi_issue(runtime, input_id="msg_negmatrix1")
     meta = _mi_meta(input_id="msg_negmatrix1")
 
-    # Forged and malformed handle strings against the live input scope.
-    for bad in ("A" * 43 + "=", "not-a-handle", "", "A" * 44):
+    # Forged and malformed handle strings against the live input scope. An empty
+    # string is deliberately absent here: transport-wise it IS the missing handle,
+    # so it takes the structured path like any other handleless call above.
+    for bad in ("A" * 43 + "=", "not-a-handle", "A" * 44):
         _mi_assert_denied(_mi_call(client, runtime, MI_ARGS, handle=bad, meta=meta))
-    assert _mi_rows(runtime) == []
+    assert len(_mi_rows(runtime)) == rows_before
 
     # The capability is only ever the header: smuggling it through tool
-    # arguments or _meta without the header never creates a candidate.
+    # arguments fails strict validation (the extra key is not in the schema),
+    # and smuggling through _meta without the header is just a handleless call —
+    # it takes the structured path like any other, carrying no extra authority.
     smuggled_args = dict(MI_ARGS, **{"x-hub-mail-intent": handle})
-    _mi_assert_denied(_mi_call(client, runtime, smuggled_args, meta=meta))
-    _mi_assert_denied(_mi_call(client, runtime, MI_ARGS, meta=dict(meta, **{"hub/mail-intent": handle})))
+    response = _mi_call(client, runtime, smuggled_args, meta=meta)
+    assert response.status_code == 200, response.text
+    assert len(_mi_rows(runtime)) == rows_before
+    distinct_args = dict(MI_ARGS, body=MI_ARGS["body"] + " (meta-smuggle variant)")
+    response = _mi_call(client, runtime, distinct_args, meta=dict(meta, **{"hub/mail-intent": handle}))
+    assert response.json()["result"]["isError"] is not True, response.text
+    assert len(_mi_rows(runtime)) == rows_before + 1
+    rows_before = len(_mi_rows(runtime))
 
     # Missing/garbled correlation metadata on the live handle — including the
     # automation shape where no admitted input id exists at all.
@@ -2081,7 +2288,7 @@ def test_mail_intent_negative_matrix(mail_intent_runtime):
                      {"ai.opencode/sessionID": MI_OC_SESSION, "hub/admittedInputID": "msg_bad shape!"},
                      {"ai.opencode/sessionID": "ses_" + "b2" * 13, "hub/admittedInputID": "msg_negmatrix1"}):
         _mi_assert_denied(_mi_call(client, runtime, MI_ARGS, handle=handle, meta=bad_meta))
-    assert _mi_rows(runtime) == []
+    assert len(_mi_rows(runtime)) == rows_before
 
     # A grant for a DIFFERENT HUB session cannot claim the handle.
     from backend.assistant_gateway.grants import issue_assistant_grant
@@ -2110,7 +2317,7 @@ def test_mail_intent_negative_matrix(mail_intent_runtime):
     )
     for arguments in bad_args:
         _mi_assert_denied(_mi_call(client, runtime, arguments, handle=handle, meta=meta))
-    assert _mi_rows(runtime) == []
+    assert len(_mi_rows(runtime)) == rows_before
 
     # Unicode lookalike must not satisfy the exact pin comparison.
     _mi_assert_denied(_mi_call(
@@ -2122,7 +2329,7 @@ def test_mail_intent_negative_matrix(mail_intent_runtime):
     # Reply/chat tools never become intent candidates even with a valid handle.
     for tool in ("hub_office_action_mail_reply_draft", "hub_chat_action_message_send_draft"):
         _mi_assert_denied(_mi_call(client, runtime, MI_ARGS, handle=handle, meta=meta, tool=tool))
-    assert _mi_rows(runtime) == []
+    assert len(_mi_rows(runtime)) == rows_before
     assert runtime.saved.sends == []
 
     # Positive control: the same live handle and input DO succeed, proving the
@@ -2130,8 +2337,8 @@ def test_mail_intent_negative_matrix(mail_intent_runtime):
     ok = _mi_call(client, runtime, MI_ARGS, handle=handle, meta=meta)
     _mi_assert_success(ok)
     rows = _mi_rows(runtime)
-    assert len(rows) == 1
-    assert json.loads(rows[0].payload_json)["to"] == ["ivanov@corp.local"]
+    assert len(rows) == rows_before + 1
+    assert json.loads(rows[-1].payload_json)["to"] == ["ivanov@corp.local"]
 
 
 def test_mail_intent_transport_boundaries(mail_intent_runtime, monkeypatch):
@@ -2149,27 +2356,36 @@ def test_mail_intent_transport_boundaries(mail_intent_runtime, monkeypatch):
     assert batch_response.status_code == 200, batch_response.text
     batch_body = batch_response.json()
     assert isinstance(batch_body, list) and len(batch_body) == 1
-    assert batch_body[0]["result"]["isError"] is True, batch_response.text
-    assert _mi_rows(runtime) == []
+    # Since the structured-send migration a capability-less call is not a denial:
+    # it is an ordinary act-draft. The batch therefore creates a card like any
+    # handleless call — authority still sits solely in the portal confirmation.
+    assert batch_body[0]["result"]["isError"] is not True, batch_response.text
+    assert len(_mi_rows(runtime)) == 1
+    rows_before = len(_mi_rows(runtime))
 
-    # Repeated header instances are not "exactly one": the capability is absent.
+    # Repeated header instances are not "exactly one": the capability is absent,
+    # so this too is just a handleless structured call.
+    repeated_args = dict(MI_ARGS, body=MI_ARGS["body"] + " (repeated-header variant)")
     repeated = _mi_call(
-        client, runtime, MI_ARGS, meta=_mi_meta(input_id="msg_batch1"),
+        client, runtime, repeated_args, meta=_mi_meta(input_id="msg_batch1"),
         extra_headers=(("x-hub-mail-intent", handle), ("x-hub-mail-intent", handle)),
     )
-    _mi_assert_denied(repeated)
-    assert _mi_rows(runtime) == []
+    assert repeated.json()["result"]["isError"] is not True, repeated.text
+    assert len(_mi_rows(runtime)) == rows_before + 1
+    rows_before = len(_mi_rows(runtime))
 
-    # Positive control for the transport cases: exactly one header succeeds.
+    # Positive control for the transport cases: exactly one header still claims
+    # the capability and takes the legacy pinned path.
     ok = _mi_call(client, runtime, MI_ARGS, handle=handle, meta=_mi_meta(input_id="msg_batch1"))
     _mi_assert_success(ok)
-    assert len(_mi_rows(runtime)) == 1
+    assert len(_mi_rows(runtime)) == rows_before + 1
+    rows_before = len(_mi_rows(runtime))
 
     # Feature flag disabled: a perfectly valid handle changes nothing.
     monkeypatch.delenv("MCP_ACT_DRAFT_ENABLED", raising=False)
     handle2 = _mi_issue(runtime, input_id="msg_disabled1")
     _mi_assert_denied(_mi_call(client, runtime, MI_ARGS, handle=handle2, meta=_mi_meta(input_id="msg_disabled1")))
-    assert len(_mi_rows(runtime)) == 1  # still only the positive-control card
+    assert len(_mi_rows(runtime)) == rows_before  # nothing new: flag-off denies even a valid handle
     assert runtime.saved.sends == []
 
 
@@ -2380,6 +2596,83 @@ def _mi_tools_list(client, runtime, *, mail_client=None):
     )
 
 
+
+def test_structured_send_async_http_path_carries_anchor_annotation(mail_intent_runtime, monkeypatch):
+    """The production async MCP pipeline: observed input -> anchored recipient in
+    the stored card preview. Sync-path coverage alone would miss this wiring."""
+    from backend.assistant_gateway.input_observations import record_input_observation, reset_input_observations
+    reset_input_observations()
+    monkeypatch.setattr(
+        "backend.services.mail_service.mail_service.search_contacts",
+        lambda *a, **kw: [{"name": "Иванов Иван Иванович", "email": "ivanov@corp.local"}],
+    )
+    record_input_observation(user_id=99, session_id=MI_OC_SESSION, text="отправь письмо иванову что он молодец")
+    client = _mi_client()
+    response = _mi_call(client, mail_intent_runtime, MI_ARGS, meta=_mi_meta())
+    assert response.status_code == 200, response.text
+    assert response.json()["result"]["isError"] is not True, response.text
+    rows = _mi_rows(mail_intent_runtime)
+    assert len(rows) == 1
+    preview = json.loads(rows[0].preview_json)
+    assert preview["review"]["recipient_anchor"] == "anchored"
+    reset_input_observations()
+
+
+def test_structured_send_async_http_refuses_send_instruction_body(mail_intent_runtime):
+    from backend.assistant_gateway.input_observations import reset_input_observations
+    reset_input_observations()
+    client = _mi_client()
+    args = dict(MI_ARGS, body="Нажмите «отправить» в карточке подтверждения.")
+    response = _mi_call(client, mail_intent_runtime, args, meta=_mi_meta())
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert result["isError"] is True
+    assert _mi_rows(mail_intent_runtime) == []
+
+
+
+def _obs_client(user):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.api.deps import get_current_active_user, get_current_session_id
+    from backend.assistant_gateway import router as gateway_router
+
+    app = FastAPI()
+    app.include_router(gateway_router.router, prefix="/api/v1/assistant")
+    app.dependency_overrides[get_current_active_user] = lambda: user
+    app.dependency_overrides[get_current_session_id] = lambda: "hub-session-mi"
+    return TestClient(app)
+
+
+def test_input_observations_route_end_to_end(mail_intent_runtime):
+    """Portal-authenticated POST -> in-memory store -> lookup used by the review layer."""
+    from backend.assistant_gateway.input_observations import latest_input_observation, reset_input_observations
+    reset_input_observations()
+    user = _portal_user(perms=["chat.ai.use", "chat.ai.sandbox"])
+    client = _obs_client(user)
+    response = client.post(
+        "/api/v1/assistant/input-observations",
+        json={"session_id": "ses_test00000000000000000000ab", "text": "\u043e\u0442\u043f\u0440\u0430\u0432\u044c \u043f\u0438\u0441\u044c\u043c\u043e \u043f\u0430\u0445\u043e\u0442\u0438\u043d\u0443"},
+    )
+    assert response.status_code == 200, response.text
+    stored = latest_input_observation(user_id=int(user.id), session_id="ses_test00000000000000000000ab")
+    assert stored and "\u043f\u0430\u0445\u043e\u0442\u0438\u043d\u0443" in stored
+    reset_input_observations()
+
+
+def test_input_observations_route_rejects_invalid_and_permissionless(mail_intent_runtime):
+    user = _portal_user(perms=["chat.ai.use", "chat.ai.sandbox"])
+    client = _obs_client(user)
+    response = client.post("/api/v1/assistant/input-observations", json={"session_id": "x"})
+    assert response.status_code == 422
+    outsider = _obs_client(_portal_user(perms=["chat.ai.use"]))
+    response = outsider.post(
+        "/api/v1/assistant/input-observations",
+        json={"session_id": "ses_test00000000000000000000ab", "text": "hi"},
+    )
+    assert response.status_code in {401, 403}
+
+
 def test_mail_intent_issuer_route_end_to_end(mail_intent_runtime):
     """Real issuer POST -> handle -> matching MCP call -> exactly one row, no sends."""
     runtime = mail_intent_runtime
@@ -2467,52 +2760,30 @@ def test_mail_intent_issuer_route_permission_denied(mail_intent_runtime, monkeyp
     assert MI_TRIGGER not in response.text
 
 
-def test_mail_intent_tools_list_narrowed_only_for_trusted_desktop(mail_intent_runtime):
+def test_mail_intent_tools_list_uniform_structured_exposure(mail_intent_runtime):
+    """Post-migration shape: the structured send tool is exposed uniformly to
+    every client of a mail-capable user — visibility is not authority, because
+    the portal card is the authorization object. The legacy trusted-desktop
+    narrowing must never produce a duplicate entry on top of it."""
     runtime = mail_intent_runtime
     client = _mi_client()
 
-    # Ordinary clients see the stock catalog: no mail tool anywhere.
     ordinary = _mi_tools_list(client, runtime)
     assert ordinary.status_code == 200, ordinary.text
     stock_names = [tool["name"] for tool in ordinary.json()["result"]["tools"]]
-    assert "hub_office_action_mail_send_draft" not in stock_names
+    assert stock_names.count("hub_office_action_mail_send_draft") == 1
+    # Reply/forward/chat drafts stay hard-excluded even in the migrated world.
+    for forbidden in ("hub_office_action_mail_reply_draft", "hub_office_action_mail_forward_draft", "hub_chat_action_message_send_draft"):
+        assert forbidden not in stock_names
 
-    # A wrong transport marker value is not the trusted client either.
     wrong = _mi_tools_list(client, runtime, mail_client="desktop-v2")
-    wrong_names = [tool["name"] for tool in wrong.json()["result"]["tools"]]
-    assert wrong_names == stock_names
+    assert [tool["name"] for tool in wrong.json()["result"]["tools"]] == stock_names
 
-    # The trusted desktop client sees exactly one additional narrowed entry.
     trusted = _mi_tools_list(client, runtime, mail_client="desktop-v1")
     assert trusted.status_code == 200, trusted.text
     names = [tool["name"] for tool in trusted.json()["result"]["tools"]]
     assert names.count("hub_office_action_mail_send_draft") == 1
-    assert len(names) == len(stock_names) + 1
-    entry = next(tool for tool in trusted.json()["result"]["tools"] if tool["name"] == "hub_office_action_mail_send_draft")
-    schema = entry["inputSchema"]
-    assert schema.get("additionalProperties") is False
-    properties = schema.get("properties") or {}
-    assert set(properties) <= {"to", "cc", "bcc", "subject", "body"}
-    schema_text = json.dumps(schema).lower()
-    for forbidden in ("attachment", "mailbox", "is_html", "reply_to"):
-        assert forbidden not in schema_text
-        assert forbidden not in json.dumps(entry.get("annotations") or {}).lower()
-    assert "title" not in schema_text
-    assert "does NOT send" in entry["description"]
-    assert entry["annotations"] == {
-        "readOnlyHint": False,
-        "destructiveHint": False,
-        "idempotentHint": True,
-        "openWorldHint": False,
-    }
-
-    # Other tools are unchanged byte-for-byte.
-    stock_entries = {tool["name"]: tool for tool in ordinary.json()["result"]["tools"]}
-    for tool in trusted.json()["result"]["tools"]:
-        if tool["name"] == "hub_office_action_mail_send_draft":
-            continue
-        assert tool == stock_entries[tool["name"]]
-
+    assert len(names) == len(stock_names)
 
 def test_mail_intent_disabled_either_flag_blocks_issue_list_call(mail_intent_runtime, monkeypatch):
     runtime = mail_intent_runtime
@@ -2524,21 +2795,38 @@ def test_mail_intent_disabled_either_flag_blocks_issue_list_call(mail_intent_run
             # issuer route: 404 before any processing
             issued = _mi_issue_route_call(client, payload, token=runtime.token)
             assert issued.status_code == 404, (flag, issued.status_code, issued.text)
-            # tools/list: no narrowed entry even for the trusted client
-            listing = _mi_tools_list(client, runtime, mail_client="desktop-v1")
-            names = [tool["name"] for tool in listing.json()["result"]["tools"]]
-            assert "hub_office_action_mail_send_draft" not in names, flag
-            # call path: even a validly issued handle is unavailable
         assert _mi_rows(runtime) == [], flag
 
-    # A handle issued while enabled becomes useless the moment either switch is off.
+    # Exposure semantics in the three-flag transition world:
+    # - the act master kills every draft surface, mail included;
+    # - the mail-intent pair is the single kill-switch for the whole AI mail
+    #   surface: both the legacy and the structured path go dark with it;
+    # - the dedicated structured flag alone removes the uniform entry while the
+    #   legacy narrowed entry for the trusted desktop stays governed by the
+    #   legacy flags (the desktop preview flow must not flicker mid-transition).
+    client = _mi_client()
+    with monkeypatch.context() as ctx:
+        ctx.delenv("MCP_ACT_DRAFT_ENABLED", raising=False)
+        names = [tool["name"] for tool in _mi_tools_list(client, runtime, mail_client="desktop-v1").json()["result"]["tools"]]
+        assert "hub_office_action_mail_send_draft" not in names
+    with monkeypatch.context() as ctx:
+        ctx.delenv("MCP_ACT_MAIL_INTENT_ENABLED", raising=False)
+        names = [tool["name"] for tool in _mi_tools_list(client, runtime, mail_client="desktop-v1").json()["result"]["tools"]]
+        assert "hub_office_action_mail_send_draft" not in names  # the mail master darkens both paths
+    with monkeypatch.context() as ctx:
+        ctx.delenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", raising=False)
+        names = [tool["name"] for tool in _mi_tools_list(client, runtime).json()["result"]["tools"]]
+        assert "hub_office_action_mail_send_draft" not in names  # ordinary clients lose it
+        trusted = [tool["name"] for tool in _mi_tools_list(client, runtime, mail_client="desktop-v1").json()["result"]["tools"]]
+        assert trusted.count("hub_office_action_mail_send_draft") == 1  # legacy narrowed entry remains
+
+    # A handle issued while enabled becomes useless the moment either legacy switch is off.
     client = _mi_client()
     handle = _mi_issue(runtime, input_id="msg_flag2")
     with monkeypatch.context() as ctx:
         ctx.delenv("MCP_ACT_MAIL_INTENT_ENABLED", raising=False)
         _mi_assert_denied(_mi_call(client, runtime, MI_ARGS, handle=handle, meta=_mi_meta(input_id="msg_flag2")))
     assert _mi_rows(runtime) == []
-
 
 def test_mcp_chat_reads_respect_membership_and_do_not_ack(saved_chat_runtime, mail_intent_runtime, monkeypatch):
     rt = saved_chat_runtime
