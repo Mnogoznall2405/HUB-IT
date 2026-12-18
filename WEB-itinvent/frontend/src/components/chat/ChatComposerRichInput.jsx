@@ -323,9 +323,12 @@ const ChatComposerRichInput = forwardRef(function ChatComposerRichInput({
     });
     const nextKeys = [];
     Object.entries(domProps).forEach(([key, val]) => {
-      if (!ATTRIBUTE_PROPS.test(key) || val === undefined || val === null || val === false) return;
+      if (!ATTRIBUTE_PROPS.test(key) || val === undefined || val === null) return;
       const attribute = key === 'enterKeyHint' ? 'enterkeyhint' : key;
-      root.setAttribute(attribute, val === true ? '' : String(val));
+      // ARIA attributes are not HTML boolean attributes: they require explicit
+      // "true"/"false" values, so serialize booleans instead of collapsing
+      // them to empty-string presence.
+      root.setAttribute(attribute, String(val));
       nextKeys.push(attribute);
     });
     appliedAttributesRef.current.forEach((attribute) => {
