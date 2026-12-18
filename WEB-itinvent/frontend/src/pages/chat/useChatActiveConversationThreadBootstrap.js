@@ -64,6 +64,8 @@ export default function useChatActiveConversationThreadBootstrap({
     const layoutKey = linkedCardId ? `${threadKey}:card:${linkedCardId}` : threadKey;
     if (lastHandledThreadLayoutKeyRef.current === layoutKey) return;
     lastHandledThreadLayoutKeyRef.current = layoutKey;
+    // A prefetched thread is applied synchronously, before the later lifecycle effect.
+    activeConversationIdRef.current = activeConversationId;
 
     if (!activeConversationId) {
       logChatDebugRef.current?.('effect:activeConversation:clear');
@@ -107,16 +109,21 @@ export default function useChatActiveConversationThreadBootstrap({
 
     const applyCachedThreadPayload = () => {
       if (!cachedThreadEntry?.data) return false;
-      applyLatestThreadPayload(activeConversationId, cachedThreadEntry.data);
-      resolvePendingInitialAnchorFromPayload(activeConversationId, cachedThreadEntry.data);
-      setMessagesLoading(false);
-      // Fresh SWR entries (<=30s) need no revalidation at all; stale ones go
-      // through getOrFetchSWR without force so in-flight dedup still applies.
-      if (!cachedThreadEntry.isFresh) {
-        void loadThreadBootstrap(activeConversationId, {
-          silent: true,
-          reason: 'effect:activeConversation:revalidate',
-        });
+      if (cachedThreadEntry.isFresh && cachedThreadEntry.data.needsThreadHydration) {
+        // The controller applies the lightweight cache hit immediately and fills in receipts and reactions.
+        void loadThreadBootstrap(activeConversationId, { reason: 'effect:activeConversation:prefetched' });
+      } else {
+        applyLatestThreadPayload(activeConversationId, cachedThreadEntry.data);
+        resolvePendingInitialAnchorFromPayload(activeConversationId, cachedThreadEntry.data);
+        setMessagesLoading(false);
+        // Fresh SWR entries (<=30s) need no revalidation at all; stale ones go
+        // through getOrFetchSWR without force so in-flight dedup still applies.
+        if (!cachedThreadEntry.isFresh) {
+          void loadThreadBootstrap(activeConversationId, {
+            silent: true,
+            reason: 'effect:activeConversation:revalidate',
+          });
+        }
       }
       setReplyMessage(null);
       setEditingMessage(null);

@@ -86,8 +86,8 @@ describe('useChatSidebarSearch', () => {
 
     fireEvent.change(screen.getByLabelText('sidebar search'), { target: { value: 'ops' } });
 
-    await waitFor(() => expect(chatAPI.getUsers).toHaveBeenCalledWith({ q: 'ops', limit: 12 }));
-    expect(chatAPI.getConversations).toHaveBeenCalledWith({ q: 'ops', limit: 20 });
+    await waitFor(() => expect(chatAPI.getUsers).toHaveBeenCalledWith({ q: 'ops', limit: 12 }, expect.objectContaining({ signal: expect.any(AbortSignal) })));
+    expect(chatAPI.getConversations).toHaveBeenCalledWith({ q: 'ops', limit: 20 }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(screen.getByTestId('people')).toHaveTextContent('Alpha:,Beta:');
     expect(screen.getByTestId('chats')).toHaveTextContent('Ops');
 
@@ -120,10 +120,10 @@ describe('useChatSidebarSearch', () => {
     render(<Harness />);
 
     fireEvent.change(screen.getByLabelText('sidebar search'), { target: { value: 'old' } });
-    await waitFor(() => expect(chatAPI.getUsers).toHaveBeenCalledWith({ q: 'old', limit: 12 }));
+    await waitFor(() => expect(chatAPI.getUsers).toHaveBeenCalledWith({ q: 'old', limit: 12 }, expect.objectContaining({ signal: expect.any(AbortSignal) })));
 
     fireEvent.change(screen.getByLabelText('sidebar search'), { target: { value: 'new' } });
-    await waitFor(() => expect(chatAPI.getUsers).toHaveBeenCalledWith({ q: 'new', limit: 12 }));
+    await waitFor(() => expect(chatAPI.getUsers).toHaveBeenCalledWith({ q: 'new', limit: 12 }, expect.objectContaining({ signal: expect.any(AbortSignal) })));
 
     resolveOldUsers({ items: [{ id: 1, full_name: 'Old User' }] });
     resolveOldConversations({ items: [{ id: 'conv-old', title: 'Old Chat' }] });
