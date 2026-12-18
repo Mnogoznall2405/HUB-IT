@@ -163,7 +163,9 @@ describe('composer emoji autocomplete on :keyword', () => {
     render(<Fixture onComposerKeyDown={keyDown} />);
     typeQuery(':сов');
     fireEvent.keyDown(input(), { key: 'Enter', shiftKey: true });
-    expect(input()).toHaveValue(':сов');
+    // Telegram parity: Shift+Enter bypasses the suggestions and inserts a
+    // newline into the draft instead of picking the active emoji.
+    expect(input()).toHaveValue(':сов\n');
     expect(keyDown).toHaveBeenCalledTimes(1);
   });
 
@@ -218,7 +220,9 @@ describe('composer emoji suggestions for a plain word', () => {
   });
 
   it('lets Enter send a plain word unless the user selects a suggestion', () => {
-    const send = vi.fn();
+    // The production parent preventDefaults plain Enter when it sends;
+    // mirror that contract or Quill performs its default newline insertion.
+    const send = vi.fn((event) => event.preventDefault());
     render(<Fixture onComposerKeyDown={send} />);
     typeQuery('heart');
     expect(emojiListbox()).toBeInTheDocument();

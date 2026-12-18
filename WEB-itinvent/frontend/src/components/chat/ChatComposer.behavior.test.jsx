@@ -89,7 +89,7 @@ describe('Telegram-style composer interactions', () => {
     render(<Fixture editingMessage={{ id: 'edit', body: 'Текст' }} />);
     expect(screen.getByRole('button', { name: 'Сохранить' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Голосовое сообщение' })).not.toBeInTheDocument();
-    expect(input()).toHaveAttribute('placeholder', 'Измените сообщение…');
+    expect(input()).toHaveAttribute('data-placeholder', 'Измените сообщение…');
   });
   it('uses a save checkmark and calls the existing send handler when editing', () => {
     const send = vi.fn();
@@ -138,7 +138,8 @@ describe('Telegram-style composer interactions', () => {
     render(<Fixture onComposerKeyDown={keyDown} />);
     fireEvent.change(input(), { target: { value: '@' } });
     fireEvent.keyDown(input(), { key: 'Enter', shiftKey: true });
-    expect(input()).toHaveValue('@');
+    // Telegram parity: Shift+Enter bypasses mention selection and inserts a newline.
+    expect(input()).toHaveValue('@\n');
     expect(keyDown).toHaveBeenCalledTimes(1);
   });
   it.each([{ isComposing: true }, { keyCode: 229 }])('does not submit or select a mention during IME composition: %j', (event) => {
