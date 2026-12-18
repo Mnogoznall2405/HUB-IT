@@ -8,6 +8,8 @@ vi.mock('./chatFeature', () => ({
   CHAT_WS_ENABLED: true,
 }));
 
+vi.mock('./debugClientLog', () => ({ emitAgentDebugLog: vi.fn() }));
+
 vi.mock('../api/chatWsAuth', () => ({
   getWsTicket: vi.fn(() => Promise.resolve('ws-ticket-1')),
 }));
@@ -138,6 +140,40 @@ describe('chatSocket client lifecycle', () => {
     chatSocket.close(true);
   });
 
+  it('M115 recovers a stalled close and restores the active room once', async () => {
+    const { chatSocket } = await loadChatSocket();
+    const release = chatSocket.retain();
+    const old = MockWebSocket.instances[0];
+    old.emitOpen();
+    chatSocket.subscribeConversation('conv-1');
+    old.readyState = MockWebSocket.CLOSING;
+
+    await vi.advanceTimersByTimeAsync(26_000);
+
+    expect(MockWebSocket.instances).toHaveLength(2);
+    const next = MockWebSocket.instances[1];
+    next.emitOpen();
+    old.emitClose({ code: 1005 });
+    expect(next.sent.map((raw) => JSON.parse(raw))
+      .filter((entry) => entry.type === 'chat.subscribe_conversation')
+      .map((entry) => entry.conversation_id)).toEqual(['conv-1']);
+    expect(chatSocket.isOpen()).toBe(true);
+    release();
+  });
+
+  it('M115 bounds an errored handshake without a close event', async () => {
+    const { chatSocket } = await loadChatSocket();
+    const release = chatSocket.retain();
+    const old = MockWebSocket.instances[0];
+    old.readyState = MockWebSocket.CLOSING;
+    old.onerror?.();
+
+    await vi.advanceTimersByTimeAsync(11_000);
+
+    expect(MockWebSocket.instances).toHaveLength(2);
+    release();
+  });
+
   it('does not reconnect an OPEN zombie socket through connect()', async () => {
     const { chatSocket } = await loadChatSocket();
     const release = chatSocket.retain();
@@ -182,6 +218,76 @@ describe('chatSocket client lifecycle', () => {
     const { chatSocket } = await loadChatSocket();
     expect(chatSocket.recoverAfterSystemResume()).toBe(false);
     expect(MockWebSocket.instances).toHaveLength(0);
+  });
+
+  it('keeps one subscription set when shell recovery follows online by 2s', async () => {
+    const { chatSocket } = await loadChatSocket();
+    const release = chatSocket.retain();
+    await chatSocket.subscribeInbox();
+    chatSocket.subscribeConversation('c');
+    await chatSocket.watchPresence([2, 3]);
+    const original = chatSocket.socket;
+    original.emitOpen();
+    original.emitClose({ code: 1006 });
+
+    window.dispatchEvent(new window.Event('online'));
+    const online = chatSocket.socket;
+    await vi.advanceTimersByTimeAsync(25);
+    online.emitOpen();
+    await vi.advanceTimersByTimeAsync(1975);
+    chatSocket.recoverAfterSystemResume();
+    const frames = online.sent.map((raw) => JSON.parse(raw));
+    const ping = frames.find((frame) => frame.type === 'chat.ping');
+    expect(chatSocket.socket).toBe(online);
+    online.onmessage({ data: JSON.stringify({ type: 'chat.pong', request_id: ping.request_id }) });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(chatSocket.socket).toBe(online);
+    expect(online.readyState).toBe(MockWebSocket.OPEN);
+    expect(frames.filter((frame) => frame.type !== 'chat.ping')).toEqual([
+      { type: 'chat.subscribe_inbox' },
+      { type: 'chat.subscribe_conversation', conversation_id: 'c' },
+      { type: 'chat.watch_presence', payload: { user_ids: [2, 3] } },
+    ]);
+    release();
+  });
+
+  it('retries if the freshly reopened online socket is already dead at shell recovery', async () => {
+    const { chatSocket } = await loadChatSocket();
+    const release = chatSocket.retain();
+    chatSocket.socket.emitOpen();
+    chatSocket.socket.emitClose({ code: 1006 });
+    window.dispatchEvent(new window.Event('online'));
+    const online = chatSocket.socket;
+    online.emitOpen();
+    await vi.advanceTimersByTimeAsync(2000);
+    chatSocket.recoverAfterSystemResume();
+    expect(chatSocket.socket).toBe(online);
+    // The replacement still reports OPEN but never replies.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(online.readyState).toBe(MockWebSocket.CLOSED);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(MockWebSocket.instances).toHaveLength(3);
+    chatSocket.socket.emitOpen();
+    expect(chatSocket.getConnectionState()).toBe('connected');
+    release();
+  });
+
+  it('lets the online handshake finish but does not suppress a later standalone resume', async () => {
+    const { chatSocket } = await loadChatSocket();
+    const release = chatSocket.retain();
+    chatSocket.socket.emitOpen();
+    chatSocket.socket.emitClose({ code: 1006 });
+    window.dispatchEvent(new window.Event('online'));
+    const online = chatSocket.socket;
+    chatSocket.recoverAfterSystemResume();
+    expect(chatSocket.socket).toBe(online);
+    online.emitOpen();
+    await vi.advanceTimersByTimeAsync(6000);
+    chatSocket.recoverAfterSystemResume();
+    expect(online.readyState).toBe(MockWebSocket.CLOSED);
+    expect(MockWebSocket.instances).toHaveLength(3);
+    release();
   });
 
   it('does not replace a CONNECTING recovery socket on a second resume call', async () => {
@@ -431,6 +537,42 @@ describe('chatSocket client lifecycle', () => {
 
     release();
     chatSocket.close(true);
+  });
+
+  it.each([false, true])('keeps the original 7s send deadline across resume (offline queue: %s)', async (queueRead) => {
+    const { chatSocket } = await loadChatSocket();
+    const release = chatSocket.retain();
+    const original = chatSocket.socket;
+    original.emitOpen();
+    const staleMessage = original.onmessage;
+    const result = vi.fn();
+    const sent = chatSocket.sendMessage('c', 'hello').then(result, (error) => result(error.message));
+    const { request_id } = JSON.parse(original.sent[0]);
+    await vi.advanceTimersByTimeAsync(6900);
+    chatSocket.recoverAfterSystemResume();
+    const replacement = chatSocket.socket;
+    const read = queueRead && chatSocket.sendCommand({
+      type: 'chat.mark_read', conversation_id: 'c', payload: { message_id: 'm1' },
+    }, { timeoutMs: 1000 }).catch((error) => error.message);
+    await vi.advanceTimersByTimeAsync(25);
+    replacement.emitOpen();
+    staleMessage({ data: JSON.stringify({ type: 'chat.command.ok', request_id }) });
+    expect(replacement.sent.map((raw) => JSON.parse(raw).type)).toEqual(queueRead ? ['chat.mark_read'] : []);
+
+    await vi.advanceTimersByTimeAsync(74);
+    expect(result).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(result).toHaveBeenCalledWith('Chat websocket command timed out');
+    await sent;
+    if (queueRead) {
+      // Only the genuinely queued command gets a full timeout after dispatch.
+      await vi.advanceTimersByTimeAsync(924);
+      expect(chatSocket.pendingRequests.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(read).resolves.toBe('Chat websocket command timed out');
+    }
+    expect(chatSocket.pendingRequests.size).toBe(0);
+    release();
   });
 
   it('rejects sendMessage immediately while the socket is not open so HTTP fallback can run', async () => {
@@ -816,6 +958,94 @@ describe('chatSocket client lifecycle', () => {
     expect(peekInboxMessagePreview('conv-204')).toBeNull();
   });
 
+  it('keeps the edited inbox preview before and after a replayed creation', async () => {
+    const { chatSocket, mergeInboxPreviewsIntoConversations } = await loadChatSocket();
+    const release = chatSocket.retain();
+    const socket = chatSocket.socket;
+    socket.emitOpen();
+    const message = { id: 'm1', conversation_seq: 1, body: 'body1', created_at: '2026-01-01T00:00:01Z' };
+    const input = (type, payload) => socket.onmessage({ data: JSON.stringify({ type, conversation_id: 'c', payload }) });
+    input('chat.message.created', message);
+    input('chat.message.updated', { ...message, edited_at: '2026-01-01T00:00:03Z', body: 'edited' });
+    const row = { id: 'c', last_message_at: message.created_at, last_message_preview: 'edited', unread_count: 1 };
+    expect(mergeInboxPreviewsIntoConversations([row])[0]).toEqual(row);
+    input('chat.message.created', message);
+    expect(mergeInboxPreviewsIntoConversations([{ ...row, last_message_preview: 'body1' }])[0]).toMatchObject(row);
+    release();
+  });
+
+  it.each(['id', 'message_id'])('keeps a deleted inbox preview through stale creates and edits (%s)', async (key) => {
+    const { chatSocket, mergeInboxPreviewsIntoConversations, peekInboxMessagePreview } = await loadChatSocket();
+    const input = (type, payload) => chatSocket.handleMessage(JSON.stringify({ type, conversation_id: 'c', payload }));
+    const message = {
+      id: 'm1', conversation_seq: 1, created_at: '2026-01-01T00:00:01Z', body: 'original', is_deleted: false,
+    };
+    const edit = { ...message, body: 'edited', edited_at: '2026-01-01T00:00:03Z' };
+    const deletion = key === 'id'
+      ? { ...edit, is_deleted: true, body: 'Сообщение удалено', deleted_at: '2026-01-01T00:00:04Z' }
+      : { message_id: message.id };
+    const serverRow = {
+      id: 'c', last_message_at: message.created_at, last_message_id: message.id, last_message_seq: 1,
+      last_message_preview: 'Сообщение удалено', unread_count: 0,
+    };
+    input('chat.message.created', message);
+    input('chat.message.updated', edit);
+    input('chat.message.deleted', deletion);
+    expect(mergeInboxPreviewsIntoConversations([serverRow])[0]).toEqual(serverRow);
+    input('chat.message.created', message);
+    input('chat.message.updated', edit);
+    expect(mergeInboxPreviewsIntoConversations([serverRow])[0]).toEqual(serverRow);
+    expect(peekInboxMessagePreview('c')?.body).not.toBe(edit.body);
+    const stale = { ...serverRow, last_message_preview: edit.body };
+    expect(mergeInboxPreviewsIntoConversations([stale])[0]).toMatchObject(serverRow);
+
+    input('chat.message.created', { ...message, id: 'm2', conversation_seq: 2, body: 'newer' });
+    input('chat.message.deleted', deletion);
+    input('chat.message.created', message);
+    expect(mergeInboxPreviewsIntoConversations([serverRow])[0].last_message_preview).toBe('newer');
+  });
+
+  it('invalidates SWR conversation lists on deletion even without a buffered creation', async () => {
+    const { chatSocket, mergeInboxPreviewsIntoConversations } = await loadChatSocket();
+    const { peekSWRCache, setSWRCache } = await import('./swrCache');
+    const key = ['chat', 'conversations', 'u1'];
+    setSWRCache(key, { items: [{ id: 'c', last_message_preview: 'before delete' }] });
+    chatSocket.handleMessage(JSON.stringify({
+      type: 'chat.message.deleted', payload: { conversation_id: 'c', id: 'm1', is_deleted: true },
+    }));
+    expect(peekSWRCache(key)).toBeNull();
+    const other = { id: 'c', last_message_id: 'm2', last_message_preview: 'newer' };
+    expect(mergeInboxPreviewsIntoConversations([other])[0]).toEqual(other);
+    chatSocket.handleMessage(JSON.stringify({
+      type: 'chat.message.created', payload: { conversation_id: 'c', id: 'm1', body: 'before delete' },
+    }));
+    const row = { id: 'c', last_message_id: 'm1', last_message_preview: 'Сообщение удалено' };
+    expect(mergeInboxPreviewsIntoConversations([row])[0].last_message_preview).toBe('Сообщение удалено');
+  });
+
+  it('keeps the latest inbox sequence through duplicate and reverse delivery even at equal timestamps', async () => {
+    const { chatSocket, mergeInboxPreviewsIntoConversations } = await loadChatSocket();
+    const release = chatSocket.retain();
+    chatSocket.socket.emitOpen();
+    const createdAt = '2026-01-01T00:00:01Z';
+    for (const seq of [1, 2, 2, 3, 3, 2, 1]) {
+      chatSocket.socket.onmessage({ data: JSON.stringify({
+        type: 'chat.message.created', conversation_id: 'c',
+        payload: { id: `m${seq}`, conversation_seq: seq, body: `body${seq}`, created_at: createdAt },
+      }) });
+    }
+    const row = { id: 'c', last_message_at: createdAt, last_message_preview: 'body1', unread_count: 3 };
+    expect(mergeInboxPreviewsIntoConversations([row])[0]).toMatchObject({ last_message_preview: 'body3', unread_count: 3 });
+    chatSocket.socket.onmessage({ data: JSON.stringify({
+      type: 'chat.message.created', conversation_id: 'c',
+      payload: { id: 'legacy', body: 'old', created_at: '2026-01-01T00:00:00Z' },
+    }) });
+    expect(mergeInboxPreviewsIntoConversations([row])[0]).toMatchObject({ last_message_preview: 'body3', unread_count: 3 });
+    const newer = { ...row, last_message_seq: 4, last_message_preview: 'body4' };
+    expect(mergeInboxPreviewsIntoConversations([newer])[0]).toEqual(newer);
+    release();
+  });
+
   it('adds jitter to reconnect delays', async () => {
     Math.random.mockReturnValue(1);
     const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
@@ -1042,6 +1272,85 @@ describe('chatSocket client lifecycle', () => {
 
     release();
     chatSocket.close(true);
+  });
+
+  it('keeps the same connected state through timely heartbeat replies', async () => {
+    const { chatSocket, CHAT_SOCKET_STATUS_EVENT } = await loadChatSocket();
+    const release = chatSocket.retain();
+    const socket = MockWebSocket.instances[0];
+    socket.emitOpen();
+    const changes = vi.fn();
+    window.addEventListener(CHAT_SOCKET_STATUS_EVENT, changes);
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        await vi.advanceTimersByTimeAsync(25000);
+        const ping = JSON.parse(socket.sent.at(-1));
+        expect(ping.type).toBe('chat.ping');
+        socket.onmessage({ data: JSON.stringify({ type: 'chat.pong', request_id: ping.request_id }) });
+      }
+      expect(changes).not.toHaveBeenCalled();
+      expect(chatSocket.getConnectionState()).toBe('connected');
+    } finally {
+      window.removeEventListener(CHAT_SOCKET_STATUS_EVENT, changes);
+      release();
+      chatSocket.close(true);
+    }
+  });
+
+  it('degrades only at the heartbeat probe timeout and recovers once on a late pong', async () => {
+    const { chatSocket, CHAT_SOCKET_STATUS_EVENT } = await loadChatSocket();
+    const release = chatSocket.retain();
+    const socket = MockWebSocket.instances[0];
+    socket.emitOpen();
+    const changes = vi.fn();
+    window.addEventListener(CHAT_SOCKET_STATUS_EVENT, changes);
+    try {
+      await vi.advanceTimersByTimeAsync(29999);
+      const ping = JSON.parse(socket.sent.at(-1));
+      expect(ping.type).toBe('chat.ping');
+      expect(chatSocket.getConnectionState()).toBe('connected');
+      expect(changes).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(chatSocket.getConnectionState()).toBe('reconnecting');
+      expect(changes).toHaveBeenCalledTimes(1);
+
+      socket.onmessage({ data: JSON.stringify({ type: 'chat.pong', request_id: ping.request_id }) });
+      expect(chatSocket.getConnectionState()).toBe('connected');
+      expect(changes).toHaveBeenCalledTimes(2);
+    } finally {
+      window.removeEventListener(CHAT_SOCKET_STATUS_EVENT, changes);
+      release();
+      chatSocket.close(true);
+    }
+  });
+
+  it('does not let an older heartbeat timeout regress a state recovered by a newer probe', async () => {
+    const { chatSocket, CHAT_SOCKET_STATUS_EVENT } = await loadChatSocket();
+    const release = chatSocket.retain();
+    const socket = MockWebSocket.instances[0];
+    socket.emitOpen();
+    const changes = vi.fn();
+    window.addEventListener(CHAT_SOCKET_STATUS_EVENT, changes);
+    try {
+      await vi.advanceTimersByTimeAsync(25000);
+      const heartbeatPing = JSON.parse(socket.sent.at(-1));
+      expect(heartbeatPing.type).toBe('chat.ping');
+
+      window.dispatchEvent(new window.Event('online'));
+      const probePing = JSON.parse(socket.sent.at(-1));
+      expect(probePing.type).toBe('chat.ping');
+      expect(probePing.request_id).not.toBe(heartbeatPing.request_id);
+      socket.onmessage({ data: JSON.stringify({ type: 'chat.pong', request_id: probePing.request_id }) });
+
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(chatSocket.getConnectionState()).toBe('connected');
+      expect(changes).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener(CHAT_SOCKET_STATUS_EVENT, changes);
+      release();
+      chatSocket.close(true);
+    }
   });
 
   it('forces a reconnect after two missed heartbeat pongs', async () => {
