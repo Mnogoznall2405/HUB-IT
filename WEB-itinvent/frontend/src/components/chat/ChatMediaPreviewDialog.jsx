@@ -69,6 +69,7 @@ export default function ChatMediaPreviewDialog({
   const [previewMenuAnchorEl, setPreviewMenuAnchorEl] = useState(null);
   const [activePreviewUrl, setActivePreviewUrl] = useState('');
   const [mediaLoadState, setMediaLoadState] = useState('idle');
+  const [videoPlaybackFallback, setVideoPlaybackFallback] = useState(null);
   const previewMenuOpen = Boolean(previewMenuAnchorEl);
   const previewChromeActive = previewChromeVisible || previewMenuOpen;
   const previewItems = useMemo(() => {
@@ -98,6 +99,10 @@ export default function ChatMediaPreviewDialog({
     || attachmentPreview?.posterUrl
     || '',
   );
+  const playbackUrl = normalizeChatAttachmentUrl(activePreviewItem?.playbackUrl || '');
+  const playbackKey = `${mediaGalleryKey(activePreviewItem || {})}:${playbackUrl}`;
+  const usePlaybackUrl = Boolean(playbackUrl) && videoPlaybackFallback?.key !== playbackKey;
+  const videoSourceUrl = usePlaybackUrl ? playbackUrl : (activePreviewOriginalUrl || activePreviewUrl);
   const canStepPreview = previewItems.length > 1 || Boolean(attachmentPreview?.galleryHasMore);
   const activePreviewIsVideo = isPreviewVideo(activePreviewItem);
   const previewKindLabel = activePreviewIsVideo ? 'Видео' : 'Фотография';
@@ -193,14 +198,14 @@ export default function ChatMediaPreviewDialog({
       dragged: false,
       mode: 'none',
     };
-    bumpPreviewChromeVisibility(true);
-  }, [bumpPreviewChromeVisibility]);
+  }, []);
 
   const updatePreviewGesture = useCallback((currentX, currentY) => {
     if (!previewGestureRef.current.active) return;
     const deltaX = Number(currentX || 0) - previewGestureRef.current.startX;
     const deltaY = Number(currentY || 0) - previewGestureRef.current.startY;
     if (Math.abs(deltaX) > 8 || Math.abs(deltaY) > 8) {
+      if (!previewGestureRef.current.dragged) bumpPreviewChromeVisibility(true);
       previewGestureRef.current.dragged = true;
     }
     if (previewGestureRef.current.mode === 'none') {
@@ -210,7 +215,7 @@ export default function ChatMediaPreviewDialog({
         previewGestureRef.current.mode = 'step';
       }
     }
-  }, [fullScreen]);
+  }, [bumpPreviewChromeVisibility, fullScreen]);
 
   const finishPreviewGesture = useCallback((endX, endY) => {
     if (!previewGestureRef.current.active) return;
@@ -318,7 +323,7 @@ export default function ChatMediaPreviewDialog({
           // Кнопка «Закрыть» — единственный постоянный элемент chrome:
           // не участвует в авто-скрытии, чтобы выход из предпросмотра
           // был видим всегда, а не только после движения мыши/касания.
-          display: 'flex',
+          display: previewChromeActive ? 'flex' : 'none',
           justifyContent: 'flex-end',
           position: 'absolute',
           top: 0,
@@ -483,7 +488,7 @@ export default function ChatMediaPreviewDialog({
                   }}
                 >
                   <video
-                    src={activePreviewOriginalUrl || activePreviewUrl}
+                    src={videoSourceUrl}
                     poster={activePreviewPosterUrl || undefined}
                     controls
                     playsInline
@@ -500,7 +505,14 @@ export default function ChatMediaPreviewDialog({
                     onPause={() => bumpPreviewChromeVisibility(true)}
                     onLoadedData={() => setMediaLoadState('ready')}
                     onWaiting={() => setMediaLoadState('loading')}
-                    onError={() => setMediaLoadState('error')}
+                    onError={() => {
+                      if (usePlaybackUrl) {
+                        setVideoPlaybackFallback({ key: playbackKey });
+                        setMediaLoadState('loading');
+                        return;
+                      }
+                      setMediaLoadState('error');
+                    }}
                   />
                 </Box>
               ) : (
