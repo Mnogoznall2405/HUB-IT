@@ -50,6 +50,7 @@ export default function useChatPageComposerStack({
   setReplyMessage,
   setSocketStatus,
   setThreadMenuAnchor,
+  socketStatus,
   socketStatusRef,
   syncComposerSelection,
   userId,
@@ -89,6 +90,7 @@ export default function useChatPageComposerStack({
     setOptimisticAiQueuedStatus,
     setReplyMessage,
     setSocketStatus,
+    socketStatus,
     socketStatusRef,
     userId,
   });
