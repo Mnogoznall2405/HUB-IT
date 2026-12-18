@@ -4,13 +4,16 @@ import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ChatContextPanel from './ChatContextPanel';
+import chatConversationDetailsAPI from '../../api/chatConversationDetails';
 import { findAddressBookEntryForChatUser } from '../../lib/addressBookChat';
+import { clearSWRCache } from '../../lib/swrCache';
 
 const chatApiMock = vi.hoisted(() => ({
   getConversationAssetsSummary: vi.fn(),
   getConversationAttachments: vi.fn(),
   createGroupInvite: vi.fn(),
   getGroupActivity: vi.fn(),
+  getUsers: vi.fn(async () => ({ items: [] })),
 }));
 
 vi.mock('../../api/client', async (importOriginal) => {
@@ -141,14 +144,29 @@ const buildProps = (overrides = {}) => ({
   onOpenShare: vi.fn(),
   onOpenFilePicker: vi.fn(),
   onUpdateConversationSettings: vi.fn(),
+  onSetGroupMemberRestriction: vi.fn(),
   settingsUpdating: false,
   onOpenAttachmentPreview: vi.fn(),
   onOpenTask: vi.fn(),
   ...overrides,
 });
 
+const selectMediaTab = () => fireEvent.click(screen.getByRole('button', { name: /^Медиа/ }));
+
+const expectMembersTabActive = () => {
+  expect(screen.getByRole('button', { name: /^Участники/ })).toHaveAttribute('aria-pressed', 'true');
+};
+
+const openSettings = async () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Настройки группы' }));
+  return within(await screen.findByRole('dialog', { name: 'Настройки группы' }));
+};
+
+const clickGroupAction = async (name) => fireEvent.click((await openSettings()).getByRole('button', { name }));
+
 describe('ChatContextPanel', () => {
   beforeEach(() => {
+    clearSWRCache();
     chatApiMock.getConversationAssetsSummary.mockReset();
     chatApiMock.getConversationAttachments.mockReset();
     findAddressBookEntryForChatUser.mockClear();
@@ -179,6 +197,54 @@ describe('ChatContextPanel', () => {
       has_more: false,
       next_before_attachment_id: null,
     });
+  });
+
+  it('keeps newer moderation counters when an old profile request finishes after settings', async () => {
+    let finish;
+    const slow = new Promise(resolve => { finish = resolve; });
+    const reports = vi.spyOn(chatConversationDetailsAPI, 'listMessageReports').mockReturnValueOnce(slow).mockResolvedValue({ open_count: 7 });
+    const joins = vi.spyOn(chatConversationDetailsAPI, 'listJoinRequests').mockResolvedValue({ open_count: 0 });
+    try {
+      const props = buildProps({ currentUser: { id: 1 }, activeConversation: { ...groupConversation, viewer_member_role: 'owner' } });
+      const view = renderWithTheme(props);
+      await waitFor(() => expect(reports).toHaveBeenCalledTimes(1));
+      const settings = await openSettings();
+      expect(await settings.findByText('7')).toBeInTheDocument();
+      finish({ open_count: 91 });
+      await slow;
+      view.unmount();
+      renderWithTheme(props);
+      expect(await screen.findByText('7')).toBeInTheDocument();
+      expect(reports).toHaveBeenCalledTimes(2);
+      expect(joins).toHaveBeenCalledTimes(2);
+    } finally {
+      reports.mockRestore();
+      joins.mockRestore();
+    }
+  });
+
+
+  it('keeps group media loaded for text, refreshes on files with stale detail and on reconnect', async () => {
+    const text = { id: 'plain', kind: 'text', body: 'hello', attachments: [] };
+    const props = buildProps({ currentUser: { id: 2 }, messages: [text] });
+    const view = renderWithTheme(props);
+    selectMediaTab();
+    await waitFor(() => expect(chatApiMock.getConversationAttachments).toHaveBeenCalledTimes(2));
+    const update = messages => view.rerender(
+      <ThemeProvider theme={theme}>
+        <ChatContextPanel {...props} activeConversation={{ ...groupConversation, last_message_at: '2026-03-25T11:00:00Z' }} messages={messages} />
+      </ThemeProvider>,
+    );
+    const texts = [text, { ...text, id: 'another' }];
+    update(texts);
+    expect(chatApiMock.getConversationAttachments).toHaveBeenCalledTimes(2);
+    expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledTimes(1);
+    update([...texts, { id: 'new', attachments: [{ id: 'image2', kind: 'image' }] }]);
+    await waitFor(() => expect(chatApiMock.getConversationAttachments).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledTimes(2));
+    fireEvent(window, new CustomEvent('chat-ws-status', { detail: { status: 'connected' } }));
+    await waitFor(() => expect(chatApiMock.getConversationAttachments).toHaveBeenCalledTimes(6));
+    await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledTimes(3));
   });
 
   it.each([
@@ -222,17 +288,6 @@ describe('ChatContextPanel', () => {
     }));
     await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalled());
 
-    // The panel renders its actions as buttons (desktop) or in the «Ещё» menu (compact layout).
-    const clickGroupAction = async (name) => {
-      const direct = screen.queryByRole('button', { name });
-      if (direct) {
-        fireEvent.click(direct);
-        return;
-      }
-      fireEvent.click(screen.getAllByRole('button', { name: 'Ещё' })[0]);
-      fireEvent.click(await screen.findByRole('menuitem', { name }));
-    };
-
     await clickGroupAction('Закрыть группу');
     await waitFor(() => expect(onUpdateGroupProfile).toHaveBeenCalledWith({ posting_policy: 'closed' }));
     unmount();
@@ -243,10 +298,57 @@ describe('ChatContextPanel', () => {
       onUpdateGroupProfile,
     }));
     await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalled());
-    // A closed group offers reopening instead of the managers-only toggle.
-    expect(screen.queryByRole('button', { name: /Только админы|Писать всем/ })).not.toBeInTheDocument();
-    await clickGroupAction('Открыть группу');
+    // A closed group keeps posting rules read-only and offers reopening instead.
+    const closedSettings = await openSettings();
+    expect(closedSettings.queryByRole('button', { name: 'Отправка сообщений' })).not.toBeInTheDocument();
+    fireEvent.click(closedSettings.getByRole('button', { name: 'Открыть группу' }));
     await waitFor(() => expect(onUpdateGroupProfile).toHaveBeenLastCalledWith({ posting_policy: 'all' }));
+  });
+
+  it('lets only the owner switch posting to managers only', async () => {
+    const onUpdateGroupProfile = vi.fn().mockResolvedValue({});
+    const ownerGroup = {
+      ...groupConversation,
+      members: groupConversation.members.map((member, index) => (
+        index === 0 ? { ...member, member_role: 'owner' } : member
+      )),
+    };
+    renderWithTheme(buildProps({
+      activeConversation: ownerGroup,
+      currentUser: { id: 1 },
+      onUpdateGroupProfile,
+    }));
+
+    const settings = await openSettings();
+    expect(settings.getByRole('button', { name: 'Отправка сообщений' })).toHaveAccessibleDescription('Все участники');
+    fireEvent.click(settings.getByRole('button', { name: 'Отправка сообщений' }));
+
+    await waitFor(() => expect(onUpdateGroupProfile).toHaveBeenCalledWith({ posting_policy: 'managers' }));
+  });
+
+  it.each([false, true])('shares role settings and add across mobile=%s', async (mobileScreen) => {
+    const activeConversation = { ...groupConversation, viewer_member_role: 'moderator' };
+    renderWithTheme(buildProps({ activeConversation, mobileScreen, currentUser: { id: 1 } }));
+    expect(screen.queryByRole('button', { name: 'Закрыть группу' })).not.toBeInTheDocument();
+    const settings = await openSettings();
+    expect(settings.getByText('Только владелец')).toBeInTheDocument();
+    expect(settings.getByRole('button', { name: 'Журнал действий' })).toBeInTheDocument();
+    expect(settings.queryByRole('button', { name: 'Закрыть группу' })).not.toBeInTheDocument();
+    fireEvent.click(settings.getByRole('button', { name: 'Закрыть настройки' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Настройки группы' })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить' }));
+    expect(await screen.findByRole('dialog', { name: 'Добавить участников' })).toBeInTheDocument();
+  });
+
+  it('shows a member rules only and keeps the desktop more menu working', async () => {
+    renderWithTheme(buildProps({ currentUser: { id: 1 } }));
+    expect(screen.queryByRole('button', { name: 'Добавить' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Ещё' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Закрепить чат' }));
+    const settings = await openSettings();
+    expect(settings.getByText('Только владелец')).toBeInTheDocument();
+    expect(settings.queryByRole('button', { name: 'Журнал действий' })).not.toBeInTheDocument();
+    expect(settings.queryByRole('button', { name: 'Отправка сообщений' })).not.toBeInTheDocument();
   });
 
   it('creates an invite link for a manager and copies it', async () => {
@@ -263,13 +365,7 @@ describe('ChatContextPanel', () => {
     renderWithTheme(buildProps({ activeConversation: ownerGroup, currentUser: { id: 1 } }));
     await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalled());
 
-    const direct = screen.queryByRole('button', { name: 'Ссылка' });
-    if (direct) {
-      fireEvent.click(direct);
-    } else {
-      fireEvent.click(screen.getAllByRole('button', { name: 'Ещё' })[0]);
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Ссылка-приглашение' }));
-    }
+    await clickGroupAction('Ссылка-приглашение');
 
     await waitFor(() => expect(chatApiMock.createGroupInvite).toHaveBeenCalledWith('conv-1'));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('/chat?join=secret-token')));
@@ -292,13 +388,7 @@ describe('ChatContextPanel', () => {
     renderWithTheme(buildProps({ activeConversation: ownerGroup, currentUser: { id: 1 } }));
     await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalled());
 
-    const direct = screen.queryByRole('button', { name: 'Журнал' });
-    if (direct) {
-      fireEvent.click(direct);
-    } else {
-      fireEvent.click(screen.getAllByRole('button', { name: 'Ещё' })[0]);
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Журнал действий' }));
-    }
+    await clickGroupAction('Журнал действий');
 
     await waitFor(() => expect(chatApiMock.getGroupActivity).toHaveBeenCalledWith('conv-1'));
     expect(await screen.findByText(/изменил\(а\) роль: Bob Member \(модератор\)/)).toBeInTheDocument();
@@ -327,6 +417,8 @@ describe('ChatContextPanel', () => {
     renderWithTheme(buildProps({ onOpenAttachmentPreview }));
 
     await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-1'));
+    expect(chatApiMock.getConversationAttachments).not.toHaveBeenCalled();
+    selectMediaTab();
     await waitFor(() => expect(chatApiMock.getConversationAttachments).toHaveBeenCalledWith('conv-1', {
       kind: 'image',
       limit: 12,
@@ -392,6 +484,8 @@ describe('ChatContextPanel', () => {
 
     renderWithTheme(buildProps());
 
+    expect(chatApiMock.getConversationAttachments).not.toHaveBeenCalled();
+    selectMediaTab();
     await waitFor(() => expect(chatApiMock.getConversationAttachments).toHaveBeenCalledWith('conv-1', {
       kind: 'video',
       limit: 12,
@@ -538,6 +632,8 @@ describe('ChatContextPanel', () => {
 
     renderWithTheme(buildProps());
 
+    expect(chatApiMock.getConversationAttachments).not.toHaveBeenCalled();
+    selectMediaTab();
     expect(await screen.findByRole('button', { name: 'Открыть one.jpg' })).toBeInTheDocument();
     fireEvent.scroll(screen.getByTestId('chat-info-scroll'));
     expect(await screen.findByRole('button', { name: 'Открыть two.jpg' })).toBeInTheDocument();
@@ -574,8 +670,8 @@ describe('ChatContextPanel', () => {
     );
 
     await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-1'));
-    expect(screen.getByText('Информация')).toBeInTheDocument();
-    expect(screen.getAllByText(/Медиа/).length).toBeGreaterThan(0);
+    expect(screen.getByRole('heading', { name: 'Маркетинг' })).toBeInTheDocument();
+    expectMembersTabActive();
   });
 
   it('renders the mobile full-screen profile layout for chat info', async () => {
@@ -648,7 +744,7 @@ describe('ChatContextPanel', () => {
     }));
 
     await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-large'));
-    fireEvent.click(screen.getAllByText(/^Участники/)[1]);
+    expectMembersTabActive();
     expect(screen.getByText('Person 01')).toBeInTheDocument();
     expect(screen.queryByText('Person 10')).not.toBeInTheDocument();
 
@@ -673,7 +769,7 @@ describe('ChatContextPanel', () => {
     );
 
     await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-large-2'));
-    fireEvent.click(screen.getAllByText(/^Участники/)[1]);
+    expectMembersTabActive();
     expect(screen.queryByText('Person 10')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Показать всех/i })).toBeInTheDocument();
   });
@@ -682,7 +778,7 @@ describe('ChatContextPanel', () => {
     renderWithTheme(buildProps());
 
     await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-1'));
-    fireEvent.click(screen.getAllByText(/^Участники/)[1]);
+    expectMembersTabActive();
     fireEvent.click(screen.getByRole('button', { name: 'Открыть карточку Иван Петров' }));
 
     const dialog = screen.getByRole('dialog', { name: 'Карточка участника' });
@@ -781,9 +877,149 @@ describe('ChatContextPanel', () => {
     }));
 
     await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-1'));
-    fireEvent.click(screen.getByRole('button', { name: /Ссылки/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Другие разделы' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Ссылки/i }));
     const link = await screen.findByRole('link', { name: /example\.com\/docs\/spec/i });
     expect(link).toHaveAttribute('href', 'https://example.com/docs/spec');
     expect(screen.getAllByText('Ссылки').length).toBeGreaterThan(0);
   });
+
+  it('opens a group participant card from the unified mobile profile', async () => {
+    renderWithTheme(buildProps({
+      mobileScreen: true,
+      embedded: true,
+    }));
+
+    await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-1'));
+    expectMembersTabActive();
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть карточку Иван Петров' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Карточка участника' });
+    expect(within(dialog).getByText('ivan.petrov@zsgp.ru')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Закрыть карточку участника' })).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Закрыть карточку участника' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Карточка участника' })).not.toBeInTheDocument());
+  });
+
+  it('applies the online filter and participant search before the first-eight collapse', async () => {
+    renderWithTheme(buildProps({
+      activeConversation: largeGroupConversation,
+      conversationHeaderSubtitle: '10 participants',
+      mobileScreen: true,
+      embedded: true,
+    }));
+
+    await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-large'));
+    expectMembersTabActive();
+    expect(screen.queryByText('Person 09')).not.toBeInTheDocument();
+    expect(screen.queryByText('Person 10')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'В сети' }));
+    expect(screen.getByRole('button', { name: 'В сети' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Person 09')).toBeInTheDocument();
+    expect(screen.queryByText('Person 10')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Найти участника'), { target: { value: 'person.10' } });
+    expect(screen.getByRole('status')).toHaveTextContent('Участники не найдены');
+    expect(screen.queryByText('Person 10')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'В сети' }));
+    expect(screen.getByText('Person 10')).toBeInTheDocument();
+    expect(screen.queryByText('Person 09')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Очистить поиск' }));
+    expect(screen.queryByText('Person 09')).not.toBeInTheDocument();
+    expect(screen.queryByText('Person 10')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Показать всех/i }));
+    expect(screen.getByText('Person 09')).toBeInTheDocument();
+    expect(screen.getByText('Person 10')).toBeInTheDocument();
+  });
+
+  it('swipes from the default members section to group media without eager media loading', async () => {
+    chatApiMock.getConversationAttachments.mockImplementation((id, params) => {
+      if (params?.kind === 'image') {
+        return Promise.resolve({
+          items: [{
+            id: 'att-group-image',
+            message_id: 'msg-group-image',
+            kind: 'image',
+            file_name: 'group-photo.png',
+            mime_type: 'image/png',
+            file_size: 1024,
+            created_at: '2026-03-25T10:00:00Z',
+          }],
+          has_more: false,
+          next_before_attachment_id: null,
+        });
+      }
+      return Promise.resolve({ items: [], has_more: false, next_before_attachment_id: null });
+    });
+
+    renderWithTheme(buildProps({
+      mobileScreen: true,
+      embedded: true,
+    }));
+
+    await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-1'));
+    expectMembersTabActive();
+    expect(chatApiMock.getConversationAttachments).not.toHaveBeenCalled();
+
+    const content = screen.getByTestId('chat-context-mobile-tab-content');
+    fireEvent.touchStart(content, { changedTouches: [{ clientX: 240, clientY: 160 }] });
+    fireEvent.touchEnd(content, { changedTouches: [{ clientX: 120, clientY: 168 }] });
+
+    await waitFor(() => expect(chatApiMock.getConversationAttachments).toHaveBeenCalledWith('conv-1', {
+      kind: 'image',
+      limit: 12,
+      before_attachment_id: undefined,
+    }));
+    expect(screen.getByRole('button', { name: /^Медиа/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByAltText('group-photo.png')).toBeInTheDocument();
+  });
+
+  it('shows owner-only member actions to the owner', async () => {
+    const ownerGroup = {
+      ...groupConversation,
+      members: groupConversation.members.map((member, index) => ({
+        ...member,
+        member_role: index === 0 ? 'owner' : 'member',
+      })),
+    };
+    renderWithTheme(buildProps({ activeConversation: ownerGroup, currentUser: { id: 1 } }));
+
+    await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Действия участника Мария Соколова' }));
+    expect(await screen.findByRole('menuitem', { name: 'Назначить модератором' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Передать владение' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Ограничить отправку' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Исключить из группы' })).toBeInTheDocument();
+  });
+
+  it('hides owner-only actions from moderators and all actions from plain members', async () => {
+    const moderatorGroup = {
+      ...groupConversation,
+      members: groupConversation.members.map((member, index) => ({
+        ...member,
+        member_role: index === 0 ? 'moderator' : 'member',
+      })),
+    };
+    const { unmount } = renderWithTheme(buildProps({ activeConversation: moderatorGroup, currentUser: { id: 1 } }));
+
+    await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Действия участника Мария Соколова' }));
+    expect(await screen.findByRole('menuitem', { name: 'Ограничить отправку' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Исключить из группы' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Назначить модератором' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Передать владение' })).not.toBeInTheDocument();
+    unmount();
+
+    const memberGroup = {
+      ...groupConversation,
+      members: groupConversation.members.map((member) => ({ ...member, member_role: 'member' })),
+    };
+    renderWithTheme(buildProps({ activeConversation: memberGroup, currentUser: { id: 1 } }));
+    await waitFor(() => expect(chatApiMock.getConversationAssetsSummary).toHaveBeenCalledWith('conv-1'));
+    expect(screen.queryByRole('button', { name: 'Действия участника Мария Соколова' })).not.toBeInTheDocument();
+  });
+
 });
