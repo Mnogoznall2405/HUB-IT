@@ -3515,7 +3515,8 @@ class ChatService:
             actor_role = _normalize_member_role(actor_member.member_role) if actor_member else "member"
             is_own_message = int(getattr(message, "sender_user_id", 0) or 0) == int(current_user_id)
             if is_group:
-                if actor_role != "owner":
+                # Telegram-like, consistent with pinning: owner and moderators delete messages in a group.
+                if actor_role not in CHAT_GROUP_MANAGER_ROLES:
                     raise PermissionError("Message delete access denied")
             elif not is_own_message:
                 raise PermissionError("Message delete access denied")

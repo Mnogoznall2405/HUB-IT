@@ -26,6 +26,7 @@ def chat_env(temp_dir, monkeypatch):
     raw_users = {
         1: _raw_user(1, "author", "Task Author", "operator"),
         2: _raw_user(2, "assignee", "Task Assignee", "operator"),
+        3: _raw_user(3, "member3", "Group Member", "operator"),
     }
     users = list(raw_users.values())
     users_by_id = dict(raw_users)
@@ -126,3 +127,76 @@ def test_edit_message_denies_foreign_sender(chat_env):
             message_id=created["id"],
             body="Hacked",
         )
+
+
+def _make_group_with_roles(service, member_roles):
+    conversation = service.create_group_conversation(
+        current_user_id=1,
+        title="Moderation",
+        member_user_ids=list(member_roles),
+    )
+    with chat_db_module.chat_session() as session:
+        for user_id, role in member_roles.items():
+            member = session.execute(
+                select(chat_models_module.ChatMember).where(
+                    chat_models_module.ChatMember.conversation_id == conversation["id"],
+                    chat_models_module.ChatMember.user_id == int(user_id),
+                )
+            ).scalar_one()
+            member.member_role = role
+        session.commit()
+    return conversation
+
+
+def test_moderator_deletes_foreign_message_in_group(chat_env):
+    service = chat_env["service"]
+    conversation = _make_group_with_roles(service, {2: "moderator", 3: "member"})
+
+    created = service.send_message(
+        current_user_id=3,
+        conversation_id=conversation["id"],
+        body="member message",
+    )
+
+    deleted = service.delete_message(
+        current_user_id=2,
+        conversation_id=conversation["id"],
+        message_id=created["id"],
+    )
+    assert deleted["is_deleted"] is True
+
+
+def test_plain_member_cannot_delete_foreign_message_in_group(chat_env):
+    service = chat_env["service"]
+    conversation = _make_group_with_roles(service, {2: "member", 3: "member"})
+
+    created = service.send_message(
+        current_user_id=3,
+        conversation_id=conversation["id"],
+        body="member message",
+    )
+
+    with pytest.raises(PermissionError):
+        service.delete_message(
+            current_user_id=2,
+            conversation_id=conversation["id"],
+            message_id=created["id"],
+        )
+
+
+def test_owner_deletes_foreign_message_in_group(chat_env):
+    service = chat_env["service"]
+    conversation = _make_group_with_roles(service, {2: "member"})
+
+    created = service.send_message(
+        current_user_id=2,
+        conversation_id=conversation["id"],
+        body="member message",
+    )
+
+    deleted = service.delete_message(
+        current_user_id=1,
+        conversation_id=conversation["id"],
+        message_id=created["id"],
+    )
+    assert deleted["is_deleted"] is True

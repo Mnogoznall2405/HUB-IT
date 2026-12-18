@@ -313,7 +313,10 @@ export const canDeleteChatMessage = (message, { conversationKind, viewerMemberRo
   if (!message?.id || message?.is_deleted || message?.isOptimistic) return false;
   if (String(message?.kind || '').trim() === 'system') return false;
   if (String(conversationKind || '').trim() === 'group') {
-    return String(viewerMemberRole || '').trim() === 'owner';
+    // Telegram-like, consistent with pinning: moderators manage messages;
+    // an unknown role fails open (the server authoritatively returns 403).
+    const role = String(viewerMemberRole || '').trim();
+    return !role || isChatGroupManagerRole(role);
   }
   return Boolean(message.is_own);
 };
