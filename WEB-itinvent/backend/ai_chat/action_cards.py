@@ -1822,6 +1822,7 @@ def build_office_mail_draft(
     helpdesk_mail: bool = False,
     reply_source_pin: dict[str, Any] | None = None,
     forward_source_pin: dict[str, Any] | None = None,
+    review: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if action_type not in OFFICE_MAIL_ACTIONS:
         raise ValueError(f"Unsupported office mail action_type: {action_type}")
@@ -1842,6 +1843,10 @@ def build_office_mail_draft(
         # Same server-owned rule for the delivery pin: only the dedicated builder
         # keyword may set it, never model/portal arguments.
         raise ValueError("pin_delivery is server-owned and cannot be supplied in payload")
+    if "review" in (payload or {}):
+        # Review annotations (recipient anchor, conflict warnings) are computed
+        # server-side from the observed user input; a model must never write them.
+        raise ValueError("review is server-owned and cannot be supplied in payload")
     normalized_payload = {
         "mailbox_id": _normalize_text(payload.get("mailbox_id")) or None,
         "to": to,
@@ -1886,6 +1891,17 @@ def build_office_mail_draft(
         normalized_payload["saved_document"] = pinned_ref
         normalized_payload["attachment_refs"] = []
         normalized_payload["generated_file_specs"] = []
+    preview = _build_office_mail_preview_v2(action_type=action_type, payload=normalized_payload)
+    if isinstance(review, dict):
+        # Display annotations for the decision point: conflict warnings join the
+        # existing yellow warning lane, the recipient anchor rides separately so
+        # the portal can give it its own red treatment. Execution payload untouched.
+        extra_warnings = [str(item)[:300] for item in list(review.get("warnings") or []) if str(item or "").strip()]
+        if extra_warnings:
+            preview["warnings"] = [*preview.get("warnings", []), *extra_warnings][:12]
+        anchor = str(review.get("recipient_anchor") or "").strip()
+        if anchor in {"anchored", "unanchored", "no_input"}:
+            preview["review"] = {"recipient_anchor": anchor}
     return create_pending_action(
         action_type=action_type,
         conversation_id=conversation_id,
@@ -1893,7 +1909,7 @@ def build_office_mail_draft(
         requester_user_id=requester_user_id,
         database_id=None,
         payload=normalized_payload,
-        preview=_build_office_mail_preview_v2(action_type=action_type, payload=normalized_payload),
+        preview=preview,
         replace_action_id=_normalize_text(payload.get("replace_action_id")) or None,
     )
 

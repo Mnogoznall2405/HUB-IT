@@ -439,6 +439,13 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
           ? 'Письмо не отправлено. В ответе есть расхождения с поручением. Повторите запрос с точным текстом письма.'
           : 'Не удалось подготовить письмо. Проверьте адрес и текст в чате.',
       }),
+      onPromptObserved: ({ sessionId, text }) => {
+        // Fire-and-forget mirror for the server-side send review (recipient anchor /
+        // content-conflict annotations on confirmation cards). In-memory and short-TTL
+        // on the server; a failure only degrades annotations, never the prompt itself.
+        if (grantRequest.signal.aborted) return;
+        apiClient.post('/assistant/input-observations', { session_id: sessionId, text }).catch(() => {});
+      },
       getAssistantGrant: async () => {
         try {
           const { data } = await apiClient.post('/assistant/grant', { binding_id: bindingId }, { signal: grantRequest.signal });

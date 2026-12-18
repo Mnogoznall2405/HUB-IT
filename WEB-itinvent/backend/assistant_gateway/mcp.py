@@ -83,6 +83,7 @@ from backend.utils.request_network import build_request_network_context
 from backend.ai_chat import tools as _registered_tools  # noqa: F401
 
 from .grants import AssistantGrantError, assistant_session_generation, verify_assistant_grant
+from .input_observations import latest_input_observation
 from .mail_intent import (
     MailIntentClaim,
     MailIntentDenied,
@@ -299,6 +300,12 @@ MCP_ACT_COMMUNICATION_TOOL_IDS: frozenset[str] = frozenset({
     "office.action.mail_forward_draft",
     "chat.action.message_send_draft",
 })
+# The single owner-approved communication carve-out: a new single-recipient mail
+# draft through the structured tool call. The card itself is the authorization
+# object (frozen payload, portal-only confirm, RBAC recheck at confirm); the
+# structured arguments replace the retired plain-text preview contract. Reply,
+# forward and chat sends stay hard-excluded in this slice.
+MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID = "office.action.mail_send_draft"
 MCP_ACT_DEFAULT_DRAFT_TOOL_IDS: frozenset[str] = frozenset({
     # Hub office task lifecycle drafts.
     "office.action.task_create_draft",
@@ -342,13 +349,30 @@ def _act_draft_tool_ids(environ: Any = None) -> frozenset[str]:
     return frozenset(configured & (MCP_ACT_DEFAULT_DRAFT_TOOL_IDS | {"ad.action.unlock_draft", "network.action.wol_draft"}) - MCP_ACT_COMMUNICATION_TOOL_IDS)
 
 
+def _act_mail_send_draft_enabled(environ: Any = None) -> bool:
+    """Gate for the structured mail send carve-out: the act-draft master, the
+    mail-intent master pair AND the dedicated migration switch. The intent pair
+    stays in the chain on purpose: it is the operator's single kill-switch for
+    the whole AI mail surface during the transition — turning it off must darken
+    both the legacy and the structured path. The dedicated switch alone is what
+    keeps the structured tool dark at deploy time (the intent pair is already on
+    in production for the text-preview flow); it flips with the kit release."""
+    env = environ if environ is not None else os.environ
+    return (
+        _act_draft_enabled(environ)
+        and mail_intent_enabled()
+        and str(env.get("MCP_ACT_MAIL_SEND_DRAFT_ENABLED") or "") == "1"
+    )
+
+
 def _act_draft_exposable(tool_id: str, *, environ: Any = None) -> bool:
     """Whether a tools/call for this id may take the act-draft path right now."""
     if not _act_draft_enabled(environ):
         return False
     if tool_id in MCP_ACT_COMMUNICATION_TOOL_IDS:
-        return False
-    if tool_id not in _act_draft_tool_ids(environ):
+        if tool_id != MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID or not _act_mail_send_draft_enabled(environ):
+            return False
+    elif tool_id not in _act_draft_tool_ids(environ):
         return False
     # Pinned to ACTION exactly like the memory carve-out: if a future edit
     # reclassifies the tool, the draft path fails closed instead of widening.
@@ -359,9 +383,12 @@ def _act_exposable_tool_ids(environ: Any = None) -> frozenset[str]:
     """The act-draft ids exposable right now, classification-pinned, computed once."""
     if not _act_draft_enabled(environ):
         return frozenset()
-    return frozenset(
+    ids = frozenset(
         tool_id for tool_id in _act_draft_tool_ids(environ) if tool_effect(tool_id) == TOOL_EFFECT_ACTION
     )
+    if _act_mail_send_draft_enabled(environ) and tool_effect(MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID) == TOOL_EFFECT_ACTION:
+        ids = ids | {MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID}
+    return ids
 
 
 def _desktop_helpdesk_available(user_payload: dict[str, Any]) -> bool:
@@ -512,6 +539,8 @@ def _exposed_tool_ids_for_user(user_payload: dict[str, Any]) -> list[str]:
     exposable_acts = _act_exposable_tool_ids()
     if HELPDESK_TOOL_REQUEST_DRAFT in exposable_acts and not _desktop_helpdesk_available(user_payload):
         exposable_acts = exposable_acts - {HELPDESK_TOOL_REQUEST_DRAFT}
+    if MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID in exposable_acts and not _mail_intent_capability_allowed(user_payload):
+        exposable_acts = exposable_acts - {MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID}
     act_allowed = filter_tools_for_user(sorted(exposable_acts), user_payload)
     exposed.extend(tool_id for tool_id in act_allowed if tool_id not in exposed)
     return exposed
@@ -2223,6 +2252,32 @@ def _prepare_act_surface_or_error(*, user: User, tool_id: str) -> dict[str, Any]
     return ensure_act_surface(user_id=int(user.id))
 
 
+def _review_mail_send_request(*, user: User, arguments: dict[str, Any], opencode_session_id: str | None) -> dict[str, Any]:
+    """Injection-visibility review for the structured send path (owner-approved
+    Tier A/B design). The anchor compares the model-chosen recipient against the
+    observed user input: literal address first, then declension-matched tokens of
+    the directory display name. Every failure degrades to fewer annotations, never
+    to a blocked draft — except the send-instruction signature, which refuses."""
+    from backend.ai_chat.mail_send_review import review_mail_send
+    from backend.services.mail_service import mail_service
+
+    to = [str(item or "").strip() for item in list(arguments.get("to") or []) if str(item or "").strip()]
+    subject = str(arguments.get("subject") or "")
+    body = str(arguments.get("body") or "")
+    input_text = latest_input_observation(user_id=int(user.id), session_id=opencode_session_id)
+
+    def resolve_names(address: str) -> list[str]:
+        rows = mail_service.search_contacts(int(user.id), address) or []
+        return [str(row.get("name") or "") for row in rows
+                if str(row.get("email") or "").strip().lower() == address.lower()]
+
+    try:
+        return review_mail_send(to=to, subject=subject, body=body, input_text=input_text, resolve_names=resolve_names)
+    except Exception:
+        logger.exception("assistant_mcp_mail_review_failed user_id=%s", int(user.id))
+        return {"recipient_anchor": "no_input", "warnings": [], "refusal": None}
+
+
 def _execute_tool_call(
     *,
     claims,
@@ -2245,6 +2300,11 @@ def _execute_tool_call(
                 error_code="act_surface_unavailable",
             )
         context = _build_act_tool_context(claims=claims, user=user, user_payload=user_payload, surface=surface, opencode_session_id=opencode_session_id)
+        if tool_id == MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID:
+            review = _review_mail_send_request(user=user, arguments=arguments, opencode_session_id=opencode_session_id)
+            if review.get("refusal"):
+                return _tool_error_result(str(review["refusal"]), error_code="mail_send_review_refused")
+            context.tool_settings = {**context.tool_settings, "mail_review": review}
     else:
         context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
     requested_database_id = str(arguments.get("database_id") or "").strip()
@@ -2371,6 +2431,20 @@ async def _execute_tool_call_async(
         context.enabled_tools = [tool_id]
         context.run_allowed_tools = frozenset({tool_id})
         context.run_id = desktop_run_id("mcpmail", assistant_session_generation(claims.session_id), opencode_session_id)
+    if use_act_surface and not mail_intent_path and tool_id == MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID:
+        # Structured send review: recipient anchor + conflict warnings ride the card
+        # as display annotations; the send-instruction signature refuses creation.
+        # The legacy pinned path needs none of this — its content is the exact text
+        # the user approved in the native preview.
+        review = await run_in_threadpool(
+            _review_mail_send_request,
+            user=user,
+            arguments=arguments,
+            opencode_session_id=opencode_session_id,
+        )
+        if review.get("refusal"):
+            return _tool_error_result(str(review["refusal"]), error_code="mail_send_review_refused")
+        context.tool_settings = {**context.tool_settings, "mail_review": review}
     requested_database_id = str(arguments.get("database_id") or "").strip()
     if requested_database_id and (
         normalize_database_id(requested_database_id) is None
@@ -2942,10 +3016,14 @@ async def _process_message_async(
         ):
             # Trusted desktop transport marker only (never an authorization signal):
             # exactly one narrowed entry is appended to a COPY of the stock list.
+            # Since the structured-send migration the tool may already ride the
+            # uniform act-draft exposure; a second entry for the same name would
+            # be a protocol-level duplicate, so the legacy append steps aside.
             narrowed = list(result.get("tools") or [])
-            entry = mail_intent_tool_entry(mcp_tool_name(MAIL_DRAFT))
-            entry["inputSchema"] = _strip_schema_titles(entry["inputSchema"])
-            narrowed.append(entry)
+            if mcp_tool_name(MAIL_DRAFT) not in {str(tool.get("name") or "") for tool in narrowed}:
+                entry = mail_intent_tool_entry(mcp_tool_name(MAIL_DRAFT))
+                entry["inputSchema"] = _strip_schema_titles(entry["inputSchema"])
+                narrowed.append(entry)
             result = {**result, "tools": narrowed}
         if method == "tools/call":
             if isinstance(result, dict) and result.get("isError"):

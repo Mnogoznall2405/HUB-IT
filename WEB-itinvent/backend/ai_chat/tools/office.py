@@ -768,6 +768,7 @@ class MailSendDraftTool(AiTool):
         _require_permission(context, PERM_MAIL_ACCESS)
         from backend.ai_chat.action_cards import build_office_mail_draft
 
+        review = (context.tool_settings or {}).get("mail_review")
         card = build_office_mail_draft(
             action_type="office.mail.send",
             conversation_id=context.conversation_id,
@@ -775,6 +776,7 @@ class MailSendDraftTool(AiTool):
             requester_user_id=int(context.user_id),
             payload=args.model_dump(mode="json"),
             pin_delivery=context.bot_id == "hub-assistant-mcp",
+            review=review if isinstance(review, dict) else None,
         )
         return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
 

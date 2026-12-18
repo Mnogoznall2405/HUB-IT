@@ -50,6 +50,7 @@ from shared.llm.openai_gateway import (
 from backend.ai_chat.memory_notes import build_memory_injection
 from backend.ai_chat.untrusted_context import UNTRUSTED_MEMORY, UntrustedContextSerializer
 
+from .input_observations import InputObservationRequest, record_input_observation
 from .mail_intent import mail_intent_enabled
 from . import shared_runtime
 from .grants import (
@@ -442,6 +443,42 @@ async def revoke_assistant_grant(authorization: str | None = Header(default=None
     await run_in_threadpool(auth_runtime_store_service.revoke_jti, claims.jti, ttl_seconds)
     logger.info("assistant_grant_revoked user_id=%s", int(claims.user_id))
     return {"revoked": True}
+
+
+@router.post("/input-observations", include_in_schema=False)
+async def create_input_observation(
+    request: Request,
+    payload: InputObservationRequest,
+    current_user: User = Depends(_assistant_permission),
+):
+    """The portal frame bridge mirrors each submitted composer prompt here so the
+    structured send review can anchor the model-chosen recipient and letter in what
+    the user actually typed. Portal-session authenticated (this is a browser-facing
+    route, unlike the host-side grant-authorized MCP surface). In-memory, short-TTL,
+    own-cards-only; the observation never becomes authority — it only shapes display
+    annotations on the user's own confirmation cards."""
+    from .mcp import _act_mail_send_draft_enabled
+
+    if not _act_mail_send_draft_enabled():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+    await run_in_threadpool(
+        enforce_rate_limit,
+        namespace="assistant_input_observation",
+        key=str(int(current_user.id)),
+        limit=120,
+        window_seconds=60,
+        request=request,
+        include_retry_after=True,
+        allow_internal_bypass=False,
+        share_counter_across_zones=True,
+    )
+    await run_in_threadpool(
+        record_input_observation,
+        user_id=int(current_user.id),
+        session_id=payload.session_id,
+        text=payload.text,
+    )
+    return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/grant/binding")

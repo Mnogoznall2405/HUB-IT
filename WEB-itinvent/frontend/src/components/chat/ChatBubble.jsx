@@ -606,6 +606,9 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
     ? preview.saved_document
     : null;
   const mail = preview.mail && typeof preview.mail === 'object' ? preview.mail : null;
+  const recipientAnchor = mail && preview.review && typeof preview.review === 'object'
+    ? String(preview.review.recipient_anchor || '').trim()
+    : '';
   const warnings = Array.isArray(preview.warnings) ? preview.warnings.filter(Boolean) : [];
   const effects = Array.isArray(preview.effects) ? preview.effects.filter(Boolean) : [];
   const isOfficeMail = actionType.startsWith('office.mail.');
@@ -975,6 +978,23 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
                 )}
               </Stack>
             )}
+            {recipientAnchor === 'unanchored' || recipientAnchor === 'no_input' ? (
+              <Box role="alert" sx={{
+                fontSize: 12.5,
+                lineHeight: 1.4,
+                color: theme.palette.error.main,
+                bgcolor: alpha(theme.palette.error.main, 0.08),
+                borderLeft: `3px solid ${theme.palette.error.main}`,
+                borderRadius: 1,
+                px: 1,
+                py: 0.5,
+                mb: 0.5,
+              }}>
+                {recipientAnchor === 'unanchored'
+                  ? 'Ассистент выбрал этого получателя сам — в вашем запросе он не назван. Проверьте адрес особенно внимательно.'
+                  : 'Не удалось сличить получателя с вашим запросом. Проверьте адрес особенно внимательно.'}
+              </Box>
+            ) : null}
             <Typography sx={{ fontSize: 12.5, color: 'inherit' }}>
               Кому: {(Array.isArray(mail.to) ? mail.to : []).join(', ') || 'не указано'}
             </Typography>

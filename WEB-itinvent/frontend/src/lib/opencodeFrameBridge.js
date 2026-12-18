@@ -623,6 +623,7 @@ export const createOpencodeFrameBridgeController = ({
   onMailSourceRequest,
   onTemplateRequest,
   onMailRequestFailed,
+  onPromptObserved,
   now = () => Date.now(),
 }) => {
   if (!isValidOpencodeFrameToken(token)) throw new Error('A valid 128-bit OpenCode frame token is required');
@@ -1337,6 +1338,16 @@ export const createOpencodeFrameBridgeController = ({
     const input = canOfferDraft && !source ? plain : null;
     const candidate = mailPromptCandidate(input);
     if (message.method === 'POST' && /\/prompt(?:\?|$)/.test(message.path)) {
+      if (typeof onPromptObserved === 'function') {
+        try {
+          // Structured-send review data: the strict composer shape means only genuine
+          // human turns (never automation, queue or file-carrying submissions) become
+          // observations. Best-effort annotation — a failure here must never decide
+          // anything about the relay itself.
+          const observed = plainComposerInput(message);
+          if (observed) onPromptObserved({ sessionId: observed.sessionId, inputId: observed.inputId, text: observed.text });
+        } catch { /* observation is best-effort */ }
+      }
       const sourceKey = source && `${source.sessionId}:${source.inputId}`;
       // Replays are normal transport requests, not new UI turns.
       if (source && mailSourceKeys.has(sourceKey)) {
