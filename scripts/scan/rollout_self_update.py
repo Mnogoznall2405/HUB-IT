@@ -5,8 +5,9 @@ Usage (from the repository root, with the production .env next to it):
     python scripts/scan/rollout_self_update.py                 # dry run: counts only
     python scripts/scan/rollout_self_update.py --apply         # queue in waves
 
-The package comes from the server settings (SCAN_AGENT_PACKAGE_PATH / SCAN_AGENT_PACKAGE_SHA256) and its
-version is the repository AGENT_VERSION; this script only chooses the agents. Only online agents older than
+The package comes from the server settings (SCAN_AGENT_PACKAGE_PATH or URL/SHA256/version pins). A local MSI's
+own ProductVersion is authoritative; URL-only mode requires explicit version and SHA pins. This script only chooses
+the agents. Only online agents older than
 the target and not older than ``--min-agent-version`` are queued. A wave counts as done when its agents report
 the target version. The rollout stops by itself when too many tasks fail, the pilot wave does not reach the
 target, or a service stops answering. Re-running is safe: agents that already have a task with the same dedupe
@@ -88,6 +89,7 @@ def main() -> int:
         package_path=config.agent_package_path,
         package_url=config.agent_package_url,
         package_sha256=config.agent_package_sha256,
+        package_version=config.agent_package_version,
     )
     payload = package_payload(info)
     target = info.expected_version

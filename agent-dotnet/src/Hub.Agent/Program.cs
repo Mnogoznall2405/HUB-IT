@@ -20,6 +20,11 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
+        if (args.Contains("--finish-msi-update", StringComparer.OrdinalIgnoreCase) || string.Equals(Path.GetFileName(Environment.ProcessPath), "Hub.UpdateWorker.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return args is ["--finish-msi-update", var attempt] ? ScanAgentService.RunUpdateWorker(attempt) : 2;
+        }
+
         var workerIndex = Array.IndexOf(args, "--pdf-worker");
         if (workerIndex >= 0 && workerIndex + 1 < args.Length)
         {
@@ -51,9 +56,9 @@ internal static class Program
             paths,
             Environment.GetEnvironmentVariable("ITINV_AGENT_ENV_FILE"));
 
-        // EnvLoader only fills the snapshot dictionary. Services (scan, fs_egress,
-        // history, probe) read the process environment, so publish the loaded
-        // values there as well before constructing them.
+        // EnvLoader only fills the snapshot dictionary. The scan sidecar reads
+        // the process environment, so publish the loaded values there as well
+        // before constructing services.
         foreach (DictionaryEntry entry in environment)
         {
             var key = Convert.ToString(entry.Key) ?? string.Empty;
@@ -108,6 +113,11 @@ internal static class Program
         if (options.SkipProfiles)
         {
             config = config with { SkipProfileSizes = true };
+        }
+
+        if (options.SkipOutlook)
+        {
+            config = config with { SkipOutlook = true };
         }
         log.Info($"Config: {config.Describe()} once={options.Once} check={options.Check} dry_run={options.DryRun}");
 
@@ -228,6 +238,7 @@ internal static class Program
             "  --data-dir <path>  use an isolated data root instead of ProgramData\n" +
             "  --allow-send       allow network calls from a development build\n" +
             "  --skip-profiles    skip the user profile size scan (fast dry-run)\n" +
+            "  --skip-outlook     omit Outlook stores and registry profile discovery\n" +
             "  --run-seconds <n>  stop the agent loop after n seconds (smoke test)\n" +
             "  --version          print agent version\n" +
             "  --help             this text\n");
@@ -242,6 +253,7 @@ internal static class Program
         bool ForceSoftware,
         bool AllowSend,
         bool SkipProfiles,
+        bool SkipOutlook,
         int RunSeconds,
         string? OutputPath,
         string? DataDirectory)
@@ -256,6 +268,7 @@ internal static class Program
             var forceSoftware = false;
             var allowSend = false;
             var skipProfiles = false;
+            var skipOutlook = false;
             var runSeconds = 0;
             string? output = null;
             string? dataDirectory = null;
@@ -281,6 +294,9 @@ internal static class Program
                         break;
                     case "--skip-profiles":
                         skipProfiles = true;
+                        break;
+                    case "--skip-outlook":
+                        skipOutlook = true;
                         break;
                     case "--run-seconds":
                         if (index + 1 < args.Length && int.TryParse(args[index + 1], out var seconds))
@@ -315,7 +331,7 @@ internal static class Program
                 }
             }
 
-            return new Options(once, check, dryRun, help, version, forceSoftware, allowSend, skipProfiles, runSeconds, output, dataDirectory);
+            return new Options(once, check, dryRun, help, version, forceSoftware, allowSend, skipProfiles, skipOutlook, runSeconds, output, dataDirectory);
         }
     }
 }

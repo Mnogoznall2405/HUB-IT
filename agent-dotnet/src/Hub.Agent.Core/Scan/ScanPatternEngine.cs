@@ -71,6 +71,8 @@ public sealed class ScanPatternEngine
 
     public IReadOnlyList<Pattern> Patterns => _patterns;
 
+    internal bool Complete { get; private set; }
+
     public sealed record Pattern(string Id, string Name, double Weight, Regex Regex);
 
     private sealed class PatternRow
@@ -92,6 +94,7 @@ public sealed class ScanPatternEngine
     public static ScanPatternEngine Load(string patternsFile, AgentLog log)
     {
         var patterns = new List<Pattern>();
+        var rowCount = 0;
         if (!File.Exists(patternsFile))
         {
             log.Error($"Strict patterns file not found: {patternsFile}");
@@ -103,7 +106,9 @@ public sealed class ScanPatternEngine
             var text = AtomicFile.ReadAllTextWithFallback(patternsFile);
             var deserializer = new DeserializerBuilder().IgnoreUnmatchedProperties().Build();
             var file = deserializer.Deserialize<PatternFile>(text);
-            foreach (var row in file?.patterns ?? new List<PatternRow>())
+            var rows = file?.patterns ?? new List<PatternRow>();
+            rowCount = rows.Count;
+            foreach (var row in rows)
             {
                 if (!string.Equals(Text.Sanitize(row.type) is { Length: > 0 } type ? type : "regex", "regex", StringComparison.OrdinalIgnoreCase))
                 {
@@ -140,7 +145,8 @@ public sealed class ScanPatternEngine
                 try
                 {
                     var name = Text.Sanitize(row.name);
-                    patterns.Add(new Pattern(id, name.Length > 0 ? name : id, row.weight ?? 1.0, new Regex(raw, options)));
+                    var pattern = NormalizeInlineUnicodeFlags(raw);
+                    patterns.Add(new Pattern(id, name.Length > 0 ? name : id, row.weight ?? 1.0, new Regex(pattern, options)));
                 }
                 catch (Exception ex)
                 {
@@ -162,7 +168,39 @@ public sealed class ScanPatternEngine
             log.Info($"Loaded strict patterns: file={patternsFile} count={patterns.Count}");
         }
 
-        return new ScanPatternEngine(patterns, log);
+        return new ScanPatternEngine(patterns, log)
+        {
+            Complete = rowCount > 0 && patterns.Count == rowCount,
+        };
+    }
+
+    private static string NormalizeInlineUnicodeFlags(string raw)
+    {
+        var pattern = raw;
+        while (pattern.StartsWith("(?", StringComparison.Ordinal))
+        {
+            var close = pattern.IndexOf(')');
+            if (close <= 2)
+            {
+                break;
+            }
+
+            var flags = pattern[2..close];
+            if (flags.Length == 0 || flags.Any(flag => flag is not ('i' or 'm' or 's' or 'x' or 'u')))
+            {
+                break;
+            }
+
+            var kept = new string(flags.Where(flag => flag != 'u').ToArray());
+            if (kept.Length > 0)
+            {
+                return "(?" + kept + ")" + pattern[(close + 1)..];
+            }
+
+            pattern = pattern[(close + 1)..];
+        }
+
+        return pattern;
     }
 
     public List<Dictionary<string, object?>> Scan(string text, HashSet<string>? allowedIds)

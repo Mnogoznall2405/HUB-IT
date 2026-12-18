@@ -1,0 +1,28 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="HUB-IT Python Recovery 1437 (maintenance)" Manufacturer="HUB-IT"
+           Version="1.4.26" UpgradeCode="{475BF873-3F64-4D71-8A12-95418D96B687}" Scope="perMachine" Language="1049" Codepage="65001">
+    <Property Id="HUB_MAINTENANCE_ONLY" Value="1" />
+    <Property Id="HUB_PYTHON_RECOVERY" Value="1437" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Upgrade Id="{A285621C-4B2F-4BE6-9AD3-799896D4F901}">
+      <UpgradeVersion Property="HUB_FLEET" Minimum="1.4.37" IncludeMinimum="yes" Maximum="1.4.37" IncludeMaximum="yes" OnlyDetect="yes" />
+      <UpgradeVersion Property="HUB_OLDER" Maximum="1.4.37" IncludeMaximum="no" OnlyDetect="yes" />
+      <UpgradeVersion Property="HUB_NEWER" Minimum="1.4.37" IncludeMinimum="no" OnlyDetect="yes" />
+    </Upgrade>
+    <Upgrade Id="{5C1E5A0E-8D2B-4A6F-9E77-3B8E1B0C6A41}">
+      <UpgradeVersion Property="HUB_PILOT" Minimum="0.0.0" IncludeMinimum="yes" OnlyDetect="yes" />
+    </Upgrade>
+    <Upgrade Id="{475BF873-3F64-4D71-8A12-95418D96B687}">
+      <UpgradeVersion Property="HUB_OTHER_RECOVERY" Minimum="0.0.0" IncludeMinimum="yes" OnlyDetect="yes" />
+    </Upgrade>
+    <Launch Condition="Installed OR (VersionNT64 AND NOT RollbackDisabled AND HUB_FLEET = &quot;{BDB742C0-5F5A-429E-8B0A-B471E4752CD8}&quot; AND NOT HUB_PILOT AND NOT HUB_NEWER AND NOT HUB_OLDER AND NOT HUB_OTHER_RECOVERY)" Message="Requires the exact HUB-IT fleet migration 1.4.37 on x64 Windows, no pilot or other releases, with rollback enabled." />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="RecoveryCompany" Name="HUB-IT">
+        <Directory Id="RecoveryFolder" Name="PythonRecovery1437" />
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main" Title="Offline Python recovery tools" Level="1">
+      <ComponentGroupRef Id="RecoveryPayload" />
+    </Feature>
+  </Package>
+</Wix>

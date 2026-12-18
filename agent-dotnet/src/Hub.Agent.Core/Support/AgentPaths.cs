@@ -2,7 +2,8 @@ namespace Hub.Agent.Core.Support;
 
 /// <summary>
 /// Canonical runtime layout of the Windows agent. Mirrors the paths used by the
-/// Python agent so an in-place upgrade keeps the same spool and status files.
+/// Python agent for wire/runtime parity measurements; this is not a deployment
+/// migration path.
 /// </summary>
 public sealed class AgentPaths
 {
@@ -106,8 +107,8 @@ public sealed class AgentPaths
     /// <summary>
     /// Runtime paths for the current build. Installed builds under
     /// "Program Files\HUB-IT\Agent (C#)" use an isolated ProgramData folder so a
-    /// pilot can run side by side with the Python agent without sharing spool,
-    /// logs or state. The production cutover (folder "Agent") uses ProgramData\HUB-IT.
+    /// local validation install cannot share spool, logs or state with the Python
+    /// agent. That layout is a safety boundary, not a production cutover plan.
     /// </summary>
     public static AgentPaths CreateDefault(string? dataDirectory = null)
     {

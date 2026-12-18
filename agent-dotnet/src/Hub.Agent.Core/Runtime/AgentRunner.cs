@@ -1,10 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Hub.Agent.Core.BrowserProbe;
 using Hub.Agent.Core.Configuration;
 using Hub.Agent.Core.Diagnostics;
-using Hub.Agent.Core.FsEgress;
 using Hub.Agent.Core.Inventory;
+using Hub.Agent.Core.Inventory.Collectors;
 using Hub.Agent.Core.Scan;
 using Hub.Agent.Core.Spool;
 using Hub.Agent.Core.Support;
@@ -19,9 +18,8 @@ public sealed class AgentRunner : IDisposable
     private readonly AgentLog _log;
     private readonly InventorySpool _spool;
     private readonly InventoryClient _client;
-    private readonly FsEgressService _fsEgress;
-    private readonly BrowserHistoryService _browserHistory;
     private readonly ScanAgentService _scanAgent;
+    private readonly InventoryRefresh _refresh = new();
     private readonly bool _allowNetwork;
     private bool _lastSendOk;
 
@@ -32,14 +30,13 @@ public sealed class AgentRunner : IDisposable
         _log = log;
         _allowNetwork = allowSend || AgentPaths.IsInstalledBuild;
         _spool = new InventorySpool(paths, log);
+        if (config.PersistState) _spool.Delivery.Restore(paths.StatusFile, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         _client = new InventoryClient(config, log);
-        _fsEgress = new FsEgressService(config, paths, log);
-        _browserHistory = new BrowserHistoryService(paths, log);
-        _scanAgent = new ScanAgentService(paths, log);
+        _scanAgent = new ScanAgentService(paths, log, _client.SetApiKey);
     }
 
     public JsonObject Collect(bool fullSnapshot, string reportType)
-        => InventoryCollector.Build(_config, _paths, _log, _spool, _fsEgress, _scanAgent.IsRunning, fullSnapshot, reportType);
+        => WithScanObservation(InventoryCollector.Build(_config, _paths, _log, _spool, _scanAgent.IsRunning, fullSnapshot, reportType));
 
     public async Task<bool> CheckConfigurationAsync(CancellationToken cancellationToken)
     {
@@ -117,99 +114,217 @@ public sealed class AgentRunner : IDisposable
     {
         var startedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         long nextFullSnapshotAt = 0;
+        long nextRegularAt = 0;
         long lastStatusWriteAt = 0;
+        long lastHeartbeatTimestamp = 0;
         var lastInventoryOkAt = (long?)null;
         var lastError = string.Empty;
+        var allowProfileDelivery = true;
+        var refreshAttempted = false;
+        Dictionary<string, object?>? completedProfiles = null;
+        using var profileCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var profiles = new ProfileRefresh(token => Task.Run(
+            () => ProfileSizesCollector.Collect(_paths, _log, true, persistState: _config.PersistState, cancellationToken: token, background: true),
+            token));
+        var endpoint = _allowNetwork ? InventoryWake.Endpoint(_config) : null;
+        var wake = endpoint is null ? null : new InventoryWake(_config.CaBundle);
+        Task? listener = null;
 
         if (_allowNetwork)
         {
-            _fsEgress.Start();
-            _browserHistory.Start();
             _scanAgent.Start();
         }
         else
         {
-            _log.Info("Sidecars are not started in a development build without --allow-send");
+            _log.Info("Scan sidecar is not started in a development build without --allow-send");
         }
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var includeFullSnapshot = now >= nextFullSnapshotAt;
-            var reportType = includeFullSnapshot ? "full_snapshot" : "heartbeat";
-
-            try
-            {
-                var payload = Collect(includeFullSnapshot, reportType);
-                MaybeNotifyReboot(payload);
-                var sent = await SendDataAsync(payload, cancellationToken).ConfigureAwait(false);
-                if (sent)
+                if (completedProfiles is not null || wake is not null)
                 {
-                    lastInventoryOkAt = now;
-                    lastError = string.Empty;
-                }
-                else
-                {
-                    lastError = "INVENTORY_SEND_FAILED";
+                    var nowUtc = DateTimeOffset.UtcNow;
+                    if (nowUtc.ToUnixTimeSeconds() == lastHeartbeatTimestamp)
+                    {
+                        await Task.Delay(DateTimeOffset.FromUnixTimeSeconds(lastHeartbeatTimestamp + 1) - nowUtc, cancellationToken).ConfigureAwait(false);
+                    }
                 }
 
-                if (includeFullSnapshot)
+                var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var includeFullSnapshot = now >= nextFullSnapshotAt;
+                var reportType = includeFullSnapshot ? "full_snapshot" : "heartbeat";
+                var requestedFull = includeFullSnapshot && _refresh.Pending is not null;
+                var lightweight = !includeFullSnapshot && (completedProfiles is not null || now < nextRegularAt);
+                if (requestedFull)
                 {
-                    nextFullSnapshotAt = sent
-                        ? now + _config.FullSnapshotIntervalSec
-                        : now + Math.Min(_config.HeartbeatIntervalSec, 300);
+                    refreshAttempted = true;
+                }
+
+                try
+                {
+                    var collectConfig = requestedFull && _config.SoftwareInventoryIntervalHours > 0
+                        ? _config with { ForceSoftwareInventory = true }
+                        : _config;
+                    var payload = WithScanObservation(InventoryCollector.Build(
+                        collectConfig, _paths, _log, _spool, _scanAgent.IsRunning, includeFullSnapshot, reportType,
+                        deferProfiles: !_config.SkipProfileSizes,
+                        profilesRunning: profiles.Running || (completedProfiles is not null && !allowProfileDelivery),
+                        lightweight: lightweight));
+                    if (requestedFull)
+                    {
+                        payload["agent_runtime"]!["inventory_refresh_id"] = _refresh.Pending;
+                    }
+                    var deliverProfiles = completedProfiles is not null && (allowProfileDelivery || includeFullSnapshot);
+                    if (deliverProfiles)
+                    {
+                        payload["user_profile_sizes"] = JsonSerializer.SerializeToNode(completedProfiles);
+                        payload["agent_runtime"]!.AsObject().Remove("profile_refresh_pending");
+                    }
+
+                    if (!includeFullSnapshot)
+                    {
+                        lastHeartbeatTimestamp = Text.ToLong(payload["timestamp"], 0);
+                    }
+                    if (_allowNetwork && endpoint is null && _config.AllowPilotWake)
+                    {
+                        endpoint = InventoryWake.PilotEndpoint(_config, payload);
+                        if (endpoint is not null) wake = new InventoryWake();
+                    }
+                    wake?.Observe(payload);
+                    MaybeNotifyReboot(payload);
+                    var sent = await SendDataAsync(payload, cancellationToken).ConfigureAwait(false);
+                    if (sent)
+                    {
+                        if (wake is not null && endpoint is not null && (listener is null || listener.IsCompletedSuccessfully)
+                            && (_config.RefreshSocketEnabled || InventoryWake.PilotEndpoint(_config, payload) == endpoint))
+                        {
+                            listener = wake.RunAsync(endpoint, payload, () => _client.CurrentApiKey, _log, profileCancellation.Token);
+                        }
+                        if (deliverProfiles)
+                        {
+                            completedProfiles = null;
+                        }
+                        lastInventoryOkAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        lastError = string.Empty;
+                        if (!lightweight)
+                        {
+                            nextRegularAt = now + Math.Min(600, _config.OutlookRefreshSec);
+                        }
+                        if (requestedFull)
+                        {
+                            refreshAttempted = false;
+                        }
+                    }
+                    else
+                    {
+                        lastError = "INVENTORY_SEND_FAILED";
+                    }
+
+                    if (includeFullSnapshot)
+                    {
+                        allowProfileDelivery = sent;
+                        nextFullSnapshotAt = sent
+                            ? now + _config.FullSnapshotIntervalSec
+                            : DateTimeOffset.UtcNow.ToUnixTimeSeconds() + Math.Min(_config.HeartbeatIntervalSec, 300);
+                        if (sent && payload["agent_runtime"]?["profile_refresh_pending"]?.GetValue<bool>() == true)
+                        {
+                            profiles.Start(profileCancellation.Token);
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _log.Exception("Unexpected error in main loop", ex);
+                    lastError = $"MAIN_LOOP_ERROR:{ex.GetType().Name}";
+                    if (includeFullSnapshot)
+                    {
+                        allowProfileDelivery = false;
+                        nextFullSnapshotAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + Math.Min(_config.HeartbeatIntervalSec, 300);
+                    }
+                }
+
+                if (now - lastStatusWriteAt >= 30)
+                {
+                    WriteStatus(new Dictionary<string, object?>
+                    {
+                        ["last_inventory_ok_at"] = lastInventoryOkAt,
+                        ["inventory_queue_depth"] = _spool.PendingDepth(),
+                        ["scan_outbox_depth"] = CountJson(_paths.ScanOutboxPendingDir),
+                        ["last_scan_ingest_ok_at"] = ReadScanLastIngest(),
+                        ["last_error"] = lastError,
+                        ["version"] = AgentVersion.Value,
+                        ["uptime_sec"] = Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeSeconds() - startedAt),
+                        ["updated_at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                    });
+                    lastStatusWriteAt = now;
+                }
+
+                if (!includeFullSnapshot && _refresh.Pending is not null && !refreshAttempted)
+                {
+                    nextFullSnapshotAt = 0;
+                    continue;
+                }
+
+                var sleepSeconds = Math.Min(
+                    _config.HeartbeatIntervalSec + Random.Shared.Next(0, _config.HeartbeatJitterSec + 1),
+                    (int)Math.Clamp(nextFullSnapshotAt - DateTimeOffset.UtcNow.ToUnixTimeSeconds(), 1, int.MaxValue));
+                _log.Info($"Sleeping {sleepSeconds} seconds before next cycle");
+                try
+                {
+                    var result = await profiles.WaitAsync(TimeSpan.FromSeconds(sleepSeconds), cancellationToken, wake).ConfigureAwait(false);
+                    if (result is not null)
+                    {
+                        completedProfiles = result;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _log.Warn($"Profile refresh failed: {ex.GetType().Name}");
                 }
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _log.Exception("Unexpected error in main loop", ex);
-                lastError = $"MAIN_LOOP_ERROR:{ex.GetType().Name}";
-                if (includeFullSnapshot && nextFullSnapshotAt == 0)
-                {
-                    nextFullSnapshotAt = now + Math.Min(_config.HeartbeatIntervalSec, 300);
-                }
-            }
-
-            if (now - lastStatusWriteAt >= 30)
-            {
-                WriteStatus(new Dictionary<string, object?>
-                {
-                    ["last_inventory_ok_at"] = lastInventoryOkAt,
-                    ["inventory_queue_depth"] = _spool.PendingDepth(),
-                    ["scan_outbox_depth"] = CountJson(_paths.ScanOutboxPendingDir),
-                    ["last_scan_ingest_ok_at"] = ReadScanLastIngest(),
-                    ["last_error"] = lastError,
-                    ["version"] = AgentVersion.Value,
-                    ["uptime_sec"] = Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeSeconds() - startedAt),
-                    ["updated_at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                });
-                lastStatusWriteAt = now;
-            }
-
-            var sleepSeconds = _config.HeartbeatIntervalSec + Random.Shared.Next(0, _config.HeartbeatJitterSec + 1);
-            _log.Info($"Sleeping {sleepSeconds} seconds before next cycle");
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(sleepSeconds), cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
         }
         finally
         {
+            profileCancellation.Cancel();
+            if (listener is not null)
+            {
+                try
+                {
+                    await listener.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    _log.Warn($"Inventory notification stop: {ex.GetType().Name}");
+                }
+            }
+            await profiles.StopAsync().ConfigureAwait(false);
             _scanAgent.Stop();
-            _browserHistory.Stop();
-            _fsEgress.Stop();
         }
         return 0;
+    }
+
+    private JsonObject WithScanObservation(JsonObject payload)
+    {
+        if (payload["agent_runtime"]?["sidecars"]?["scan"] is JsonObject scan && _scanAgent.HeartbeatObservation() is { } observation)
+        {
+            scan["heartbeat"] = observation;
+        }
+        return payload;
     }
 
     private void MaybeNotifyReboot(JsonObject payload)
@@ -221,27 +336,44 @@ public sealed class AgentRunner : IDisposable
 
     private async Task<bool> SendDataAsync(JsonObject payload, CancellationToken cancellationToken)
     {
+        var sent = await SendDataAsync(payload, _spool, _client, _config, _log, _refresh, cancellationToken, _paths).ConfigureAwait(false);
+        _lastSendOk = sent;
+        return sent;
+    }
+
+    internal static async Task<bool> SendDataAsync(
+        JsonObject payload,
+        InventorySpool spool,
+        InventoryClient client,
+        AgentConfig config,
+        AgentLog log,
+        InventoryRefresh refresh,
+        CancellationToken cancellationToken,
+        AgentPaths paths)
+    {
         string enqueuedPath;
         try
         {
-            enqueuedPath = _spool.Enqueue(payload);
+            enqueuedPath = spool.Enqueue(payload);
         }
         catch (Exception ex)
         {
-            _log.Error($"Inventory queue enqueue failed: {ex.Message}");
+            log.Error($"Inventory queue enqueue failed: {ex.Message}");
+            spool.Delivery.Record(SendResult.Fail(null, "ENQUEUE"), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             return false;
         }
 
-        var retrySchedule = _spool.Prune(_config);
+        var retrySchedule = spool.Prune(config);
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var queuePaths = _spool.PendingPaths().ToList();
+        var queuePaths = spool.PendingPaths().ToList();
         if (queuePaths.Remove(enqueuedPath))
         {
             queuePaths.Insert(0, enqueuedPath);
         }
 
-        var backlogRemaining = Math.Max(0, _config.InventoryQueueBatch);
+        var backlogRemaining = Math.Max(0, config.InventoryQueueBatch);
         var sentCurrent = false;
+        var attemptedCurrent = false;
 
         foreach (var path in queuePaths)
         {
@@ -256,10 +388,10 @@ public sealed class AgentRunner : IDisposable
                 continue;
             }
 
-            var item = _spool.Read(path);
+            var item = spool.Read(path);
             if (item is null)
             {
-                _spool.MoveToDead(path, null, "QUEUE_CORRUPT");
+                spool.MoveToDead(path, null, "QUEUE_CORRUPT");
                 continue;
             }
 
@@ -270,7 +402,7 @@ public sealed class AgentRunner : IDisposable
 
             if (item["payload"] is not JsonObject payloadNode)
             {
-                _spool.MoveToDead(path, item, "QUEUE_INVALID_PAYLOAD");
+                spool.MoveToDead(path, item, "QUEUE_INVALID_PAYLOAD");
                 continue;
             }
 
@@ -279,7 +411,12 @@ public sealed class AgentRunner : IDisposable
                 backlogRemaining--;
             }
 
-            var result = await _client.PostAsync(payloadNode, cancellationToken).ConfigureAwait(false);
+            var result = await client.PostAsync(payloadNode, cancellationToken).ConfigureAwait(false);
+            if (isCurrent)
+            {
+                attemptedCurrent = true;
+                spool.Delivery.Record(result, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            }
             if (result.Success)
             {
                 try
@@ -288,12 +425,28 @@ public sealed class AgentRunner : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    _log.Warn($"Inventory queue delete after ACK failed ({path}): {ex.Message}");
+                    log.Warn($"Inventory queue delete after ACK failed ({path}): {ex.Message}");
                 }
 
                 if (isCurrent)
                 {
                     sentCurrent = true;
+                    // Older queued reports can be acknowledged as stale after this report.
+                    if (config.PersistState && !result.StaleIgnored && payload["report_type"]?.ToString() == "full_snapshot"
+                        && payload["software_inventory"] is JsonObject software)
+                    {
+                        InventoryCollector.WriteSoftwareState(config, paths, software, log);
+                    }
+                    if (payload["report_type"]?.ToString() == "heartbeat")
+                    {
+                        refresh.Request(result.RefreshId, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                    }
+                    else if (payload["report_type"]?.ToString() == "full_snapshot"
+                             && refresh.Pending is not null
+                             && payload["agent_runtime"]?["inventory_refresh_id"]?.ToString() == refresh.Pending)
+                    {
+                        refresh.Complete();
+                    }
                 }
 
                 continue;
@@ -305,11 +458,11 @@ public sealed class AgentRunner : IDisposable
             item["last_error"] = string.IsNullOrEmpty(result.Error) ? "NET_TIMEOUT_OR_HTTP_ERROR" : result.Error;
             try
             {
-                _spool.Write(path, item);
+                spool.Write(path, item);
             }
             catch (Exception ex)
             {
-                _log.Warn($"Inventory queue rewrite failed ({path}): {ex.Message}");
+                log.Warn($"Inventory queue rewrite failed ({path}): {ex.Message}");
             }
 
             if (isCurrent)
@@ -318,7 +471,7 @@ public sealed class AgentRunner : IDisposable
             }
         }
 
-        _lastSendOk = sentCurrent;
+        if (!attemptedCurrent) spool.Delivery.Record(SendResult.Fail(null, "QUEUE"), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         return sentCurrent;
     }
 
@@ -326,6 +479,7 @@ public sealed class AgentRunner : IDisposable
     {
         try
         {
+            payload["inventory_delivery"] = _spool.Delivery.Snapshot(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             AtomicFile.WriteAllText(_paths.StatusFile, JsonSerializer.Serialize(payload));
         }
         catch (Exception ex)
@@ -376,7 +530,5 @@ public sealed class AgentRunner : IDisposable
     {
         _client.Dispose();
         _scanAgent.Dispose();
-        _browserHistory.Dispose();
-        _fsEgress.Dispose();
     }
 }
