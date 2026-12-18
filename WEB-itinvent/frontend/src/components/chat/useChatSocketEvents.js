@@ -2,6 +2,7 @@ import { startTransition, useEffect, useRef } from 'react';
 
 import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
 import { emitAgentDebugLog } from '../../lib/debugClientLog';
+import { invalidateSWRCacheByPrefix } from '../../lib/swrCache';
 import {
   chatSocket,
   CHAT_SOCKET_ACTIVITY_EVENT,
@@ -33,6 +34,7 @@ const GROUP_SYSTEM_MESSAGE_REASONS = new Set([
 
 export default function useChatSocketEvents({
   activeConversation,
+  activeAiStatus,
   activeConversationIdRef,
   aiRunStartedAtByConversationRef,
   applyMessageReadDelta,
@@ -76,8 +78,43 @@ export default function useChatSocketEvents({
   userId,
 }) {
   const readSeqByConversationRef = useRef(new Map());
+  const activeRunRef = useRef(null);
+  const pendingResultsRef = useRef(new Set());
+
+  useEffect(() => {
+    activeRunRef.current = { id: activeConversationIdRef.current, status: activeAiStatus };
+  }, [activeAiStatus, activeConversation?.id, activeConversationIdRef]);
+
+  // Use the accepted status (including HTTP stop/poll), not raw socket events.
+  const botTitle = activeAiStatus?.run_id
+    ? String(activeAiStatus.bot_title || '').trim() : '';
+  const botTyping = ['running', 'queued'].includes(activeAiStatus?.status);
+  useEffect(() => {
+    if (!botTitle) return undefined;
+    const clear = () => setTypingUsers((current) => (
+      current.includes(botTitle) ? current.filter((name) => name !== botTitle) : current
+    ));
+    if (!botTyping) {
+      clear();
+      return undefined;
+    }
+    setTypingUsers((current) => current.includes(botTitle) ? current : [...current, botTitle]);
+    return clear;
+  }, [botTitle, botTyping, activeConversation?.id, setTypingUsers]);
 
   const initialSocketStatusReplayedRef = useRef(false);
+  const folderRefreshTimer = useRef(null);
+  const reconnectListTimer = useRef(null);
+  const refreshListRef = useRef(loadConversations);
+  useEffect(() => { refreshListRef.current = loadConversations; }, [loadConversations]);
+  // Rebinding the other socket callbacks after a sidebar update must not
+  // cancel the pending refresh. Only cancel on unmount or a change of user.
+  useEffect(() => () => {
+    window.clearTimeout(folderRefreshTimer.current);
+    folderRefreshTimer.current = null;
+    window.clearTimeout(reconnectListTimer.current);
+    reconnectListTimer.current = null;
+  }, [userId]);
 
   useEffect(() => {
     if (!CHAT_FEATURE_ENABLED || !CHAT_WS_ENABLED) return undefined;
@@ -109,6 +146,11 @@ export default function useChatSocketEvents({
       markSocketActivity(eventType);
     };
 
+    const refreshListIfStale = () => {
+      if (Date.now() - Number(lastConversationsLoadAtRef.current || 0) < 3000 || conversationsLoadingRef.current) return;
+      void Promise.resolve(refreshListRef.current({ silent: true, force: true })).catch(() => {});
+    };
+
     const handleSocketStatus = (event) => {
       const nextStatus = String(event?.detail?.status || '').trim() || 'disconnected';
       const previousStatus = socketStatusRef.current;
@@ -119,38 +161,47 @@ export default function useChatSocketEvents({
       if (nextStatus === previousStatus) return;
       socketStatusRef.current = nextStatus;
       setSocketStatus(nextStatus);
+      if (nextStatus !== 'connected') {
+        window.clearTimeout(reconnectListTimer.current);
+        reconnectListTimer.current = null;
+      }
       if (nextStatus === 'connected' && previousStatus !== 'connected') {
         markSocketActivity('socket:connected');
         if (!skippedInitialSocketRefreshRef.current) {
           skippedInitialSocketRefreshRef.current = true;
           return;
         }
+        if (userId) invalidateSWRCacheByPrefix('chat', 'group-profile', Number(userId));
+        scheduleFolderCountsRefresh();
         // The active thread always catches up on reconnect — the conversations
         // list throttle below must not skip it (P1-6).
-        if (
-          activeConversationIdRef.current
-          && !hasPendingInitialAnchorForConversation(activeConversationIdRef.current)
-        ) {
+        if (activeConversationIdRef.current) {
+          // The thread owns the window and anchor guards. A settling unread
+          // position can still have a valid tail cursor for incremental recovery.
           const requestOptions = buildActiveThreadPollLoadOptions(messagesRef.current);
           void Promise.resolve(loadMessages(activeConversationIdRef.current, {
             ...requestOptions,
+            recovery: 'reconnect',
             reason: requestOptions.afterMessageId ? 'socket:connected:newer' : 'socket:connected:bootstrap',
           })).catch(() => {});
         }
         if ((Date.now() - Number(lastConversationsLoadAtRef.current || 0)) < 3000) return;
         if (conversationsLoadingRef.current) return;
-        void Promise.resolve(loadConversations({ silent: true, force: true })).catch(() => {});
+        // A node restart reconnects many clients together. Prioritize the open
+        // thread and spread lower-priority inbox reads across the next second.
+        reconnectListTimer.current = window.setTimeout(() => {
+          reconnectListTimer.current = null;
+          refreshListIfStale();
+        }, 400 + Math.floor(Math.random() * 1000));
       }
     };
 
     // U2: unread-driven events refresh the server folder_unread_counts payload —
     // debounced so an unread.summary burst does not storm /chat/folders.
-    let folderCountsRefreshTimer = null;
     const scheduleFolderCountsRefresh = () => {
-      if (typeof loadChatFolders !== 'function') return;
-      if (folderCountsRefreshTimer) window.clearTimeout(folderCountsRefreshTimer);
-      folderCountsRefreshTimer = window.setTimeout(() => {
-        folderCountsRefreshTimer = null;
+      if (typeof loadChatFolders !== 'function' || folderRefreshTimer.current !== null) return;
+      folderRefreshTimer.current = window.setTimeout(() => {
+        folderRefreshTimer.current = null;
         void Promise.resolve(loadChatFolders({ silent: true })).catch(() => {});
       }, 800);
     };
@@ -164,9 +215,7 @@ export default function useChatSocketEvents({
         skippedInitialSnapshotRefreshRef.current = true;
         return;
       }
-      if ((Date.now() - Number(lastConversationsLoadAtRef.current || 0)) < 3000) return;
-      if (conversationsLoadingRef.current) return;
-      void Promise.resolve(loadConversations({ silent: true, force: true })).catch(() => {});
+      if (reconnectListTimer.current === null) refreshListIfStale();
     };
 
     const handleConversationUpdated = (event) => {
@@ -222,6 +271,8 @@ export default function useChatSocketEvents({
         if (shouldSkipActiveThreadRevalidate({
           activeConversationId: activeConversationIdRef.current,
           conversationId: normalizedConversationId,
+          lastMessageId: conversation.last_message_id,
+          lastMessageSeq,
           reason,
           messages: messagesRef.current,
           latestSocketMessage: latestActiveThreadSocketMessageRef.current,
@@ -233,13 +284,31 @@ export default function useChatSocketEvents({
           return;
         }
         const requestOptions = buildActiveThreadPollLoadOptions(messagesRef.current);
-        void loadMessagesRef.current?.(normalizedConversationId, {
+        void Promise.resolve(loadMessagesRef.current?.(normalizedConversationId, {
           ...requestOptions,
+          recovery: 'update',
           reason: reason === 'updated'
             ? 'socket:conversation_updated'
             : (requestOptions.afterMessageId ? 'socket:conversation_updated:newer' : 'socket:conversation_updated:bootstrap'),
-        });
+        })).catch(() => {});
       }
+    };
+
+    const recoverGap = (conversationId, message) => {
+      const incoming = Number(message?.conversation_seq);
+      if (!(incoming > 1) || messagesHasNewerRef?.current) return false;
+      const items = messagesRef.current || [];
+      for (let index = items.length - 1; index >= 0; index -= 1) {
+        const tail = items[index];
+        if (!tail?.id || tail.isOptimistic || !(Number(tail.conversation_seq) > 0)) continue;
+        if (incoming <= Number(tail.conversation_seq) + 1) return false;
+        // Never turn the later event into the cursor: that would skip the missing page.
+        void Promise.resolve(loadMessagesRef.current?.(conversationId, {
+          silent: true, afterMessageId: tail.id, reason: 'socket:sequence-gap', recovery: 'gap',
+        })).catch(() => {});
+        return true;
+      }
+      return false;
     };
 
     const handleMessageCreated = (event) => {
@@ -349,6 +418,7 @@ export default function useChatSocketEvents({
       }
 
       const isActive = conversationId === activeConversationIdRef.current;
+      if (isActive && recoverGap(conversationId, message)) return;
       const alreadyRendered = hasPersistedThreadMessageEquivalent(messagesRef.current, message);
       const messageSeq = Math.max(0, Number(message?.conversation_seq || 0));
       const tabIsVisibleAndFocused = (
@@ -415,13 +485,6 @@ export default function useChatSocketEvents({
             } : {}),
           } : {});
           promoteConversationToTop(conversationId);
-          if (!resolvedIsOwn && senderId > 0 && typeof updatePresenceInCollections === 'function') {
-            updatePresenceInCollections(senderId, {
-              is_online: true,
-              last_seen_at: String(message?.created_at || '').trim() || null,
-              status_text: 'В сети',
-            });
-          }
         });
       } else if (!alreadyRendered && windowCutFromTail) {
         const skippedMessageId = String(message.id || '').trim();
@@ -433,27 +496,14 @@ export default function useChatSocketEvents({
           });
         }
       }
-      if (resolvedIsOwn) {
-        if (messageSeq > 0) {
-          readSeqByConversationRef.current.set(conversationId, Math.max(
-            messageSeq,
-            Number(readSeqByConversationRef.current.get(conversationId) || 0),
-          ));
-        }
+      // Concurrent authors may publish out of sequence. Keep late rows in the
+      // thread, but never replace a newer read marker with their ID or timestamp.
+      const behindRead = messageSeq > 0 && messageSeq < (readSeqByConversationRef.current.get(conversationId) || 0);
+      if (!behindRead && shouldTreatAsRead && (resolvedIsOwn || !windowCutFromTail)) {
+        if (messageSeq > 0) readSeqByConversationRef.current.set(conversationId, messageSeq);
         setViewerLastReadMessageId(String(message.id || '').trim());
         setViewerLastReadAt(String(message.created_at || '').trim());
-      } else if (isActive) {
-        // A message below the unloaded tail was never on screen — it must not
-        // be marked read while the window is cut (only read what was viewed).
-        if (tabIsVisibleAndFocused && threadNearBottomRef.current === true && !windowCutFromTail) {
-          if (messageSeq > 0) {
-            readSeqByConversationRef.current.set(conversationId, Math.max(
-              messageSeq,
-              Number(readSeqByConversationRef.current.get(conversationId) || 0),
-            ));
-          }
-          setViewerLastReadMessageId(String(message.id || '').trim());
-          setViewerLastReadAt(String(message.created_at || '').trim());
+        if (!resolvedIsOwn) {
           void markConversationReadLiveRef?.current?.(conversationId, String(message.id || '').trim());
         }
       }
@@ -496,13 +546,17 @@ export default function useChatSocketEvents({
       const message = envelope?.payload || {};
       const conversationId = String(envelope?.conversation_id || message?.conversation_id || '').trim();
       if (!message?.id || conversationId !== activeConversationIdRef.current) return;
+      if (recoverGap(conversationId, message)) return;
       latestActiveThreadSocketMessageRef.current = {
         conversationId,
         messageId: String(message.id || '').trim(),
         at: Date.now(),
       };
+      // A full payload can arrive after a newer create. Merge the extra fields,
+      // but only the first sighting of this message may add an unread item.
+      const alreadyRendered = hasPersistedThreadMessageEquivalent(messagesRef.current, message);
       mergeMessageIntoThread(message);
-      syncConversationPreview(conversationId, message);
+      syncConversationPreview(conversationId, message, {}, { alreadyRendered });
     };
 
     const handleMessageRead = (event) => {
@@ -530,6 +584,11 @@ export default function useChatSocketEvents({
       updatePresenceInCollections(payload?.user_id, payload?.presence);
     };
 
+    const hasBotStatus = (conversationId, name) => {
+      const run = activeRunRef.current;
+      return run?.id === conversationId && run.status?.run_id && run.status.bot_title === name;
+    };
+
     const handleTyping = (event) => {
       const envelope = event?.detail || {};
       const payload = envelope?.payload || {};
@@ -546,6 +605,8 @@ export default function useChatSocketEvents({
         window.clearTimeout(currentTimeout);
         typingParticipantsTimeoutsRef.current.delete(key);
       }
+      // chat.typing.* has no run ID and can cross a cancel/retry boundary.
+      if (hasBotStatus(conversationId, senderName)) return;
       if (isTyping) {
         setTypingUsers((current) => (
           current.includes(senderName) ? current : [...current, senderName].filter(Boolean)
@@ -555,7 +616,9 @@ export default function useChatSocketEvents({
           // A timeout armed for an old conversation must not remove a typist
           // (possibly the same display name) in the conversation open now.
           if (conversationId !== activeConversationIdRef.current) return;
-          setTypingUsers((current) => current.filter((item) => item !== senderName));
+          if (!hasBotStatus(conversationId, senderName)) {
+            setTypingUsers((current) => current.filter((item) => item !== senderName));
+          }
         }, 4000);
         typingParticipantsTimeoutsRef.current.set(key, timeoutId);
         return;
@@ -573,25 +636,44 @@ export default function useChatSocketEvents({
       ).trim();
       if (!conversationId) return;
       const status = String(payload?.status || '').trim();
-      const botTitle = String(payload?.bot_title || '').trim();
       const isActiveConversation = conversationId === activeConversationIdRef.current;
-      setAiStatusByConversation((current) => mergeAiStatusPayload(current, payload, conversationId));
+      if (!isActiveConversation) {
+        setAiStatusByConversation((current) => mergeAiStatusPayload(current, payload, conversationId));
+        return;
+      }
+      // Multiple frames can arrive before React commits. Apply the same ordering
+      // rule to the reply timer and history fetch as to the displayed run.
+      const previous = activeRunRef.current?.id === conversationId ? activeRunRef.current.status : null;
+      const snapshot = { [conversationId]: previous };
+      const next = mergeAiStatusPayload(snapshot, payload, conversationId);
+      if (next === snapshot) return;
+      activeRunRef.current = { id: conversationId, status: next[conversationId] };
+      setAiStatusByConversation((current) => current[conversationId] === previous
+        ? { ...current, [conversationId]: next[conversationId] }
+        : mergeAiStatusPayload(current, payload, conversationId));
       if ((status === 'queued' || status === 'running') && String(payload?.run_id || '').trim()) {
-        if (isActiveConversation) {
-          setTypingUsers((current) => (
-            botTitle && !current.includes(botTitle) ? [...current, botTitle] : current
-          ));
-        }
         aiRunStartedAtByConversationRef.current = {
           ...aiRunStartedAtByConversationRef.current,
           [conversationId]: Date.parse(String(payload?.updated_at || '').trim()) || Date.now(),
         };
+      } else if (['completed', 'failed', 'cancelled'].includes(status)) {
+        aiRunStartedAtByConversationRef.current = {
+          ...aiRunStartedAtByConversationRef.current,
+          [conversationId]: 0,
+        };
       }
-      if (
-        conversationId === activeConversationIdRef.current
-        && (status === 'completed' || status === 'failed' || payload.stage === 'result_ready')
-        && !messagesLoadingRef.current
-      ) {
+      const final = status === 'completed' || status === 'failed';
+      if (final || payload.stage === 'result_ready') {
+        // Files may be generated after result_ready. Let completion mark the
+        // thread fetch dirty once, but do not repeat a fetch for the same stage.
+        const resultId = payload.result_message_id;
+        const pending = pendingResultsRef.current;
+        const key = `${resultId}:${final ? 'final' : 'preview'}`;
+        if (messagesLoadingRef.current && !(final && resultId && pending.has(`${resultId}:preview`))) return;
+        if (resultId && pending.has(key)) return;
+        if (!final && resultId && messagesRef.current?.some(
+          (row) => row.id === resultId && !row._lean && row.payload_mode !== 'lean',
+        )) return;
         const skipThreadRevalidate = !payload.result_message_id && shouldSkipActiveThreadRevalidate({
           activeConversationId: activeConversationIdRef.current,
           conversationId,
@@ -607,20 +689,16 @@ export default function useChatSocketEvents({
         } else {
           const requestOptions = payload.result_message_id
             ? { force: true } : buildActiveThreadPollLoadOptions(messagesRef.current);
-          void loadMessagesRef.current?.(conversationId, {
+          const loading = loadMessagesRef.current?.(conversationId, {
             ...requestOptions,
             reason: requestOptions.afterMessageId ? 'socket:ai-run-updated:newer' : 'socket:ai-run-updated:bootstrap',
           });
+          if (resultId && loading) {
+            pending.add(key);
+            const release = () => pending.delete(key);
+            Promise.resolve(loading).then(release, release);
+          }
         }
-      }
-      if ((status === 'completed' || status === 'failed' || status === 'cancelled') && botTitle) {
-        if (isActiveConversation) {
-          setTypingUsers((current) => current.filter((item) => item !== botTitle));
-        }
-        aiRunStartedAtByConversationRef.current = {
-          ...aiRunStartedAtByConversationRef.current,
-          [conversationId]: 0,
-        };
       }
     };
 
@@ -630,6 +708,7 @@ export default function useChatSocketEvents({
       const conversationId = String(envelope?.conversation_id || payload?.conversation_id || '').trim();
       if (!conversationId) return;
       readSeqByConversationRef.current.delete(conversationId);
+      scheduleFolderCountsRefresh();
       if (typeof onConversationRemoved === 'function') {
         onConversationRemoved(conversationId);
       }
@@ -681,10 +760,6 @@ export default function useChatSocketEvents({
       window.removeEventListener(CHAT_SOCKET_TYPING_EVENT, handleTyping);
       window.removeEventListener(CHAT_SOCKET_AI_RUN_UPDATED_EVENT, handleAiRunUpdated);
       window.removeEventListener(CHAT_SOCKET_UNREAD_SUMMARY_EVENT, handleUnreadSummary);
-      if (folderCountsRefreshTimer) {
-        window.clearTimeout(folderCountsRefreshTimer);
-        folderCountsRefreshTimer = null;
-      }
     };
   }, [
     activeConversation?.kind,
