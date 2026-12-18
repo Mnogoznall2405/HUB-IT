@@ -202,12 +202,17 @@ export default function useChatMessageActionsController({
 
   const cancelAiAction = useCallback(async (actionCard, message) => {
     const actionId = String(actionCard?.id || '').trim();
-    if (!actionId) return;
+    // The same pending guard as confirm: a confirm/cancel race on one card
+    // must not send two mutations for it.
+    if (!actionId || confirmingAiActionIdsRef.current.has(actionId)) return;
+    confirmingAiActionIdsRef.current.add(actionId);
     try {
       const updated = await chatAPI.cancelAiAction(actionId);
       patchAiActionCard(message?.id, updated);
     } catch (error) {
       notifyApiError(error, 'Не удалось отменить действие ITinvent.');
+    } finally {
+      confirmingAiActionIdsRef.current.delete(actionId);
     }
   }, [notifyApiError, patchAiActionCard]);
 
