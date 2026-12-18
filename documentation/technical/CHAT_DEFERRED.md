@@ -182,3 +182,16 @@ Remaining inventory (measured vs base fbf007217b6c):
 - ChatDialogs.jsx — BW +13-3 small tail; verify whether already absorbed by #222 media-chain copies before re-merging.
 - Closed with zero wt delta: ChatComposer.jsx (BW+0-0), ChatEmojiPanel.jsx (BW+0-0), ChatDialogsPrimitives.jsx (BW+0-0), ChatComposerRichInput.jsx (main-only NEW), TelegramStickersTab (BW+0-0).
 - After ChatContextPanel: final wide verification, then phase 3 is COMPLETE and the wt tree is fully retired.
+
+## CAMPAIGN COMPLETE — PR #230 (deployed)
+
+The line-level sweep of every chat frontend file (pages/chat, components/chat, lib/chat) confirms: **zero wt-only files absent from main, zero unmerged wt-unique logic**. Every remaining difference is either main strictly ahead or convergent evolution with different architecture. The wt tree is fully retired as a merge source.
+
+Final grafts in PR #230:
+- ChatThreadHeader portals search/menu actions into the task workspace toolbar via TaskDiscussionToolbarContext when the thread is an embedded task discussion (3 new tests).
+- AbortController cancellation in useChatMessageSearch + useChatSidebarSearch; API signal support in chatThreadMessages.searchMessages / chatDirectory.getUsers (getConversations already converged).
+- useChatActiveConversationThreadBootstrap: synchronous activeConversationIdRef update (race fix) + needsThreadHydration prefetch fast path, with the wt regression test grafted; main's no-force stale revalidation deliberately preserved.
+
+Files verified closed with wt strictly behind main (sampled direct diffs): ChatContextPanel (profile dialog, media grid, sticker filtering all main-only), ChatComposer, ChatEmojiPanel, TelegramStickersTab, ChatDialogs* (fileInputRef architecture is the OLDER shape — main's self-contained dialog inputs with allowDuplicates + race guards are newer), useChatMessageActionsController (main's reconcileConfirmationError covers mail AND task cards, wt's mail-only variant is narrower; the confirming/pending ref rename is cosmetic), useChatThreadRenderWindow, useChatPageAnchorScrollBridge (memoized bridge = deliberate warm-dock perf fix), useChatPreviewController (downloadRef binding), ChatBubble, ChatMessageList, useChatComposerUiController, useChatThreadSection, useChatStickerSending, useChatForwardMessages, OpenCodeConversationContext, ChatFileUpload*, AiMailActionEditDialog, useChatSidebarSection.
+
+Known remaining test debt (pre-existing, not integration): 7 emoji autocomplete, 3 Telegram-style composer, 2 ChatMessageContextMenu moderation, 1 flaky socket-init timing test (passes ~50%), 1 flaky ChatDialogs attachment preview timing test.
