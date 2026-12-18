@@ -430,7 +430,8 @@ const ChatComposer = memo(function ChatComposer({
   const mentionListId = useId();
   const emojiSuggestionListId = useId();
   const composerHintId = useId();
-  const selectedFilesTotalLabel = useMemo(() => {
+const composerPlaceholderText = editingMessage ? 'Измените сообщение…' : replyMessage ? 'Ваш ответ…' : isAiConversation ? 'Спросите ассистента…' : 'Напишите сообщение…';
+    const selectedFilesTotalLabel = useMemo(() => {
     const finalBytes = Number(selectedFilesSummary?.finalTotalBytes || 0);
     const originalBytes = Number(selectedFilesSummary?.originalTotalBytes || finalBytes);
     if (originalBytes > finalBytes && finalBytes > 0) {
@@ -1336,7 +1337,8 @@ const ChatComposer = memo(function ChatComposer({
                       : stickerListState?.hintId
                         || (!compactMobile && !voiceRecording && composerHintText ? composerHintId : undefined)}
                     enterKeyHint={compactMobile ? 'enter' : 'send'}
-                    placeholder={editingMessage ? 'Измените сообщение…' : replyMessage ? 'Ваш ответ…' : isAiConversation ? 'Спросите ассистента…' : 'Напишите сообщение…'}
+                    aria-placeholder={composerPlaceholderText}
+                    placeholder={composerPlaceholderText}
                     value={messageText}
                     onChange={handleComposerChange}
                     onKeyDown={handleComposerKeyDown}

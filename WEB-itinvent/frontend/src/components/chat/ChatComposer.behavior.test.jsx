@@ -90,6 +90,7 @@ describe('Telegram-style composer interactions', () => {
     expect(screen.getByRole('button', { name: 'Сохранить' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Голосовое сообщение' })).not.toBeInTheDocument();
     expect(input()).toHaveAttribute('data-placeholder', 'Измените сообщение…');
+    expect(input()).toHaveAttribute('aria-placeholder', 'Измените сообщение…');
   });
   it('uses a save checkmark and calls the existing send handler when editing', () => {
     const send = vi.fn();
