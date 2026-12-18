@@ -158,20 +158,20 @@ describe('ChatDialogs attachment preview', () => {
   });
 
   it('wires upload dialog add, cancel, send, and remove actions', () => {
-    const fileInput = document.createElement('input');
-    const clickFileInput = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
     const onClearSelectedFiles = vi.fn();
     const onRemoveSelectedFile = vi.fn();
     const onSendFiles = vi.fn();
 
     renderWithTheme(buildProps({
       fileDialogOpen: true,
-      fileInputRef: { current: fileInput },
       selectedFiles: [new File(['demo'], 'report.pdf', { type: 'application/pdf' })],
       onClearSelectedFiles,
       onRemoveSelectedFile,
       onSendFiles,
     }));
+
+    const addInput = document.querySelector('[data-testid="chat-upload-add-input"]');
+    const clickFileInput = vi.spyOn(addInput, 'click').mockImplementation(() => {});
 
     fireEvent.click(screen.getByRole('button', { name: 'Добавить' }));
     expect(clickFileInput).toHaveBeenCalledTimes(1);
@@ -186,23 +186,26 @@ describe('ChatDialogs attachment preview', () => {
     expect(onClearSelectedFiles).toHaveBeenCalledTimes(1);
   });
 
-  it('uses the media picker when adding to an all-media selection', () => {
-    const fileInput = document.createElement('input');
-    const mediaInput = document.createElement('input');
-    const clickFileInput = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
-    const clickMediaInput = vi.spyOn(mediaInput, 'click').mockImplementation(() => {});
-
+  it('uses the media accept filter when adding to an all-media selection', () => {
     renderWithTheme(buildProps({
       fileDialogOpen: true,
-      fileInputRef: { current: fileInput },
-      mediaFileInputRef: { current: mediaInput },
       selectedFiles: [new File(['image'], 'photo.jpg', { type: 'image/jpeg' })],
     }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Добавить' }));
+    const addInput = document.querySelector('[data-testid="chat-upload-add-input"]');
+    expect(addInput).not.toBeNull();
+    expect(addInput.getAttribute('accept')).toBe('image/*,video/*');
+  });
 
-    expect(clickMediaInput).toHaveBeenCalledTimes(1);
-    expect(clickFileInput).not.toHaveBeenCalled();
+  it('uses the generic accept filter for non-media selections', () => {
+    renderWithTheme(buildProps({
+      fileDialogOpen: true,
+      selectedFiles: [new File(['demo'], 'report.pdf', { type: 'application/pdf' })],
+    }));
+
+    const addInput = document.querySelector('[data-testid="chat-upload-add-input"]');
+    expect(addInput).not.toBeNull();
+    expect(addInput.getAttribute('accept')).not.toBe('image/*,video/*');
   });
 
   it('renders the upload panel in light and dark themes', () => {
@@ -247,7 +250,7 @@ describe('ChatDialogs attachment preview', () => {
 
     renderWithTheme(buildProps({ attachmentPreview, onCloseAttachmentPreview }));
 
-    expect(screen.getByRole('img', { name: 'photo.png' })).toBeInTheDocument();
+    expect(await screen.findByRole('img', { name: 'photo.png' })).toBeInTheDocument();
     expect(screen.queryByText('photo.png')).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-attachment-preview-content')).toBeInTheDocument();
     expect(screen.getByTestId('chat-attachment-preview-bottom-bar')).toBeVisible();
@@ -300,6 +303,7 @@ describe('ChatDialogs attachment preview', () => {
 
     renderWithTheme(buildProps({ attachmentPreview }));
 
+    await screen.findByTestId('chat-attachment-preview-content');
     const dialog = screen.getByRole('dialog');
 
     expect(screen.getByText('Фотография 1 из 2')).toBeInTheDocument();
@@ -325,6 +329,7 @@ describe('ChatDialogs attachment preview', () => {
 
     renderWithTheme(buildProps({ attachmentPreview }));
 
+    await screen.findByText('Фотография 1 из 2');
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     await waitFor(() => expect(screen.getByText('Фотография 2 из 2')).toBeInTheDocument());
 
@@ -332,7 +337,7 @@ describe('ChatDialogs attachment preview', () => {
     await waitFor(() => expect(screen.getByText('Фотография 1 из 2')).toBeInTheDocument());
   });
 
-  it('closes image preview when clicking the dark margin beside the photo but not the photo itself', () => {
+  it('closes image preview when clicking the dark margin beside the photo but not the photo itself', async () => {
     const onCloseAttachmentPreview = vi.fn();
     const attachmentPreview = {
       messageId: 'msg-margin-click',
@@ -343,7 +348,7 @@ describe('ChatDialogs attachment preview', () => {
     renderWithTheme(buildProps({ attachmentPreview, onCloseAttachmentPreview }));
 
     // The <img> box spans 1000x500 while the picture (2:1 square-ish 400x400) is letterboxed in the middle.
-    const image = screen.getByRole('img', { name: 'wide.png' });
+    const image = await screen.findByRole('img', { name: 'wide.png' });
     Object.defineProperty(image, 'naturalWidth', { value: 400 });
     Object.defineProperty(image, 'naturalHeight', { value: 400 });
     image.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 500, right: 1000, bottom: 500 });
@@ -385,7 +390,7 @@ describe('ChatDialogs attachment preview', () => {
 
     renderWithTheme(buildProps({ attachmentPreview }));
 
-    const dialogContent = screen.getByTestId('chat-attachment-preview-content');
+    const dialogContent = await screen.findByTestId('chat-attachment-preview-content');
     fireEvent.touchStart(dialogContent, { touches: [{ clientX: 240, clientY: 140 }] });
     fireEvent.touchMove(dialogContent, { touches: [{ clientX: 140, clientY: 144 }] });
     fireEvent.touchEnd(dialogContent, { changedTouches: [{ clientX: 132, clientY: 146 }] });
@@ -393,7 +398,7 @@ describe('ChatDialogs attachment preview', () => {
     await waitFor(() => expect(screen.getByText('Фотография 2 из 2')).toBeInTheDocument());
   });
 
-  it('renders immersive preview chrome and toggles it on media tap', () => {
+  it('renders immersive preview chrome and toggles it on media tap', async () => {
     const attachmentPreview = {
       messageId: 'msg-4',
       attachment: {
@@ -407,7 +412,7 @@ describe('ChatDialogs attachment preview', () => {
 
     renderWithTheme(buildProps({ attachmentPreview }));
 
-    const topbar = screen.getByTestId('chat-attachment-preview-topbar');
+    const topbar = await screen.findByTestId('chat-attachment-preview-topbar');
     const bottomBar = screen.getByTestId('chat-attachment-preview-bottom-bar');
     const image = screen.getByRole('img', { name: 'preview-photo.png' });
 
@@ -425,7 +430,7 @@ describe('ChatDialogs attachment preview', () => {
     expect(screen.getByTestId('chat-attachment-preview-bottom-bar')).toBeVisible();
   });
 
-  it('closes image preview when clicking the empty dimmed area', () => {
+  it('closes image preview when clicking the empty dimmed area', async () => {
     const onCloseAttachmentPreview = vi.fn();
     const attachmentPreview = {
       messageId: 'msg-empty-click',
@@ -440,12 +445,12 @@ describe('ChatDialogs attachment preview', () => {
 
     renderWithTheme(buildProps({ attachmentPreview, onCloseAttachmentPreview }));
 
-    fireEvent.click(screen.getByTestId('chat-attachment-preview-content'));
+    fireEvent.click(await screen.findByTestId('chat-attachment-preview-content'));
 
     expect(onCloseAttachmentPreview).toHaveBeenCalledTimes(1);
   });
 
-  it('renders videos inside the fullscreen media viewer', () => {
+  it('renders videos inside the fullscreen media viewer', async () => {
     const attachmentPreview = {
       messageId: 'msg-5',
       attachment: {
@@ -460,6 +465,7 @@ describe('ChatDialogs attachment preview', () => {
 
     renderWithTheme(buildProps({ attachmentPreview }));
 
+    await screen.findByTestId('chat-attachment-preview-content');
     const video = document.querySelector('video');
     expect(video).toBeInTheDocument();
     expect(video).toHaveAttribute('src', buildAttachmentUrl('msg-5', 'att-1'));
@@ -482,6 +488,7 @@ describe('ChatDialogs attachment preview', () => {
 
     renderWithTheme(buildProps({ attachmentPreview, onCloseAttachmentPreview }));
 
+    await screen.findByTestId('chat-attachment-preview-content');
     const dialog = screen.getByRole('dialog');
 
     fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape', keyCode: 27 });

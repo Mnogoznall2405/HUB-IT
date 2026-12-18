@@ -1,11 +1,49 @@
 import { useEffect, useMemo } from 'react';
 
-export const loadChatDialogsModule = () => import('../../components/chat/ChatDialogs');
+let dialogsModule;
+let retryChunk;
+let retryAttempt = 0;
+
+async function importDialogs() {
+  // Chromium remembers failed module URLs. Retry only the exact hashed sibling
+  // emitted by Vite, never an arbitrary URL taken from an error message.
+  if (retryChunk) return import(/* @vite-ignore */ `${retryChunk}?retry=${++retryAttempt}`);
+  const rememberChunk = (event) => {
+    const message = String(event.payload?.message || '');
+    const file = message.match(/\/(ChatPageDialogsSection-[\w-]+\.js)$/)?.[1];
+    if (!file) return;
+    const sibling = new URL(file, import.meta.url).href;
+    if (message.endsWith(` ${sibling}`)) retryChunk = sibling;
+  };
+  globalThis.window?.addEventListener('vite:preloadError', rememberChunk);
+  try {
+    return await import('./ChatPageDialogsSection');
+  } finally {
+    globalThis.window?.removeEventListener('vite:preloadError', rememberChunk);
+  }
+}
+
+export function loadChatDialogsModule() {
+  if (!dialogsModule) {
+    dialogsModule = importDialogs().then((module) => {
+      // A prevented vite:preloadError may resolve to undefined rather than reject.
+      if (!module?.default || !module.ChatDialogs) throw new Error('Chat dialogs unavailable');
+      return { default: module.ChatDialogs, Section: module.default };
+    });
+    // Older menu handlers prefetch with `void`. Handle the rejection here, but
+    // return the original promise so the mounted surface can offer a retry.
+    dialogsModule.catch(() => { dialogsModule = undefined; });
+  }
+  return dialogsModule;
+}
+
+export const loadChatDialogsSection = () => loadChatDialogsModule().then(({ Section }) => ({ default: Section }));
 
 export function computeShouldRenderChatDialogs({
   threadMenuAnchor,
   messageMenuAnchor,
   composerMenuAnchor,
+  emojiAnchorEl,
   shareOpen,
   forwardOpen,
   fileDialogOpen,
@@ -37,6 +75,7 @@ export default function useChatDialogsController({
   threadMenuAnchor,
   messageMenuAnchor,
   composerMenuAnchor,
+  emojiAnchorEl,
   shareOpen,
   forwardOpen,
   fileDialogOpen,
@@ -54,6 +93,7 @@ export default function useChatDialogsController({
       threadMenuAnchor,
       messageMenuAnchor,
       composerMenuAnchor,
+      emojiAnchorEl,
       shareOpen,
       forwardOpen,
       fileDialogOpen,
@@ -69,6 +109,7 @@ export default function useChatDialogsController({
       attachmentPreview,
       composerMenuAnchor,
       documentPreview,
+      emojiAnchorEl,
       fileDialogOpen,
       forwardOpen,
       infoOpen,
