@@ -111,3 +111,57 @@ loadSupport в сайдбаре; (б) проводку onCreateMessageTask → s
 только если не дублирует панель фазы 2. Требует чтения useChatPageLayoutInputs,
 useChatSidebarSection, useChatThreadSection, ChatPageDialogsLayer перед мёрджем.
 Извлечённые конфликты лежат в artifacts/pagecontent/ рабочего дерева.
+
+
+---
+
+## Статус на 18.12.2026 (после PR #223) — цепочка задач влита, оркестрация размечена
+
+**Влито и в проде** (хеш B0LVCcss): задача из сообщения end-to-end — меню (#218) →
+passthrough диалогов (#222) → проводка в ChatPageContent + ChatMessageTaskDialog +
+hubTasks.createTaskFromMessage (#223) → POST /hub/tasks/from-message (бэкенд уже был в main).
+Файлы обсуждения задачи (TaskDiscussionFiles, TaskActivityTabs, TaskDetailShell navigation,
+TaskDiscussionToolbarContext) — там же. taskInbox-threading в bootstrap-хук вшит графтом
+с сохранением SWR-логики main.
+
+### Триаж 34 расходящихся файлов pages/chat (трёхсторонний, base fbf007217b6c)
+
+**Закрыты без работы — wt их не развивал (wt=base), main строго новее (19 файлов):**
+AiMailActionEditDialog, ChatPageDesktopLayout, buildChatPagePanesBags, chatEscapeClose,
+chatSidebarModel, pickChatPageLayoutSections, useChatActiveConversation,
+useChatActiveConversationLifecycleEffects, useChatComposerSelection, useChatComposerUiController,
+useChatEscapeClose, useChatNavigationController, useChatPageAnchorScrollBridge,
+useChatPageCoreBridge, useChatPageLayoutInputs, useChatPanelsController, useChatStickerSending,
+useChatThreadSection, useChatUrlConversationBootstrap.
+
+**Смержены в рамках #222/#223:** ChatPageContent, useChatActiveConversationThreadBootstrap,
+useChatPageInitialState, useChatDialogsController.
+
+**Остаток — требуют настоящего мёрджа (MAIN+ и WT+):**
+
+| Файл | main | wt | Что в wt |
+|---|---|---|---|
+| useChatThreadController.js | 41823 | 47063 | validateTaskHistory — интегрити-проверка кэша треда при входе в обсуждение задачи из инбокса (ревалидирует ≤50 последних сообщений через chatAPI.hydrateThreadMessages, требует живой сокет; без неё taskInbox-проводка из #223 инертна — main-контроллер игнорирует опцию). Плюс прочая закалка треда, ~5KB дельты. КЛЮЧЕВОЙ файл остатка. |
+| useChatSidebarDerivedState.js | 8209 | 9517 | +1308 wt — не разобрано |
+| useChatSidebarSection.jsx | 5068 | 6250 | +1182 wt — частично влито в #222, остаток не разобран |
+| useChatMessageActionsController.js | 16181 | 14764 | main больше; wt-only линии не извлечены |
+| useChatPreviewController.js | 16147 | 15188 | main больше; wt-only линии не извлечены |
+| useChatSessionPersistenceEffects.js | 6074 | 6245 | +171 wt — не разобрано |
+| useChatConversationSyncCallbacks.js | 8594 | 9825 | main=base! wt-only 53 строки seq-aware логики инбокса (unread-counting, presence, action cards). Копия wt 18.12 дала 3/4 теста: падение «enriches an earlier message…» unread 3 vs 2 — вероятно зависит от last_message_seq в первичной REST-загрузке бесед; НЕ вливать без разбора. Тест wt-only, в main теста нет вообще. |
+
+**Микро-графты (каталогизированы, не применены):**
+- useChatMessageScrollHighlight.js: 2 строки dispatchEvent('chat-message-reveal') — но слушатель живёт
+  в wt-версии components/chat/ChatThread.jsx (releasePin: снятие force-pin-to-bottom при программном
+  переходе к сообщению). Пара переносится только вместе; ChatThread.jsx wt +2836 — требует мёрджа.
+- useChatPageComposerStack.js: параметр socketStatus рядом с socketStatusRef (1 строка деструктуризации).
+- ChatPageRightPanelContent.jsx: key={['group','direct'].includes(kind) ? id : 'context-panel'} —
+  перемонтирование панели при смене беседы (1 строка).
+
+### Компонентный слой (components/chat) — не триажен
+
+ChatThread.jsx (+2836 wt), ChatBubble (-22485 main!), ChatComposer (-13885 main),
+TelegramStickersTab (-31972 main), ChatMessageList (-5990 main) и др. — отрицательные дельты
+значат главным образом эволюцию main; wt-only линии нужно извлекать diff'ом к base,
+а не по размеру. Порядок следующей сессии: (1) useChatThreadController по анатомии
+validateTaskHistory + прогон его 19+ тестов; (2) SyncCallbacks разбор off-by-one;
+(3) sidebar-деривативы; (4) микро-графты пакетом; (5) компонентный слой.
