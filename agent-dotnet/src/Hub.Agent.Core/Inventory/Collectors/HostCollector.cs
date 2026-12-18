@@ -66,6 +66,53 @@ public static class HostCollector
         return string.Empty;
     }
 
+    internal static (string Initial, string Observed) InventoryMacs()
+    {
+        try
+        {
+            var interfaces = NetworkInterface.GetAllNetworkInterfaces()
+                .Select(nic => (nic.Name, nic.Description, nic.NetworkInterfaceType, nic.GetPhysicalAddress()))
+                .ToArray();
+            var initial = interfaces
+                .Where(nic => nic.NetworkInterfaceType != NetworkInterfaceType.Loopback
+                              && !nic.Name.Contains("loopback", StringComparison.OrdinalIgnoreCase)
+                              && !nic.Name.Contains("virtual", StringComparison.OrdinalIgnoreCase)
+                              && nic.Item4.GetAddressBytes().Length > 0)
+                .Select(nic => FormatMac(nic.Item4))
+                .FirstOrDefault() ?? string.Empty;
+            if (!InventoryIdentity.IsValidMac(initial))
+            {
+                initial = SelectObservedMac(interfaces);
+            }
+            return (initial, SelectObservedMac(interfaces));
+        }
+        catch (Exception)
+        {
+            return (string.Empty, string.Empty);
+        }
+    }
+
+    internal static string SelectObservedMac(IEnumerable<(string Name, string Description, NetworkInterfaceType Type, PhysicalAddress Address)> interfaces)
+    {
+        return interfaces
+            .Where(nic => nic.Type != NetworkInterfaceType.Loopback
+                          && !nic.Name.Contains("loopback", StringComparison.OrdinalIgnoreCase)
+                          && InventoryIdentity.IsValidMac(FormatMac(nic.Address)))
+            .OrderBy(nic => IsVirtual(nic.Name, nic.Description))
+            .ThenBy(nic => nic.Type is NetworkInterfaceType.Ethernet or NetworkInterfaceType.Wireless80211 ? 0 : 1)
+            .ThenBy(nic => (nic.Address.GetAddressBytes()[0] & 2) != 0)
+            .ThenBy(nic => FormatMac(nic.Address), StringComparer.Ordinal)
+            .Select(nic => FormatMac(nic.Address))
+            .FirstOrDefault() ?? string.Empty;
+    }
+
+    private static bool IsVirtual(string name, string description)
+    {
+        var text = (name + " " + description).ToLowerInvariant();
+        return text.Contains("virtual") || text.Contains("hyper-v") || text.Contains("vethernet")
+               || text.Contains("vmware") || text.Contains("virtualbox") || text.Contains("tunnel");
+    }
+
     public static string FormatMac(PhysicalAddress address)
     {
         var bytes = address.GetAddressBytes();

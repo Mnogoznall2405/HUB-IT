@@ -3,9 +3,12 @@
 Связь «ПК (MAC) = карточка (db_id, inv_no)» хранится в inventory_host_sql_contexts.
 Новый ПК привязывается один раз: по MAC основного адаптера, затем по MAC прочих
 физических адаптеров из отчёта, затем по имени хоста (только при единственной свободной
-карточке и только если все БД доступны). Поля карточки (филиал, помещение, сотрудник,
-модель, IP) обновляются пакетно: одна выгрузка карточек на БД за цикл и сопоставление в
-памяти. Списки инвентаризации читают только сохранённое и в ITINVENT не ходят.
+карточке и только если все БД доступны). Для новых связей используются только типы хостов;
+выгрузка содержит всё оборудование, чтобы сохранённые строки не исчезали из-за типа или
+дублей инвентарного номера. MAC-конфликт блокирует новую связь без fallback по имени.
+Поля карточки (филиал, помещение, сотрудник, модель, IP) обновляются пакетно: одна выгрузка
+карточек на БД за цикл и сопоставление в памяти. Списки инвентаризации читают только
+сохранённое и в ITINVENT не ходят.
 
 Фоновый воркер (внутри backend, без отдельного PM2-процесса):
 - быстрый тик (INVENTORY_BINDING_FAST_TICK_SEC, по умолчанию 120 с) привязывает только хосты,
@@ -37,10 +40,11 @@ EMPTY_BRANCH_LABEL = "Без филиала"
 
 _INVALID_MACS = frozenset({"000000000000", "FFFFFFFFFFFF"})
 _MAC_CANDIDATE_RE = re.compile(
-    r"(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}"
-    r"|[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}"
+    r"(?<![0-9A-Fa-f])(?<![0-9A-Fa-f][:-])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f]|[:-][0-9A-Fa-f]{2})"
+    r"|(?<![0-9A-Fa-f.])[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}(?![0-9A-Fa-f.])"
     r"|(?<![0-9A-Fa-f])[0-9A-Fa-f]{12}(?![0-9A-Fa-f])"
 )
+_HOST_TYPES = frozenset({"системный блок", "ноутбук", "неттоп", "пк", "моноблок", "тонкий клиент", "сервер"})
 _HOST_MAC_RE = re.compile(r"[0-9A-F]{12}")
 _LOCK_SEED = b"hub-inventory-binding"
 _LOCAL_LOCK = threading.Lock()
@@ -139,17 +143,22 @@ def hostname_keys(hostname: Any) -> List[str]:
 
 @dataclass
 class CardIndex:
-    """Карточки одной БД (ITEMS CI_TYPE=1) с индексами для сопоставления в памяти."""
+    """Все карточки одной БД с индексами для сопоставления в памяти.
+
+    by_inv и card_count сохраняют всё оборудование для уже существующих строк; индексы
+    для новых связей содержат только типы хостов.
+    """
 
     db_id: str
     card_count: int = 0
     by_inv: Dict[str, Dict[str, Any]] = field(default_factory=dict)
-    by_mac: Dict[str, str] = field(default_factory=dict)
+    by_mac: Dict[str, set[str]] = field(default_factory=dict)
     by_hostname: Dict[str, List[str]] = field(default_factory=dict)
+    duplicate_inv: set[str] = field(default_factory=set)
 
 
 def build_card_index(db_id: str, rows: Iterable[Dict[str, Any]]) -> CardIndex:
-    """rows приходят отсортированными по ID DESC: при совпадении ключа побеждает свежая карточка."""
+    """rows приходят отсортированными по ID DESC: неоднозначные инвентарные номера исключаются из привязки."""
     index = CardIndex(db_id=db_id)
     for row in rows or []:
         if not isinstance(row, dict):
@@ -158,9 +167,13 @@ def build_card_index(db_id: str, rows: Iterable[Dict[str, Any]]) -> CardIndex:
         if not inv:
             continue
         index.card_count += 1
+        if inv in index.by_inv and (row.get("item_id") is None or index.by_inv[inv].get("item_id") != row.get("item_id")):
+            index.duplicate_inv.add(inv)
         index.by_inv.setdefault(inv, row)
+        if _text(row.get("type_name")).casefold() not in _HOST_TYPES:
+            continue
         for mac in mac_candidates(row.get("mac_address")):
-            index.by_mac.setdefault(mac, inv)
+            index.by_mac.setdefault(mac, set()).add(inv)
         for name in (row.get("network_name"), row.get("domain_name")):
             key = _text(name).upper()
             if not key:
@@ -190,6 +203,17 @@ class HostMatch:
     source: str  # mac | adapter_mac | hostname
 
 
+def _single_free_card(indexes, pairs, taken):
+    if not pairs:
+        return None, False
+    if len(pairs) != 1:
+        return None, True
+    db_id, inv = next(iter(pairs))
+    if (db_id, inv) in taken or any(i.db_id == db_id and inv in i.duplicate_inv for i in indexes):
+        return None, True
+    return (db_id, inv), False
+
+
 def match_host(
     indexes: Sequence[CardIndex],
     *,
@@ -198,34 +222,30 @@ def match_host(
     hostname: str,
     taken: set,
     allow_hostname: bool = True,
+    stats: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[HostMatch], bool]:
     """Возвращает (совпадение, неоднозначно_по_имени).
 
-    MAC-совпадение не зависит от уже занятых карточек (дубли считаются отдельно).
-    По имени хоста берём только единственную свободную карточку во всех БД; при недоступной
-    БД (allow_hostname=False) по имени не связываем: нужная карточка могла оказаться там.
+    MAC связывается только с единственной свободной host-карточкой. Конфликт MAC,
+    занятая карточка или дублирующийся инвентарный номер блокируют новую связь без
+    fallback по имени. По имени хоста берём только единственную свободную карточку во
+    всех БД; при недоступной БД (allow_hostname=False) по имени не связываем.
     """
-    for source, macs in (("mac", [mac] if mac else []), ("adapter_mac", list(adapter_macs))):
-        for candidate in macs:
-            for index in indexes:
-                inv = index.by_mac.get(candidate)
-                if inv:
-                    return HostMatch(index.db_id, inv, source), False
-
+    for source, macs in (("mac", [mac] if mac else []), ("adapter_mac", adapter_macs)):
+        pairs = {(index.db_id, inv) for index in indexes for candidate in macs for inv in index.by_mac.get(candidate, ())}
+        pair, blocked = _single_free_card(indexes, pairs, taken)
+        if blocked:
+            if stats is not None:
+                stats["mac_conflicts"] += 1
+            return None, False
+        if pair:
+            return HostMatch(*pair, source), False
     if not allow_hostname:
         return None, False
-
-    candidates: List[Tuple[str, str]] = []
     keys = hostname_keys(hostname)
-    for index in indexes:
-        for key in keys:
-            for inv in index.by_hostname.get(key, []):
-                pair = (index.db_id, inv)
-                if pair not in taken and pair not in candidates:
-                    candidates.append(pair)
-    if len(candidates) == 1:
-        return HostMatch(candidates[0][0], candidates[0][1], "hostname"), False
-    return None, len(candidates) > 1
+    pairs = {(index.db_id, inv) for index in indexes for key in keys for inv in index.by_hostname.get(key, ())}
+    pair, _ = _single_free_card(indexes, pairs, taken)
+    return (HostMatch(*pair, "hostname") if pair else None), len(pairs) > 1
 
 
 def changed_card_fields(row: Dict[str, Any], context: Dict[str, str]) -> Dict[str, str]:
@@ -279,7 +299,7 @@ def _binding_lease(database_url: Optional[str]):
 
 
 def pull_card_snapshot(db_id: str) -> List[Dict[str, Any]]:
-    """Один запрос на БД: все карточки ПК. Вынесено в функцию, чтобы тесты подменяли её."""
+    """Один запрос на БД: всё оборудование. Вынесено в функцию, чтобы тесты подменяли её."""
     from backend.database import queries
 
     return queries.list_pc_cards_for_binding(db_id)
@@ -341,6 +361,7 @@ def run_binding_cycle(
         "bound_adapter_mac": 0,
         "bound_hostname": 0,
         "hostname_ambiguous": 0,
+        "mac_conflicts": 0,
         "unassigned": 0,
         "capped": 0,
         "write_errors": 0,
@@ -406,6 +427,9 @@ def _run_locked(store, db_ids, mode, wanted_keys, pull_fn, size, stats) -> None:
         key = item["mac_address"]
         hostname = _text(item.get("hostname"))
         mac = key if _is_host_mac(key) else ""
+        if item.get("hidden_at") is not None:
+            stats["processed_keys"].append(key)
+            continue
         if mac and mac in bound_macs:
             stats["processed_keys"].append(key)
             continue
@@ -417,7 +441,7 @@ def _run_locked(store, db_ids, mode, wanted_keys, pull_fn, size, stats) -> None:
             stats["capped"] += 1
             continue
         stats["processed_keys"].append(key)
-        if not ordered_indexes:
+        if not ordered_indexes or stats["dbs_failed"]:
             stats["unassigned"] += 1
             continue
         try:
@@ -433,6 +457,7 @@ def _run_locked(store, db_ids, mode, wanted_keys, pull_fn, size, stats) -> None:
             hostname=hostname,
             taken=taken,
             allow_hostname=stats["dbs_failed"] == 0,
+            stats=stats,
         )
         if ambiguous:
             stats["hostname_ambiguous"] += 1
@@ -482,7 +507,13 @@ def _refresh_bound_rows(store, bound_rows, indexes, host_by_key, size, stats):
             # БД не загрузилась: состояние привязки не трогаем.
             kept.append(row)
             continue
-        card = index.by_inv.get(normalize_inv(row["inv_no"]))
+        inv = normalize_inv(row["inv_no"])
+        card = index.by_inv.get(inv)
+        if inv in index.duplicate_inv or (card is not None and _text(card.get("type_name")).casefold() not in _HOST_TYPES):
+            # Сохранённую строку не трогаем: дубль инвентарного номера или не-host тип
+            # нельзя безопасно переписать/отвязать автоматически.
+            kept.append(row)
+            continue
         if card is None:
             if index.card_count == 0:
                 # Пустая выгрузка не снимает привязки: вероятен сбой, а не удаление карточек.

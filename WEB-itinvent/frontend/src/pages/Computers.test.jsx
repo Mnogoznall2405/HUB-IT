@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Computers from './Computers';
@@ -34,6 +34,17 @@ vi.mock('../api/client', () => ({
   },
 }));
 
+vi.mock('../api/scanComputerUpdates', () => ({
+  scanComputerUpdatesAPI: {
+    preview: vi.fn(),
+    queue: vi.fn(),
+    catalog: vi.fn().mockResolvedValue({
+      desktop: { version: null, published_at: null },
+      agent: { version: null, published_at: null },
+    }),
+  },
+}));
+
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({
     hasPermission: (permission) => mockPermissions.includes(permission),
@@ -54,6 +65,35 @@ function renderComputers(initialEntry = '/computers') {
       <Computers />
     </MemoryRouter>,
   );
+}
+
+async function openComputerFromList(computer) {
+  const hostnameButton = await screen.findByRole('button', { name: computer.hostname });
+  fireEvent.click(hostnameButton);
+  return screen.findByRole('dialog');
+}
+
+async function openFiltersPanel() {
+  const button = await screen.findByRole('button', { name: /Фильтры/ });
+  if (button.getAttribute('aria-expanded') !== 'true') {
+    fireEvent.click(button);
+  }
+  return document.getElementById('fleet-filter-panel');
+}
+
+async function switchToTiles() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Плитки' }));
+}
+
+function activeTabPanel() {
+  return screen.getByRole('tabpanel');
+}
+
+async function openDrawerTab(name) {
+  fireEvent.click(screen.getByRole('tab', { name }));
+  await act(async () => { await Promise.resolve(); });
+  await act(async () => { await Promise.resolve(); });
+  return within(activeTabPanel());
 }
 
 const sampleComputer = {
@@ -277,14 +317,10 @@ describe('Computers page', () => {
 
     await waitFor(() => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(1);
-      expect(equipmentAPI.getComputersSummary).not.toHaveBeenCalled();
     });
 
-    fireEvent.click(await screen.findByText(sampleComputer.location_name));
     expect(await screen.findByText(sampleComputer.user_full_name)).toBeInTheDocument();
-    expect(screen.getByText(/Инв\. №:/)).toBeInTheDocument();
-    const hostnameMatches = await screen.findAllByText(sampleComputer.hostname);
-    fireEvent.click(hostnameMatches[hostnameMatches.length - 1]);
+    const dialog = await openComputerFromList(sampleComputer);
 
     await waitFor(() => {
       expect(equipmentAPI.getAgentComputer).toHaveBeenCalledWith(
@@ -293,33 +329,43 @@ describe('Computers page', () => {
       );
     });
 
-    expect(await screen.findByText(new RegExp(`Филиал: ${sampleComputer.branch_name}`))).toBeInTheDocument();
-    expect(screen.getByText(/Загрузка CPU:/)).toBeInTheDocument();
-    expect(screen.getByText(`Модель ITinvent: ${sampleComputer.inventory_model_name}`)).toBeInTheDocument();
-    expect(screen.getByText(`Инвентарный №: ${sampleComputer.inventory_inv_no}`)).toBeInTheDocument();
-    const inventoryCardLink = screen.getByRole('link', { name: 'Открыть карточку в базе' });
+    let panel = within(activeTabPanel());
+    expect(panel.getByText(sampleComputer.branch_name)).toBeInTheDocument();
+    expect(panel.getByText(sampleComputer.mac_address)).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(sampleComputer.user_full_name);
+
+    panel = await openDrawerTab('Оборудование');
+    expect(panel.getByText(sampleComputer.inventory_model_name)).toBeInTheDocument();
+    expect(panel.getByText(sampleComputer.inventory_inv_no)).toBeInTheDocument();
+    expect(panel.getByText('12.3%')).toBeInTheDocument();
+    const inventoryCardLink = panel.getByRole('link', { name: 'Открыть карточку в базе' });
     expect(inventoryCardLink).toHaveAttribute('href', `/database?inv_no=${sampleComputer.inventory_inv_no}&db_id=${sampleComputer.database_id}`);
-    expect(screen.getByText(sampleComputer.outlook_active_path)).toBeInTheDocument();
-    expect(screen.getByText('petrov_aa')).toBeInTheDocument();
-    expect(screen.getByText('Расчет не полный')).toBeInTheDocument();
-    expect(screen.getByText('Частично')).toBeInTheDocument();
-    expect(screen.queryByText('partial')).not.toBeInTheDocument();
-    expect(screen.getByText((content) => content.includes('Документы') && content.includes('8.0'))).toBeInTheDocument();
-    expect(screen.getByText((content) => content.includes('+ еще 2'))).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Показать все папки \(6\)/i }));
-    expect(screen.getByText('AppData')).toBeInTheDocument();
-    expect(screen.getByText('Изображения')).toBeInTheDocument();
-    expect(screen.getByText('Music')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('checkbox', { name: /Скрыть системные/i }));
-    expect(screen.queryByText('AppData')).not.toBeInTheDocument();
-    expect(screen.getByText('Скрыто системных: 1')).toBeInTheDocument();
-    expect(screen.getByText('Music')).toBeInTheDocument();
-    expect(screen.getByText('Samsung SSD')).toBeInTheDocument();
-    expect(screen.getByText('Ethernet 1')).toBeInTheDocument();
-    expect(screen.getByText('Intel Wi-Fi 6 AX201')).toBeInTheDocument();
-    expect(screen.getByText('Intel Wireless Bluetooth')).toBeInTheDocument();
-    expect(screen.getByText('Сетевые устройства: 3')).toBeInTheDocument();
-    expect(screen.getAllByText('Отключён')).toHaveLength(2);
+    expect(panel.getByText('Samsung SSD')).toBeInTheDocument();
+    expect(panel.getByText(/Инв\. №: 201777/)).toBeInTheDocument();
+
+    panel = await openDrawerTab('Файлы');
+    expect(panel.getByText(sampleComputer.outlook_active_path)).toBeInTheDocument();
+    expect(panel.getByText('petrov_aa')).toBeInTheDocument();
+    expect(panel.getByText('Расчет не полный')).toBeInTheDocument();
+    expect(panel.getByText('Частично')).toBeInTheDocument();
+    expect(panel.queryByText('partial')).not.toBeInTheDocument();
+    expect(panel.getByText((content) => content.includes('Документы') && content.includes('8.0'))).toBeInTheDocument();
+    expect(panel.getByText((content) => content.includes('+ еще 2'))).toBeInTheDocument();
+    fireEvent.click(panel.getByRole('button', { name: /Показать все папки \(6\)/i }));
+    expect(panel.getByText('AppData')).toBeInTheDocument();
+    expect(panel.getByText('Изображения')).toBeInTheDocument();
+    expect(panel.getByText('Music')).toBeInTheDocument();
+    fireEvent.click(panel.getByRole('checkbox', { name: /Скрыть системные/i }));
+    expect(panel.queryByText('AppData')).not.toBeInTheDocument();
+    expect(panel.getByText('Скрыто системных: 1')).toBeInTheDocument();
+    expect(panel.getByText('Music')).toBeInTheDocument();
+
+    panel = await openDrawerTab('Оборудование');
+    fireEvent.click(panel.getByRole('button', { name: 'Сетевые устройства' }));
+    expect(panel.getByText('Ethernet 1')).toBeInTheDocument();
+    expect(panel.getByText('Intel Wi-Fi 6 AX201')).toBeInTheDocument();
+    expect(panel.getByText('Intel Wireless Bluetooth')).toBeInTheDocument();
+    expect(panel.getAllByText('Отключён')).toHaveLength(2);
   }, 15000);
 
   it('opens the full card from an IT object link even when the list does not show it, and goes back to the object', async () => {
@@ -335,8 +381,9 @@ describe('Computers page', () => {
     );
 
     await waitFor(() => expect(equipmentAPI.getAgentComputer).toHaveBeenCalledWith(sampleComputer.mac_address, expect.anything()));
-    expect(await screen.findByText(new RegExp(`Филиал: ${sampleComputer.branch_name}`))).toBeInTheDocument();
-    expect(screen.getByText(/Загрузка CPU:/)).toBeInTheDocument();
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(within(activeTabPanel()).getByText(sampleComputer.branch_name)).toBeInTheDocument();
+    expect((await openDrawerTab('Оборудование')).getByText('12.3%')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Назад' }));
     expect(await screen.findByText('Карточка объекта')).toBeInTheDocument();
@@ -345,7 +392,8 @@ describe('Computers page', () => {
   it('ignores a back link that leads outside the IT objects', async () => {
     renderComputers(`/computers?open=${encodeURIComponent(sampleComputer.mac_address)}&back=${encodeURIComponent('https://evil.example/')}`);
 
-    expect(await screen.findByText(new RegExp(`Филиал: ${sampleComputer.branch_name}`))).toBeInTheDocument();
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(within(activeTabPanel()).getByText(sampleComputer.branch_name)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Назад' })).not.toBeInTheDocument();
   }, 15000);
 
@@ -381,9 +429,8 @@ describe('Computers page', () => {
 
     renderComputers();
 
-    expect((await screen.findAllByText('Без привязки')).length).toBeGreaterThan(0);
-    fireEvent.click(await screen.findByText('Без местоположения'));
     expect((await screen.findAllByText('PC-UNASSIGNED')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('Без привязки')).length).toBeGreaterThan(0);
   }, 15000);
 
   it('keeps full detail payload in drawer when list cards are trimmed', async () => {
@@ -422,24 +469,23 @@ describe('Computers page', () => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenCalled();
     });
 
-    fireEvent.click(await screen.findByText(sampleComputer.location_name));
-    const hostnameMatches = await screen.findAllByText(sampleComputer.hostname);
-    fireEvent.click(hostnameMatches[hostnameMatches.length - 1]);
+    await openComputerFromList(sampleComputer);
 
     await waitFor(() => {
       expect(equipmentAPI.getAgentComputer).toHaveBeenCalled();
     });
 
+    let panel = await openDrawerTab('Файлы');
     await waitFor(() => {
-      expect(screen.getByText('petrov_aa')).toBeInTheDocument();
-      expect(screen.getByText('Samsung SSD')).toBeInTheDocument();
-      // Модель монитора теперь встречается дважды: в заголовке и в строке «Инв. №».
-      expect(screen.getAllByText(/U2422H/).length).toBeGreaterThan(0);
-      expect(screen.getByText(/Инв\. №: 201777/)).toBeInTheDocument();
+      expect(panel.getByText('petrov_aa')).toBeInTheDocument();
     });
+    expect(panel.queryByText('Размеры профилей еще не собраны.')).not.toBeInTheDocument();
 
-    expect(screen.queryByText('Мониторы не обнаружены.')).not.toBeInTheDocument();
-    expect(screen.queryByText('Размеры профилей еще не собраны.')).not.toBeInTheDocument();
+    panel = await openDrawerTab('Оборудование');
+    expect(panel.getByText('Samsung SSD')).toBeInTheDocument();
+    expect(panel.getAllByText(/U2422H/).length).toBeGreaterThan(0);
+    expect(panel.getByText(/Инв\. №: 201777/)).toBeInTheDocument();
+    expect(panel.queryByText('Мониторы не обнаружены.')).not.toBeInTheDocument();
   }, 15000);
 
   it('sends server-side filter options when search, changedOnly, and scope change', async () => {
@@ -453,16 +499,16 @@ describe('Computers page', () => {
           sortDir: 'asc',
           limit: 50,
           offset: 0,
-          includeSummary: true,
+          view: 'workspace',
+          includeSummary: false,
           hideVm172: true,
           hiddenOnly: false,
-          searchFields: expect.arrayContaining(['identity', 'profiles', 'outlook']),
+          searchFields: expect.arrayContaining(['identity', 'user']),
         })
       );
-      expect(equipmentAPI.getComputersSummary).not.toHaveBeenCalled();
     });
 
-    fireEvent.change(screen.getByLabelText('Поиск'), { target: { value: 'petrov' } });
+    fireEvent.change(screen.getByLabelText('Поиск компьютеров'), { target: { value: 'petrov' } });
 
     await waitFor(() => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenLastCalledWith(
@@ -470,6 +516,7 @@ describe('Computers page', () => {
       );
     }, { timeout: 2000 });
 
+    await openFiltersPanel();
     fireEvent.click(screen.getByLabelText('Изменения'));
 
     await waitFor(() => {
@@ -478,7 +525,8 @@ describe('Computers page', () => {
       );
     }, { timeout: 2000 });
 
-    fireEvent.click(screen.getByText('Скрыть 172/VM'));
+    const filterPanel = await openFiltersPanel();
+    fireEvent.click(within(filterPanel).getByText('Скрыть 172/VM'));
 
     await waitFor(() => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenLastCalledWith(
@@ -486,7 +534,7 @@ describe('Computers page', () => {
       );
     }, { timeout: 2000 });
 
-    fireEvent.click(screen.getByText('Архив'));
+    fireEvent.click(within(filterPanel).getByText('Архив'));
 
     await waitFor(() => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenLastCalledWith(
@@ -494,7 +542,8 @@ describe('Computers page', () => {
       );
     }, { timeout: 2000 });
 
-    fireEvent.click(screen.getByLabelText('Показаны все базы'));
+    fireEvent.click(screen.getByRole('button', { name: 'Настройки вида' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Все базы' }));
 
     await waitFor(() => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenLastCalledWith(
@@ -510,7 +559,7 @@ describe('Computers page', () => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenCalled();
     });
 
-    const searchInput = screen.getByLabelText('Поиск');
+    const searchInput = screen.getByLabelText('Поиск компьютеров');
     fireEvent.paste(searchInput, {
       clipboardData: {
         getData: () => 'PC-01\r\n',
@@ -523,12 +572,10 @@ describe('Computers page', () => {
       );
     }, { timeout: 2000 });
 
-    fireEvent.click(await screen.findByText(sampleComputer.location_name));
-    const hostnameMatches = await screen.findAllByText(sampleComputer.hostname);
-    fireEvent.click(hostnameMatches[hostnameMatches.length - 1]);
+    await openComputerFromList(sampleComputer);
 
-    expect(await screen.findByRole('button', { name: 'В архив' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'В архив' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Действия с компьютером' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'В архив' }));
 
     await waitFor(() => {
       expect(equipmentAPI.hideComputer).toHaveBeenCalledWith(sampleComputer.mac_address);
@@ -540,12 +587,10 @@ describe('Computers page', () => {
     try {
       renderComputers();
 
-      fireEvent.click(await screen.findByText(sampleComputer.location_name));
-      const hostnameMatches = await screen.findAllByText(sampleComputer.hostname);
-      fireEvent.click(hostnameMatches[hostnameMatches.length - 1]);
+      await openComputerFromList(sampleComputer);
 
-      expect(await screen.findByRole('button', { name: 'Удалить' })).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Удалить' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Действия с компьютером' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Удалить' }));
 
       await waitFor(() => {
         expect(confirmSpy).toHaveBeenCalled();
@@ -560,16 +605,15 @@ describe('Computers page', () => {
     mockPermissions = ['computers.read'];
     renderComputers();
 
-    fireEvent.click(await screen.findByText(sampleComputer.location_name));
-    const hostnameMatches = await screen.findAllByText(sampleComputer.hostname);
-    fireEvent.click(hostnameMatches[hostnameMatches.length - 1]);
+    await openComputerFromList(sampleComputer);
 
-    expect(screen.queryByRole('button', { name: 'В архив' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Из архива' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Удалить' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Действия с компьютером' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'В архив' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Из архива' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Удалить' })).not.toBeInTheDocument();
   }, 15000);
 
-  it('loads the next page in the background when the list sentinel approaches the viewport', async () => {
+  it('loads the next page when the load-more button is clicked', async () => {
     const nextComputer = {
       ...sampleComputer,
       hostname: 'PC-02',
@@ -604,18 +648,17 @@ describe('Computers page', () => {
 
     await waitFor(() => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledWith(
-        expect.objectContaining({ offset: 0, includeSummary: true })
+        expect.objectContaining({ offset: 0, includeSummary: false })
       );
     });
 
     expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('computers-load-more-sentinel')).toHaveTextContent('автоматически');
 
-    await intersectLatestLoadSentinel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить ещё' }));
 
     await waitFor(() => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledWith(
-        expect.objectContaining({ offset: 1, includeSummary: true })
+        expect.objectContaining({ offset: 1, includeSummary: false })
       );
     }, { timeout: 3000 });
   }, 15000);
@@ -628,14 +671,12 @@ describe('Computers page', () => {
       .mockImplementationOnce(() => new Promise((resolve) => { resolveAppend = resolve; }))
       .mockResolvedValue(initial);
     renderComputers();
-    await screen.findByTestId('computers-load-more-sentinel');
-    await intersectLatestLoadSentinel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить ещё' }));
     await waitFor(() => expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(2));
     fireEvent.click(screen.getByRole('button', { name: 'Обновить данные' }));
     await waitFor(() => expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(3));
     await act(async () => { resolveAppend({ ...initial, items: [], has_more: false }); });
-    await waitFor(() => expect(screen.getByTestId('computers-load-more-sentinel')).not.toHaveTextContent('Подгружаем'));
-    await intersectLatestLoadSentinel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить ещё' }));
     await waitFor(() => expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(4));
     expect(equipmentAPI.searchAgentComputers.mock.calls[3][0].offset).toBe(1);
   }, 15000);
@@ -677,27 +718,27 @@ describe('Computers page', () => {
 
     await waitFor(() => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledWith(
-        expect.objectContaining({ offset: 0, includeSummary: true })
+        expect.objectContaining({ offset: 0, includeSummary: false })
       );
     });
 
-    await intersectLatestLoadSentinel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить ещё' }));
 
     await waitFor(() => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledWith(
-        expect.objectContaining({ offset: 1, includeSummary: true })
+        expect.objectContaining({ offset: 1, includeSummary: false })
       );
     }, { timeout: 3000 });
 
     const callsAfterBackgroundLoad = equipmentAPI.searchAgentComputers.mock.calls.length;
-    fireEvent.click(await screen.findByText(sampleComputer.location_name));
+    await switchToTiles();
     expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(callsAfterBackgroundLoad);
 
     fireEvent.click(screen.getByRole('button', { name: /Обновить данные/i }));
 
     await waitFor(() => {
       expect(equipmentAPI.searchAgentComputers).toHaveBeenLastCalledWith(
-        expect.objectContaining({ offset: 0, limit: 2, includeSummary: true })
+        expect.objectContaining({ offset: 0, limit: 2, includeSummary: false })
       );
     });
   }, 15000);

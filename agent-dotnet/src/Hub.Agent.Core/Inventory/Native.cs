@@ -47,37 +47,35 @@ public static class Native
 
     public static ulong UptimeSeconds => GetTickCount64() / 1000;
 
-    public static (double CpuPercent, ulong TotalBytes, double MemoryLoadPercent) SampleSystem(int sampleMs = 200)
+    public static (double? CpuPercent, ulong? TotalBytes, double? MemoryLoadPercent) SampleSystem(int sampleMs = 200)
     {
-        var totalBytes = 0UL;
-        var memoryLoad = 0.0;
-
         var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
-        if (GlobalMemoryStatusEx(ref status))
-        {
-            totalBytes = status.TotalPhys;
-            memoryLoad = status.MemoryLoad;
-        }
-
-        if (!GetSystemTimes(out var idle1, out var kernel1, out var user1))
-        {
-            return (0.0, totalBytes, Math.Round(memoryLoad, 1));
-        }
-
+        var memory = GlobalMemoryStatusEx(ref status) ? MemoryUsage(status.TotalPhys, status.AvailPhys) : default;
+        var start = ReadTimes();
+        if (start is null) return (null, memory.TotalBytes, memory.Percent);
         Thread.Sleep(Math.Max(0, sampleMs));
+        return (CpuUsage(start, ReadTimes()), memory.TotalBytes, memory.Percent);
+    }
 
-        if (!GetSystemTimes(out var idle2, out var kernel2, out var user2))
-        {
-            return (0.0, totalBytes, Math.Round(memoryLoad, 1));
-        }
+    private static (ulong Idle, ulong Kernel, ulong User)? ReadTimes() =>
+        GetSystemTimes(out var idle, out var kernel, out var user)
+            ? (idle.ToUInt64(), kernel.ToUInt64(), user.ToUInt64()) : null;
 
-        var idleDelta = (double)(idle2.ToUInt64() - idle1.ToUInt64());
-        var kernelDelta = (double)(kernel2.ToUInt64() - kernel1.ToUInt64());
-        var userDelta = (double)(user2.ToUInt64() - user1.ToUInt64());
-        var total = kernelDelta + userDelta;
+    internal static double? CpuUsage((ulong Idle, ulong Kernel, ulong User)? start,
+        (ulong Idle, ulong Kernel, ulong User)? end)
+    {
+        if (start is not { } a || end is not { } b || b.Idle < a.Idle || b.Kernel < a.Kernel || b.User < a.User)
+            return null;
+        // Windows kernel time includes idle time. A stationary clock is not an idle CPU.
+        var idle = b.Idle - a.Idle;
+        var total = (double)(b.Kernel - a.Kernel) + (b.User - a.User);
+        return total <= 0 || idle > total ? null : Math.Round((total - idle) * 100.0 / total, 1);
+    }
 
-        var cpu = total <= 0 ? 0.0 : Math.Round(Math.Clamp((total - idleDelta) / total * 100.0, 0.0, 100.0), 1);
-        return (cpu, totalBytes, Math.Round(memoryLoad, 1));
+    internal static (ulong? TotalBytes, double? Percent) MemoryUsage(ulong total, ulong available)
+    {
+        if (total == 0) return (null, null);
+        return (total, available > total ? null : Math.Round((total - available) * 100.0 / total, 1));
     }
 
     public static bool LowerProcessPriority()

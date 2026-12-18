@@ -149,28 +149,28 @@ public static class DiskCollector
             .ToList();
     }
 
-    public static List<Dictionary<string, object?>> PhysicalDisks()
+    public static List<Dictionary<string, object?>> PhysicalDisks() => PhysicalDisks(Wmi.Query);
+
+    internal static List<Dictionary<string, object?>> PhysicalDisks(Func<string, string, List<Dictionary<string, object?>>> query)
     {
-        var diskdriveRows = Wmi.Query(
+        var diskdriveRows = query(
             Wmi.CimV2,
             "SELECT Caption,Model,SerialNumber,PNPDeviceID,Size,Index FROM Win32_DiskDrive");
 
-        var rows = Wmi.Query(
+        var rows = query(
             Wmi.Storage,
             "SELECT FriendlyName,SerialNumber,MediaType,BusType,Size,HealthStatus,Usage,DeviceId FROM MSFT_PhysicalDisk");
 
-        var reliability = Wmi.Query(
+        var reliability = query(
             Wmi.Storage,
-            "SELECT DeviceId,Wear,Temperature,PowerOnHours,StartStopCycleCount FROM MSFT_StorageReliabilityCounter");
-        var reliabilityIndex = new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var counter in reliability)
-        {
-            var counterKey = ReliabilityKey(Wmi.Str(counter, "DeviceId"));
-            if (counterKey.Length > 0)
-            {
-                reliabilityIndex[counterKey] = counter;
-            }
-        }
+            "SELECT DeviceId,Wear,Temperature,PowerOnHours,StartStopCycleCount,ReadErrorsTotal,ReadErrorsUncorrected,WriteErrorsTotal,WriteErrorsUncorrected FROM MSFT_StorageReliabilityCounter");
+        // Counters are trustworthy only when DeviceId identifies exactly one row on each side.
+        static string Key(Dictionary<string, object?> row) => ReliabilityKey(Wmi.Str(row, "DeviceId"));
+        var driveIds = rows.GroupBy(Key).Where(group => group.Key.Length > 0 && group.Count() == 1)
+            .Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        var reliabilityIndex = reliability.GroupBy(Key)
+            .Where(group => driveIds.Contains(group.Key) && group.Count() == 1)
+            .ToDictionary(group => group.Key, group => group.Single(), StringComparer.Ordinal);
 
         var used = new HashSet<int>();
         var disks = new List<Dictionary<string, object?>>();
@@ -236,13 +236,7 @@ public static class DiskCollector
                 },
             };
 
-            var diskKey = ReliabilityKey(Wmi.Str(row, "DeviceId"));
-            if (diskKey.Length == 0)
-            {
-                diskKey = ReliabilityKey((Wmi.Long(row, "Number") ?? 0).ToString());
-            }
-
-            reliabilityIndex.TryGetValue(diskKey, out var reliabilityRow);
+            reliabilityIndex.TryGetValue(Key(row), out var reliabilityRow);
             ApplyReliabilityCounter(item, reliabilityRow);
 
             var reasons = SkipReasons(item);
@@ -395,20 +389,21 @@ public static class DiskCollector
             return;
         }
 
-        if (Wmi.Long(counter, "Wear") is { } wear)
+        long? Counter(string field, long max)
         {
-            disk["wear_out_percentage"] = wear;
+            if (!counter.TryGetValue(field, out var raw) || raw is null or bool) return null;
+            return long.TryParse(Wmi.Str(counter, field), out var value) && value >= 0 && value <= max ? value : null;
         }
-
-        if (Wmi.Long(counter, "Temperature") is { } temperature)
-        {
-            disk["temperature"] = temperature;
-        }
-
+        disk["wear_out_percentage"] = Counter("Wear", 100);
+        disk["temperature"] = Counter("Temperature", 150);
         if (disk.GetValueOrDefault("extended_info") is Dictionary<string, object?> extended)
         {
-            extended["power_on_hours"] = Wmi.Long(counter, "PowerOnHours");
-            extended["start_stop_cycle_count"] = Wmi.Long(counter, "StartStopCycleCount");
+            extended["power_on_hours"] = Counter("PowerOnHours", uint.MaxValue - 1L);
+            extended["start_stop_cycle_count"] = Counter("StartStopCycleCount", uint.MaxValue - 1L);
+            extended["read_errors_total"] = Counter("ReadErrorsTotal", long.MaxValue);
+            extended["read_errors_uncorrected"] = Counter("ReadErrorsUncorrected", long.MaxValue);
+            extended["write_errors_total"] = Counter("WriteErrorsTotal", long.MaxValue);
+            extended["write_errors_uncorrected"] = Counter("WriteErrorsUncorrected", long.MaxValue);
         }
     }
 

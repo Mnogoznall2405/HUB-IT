@@ -48,6 +48,12 @@ function buildComputerFilterParams(options = {}) {
   if (['asc', 'desc'].includes(sortDir)) {
     params.sort_dir = sortDir;
   }
+  if (options.view === 'workspace') {
+    params.view = 'workspace';
+    for (const k of ['quick', 'room', 'version_q', 'desktop_target', 'agent_target', 'desktop_published', 'analytics']) {
+      if (options[k]) params[k] = options[k];
+    }
+  }
   return params;
 }
 
@@ -135,7 +141,11 @@ export const equipmentComputersAPI = {
     const scope = String(options?.scope || 'selected').toLowerCase() === 'all' ? 'all' : 'selected';
     const normalizedMac = encodeURIComponent(String(macAddress || '').trim());
     const response = await apiClient.get(`/inventory/computers/${normalizedMac}`, {
-      params: { scope },
+      params: {
+        scope,
+        ...(options?.refreshProgress ? { refresh_progress: true } : {}),
+        ...(options?.section ? { section: options.section } : {}),
+      },
       signal: options?.signal,
     });
     return response.data;

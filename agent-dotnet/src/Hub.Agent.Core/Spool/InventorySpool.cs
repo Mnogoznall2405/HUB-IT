@@ -45,6 +45,19 @@ public sealed class InventorySpool
             .ToList();
     }
 
+    internal InventoryDelivery Delivery { get; } = new();
+
+    internal (int Depth, long? OldestSeconds) PendingSample(long now)
+    {
+        var paths = PendingPaths();
+        // Both agents encode the creation time in the queue name; retries rewrite the file.
+        if (paths.Count == 0) return (0, null);
+        var name = Path.GetFileName(paths[0]);
+        return (paths.Count, name.Length > 11 && name[10] == '_'
+            && long.TryParse(name.AsSpan(0, 10), NumberStyles.None, CultureInfo.InvariantCulture, out var at)
+            && at > 0 && at <= now ? now - at : null);
+    }
+
     public int PendingDepth() => PendingPaths().Count;
 
     public int DeadDepth()

@@ -15,10 +15,13 @@ public static class MonitorCollector
         "ffffffffff",
     };
 
-    public static List<Dictionary<string, object?>> Collect()
+    public static List<Dictionary<string, object?>> Collect() => Collect(
+        Wmi.Query(Wmi.WmiNamespace, "SELECT InstanceName,ManufacturerName,ProductCodeID,SerialNumberID,UserFriendlyName FROM WmiMonitorID"),
+        ReadEdidForInstance);
+
+    internal static List<Dictionary<string, object?>> Collect(IEnumerable<Dictionary<string, object?>> rows, Func<string, byte[]> readEdid)
     {
         var monitors = new List<Dictionary<string, object?>>();
-        var rows = Wmi.Query(Wmi.WmiNamespace, "SELECT InstanceName,ManufacturerName,ProductCodeID,SerialNumberID FROM WmiMonitorID");
         foreach (var row in rows)
         {
             try
@@ -29,7 +32,7 @@ public static class MonitorCollector
 
                 var serial = string.Empty;
                 var source = "unknown";
-                var edid = ReadEdidForInstance(instanceName);
+                var edid = readEdid(instanceName);
                 if (edid.Length > 0)
                 {
                     var serialFromEdid = ParseEdidSerial(edid);
@@ -56,6 +59,8 @@ public static class MonitorCollector
                     ["product_code"] = productCode,
                     ["serial_number"] = serial,
                     ["serial_source"] = source,
+                    ["model"] = Wmi.Str(row, "UserFriendlyName") is { Length: > 0 } model ? model : null,
+                    ["preferred_resolution"] = PreferredResolution(edid),
                 });
             }
             catch (Exception)
@@ -106,6 +111,19 @@ public static class MonitorCollector
         }
 
         return Array.Empty<byte>();
+    }
+
+    // First detailed timing in a valid EDID 1.3/1.4 base block, not the active desktop mode.
+    private static string? PreferredResolution(byte[] edid)
+    {
+        ReadOnlySpan<byte> header = [0, 255, 255, 255, 255, 255, 255, 0];
+        if (edid.Length < 128 || !edid.AsSpan(0, 8).SequenceEqual(header) || edid[18] != 1 || edid[19] is not (3 or 4)
+            || (edid[24] & 2) == 0 || edid.Take(128).Sum(b => b) % 256 != 0) return null;
+        var timing = edid.AsSpan(54, 18);
+        if ((timing[0] | timing[1]) == 0 || (timing[17] & 0x80) != 0) return null;
+        var width = timing[2] | ((timing[4] & 0xf0) << 4);
+        var height = timing[5] | ((timing[7] & 0xf0) << 4);
+        return width > 0 && height > 0 ? $"{width}x{height}" : null;
     }
 
     public static string ParseEdidSerial(byte[] edid)

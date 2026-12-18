@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using Microsoft.Win32;
 using Hub.Agent.Core.Support;
 
@@ -280,35 +279,6 @@ public static class UsbCollector
         return result;
     }
 
-    private static string HashItems(List<Dictionary<string, object?>> items)
-    {
-        var builder = new System.Text.StringBuilder("[");
-        for (var index = 0; index < items.Count; index++)
-        {
-            if (index > 0)
-            {
-                builder.Append(',');
-            }
-
-            builder.Append('{');
-            var first = true;
-            foreach (var pair in items[index].OrderBy(pair => pair.Key, StringComparer.Ordinal))
-            {
-                if (!first)
-                {
-                    builder.Append(',');
-                }
-
-                first = false;
-                builder.Append(JsonSerializer.Serialize(pair.Key));
-                builder.Append(':');
-                builder.Append(JsonSerializer.Serialize(Convert.ToString(pair.Value, CultureInfo.InvariantCulture)));
-            }
-
-            builder.Append('}');
-        }
-
-        builder.Append(']');
-        return Text.Sha256Hex(builder.ToString());
-    }
+    internal static string HashItems(List<Dictionary<string, object?>> items)
+        => InventorySnapshotHash.Compute(items, static value => Convert.ToString(value, CultureInfo.InvariantCulture));
 }

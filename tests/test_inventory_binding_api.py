@@ -81,6 +81,7 @@ def _card(inv_no, *, mac="", name="", branch_name="Тюмень", branch_no="101
         "branch_name": branch_name,
         "location_name": location,
         "employee_name": "Петров А.А.",
+        "type_name": "Системный блок",
     }
 
 
@@ -368,8 +369,8 @@ def test_normalize_mac_rejects_tunnel_and_placeholder_addresses(raw, expected):
 
 
 def test_match_prefers_primary_mac_then_adapter_then_free_hostname():
-    index1 = binding.build_card_index("DB1", [{"inv_no": "1", "mac_address": "AA-BB-CC-DD-EE-02", "network_name": "PC-X"}])
-    index2 = binding.build_card_index("DB2", [{"inv_no": "2", "mac_address": "AA-BB-CC-DD-EE-01"}])
+    index1 = binding.build_card_index("DB1", [{"inv_no": "1", "mac_address": "AA-BB-CC-DD-EE-02", "network_name": "PC-X", "type_name": "Системный блок"}])
+    index2 = binding.build_card_index("DB2", [{"inv_no": "2", "mac_address": "AA-BB-CC-DD-EE-01", "type_name": "Системный блок"}])
     indexes = [index1, index2]
 
     primary, _ = binding.match_host(indexes, mac="AABBCCDDEE01", adapter_macs=["AABBCCDDEE02"], hostname="PC-X", taken=set())
@@ -382,3 +383,54 @@ def test_match_prefers_primary_mac_then_adapter_then_free_hostname():
         indexes, mac="", adapter_macs=[], hostname="PC-X", taken={("DB1", "1")}
     )
     assert taken_match is None and ambiguous is False
+
+
+@pytest.mark.parametrize("second_db", ["DB1", "DB2"])
+def test_ambiguous_mac_never_falls_back_to_name(env, second_db):
+    _report("PC-Q", MAC_1)
+    env.cards["DB1"].append(_card("700001", mac=MAC_1, name="PC-Q"))
+    env.cards[second_db].append(_card("700002", mac=MAC_1))
+    assert _cycle(env)["mac_conflicts"] == 1
+    assert env.store.list_bound_context_rows() == []
+
+
+@pytest.mark.parametrize("kind", ["МФУ", "Коммутатор", None])
+def test_non_host_card_cannot_bind_or_replace_existing_host(env, kind):
+    _report("PC-Q", MAC_1)
+    card = _card("700001", mac=MAC_1, name="PC-Q")
+    env.cards["DB1"].append(dict(card, type_name=kind))
+    _cycle(env)
+    assert env.store.list_bound_context_rows() == []
+    env.cards["DB1"] = [card]
+    _cycle(env)
+    before = env.store.list_bound_context_rows()
+    assert len(before) == 1
+    env.cards["DB1"] = [dict(card, type_name=kind, branch_name="Other")]
+    _cycle(env)
+    assert env.store.list_bound_context_rows() == before
+
+
+def test_existing_card_is_not_reassigned_to_another_adapter(env):
+    _report("PC-Q", MAC_1)
+    env.cards["DB1"].append(_card("700001", mac=MAC_1))
+    _cycle(env)
+    _report("PC-P", "AA-BB-CC-DD-EE-02", network={"devices": [{"mac_address": MAC_1, "virtual": False}]})
+    assert _cycle(env)["mac_conflicts"] == 1
+    assert len(env.store.list_bound_context_rows()) == 1
+
+
+def test_partial_db_pull_defers_new_mac_link(env):
+    _report("PC-Q", MAC_1)
+    env.cards["DB1"].append(_card("700001", mac=MAC_1))
+    env.failing.add("DB2")
+    _cycle(env)
+    assert env.store.list_bound_context_rows() == []
+    env.failing.clear()
+    assert _cycle(env)["bound_mac"] == 1
+
+
+def test_tunnel_address_cannot_match_six_byte_prefix(env):
+    _report("PC-Q", MAC_1)
+    env.cards["DB1"].append(_card("700001", mac=MAC_1 + "-EE-00"))
+    _cycle(env)
+    assert env.store.list_bound_context_rows() == []
