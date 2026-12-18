@@ -1794,6 +1794,62 @@ describe('opencode frame bridge mail prompt hold', () => {
   );
 
   it.each([
+    'Привет, отправь письмо пахотину что он молодец',
+  ])('tracks a naturally phrased send request: %s', async (text) => {
+    const lookup = vi.fn().mockResolvedValue([contact]);
+    const { harness, onMailPromptChange } = namedFlow(lookup, text);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lookup).toHaveBeenCalledWith('пахотин');
+    const info = onMailPromptChange.mock.calls[0][0];
+    expect(info).toMatchObject({ contactName: contact.name, recipient: contact.email });
+    expect(harness.controller.decideMailPrompt(info, true)).toBe(true);
+  });
+
+  it('tracks a bare follow-up send command through the recipient question', () => {
+    const onMailPromptChange = vi.fn();
+    const harness = createHarness({
+      isMailDraftEnabled: () => true, isMailSendEnabled: () => true, onMailPromptChange,
+    });
+    startReadyBridge(harness);
+    const flow = questionFlow(harness, { text: 'Да отправляй' });
+    flow.reply({ q0: 'ivanov@example.org' });
+    flow.preview('Кому: ivanov@example.org\nТема: Техника\n\nСписок прилагается.');
+    flow.finish();
+    const info = onMailPromptChange.mock.calls[0][0];
+    expect(info.recipient).toBe('ivanov@example.org');
+    expect(harness.controller.decideMailPrompt(info, true)).toBe(true);
+  });
+
+  it.each([
+    'Да не отправляй ничего',
+    'Привет, подготовь черновик Пахотину',
+    'Скажи привет и отправь письмо Пахотину',
+  ])('does not track a widened negative or non-command phrasing: %s', async (text) => {
+    const lookup = vi.fn().mockResolvedValue([contact]);
+    const { onMailPromptChange } = namedFlow(lookup, text);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(onMailPromptChange).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a notice when the model attempts the preview format but breaks it', async () => {
+    const onMailRequestFailed = vi.fn();
+    const onMailPromptChange = vi.fn();
+    const harness = createHarness({
+      isMailDraftEnabled: () => true, isMailSendEnabled: () => true,
+      onMailPromptChange, onMailRequestFailed,
+      searchMailContacts: vi.fn().mockResolvedValue([contact]),
+    });
+    startReadyBridge(harness);
+    const flow = questionFlow(harness, { text: 'Привет, отправь письмо пахотину что он молодец' }, false, false);
+    flow.preview('Кому: test@example.org Тема: Привет\n\nТы молодец');
+    flow.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onMailPromptChange).not.toHaveBeenCalled();
+    expect(onMailRequestFailed).toHaveBeenCalledWith('preview-invalid', MAIL_SESSION);
+  });
+
+  it.each([
     [[]], [[contact, { ...contact, email: 'other@example.org' }]],
     [[{ ...contact, email: 'other@example.org' }]], [[{ ...contact, name: 'Тест Пахотина' }]],
     [[{ ...contact, source: 'unknown' }]],

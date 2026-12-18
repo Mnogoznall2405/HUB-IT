@@ -1174,7 +1174,7 @@ export const createOpencodeFrameBridgeController = ({
       return true;
     };
     const consume = watchMailQuestion(input, (recipient, preview, issue) => {
-      if (issue === 'content-conflict' && isMailSendEnabled?.() && wantsMailSend(input.text)) {
+      if ((issue === 'content-conflict' || issue === 'preview-invalid') && isMailSendEnabled?.() && wantsMailSend(input.text)) {
         mailQuestion = null;
         onMailRequestFailed?.(issue, input.sessionId);
         return true;
