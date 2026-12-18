@@ -165,3 +165,20 @@ TelegramStickersTab (-31972 main), ChatMessageList (-5990 main) и др. — о�
 а не по размеру. Порядок следующей сессии: (1) useChatThreadController по анатомии
 validateTaskHistory + прогон его 19+ тестов; (2) SyncCallbacks разбор off-by-one;
 (3) sidebar-деривативы; (4) микро-графты пакетом; (5) компонентный слой.
+
+## Status update — merges completed through PR #228 (deployed as assets/index-Dzi3GKZQ.js)
+
+Completed and in production:
+- useChatThreadController + useChatSocketEvents orchestration merge (PR #225) — activeRunRef-based AI ordering, recovery machinery, validateTaskHistory; 42/42 + 27/27 green.
+- useChatConversationSyncCallbacks wholesale adoption + useChatSidebarDerivedState three-way (PRs #226/#227) — seq-aware previews, U2 folder unread logic.
+- useChatComposerSending three-way (PR #228) — ownerRef/userId ownership guards, isTransientChatSendError policy, replacement-socket guard, retry gating on ensureLatestThreadWindow; socketStatus threading via useChatPageComposerStack. 25/25 green.
+- useChatMessageActionsController (PR #228) — unified pendingAiActionIdsRef guard covering confirm AND cancel.
+- Component micro-grafts (PR #228): ChatThread releasePin listener for chat-message-reveal (dispatcher useChatMessageScrollHighlight already converged — pair is live end-to-end), ChatBubble sourceMessageId prop, ChatCommon TaskShareCard sourceMessageId + audio preload optimization, ChatMessageList MessageRow extraction + range-based buildTimelineItems (format only mounted rows).
+
+Test state at #228: pages/chat 522/522 green, components/chat 848/861 — all 13 remaining failures are pre-existing (7 emoji autocomplete, 3 Telegram-style composer, 2 ChatMessageContextMenu moderation, 1 misc) — all reproduce on clean main.
+
+Remaining inventory (measured vs base fbf007217b6c):
+- ChatContextPanel.jsx — BM +1145-972, BW +962-951. The LAST big merge of the campaign. Both sides rewrote heavily; requires careful three-way with per-hunk analysis, fresh session.
+- ChatDialogs.jsx — BW +13-3 small tail; verify whether already absorbed by #222 media-chain copies before re-merging.
+- Closed with zero wt delta: ChatComposer.jsx (BW+0-0), ChatEmojiPanel.jsx (BW+0-0), ChatDialogsPrimitives.jsx (BW+0-0), ChatComposerRichInput.jsx (main-only NEW), TelegramStickersTab (BW+0-0).
+- After ChatContextPanel: final wide verification, then phase 3 is COMPLETE and the wt tree is fully retired.
