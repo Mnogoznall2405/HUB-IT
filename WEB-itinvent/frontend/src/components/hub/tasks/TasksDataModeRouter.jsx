@@ -102,6 +102,8 @@ function TasksDataModeRouter({
 
   taskListSections,
 
+  listScrollRef,
+
   dateSortDirection = 'desc',
 
   onDateSortDirectionChange,
@@ -174,11 +176,17 @@ function TasksDataModeRouter({
 
           taskListSections={taskListSections}
 
+          listScrollRef={listScrollRef}
+
           completedTasksOpen={completedTasksOpen}
 
           onToggleCompletedTasks={onToggleCompletedTasks}
 
           renderTaskCard={renderTaskCard}
+
+          hasMoreTasks={hasMoreTasks}
+
+          onLoadMore={onLoadMoreTasks}
 
         />
 
@@ -201,6 +209,8 @@ function TasksDataModeRouter({
         visibleTaskItems={visibleTaskItems}
 
         taskListSections={taskListSections}
+
+        listScrollRef={listScrollRef}
 
         dateSortDirection={dateSortDirection}
 

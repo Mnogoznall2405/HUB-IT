@@ -21,6 +21,11 @@ export const hubTasksAPI = {
     return response.data;
   },
 
+  createTaskFromMessage: async (payload) => {
+    const response = await apiClient.post('/hub/tasks/from-message', payload);
+    return response.data;
+  },
+
   /**
    * @param {object} payload
    * @param {number[]} [payload.assignee_user_ids]
