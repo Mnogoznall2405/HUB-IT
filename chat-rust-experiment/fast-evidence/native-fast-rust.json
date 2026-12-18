@@ -1,0 +1,34 @@
+{
+ "args": {
+  "suite": "native",
+  "variant": "fast",
+  "profile": "rust",
+  "repeat": 1
+ },
+ "python_files_sha": "05ed85689e417d52a3410a5791595f208039e7cef9d0549807c21be7d6b9be26",
+ "patch_sha": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+ "rust_sha": "620b5f0f53239f32911f559e90e2e74008f9f5beeaef05bb54321ca90f2945e9",
+ "cases": {
+  "store": {
+   "ok": true,
+   "tests": [
+    "test concurrent_delivery_processors_claim_job_exactly_once_without_duplicate_unread ... ok",
+    "test concurrent_same_client_message_id_commits_exactly_one_message_and_outbox ... ok",
+    "test concurrent_senders_receive_unique_monotonic_conversation_sequences ... ok",
+    "test delayed_sender_job_recomputes_unread_and_mention_counters_from_monotonic_cursor ... ok",
+    "test delivery_state_job_applies_sender_seen_recipient_unread_and_is_terminal ... ok",
+    "test delivery_state_sender_cursor_is_monotonic_and_mention_all_updates_recipient_badge ... ok",
+    "test due_delivery_worker_processes_batch_and_recovers_stale_processing_job ... ok",
+    "test fresh_send_commits_message_sequence_and_delivery_outbox_atomically ... ok",
+    "test group_restrictions_posting_policy_and_mention_intent_are_enforced ... ok",
+    "test membership_removal_while_waiting_for_sequence_lock_rolls_back_send ... ok",
+    "test reply_must_reference_same_conversation ... ok",
+    "test retrying_same_client_message_id_returns_original_without_second_write ... ok",
+    "test slow_mode_limits_plain_members_and_managers_bypass ... ok",
+    "test structured_kinds_are_canonicalized_and_invalid_poll_is_rejected ... ok",
+    "test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.46s"
+   ]
+  }
+ },
+ "cluster_stopped": true
+}

@@ -5342,15 +5342,17 @@ def resolve_pc_context_by_mac_or_hostname(
 
 def list_pc_cards_for_binding(db_id: Optional[str] = None) -> List[dict]:
     """
-    Все карточки ПК ITINVENT (ITEMS.CI_TYPE=1) одним запросом для пакетной привязки
-    inventory-хостов. Сопоставление выполняется в памяти (backend/services/inventory_binding.py).
+    Все карточки оборудования ITINVENT (ITEMS.CI_TYPE=1) одним запросом для пакетной привязки
+    inventory-хостов. SQL не отбрасывает сохранённые карточки по типу; фильтр типов
+    для новых связей применяется только в индексе backend/services/inventory_binding.py.
 
-    ORDER BY ID DESC: при совпадении ключа побеждает самая свежая карточка.
+    ORDER BY ID DESC сохраняет порядок выборки; неоднозначные номера пропускаются.
     """
     db = get_db(db_id)
     query = """
         SELECT
             i.ID AS item_id,
+            t.TYPE_NAME AS type_name,
             CAST(i.INV_NO AS VARCHAR(64)) AS inv_no,
             i.MAC_ADDRESS AS mac_address,
             i.NETBIOS_NAME AS network_name,
@@ -5362,6 +5364,7 @@ def list_pc_cards_for_binding(db_id: Optional[str] = None) -> List[dict]:
             l.DESCR AS location_name,
             o.OWNER_DISPLAY_NAME AS employee_name
         FROM ITEMS i
+        LEFT JOIN CI_TYPES t ON t.CI_TYPE = i.CI_TYPE AND t.TYPE_NO = i.TYPE_NO
         LEFT JOIN CI_MODELS m ON i.MODEL_NO = m.MODEL_NO AND i.CI_TYPE = m.CI_TYPE
         LEFT JOIN OWNERS o ON i.EMPL_NO = o.OWNER_NO
         LEFT JOIN BRANCHES b ON i.BRANCH_NO = b.BRANCH_NO

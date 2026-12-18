@@ -2749,12 +2749,13 @@ public sealed class NativeMailViewModelTests
     [Fact]
     public void DateGroupKeysSortChronologicallyAndCoverPeriods()
     {
-        var now = DateTimeOffset.Now;
+        // Фиксированная пятница 20.11.2026 — детерминированные границы недели.
+        var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Local);
         // Числовые префиксы гарантируют порядок групп при строковой сортировке WPF.
-        var today = MailListItemViewModel.ComputeDateGroup(now.ToString("O"));
-        var yesterday = MailListItemViewModel.ComputeDateGroup(now.AddDays(-1).ToString("O"));
-        var thisWeek = MailListItemViewModel.ComputeDateGroup(now.AddDays(-3).ToString("O"));
-        var broken = MailListItemViewModel.ComputeDateGroup("не-дата");
+        var today = MailListItemViewModel.ComputeDateGroup(now.ToString("O"), now);
+        var yesterday = MailListItemViewModel.ComputeDateGroup(now.AddDays(-1).ToString("O"), now);
+        var thisWeek = MailListItemViewModel.ComputeDateGroup(now.AddDays(-3).ToString("O"), now);
+        var broken = MailListItemViewModel.ComputeDateGroup("не-дата", now);
 
         Assert.Matches("^0\\|Сегодня$", today);
         Assert.Matches("^1\\|Вчера$", yesterday);
@@ -2762,6 +2763,39 @@ public sealed class NativeMailViewModelTests
         Assert.Matches("^4\\|Ранее$", broken);
         Assert.True(string.CompareOrdinal(today, yesterday) < 0);
         Assert.True(string.CompareOrdinal(yesterday, thisWeek) < 0);
+    }
+
+    [Fact]
+    public void DateGroupWeekBoundaryFollowsCalendarWeek()
+    {
+        // UI-006: в пятницу 20.11.2026 прошлые сб/вс (14–15.11) — НЕ «на этой
+        // неделе» (календарная неделя началась 16.11), а понедельник — попадает.
+        var friday = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Local);
+
+        Assert.Matches("^2\\|Ранее на этой неделе$",
+            MailListItemViewModel.ComputeDateGroup(
+                new DateTimeOffset(2026, 11, 16, 9, 0, 0, TimeSpan.FromHours(3)).ToString("O"), friday));
+        Assert.Matches("^3\\|Ранее в этом месяце$",
+            MailListItemViewModel.ComputeDateGroup(
+                new DateTimeOffset(2026, 11, 15, 9, 0, 0, TimeSpan.FromHours(3)).ToString("O"), friday));
+        Assert.Matches("^3\\|Ранее в этом месяце$",
+            MailListItemViewModel.ComputeDateGroup(
+                new DateTimeOffset(2026, 11, 14, 9, 0, 0, TimeSpan.FromHours(3)).ToString("O"), friday));
+
+        // В понедельник вчерашнее воскресенье остаётся «Вчера», а прошлая
+        // неделя не просачивается в «на этой неделе».
+        var monday = new DateTime(2026, 11, 23, 12, 0, 0, DateTimeKind.Local);
+        Assert.Matches("^1\\|Вчера$",
+            MailListItemViewModel.ComputeDateGroup(
+                new DateTimeOffset(2026, 11, 22, 9, 0, 0, TimeSpan.FromHours(3)).ToString("O"), monday));
+        Assert.Matches("^3\\|Ранее в этом месяце$",
+            MailListItemViewModel.ComputeDateGroup(
+                new DateTimeOffset(2026, 11, 21, 9, 0, 0, TimeSpan.FromHours(3)).ToString("O"), monday));
+
+        // Переход месяца: прошлый месяц — «Ранее», потери/дубли писем нет.
+        Assert.Matches("^4\\|Ранее$",
+            MailListItemViewModel.ComputeDateGroup(
+                new DateTimeOffset(2026, 10, 31, 9, 0, 0, TimeSpan.FromHours(3)).ToString("O"), monday));
     }
 
     // ---- AI: пересказ и быстрые ответы ----

@@ -21,6 +21,7 @@ import {
   Tabs,
   TextField,
   Typography,
+  useMediaQuery,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
@@ -71,6 +72,7 @@ import TaskSubtasksSection, { TaskParentLink } from '../TaskSubtasksSection';
 export function TaskMobileDetailScreen({
   task,
   attachments = [],
+  discussionFiles = null,
   canUploadFiles = false,
   uploadingAttachment = false,
   onUploadAttachment,
@@ -88,6 +90,7 @@ export function TaskMobileDetailScreen({
   onCreateSubtask,
 }) {
   const isDark = theme.palette.mode === 'dark';
+  const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)', { defaultMatches: false });
   const description = String(task?.description || '').trim();
   const normalizedAttachments = Array.isArray(attachments) ? attachments : [];
   const report = task?.latest_report?.file_name
@@ -112,7 +115,7 @@ export function TaskMobileDetailScreen({
     ...(report ? [report] : []),
   ];
   const checklist = getChecklistStats(task);
-  const shouldShowFilesCard = fileItems.length > 0;
+  const shouldShowFilesCard = fileItems.length > 0 || Boolean(discussionFiles) || canUploadFiles;
   const shouldShowChecklistCard = checklist.total > 0;
   const likeCount = getTaskLikeCount(task);
   const viewCount = getTaskViewCount(task);
@@ -218,16 +221,16 @@ export function TaskMobileDetailScreen({
         <TaskMobileRailButton
           testId="task-mobile-files-chip"
           icon={<AttachFileIcon sx={{ fontSize: 22 }} />}
-          disabled={fileItems.length === 0}
+          disabled={!shouldShowFilesCard}
           onClick={() => {
             if (typeof document !== 'undefined') {
-              document.querySelector('[data-testid="task-mobile-files"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              document.querySelector('[data-testid="task-mobile-files"]')?.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'start' });
             }
           }}
           ui={ui}
           theme={theme}
         >
-          {`Файлы: ${fileItems.length}`}
+          {discussionFiles ? 'Файлы' : `Файлы: ${fileItems.length}`}
         </TaskMobileRailButton>
         <TaskMobileRailButton
           testId="task-mobile-checklist-chip"
@@ -259,11 +262,12 @@ export function TaskMobileDetailScreen({
       ) : null}
 
       {shouldShowFilesCard ? (
-        <Box data-testid="task-mobile-files" sx={{ ...cardSx, p: 2 }}>
+        <Box data-testid="task-mobile-files" sx={{ ...cardSx, minWidth: 0, p: 2 }}>
           <Typography sx={{ color: muted, fontSize: '0.82rem', fontWeight: 800, mb: 1 }}>
-            {`Файлы: ${fileItems.length}`}
+            {discussionFiles ? `В задаче (${fileItems.length})` : `Файлы: ${fileItems.length}`}
           </Typography>
-          <Stack direction="row" spacing={1.15} sx={{ overflowX: 'auto', pb: 0.6, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
+          {fileItems.length > 0 ? (
+            <Stack direction="row" spacing={1.15} sx={{ overflowX: 'auto', pb: 0.6, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
             {fileItems.map((file) => (
               <Box
                 key={file.id}
@@ -307,7 +311,8 @@ export function TaskMobileDetailScreen({
                 </Typography>
               </Box>
             ))}
-          </Stack>
+            </Stack>
+          ) : null}
           {canUploadFiles ? (
             <Button
               component="label"
@@ -315,7 +320,7 @@ export function TaskMobileDetailScreen({
               disabled={uploadingAttachment}
               sx={{
                 mt: 1.2,
-                minHeight: 44,
+                minHeight: '44px !important',
                 px: 0,
                 color: muted,
                 textTransform: 'none',
@@ -328,6 +333,7 @@ export function TaskMobileDetailScreen({
               <input type="file" hidden onChange={handleUploadChange} />
             </Button>
           ) : null}
+          {discussionFiles}
         </Box>
       ) : null}
 

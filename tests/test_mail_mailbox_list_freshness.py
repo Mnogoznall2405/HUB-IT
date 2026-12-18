@@ -50,6 +50,8 @@ def test_stale_snapshot_without_the_new_mailbox_is_served_with_the_live_mailbox_
         lambda **kw: {
             "state": "stale", "source": "app_snapshot", "as_of": "2026-10-20T05:11:00+00:00", "last_error": "",
             "payload": {
+                "selected_mailbox": {"id": "a", "mail_is_configured": True, "mail_requires_password": False},
+                "mailboxInfo": {"id": "a", "mail_is_configured": True, "mail_requires_password": False},
                 "mailboxes": [{"id": "a", "mailbox_email": "main@example.test", "unread_count": 7,
                                "unread_count_state": "fresh", "is_selected": True}],
                 "messages": {"items": [{"id": "old-msg"}]},
@@ -67,6 +69,8 @@ def test_stale_snapshot_without_the_new_mailbox_is_served_with_the_live_mailbox_
     assert list(by_id) == ["a", "b"]  # HUB-IT is there although the snapshot predates it
     assert by_id["b"]["label"] == "HUB-IT"
     assert by_id["a"]["unread_count"] == 7 and by_id["a"]["is_selected"] is True  # counters survive
+    assert payload["selected_mailbox"]["mail_requires_password"] is True
+    assert payload["mailboxInfo"]["mail_is_configured"] is False
     assert payload["messages"]["items"] == [{"id": "old-msg"}]  # the rest of the snapshot is untouched
 
 

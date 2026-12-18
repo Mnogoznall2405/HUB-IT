@@ -4718,7 +4718,8 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
         string body,
         string? clientMessageId,
         string? replyToMessageId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? kind = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(conversationId);
         ArgumentException.ThrowIfNullOrWhiteSpace(body);
@@ -4734,6 +4735,9 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
                     body_format = "plain",
                     client_message_id = clientMessageId,
                     reply_to_message_id = replyToMessageId,
+                    // structured-сообщения (poll/location/contact) — kind в теле,
+                    // как у web sendMessage; схема не принимает null → явный "text".
+                    kind = string.IsNullOrEmpty(kind) ? "text" : kind,
                 });
                 return request;
             },
@@ -4855,10 +4859,18 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
         return await ReadJsonAsync<HubChatConversation>(response, cancellationToken);
     }
 
+    public Task<HubChatMessageSearchResult> SearchChatMessagesAsync(
+        string conversationId,
+        string query,
+        int limit,
+        CancellationToken cancellationToken) =>
+        SearchChatMessagesAsync(conversationId, query, limit, null, cancellationToken);
+
     public async Task<HubChatMessageSearchResult> SearchChatMessagesAsync(
         string conversationId,
         string query,
         int limit,
+        HubChatSearchFilters? filters,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(conversationId);
@@ -4866,6 +4878,26 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
         var relative = "chat/conversations/" + Uri.EscapeDataString(conversationId)
             + "/messages/search?limit=" + limit.ToString(CultureInfo.InvariantCulture)
             + "&q=" + Uri.EscapeDataString(query ?? string.Empty);
+        if (filters?.SenderUserId is int senderId && senderId > 0)
+        {
+            relative += "&sender_user_id=" + senderId.ToString(CultureInfo.InvariantCulture);
+        }
+        if (!string.IsNullOrWhiteSpace(filters?.CreatedFrom))
+        {
+            relative += "&created_from=" + Uri.EscapeDataString(filters.CreatedFrom);
+        }
+        if (!string.IsNullOrWhiteSpace(filters?.CreatedTo))
+        {
+            relative += "&created_to=" + Uri.EscapeDataString(filters.CreatedTo);
+        }
+        if (!string.IsNullOrWhiteSpace(filters?.Kind))
+        {
+            relative += "&kind=" + Uri.EscapeDataString(filters.Kind);
+        }
+        if (!string.IsNullOrWhiteSpace(filters?.BeforeMessageId))
+        {
+            relative += "&before_message_id=" + Uri.EscapeDataString(filters.BeforeMessageId);
+        }
         using var response = await SendAuthenticatedAsync(
             token => CreateRequest(HttpMethod.Get, relative, token, deviceId),
             cancellationToken);
@@ -5166,6 +5198,20 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
             token => CreateRequest(HttpMethod.Get, relative, token, deviceId),
             cancellationToken);
         return await ReadJsonAsync<HubChatConversationAttachmentPage>(response, cancellationToken);
+    }
+
+    public async Task<HubChatAssetsSummary> GetChatConversationAssetsSummaryAsync(
+        string conversationId,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(conversationId);
+        var deviceId = await GetDeviceIdAsync(cancellationToken);
+        var relative = "chat/conversations/" + Uri.EscapeDataString(conversationId)
+            + "/assets-summary";
+        using var response = await SendAuthenticatedAsync(
+            token => CreateRequest(HttpMethod.Get, relative, token, deviceId),
+            cancellationToken);
+        return await ReadJsonAsync<HubChatAssetsSummary>(response, cancellationToken);
     }
 
     public async Task<HubChatExportResult> ExportChatConversationAsync(
@@ -5529,6 +5575,19 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
             token => CreateRequest(HttpMethod.Get, relative, token, deviceId),
             cancellationToken);
         return await ReadJsonAsync<HubChatMessageReportList>(response, cancellationToken);
+    }
+
+    public async Task<HubChatGroupActivityList> GetChatGroupActivityAsync(
+        string conversationId,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(conversationId);
+        var deviceId = await GetDeviceIdAsync(cancellationToken);
+        var relative = "chat/conversations/" + Uri.EscapeDataString(conversationId) + "/activity";
+        using var response = await SendAuthenticatedAsync(
+            token => CreateRequest(HttpMethod.Get, relative, token, deviceId),
+            cancellationToken);
+        return await ReadJsonAsync<HubChatGroupActivityList>(response, cancellationToken);
     }
 
     public async Task<HubChatMessageReportResolution> ResolveChatMessageReportAsync(

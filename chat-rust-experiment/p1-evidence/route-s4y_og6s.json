@@ -1,0 +1,99 @@
+{
+ "mode": "browser",
+ "patches": {},
+ "binary": null,
+ "harness": "f6addc48b2a7feccedb98be0ca0de8a5c22fd086fa7e866eb96b43c255ce5b3e",
+ "launcher": "1ca54980cf3b26721e7eefe54ddacf873c35c186b4f84ca24025f74209bdf0f5",
+ "cases": {
+  "chromium": {
+   "ok": true,
+   "ui": {
+    "visible": 6,
+    "caught_up": true,
+    "live_after_reconnect": true,
+    "reloaded": true,
+    "collision_verified": true,
+    "gap_recovered": true,
+    "search": {
+     "started": 3,
+     "aborted": 0
+    },
+    "frame_sample_ms": {
+     "click_to_frame": 32.799999713897705,
+     "event_to_frame": 21.200000286102295
+    },
+    "badge": [
+     1,
+     0
+    ],
+    "read_receipt": true,
+    "offline_resend": true,
+    "http_fallback": true,
+    "same_key": true,
+    "opens": 4,
+    "chromium": "153.0.8010.12",
+    "diagnostics": []
+   },
+   "states": [
+    [
+     930000,
+     6,
+     0,
+     0
+    ],
+    [
+     930001,
+     6,
+     0,
+     0
+    ],
+    [
+     930002,
+     0,
+     6,
+     0
+    ],
+    [
+     930003,
+     0,
+     6,
+     0
+    ]
+   ],
+   "writer_refs": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "push": {
+    "rows": 18,
+    "sha256": "1b71e5724a553597bd515f29f2e18f4a8248851e357ec15f0145782b049d1f5e"
+   },
+   "script": "ce321ac09b4e74200569f7eef082f17e1b8076b34acd84cc14183bba30497af8",
+   "index": "7e948391fdad243d63a65971c9c86dfb114230bd577de33c771bde46836acb62",
+   "ui_build": "build-p1",
+   "chat_chunks": {
+    "ChatPageContent-BCpA-1Um.js": "7fa42caf78f6b06115f17a6ec4ecb166dbdf3fb6e1ff1053a16f5c4305b8db9f"
+   }
+  }
+ },
+ "ok": true,
+ "drivers": {
+  "acceptance.py": "0b96b255e47cbe0d6f7e168c91f180844b1e31e0021b6d7afd6f144f03e1eee1",
+  "badge_matrix.py": "07b1f2af596bf774383d3068554e03143cf4134ecb3a6bcb2b3c351364d2f4f2",
+  "group_ab.py": "90d60baa7b42c47a99f04a0ac436b97178125a06651a56452160a19efc9cc952",
+  "fast_matrix.py": "875d3663b51216677035d647673244738863b85ec1296eee8c83f6d56230b69a",
+  "group_scale.py": "94719585b74e16988dcf11ccd7b106f0d7f283047924bb08a0f9fac7fcccdd68",
+  "group_push_ab.py": "e2ce8dad44fbe5c722b6c571d0f4105d9770bf774ea593ebbc1b28f6d2a35d9c"
+ },
+ "python_sources": {
+  "chat_serialization.py": "f1db8a6951fe1747f2a7c445dac131d4f60faae79dada13a86a6f8f390aa7afc",
+  "chat_conversation_read_store.py": "93e41d5a675a47adc087619dc9f3625a67688b1499dd3b6251d1b6be5ea12afb",
+  "service.py": "82c95692cb1ba2459c03ec6a35c2f36e5b964ec3f0d3321e2a53c02c410460bc",
+  "chat_delivery_state.py": "fd17068f7d53a67f5e36d2c7dcb74c24425e49c0370c18af3caa1ede0f0ebbd0"
+ },
+ "cluster_stopped": true
+}

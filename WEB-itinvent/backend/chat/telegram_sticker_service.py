@@ -22,6 +22,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 
 from backend.chat.db import chat_read_session, chat_write_session
+from backend.chat.media_storage import copy_media, media_root, smb_enabled
 from backend.chat.models import ChatSticker, ChatStickerPack, ChatUserStickerPack
 from backend.services.hub_service import hub_service
 
@@ -108,11 +109,27 @@ class TelegramStickerService:
         storage_root: Path | None = None,
         token_getter: Callable[[], str] | None = None,
     ) -> None:
-        self._storage_root = Path(storage_root or (Path(hub_service.data_dir) / "chat_sticker_packs"))
-        self._storage_root.mkdir(parents=True, exist_ok=True)
+        self._storage_root_override = Path(storage_root) if storage_root is not None else None
+        self._storage_data_dir = Path(hub_service.data_dir)
+        if self._storage_root_override is not None:
+            self._storage_root_override.mkdir(parents=True, exist_ok=True)
+        elif not smb_enabled():
+            media_root(self._storage_data_dir, "stickers").mkdir(parents=True, exist_ok=True)
         self._token_getter = token_getter or (lambda: str(os.getenv("TELEGRAM_BOT_TOKEN", "") or "").strip())
         self._import_locks: dict[str, asyncio.Lock] = {}
         self._telegram_fallback_until = 0.0
+
+    @property
+    def _storage_root(self) -> Path:
+        if self._storage_root_override is not None:
+            return Path(self._storage_root_override)
+        return media_root(self._storage_data_dir, "stickers")
+
+    @_storage_root.setter
+    def _storage_root(self, value: str | Path | None) -> None:
+        self._storage_root_override = Path(value) if value is not None else None
+        if self._storage_root_override is not None:
+            self._storage_root_override.mkdir(parents=True, exist_ok=True)
 
     def _token(self) -> str:
         token = str(self._token_getter() or "").strip()
@@ -394,11 +411,16 @@ class TelegramStickerService:
             return False
         pack_dir = self._storage_root / str(pack_id)
         try:
-            return all(
-                (pack_dir / Path(storage_name).name).is_file()
-                and (pack_dir / Path(storage_name).name).stat().st_size > 0
-                for storage_name in storage_names
-            )
+            pending = {Path(storage_name).name for storage_name in storage_names}
+            if not pending:
+                return False
+            with os.scandir(pack_dir) as entries:
+                for entry in entries:
+                    if entry.name in pending and entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_size > 0:
+                        pending.remove(entry.name)
+                        if not pending:
+                            return True
+            return False
         except OSError:
             return False
 
@@ -973,7 +995,7 @@ class TelegramStickerService:
             target_path.relative_to(chat_service._attachments_root.resolve())
         except ValueError as exc:
             raise ValueError("Некорректный путь вложения") from exc
-        shutil.copy2(source_path, target_path)
+        copy_media(source_path, target_path)
         prepared = [{
             "attachment_id": attachment_id,
             "storage_name": storage_name,

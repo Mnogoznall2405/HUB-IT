@@ -60,6 +60,8 @@ PUBLIC_ROUTES = {
     # key-gated machine endpoints (API key checked inside the handler)
     "POST /api/v1/inventory",
     "POST /api/v1/debug/client-log",
+    # bearer-gated machine ingest (token verified before body is read, size-capped)
+    "POST /api/v1/onlyoffice-monitor/ingest",
     # loopback-only (the test client is a loopback caller)
     "GET /api/v1/system/request-metrics/local",
     "POST /api/v1/system/request-metrics/local/reset",

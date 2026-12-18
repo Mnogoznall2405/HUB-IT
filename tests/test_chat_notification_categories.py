@@ -8,7 +8,7 @@ import backend.chat.chat_notification_orchestrator as orchestrator_module
 
 
 class _ScalarResult:
-    def scalars(self):
+    def all(self):
         return []
 
 

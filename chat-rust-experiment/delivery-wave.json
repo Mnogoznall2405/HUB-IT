@@ -1,0 +1,1250 @@
+{
+  "drivers": {
+    "wave_profile.py": "c3d308de2ae602175157899d37fb34daa87b8486a0766c8f0672a1f305700d91",
+    "wave_trace.py": "55a5e4422fa8fde29c0567bd42f188b270c48f1d67b3c03f2980cd7460ff434e",
+    "wave_gc.py": "5c65f42cc67dfd495d8669ed684c425384cab09f19c4896c4d79852c8111a6dd",
+    "main_live.py": "6824f0288874a3e72474ada84ebab591a0bb2a5e604725f4343e9ed519da207e",
+    "lab_python.py": "1ae0b54dc2f37bd04a3b95e86c9a1b115f812d14d39847495e77d376789c4244",
+    "badge_matrix.py": "1d42cdf02e1e172cdbe3c940fd24720473f529e002908dbc9c3836c032579e00"
+  },
+  "captures_sha256": [
+    "3e37bc179d04601ca9d4e05536619540d32f01914b145b541a69ebd913707318",
+    "02b71a185949d3e8e37fa3652803daa97effb1fc52c9a7e680d90a9a0d26b4f1"
+  ],
+  "per_run": [
+    {
+      "arm": "A",
+      "percentiles": {
+        "ack": {
+          "p50": 106.74,
+          "p95": 327.21,
+          "p99": 494.47
+        },
+        "text": {
+          "p50": 187.66,
+          "p95": 535.94,
+          "p99": 603.89
+        },
+        "badge": {
+          "p50": 727.46,
+          "p95": 1358.06,
+          "p99": 1466.45
+        }
+      }
+    },
+    {
+      "arm": "B",
+      "percentiles": {
+        "ack": {
+          "p50": 94.09,
+          "p95": 319.49,
+          "p99": 413.31
+        },
+        "text": {
+          "p50": 162.34,
+          "p95": 450.95,
+          "p99": 576.48
+        },
+        "badge": {
+          "p50": 526.06,
+          "p95": 751.42,
+          "p99": 1175.9
+        }
+      }
+    },
+    {
+      "arm": "B",
+      "percentiles": {
+        "ack": {
+          "p50": 99.06,
+          "p95": 254.99,
+          "p99": 453.26
+        },
+        "text": {
+          "p50": 160.42,
+          "p95": 404.51,
+          "p99": 516.99
+        },
+        "badge": {
+          "p50": 502.82,
+          "p95": 723.82,
+          "p99": 757.06
+        }
+      }
+    },
+    {
+      "arm": "A",
+      "percentiles": {
+        "ack": {
+          "p50": 97.9,
+          "p95": 406.12,
+          "p99": 568.52
+        },
+        "text": {
+          "p50": 165.57,
+          "p95": 514.37,
+          "p99": 651.5
+        },
+        "badge": {
+          "p50": 728.25,
+          "p95": 1253.77,
+          "p99": 1380.58
+        }
+      }
+    },
+    {
+      "arm": "B",
+      "percentiles": {
+        "ack": {
+          "p50": 100.48,
+          "p95": 316.7,
+          "p99": 415.59
+        },
+        "text": {
+          "p50": 166.87,
+          "p95": 425.21,
+          "p99": 498.7
+        },
+        "badge": {
+          "p50": 515.48,
+          "p95": 718.13,
+          "p99": 774.46
+        }
+      }
+    },
+    {
+      "arm": "A",
+      "percentiles": {
+        "ack": {
+          "p50": 98.27,
+          "p95": 395.52,
+          "p99": 460.66
+        },
+        "text": {
+          "p50": 172.53,
+          "p95": 527.24,
+          "p99": 624.34
+        },
+        "badge": {
+          "p50": 734.82,
+          "p95": 1422.81,
+          "p99": 1471.72
+        }
+      }
+    },
+    {
+      "arm": "A",
+      "percentiles": {
+        "ack": {
+          "p50": 99.19,
+          "p95": 417.36,
+          "p99": 503.99
+        },
+        "text": {
+          "p50": 171.18,
+          "p95": 537.62,
+          "p99": 611.38
+        },
+        "badge": {
+          "p50": 723.39,
+          "p95": 1278.71,
+          "p99": 1323.83
+        }
+      }
+    },
+    {
+      "arm": "B",
+      "percentiles": {
+        "ack": {
+          "p50": 95.06,
+          "p95": 313.39,
+          "p99": 384.75
+        },
+        "text": {
+          "p50": 157.01,
+          "p95": 443.25,
+          "p99": 492.14
+        },
+        "badge": {
+          "p50": 487.4,
+          "p95": 684.25,
+          "p99": 731.1
+        }
+      }
+    }
+  ],
+  "A": {
+    "sources": {
+      "notification_dispatcher.py": "27408a7f6c94b41f996163b62fe7b304cce25aa51b1dadfea2f744c362cd3eac",
+      "postgres_realtime.py": "03eaafe81351b8e2573916a2e0b68bcc78ff63b572fd2151757b54f1eb5984ac",
+      "realtime_side_effects.py": "d2deb5128af48c3a0a0a22eaf31bfbd8bb4ad26c4e4bda2059bf5c6215fb5446",
+      "event_outbox_service.py": "d4f9a028092c10d91e5777e3f20a3962100e9a390f802d9d96f4447d379a5249",
+      "chat_notification_orchestrator.py": "c35f83727a20145719129253727f6c98ea8bb7470206e7ebe70caed3b12c7d2f"
+    },
+    "threshold": [
+      700,
+      10,
+      10
+    ],
+    "forward": {
+      "messages": 512,
+      "deliveries": 102400,
+      "snapshots": 230,
+      "push_jobs": 105560,
+      "max_schedule_lag": 16.88,
+      "sql_calls": 56691,
+      "sql_exec_ms": 9329.44,
+      "wal_bytes": 176235952,
+      "state": {
+        "p50": 58.49,
+        "p95": 273.57,
+        "p99": 357.96
+      },
+      "state_sql": {
+        "p50": 35.56,
+        "p95": 201.72,
+        "p99": 271.5
+      },
+      "push": {
+        "p50": 85.16,
+        "p95": 317.83,
+        "p99": 397.73
+      },
+      "push_sql": {
+        "p50": 36.72,
+        "p95": 244.22,
+        "p99": 294.8
+      },
+      "counts": {
+        "p50": 17.5,
+        "p95": 74.45,
+        "p99": 257.29
+      },
+      "counts_sql": {
+        "p50": 7.96,
+        "p95": 46.58,
+        "p99": 223.45
+      },
+      "views": {
+        "p50": 68.51,
+        "p95": 350.29,
+        "p99": 360.62
+      },
+      "views_sql": {
+        "p50": 14.81,
+        "p95": 230.72,
+        "p99": 281.94
+      },
+      "wait_previous": {
+        "p50": 187.9,
+        "p95": 487.38,
+        "p99": 583.85
+      },
+      "wait_previous_over_200": 109,
+      "transport": {
+        "p50": 174.36,
+        "p95": 446.95,
+        "p99": 662.57
+      },
+      "writer": {
+        "full_count": 72,
+        "full_ms": {
+          "p50": 195.82,
+          "p95": 227.66,
+          "p99": 280.73
+        },
+        "full_total_ms": 14469.24,
+        "cpu_ms": [
+          53953.1,
+          54640.6
+        ],
+        "rss_bytes": [
+          233697280,
+          234848256
+        ],
+        "queue_wait_ms_p95": [
+          17.7,
+          10.2
+        ],
+        "event_loop_lag_ms_p95": [
+          140.0,
+          94.0
+        ],
+        "event_loop_lag_ms_max": [
+          172.0,
+          157.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          69.7,
+          47.0
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          11.4,
+          18.5
+        ]
+      },
+      "wait_over_200_with_full": 38,
+      "ack_ms": {
+        "p50": 101.86,
+        "p95": 388.6,
+        "p99": 494.47,
+        "over_limit": 22,
+        "with_full": 39,
+        "over_limit_with_full": 21
+      },
+      "last_ms": {
+        "p50": 175.26,
+        "p95": 527.62,
+        "p99": 603.89,
+        "over_limit": 34,
+        "with_full": 71,
+        "over_limit_with_full": 33
+      },
+      "badge_ms": {
+        "p50": 728.25,
+        "p95": 1332.83,
+        "p99": 1397.03,
+        "over_limit": 326,
+        "with_full": 288,
+        "over_limit_with_full": 287
+      },
+      "reader": {
+        "full_count": 0,
+        "full_ms": {},
+        "full_total_ms": 0,
+        "cpu_ms": [
+          27328.1,
+          27890.6
+        ],
+        "rss_bytes": [
+          208490496,
+          208695296
+        ],
+        "queue_wait_ms_p95": [
+          18.1,
+          11.5
+        ],
+        "event_loop_lag_ms_p95": [
+          15.0,
+          15.0
+        ],
+        "event_loop_lag_ms_max": [
+          15.0,
+          15.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          0.0,
+          0.0
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          46.4,
+          51.8
+        ]
+      },
+      "client": {
+        "full_count": 2,
+        "full_ms": {
+          "p50": 40.62,
+          "p95": 52.08,
+          "p99": 52.08
+        },
+        "full_total_ms": 92.69
+      }
+    },
+    "reverse": {
+      "messages": 512,
+      "deliveries": 102400,
+      "snapshots": 229,
+      "push_jobs": 105560,
+      "max_schedule_lag": 16.78,
+      "sql_calls": 56519,
+      "sql_exec_ms": 14151.09,
+      "wal_bytes": 172538400,
+      "state": {
+        "p50": 57.44,
+        "p95": 257.13,
+        "p99": 351.36
+      },
+      "state_sql": {
+        "p50": 34.92,
+        "p95": 131.16,
+        "p99": 268.27
+      },
+      "push": {
+        "p50": 98.95,
+        "p95": 330.68,
+        "p99": 405.38
+      },
+      "push_sql": {
+        "p50": 54.9,
+        "p95": 267.96,
+        "p99": 284.02
+      },
+      "counts": {
+        "p50": 14.84,
+        "p95": 205.02,
+        "p99": 262.21
+      },
+      "counts_sql": {
+        "p50": 7.49,
+        "p95": 39.73,
+        "p99": 230.81
+      },
+      "views": {
+        "p50": 67.59,
+        "p95": 347.85,
+        "p99": 367.76
+      },
+      "views_sql": {
+        "p50": 16.65,
+        "p95": 249.65,
+        "p99": 286.63
+      },
+      "wait_previous": {
+        "p50": 199.29,
+        "p95": 519.47,
+        "p99": 664.93
+      },
+      "wait_previous_over_200": 113,
+      "transport": {
+        "p50": 180.79,
+        "p95": 462.63,
+        "p99": 652.46
+      },
+      "writer": {
+        "full_count": 70,
+        "full_ms": {
+          "p50": 199.07,
+          "p95": 226.54,
+          "p99": 240.91
+        },
+        "full_total_ms": 14015.69,
+        "cpu_ms": [
+          53734.4,
+          54750.0
+        ],
+        "rss_bytes": [
+          232046592,
+          232378368
+        ],
+        "queue_wait_ms_p95": [
+          15.5,
+          11.7
+        ],
+        "event_loop_lag_ms_p95": [
+          109.0,
+          109.0
+        ],
+        "event_loop_lag_ms_max": [
+          172.0,
+          203.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          63.0,
+          63.0
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          22.4,
+          17.4
+        ]
+      },
+      "wait_over_200_with_full": 41,
+      "ack_ms": {
+        "p50": 99.19,
+        "p95": 400.33,
+        "p99": 480.89,
+        "over_limit": 26,
+        "with_full": 38,
+        "over_limit_with_full": 25
+      },
+      "last_ms": {
+        "p50": 172.53,
+        "p95": 528.04,
+        "p99": 616.58,
+        "over_limit": 36,
+        "with_full": 69,
+        "over_limit_with_full": 36
+      },
+      "badge_ms": {
+        "p50": 729.28,
+        "p95": 1297.51,
+        "p99": 1450.28,
+        "over_limit": 347,
+        "with_full": 281,
+        "over_limit_with_full": 280
+      },
+      "reader": {
+        "full_count": 0,
+        "full_ms": {},
+        "full_total_ms": 0,
+        "cpu_ms": [
+          27140.6,
+          28968.8
+        ],
+        "rss_bytes": [
+          207310848,
+          207417344
+        ],
+        "queue_wait_ms_p95": [
+          23.7,
+          18.3
+        ],
+        "event_loop_lag_ms_p95": [
+          15.0,
+          15.0
+        ],
+        "event_loop_lag_ms_max": [
+          31.0,
+          16.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          0.0,
+          0.0
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          74.3,
+          49.1
+        ]
+      },
+      "client": {
+        "full_count": 3,
+        "full_ms": {
+          "p50": 48.56,
+          "p95": 52.1,
+          "p99": 52.1
+        },
+        "full_total_ms": 147.93
+      }
+    },
+    "combined": {
+      "messages": 1024,
+      "deliveries": 204800,
+      "snapshots": 459,
+      "push_jobs": 211120,
+      "max_schedule_lag": 16.88,
+      "sql_calls": 113210,
+      "sql_exec_ms": 23480.53,
+      "wal_bytes": 348774352,
+      "state": {
+        "p50": 57.81,
+        "p95": 257.13,
+        "p99": 357.01
+      },
+      "state_sql": {
+        "p50": 35.52,
+        "p95": 186.83,
+        "p99": 269.43
+      },
+      "push": {
+        "p50": 93.76,
+        "p95": 322.52,
+        "p99": 399.53
+      },
+      "push_sql": {
+        "p50": 47.09,
+        "p95": 255.15,
+        "p99": 293.75
+      },
+      "counts": {
+        "p50": 15.74,
+        "p95": 88.59,
+        "p99": 262.21
+      },
+      "counts_sql": {
+        "p50": 7.7,
+        "p95": 43.91,
+        "p99": 229.41
+      },
+      "views": {
+        "p50": 68.51,
+        "p95": 348.95,
+        "p99": 367.76
+      },
+      "views_sql": {
+        "p50": 16.65,
+        "p95": 249.61,
+        "p99": 286.21
+      },
+      "wait_previous": {
+        "p50": 195.01,
+        "p95": 503.16,
+        "p99": 664.93
+      },
+      "wait_previous_over_200": 222,
+      "transport": {
+        "p50": 176.3,
+        "p95": 461.26,
+        "p99": 662.57
+      },
+      "writer": {
+        "full_count": 142,
+        "full_ms": {
+          "p50": 197.24,
+          "p95": 226.54,
+          "p99": 271.93
+        },
+        "full_total_ms": 28484.93,
+        "cpu_ms": [
+          53953.1,
+          54640.6,
+          53734.4,
+          54750.0
+        ],
+        "rss_bytes": [
+          233697280,
+          234848256,
+          232046592,
+          232378368
+        ],
+        "queue_wait_ms_p95": [
+          17.7,
+          10.2,
+          15.5,
+          11.7
+        ],
+        "event_loop_lag_ms_p95": [
+          140.0,
+          94.0,
+          109.0,
+          109.0
+        ],
+        "event_loop_lag_ms_max": [
+          172.0,
+          157.0,
+          172.0,
+          203.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          69.7,
+          47.0,
+          63.0,
+          63.0
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          11.4,
+          18.5,
+          22.4,
+          17.4
+        ]
+      },
+      "wait_over_200_with_full": 79,
+      "ack_ms": {
+        "p50": 100.27,
+        "p95": 397.68,
+        "p99": 485.96,
+        "over_limit": 48,
+        "with_full": 77,
+        "over_limit_with_full": 46
+      },
+      "last_ms": {
+        "p50": 175.26,
+        "p95": 527.62,
+        "p99": 616.58,
+        "over_limit": 70,
+        "with_full": 140,
+        "over_limit_with_full": 69
+      },
+      "badge_ms": {
+        "p50": 729.28,
+        "p95": 1304.8,
+        "p99": 1450.27,
+        "over_limit": 673,
+        "with_full": 569,
+        "over_limit_with_full": 567
+      },
+      "reader": {
+        "full_count": 0,
+        "full_ms": {},
+        "full_total_ms": 0,
+        "cpu_ms": [
+          27328.1,
+          27890.6,
+          27140.6,
+          28968.8
+        ],
+        "rss_bytes": [
+          208490496,
+          208695296,
+          207310848,
+          207417344
+        ],
+        "queue_wait_ms_p95": [
+          18.1,
+          11.5,
+          23.7,
+          18.3
+        ],
+        "event_loop_lag_ms_p95": [
+          15.0,
+          15.0,
+          15.0,
+          15.0
+        ],
+        "event_loop_lag_ms_max": [
+          15.0,
+          15.0,
+          31.0,
+          16.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          46.4,
+          51.8,
+          74.3,
+          49.1
+        ]
+      },
+      "client": {
+        "full_count": 5,
+        "full_ms": {
+          "p50": 48.56,
+          "p95": 52.1,
+          "p99": 52.1
+        },
+        "full_total_ms": 240.62
+      }
+    }
+  },
+  "B": {
+    "sources": {
+      "notification_dispatcher.py": "80d71762152a11974de2f9e0cd36154878bb7c4d61c13680c312e8ebdd579177",
+      "postgres_realtime.py": "03eaafe81351b8e2573916a2e0b68bcc78ff63b572fd2151757b54f1eb5984ac",
+      "realtime_side_effects.py": "d2deb5128af48c3a0a0a22eaf31bfbd8bb4ad26c4e4bda2059bf5c6215fb5446",
+      "event_outbox_service.py": "d4f9a028092c10d91e5777e3f20a3962100e9a390f802d9d96f4447d379a5249",
+      "chat_notification_orchestrator.py": "5a2736dd22633f25d4c6987f429517261c34d423196cc73a69533a2b28328245"
+    },
+    "threshold": [
+      700,
+      10,
+      10
+    ],
+    "forward": {
+      "messages": 512,
+      "deliveries": 102400,
+      "snapshots": 256,
+      "push_jobs": 105560,
+      "max_schedule_lag": 16.34,
+      "sql_calls": 58739,
+      "sql_exec_ms": 12942.93,
+      "wal_bytes": 177691856,
+      "state": {
+        "p50": 52.38,
+        "p95": 121.71,
+        "p99": 288.69
+      },
+      "state_sql": {
+        "p50": 31.51,
+        "p95": 85.1,
+        "p99": 255.57
+      },
+      "push": {
+        "p50": 55.55,
+        "p95": 143.06,
+        "p99": 315.3
+      },
+      "push_sql": {
+        "p50": 30.29,
+        "p95": 69.6,
+        "p99": 205.88
+      },
+      "counts": {
+        "p50": 16.45,
+        "p95": 47.59,
+        "p99": 209.86
+      },
+      "counts_sql": {
+        "p50": 7.17,
+        "p95": 23.02,
+        "p99": 34.01
+      },
+      "views": {
+        "p50": 73.14,
+        "p95": 310.4,
+        "p99": 350.71
+      },
+      "views_sql": {
+        "p50": 13.07,
+        "p95": 74.05,
+        "p99": 238.05
+      },
+      "wait_previous": {
+        "p50": 73.74,
+        "p95": 246.86,
+        "p99": 438.93
+      },
+      "wait_previous_over_200": 39,
+      "transport": {
+        "p50": 75.32,
+        "p95": 189.69,
+        "p99": 352.7
+      },
+      "writer": {
+        "full_count": 30,
+        "full_ms": {
+          "p50": 197.44,
+          "p95": 273.49,
+          "p99": 277.67
+        },
+        "full_total_ms": 6017.06,
+        "cpu_ms": [
+          45296.9,
+          44187.5
+        ],
+        "rss_bytes": [
+          230678528,
+          229314560
+        ],
+        "queue_wait_ms_p95": [
+          13.6,
+          9.0
+        ],
+        "event_loop_lag_ms_p95": [
+          125.0,
+          15.0
+        ],
+        "event_loop_lag_ms_max": [
+          203.0,
+          125.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          78.0,
+          47.0
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          12.6,
+          14.8
+        ]
+      },
+      "wait_over_200_with_full": 8,
+      "ack_ms": {
+        "p50": 98.56,
+        "p95": 289.6,
+        "p99": 435.36,
+        "over_limit": 8,
+        "with_full": 23,
+        "over_limit_with_full": 8
+      },
+      "last_ms": {
+        "p50": 160.44,
+        "p95": 429.09,
+        "p99": 539.69,
+        "over_limit": 13,
+        "with_full": 49,
+        "over_limit_with_full": 13
+      },
+      "badge_ms": {
+        "p50": 517.42,
+        "p95": 742.4,
+        "p99": 789.19,
+        "over_limit": 96,
+        "with_full": 118,
+        "over_limit_with_full": 93
+      },
+      "reader": {
+        "full_count": 0,
+        "full_ms": {},
+        "full_total_ms": 0,
+        "cpu_ms": [
+          28062.5,
+          27515.6
+        ],
+        "rss_bytes": [
+          209006592,
+          207994880
+        ],
+        "queue_wait_ms_p95": [
+          21.7,
+          17.6
+        ],
+        "event_loop_lag_ms_p95": [
+          0.0,
+          0.0
+        ],
+        "event_loop_lag_ms_max": [
+          31.0,
+          31.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          0.0,
+          0.0
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          80.3,
+          50.2
+        ]
+      },
+      "client": {
+        "full_count": 3,
+        "full_ms": {
+          "p50": 47.94,
+          "p95": 49.47,
+          "p99": 49.47
+        },
+        "full_total_ms": 143.9
+      }
+    },
+    "reverse": {
+      "messages": 512,
+      "deliveries": 102400,
+      "snapshots": 257,
+      "push_jobs": 105560,
+      "max_schedule_lag": 14.31,
+      "sql_calls": 58891,
+      "sql_exec_ms": 9750.62,
+      "wal_bytes": 181653896,
+      "state": {
+        "p50": 53.02,
+        "p95": 143.21,
+        "p99": 279.55
+      },
+      "state_sql": {
+        "p50": 31.46,
+        "p95": 89.44,
+        "p99": 231.91
+      },
+      "push": {
+        "p50": 45.69,
+        "p95": 120.79,
+        "p99": 260.6
+      },
+      "push_sql": {
+        "p50": 21.15,
+        "p95": 60.82,
+        "p99": 200.3
+      },
+      "counts": {
+        "p50": 17.97,
+        "p95": 42.65,
+        "p99": 207.68
+      },
+      "counts_sql": {
+        "p50": 7.14,
+        "p95": 25.71,
+        "p99": 47.63
+      },
+      "views": {
+        "p50": 79.3,
+        "p95": 283.49,
+        "p99": 334.07
+      },
+      "views_sql": {
+        "p50": 12.77,
+        "p95": 72.07,
+        "p99": 255.84
+      },
+      "wait_previous": {
+        "p50": 82.73,
+        "p95": 228.1,
+        "p99": 393.82
+      },
+      "wait_previous_over_200": 36,
+      "transport": {
+        "p50": 77.8,
+        "p95": 172.47,
+        "p99": 330.79
+      },
+      "writer": {
+        "full_count": 31,
+        "full_ms": {
+          "p50": 189.27,
+          "p95": 206.23,
+          "p99": 209.23
+        },
+        "full_total_ms": 5892.9,
+        "cpu_ms": [
+          44484.4,
+          43296.9
+        ],
+        "rss_bytes": [
+          231174144,
+          231620608
+        ],
+        "queue_wait_ms_p95": [
+          14.6,
+          12.3
+        ],
+        "event_loop_lag_ms_p95": [
+          62.0,
+          16.0
+        ],
+        "event_loop_lag_ms_max": [
+          171.0,
+          156.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          47.0,
+          53.8
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          11.3,
+          18.1
+        ]
+      },
+      "wait_over_200_with_full": 6,
+      "ack_ms": {
+        "p50": 99.5,
+        "p95": 313.39,
+        "p99": 401.92,
+        "over_limit": 6,
+        "with_full": 34,
+        "over_limit_with_full": 5
+      },
+      "last_ms": {
+        "p50": 166.11,
+        "p95": 431.24,
+        "p99": 497.73,
+        "over_limit": 4,
+        "with_full": 56,
+        "over_limit_with_full": 4
+      },
+      "badge_ms": {
+        "p50": 498.4,
+        "p95": 712.49,
+        "p99": 760.68,
+        "over_limit": 94,
+        "with_full": 124,
+        "over_limit_with_full": 87
+      },
+      "reader": {
+        "full_count": 0,
+        "full_ms": {},
+        "full_total_ms": 0,
+        "cpu_ms": [
+          27093.8,
+          27328.1
+        ],
+        "rss_bytes": [
+          208519168,
+          207179776
+        ],
+        "queue_wait_ms_p95": [
+          20.2,
+          15.8
+        ],
+        "event_loop_lag_ms_p95": [
+          15.0,
+          15.0
+        ],
+        "event_loop_lag_ms_max": [
+          16.0,
+          31.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          0.0,
+          0.0
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          40.5,
+          33.7
+        ]
+      },
+      "client": {
+        "full_count": 3,
+        "full_ms": {
+          "p50": 44.92,
+          "p95": 54.48,
+          "p99": 54.48
+        },
+        "full_total_ms": 135.91
+      }
+    },
+    "combined": {
+      "messages": 1024,
+      "deliveries": 204800,
+      "snapshots": 513,
+      "push_jobs": 211120,
+      "max_schedule_lag": 16.34,
+      "sql_calls": 117630,
+      "sql_exec_ms": 22693.55,
+      "wal_bytes": 359345752,
+      "state": {
+        "p50": 52.74,
+        "p95": 128.42,
+        "p99": 280.74
+      },
+      "state_sql": {
+        "p50": 31.51,
+        "p95": 86.5,
+        "p99": 253.25
+      },
+      "push": {
+        "p50": 51.79,
+        "p95": 126.82,
+        "p99": 287.49
+      },
+      "push_sql": {
+        "p50": 26.08,
+        "p95": 66.37,
+        "p99": 205.88
+      },
+      "counts": {
+        "p50": 16.77,
+        "p95": 43.28,
+        "p99": 207.68
+      },
+      "counts_sql": {
+        "p50": 7.15,
+        "p95": 24.69,
+        "p99": 35.49
+      },
+      "views": {
+        "p50": 78.36,
+        "p95": 304.76,
+        "p99": 337.27
+      },
+      "views_sql": {
+        "p50": 13.07,
+        "p95": 73.85,
+        "p99": 241.21
+      },
+      "wait_previous": {
+        "p50": 82.7,
+        "p95": 236.06,
+        "p99": 401.05
+      },
+      "wait_previous_over_200": 75,
+      "transport": {
+        "p50": 77.8,
+        "p95": 175.4,
+        "p99": 330.79
+      },
+      "writer": {
+        "full_count": 61,
+        "full_ms": {
+          "p50": 192.54,
+          "p95": 213.16,
+          "p99": 277.67
+        },
+        "full_total_ms": 11909.95,
+        "cpu_ms": [
+          45296.9,
+          44187.5,
+          44484.4,
+          43296.9
+        ],
+        "rss_bytes": [
+          230678528,
+          229314560,
+          231174144,
+          231620608
+        ],
+        "queue_wait_ms_p95": [
+          13.6,
+          9.0,
+          14.6,
+          12.3
+        ],
+        "event_loop_lag_ms_p95": [
+          125.0,
+          15.0,
+          62.0,
+          16.0
+        ],
+        "event_loop_lag_ms_max": [
+          203.0,
+          125.0,
+          171.0,
+          156.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          78.0,
+          47.0,
+          47.0,
+          53.8
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          12.6,
+          14.8,
+          11.3,
+          18.1
+        ]
+      },
+      "wait_over_200_with_full": 14,
+      "ack_ms": {
+        "p50": 99.06,
+        "p95": 307.89,
+        "p99": 413.31,
+        "over_limit": 14,
+        "with_full": 57,
+        "over_limit_with_full": 13
+      },
+      "last_ms": {
+        "p50": 162.34,
+        "p95": 429.09,
+        "p99": 516.23,
+        "over_limit": 17,
+        "with_full": 105,
+        "over_limit_with_full": 17
+      },
+      "badge_ms": {
+        "p50": 509.05,
+        "p95": 723.0,
+        "p99": 774.45,
+        "over_limit": 190,
+        "with_full": 242,
+        "over_limit_with_full": 180
+      },
+      "reader": {
+        "full_count": 0,
+        "full_ms": {},
+        "full_total_ms": 0,
+        "cpu_ms": [
+          28062.5,
+          27515.6,
+          27093.8,
+          27328.1
+        ],
+        "rss_bytes": [
+          209006592,
+          207994880,
+          208519168,
+          207179776
+        ],
+        "queue_wait_ms_p95": [
+          21.7,
+          17.6,
+          20.2,
+          15.8
+        ],
+        "event_loop_lag_ms_p95": [
+          0.0,
+          0.0,
+          15.0,
+          15.0
+        ],
+        "event_loop_lag_ms_max": [
+          31.0,
+          31.0,
+          16.0,
+          31.0
+        ],
+        "publish_queue_wait_ms_critical_p95": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "relay_db_dispatch_lag_ms_p95": [
+          80.3,
+          50.2,
+          40.5,
+          33.7
+        ]
+      },
+      "client": {
+        "full_count": 6,
+        "full_ms": {
+          "p50": 46.48,
+          "p95": 54.48,
+          "p99": 54.48
+        },
+        "full_total_ms": 279.81
+      }
+    }
+  }
+}

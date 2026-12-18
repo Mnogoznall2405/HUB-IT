@@ -61,7 +61,7 @@ Image_scan/
 │   └── services/         # OCR, PDF, Excel, validation
 ├── agent/                # MSI, GPO, packaging, docs
 ├── agent.py              # Inventory-agent runtime (корень)
-├── agent-dotnet/         # C#-переписывание агента (фаза 1: инвентарь), см. agent-dotnet/README.md
+├── agent-dotnet/         # C#-агент Inventory + Scan, см. agent-dotnet/README.md
 ├── agent_installer.py    # MSI install/uninstall logic
 ├── scan_agent/           # scan sidecar (agent.py)
 ├── scan_server/          # python -m scan_server.app (:8011)
@@ -154,6 +154,8 @@ OpenAPI в dev: `http://localhost:8001/docs`
 |-----|-----|
 | Entry point | `WEB-itinvent/backend/chat_main.py` |
 | Chat domain | `WEB-itinvent/backend/chat/` |
+| Хранилище медиа чата | `WEB-itinvent/backend/chat/media_storage.py`, `scripts/migrate_chat_media.py`, `scripts/audit_chat_media.py` — [перенос, сверка и откат](CHAT_MEDIA_STORAGE.md) |
+| Продолжение загрузок и просмотр видео | `WEB-itinvent/frontend/src/api/chatUploadResume.js`, `WEB-itinvent/backend/chat/video_compress.py`, `WEB-itinvent/backend/chat/chat_attachment_preview_service.py` — [режимы работы](CHAT_MEDIA_STORAGE.md) |
 | AI chat domain | `WEB-itinvent/backend/ai_chat/` |
 | Single-node port | `8002` |
 | Scale ports | `8002` и `8004`, только при подготовленном IIS WebSocket upstream |
@@ -206,8 +208,14 @@ Desktop — тонкая оболочка web-портала: auth, REST, WebSoc
 
 | Компонент | Entry | Runtime на ПК |
 |-----------|-------|----------------|
-| Inventory | `agent.py` | `C:\ProgramData\HUB-IT\Agent\` |
+| Inventory | `agent.py`, `agent-dotnet/src/Hub.Agent.Core/Inventory/InventoryIdentity.cs`, `WEB-itinvent/backend/services/inventory_identity.py` | `C:\ProgramData\HUB-IT\Agent\`; кандидат 1.4.31 хранит UUID и исходный MAC, наблюдаемый MAC отдельно; сначала сервер, клона с одинаковым оборудованием распознать не гарантируется. |
+| Диагностика парка | `WEB-itinvent/backend/services/inventory_health.py`, `inventory_refresh.py`, `inventory_tasks.py`, `inventory_rollout.py` | Карточка ПК, запрос отчёта, автозадачи и планирование без установки; [ограничения кандидата](../../agent-dotnet/README.md) |
 | Scan sidecar | `scan_agent/agent.py` | `C:\ProgramData\HUB-IT\ScanAgent\` |
+| C# Scan rollback handoff | `agent-dotnet/src/Hub.ScanHandoff/` | manual one-shot перед возвратом Python; не runtime и не шаг MSI |
+| Резервный Inventory после C# | `agent_inventory_recovery.py`, [процедура](../../agent-dotnet/installer/migration/README.md) | Явный `--recover-inventory` в изменённых исходниках Python; чтение существующего ID без перерегистрации. В исходном MSI 1.4.26 режима нет. |
+| Первая волна Python 1.4.26 → C# 1.4.37 | [Координатор обслуживания](../../agent-dotnet/installer/migration/wave/README.md) | Сверка Inventory и Scan в режиме чтения, один локальный комплект, приёмка по результату MSI и новым отчётам. Не `self_update`. |
+| C# MSI для обслуживания | [agent-dotnet/installer/migration](../../agent-dotnet/installer/migration/README.md) | Пакеты 1.4.30: миграция с Python 1.4.26 или обновление C# 1.4.28–1.4.29; отдельный opt-in лабораторный канал Python 1.4.17–1.4.25. Не чистая установка и не автоматический self_update. |
+| C# self-update worker | `agent-dotnet/src/Hub.Agent.Core/Scan/SelfUpdateWorker.cs` | скрытый `--finish-msi-update`; только detached child fixed MSI update, не пользовательский CLI |
 | MSI / GPO | `agent/`, `agent_installer.py` | см. `agent/README.md`, `agent/docs/` |
 
 Состав агента с исходной версии 1.4.26 — Inventory + Scan: поиск документов,

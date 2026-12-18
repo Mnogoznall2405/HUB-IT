@@ -26,7 +26,6 @@ import { CHAT_FONT_FAMILY } from './chatUiTokens';
 import {
   buildTimelineItems,
 } from './chatHelpers';
-import { sliceTimelineForRenderWindow } from '../../lib/chat/chatThreadRenderWindow';
 import useChatThreadRenderWindow from './useChatThreadRenderWindow';
 
 const GROUP_WINDOW_MS = 10 * 60 * 1000;
@@ -667,6 +666,16 @@ function ThreadLoadErrorBlock({ theme, ui, compactMobile, onRetry }) {
   );
 }
 
+// Стабильная строка пропускает и обёртку, и более дорогое сравнение
+// MemoChatBubble. При смене любого пропса сравнение пузыря остаётся в силе.
+const MessageRow = memo(function MessageRow(props) {
+  return (
+    <div data-message-id={props.message?.id}>
+      <MemoChatBubble {...props} />
+    </div>
+  );
+});
+
 const ChatMessageList = memo(function ChatMessageList({
   theme,
   ui,
@@ -714,12 +723,6 @@ const ChatMessageList = memo(function ChatMessageList({
   onStopAiRun,
 }) {
   const normalizedMessages = Array.isArray(messages) ? messages : [];
-  const timelineItems = useMemo(
-    // R21: `unreadAnchorId` is the divider position frozen when the thread
-    // opened — it must not move when messages get marked as read.
-    () => buildTimelineItems(normalizedMessages, effectiveLastReadMessageId, unreadAnchorId),
-    [effectiveLastReadMessageId, normalizedMessages, unreadAnchorId],
-  );
   // Окно рендера: в DOM только срез ленты (≤ CHAT_RENDER_WINDOW_MAX сообщений),
   // загруженная история остаётся в state целиком.
   const renderWindow = useChatThreadRenderWindow({
@@ -731,11 +734,11 @@ const ChatMessageList = memo(function ChatMessageList({
     onLoadOlder,
   });
   const renderRange = renderWindow.range;
-  const visibleTimelineItems = useMemo(() => (
-    renderRange.start <= 0 && renderRange.end >= normalizedMessages.length
-      ? timelineItems
-      : sliceTimelineForRenderWindow(timelineItems, renderRange)
-  ), [normalizedMessages.length, renderRange, timelineItems]);
+  const visibleTimelineItems = useMemo(
+    // Resolve the unread boundary against the full history, but format only the mounted rows.
+    () => buildTimelineItems(normalizedMessages, effectiveLastReadMessageId, unreadAnchorId, renderRange),
+    [effectiveLastReadMessageId, normalizedMessages, unreadAnchorId, renderRange],
+  );
   const hiddenOlderCount = renderWindow.hiddenOlderCount;
   const servicePillBg = ui.servicePillBg || alpha(ui.composerDockBg || ui.panelBg || theme.palette.background.paper, 0.78);
   const servicePillText = ui.servicePillText || ui.textSecondary;
@@ -889,39 +892,38 @@ const ChatMessageList = memo(function ChatMessageList({
             const messageId = String(item.message?.id || '').trim();
             const selected = Boolean(messageId && selectedMessageIdSet.has(messageId));
             return (
-              <div key={item.key} data-message-id={item.message?.id}>
-                <MemoChatBubble
-                  conversationKind={activeConversation.kind}
-                  message={item.message}
-                  navigate={navigate}
-                  theme={theme}
-                  ui={ui}
-                  onOpenReads={onOpenReads}
-                  onOpenAttachmentPreview={onOpenAttachmentPreview}
-                  onReplyMessage={onReplyMessage}
-                  onOpenMessageMenu={onOpenMessageMenu}
-                  onConfirmAction={onConfirmAction}
-                  onCancelAction={onCancelAction}
-                  onEditAction={onEditAction}
-                  selectionMode={selectionMode}
-                  selected={selected}
-                  onToggleMessageSelection={onToggleMessageSelection}
-                  onStartMessageSelection={onStartMessageSelection}
-                  highlighted={highlightedMessageId === item.message?.id}
-                  groupedWithPrevious={Boolean(groupedMeta.groupedWithPrevious)}
-                  groupedWithNext={Boolean(groupedMeta.groupedWithNext)}
-                  compactMobile={compactMobile}
-                  mobileInteractionsEnabled={mobileInteractionsEnabled}
-                  readTargetRef={getReadTargetRef?.(item.message?.id)}
-                  onToggleReactionRaw={onToggleReaction}
-                  onPollVote={onPollVote}
-                  onScrollToMessage={onScrollToMessage}
-                  onRetryFailedMessage={onRetryFailedMessage}
-                  onDiscardFailedMessage={onDiscardFailedMessage}
-                  onRetryAiAnswer={latestAiReplyId && latestAiReplyId === messageId ? onRetryAiRun : undefined}
-                  currentUserId={currentUserId}
-                />
-              </div>
+              <MessageRow
+                key={item.key}
+                conversationKind={activeConversation.kind}
+                message={item.message}
+                navigate={navigate}
+                theme={theme}
+                ui={ui}
+                onOpenReads={onOpenReads}
+                onOpenAttachmentPreview={onOpenAttachmentPreview}
+                onReplyMessage={onReplyMessage}
+                onOpenMessageMenu={onOpenMessageMenu}
+                onConfirmAction={onConfirmAction}
+                onCancelAction={onCancelAction}
+                onEditAction={onEditAction}
+                selectionMode={selectionMode}
+                selected={selected}
+                onToggleMessageSelection={onToggleMessageSelection}
+                onStartMessageSelection={onStartMessageSelection}
+                highlighted={highlightedMessageId === item.message?.id}
+                groupedWithPrevious={Boolean(groupedMeta.groupedWithPrevious)}
+                groupedWithNext={Boolean(groupedMeta.groupedWithNext)}
+                compactMobile={compactMobile}
+                mobileInteractionsEnabled={mobileInteractionsEnabled}
+                readTargetRef={getReadTargetRef?.(item.message?.id)}
+                onToggleReactionRaw={onToggleReaction}
+                onPollVote={onPollVote}
+                onScrollToMessage={onScrollToMessage}
+                onRetryFailedMessage={onRetryFailedMessage}
+                onDiscardFailedMessage={onDiscardFailedMessage}
+                onRetryAiAnswer={latestAiReplyId && latestAiReplyId === messageId ? onRetryAiRun : undefined}
+                currentUserId={currentUserId}
+              />
             );
           })}
           {String(activeConversation?.kind || '').trim() === 'ai' ? (

@@ -119,6 +119,55 @@ describe('HubDesktopDeploySection', () => {
     expect(within(row).getByRole('button', { name: 'Обновить' })).toBeInTheDocument();
   });
 
+  it('never uses an unrelated approved package for HUB Desktop', async () => {
+    scanInstallPackagesAPI.getPackages.mockResolvedValue({ configured: true, packages: [{ ...PACKAGE, package_id: 'other' }] });
+    render(<HubDesktopDeploySection canScanTasks />);
+    expect(await screen.findByText('Пакет hub-desktop не найден в реестре')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Установить, где нет' })).not.toBeInTheDocument();
+    expect(scanTasksAPI.createTask).not.toHaveBeenCalled();
+  });
+
+  it('does not treat an unversioned completed task as a verified installation', async () => {
+    scanAgentsAPI.getAgents.mockResolvedValue([AGENTS[0]]);
+    computersSoftwareAPI.getSoftwarePresence.mockResolvedValue({ items: [] });
+    scanInstallPackagesAPI.getDeployment.mockResolvedValue({
+      package: PACKAGE, tasks: { 'PC-OK': { status: 'completed', payload: { version: PACKAGE.version }, result: { phase: 'installed' } } },
+    });
+    render(<HubDesktopDeploySection canScanTasks />);
+    expect(await screen.findByRole('button', { name: 'Не подтверждено: 1' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Актуальные: 1' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Установить, где нет' }));
+    expect(await screen.findByRole('button', { name: 'Развернуть (0)' })).toBeDisabled();
+    expect(scanTasksAPI.createTask).not.toHaveBeenCalled();
+  });
+
+  it('keeps nonnumeric installed or package versions unverified while retaining missing-data status', async () => {
+    scanAgentsAPI.getAgents.mockResolvedValue([AGENTS[0], AGENTS[1]]);
+    computersSoftwareAPI.getSoftwarePresence.mockResolvedValue({ items: [
+      { hostname: 'PC-OK', installed_version: '0.1.50-rc1', has_software_inventory: true, branch_name: 'Тюмень' },
+      { hostname: 'PC-OLD', installed_version: null, has_software_inventory: false, branch_name: 'Тюмень' },
+    ] });
+    render(<HubDesktopDeploySection canScanTasks />);
+    expect(await screen.findByRole('button', { name: 'Не подтверждено: 1' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Нет данных: 1' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Актуальные: 1' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Установить, где нет' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Установка HUB Desktop' });
+    expect(within(dialog).getByText(/PC-OLD/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/PC-OK/)).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Развернуть (1)' }));
+    await waitFor(() => expect(scanTasksAPI.createTask).toHaveBeenCalledTimes(1));
+    expect(scanTasksAPI.createTask).toHaveBeenCalledWith(expect.objectContaining({ agent_id: 'PC-OLD' }));
+  });
+
+  it('does not mark a host current when the catalog version is not a numeric dotted version', async () => {
+    scanAgentsAPI.getAgents.mockResolvedValue([AGENTS[0]]);
+    scanInstallPackagesAPI.getPackages.mockResolvedValue({ configured: true, packages: [{ ...PACKAGE, version: '0.1.50-rc1' }] });
+    render(<HubDesktopDeploySection canScanTasks />);
+    expect(await screen.findByRole('button', { name: 'Не подтверждено: 1' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Актуальные: 1' })).not.toBeInTheDocument();
+  });
+
   it('queues the package for every host without it via the bulk action', async () => {
     render(<HubDesktopDeploySection canScanTasks />);
     fireEvent.click(await screen.findByRole('button', { name: /Курган/ }));

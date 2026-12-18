@@ -56,7 +56,11 @@ public sealed record DesktopSettings(
     string? InstalledReleaseNotesVersion = null,
     IReadOnlyList<string>? InstalledReleaseNotes = null,
     bool TaskbarPinPromptHandled = false,
-    double WebViewZoom = 1.0)
+    double WebViewZoom = 1.0,
+    /// <summary>Ширина сайдбара чата (web 260..520, дефолт 420); 0 = не задана.</summary>
+    double ChatSidebarWidth = 0,
+    /// <summary>Режим сайдбара чата: expanded | compact | collapsed (web SIDEBAR_MODES).</summary>
+    string? ChatSidebarMode = null)
 {
     public static DesktopSettings Default { get; } = new(
         DeferredUpdateVersion: null,
@@ -168,7 +172,9 @@ public sealed class DesktopSettingsStore
                 settings.InstalledReleaseNotesVersion,
                 settings.InstalledReleaseNotes,
                 settings.TaskbarPinPromptHandled,
-                settings.WebViewZoom);
+                settings.WebViewZoom,
+                settings.ChatSidebarWidth,
+                settings.ChatSidebarMode);
             var json = JsonSerializer.Serialize(document, JsonOptions);
             File.WriteAllText(temporaryPath, json, new UTF8Encoding(false));
             File.Move(temporaryPath, SettingsPath, overwrite: true);
@@ -266,7 +272,9 @@ public sealed class DesktopSettingsStore
             document.InstalledReleaseNotesVersion,
             document.InstalledReleaseNotes,
             document.TaskbarPinPromptHandled,
-            document.WebViewZoom);
+            document.WebViewZoom,
+            document.ChatSidebarWidth,
+            document.ChatSidebarMode);
         try
         {
             Validate(candidate);
@@ -363,6 +371,19 @@ public sealed class DesktopSettingsStore
         {
             throw new ArgumentException("Desktop webview zoom is invalid.", nameof(settings));
         }
+
+        if (settings.ChatSidebarMode is not (null or "expanded" or "compact" or "collapsed"))
+        {
+            throw new ArgumentException("Desktop chat sidebar mode is invalid.", nameof(settings));
+        }
+
+        // 0 = не задана; заданная — в пределах web-диапазона сайдбара 260..520.
+        if (settings.ChatSidebarWidth is < 0 or > 520
+            or double.NaN or double.PositiveInfinity or double.NegativeInfinity
+            || settings.ChatSidebarWidth is > 0 and < 260)
+        {
+            throw new ArgumentException("Desktop chat sidebar width is invalid.", nameof(settings));
+        }
     }
 
     private sealed record DesktopSettingsDocument(
@@ -383,5 +404,7 @@ public sealed class DesktopSettingsStore
         string? InstalledReleaseNotesVersion = null,
         IReadOnlyList<string>? InstalledReleaseNotes = null,
         bool TaskbarPinPromptHandled = false,
-        double WebViewZoom = 1.0);
+        double WebViewZoom = 1.0,
+        double ChatSidebarWidth = 0,
+        string? ChatSidebarMode = null);
 }

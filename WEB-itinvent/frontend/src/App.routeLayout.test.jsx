@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => ({
+  getConversations: vi.fn(async () => ({ items: [], has_more: false })),
   authState: {
     user: null,
     loading: false,
@@ -10,6 +11,15 @@ const harness = vi.hoisted(() => ({
   },
   shell: { mounts: 0, unmounts: 0 },
 }));
+
+vi.mock('./lib/chatFeature', async (importOriginal) => ({
+  ...await importOriginal(),
+  CHAT_FEATURE_ENABLED: true,
+}));
+vi.mock('./api/chatConversations', () => ({
+  chatConversationsAPI: { getConversations: harness.getConversations },
+}));
+vi.mock('./pages/chat/Chat', () => ({ default: () => <main data-testid="page-chat" /> }));
 
 vi.mock('./contexts/AuthContext', () => ({
   AuthProvider: ({ children }) => children,
@@ -67,6 +77,7 @@ function spaNavigate(path) {
 
 describe('grouped hub route layout', () => {
   beforeEach(() => {
+    harness.getConversations.mockClear();
     harness.authState.user = null;
     harness.authState.loading = false;
     harness.authState.authenticated = false;
@@ -122,6 +133,26 @@ describe('grouped hub route layout', () => {
     expect(await screen.findByTestId('page-about')).toBeInTheDocument();
     expect(harness.shell.unmounts).toBe(1);
     expect(screen.queryByTestId('hub-shell')).toBeNull();
+  });
+
+  it('does not warm the inbox before onboarding and chat access permit the route', async () => {
+    harness.authState.user = { id: 41, role: 'user', about_onboarding_completed_at: null };
+    harness.authState.authenticated = true;
+    harness.authState.permissions = ['dashboard.read', 'chat.read'];
+    window.history.replaceState({}, '', '/chat');
+    render(<App />);
+    expect(await screen.findByTestId('page-about')).toBeInTheDocument();
+
+    harness.authState.user = { ...harness.authState.user, about_onboarding_completed_at: '2026-08-13T10:00:00Z' };
+    harness.authState.permissions = ['dashboard.read'];
+    spaNavigate('/chat');
+    expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument();
+    expect(harness.getConversations).not.toHaveBeenCalled();
+
+    harness.authState.permissions = ['dashboard.read', 'chat.read'];
+    spaNavigate('/chat');
+    expect(await screen.findByTestId('page-chat')).toBeInTheDocument();
+    await waitFor(() => expect(harness.getConversations).toHaveBeenCalledTimes(1));
   });
 
   it('still redirects a grouped route without the required permission', async () => {

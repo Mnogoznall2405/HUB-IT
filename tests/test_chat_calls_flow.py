@@ -376,6 +376,26 @@ def test_group_call_invites_everyone_and_ends_when_all_left(env):
     assert final["status"] == "ended" and final["end_reason"] == "completed"
 
 
+def test_group_call_rejoin_after_disconnect_uses_the_same_call_and_updates_peers(env):
+    call = _start(env, env.alice, env.group).json()["call"]
+    url = f"/chat/calls/{call['id']}"
+    for user in (env.bob, env.carol):
+        assert env.as_user(user).post(f"{url}/join").status_code == 200
+    left = env.as_user(env.bob).post(f"{url}/leave").json()["call"]
+    assert left["status"] == "active" and _states(left)[env.bob_id] == "left"
+    env.drain()
+    before = len(env.realtime.of("chat.call.updated"))
+    current = env.as_user(env.bob).get(f"/chat/conversations/{env.group}/calls/active").json()["call"]
+    assert current["id"] == call["id"]
+    for _ in range(2):
+        joined = env.as_user(env.bob).post(f"{url}/join").json()["call"]
+        assert joined["id"] == current["id"] and _states(joined)[env.bob_id] == "joined"
+    env.drain()
+    event, = env.realtime.of("chat.call.updated")[before:]
+    assert set(event["user_ids"]) == {env.alice_id, env.bob_id, env.carol_id}
+    assert event["payload"]["call"] == joined
+
+
 def test_group_call_declined_by_everybody_ends(env):
     call = _start(env, env.alice, env.group).json()["call"]
     env.as_user(env.bob).post(f"/chat/calls/{call['id']}/decline")

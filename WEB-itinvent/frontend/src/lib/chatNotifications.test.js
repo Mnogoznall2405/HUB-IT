@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
   mockGetPushConfig,
@@ -175,7 +175,13 @@ describe('chatNotifications', () => {
     expect(notificationInstances[1].options).toMatchObject({ tag: 'chat:conv:conv-1', renotify: true });
   });
 
-  it('builds the canonical task discussion route for task-chat notifications', async () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['1', '/tasks?task=task-1&task_detail_view=discussion&message=msg-task-1'],
+    ['0', '/tasks?task=task-1&task_detail_view=discussion&message=msg-task-1&task_tab=comments'],
+  ])('builds the canonical task notification route with task discussion flag %s', async (flag, expectedPath) => {
+    vi.stubEnv('VITE_TASK_DISCUSSION_CHAT_ENABLED', flag);
     const { buildChatNotificationRoute } = await import('./chatNotifications');
 
     expect(buildChatNotificationRoute({
@@ -183,7 +189,7 @@ describe('chatNotifications', () => {
       messageId: 'msg-task-1',
       conversationKind: 'task',
       taskId: 'task-1',
-    })).toBe('/tasks?task=task-1&task_detail_view=discussion&message=msg-task-1');
+    })).toBe(expectedPath);
     expect(buildChatNotificationRoute({
       conversationId: 'conv-direct-1',
       messageId: 'msg-direct-1',

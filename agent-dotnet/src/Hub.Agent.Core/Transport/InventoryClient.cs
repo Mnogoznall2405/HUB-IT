@@ -4,6 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using Hub.Agent.Core.Configuration;
 using Hub.Agent.Core.Diagnostics;
 
@@ -11,6 +12,8 @@ namespace Hub.Agent.Core.Transport;
 
 public sealed record SendResult(bool Success, int? Status, string Error)
 {
+    public string? RefreshId { get; init; }
+    public bool StaleIgnored { get; init; }
     public static SendResult Ok(int status) => new(true, status, string.Empty);
     public static SendResult Fail(int? status, string error) => new(false, status, error);
 }
@@ -27,13 +30,20 @@ public sealed class InventoryClient : IDisposable
     private readonly HttpClient _http;
     private readonly AgentConfig _config;
     private readonly AgentLog _log;
+    private string _apiKey;
 
     public InventoryClient(AgentConfig config, AgentLog log)
+        : this(config, log, null)
+    {
+    }
+
+    internal InventoryClient(AgentConfig config, AgentLog log, HttpMessageHandler? messageHandler)
     {
         _config = config;
         _log = log;
+        _apiKey = config.ApiKey.Trim();
 
-        var handler = new HttpClientHandler();
+        var handler = messageHandler as HttpClientHandler ?? new HttpClientHandler();
         if (!string.IsNullOrWhiteSpace(config.CaBundle) && File.Exists(config.CaBundle))
         {
             try
@@ -59,16 +69,23 @@ public sealed class InventoryClient : IDisposable
             }
         }
 
-        _http = new HttpClient(handler)
+        _http = new HttpClient(messageHandler ?? handler)
         {
             Timeout = TimeSpan.FromSeconds(Math.Max(5, config.TimeoutSeconds)),
         };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"HUB-IT-Agent/{AgentVersion.Value} (C#)");
     }
 
+    public void SetApiKey(string apiKey)
+    {
+        Volatile.Write(ref _apiKey, apiKey.Trim());
+    }
+
+    internal string CurrentApiKey => Volatile.Read(ref _apiKey);
+
     public async Task<SendResult> PostAsync(JsonNode payload, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(_config.ApiKey))
+        if (string.IsNullOrWhiteSpace(CurrentApiKey))
         {
             return SendResult.Fail(null, "API_KEY_EMPTY");
         }
@@ -91,7 +108,7 @@ public sealed class InventoryClient : IDisposable
                 {
                     Content = new StringContent(body, Encoding.UTF8, "application/json"),
                 };
-                request.Headers.Add("X-API-Key", _config.ApiKey);
+                request.Headers.Add("X-API-Key", CurrentApiKey);
 
                 using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken)
                     .ConfigureAwait(false);
@@ -110,7 +127,8 @@ public sealed class InventoryClient : IDisposable
                 }
 
                 var responseBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                if (!IsValidAck(responseBody))
+                var ack = ParseAck(responseBody, status);
+                if (ack is null)
                 {
                     // A 2xx that is not the server's ACK (proxy page, wrong target)
                     // must not make the agent drop its only copy of the report.
@@ -120,7 +138,7 @@ public sealed class InventoryClient : IDisposable
                 }
 
                 _log.Info($"Inventory sent successfully, status={status}");
-                return SendResult.Ok(status);
+                return ack;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -154,7 +172,7 @@ public sealed class InventoryClient : IDisposable
 
     public async Task<bool> ProbeAuthorizationAsync(CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(_config.ApiKey))
+        if (string.IsNullOrWhiteSpace(CurrentApiKey))
         {
             return false;
         }
@@ -166,7 +184,7 @@ public sealed class InventoryClient : IDisposable
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json"),
             };
-            request.Headers.Add("X-API-Key", _config.ApiKey);
+            request.Headers.Add("X-API-Key", CurrentApiKey);
 
             using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
             var status = (int)response.StatusCode;
@@ -186,18 +204,37 @@ public sealed class InventoryClient : IDisposable
         }
     }
 
-    public static bool IsValidAck(string body)
+    public static bool IsValidAck(string body) => ParseAck(body, 200) is not null;
+
+    internal static string? ReadRefreshId(string? body) => ParseAck(body, 200)?.RefreshId;
+
+    private static SendResult? ParseAck(string? body, int status)
     {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return null;
+        }
         try
         {
             using var document = JsonDocument.Parse(body);
-            return document.RootElement.ValueKind == JsonValueKind.Object
-                   && document.RootElement.TryGetProperty("success", out var success)
-                   && success.ValueKind == JsonValueKind.True;
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("success", out var success) || success.ValueKind != JsonValueKind.True)
+            {
+                return null;
+            }
+
+            var refresh = root.TryGetProperty("inventory_refresh_id", out var id) && id.ValueKind == JsonValueKind.String
+                && Guid.TryParseExact(id.GetString(), "N", out var parsed) ? parsed.ToString("N") : null;
+            return SendResult.Ok(status) with
+            {
+                RefreshId = refresh,
+                StaleIgnored = root.TryGetProperty("stale_ignored", out var stale) && stale.ValueKind == JsonValueKind.True,
+            };
         }
         catch (JsonException)
         {
-            return false;
+            return null;
         }
     }
 

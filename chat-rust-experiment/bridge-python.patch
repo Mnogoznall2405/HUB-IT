@@ -1,0 +1,85 @@
+--- a/WEB-itinvent/backend/chat/realtime.py
++++ b/WEB-itinvent/backend/chat/realtime.py
+@@ -1716,8 +1716,82 @@
+                 self._distributed_event_ids.popitem(last=False)
+         return True
+ 
++    async def _dispatch_group_reference(self, event: dict) -> None:
++        """Resolve a Rust-written group-text reference through normal membership reads."""
++        # Lazy imports: backend.chat.service imports this realtime module.
++        from backend.chat.chat_mentions import resolve_mentioned_member_user_ids
++        from backend.chat.service import chat_service
++
++        ref = event["payload"]
++        room = str(event["conversation_id"])
++        mid = str(ref["message_id"])
++        sender = int(ref["sender_user_id"])
++        candidates = {
++            int(user_id)
++            for user_id in ref["members"]
++            if int(user_id) > 0 and int(user_id) != sender
++        }
++        await asyncio.to_thread(
++            chat_service._invalidate_conversation_views_for_users,
++            conversation_id=room,
++            user_ids=sorted(candidates | {sender}),
++        )
++        with self._lock:
++            local_ids = sorted(candidates.intersection(self._user_connection_ids))
++        if not local_ids:
++            return
++        try:
++            views = await asyncio.to_thread(
++                chat_service.get_messages_for_users,
++                message_id=mid,
++                user_ids=local_ids,
++            )
++        except LookupError:
++            return
++        peer = next(
++            (
++                payload
++                for payload in views.values()
++                if payload.get("id") == mid
++                and payload.get("conversation_id") == room
++                and not payload.get("is_own")
++                and payload.get("conversation_kind") == "group"
++                and payload.get("kind") == "text"
++                and not payload.get("is_deleted")
++            ),
++            None,
++        )
++        if peer is None:
++            return
++        mentions = await asyncio.to_thread(
++            resolve_mentioned_member_user_ids,
++            member_user_ids=sorted(candidates),
++            sender_user_id=sender,
++            body=peer["body"],
++            conversation_id=room,
++            mention_all_allowed=bool(ref.get("mention_all_allowed")),
++        )
++        await self._handle_distributed_event_once(
++            {
++                "distribution": "user",
++                "event_type": "chat.message.created",
++                "conversation_id": room,
++                "target_user_ids": sorted(set(views) & set(local_ids)),
++                "payload": dict(peer, mentioned_user_ids=sorted(mentions)),
++            }
++        )
++
+     async def _handle_distributed_event_once(self, event: dict) -> None:
+         distribution = _normalize_text(event.get("distribution"))
++        if distribution == "hubit_group_ref_v1":
++            if (
++                os.getenv("APP_ENV") == "test"
++                and os.getenv("CHAT_RUST_LAB_PYTHON_RELAY") == "1"
++                and event.get("origin_node_id") == "rust-lab-writer"
++                and event.get("event_type") == "chat.message.created"
++            ):
++                await self._dispatch_group_reference(event)
++            return
+         event_type = _normalize_text(event.get("event_type"))
+         payload = event.get("payload")
+         if not isinstance(payload, dict):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 
@@ -63,14 +64,15 @@ def test_advisory_lock_uses_a_dedicated_engine(monkeypatch):
 def test_my_files_worker_pool_has_processing_headroom():
     from pathlib import Path
 
-    source = (
-        Path(__file__).resolve().parents[1]
-        / "scripts"
-        / "pm2"
-        / "ecosystem.backend.config.js"
-    ).read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "scripts" / "pm2" / "ecosystem.backend.config.js").read_text(encoding="utf-8")
     worker_block = source.split("name: 'itinvent-my-files-worker'", 1)[1].split("},\n    },", 1)[0]
+    pools_source = (root / "scripts" / "pm2" / "db-pools.js").read_text(encoding="utf-8")
+    pool_match = re.search(r"'itinvent-my-files-worker': \{([^}]+)\}", pools_source)
 
-    assert "APP_DB_POOL_SIZE: '4'" in worker_block
-    assert "APP_DB_MAX_OVERFLOW: '2'" in worker_block
-    assert "APP_DB_DEDICATED_CONNECTIONS: '1'" in worker_block
+    assert "...dbPool('itinvent-my-files-worker')" in worker_block
+    assert pool_match is not None
+    pool_block = pool_match.group(1)
+    assert "APP_DB_POOL_SIZE: '4'" in pool_block
+    assert "APP_DB_MAX_OVERFLOW: '2'" in pool_block
+    assert "APP_DB_DEDICATED_CONNECTIONS: '1'" in pool_block

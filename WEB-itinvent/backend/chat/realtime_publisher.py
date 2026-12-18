@@ -417,6 +417,7 @@ async def _publish_message_updated(
     conversation_id: str,
     message_id: str,
     member_user_ids: list[int],
+    refresh_unread: bool = True,
 ) -> None:
     member_ids = sorted({
         int(item)
@@ -432,22 +433,25 @@ async def _publish_message_updated(
         user_ids=member_ids,
     )
 
-    async def _publish_for_member(member_user_id: int, payload: dict) -> None:
-        await _chat_realtime().publish_user_event(
-            user_id=int(member_user_id),
-            event_type="chat.message.updated",
-            conversation_id=conversation_id,
-            payload=payload,
-        )
+    # The read store shares one recipient view, but not the sender's private receipts.
+    # Batch only identical objects; never infer visibility from a role or message ID.
+    targets: dict[int, list[int]] = {}
+    for user_id in member_ids:
+        payload = messages_by_user.get(user_id)
+        if payload is not None:
+            targets.setdefault(id(payload), []).append(user_id)
 
-    publish_tasks = [
-        _publish_for_member(int(member_user_id), payload)
-        for member_user_id in member_ids
-        if (payload := messages_by_user.get(member_user_id)) is not None
-    ]
-    if publish_tasks:
-        await asyncio.gather(*publish_tasks)
-    _queue_unread_summaries(member_ids)
+    async def _publish_view(user_ids: list[int]) -> None:
+        kwargs = dict(event_type="chat.message.updated", conversation_id=conversation_id,
+                      payload=messages_by_user[user_ids[0]])
+        if len(user_ids) == 1:
+            await _chat_realtime().publish_user_event(user_id=user_ids[0], **kwargs)
+        else:
+            await _chat_realtime().publish_user_events(user_ids=user_ids, **kwargs)
+
+    await asyncio.gather(*(_publish_view(ids) for ids in targets.values()))
+    if refresh_unread:
+        _queue_unread_summaries(member_ids)
 
 
 async def _publish_message_updated_after_edit(*, conversation_id: str, message_id: str) -> None:

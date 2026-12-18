@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import {
   CHAT_RENDER_WINDOW_TAIL,
-  buildRenderWindowIndex,
   centerRenderWindowOn,
   expandRenderWindowNewer,
   expandRenderWindowOlder,
@@ -55,7 +54,15 @@ export default function useChatThreadRenderWindow({
     () => (Array.isArray(messages) ? messages : []).map((message) => String(message?.id || '').trim()),
     [messages],
   );
-  const indexById = useMemo(() => buildRenderWindowIndex(ids), [ids]);
+  // Хвост не ищет границы по id, а у окна в истории их максимум две.
+  // Не строим Map всей ленты при каждой правке: indexOf в нормализованных
+  // ids так же находит первое вхождение; пропуск для окна — undefined, не -1.
+  const indexById = useMemo(() => ({
+    get(id) {
+      const index = id ? ids.indexOf(id) : -1;
+      return index < 0 ? undefined : index;
+    },
+  }), [ids]);
   const committedRangeRef = useRef({
     conversationId: '', start: 0, end: 0, firstId: '', lastId: '', atTail: true,
   });

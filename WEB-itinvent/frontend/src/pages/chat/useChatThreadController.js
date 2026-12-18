@@ -4,7 +4,7 @@ import { chatAPI } from '../../api/client';
 import { mergeThreadActionCard } from '../../lib/chat/chatSendAck';
 import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
 import { emitAgentDebugLog } from '../../lib/debugClientLog';
-import { getOrFetchSWR, peekSWRCache } from '../../lib/swrCache';
+import { getOrFetchSWR, invalidateSWRCacheByPrefix, peekSWRCache } from '../../lib/swrCache';
 import { buildChatThreadCacheKeyParts } from './chatCacheKeys';
 import {
   CHAT_THREAD_BOOTSTRAP_LIMIT,
@@ -38,8 +38,106 @@ import {
 } from './chatKeyedInFlight';
 
 const CHAT_SWR_STALE_TIME_MS = 30_000;
+// Bound automatic catch-up to 300 messages. Longer gaps keep the page-down control.
+const MAX_RECOVERY_PAGES = 6;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+function resolveRecoveryRetryDelayMs(error, attempt) {
+  const headers = error?.response?.headers || {};
+  const raw = headers['retry-after'] ?? headers['Retry-After'];
+  if (raw != null && String(raw).trim() !== '') {
+    const seconds = Number(raw);
+    const explicitDelayMs = seconds * 1000;
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      if (!Number.isFinite(explicitDelayMs) || explicitDelayMs * 1.25 > MAX_TIMER_DELAY_MS) return null;
+      return resolveChatReadRetryAfterMs(error, { attempt, maxMs: MAX_TIMER_DELAY_MS });
+    }
+  }
+  return resolveChatReadRetryAfterMs(error, { attempt });
+}
+
+async function fetchRecoveryPages(id, afterId, limit, isCurrent) {
+  let cursor = afterId;
+  const visited = new Set();
+  const items = [];
+  while (isCurrent()) {
+    visited.add(cursor);
+    const page = await chatAPI.getMessages(id, { limit, after_message_id: cursor });
+    if (!isCurrent() || page?.cursor_invalid) return page;
+    const batch = Array.isArray(page?.items) ? page.items : [];
+    items.push(...batch);
+    if (!page?.has_newer || visited.size >= MAX_RECOVERY_PAGES) return { ...page, items };
+    cursor = normalizeThreadMessageId(batch[batch.length - 1]);
+    if (!cursor || visited.has(cursor)) return { cursor_invalid: true };
+  }
+  return null;
+}
+
 export const CHAT_THREAD_LOAD_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 const CHAT_THREAD_LOAD_RETRY_JITTER = 0.2;
+
+function mergeHydratedMessage(message, hydrated) {
+  if (!hydrated) return message;
+  const nextReadByCount = Number(hydrated.read_by_count);
+  return {
+    ...message,
+    read_by_count: Number.isFinite(nextReadByCount) ? nextReadByCount : message.read_by_count,
+    delivery_status: hydrated.delivery_status ?? message.delivery_status,
+    reactions: Array.isArray(hydrated.reactions) ? hydrated.reactions : message.reactions,
+    action_card: mergeThreadActionCard(message.action_card, hydrated.action_card, { deleted: message.is_deleted }),
+  };
+}
+
+// Hydrate checks membership and returns live receipts/reactions, but not newer message bodies.
+async function validateTaskHistory(inbox, key, id, signal) {
+  const openedAt = inbox.socketOpenedAt;
+  const connected = () => openedAt && inbox.socketOpenedAt === openedAt && inbox.wantInbox
+    && inbox.getConnectionState() === 'connected' && inbox.isOpen();
+  if (!connected()) return null;
+  const read = () => peekSWRCache(key, { staleTimeMs: 10_000 });
+  const entry = read();
+  const data = entry?.data;
+  const items = data?.items;
+  if (!entry?.isFresh || !(entry.updatedAt > openedAt) || data?.has_newer || data?.initial_anchor_message_id
+    || data?.needsThreadHydration || !Array.isArray(items) || !items.length || items.length > 50
+    || items.some(item => !item?.id || item.conversation_id !== id || item.kind === 'poll')) return null;
+  let result;
+  try {
+    result = await chatAPI.hydrateThreadMessages(id, items.map(item => item.id), { signal });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    const status = error?.response?.status;
+    if ([401, 403, 404].includes(status)) invalidateSWRCacheByPrefix(...key);
+    // A missing/broken metadata endpoint must not prevent the normal authenticated read.
+    if ([405, 414, 422, 500, 501].includes(status)) return null;
+    throw error;
+  }
+  const current = read();
+  if (signal?.aborted || !connected() || !current?.isFresh || current.data !== data) return null;
+  if (!Array.isArray(result?.items)) return null;
+  const byId = new Map(result.items.map(item => [item.message_id, item]));
+  if (!items.every(item => byId.has(item.id))) return null;
+  return { ...data, items: items.map(item => mergeHydratedMessage(item, byId.get(item.id))) };
+}
+
+function threadWindowFromPayload(payload) {
+  return {
+    messages: Array.isArray(payload?.items) ? payload.items : [],
+    messagesHasNewer: Boolean(payload?.has_newer),
+    viewerLastReadMessageId: String(payload?.viewer_last_read_message_id || '').trim(),
+    viewerLastReadAt: String(payload?.viewer_last_read_at || '').trim(),
+  };
+}
+
+// Keep the existing value/updater API for ACK, socket and paging callers.
+function useThreadWindowSetter(setThreadWindow, field) {
+  return useCallback((update) => {
+    setThreadWindow((current) => {
+      const value = typeof update === 'function' ? update(current[field]) : update;
+      return Object.is(value, current[field]) ? current : { ...current, [field]: value };
+    });
+  }, [field, setThreadWindow]);
+}
 
 export default function useChatThreadController({
   activeConversationId,
@@ -85,9 +183,13 @@ export default function useChatThreadController({
   }
   const historyInFlightConversationRef = useRef('');
 
-  const [messages, setMessages] = useState(() => (
-    Array.isArray(initialThreadCache?.data?.items) ? initialThreadCache.data.items : []
-  ));
+  // An ACK and a late bootstrap can be batched before messagesRef reflects either.
+  const [threadWindow, setThreadWindow] = useState(() => threadWindowFromPayload(initialThreadCache?.data));
+  const { messages, messagesHasNewer, viewerLastReadMessageId, viewerLastReadAt } = threadWindow;
+  const setMessages = useThreadWindowSetter(setThreadWindow, 'messages');
+  const setMessagesHasNewer = useThreadWindowSetter(setThreadWindow, 'messagesHasNewer');
+  const setViewerLastReadMessageId = useThreadWindowSetter(setThreadWindow, 'viewerLastReadMessageId');
+  const setViewerLastReadAt = useThreadWindowSetter(setThreadWindow, 'viewerLastReadAt');
   const [messagesLoading, setMessagesLoading] = useState(() => Boolean(initialConversationId && !initialThreadCache?.data));
   const [messagesHasMore, setMessagesHasMore] = useState(() => {
     const items = initialThreadCache?.data?.items;
@@ -96,13 +198,15 @@ export default function useChatThreadController({
     if (threadFitsSingleBootstrapPage(count)) return false;
     return cachedHasMore;
   });
-  const [messagesHasNewer, setMessagesHasNewer] = useState(() => Boolean(initialThreadCache?.data?.has_newer));
   const [olderHistoryUnavailable, setOlderHistoryUnavailable] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [viewerLastReadMessageId, setViewerLastReadMessageId] = useState(() => String(initialThreadCache?.data?.viewer_last_read_message_id || '').trim());
-  const [viewerLastReadAt, setViewerLastReadAt] = useState(() => String(initialThreadCache?.data?.viewer_last_read_at || '').trim());
   const [threadLoadError, setThreadLoadError] = useState(null);
   const threadLoadRetryRef = useRef({ conversationId: '', attempt: 0, timerId: 0 });
+  const recoveryRetryRef = useRef(0);
+  useEffect(() => () => {
+    window.clearTimeout(recoveryRetryRef.current);
+    recoveryRetryRef.current = 0;
+  }, [activeConversationId, userCacheId]);
   const loadThreadBootstrapRef = useRef(null);
 
   messagesRef.current = messages;
@@ -200,21 +304,13 @@ export default function useChatThreadController({
         const hydrateMap = new Map(
           hydrateItems.map((item) => [String(item?.message_id || '').trim(), item]),
         );
-        setMessages((current) => current.map((message) => {
-          const hydrated = hydrateMap.get(String(message?.id || '').trim());
-          if (!hydrated) return message;
-          const nextReadByCount = Number(hydrated.read_by_count);
-          return {
-            ...message,
-            read_by_count: Number.isFinite(nextReadByCount) ? nextReadByCount : message.read_by_count,
-            delivery_status: hydrated.delivery_status ?? message.delivery_status,
-            reactions: Array.isArray(hydrated.reactions) ? hydrated.reactions : message.reactions,
-            action_card: mergeThreadActionCard(message.action_card, hydrated.action_card, { deleted: message.is_deleted }),
-          };
-        }));
+        setMessages((current) => current.map((message) => mergeHydratedMessage(
+          message,
+          hydrateMap.get(String(message?.id || '').trim()),
+        )));
       })
       .catch(() => {});
-  }, [activeConversationIdRef]);
+  }, [activeConversationIdRef, setMessages]);
 
   const activeActionKey = messages
     .filter((message) => ['pending', 'executing'].includes(message.action_card?.status))
@@ -241,23 +337,26 @@ export default function useChatThreadController({
     };
   }, [activeConversationId, activeActionKey, scheduleThreadHydrate]);
 
-  const applyLatestThreadPayload = useCallback((conversationId, payload, { hydrateLatestCache = true } = {}) => {
+  const applyLatestThreadPayload = useCallback((conversationId, payload, {
+    hydrateLatestCache = true,
+    messagesAtRequest,
+  } = {}) => {
     const normalizedConversationId = String(conversationId || '').trim();
     if (!normalizedConversationId) return [];
     const olderHistoryExhausted = Boolean(olderHistoryExhaustedRef.current.get(normalizedConversationId));
-    const items = Array.isArray(payload?.items) ? payload.items : [];
+    const snapshot = threadWindowFromPayload(payload);
+    const items = snapshot.messages;
     const sortedIncoming = sortThreadMessages(items);
     const incomingCount = sortedIncoming.length;
     const incomingFirstMessage = sortedIncoming.at(0) || null;
     hydratedThreadConversationIdRef.current = hydrateLatestCache ? normalizedConversationId : '';
 
-    setViewerLastReadMessageId(String(payload?.viewer_last_read_message_id || '').trim());
-    setViewerLastReadAt(String(payload?.viewer_last_read_at || '').trim());
     setThreadLoadError((current) => (current?.conversationId === normalizedConversationId ? null : current));
 
     let preservedOlderCount = 0;
     let nextMessages = items;
-    setMessages((current) => {
+    setThreadWindow((previous) => {
+      const current = previous.messages;
       // R4: failed outgoing bubbles live in a page-level ref so they survive
       // conversation switches — a cold/cached reload wipes `current`, so
       // merge them back here and let reconcile dedup by client_message_id.
@@ -270,10 +369,9 @@ export default function useChatThreadController({
         // "Повторить" has nothing to retry.
         // The server copy may already sit in `current` (ACK / socket / newer
         // page) while this payload predates it — it proves delivery too.
-        const persistedClientIds = collectPersistedThreadClientIds(items);
-        collectPersistedThreadClientIds(current.filter((item) => (
-          String(item?.conversation_id || '').trim() === normalizedConversationId
-        ))).forEach((clientId) => persistedClientIds.add(clientId));
+        const persistedClientIds = collectPersistedThreadClientIds(items, normalizedConversationId);
+        collectPersistedThreadClientIds(current, normalizedConversationId)
+          .forEach((clientId) => persistedClientIds.add(clientId));
         pruneFailedThreadMessagesRegistry(
           failedThreadMessagesRef.current,
           normalizedConversationId,
@@ -294,10 +392,22 @@ export default function useChatThreadController({
           base = [...current, ...failedToRestore];
         }
       }
-      const next = reconcileThreadMessages(base, items, {
+      // An empty snapshot has no sequence boundary. Keep only persisted rows
+      // that arrived via ACK/socket after this request started.
+      let incoming = items;
+      if (messagesAtRequest && !items.length && current.length && current !== messagesAtRequest) {
+        const previousIds = new Set(messagesAtRequest.map(normalizeThreadMessageId));
+        incoming = current.filter(message => (
+          message?.conversation_id === normalizedConversationId
+          && !message.isOptimistic && !message.optimisticStatus
+          && normalizeThreadMessageId(message)
+          && !previousIds.has(normalizeThreadMessageId(message))
+        ));
+      }
+      const next = reconcileThreadMessages(base, incoming, {
         conversationId: normalizedConversationId,
         preserveSendingOptimistic: true,
-        mode: 'replaceWindowButPreserveFreshLocal',
+        mode: items.length ? 'replaceWindowButPreserveFreshLocal' : 'replace',
       });
       preservedOlderCount = next.filter((message) => (
         !items.some((item) => normalizeThreadMessageId(item) === normalizeThreadMessageId(message))
@@ -330,7 +440,17 @@ export default function useChatThreadController({
           },
         });
       }
-      return next;
+      const keptArrivals = !items.length && incoming.length > 0;
+      const keepRead = keptArrivals && incoming.some(
+        (message) => normalizeThreadMessageId(message) === previous.viewerLastReadMessageId,
+      );
+      return {
+        // Refresh the SWR entry even when the live rows already match by reference.
+        messages: incoming !== items && next === current ? next.slice() : next,
+        messagesHasNewer: snapshot.messagesHasNewer || (keptArrivals && previous.messagesHasNewer),
+        viewerLastReadMessageId: keepRead ? previous.viewerLastReadMessageId : snapshot.viewerLastReadMessageId,
+        viewerLastReadAt: keepRead ? previous.viewerLastReadAt : snapshot.viewerLastReadAt,
+      };
     });
 
     const payloadHasOlder = Boolean(payload?.has_older ?? payload?.has_more);
@@ -350,7 +470,6 @@ export default function useChatThreadController({
         setOlderHistoryUnavailable(true);
       }
     }
-    setMessagesHasNewer(Boolean(payload?.has_newer));
     return items;
   }, [activeConversationIdRef, failedThreadMessagesRef, hydratedThreadConversationIdRef]);
 
@@ -406,15 +525,14 @@ export default function useChatThreadController({
     silent = false,
     reason = 'thread-bootstrap',
     force = false,
+    taskInbox = null,
+    requireSuccess = false,
   } = {}) => {
     const id = String(conversationId || '').trim();
     if (!CHAT_FEATURE_ENABLED || !id) {
       hydratedThreadConversationIdRef.current = '';
-      setMessages([]);
+      setThreadWindow(threadWindowFromPayload());
       setMessagesHasMore(false);
-      setMessagesHasNewer(false);
-      setViewerLastReadMessageId('');
-      setViewerLastReadAt('');
       setThreadLoadError(null);
       clearThreadLoadRetry();
       return [];
@@ -433,7 +551,7 @@ export default function useChatThreadController({
     }
     historyInFlightConversationRef.current = id;
 
-    return historyInFlightRef.current.run(inFlightKey, async ({ isTrailing = false } = {}) => {
+    const result = await historyInFlightRef.current.run(inFlightKey, async ({ isTrailing = false } = {}) => {
       const effectiveForce = Boolean(force || isTrailing);
       const effectiveSilent = Boolean(silent || isTrailing);
       if (!effectiveSilent) {
@@ -481,6 +599,18 @@ export default function useChatThreadController({
 
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
         threadLoadAbortRef.current = controller;
+        const messagesAtRequest = messagesRef.current;
+        if (taskInbox && force && !isTrailing) {
+          const verified = await validateTaskHistory(taskInbox, cacheKeyParts, id, controller?.signal);
+          if (controller?.signal.aborted || requestSeq !== messagesRequestSeqRef.current || activeConversationIdRef.current !== id) return [];
+          if (verified) {
+            if (threadLoadAbortRef.current === controller) threadLoadAbortRef.current = null;
+            resolvePendingInitialAnchorFromPayload(id, verified);
+            applyLatestThreadPayload(id, verified, { messagesAtRequest });
+            return verified.items;
+          }
+          invalidateSWRCacheByPrefix(...cacheKeyParts);
+        }
         const result = await getOrFetchSWR(
           cacheKeyParts,
           () => (typeof chatAPI.getThreadBootstrap === 'function'
@@ -509,7 +639,9 @@ export default function useChatThreadController({
 
         const data = result?.data || {};
         resolvePendingInitialAnchorFromPayload(id, data);
-        applyLatestThreadPayload(id, data);
+        applyLatestThreadPayload(id, data, {
+          messagesAtRequest: result?.fromCache ? undefined : messagesAtRequest,
+        });
         scheduleThreadHydrate(id, data.items, requestSeq);
         if (result?.fromCache && !result?.isFresh && !effectiveForce) {
           historyInFlightRef.current.markDirty(inFlightKey);
@@ -532,7 +664,7 @@ export default function useChatThreadController({
             threadLoadRetryScheduled = scheduleThreadLoadRetry(id, error) === true;
           }
         }
-        return [];
+        return { error };
       } finally {
         if (!threadLoadRetryScheduled && requestSeq === messagesLoadingRequestSeqRef.current) {
           messagesLoadingRequestSeqRef.current = 0;
@@ -540,6 +672,11 @@ export default function useChatThreadController({
         }
       }
     });
+    // A background refresh and a resend can share this request. Only the
+    // resend must distinguish an unavailable tail from a successful empty one.
+    if (Array.isArray(result)) return result;
+    if (requireSuccess) throw result.error;
+    return [];
   }, [abortActiveThreadLoad, activeConversationIdRef, applyLatestThreadPayload, clearThreadLoadRetry, hydratedThreadConversationIdRef, logChatDebug, notifyApiError, resolvePendingInitialAnchorFromPayload, scheduleThreadHydrate, scheduleThreadLoadRetry, threadLoadAbortRef, userCacheId]);
   loadThreadBootstrapRef.current = loadThreadBootstrap;
 
@@ -557,22 +694,30 @@ export default function useChatThreadController({
     afterMessageId = '',
     reason = 'unspecified',
     force = false,
+    requireSuccess = false,
+    recovery = '',
+    recoveryAttempt = 0,
   } = {}) => {
     const id = String(conversationId || '').trim();
     const beforeId = String(beforeMessageId || '').trim();
-    const afterId = String(afterMessageId || '').trim();
+    let afterId = String(afterMessageId || '').trim();
     if (!CHAT_FEATURE_ENABLED || !id) {
       hydratedThreadConversationIdRef.current = '';
-      setMessages([]);
+      setThreadWindow(threadWindowFromPayload());
       setMessagesHasMore(false);
-      setMessagesHasNewer(false);
-      setViewerLastReadMessageId('');
-      setViewerLastReadAt('');
       return [];
     }
 
+    // Never replace a detached window. While the unread marker is settling,
+    // a reconnect or sequence gap can append to an already loaded live tail.
+    if (recovery && messagesHasNewerRef.current) return [];
+    if (recovery && hasPendingInitialAnchorForConversation(id)) {
+      if (!afterId || messagesLoadingRef.current || !['reconnect', 'gap'].includes(recovery)) return [];
+      const cursor = messagesRef.current.find(item => item?.id === afterId);
+      if (cursor?.conversation_id !== id || cursor.isOptimistic) return [];
+    }
     if (!beforeId && !afterId) {
-      return loadThreadBootstrap(id, { silent, reason, force });
+      return loadThreadBootstrap(id, { silent, reason, force, requireSuccess });
     }
 
     const loadingOlderRequest = Boolean(beforeId);
@@ -585,8 +730,11 @@ export default function useChatThreadController({
       limit: historyLimit,
     });
 
+    let recoverySeq = messagesRequestSeqRef.current;
     return historyInFlightRef.current.run(inFlightKey, async ({ isTrailing = false } = {}) => {
-    const effectiveForce = Boolean(force || isTrailing);
+    if (recovery && (activeConversationIdRef.current !== id || recoverySeq !== messagesRequestSeqRef.current)) {
+      return [];
+    }
     const effectiveSilent = Boolean(silent || isTrailing);
     if (loadingOlderRequest) {
       setLoadingOlder(true);
@@ -601,6 +749,7 @@ export default function useChatThreadController({
       : messagesRequestSeqRef.current + 1;
     if (!loadingOlderRequest) {
       messagesRequestSeqRef.current = requestSeq;
+      recoverySeq = requestSeq;
     }
     logChatDebug('loadMessages:start', {
       conversationId: id,
@@ -623,44 +772,15 @@ export default function useChatThreadController({
     const initialAnchorPending = hasPendingInitialAnchorForConversation(id);
 
     try {
-      const latestThreadCacheKeyParts = buildChatThreadCacheKeyParts(userCacheId, id);
-      const cachedEntry = !loadingOlderRequest && !loadingNewerRequest && !effectiveSilent && !effectiveForce
-        ? peekSWRCache(latestThreadCacheKeyParts, { staleTimeMs: CHAT_SWR_STALE_TIME_MS })
-        : null;
-
-      if (cachedEntry?.data) {
-        if (requestSeq !== messagesRequestSeqRef.current || activeConversationIdRef.current !== id) {
-          return [];
-        }
-        const cachedItems = applyLatestThreadPayload(id, cachedEntry.data);
-        resolvePendingInitialAnchorFromPayload(id, cachedEntry.data);
-        if (requestSeq === messagesLoadingRequestSeqRef.current) {
-          messagesLoadingRequestSeqRef.current = 0;
-          setMessagesLoading(false);
-        }
-        if (!cachedEntry.isFresh) {
-          historyInFlightRef.current.markDirty(inFlightKey);
-        }
-        return cachedItems;
-      }
-
-      const data = loadingOlderRequest || loadingNewerRequest
-        ? await chatAPI.getMessages(id, {
+      const data = recovery && loadingNewerRequest
+        ? await fetchRecoveryPages(id, afterId, historyLimit, () => (
+            activeConversationIdRef.current === id && requestSeq === messagesRequestSeqRef.current
+          ))
+        : await chatAPI.getMessages(id, {
             limit: historyLimit,
             before_message_id: beforeId || undefined,
             after_message_id: afterId || undefined,
-          })
-        : (await getOrFetchSWR(
-            latestThreadCacheKeyParts,
-            () => chatAPI.getMessages(id, {
-              limit: 100,
-            }),
-            {
-              staleTimeMs: CHAT_SWR_STALE_TIME_MS,
-              force: effectiveForce,
-              revalidateStale: false,
-            },
-          )).data;
+          });
 
       if (activeConversationIdRef.current !== id) {
         logChatDebug('loadMessages:stale', {
@@ -751,6 +871,9 @@ export default function useChatThreadController({
       }
 
       if (loadingNewerRequest) {
+        // Another disconnect during this read needs one trailing request from
+        // the last contiguous response, not from a later out-of-order WS event.
+        if (recovery) afterId = normalizeThreadMessageId(items[items.length - 1]) || afterId;
         setMessagesHasMore((current) => current || hasOlder);
         setMessagesHasNewer(hasNewer);
         setMessages((current) => {
@@ -768,7 +891,7 @@ export default function useChatThreadController({
         pruneFailedThreadMessagesRegistry(
           failedThreadMessagesRef?.current,
           id,
-          collectPersistedThreadClientIds(items),
+          collectPersistedThreadClientIds(items, id),
         );
         return items;
       }
@@ -849,6 +972,24 @@ export default function useChatThreadController({
       if (notifyLoadError) {
         notifyApiError(error, loadingOlderRequest ? 'Не удалось загрузить более ранние сообщения.' : 'Не удалось загрузить сообщения чата.');
       }
+      // The socket may already be healthy while the history endpoint is still restarting.
+      // Retry from the last contiguous cursor, not a newer out-of-order socket event.
+      if (loadingNewerRequest && (recovery === 'reconnect' || recovery === 'gap' || (recovery === 'passive' && reason === 'window:foreground'))
+          && recoveryAttempt < 3 && activeConversationIdRef.current === id && requestSeq === messagesRequestSeqRef.current
+          && error?.name !== 'AbortError' && error?.code !== 'ERR_CANCELED'
+          && (isTransientLoadMessagesError(error) || isChatReadConcurrencyFullError(error))) {
+        const delay = resolveRecoveryRetryDelayMs(error, recoveryAttempt);
+        if (delay !== null) {
+          window.clearTimeout(recoveryRetryRef.current);
+          recoveryRetryRef.current = window.setTimeout(() => {
+            recoveryRetryRef.current = 0;
+            if (activeConversationIdRef.current !== id || requestSeq !== messagesRequestSeqRef.current || messagesHasNewerRef.current) return;
+            void loadMessagesRef?.current?.(id, {
+              silent: true, afterMessageId: afterId, reason, recovery, recoveryAttempt: recoveryAttempt + 1,
+            }).catch(() => {});
+          }, delay);
+        }
+      }
       // Propagate admission-control errors so pollers can honour Retry-After / backoff.
       if (isChatReadConcurrencyFullError(error)) {
         throw error;
@@ -862,7 +1003,7 @@ export default function useChatThreadController({
         setMessagesLoading(false);
       }
     }
-    });
+    }, { passive: recovery === 'passive' });
   }, [
     activeConversationIdRef,
     applyLatestThreadPayload,
@@ -871,12 +1012,15 @@ export default function useChatThreadController({
     failedThreadMessagesRef,
     hasPendingInitialAnchorForConversation,
     hydratedThreadConversationIdRef,
+    loadMessagesRef,
     loadThreadBootstrap,
     logChatDebug,
     notifyApiError,
     prependScrollRestoreRef,
     queueAutoScroll,
     resolvePendingInitialAnchorFromPayload,
+    setMessages,
+    setMessagesHasNewer,
     syncConversationPreview,
     threadNearBottomRef,
     userCacheId,
@@ -948,6 +1092,8 @@ export default function useChatThreadController({
   }, [activeConversationIdRef, loadMessages, logChatDebug]);
 
   useEffect(() => () => {
+    // Cursor reads can outlive the component even after the bootstrap is aborted.
+    messagesRequestSeqRef.current += 1;
     abortActiveThreadLoad();
     clearThreadLoadRetry();
   }, [abortActiveThreadLoad, clearThreadLoadRetry]);

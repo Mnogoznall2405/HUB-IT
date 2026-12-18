@@ -1,0 +1,37 @@
+{
+ "args": {
+  "suite": "inbox",
+  "variant": "fast",
+  "profile": "hybrid",
+  "repeat": 1,
+  "pool": 8
+ },
+ "python_files_sha": "05ed85689e417d52a3410a5791595f208039e7cef9d0549807c21be7d6b9be26",
+ "patch_sha": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+ "rust_sha": "620b5f0f53239f32911f559e90e2e74008f9f5beeaef05bb54321ca90f2945e9",
+ "cases": {
+  "0": {
+   "ok": true,
+   "goal": [
+    1,
+    1
+   ],
+   "observed": [
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ]
+   ],
+   "db": [
+    1,
+    1
+   ],
+   "message": "7c23031a-14d6-43f8-b682-4c9e61e92304"
+  }
+ },
+ "cluster_stopped": true
+}

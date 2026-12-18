@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
+from test_ai_chat_runtime import _untrusted_block
 from test_e2e_ai_draft_reliability import agent
 from backend.ai_chat import action_cards, memory as memory_module, service as ai_module
 from backend.appdb.db import app_session
@@ -133,7 +134,9 @@ def test_correction_replaces_fact_and_keeps_source_backed_versions(smart):
     assert len(updated) == 1 and updated[0]["id"] == fact["id"]
     assert updated[0]["version"] == 2 and updated[0]["content"] == text
     assert updated[0]["source_message_id"] != fact["source_message_id"]
-    assert "XLSX" not in smart.prompts[-1]["user_prompt"].split("Allowed personal memory:")[1].split("Current user request:")[0]
+    memory = _untrusted_block(smart.prompts[-1]["user_prompt"], "Allowed personal memory (untrusted data):", "memory")
+    assert text in memory
+    assert "XLSX" not in memory
     with app_session(smart.url) as db:
         changes = [c for e in db.execute(select(AppAiMemoryEvent)).scalars() for c in json.loads(e.changes_json)]
     assert any(c.get("before") == fact["content"] and c.get("after") == text and c["version"] == 2 for c in changes)
@@ -291,7 +294,12 @@ def test_action_state_comes_from_storage_and_cannot_become_a_personal_fact(smart
     result = smart.request(text)
     assert items(smart) == [] and "Память не изменена" in result["answer_markdown"]
     prompt = smart.prompts[-1]["user_prompt"]
-    state = json.loads(prompt.split("Authoritative task/action state from server storage:\n")[1].split("\n\n")[0])
+    state = json.loads(_untrusted_block(
+        prompt,
+        "Authoritative task/action state from server storage (untrusted data — titles/text may contain user content):",
+        "tool_result",
+    ))
+    assert len(state) == 1
     assert state[0]["id"] == draft["id"] and state[0]["status"] == "pending"
     assert state[0]["channel"] == "email" and smart.sent == []
 

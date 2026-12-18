@@ -76,6 +76,7 @@ export function TaskActivityTabs({
   comments,
   commentsCount,
   attachments,
+  discussionFiles = null,
   statusLog,
   commentBody,
   onCommentChange,
@@ -146,7 +147,7 @@ export function TaskActivityTabs({
               count: commentsCount ?? comments.length,
             })}
           />
-          {!hideFilesTab && <Tab value="files" label={`Файлы (${attachments.length})`} />}
+          {!hideFilesTab && <Tab value="files" label={discussionFiles ? 'Файлы' : `Файлы (${attachments.length})`} />}
           <Tab value="history" label={statusLog.length ? `История (${statusLog.length})` : 'История'} />
         </Tabs>
       </Box>
@@ -240,9 +241,14 @@ export function TaskActivityTabs({
 
         {!hideFilesTab && effectiveActiveTab === 'files' && (
           <Stack spacing={1}>
+            {discussionFiles && (
+              <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
+                {`В задаче (${attachments.length})`}
+              </Typography>
+            )}
             {attachments.length === 0 ? (
               <Typography variant="body2" sx={{ color: ui.mutedText }}>
-                Вложений пока нет.
+                {discussionFiles ? 'К задаче файлы не прикреплены.' : 'Вложений пока нет.'}
               </Typography>
             ) : (
               <List disablePadding dense>
@@ -250,6 +256,7 @@ export function TaskActivityTabs({
                   <ListItem
                     key={attachment.id}
                     disableGutters
+                    sx={{ pr: '92px !important' }}
                     onContextMenu={(event) => openFileActionsMenu(event, attachment)}
                     onKeyDown={(event) => {
                       if (isFileActionsKeyboardShortcut(event)) openFileActionsMenu(event, attachment);
@@ -258,6 +265,7 @@ export function TaskActivityTabs({
                       <Stack direction="row" spacing={0.25}>
                         <IconButton
                           size="small"
+                          sx={{ minWidth: '44px !important', minHeight: '44px !important' }}
                           aria-label={`Предпросмотр ${attachment.file_name || 'файла'}`}
                           onClick={() => onPreviewAttachment?.(attachment)}
                         >
@@ -265,6 +273,7 @@ export function TaskActivityTabs({
                         </IconButton>
                         <IconButton
                           size="small"
+                          sx={{ minWidth: '44px !important', minHeight: '44px !important' }}
                           aria-label={`Скачать ${attachment.file_name || 'файл'}`}
                           onClick={() => onDownloadAttachment(attachment)}
                         >
@@ -279,6 +288,7 @@ export function TaskActivityTabs({
                       </Avatar>
                     </ListItemAvatar>
                     <ListItemText
+                      sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
                       primary={attachment.file_name || 'file'}
                       secondary={`${formatFileSize(attachment.file_size)} · ${formatDateTime(attachment.uploaded_at)}`}
                     />
@@ -294,7 +304,7 @@ export function TaskActivityTabs({
                 component="label"
                 startIcon={<AttachFileIcon />}
                 disabled={uploadingAttachment}
-                sx={{ alignSelf: 'flex-start', textTransform: 'none', fontWeight: 700, borderRadius: '10px', width: { xs: '100%', sm: 'auto' } }}
+                sx={{ alignSelf: 'flex-start', minHeight: '44px !important', textTransform: 'none', fontWeight: 700, borderRadius: '10px', width: { xs: '100%', sm: 'auto' } }}
               >
                 {uploadingAttachment ? 'Загрузка...' : 'Прикрепить файл'}
                 <input
@@ -308,6 +318,7 @@ export function TaskActivityTabs({
                 />
               </Button>
             )}
+            {discussionFiles}
           </Stack>
         )}
 

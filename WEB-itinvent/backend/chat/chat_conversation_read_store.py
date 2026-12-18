@@ -11,6 +11,7 @@ from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.orm import aliased
 
 from backend.chat.chat_formatting import _iso
+from backend.chat.chat_serialization import summarize_members
 from backend.chat.db import chat_read_session as chat_session
 from backend.chat.models import (
     ChatConversation,
@@ -266,22 +267,31 @@ class ChatConversationReadStore:
                 message_ids=last_message_ids,
             ) if last_message_ids else {}
 
+            # Only an outgoing, non-deleted direct message has a delivery indicator
+            # in the list. The viewer's own state is already part of the page query.
+            direct_ids = {c.id for c in conversations if c.kind == "direct"}
+            receipt_messages = [
+                message for message in messages
+                if message.conversation_id in direct_ids and message.sender_user_id == int(current_user_id)
+                and not message.is_deleted
+            ]
             reads_by_message_id: dict[str, list[ChatMessageRead]] = {}
-            if last_message_ids:
+            states_by_conversation_user: dict[str, dict[int, ChatConversationUserState]] = {}
+            if receipt_messages:
                 for read in session.execute(
-                    select(ChatMessageRead).where(ChatMessageRead.message_id.in_(last_message_ids))
+                    select(ChatMessageRead).where(ChatMessageRead.message_id.in_([m.id for m in receipt_messages]))
                 ).scalars():
                     reads_by_message_id.setdefault(read.message_id, []).append(read)
 
-            states_by_conversation_user: dict[str, dict[int, ChatConversationUserState]] = {}
-            for state in session.execute(
-                select(ChatConversationUserState).where(
-                    ChatConversationUserState.conversation_id.in_(conversation_ids),
-                )
-            ).scalars():
-                user_id = int(getattr(state, "user_id", 0) or 0)
-                if user_id > 0:
-                    states_by_conversation_user.setdefault(state.conversation_id, {})[user_id] = state
+                for state in session.execute(
+                    select(ChatConversationUserState).where(
+                        ChatConversationUserState.conversation_id.in_([m.conversation_id for m in receipt_messages]),
+                        ChatConversationUserState.user_id != int(current_user_id),
+                    )
+                ).scalars():
+                    user_id = int(getattr(state, "user_id", 0) or 0)
+                    if user_id > 0:
+                        states_by_conversation_user.setdefault(state.conversation_id, {})[user_id] = state
 
             unread_by_conversation = {
                 conv_id: max(0, int(getattr(state, "unread_count", 0) or 0))
@@ -663,7 +673,8 @@ class ChatConversationReadStore:
                 for item in members
                 if int(item.user_id) > 0
             ]
-            allowed_user_ids = [item for item in normalized_user_ids if item in member_ids]
+            member_id_set = set(member_ids)
+            allowed_user_ids = [item for item in normalized_user_ids if item in member_id_set]
             if not allowed_user_ids:
                 return {}
             states = list(
@@ -683,7 +694,7 @@ class ChatConversationReadStore:
                 message_ids=[last_message.id],
             ).get(last_message.id, []) if last_message is not None else []
             reads_by_message_id: dict[str, list[ChatMessageRead]] = {}
-            if last_message is not None:
+            if last_message is not None and conversation.kind == "direct":
                 reads = list(
                     session.execute(
                         select(ChatMessageRead).where(ChatMessageRead.message_id == last_message.id)
@@ -692,10 +703,19 @@ class ChatConversationReadStore:
                 if reads:
                     reads_by_message_id[last_message.id] = reads
             presence_map = self._service._get_presence_map(user_ids=member_ids)
-            users_by_id = self._service._get_users_map(
-                presence_map=presence_map,
-                user_ids=member_ids,
-            )
+            if conversation.kind == "group":
+                users_by_id = self._service._presence_service.get_group_summary_users(
+                    member_ids=member_ids,
+                    presence_map=presence_map,
+                    sender_id=int(last_message.sender_user_id) if last_message is not None else 0,
+                )
+            else:
+                users_by_id = self._service._get_users_map(
+                    presence_map=presence_map,
+                    user_ids=member_ids,
+                )
+            # Membership and presence are shared within this batch, not the viewer's read state.
+            overview = summarize_members(members, users_by_id) if len(allowed_user_ids) > 1 else None
             payloads = {
                 int(user_id): self._service._serialize_conversation(
                     session=session,
@@ -703,6 +723,7 @@ class ChatConversationReadStore:
                     current_user_id=int(user_id),
                     users_by_id=users_by_id,
                     members=members,
+                    member_overview=overview,
                     state=states_by_user_id.get(int(user_id)),
                     last_message=last_message,
                     unread_count=max(0, int(getattr(states_by_user_id.get(int(user_id)), "unread_count", 0) or 0)),

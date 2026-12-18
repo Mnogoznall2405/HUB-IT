@@ -1,0 +1,2676 @@
+{
+  "units": [
+    "calls",
+    "rows",
+    "ms",
+    "wal_bytes"
+  ],
+  "totals": {
+    "A": {
+      "other": [
+        38939,
+        28929,
+        558.71,
+        3063864
+      ],
+      "SELECT json_documents": [
+        8,
+        0,
+        0.03,
+        0
+      ],
+      "SELECT chat_group_limits": [
+        12,
+        0,
+        0.04,
+        0
+      ],
+      "INSERT chat_conversation_user_state": [
+        152,
+        816,
+        28.55,
+        588179
+      ],
+      "CREATE equipment_transfer_act_reminders": [
+        16,
+        0,
+        2.54,
+        126
+      ],
+      "SELECT chat_conversation_user_state": [
+        368,
+        73042,
+        159.35,
+        28097
+      ],
+      "SELECT ai_pending_actions": [
+        296,
+        0,
+        3.06,
+        0
+      ],
+      "SELECT users": [
+        8,
+        1632,
+        4.6,
+        0
+      ],
+      "UPDATE chat_conversations": [
+        144,
+        144,
+        16.74,
+        105556
+      ],
+      "UPDATE chat_event_outbox": [
+        288,
+        288,
+        26.5,
+        314580
+      ],
+      "DELETE mail_messages_log": [
+        4,
+        0,
+        0.03,
+        0
+      ],
+      "SELECT chat_group_permissions": [
+        12,
+        0,
+        0.05,
+        0
+      ],
+      "UPDATE sessions": [
+        204,
+        204,
+        26.95,
+        27851
+      ],
+      "CREATE equipment_transfer_act_reminder_groups": [
+        8,
+        0,
+        0.8,
+        0
+      ],
+      "SELECT chat_event_outbox": [
+        282,
+        742,
+        14.72,
+        13382
+      ],
+      "SELECT chat_conversation_user_state chat_members chat_conversations": [
+        1701,
+        15868,
+        382.7,
+        9018
+      ],
+      "SELECT chat_messages": [
+        388,
+        955,
+        10.98,
+        0
+      ],
+      "INSERT chat_conversations": [
+        4,
+        4,
+        0.47,
+        2812
+      ],
+      "INSERT chat_event_outbox": [
+        144,
+        144,
+        26.53,
+        289002
+      ],
+      "SELECT mail_it_templates": [
+        4,
+        0,
+        0.04,
+        0
+      ],
+      "SELECT chat_realtime_presence": [
+        824,
+        0,
+        12.06,
+        154
+      ],
+      "SELECT json_records": [
+        4,
+        4,
+        0.01,
+        0
+      ],
+      "SELECT chat_conversation_user_state chat_members": [
+        1636,
+        601,
+        38.97,
+        0
+      ],
+      "SELECT chat_members": [
+        880,
+        119432,
+        87.86,
+        0
+      ],
+      "SELECT chat_message_attachments": [
+        220,
+        0,
+        2.59,
+        0
+      ],
+      "UPDATE chat_conversation_user_state": [
+        144,
+        28424,
+        527.91,
+        15905350
+      ],
+      "INSERT chat_message_mentions": [
+        144,
+        144,
+        46.75,
+        100581
+      ],
+      "SELECT sessions": [
+        2875,
+        15461,
+        104.82,
+        12408
+      ],
+      "SELECT it_object_owners it_objects": [
+        8,
+        0,
+        0.16,
+        0
+      ],
+      "UPDATE chat_conversation_user_state chat_message_mentions chat_messages": [
+        140,
+        140,
+        27.44,
+        27366
+      ],
+      "SELECT chat_group_restrictions": [
+        12,
+        0,
+        0.04,
+        0
+      ],
+      "SELECT user_settings": [
+        4,
+        0,
+        0.01,
+        0
+      ],
+      "INSERT chat_members": [
+        4,
+        816,
+        18.54,
+        664416
+      ],
+      "SELECT chat_message_reads": [
+        148,
+        0,
+        0.64,
+        0
+      ],
+      "INSERT chat_messages": [
+        144,
+        144,
+        65.0,
+        317541
+      ],
+      "SELECT chat_realtime_events": [
+        4,
+        8,
+        251.58,
+        0
+      ],
+      "SELECT chat_messages chat_conversations": [
+        144,
+        144,
+        5.2,
+        0
+      ],
+      "SELECT chat_members chat_conversation_user_state": [
+        144,
+        29376,
+        597.34,
+        47856
+      ],
+      "SELECT chat_group_settings": [
+        84,
+        0,
+        0.37,
+        0
+      ],
+      "WITH chat_push_outbox": [
+        144,
+        144,
+        1184.75,
+        31621274
+      ],
+      "SELECT chat_push_outbox": [
+        4,
+        29232,
+        55.01,
+        0
+      ],
+      "UPDATE chat_conversation_user_state chat_conversations chat_message_mentions chat_messages": [
+        144,
+        144,
+        20.2,
+        103217
+      ],
+      "SELECT chat_conversations": [
+        660,
+        660,
+        14.97,
+        0
+      ],
+      "INSERT hub_notifications": [
+        144,
+        144,
+        18.32,
+        100074
+      ]
+    },
+    "B": {
+      "other": [
+        38751,
+        28783,
+        574.7,
+        3077913
+      ],
+      "SELECT json_documents": [
+        8,
+        0,
+        0.03,
+        0
+      ],
+      "SELECT chat_group_limits": [
+        12,
+        0,
+        0.05,
+        0
+      ],
+      "INSERT chat_conversation_user_state": [
+        152,
+        816,
+        29.08,
+        606172
+      ],
+      "CREATE equipment_transfer_act_reminders": [
+        16,
+        0,
+        3.02,
+        126
+      ],
+      "SELECT chat_conversation_user_state": [
+        368,
+        72839,
+        156.83,
+        26889
+      ],
+      "SELECT ai_pending_actions": [
+        296,
+        0,
+        2.86,
+        0
+      ],
+      "SELECT users": [
+        8,
+        1632,
+        4.54,
+        0
+      ],
+      "UPDATE chat_conversations": [
+        144,
+        144,
+        16.09,
+        105612
+      ],
+      "UPDATE chat_event_outbox": [
+        288,
+        288,
+        25.97,
+        301124
+      ],
+      "DELETE mail_messages_log": [
+        4,
+        0,
+        0.01,
+        0
+      ],
+      "SELECT chat_group_permissions": [
+        12,
+        0,
+        0.05,
+        0
+      ],
+      "UPDATE sessions": [
+        204,
+        204,
+        27.6,
+        27970
+      ],
+      "CREATE equipment_transfer_act_reminder_groups": [
+        8,
+        0,
+        0.76,
+        0
+      ],
+      "SELECT chat_event_outbox": [
+        279,
+        729,
+        10.92,
+        11910
+      ],
+      "SELECT sessions": [
+        2824,
+        5260,
+        74.78,
+        12290
+      ],
+      "SELECT chat_conversation_user_state chat_members chat_conversations": [
+        1699,
+        15865,
+        441.49,
+        13312
+      ],
+      "SELECT chat_messages": [
+        388,
+        942,
+        9.22,
+        0
+      ],
+      "INSERT chat_conversations": [
+        4,
+        4,
+        0.5,
+        2812
+      ],
+      "INSERT chat_event_outbox": [
+        144,
+        144,
+        29.58,
+        289232
+      ],
+      "SELECT mail_it_templates": [
+        4,
+        0,
+        0.04,
+        0
+      ],
+      "SELECT chat_realtime_presence": [
+        824,
+        0,
+        12.89,
+        154
+      ],
+      "SELECT json_records": [
+        4,
+        4,
+        0.01,
+        0
+      ],
+      "SELECT chat_conversation_user_state chat_members": [
+        1636,
+        601,
+        38.31,
+        0
+      ],
+      "SELECT chat_members": [
+        880,
+        119432,
+        86.73,
+        0
+      ],
+      "SELECT chat_message_attachments": [
+        220,
+        0,
+        2.64,
+        0
+      ],
+      "UPDATE chat_conversation_user_state": [
+        144,
+        28424,
+        512.65,
+        15747403
+      ],
+      "INSERT chat_message_mentions": [
+        144,
+        144,
+        46.83,
+        99879
+      ],
+      "SELECT it_object_owners it_objects": [
+        8,
+        0,
+        0.18,
+        0
+      ],
+      "UPDATE chat_conversation_user_state chat_message_mentions chat_messages": [
+        140,
+        140,
+        26.69,
+        26528
+      ],
+      "SELECT chat_group_restrictions": [
+        12,
+        0,
+        0.06,
+        0
+      ],
+      "SELECT user_settings": [
+        4,
+        0,
+        0.0,
+        0
+      ],
+      "INSERT chat_members": [
+        4,
+        816,
+        18.79,
+        693992
+      ],
+      "SELECT chat_message_reads": [
+        148,
+        0,
+        0.62,
+        0
+      ],
+      "INSERT chat_messages": [
+        144,
+        144,
+        63.01,
+        330793
+      ],
+      "SELECT chat_realtime_events": [
+        4,
+        8,
+        251.98,
+        0
+      ],
+      "SELECT chat_messages chat_conversations": [
+        144,
+        144,
+        4.4,
+        0
+      ],
+      "SELECT chat_members chat_conversation_user_state": [
+        144,
+        29376,
+        593.74,
+        44460
+      ],
+      "SELECT chat_group_settings": [
+        84,
+        0,
+        0.32,
+        0
+      ],
+      "WITH chat_push_outbox": [
+        144,
+        144,
+        1090.2,
+        31701430
+      ],
+      "SELECT chat_push_outbox": [
+        4,
+        29232,
+        55.25,
+        0
+      ],
+      "UPDATE chat_conversation_user_state chat_conversations chat_message_mentions chat_messages": [
+        144,
+        144,
+        27.96,
+        104587
+      ],
+      "SELECT chat_conversations": [
+        660,
+        660,
+        14.72,
+        0
+      ],
+      "INSERT hub_notifications": [
+        144,
+        144,
+        18.73,
+        100074
+      ]
+    }
+  },
+  "passes": [
+    {
+      "arm": "A",
+      "fixture": "m5ck0yes",
+      "buckets": {
+        "other": [
+          9794,
+          7172,
+          127.59,
+          769757
+        ],
+        "SELECT json_documents": [
+          2,
+          0,
+          0.006,
+          0
+        ],
+        "SELECT chat_group_limits": [
+          3,
+          0,
+          0.014,
+          0
+        ],
+        "INSERT chat_conversation_user_state": [
+          38,
+          204,
+          7.829,
+          138090
+        ],
+        "CREATE equipment_transfer_act_reminders": [
+          4,
+          0,
+          0.621,
+          126
+        ],
+        "SELECT chat_conversation_user_state": [
+          92,
+          17956,
+          41.338,
+          7155
+        ],
+        "SELECT ai_pending_actions": [
+          74,
+          0,
+          0.724,
+          0
+        ],
+        "SELECT users": [
+          2,
+          408,
+          1.136,
+          0
+        ],
+        "UPDATE chat_conversations": [
+          36,
+          36,
+          3.022,
+          26501
+        ],
+        "UPDATE chat_event_outbox": [
+          72,
+          72,
+          8.823,
+          73729
+        ],
+        "DELETE mail_messages_log": [
+          1,
+          0,
+          0.006,
+          0
+        ],
+        "SELECT chat_group_permissions": [
+          3,
+          0,
+          0.015,
+          0
+        ],
+        "CREATE equipment_transfer_act_reminder_groups": [
+          2,
+          0,
+          0.192,
+          0
+        ],
+        "SELECT chat_event_outbox": [
+          69,
+          66,
+          2.248,
+          3120
+        ],
+        "SELECT chat_conversation_user_state chat_members chat_conversations": [
+          425,
+          3660,
+          217.655,
+          2434
+        ],
+        "SELECT chat_messages": [
+          97,
+          120,
+          1.607,
+          0
+        ],
+        "INSERT chat_conversations": [
+          1,
+          1,
+          0.049,
+          703
+        ],
+        "INSERT chat_event_outbox": [
+          36,
+          36,
+          10.594,
+          71334
+        ],
+        "SELECT mail_it_templates": [
+          1,
+          0,
+          0.006,
+          0
+        ],
+        "SELECT chat_realtime_presence": [
+          206,
+          0,
+          3.175,
+          0
+        ],
+        "SELECT json_records": [
+          1,
+          1,
+          0.005,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members": [
+          409,
+          1,
+          2.54,
+          0
+        ],
+        "SELECT chat_members": [
+          220,
+          29858,
+          24.364,
+          0
+        ],
+        "SELECT chat_message_attachments": [
+          55,
+          0,
+          0.638,
+          0
+        ],
+        "UPDATE chat_conversation_user_state": [
+          36,
+          7106,
+          142.414,
+          4016939
+        ],
+        "INSERT chat_message_mentions": [
+          36,
+          36,
+          9.503,
+          24912
+        ],
+        "SELECT sessions": [
+          723,
+          3565,
+          25.389,
+          628
+        ],
+        "SELECT it_object_owners it_objects": [
+          2,
+          0,
+          0.041,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_message_mentions chat_messages": [
+          35,
+          35,
+          5.112,
+          5693
+        ],
+        "SELECT chat_group_restrictions": [
+          3,
+          0,
+          0.014,
+          0
+        ],
+        "SELECT user_settings": [
+          1,
+          0,
+          0.006,
+          0
+        ],
+        "INSERT chat_members": [
+          1,
+          204,
+          4.192,
+          155842
+        ],
+        "SELECT chat_message_reads": [
+          37,
+          0,
+          0.162,
+          0
+        ],
+        "INSERT chat_messages": [
+          36,
+          36,
+          13.621,
+          78234
+        ],
+        "SELECT chat_realtime_events": [
+          1,
+          2,
+          34.103,
+          0
+        ],
+        "SELECT chat_messages chat_conversations": [
+          36,
+          36,
+          0.946,
+          0
+        ],
+        "SELECT chat_members chat_conversation_user_state": [
+          36,
+          7344,
+          24.955,
+          14011
+        ],
+        "SELECT chat_group_settings": [
+          21,
+          0,
+          0.093,
+          0
+        ],
+        "WITH chat_push_outbox": [
+          36,
+          36,
+          215.141,
+          7844452
+        ],
+        "SELECT chat_push_outbox": [
+          1,
+          7308,
+          13.668,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_conversations chat_message_mentions chat_messages": [
+          36,
+          36,
+          3.398,
+          25077
+        ],
+        "SELECT chat_conversations": [
+          165,
+          165,
+          3.703,
+          0
+        ],
+        "INSERT hub_notifications": [
+          36,
+          36,
+          8.204,
+          25020
+        ]
+      },
+      "ms": 647.03
+    },
+    {
+      "arm": "B",
+      "fixture": "m5ck0yes",
+      "buckets": {
+        "other": [
+          9673,
+          7187,
+          158.095,
+          768007
+        ],
+        "SELECT json_documents": [
+          2,
+          0,
+          0.005,
+          0
+        ],
+        "SELECT chat_group_limits": [
+          3,
+          0,
+          0.011,
+          0
+        ],
+        "INSERT chat_conversation_user_state": [
+          38,
+          204,
+          6.554,
+          153075
+        ],
+        "CREATE equipment_transfer_act_reminders": [
+          4,
+          0,
+          0.637,
+          0
+        ],
+        "SELECT chat_conversation_user_state": [
+          92,
+          18362,
+          41.877,
+          8895
+        ],
+        "SELECT ai_pending_actions": [
+          74,
+          0,
+          0.691,
+          0
+        ],
+        "SELECT users": [
+          2,
+          408,
+          1.108,
+          0
+        ],
+        "UPDATE chat_conversations": [
+          36,
+          36,
+          2.885,
+          26550
+        ],
+        "UPDATE chat_event_outbox": [
+          72,
+          72,
+          5.221,
+          72950
+        ],
+        "DELETE mail_messages_log": [
+          1,
+          0,
+          0.004,
+          0
+        ],
+        "SELECT chat_group_permissions": [
+          3,
+          0,
+          0.013,
+          0
+        ],
+        "CREATE equipment_transfer_act_reminder_groups": [
+          2,
+          0,
+          0.156,
+          0
+        ],
+        "SELECT chat_event_outbox": [
+          70,
+          197,
+          2.78,
+          3059
+        ],
+        "SELECT sessions": [
+          703,
+          1313,
+          17.251,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members chat_conversations": [
+          425,
+          4069,
+          60.157,
+          3352
+        ],
+        "SELECT chat_messages": [
+          97,
+          250,
+          2.249,
+          0
+        ],
+        "INSERT chat_conversations": [
+          1,
+          1,
+          0.076,
+          703
+        ],
+        "INSERT chat_event_outbox": [
+          36,
+          36,
+          4.735,
+          71047
+        ],
+        "SELECT mail_it_templates": [
+          1,
+          0,
+          0.006,
+          0
+        ],
+        "SELECT chat_realtime_presence": [
+          206,
+          0,
+          2.71,
+          77
+        ],
+        "SELECT json_records": [
+          1,
+          1,
+          0.004,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members": [
+          409,
+          200,
+          11.403,
+          0
+        ],
+        "SELECT chat_members": [
+          220,
+          29858,
+          20.911,
+          0
+        ],
+        "SELECT chat_message_attachments": [
+          55,
+          0,
+          0.608,
+          0
+        ],
+        "UPDATE chat_conversation_user_state": [
+          36,
+          7106,
+          126.379,
+          3923663
+        ],
+        "INSERT chat_message_mentions": [
+          36,
+          36,
+          14.645,
+          24507
+        ],
+        "SELECT it_object_owners it_objects": [
+          2,
+          0,
+          0.043,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_message_mentions chat_messages": [
+          35,
+          35,
+          5.16,
+          5677
+        ],
+        "SELECT chat_group_restrictions": [
+          3,
+          0,
+          0.012,
+          0
+        ],
+        "SELECT user_settings": [
+          1,
+          0,
+          0.003,
+          0
+        ],
+        "INSERT chat_members": [
+          1,
+          204,
+          4.244,
+          175826
+        ],
+        "SELECT chat_message_reads": [
+          37,
+          0,
+          0.154,
+          0
+        ],
+        "INSERT chat_messages": [
+          36,
+          36,
+          17.018,
+          76991
+        ],
+        "SELECT chat_realtime_events": [
+          1,
+          2,
+          52.5,
+          0
+        ],
+        "SELECT chat_messages chat_conversations": [
+          36,
+          36,
+          1.127,
+          0
+        ],
+        "SELECT chat_members chat_conversation_user_state": [
+          36,
+          7344,
+          21.555,
+          11765
+        ],
+        "SELECT chat_group_settings": [
+          21,
+          0,
+          0.074,
+          0
+        ],
+        "WITH chat_push_outbox": [
+          36,
+          36,
+          242.57,
+          7943009
+        ],
+        "SELECT chat_push_outbox": [
+          1,
+          7308,
+          13.973,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_conversations chat_message_mentions chat_messages": [
+          36,
+          36,
+          4.091,
+          25982
+        ],
+        "SELECT chat_conversations": [
+          165,
+          165,
+          3.497,
+          0
+        ],
+        "INSERT hub_notifications": [
+          36,
+          36,
+          2.825,
+          24660
+        ]
+      },
+      "ms": 518.42
+    },
+    {
+      "arm": "B",
+      "fixture": "m5ck0yes",
+      "buckets": {
+        "other": [
+          9658,
+          7178,
+          141.415,
+          771491
+        ],
+        "SELECT json_documents": [
+          2,
+          0,
+          0.006,
+          0
+        ],
+        "SELECT chat_group_limits": [
+          3,
+          0,
+          0.011,
+          0
+        ],
+        "INSERT chat_conversation_user_state": [
+          38,
+          204,
+          6.955,
+          160792
+        ],
+        "CREATE equipment_transfer_act_reminders": [
+          4,
+          0,
+          0.821,
+          0
+        ],
+        "SELECT chat_conversation_user_state": [
+          92,
+          18362,
+          34.46,
+          7593
+        ],
+        "SELECT ai_pending_actions": [
+          74,
+          0,
+          0.675,
+          0
+        ],
+        "SELECT users": [
+          2,
+          408,
+          1.083,
+          0
+        ],
+        "UPDATE chat_conversations": [
+          36,
+          36,
+          6.744,
+          26388
+        ],
+        "UPDATE chat_event_outbox": [
+          72,
+          72,
+          5.424,
+          82775
+        ],
+        "DELETE mail_messages_log": [
+          1,
+          0,
+          0.005,
+          0
+        ],
+        "SELECT chat_group_permissions": [
+          3,
+          0,
+          0.013,
+          0
+        ],
+        "UPDATE sessions": [
+          204,
+          204,
+          27.603,
+          27970
+        ],
+        "CREATE equipment_transfer_act_reminder_groups": [
+          2,
+          0,
+          0.205,
+          0
+        ],
+        "SELECT chat_event_outbox": [
+          70,
+          239,
+          2.726,
+          2764
+        ],
+        "SELECT sessions": [
+          702,
+          1312,
+          20.623,
+          11662
+        ],
+        "SELECT chat_conversation_user_state chat_members chat_conversations": [
+          425,
+          4069,
+          66.033,
+          2886
+        ],
+        "SELECT chat_messages": [
+          97,
+          292,
+          2.92,
+          0
+        ],
+        "INSERT chat_conversations": [
+          1,
+          1,
+          0.071,
+          703
+        ],
+        "INSERT chat_event_outbox": [
+          36,
+          36,
+          8.581,
+          70712
+        ],
+        "SELECT mail_it_templates": [
+          1,
+          0,
+          0.006,
+          0
+        ],
+        "SELECT chat_realtime_presence": [
+          206,
+          0,
+          3.315,
+          77
+        ],
+        "SELECT json_records": [
+          1,
+          1,
+          0.006,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members": [
+          409,
+          200,
+          15.706,
+          0
+        ],
+        "SELECT chat_members": [
+          220,
+          29858,
+          19.825,
+          0
+        ],
+        "SELECT chat_message_attachments": [
+          55,
+          0,
+          0.628,
+          0
+        ],
+        "UPDATE chat_conversation_user_state": [
+          36,
+          7106,
+          114.516,
+          3885780
+        ],
+        "INSERT chat_message_mentions": [
+          36,
+          36,
+          11.541,
+          24453
+        ],
+        "SELECT it_object_owners it_objects": [
+          2,
+          0,
+          0.046,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_message_mentions chat_messages": [
+          35,
+          35,
+          6.137,
+          5292
+        ],
+        "SELECT chat_group_restrictions": [
+          3,
+          0,
+          0.014,
+          0
+        ],
+        "SELECT user_settings": [
+          1,
+          0,
+          0.004,
+          0
+        ],
+        "INSERT chat_members": [
+          1,
+          204,
+          4.399,
+          183980
+        ],
+        "SELECT chat_message_reads": [
+          37,
+          0,
+          0.154,
+          0
+        ],
+        "INSERT chat_messages": [
+          36,
+          36,
+          17.826,
+          87915
+        ],
+        "SELECT chat_realtime_events": [
+          1,
+          2,
+          74.5,
+          0
+        ],
+        "SELECT chat_messages chat_conversations": [
+          36,
+          36,
+          1.102,
+          0
+        ],
+        "SELECT chat_members chat_conversation_user_state": [
+          36,
+          7344,
+          17.165,
+          11212
+        ],
+        "SELECT chat_group_settings": [
+          21,
+          0,
+          0.077,
+          0
+        ],
+        "WITH chat_push_outbox": [
+          36,
+          36,
+          320.731,
+          7853436
+        ],
+        "SELECT chat_push_outbox": [
+          1,
+          7308,
+          13.73,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_conversations chat_message_mentions chat_messages": [
+          36,
+          36,
+          8.068,
+          26274
+        ],
+        "SELECT chat_conversations": [
+          165,
+          165,
+          3.399,
+          0
+        ],
+        "INSERT hub_notifications": [
+          36,
+          36,
+          3.852,
+          25670
+        ]
+      },
+      "ms": 540.62
+    },
+    {
+      "arm": "A",
+      "fixture": "m5ck0yes",
+      "buckets": {
+        "other": [
+          9688,
+          7223,
+          116.125,
+          755172
+        ],
+        "SELECT json_documents": [
+          2,
+          0,
+          0.005,
+          0
+        ],
+        "SELECT chat_group_limits": [
+          3,
+          0,
+          0.012,
+          0
+        ],
+        "INSERT chat_conversation_user_state": [
+          38,
+          204,
+          6.771,
+          149756
+        ],
+        "CREATE equipment_transfer_act_reminders": [
+          4,
+          0,
+          0.593,
+          0
+        ],
+        "SELECT chat_conversation_user_state": [
+          92,
+          18362,
+          35.717,
+          4305
+        ],
+        "SELECT ai_pending_actions": [
+          74,
+          0,
+          0.717,
+          0
+        ],
+        "SELECT users": [
+          2,
+          408,
+          1.128,
+          0
+        ],
+        "UPDATE chat_conversations": [
+          36,
+          36,
+          3.026,
+          26496
+        ],
+        "UPDATE chat_event_outbox": [
+          72,
+          72,
+          6.328,
+          83895
+        ],
+        "DELETE mail_messages_log": [
+          1,
+          0,
+          0.006,
+          0
+        ],
+        "SELECT chat_group_permissions": [
+          3,
+          0,
+          0.014,
+          0
+        ],
+        "CREATE equipment_transfer_act_reminder_groups": [
+          2,
+          0,
+          0.203,
+          0
+        ],
+        "SELECT chat_event_outbox": [
+          71,
+          239,
+          2.764,
+          3159
+        ],
+        "SELECT sessions": [
+          706,
+          3548,
+          21.686,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members chat_conversations": [
+          426,
+          4070,
+          43.987,
+          2640
+        ],
+        "SELECT chat_messages": [
+          97,
+          292,
+          3.478,
+          0
+        ],
+        "INSERT chat_conversations": [
+          1,
+          1,
+          0.277,
+          703
+        ],
+        "INSERT chat_event_outbox": [
+          36,
+          36,
+          5.251,
+          75940
+        ],
+        "SELECT mail_it_templates": [
+          1,
+          0,
+          0.007,
+          0
+        ],
+        "INSERT chat_members": [
+          1,
+          204,
+          5.546,
+          174176
+        ],
+        "SELECT chat_realtime_presence": [
+          206,
+          0,
+          2.519,
+          0
+        ],
+        "SELECT json_records": [
+          1,
+          1,
+          0.004,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members": [
+          409,
+          200,
+          7.478,
+          0
+        ],
+        "SELECT chat_members": [
+          220,
+          29858,
+          19.446,
+          0
+        ],
+        "SELECT chat_message_attachments": [
+          55,
+          0,
+          0.648,
+          0
+        ],
+        "UPDATE chat_conversation_user_state": [
+          36,
+          7106,
+          136.075,
+          3960468
+        ],
+        "INSERT chat_message_mentions": [
+          36,
+          36,
+          9.923,
+          26061
+        ],
+        "SELECT it_object_owners it_objects": [
+          2,
+          0,
+          0.041,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_message_mentions chat_messages": [
+          35,
+          35,
+          9.883,
+          10264
+        ],
+        "SELECT chat_group_restrictions": [
+          3,
+          0,
+          0.013,
+          0
+        ],
+        "SELECT user_settings": [
+          1,
+          0,
+          0.005,
+          0
+        ],
+        "SELECT chat_message_reads": [
+          37,
+          0,
+          0.141,
+          0
+        ],
+        "INSERT chat_messages": [
+          36,
+          36,
+          13.34,
+          83551
+        ],
+        "SELECT chat_realtime_events": [
+          1,
+          2,
+          88.852,
+          0
+        ],
+        "SELECT chat_messages chat_conversations": [
+          36,
+          36,
+          1.528,
+          0
+        ],
+        "SELECT chat_members chat_conversation_user_state": [
+          36,
+          7344,
+          534.505,
+          9450
+        ],
+        "SELECT chat_group_settings": [
+          21,
+          0,
+          0.077,
+          0
+        ],
+        "WITH chat_push_outbox": [
+          36,
+          36,
+          295.846,
+          7992909
+        ],
+        "SELECT chat_push_outbox": [
+          1,
+          7308,
+          13.865,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_conversations chat_message_mentions chat_messages": [
+          36,
+          36,
+          8.363,
+          27325
+        ],
+        "SELECT chat_conversations": [
+          165,
+          165,
+          3.822,
+          0
+        ],
+        "INSERT hub_notifications": [
+          36,
+          36,
+          3.04,
+          24724
+        ]
+      },
+      "ms": 1004.37
+    },
+    {
+      "arm": "B",
+      "fixture": "b42g85lz",
+      "buckets": {
+        "other": [
+          9750,
+          7162,
+          133.316,
+          772129
+        ],
+        "SELECT json_documents": [
+          2,
+          0,
+          0.006,
+          0
+        ],
+        "SELECT chat_group_limits": [
+          3,
+          0,
+          0.013,
+          0
+        ],
+        "INSERT chat_conversation_user_state": [
+          38,
+          204,
+          8.293,
+          138146
+        ],
+        "CREATE equipment_transfer_act_reminders": [
+          4,
+          0,
+          0.836,
+          126
+        ],
+        "SELECT chat_conversation_user_state": [
+          92,
+          17956,
+          43.327,
+          6290
+        ],
+        "SELECT ai_pending_actions": [
+          74,
+          0,
+          0.747,
+          0
+        ],
+        "SELECT users": [
+          2,
+          408,
+          1.185,
+          0
+        ],
+        "UPDATE chat_conversations": [
+          36,
+          36,
+          3.229,
+          26394
+        ],
+        "UPDATE chat_event_outbox": [
+          72,
+          72,
+          9.419,
+          70387
+        ],
+        "DELETE mail_messages_log": [
+          1,
+          0,
+          0.005,
+          0
+        ],
+        "SELECT chat_group_permissions": [
+          3,
+          0,
+          0.017,
+          0
+        ],
+        "CREATE equipment_transfer_act_reminder_groups": [
+          2,
+          0,
+          0.228,
+          0
+        ],
+        "SELECT chat_event_outbox": [
+          67,
+          54,
+          2.435,
+          3018
+        ],
+        "SELECT chat_conversation_user_state chat_members chat_conversations": [
+          424,
+          3658,
+          268.563,
+          4238
+        ],
+        "SELECT chat_messages": [
+          97,
+          108,
+          1.796,
+          0
+        ],
+        "SELECT sessions": [
+          716,
+          1322,
+          20.821,
+          628
+        ],
+        "INSERT chat_conversations": [
+          1,
+          1,
+          0.044,
+          703
+        ],
+        "INSERT chat_event_outbox": [
+          36,
+          36,
+          10.313,
+          71326
+        ],
+        "SELECT mail_it_templates": [
+          1,
+          0,
+          0.007,
+          0
+        ],
+        "SELECT chat_realtime_presence": [
+          206,
+          0,
+          3.745,
+          0
+        ],
+        "SELECT json_records": [
+          1,
+          1,
+          0.005,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members": [
+          409,
+          1,
+          2.891,
+          0
+        ],
+        "SELECT chat_members": [
+          220,
+          29858,
+          25.858,
+          0
+        ],
+        "SELECT chat_message_attachments": [
+          55,
+          0,
+          0.661,
+          0
+        ],
+        "UPDATE chat_conversation_user_state": [
+          36,
+          7106,
+          131.297,
+          3953040
+        ],
+        "INSERT chat_message_mentions": [
+          36,
+          36,
+          10.27,
+          25074
+        ],
+        "SELECT it_object_owners it_objects": [
+          2,
+          0,
+          0.042,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_message_mentions chat_messages": [
+          35,
+          35,
+          5.408,
+          4487
+        ],
+        "SELECT chat_group_restrictions": [
+          3,
+          0,
+          0.017,
+          0
+        ],
+        "SELECT user_settings": [
+          1,
+          0,
+          0.003,
+          0
+        ],
+        "INSERT chat_members": [
+          1,
+          204,
+          3.998,
+          155842
+        ],
+        "SELECT chat_message_reads": [
+          37,
+          0,
+          0.171,
+          0
+        ],
+        "INSERT chat_messages": [
+          36,
+          36,
+          14.641,
+          78126
+        ],
+        "SELECT chat_realtime_events": [
+          1,
+          2,
+          34.406,
+          0
+        ],
+        "SELECT chat_messages chat_conversations": [
+          36,
+          36,
+          1.062,
+          0
+        ],
+        "SELECT chat_members chat_conversation_user_state": [
+          36,
+          7344,
+          23.4,
+          12681
+        ],
+        "SELECT chat_group_settings": [
+          21,
+          0,
+          0.091,
+          0
+        ],
+        "WITH chat_push_outbox": [
+          36,
+          36,
+          226.837,
+          7874180
+        ],
+        "SELECT chat_push_outbox": [
+          1,
+          7308,
+          14.0,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_conversations chat_message_mentions chat_messages": [
+          36,
+          36,
+          7.326,
+          25703
+        ],
+        "SELECT chat_conversations": [
+          165,
+          165,
+          3.954,
+          0
+        ],
+        "INSERT hub_notifications": [
+          36,
+          36,
+          8.925,
+          25020
+        ]
+      },
+      "ms": 690.7
+    },
+    {
+      "arm": "A",
+      "fixture": "b42g85lz",
+      "buckets": {
+        "other": [
+          9761,
+          7281,
+          169.975,
+          778843
+        ],
+        "SELECT json_documents": [
+          2,
+          0,
+          0.009,
+          0
+        ],
+        "SELECT chat_group_limits": [
+          3,
+          0,
+          0.014,
+          0
+        ],
+        "INSERT chat_conversation_user_state": [
+          38,
+          204,
+          7.307,
+          159166
+        ],
+        "CREATE equipment_transfer_act_reminders": [
+          4,
+          0,
+          0.629,
+          0
+        ],
+        "SELECT chat_conversation_user_state": [
+          92,
+          18362,
+          44.295,
+          8027
+        ],
+        "SELECT ai_pending_actions": [
+          74,
+          0,
+          0.846,
+          0
+        ],
+        "SELECT users": [
+          2,
+          408,
+          1.176,
+          0
+        ],
+        "UPDATE chat_conversations": [
+          36,
+          36,
+          3.34,
+          26333
+        ],
+        "SELECT chat_event_outbox": [
+          69,
+          198,
+          2.845,
+          3022
+        ],
+        "UPDATE chat_event_outbox": [
+          72,
+          72,
+          5.74,
+          71875
+        ],
+        "DELETE mail_messages_log": [
+          1,
+          0,
+          0.005,
+          0
+        ],
+        "SELECT chat_group_permissions": [
+          3,
+          0,
+          0.015,
+          0
+        ],
+        "CREATE equipment_transfer_act_reminder_groups": [
+          2,
+          0,
+          0.22,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members chat_conversations": [
+          425,
+          4069,
+          65.088,
+          2122
+        ],
+        "SELECT chat_messages": [
+          97,
+          251,
+          2.552,
+          0
+        ],
+        "SELECT sessions": [
+          730,
+          3978,
+          28.01,
+          0
+        ],
+        "INSERT chat_conversations": [
+          1,
+          1,
+          0.068,
+          703
+        ],
+        "INSERT chat_event_outbox": [
+          36,
+          36,
+          5.252,
+          70870
+        ],
+        "SELECT mail_it_templates": [
+          1,
+          0,
+          0.006,
+          0
+        ],
+        "SELECT chat_realtime_presence": [
+          206,
+          0,
+          3.366,
+          77
+        ],
+        "SELECT json_records": [
+          1,
+          1,
+          0.005,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members": [
+          409,
+          200,
+          13.414,
+          0
+        ],
+        "SELECT chat_members": [
+          220,
+          29858,
+          23.948,
+          0
+        ],
+        "SELECT chat_message_attachments": [
+          55,
+          0,
+          0.664,
+          0
+        ],
+        "UPDATE chat_conversation_user_state": [
+          36,
+          7106,
+          129.251,
+          3922452
+        ],
+        "INSERT chat_message_mentions": [
+          36,
+          36,
+          15.49,
+          24939
+        ],
+        "SELECT it_object_owners it_objects": [
+          2,
+          0,
+          0.042,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_message_mentions chat_messages": [
+          35,
+          35,
+          5.89,
+          6653
+        ],
+        "SELECT chat_group_restrictions": [
+          3,
+          0,
+          0.013,
+          0
+        ],
+        "SELECT user_settings": [
+          1,
+          0,
+          0.004,
+          0
+        ],
+        "INSERT chat_members": [
+          1,
+          204,
+          4.449,
+          175826
+        ],
+        "SELECT chat_message_reads": [
+          37,
+          0,
+          0.166,
+          0
+        ],
+        "INSERT chat_messages": [
+          36,
+          36,
+          18.227,
+          76829
+        ],
+        "SELECT chat_realtime_events": [
+          1,
+          2,
+          53.536,
+          0
+        ],
+        "SELECT chat_messages chat_conversations": [
+          36,
+          36,
+          1.275,
+          0
+        ],
+        "SELECT chat_members chat_conversation_user_state": [
+          36,
+          7344,
+          23.471,
+          12377
+        ],
+        "SELECT chat_group_settings": [
+          21,
+          0,
+          0.099,
+          0
+        ],
+        "WITH chat_push_outbox": [
+          36,
+          36,
+          297.43,
+          7937941
+        ],
+        "SELECT chat_push_outbox": [
+          1,
+          7308,
+          13.9,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_conversations chat_message_mentions chat_messages": [
+          36,
+          36,
+          3.931,
+          25571
+        ],
+        "SELECT chat_conversations": [
+          165,
+          165,
+          3.88,
+          0
+        ],
+        "INSERT hub_notifications": [
+          36,
+          36,
+          2.939,
+          24660
+        ]
+      },
+      "ms": 564.1
+    },
+    {
+      "arm": "A",
+      "fixture": "b42g85lz",
+      "buckets": {
+        "other": [
+          9696,
+          7253,
+          145.02,
+          760092
+        ],
+        "SELECT json_documents": [
+          2,
+          0,
+          0.005,
+          0
+        ],
+        "SELECT chat_group_limits": [
+          3,
+          0,
+          0.011,
+          0
+        ],
+        "INSERT chat_conversation_user_state": [
+          38,
+          204,
+          6.638,
+          141167
+        ],
+        "CREATE equipment_transfer_act_reminders": [
+          4,
+          0,
+          0.695,
+          0
+        ],
+        "SELECT chat_conversation_user_state": [
+          92,
+          18362,
+          37.989,
+          8610
+        ],
+        "SELECT ai_pending_actions": [
+          74,
+          0,
+          0.773,
+          0
+        ],
+        "SELECT users": [
+          2,
+          408,
+          1.15,
+          0
+        ],
+        "UPDATE chat_conversations": [
+          36,
+          36,
+          7.351,
+          26226
+        ],
+        "SELECT chat_event_outbox": [
+          73,
+          239,
+          6.861,
+          4081
+        ],
+        "UPDATE chat_event_outbox": [
+          72,
+          72,
+          5.61,
+          85081
+        ],
+        "DELETE mail_messages_log": [
+          1,
+          0,
+          0.004,
+          0
+        ],
+        "SELECT chat_group_permissions": [
+          3,
+          0,
+          0.013,
+          0
+        ],
+        "UPDATE sessions": [
+          204,
+          204,
+          26.953,
+          27851
+        ],
+        "CREATE equipment_transfer_act_reminder_groups": [
+          2,
+          0,
+          0.188,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members chat_conversations": [
+          425,
+          4069,
+          55.958,
+          1822
+        ],
+        "SELECT chat_messages": [
+          97,
+          292,
+          3.338,
+          0
+        ],
+        "SELECT sessions": [
+          716,
+          4370,
+          29.73,
+          11780
+        ],
+        "INSERT chat_conversations": [
+          1,
+          1,
+          0.069,
+          703
+        ],
+        "INSERT chat_event_outbox": [
+          36,
+          36,
+          5.442,
+          70858
+        ],
+        "SELECT mail_it_templates": [
+          1,
+          0,
+          0.006,
+          0
+        ],
+        "SELECT chat_realtime_presence": [
+          206,
+          0,
+          3.003,
+          77
+        ],
+        "SELECT json_records": [
+          1,
+          1,
+          0.004,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members": [
+          409,
+          200,
+          15.543,
+          0
+        ],
+        "SELECT chat_members": [
+          220,
+          29858,
+          20.102,
+          0
+        ],
+        "SELECT chat_message_attachments": [
+          55,
+          0,
+          0.639,
+          0
+        ],
+        "UPDATE chat_conversation_user_state": [
+          36,
+          7106,
+          120.171,
+          4005491
+        ],
+        "INSERT chat_message_mentions": [
+          36,
+          36,
+          11.839,
+          24669
+        ],
+        "SELECT it_object_owners it_objects": [
+          2,
+          0,
+          0.043,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_message_mentions chat_messages": [
+          35,
+          35,
+          6.564,
+          4756
+        ],
+        "SELECT chat_group_restrictions": [
+          3,
+          0,
+          0.015,
+          0
+        ],
+        "SELECT user_settings": [
+          1,
+          0,
+          0.003,
+          0
+        ],
+        "INSERT chat_members": [
+          1,
+          204,
+          4.346,
+          158572
+        ],
+        "SELECT chat_message_reads": [
+          37,
+          0,
+          0.17,
+          0
+        ],
+        "INSERT chat_messages": [
+          36,
+          36,
+          19.805,
+          78927
+        ],
+        "SELECT chat_realtime_events": [
+          1,
+          2,
+          75.086,
+          0
+        ],
+        "SELECT chat_messages chat_conversations": [
+          36,
+          36,
+          1.445,
+          0
+        ],
+        "SELECT chat_members chat_conversation_user_state": [
+          36,
+          7344,
+          14.411,
+          12018
+        ],
+        "SELECT chat_group_settings": [
+          21,
+          0,
+          0.096,
+          0
+        ],
+        "WITH chat_push_outbox": [
+          36,
+          36,
+          376.335,
+          7845972
+        ],
+        "SELECT chat_push_outbox": [
+          1,
+          7308,
+          13.572,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_conversations chat_message_mentions chat_messages": [
+          36,
+          36,
+          4.515,
+          25244
+        ],
+        "SELECT chat_conversations": [
+          165,
+          165,
+          3.57,
+          0
+        ],
+        "INSERT hub_notifications": [
+          36,
+          36,
+          4.143,
+          25670
+        ]
+      },
+      "ms": 630.71
+    },
+    {
+      "arm": "B",
+      "fixture": "b42g85lz",
+      "buckets": {
+        "other": [
+          9670,
+          7256,
+          141.878,
+          766286
+        ],
+        "SELECT json_documents": [
+          2,
+          0,
+          0.005,
+          0
+        ],
+        "SELECT chat_group_limits": [
+          3,
+          0,
+          0.016,
+          0
+        ],
+        "INSERT chat_conversation_user_state": [
+          38,
+          204,
+          7.289,
+          154159
+        ],
+        "CREATE equipment_transfer_act_reminders": [
+          4,
+          0,
+          0.723,
+          0
+        ],
+        "SELECT chat_conversation_user_state": [
+          92,
+          18159,
+          37.158,
+          4111
+        ],
+        "SELECT ai_pending_actions": [
+          74,
+          0,
+          0.748,
+          0
+        ],
+        "SELECT users": [
+          2,
+          408,
+          1.165,
+          0
+        ],
+        "UPDATE chat_conversations": [
+          36,
+          36,
+          3.242,
+          26280
+        ],
+        "SELECT chat_event_outbox": [
+          72,
+          239,
+          2.973,
+          3069
+        ],
+        "UPDATE chat_event_outbox": [
+          72,
+          72,
+          5.907,
+          75012
+        ],
+        "DELETE mail_messages_log": [
+          1,
+          0,
+          0.005,
+          0
+        ],
+        "SELECT chat_group_permissions": [
+          3,
+          0,
+          0.014,
+          0
+        ],
+        "CREATE equipment_transfer_act_reminder_groups": [
+          2,
+          0,
+          0.173,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members chat_conversations": [
+          425,
+          4069,
+          46.735,
+          2836
+        ],
+        "SELECT chat_messages": [
+          97,
+          292,
+          2.255,
+          0
+        ],
+        "SELECT sessions": [
+          703,
+          1313,
+          16.089,
+          0
+        ],
+        "INSERT chat_conversations": [
+          1,
+          1,
+          0.312,
+          703
+        ],
+        "INSERT chat_event_outbox": [
+          36,
+          36,
+          5.952,
+          76147
+        ],
+        "SELECT mail_it_templates": [
+          1,
+          0,
+          0.006,
+          0
+        ],
+        "INSERT chat_members": [
+          1,
+          204,
+          6.152,
+          178344
+        ],
+        "SELECT chat_realtime_presence": [
+          206,
+          0,
+          3.115,
+          0
+        ],
+        "SELECT json_records": [
+          1,
+          1,
+          0.004,
+          0
+        ],
+        "SELECT chat_conversation_user_state chat_members": [
+          409,
+          200,
+          8.309,
+          0
+        ],
+        "SELECT chat_members": [
+          220,
+          29858,
+          20.145,
+          0
+        ],
+        "SELECT chat_message_attachments": [
+          55,
+          0,
+          0.742,
+          0
+        ],
+        "UPDATE chat_conversation_user_state": [
+          36,
+          7106,
+          140.452,
+          3984920
+        ],
+        "INSERT chat_message_mentions": [
+          36,
+          36,
+          10.382,
+          25845
+        ],
+        "SELECT it_object_owners it_objects": [
+          2,
+          0,
+          0.047,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_message_mentions chat_messages": [
+          35,
+          35,
+          9.983,
+          11072
+        ],
+        "SELECT chat_group_restrictions": [
+          3,
+          0,
+          0.015,
+          0
+        ],
+        "SELECT user_settings": [
+          1,
+          0,
+          0.003,
+          0
+        ],
+        "SELECT chat_message_reads": [
+          37,
+          0,
+          0.151,
+          0
+        ],
+        "INSERT chat_messages": [
+          36,
+          36,
+          13.517,
+          87761
+        ],
+        "SELECT chat_realtime_events": [
+          1,
+          2,
+          90.567,
+          0
+        ],
+        "SELECT chat_messages chat_conversations": [
+          36,
+          36,
+          1.106,
+          0
+        ],
+        "SELECT chat_members chat_conversation_user_state": [
+          36,
+          7344,
+          531.617,
+          8802
+        ],
+        "SELECT chat_group_settings": [
+          21,
+          0,
+          0.08,
+          0
+        ],
+        "WITH chat_push_outbox": [
+          36,
+          36,
+          300.062,
+          8030805
+        ],
+        "SELECT chat_push_outbox": [
+          1,
+          7308,
+          13.546,
+          0
+        ],
+        "UPDATE chat_conversation_user_state chat_conversations chat_message_mentions chat_messages": [
+          36,
+          36,
+          8.468,
+          26628
+        ],
+        "SELECT chat_conversations": [
+          165,
+          165,
+          3.874,
+          0
+        ],
+        "INSERT hub_notifications": [
+          36,
+          36,
+          3.115,
+          24724
+        ]
+      },
+      "ms": 1005.47
+    }
+  ]
+}

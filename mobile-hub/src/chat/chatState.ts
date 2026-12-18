@@ -326,15 +326,22 @@ export function clearConversationUnread(
   return changed ? items : current;
 }
 
+// Only holes observed since the last inbox snapshot can be fresh late deliveries.
+// Keep ranges per immutable row, not per conversation id (different users/search views).
+type SequenceGap = [number, number];
+const pendingCreates = new WeakMap<ChatConversationSummary, SequenceGap[]>();
+const MAX_PENDING_GAPS = 64;
+
 export function applyConversationEnvelope(
   current: ChatConversationSummary[],
   envelope: unknown,
   currentUserId?: number | string | null,
   activeConversationId?: string | null,
 ): { items: ChatConversationSummary[]; handled: boolean } {
-  const payload = (envelope as { payload?: Record<string, unknown> })?.payload || {};
+  const event = envelope as { type?: string; payload?: Record<string, unknown> };
+  const payload = event?.payload || {};
   const conversation = normalizeChatConversation(payload.conversation || payload.item);
-  const message = normalizeChatMessage(payload.message || payload);
+  const message = messageFromEnvelope(envelope);
   const conversationId = String(
     conversation?.id || payload.conversation_id || message?.conversation_id || '',
   ).trim();
@@ -344,35 +351,66 @@ export function applyConversationEnvelope(
   if (index < 0 && !conversation?.id) return { items: current, handled: false };
 
   const previous = index >= 0 ? current[index] : ({ id: conversationId } as ChatConversationSummary);
+  const previousSeq = Number(previous.last_message_seq || 0);
   const next: ChatConversationSummary = {
     ...previous,
     ...(conversation || {}),
   };
+  const isCreate = event?.type === 'chat.message.created';
+  const snapshotSeq = Number(conversation?.last_message_seq || 0);
+  const staleSnapshot = conversation && (
+    snapshotSeq < previousSeq || (isCreate && previousSeq > 0 && snapshotSeq === previousSeq)
+  );
+  if (staleSnapshot) {
+    next.last_message_id = previous.last_message_id;
+    next.last_message_seq = previous.last_message_seq;
+    next.last_message_preview = previous.last_message_preview;
+    next.last_message_at = previous.last_message_at;
+    next.unread_count = previous.unread_count;
+    next.unread_mention_count = previous.unread_mention_count;
+    next.viewer_last_read_seq = Math.max(previous.viewer_last_read_seq || 0, next.viewer_last_read_seq || 0);
+  }
   const isActiveConversation = String(activeConversationId || '').trim() === conversationId;
+  let gaps: SequenceGap[] = conversation && !staleSnapshot ? [] : pendingCreates.get(previous) || [];
   if (message) {
-    const previousSeq = Number(previous.last_message_seq || 0);
     const incomingSeq = Number(message.conversation_seq || 0);
     const previousTime = timestamp(previous.last_message_at);
     const incomingTime = timestamp(message.created_at);
     const advancesConversation = incomingSeq > 0
       ? incomingSeq > previousSeq
       : incomingTime > previousTime;
-    const updatesCurrentPreview = advancesConversation || (incomingSeq > 0 && incomingSeq === previousSeq);
+    // A replayed create is the original snapshot, not a revision of the current preview.
+    const updatesCurrentPreview = advancesConversation || (
+      incomingSeq > 0 && incomingSeq === previousSeq && !isCreate
+    );
     if (updatesCurrentPreview) {
+      next.last_message_id = message.id;
       next.last_message_preview = message.body_text
         || (message.attachments?.length ? 'Вложение' : 'Новое сообщение');
       next.last_message_at = message.created_at || next.last_message_at;
       next.last_message_seq = Math.max(previousSeq, incomingSeq);
     }
+    const gapIndex = isCreate ? gaps.findIndex(([from, to]) => from <= incomingSeq && incomingSeq <= to) : -1;
+    if (gapIndex >= 0) {
+      const [from, to] = gaps[gapIndex];
+      gaps = gaps.filter((_, index) => index !== gapIndex);
+      if (from < incomingSeq) gaps.push([from, incomingSeq - 1]);
+      if (incomingSeq < to) gaps.push([incomingSeq + 1, to]);
+    } else if (isCreate && incomingSeq > previousSeq + 1) {
+      gaps = [...gaps, [previousSeq + 1, incomingSeq - 1]];
+    }
     const isOwn = resolveChatMessageIsOwn(message, currentUserId) === true;
     if (isActiveConversation) {
       next.unread_count = 0;
-    } else if (advancesConversation && !isOwn) {
+    } else if ((advancesConversation || gapIndex >= 0) && !isOwn
+      && (!incomingSeq || incomingSeq > Number(next.viewer_last_read_seq || 0))) {
       next.unread_count = Number(previous.unread_count || 0) + 1;
     }
   } else if (isActiveConversation) {
     next.unread_count = 0;
   }
+  // A fresh server snapshot replaces these hints. Bound memory between snapshots.
+  if (!isActiveConversation && gaps.length) pendingCreates.set(next, gaps.slice(-MAX_PENDING_GAPS));
 
   const items = index >= 0
     ? current.map((item, itemIndex) => (itemIndex === index ? next : item))

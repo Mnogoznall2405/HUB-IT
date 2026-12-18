@@ -1,0 +1,284 @@
+--- a/WEB-itinvent/backend/chat/chat_thread_read_store.py
++++ b/WEB-itinvent/backend/chat/chat_thread_read_store.py
+@@ -4,7 +4,6 @@
+ from typing import TYPE_CHECKING, Any, Optional
+ 
+ from sqlalchemy import and_, func, or_, select
+-from sqlalchemy.orm import aliased
+ 
+ from backend.chat.chat_formatting import _display_user_name, _iso, _strip_markdown_preview, _truncate_text
+ from backend.chat.db import chat_read_session as chat_session
+@@ -553,23 +552,15 @@
+                         .limit(older_limit + 1)
+                     ).scalars()
+                 )
+-                anchor_seq = int(getattr(anchor_message, "conversation_seq", 0) or 0)
+-                # Positive sequences are unique per conversation. A single range can
+-                # start at the anchor instead of scanning from the first message.
+-                at_or_after = (
+-                    ChatMessage.conversation_seq >= anchor_seq
+-                    if anchor_seq > 0
+-                    else or_(
+-                        ChatMessage.id == anchor_message.id,
+-                        self._service._message_after_anchor_condition(anchor=anchor_message),
+-                    )
+-                )
+                 newer_raw = list(
+                     session.execute(
+                         select(ChatMessage)
+                         .where(
+                             ChatMessage.conversation_id == conversation.id,
+-                            at_or_after,
++                            or_(
++                                ChatMessage.id == anchor_message.id,
++                                self._service._message_after_anchor_condition(anchor=anchor_message),
++                            ),
+                         )
+                         .order_by(*self._service._message_order_asc())
+                         .limit(newer_limit + 1)
+@@ -637,45 +628,6 @@
+                 initial_anchor_mode=initial_anchor_mode,
+             )
+             return payload
+-
+-    @staticmethod
+-    def _thread_receipt_data(
+-        session, conversation_id: str, current_user_id: int, messages: list[ChatMessage], *, include_viewer: bool = False,
+-    ):
+-        # Only authors see receipts. A full page still needs the viewer's read cursor
+-        # even when every message on that page belongs to somebody else.
+-        own_ids = [message.id for message in messages if message.sender_user_id == current_user_id]
+-        if not own_ids and not include_viewer:
+-            return [], {}, {}
+-        member_ids = list(session.scalars(
+-            select(ChatMember.user_id).where(
+-                ChatMember.conversation_id == conversation_id,
+-                ChatMember.left_at.is_(None),
+-                ChatMember.user_id > 0,
+-            )
+-        ))
+-        state_ids = member_ids if own_ids else [current_user_id]
+-        states = session.scalars(
+-            select(ChatConversationUserState).where(
+-                ChatConversationUserState.conversation_id == conversation_id,
+-                ChatConversationUserState.user_id.in_(state_ids),
+-            )
+-        )
+-        states_by_user_id = {item.user_id: item for item in states}
+-        reads_by_message_id = {}
+-        if own_ids and member_ids:
+-            # A page can have thousands of exact receipts. No identity-map entries
+-            # are needed for these read-only message/user/time triples.
+-            reads = session.execute(
+-                select(ChatMessageRead.message_id, ChatMessageRead.user_id, ChatMessageRead.read_at).where(
+-                    ChatMessageRead.conversation_id == conversation_id,
+-                    ChatMessageRead.message_id.in_(own_ids),
+-                    ChatMessageRead.user_id.in_(member_ids),
+-                )
+-            )
+-            for item in reads:
+-                reads_by_message_id.setdefault(item.message_id, []).append(item)
+-        return member_ids, states_by_user_id, reads_by_message_id
+ 
+     def hydrate_thread_messages(
+         self,
+@@ -700,16 +652,14 @@
+                 conversation_id=normalized_conversation_id,
+                 current_user_id=int(current_user_id),
+             )
+-            # Bound the inner lookup by unique primary keys. Otherwise a reusable
+-            # PostgreSQL plan can scan the entire thread for a handful of ids.
+-            candidates = select(
+-                ChatMessage.id, ChatMessage.conversation_id, ChatMessage.sender_user_id,
+-                ChatMessage.is_deleted, ChatMessage.created_at, ChatMessage.conversation_seq,
+-            ).where(ChatMessage.id.in_(normalized_ids)).limit(len(normalized_ids)).subquery()
+-            candidate = aliased(ChatMessage, candidates)
+-            messages = list(session.scalars(
+-                select(candidate).where(candidate.conversation_id == conversation.id)
+-            ))
++            messages = list(
++                session.execute(
++                    select(ChatMessage).where(
++                        ChatMessage.conversation_id == conversation.id,
++                        ChatMessage.id.in_(normalized_ids),
++                    )
++                ).scalars()
++            )
+             if not messages:
+                 self._service._set_request_meta(
+                     route="thread_hydrate",
+@@ -719,10 +669,36 @@
+                 )
+                 return {"items": []}
+ 
+-            member_ids, states_by_user_id, reads_by_message_id = self._thread_receipt_data(
+-                session, conversation.id, int(current_user_id), messages,
+-            )
+-            reader_user_ids = [user_id for user_id in member_ids if user_id != int(current_user_id)]
++            members = list(
++                session.execute(
++                    select(ChatMember).where(
++                        ChatMember.conversation_id == conversation.id,
++                        ChatMember.left_at.is_(None),
++                    )
++                ).scalars()
++            )
++            member_ids = [int(item.user_id) for item in members if int(item.user_id) > 0]
++            states = list(
++                session.execute(
++                    select(ChatConversationUserState).where(
++                        ChatConversationUserState.conversation_id == conversation.id,
++                        ChatConversationUserState.user_id.in_(member_ids),
++                    )
++                ).scalars()
++            ) if member_ids else []
++            states_by_user_id = {int(item.user_id): item for item in states}
++            read_rows = list(
++                session.execute(
++                    select(ChatMessageRead).where(
++                        ChatMessageRead.conversation_id == conversation.id,
++                        ChatMessageRead.message_id.in_([item.id for item in messages]),
++                        ChatMessageRead.user_id.in_(member_ids),
++                    )
++                ).scalars()
++            ) if member_ids else []
++            reads_by_message_id: dict[str, list[ChatMessageRead]] = {}
++            for item in read_rows:
++                reads_by_message_id.setdefault(item.message_id, []).append(item)
+ 
+             reaction_rows = list(
+                 session.execute(
+@@ -746,19 +722,27 @@
+             )
+             items: list[dict[str, Any]] = []
+             for message in messages:
++                reader_user_ids = [
++                    int(user_id)
++                    for user_id in member_ids
++                    if int(user_id) > 0 and int(user_id) != int(message.sender_user_id)
++                ]
++                read_receipts = self._service._build_message_read_receipts(
++                    message=message,
++                    reader_user_ids=reader_user_ids,
++                    states_by_user_id=states_by_user_id,
++                    reads_by_user_id={
++                        int(item.user_id): item
++                        for item in reads_by_message_id.get(message.id, [])
++                        if int(item.user_id) != int(message.sender_user_id)
++                    },
++                )
++                read_by_count = len(read_receipts)
+                 is_own = int(message.sender_user_id) == int(current_user_id)
+-                read_by_count = 0
+-                if is_own:
+-                    read_by_count = len(self._service._build_message_read_receipts(
+-                        message=message,
+-                        reader_user_ids=reader_user_ids,
+-                        states_by_user_id=states_by_user_id,
+-                        reads_by_user_id={item.user_id: item for item in reads_by_message_id.get(message.id, [])},
+-                    ))
+                 items.append(
+                     {
+                         "message_id": message.id,
+-                        "read_by_count": read_by_count,
++                        "read_by_count": read_by_count if is_own else 0,
+                         "delivery_status": (
+                             ("read" if read_by_count > 0 else "sent") if is_own else None
+                         ),
+@@ -1238,19 +1222,44 @@
+                 "viewer_last_read_at": _iso(getattr(viewer_state, "last_read_at", None)),
+             }
+ 
+-        member_ids, states_by_user_id, reads_by_message_id = self._thread_receipt_data(
+-            session, conversation.id, int(current_user_id), messages, include_viewer=True,
++        members = list(
++            session.execute(
++                select(ChatMember).where(
++                    ChatMember.conversation_id == conversation.id,
++                    ChatMember.left_at.is_(None),
++                )
++            ).scalars()
+         )
++        member_ids = [int(item.user_id) for item in members if int(item.user_id) > 0]
++        states = list(
++            session.execute(
++                select(ChatConversationUserState).where(
++                    ChatConversationUserState.conversation_id == conversation.id,
++                    ChatConversationUserState.user_id.in_(member_ids),
++                )
++            ).scalars()
++        ) if member_ids else []
+         attachments_by_message = self._service._list_attachments_by_message(
+             session=session,
+             message_ids=[item.id for item in messages],
+         )
++        read_rows = list(
++            session.execute(
++                select(ChatMessageRead).where(
++                    ChatMessageRead.conversation_id == conversation.id,
++                    ChatMessageRead.message_id.in_([item.id for item in messages]),
++                    ChatMessageRead.user_id.in_(member_ids),
++                )
++            ).scalars()
++        ) if messages and member_ids else []
++        states_by_user_id = {int(item.user_id): item for item in states}
+         viewer_state = states_by_user_id.get(int(current_user_id))
+-        sender_ids = set(member_ids).intersection(message.sender_user_id for message in messages)
+-        users_by_id = {}
+-        if sender_ids:
+-            presence_map = self._service._get_presence_map(user_ids=sender_ids)
+-            users_by_id = self._service._get_users_map(presence_map=presence_map, user_ids=sender_ids)
++        reads_by_message_id: dict[str, list[ChatMessageRead]] = {}
++        for item in read_rows:
++            reads_by_message_id.setdefault(item.message_id, []).append(item)
++        participant_ids = {int(item) for item in member_ids if int(item) > 0}
++        presence_map = self._service._get_presence_map(user_ids=participant_ids)
++        users_by_id = self._service._get_users_map(presence_map=presence_map, user_ids=participant_ids)
+         reply_previews = self._service._build_reply_previews(
+             session=session,
+             reply_to_message_ids=[
+--- a/WEB-itinvent/backend/chat/chat_conversation_read_store.py
++++ b/WEB-itinvent/backend/chat/chat_conversation_read_store.py
+@@ -267,31 +267,22 @@
+                 message_ids=last_message_ids,
+             ) if last_message_ids else {}
+ 
+-            # Only an outgoing, non-deleted direct message has a delivery indicator
+-            # in the list. The viewer's own state is already part of the page query.
+-            direct_ids = {c.id for c in conversations if c.kind == "direct"}
+-            receipt_messages = [
+-                message for message in messages
+-                if message.conversation_id in direct_ids and message.sender_user_id == int(current_user_id)
+-                and not message.is_deleted
+-            ]
+             reads_by_message_id: dict[str, list[ChatMessageRead]] = {}
+-            states_by_conversation_user: dict[str, dict[int, ChatConversationUserState]] = {}
+-            if receipt_messages:
++            if last_message_ids:
+                 for read in session.execute(
+-                    select(ChatMessageRead).where(ChatMessageRead.message_id.in_([m.id for m in receipt_messages]))
++                    select(ChatMessageRead).where(ChatMessageRead.message_id.in_(last_message_ids))
+                 ).scalars():
+                     reads_by_message_id.setdefault(read.message_id, []).append(read)
+ 
+-                for state in session.execute(
+-                    select(ChatConversationUserState).where(
+-                        ChatConversationUserState.conversation_id.in_([m.conversation_id for m in receipt_messages]),
+-                        ChatConversationUserState.user_id != int(current_user_id),
+-                    )
+-                ).scalars():
+-                    user_id = int(getattr(state, "user_id", 0) or 0)
+-                    if user_id > 0:
+-                        states_by_conversation_user.setdefault(state.conversation_id, {})[user_id] = state
++            states_by_conversation_user: dict[str, dict[int, ChatConversationUserState]] = {}
++            for state in session.execute(
++                select(ChatConversationUserState).where(
++                    ChatConversationUserState.conversation_id.in_(conversation_ids),
++                )
++            ).scalars():
++                user_id = int(getattr(state, "user_id", 0) or 0)
++                if user_id > 0:
++                    states_by_conversation_user.setdefault(state.conversation_id, {})[user_id] = state
+ 
+             unread_by_conversation = {
+                 conv_id: max(0, int(getattr(state, "unread_count", 0) or 0))

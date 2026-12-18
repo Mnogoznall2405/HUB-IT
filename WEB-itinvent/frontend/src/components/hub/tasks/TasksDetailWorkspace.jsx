@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import {
   Box,
   Button,
@@ -17,10 +17,12 @@ import {
   TaskPrimaryActions,
 } from './detail';
 import TaskDetailShell from './TaskDetailShell';
+import TaskDiscussionFiles from './detail/TaskDiscussionFiles';
 import TaskDetailChecklist from './TaskDetailChecklist';
 import TaskSubtasksSection from './TaskSubtasksSection';
 import TaskAttachmentPreviewDialog, { useTaskAttachmentPreview } from './TaskAttachmentPreviewDialog';
 import TaskPresenceIndicator from './TaskPresenceIndicator';
+import { TaskDiscussionToolbarContext } from '../../chat/TaskDiscussionToolbarContext';
 import { getOfficeSubtlePanelSx } from '../../../theme/officeUiTokens';
 import { hideMobileScrollbarSx } from '../../../pages/tasks/taskFormatters';
 import { buildMobileTaskActionState } from '../../../pages/tasksViewModel';
@@ -118,6 +120,7 @@ export default function TasksDetailWorkspace({
   discussionError = '',
   discussionConversationId = '',
   discussionMessageId = '',
+  discussionFilesViewer = null,
   reopeningTaskId = '',
   comments = [],
   statusLog = [],
@@ -149,6 +152,7 @@ export default function TasksDetailWorkspace({
   onShareLink,
   onOpenEditTask,
   onDeleteTask,
+  onOpenTaskDiscussion,
   onRetryTaskDiscussion,
   onToggleChecklistItem,
   onAddChecklistItem,
@@ -171,16 +175,24 @@ export default function TasksDetailWorkspace({
   renderChecklist,
 }) {
   const attachmentPreview = useTaskAttachmentPreview();
-  const canvasSelected = Boolean(task) && selectedTaskView === 'canvas';
-  const discussionSelected = Boolean(task) && selectedTaskView === 'discussion';
-  const fillSelected = canvasSelected || discussionSelected;
+  const [toolbar, setToolbar] = useState(null);
   const discussionAvailable = Boolean(
     taskDiscussionChatEnabled
     && task?.capabilities?.can_open_discussion !== false,
   );
+  const discussionFiles = discussionAvailable && task?.id && discussionFilesViewer && onOpenTaskDiscussion ? (
+    <TaskDiscussionFiles
+      key={`${discussionFilesViewer}:${task.id}`}
+      taskId={task.id}
+      onOpenMessage={(messageId) => onOpenTaskDiscussion(task, { replace: true, messageId })}
+      formatFileSize={formatFileSize}
+      formatDateTime={formatDateTime}
+    />
+  ) : null;
   const resolvedTaskView = selectedTaskView === 'discussion' && !discussionAvailable
     ? 'overview'
     : selectedTaskView;
+  const fillSelected = Boolean(task) && (resolvedTaskView === 'discussion' || resolvedTaskView === 'canvas');
   const checklistRenderer = renderChecklist || ((taskItem) => (
     <TaskDetailChecklist
       task={taskItem}
@@ -304,6 +316,19 @@ export default function TasksDetailWorkspace({
           void onShareLink?.();
         }
       }}
+      section={selectedMobileTaskView === 'checklist' ? 'checklist' : resolvedTaskView}
+      navigation={task && selectedMobileTaskView !== 'checklist' ? (
+        <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0, px: isMobile ? 0 : 1.25, borderBottom: '1px solid', borderColor: ui.borderSoft }}>
+          <Tabs value={resolvedTaskView} onChange={(_, value) => onViewChange(value)} aria-label="Режим карточки задачи"
+            sx={{ flex: 1, minWidth: 0, minHeight: 44,
+              '& .MuiTab-root': { minHeight: 44, minWidth: isMobile ? 0 : 92, flex: isMobile ? '1 1 auto' : undefined, px: isMobile ? 0.5 : 1.5, textTransform: 'none', fontWeight: 800, fontSize: isMobile ? '0.8125rem' : '0.875rem', '&.Mui-focusVisible': { outline: '2px solid currentColor', outlineOffset: -3 } } }}>
+            <Tab value="overview" label="Задача" />
+            {discussionAvailable ? <Tab value="discussion" label="Обсуждение" /> : null}
+            <Tab value="canvas" label="Доска" />
+          </Tabs>
+          <Box ref={setToolbar} sx={{ display: 'flex', alignItems: 'center', minWidth: 0, flexShrink: 0 }} />
+        </Box>
+      ) : null}
       loading={loading}
     >
       <Box
@@ -322,31 +347,6 @@ export default function TasksDetailWorkspace({
           ...(isMobile ? hideMobileScrollbarSx : {}),
         }}
       >
-        {task && selectedMobileTaskView !== 'checklist' && (
-          <Tabs
-            value={resolvedTaskView}
-            onChange={(_, value) => onViewChange(value)}
-            aria-label="Режим карточки задачи"
-            sx={{
-              mb: fillSelected ? 0.5 : 1,
-              minHeight: isMobile ? 44 : 40,
-              flexShrink: 0,
-              borderBottom: '1px solid',
-              borderColor: ui.borderSoft,
-              '& .MuiTab-root': {
-                minHeight: isMobile ? 44 : 40,
-                minWidth: 92,
-                px: 1.5,
-                textTransform: 'none',
-                fontWeight: 800,
-              },
-            }}
-          >
-            <Tab value="overview" label="Задача" />
-            {discussionAvailable ? <Tab value="discussion" label="Обсуждение" /> : null}
-            <Tab value="canvas" label="Доска" />
-          </Tabs>
-        )}
         {task && selectedMobileTaskView !== 'checklist' ? (
           <TaskPresenceIndicator taskId={task.id} />
         ) : null}
@@ -360,15 +360,17 @@ export default function TasksDetailWorkspace({
                   </Stack>
                 )}
               >
-                <LazyTaskDiscussionWorkspace
-                  taskId={task.id}
-                  conversationId={discussionConversationId}
-                  messageId={discussionMessageId}
-                  loading={discussionOpening}
-                  error={discussionError}
-                  onRetry={onRetryTaskDiscussion}
-                  onBackToTask={() => onViewChange('overview')}
-                />
+                <TaskDiscussionToolbarContext.Provider value={toolbar}>
+                  <LazyTaskDiscussionWorkspace
+                    taskId={task.id}
+                    conversationId={discussionConversationId}
+                    messageId={discussionMessageId}
+                    loading={discussionOpening}
+                    error={discussionError}
+                    onRetry={onRetryTaskDiscussion}
+                    onBackToTask={() => onViewChange('overview')}
+                  />
+                </TaskDiscussionToolbarContext.Provider>
               </Suspense>
             </Box>
           ) : resolvedTaskView === 'canvas' ? (
@@ -397,6 +399,7 @@ export default function TasksDetailWorkspace({
               <TaskMobileDetailScreen
                 task={task}
                 attachments={Array.isArray(task.attachments) ? task.attachments : []}
+                discussionFiles={discussionFiles}
                 canUploadFiles={canUploadFiles(task)}
                 uploadingAttachment={uploadingAttachment}
                 onUploadAttachment={(file) => void onUploadAttachment(task.id, file)}
@@ -441,6 +444,7 @@ export default function TasksDetailWorkspace({
                   comments={comments}
                   commentsCount={Number(task.comments_count) || comments.length}
                   attachments={Array.isArray(task.attachments) ? task.attachments : []}
+                  discussionFiles={discussionFiles}
                   statusLog={statusLog}
                   activityLoading={activityLoading}
                   commentBody={commentBody}

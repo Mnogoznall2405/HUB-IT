@@ -1,0 +1,17 @@
+[package]
+name = "chatd-auth"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+chatd-core = { path = "../chatd-core" }
+chatd-store = { path = "../chatd-store" }
+jsonwebtoken.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+sqlx.workspace = true

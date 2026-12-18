@@ -1,0 +1,35 @@
+{
+ "args": {
+  "suite": "loop",
+  "variant": "lane",
+  "profile": "python",
+  "repeat": 1,
+  "pool": 8
+ },
+ "python_files_sha": "2724fda88e768c8434a4d6905d5b58e117b98eb35e34b0da0a056daa30328cc0",
+ "patch_sha": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+ "lane_patch_sha": "aa536fd80e19457facfdde4590b32e1356111d41551399997b40d2be21e0bdcb",
+ "bridge_patch_sha": null,
+ "rust_sha": "525afa631ef2f6ee2dbdcd00f821316d13be3d4d92bb61aa87267e3aa2c9814c",
+ "cases": {
+  "0": {
+   "ok": true,
+   "timing": {
+    "event_loop_lag_ms_p95": 141.0,
+    "event_loop_lag_ms_max": 234.0,
+    "queue_wait_ms_p95": 139.4,
+    "outbound_queue_p95": 2.0,
+    "slow_consumer_disconnects": 0
+   },
+   "health": {
+    "event_outbox_avg_job_ms": 93.6,
+    "slow_consumer_disconnects": 0,
+    "publish_queue_wait_ms_critical_p95": 0.0,
+    "relay_db_dispatch_lag_ms_p95": 0.0
+   },
+   "raw": "diagnostic-0.json.gz",
+   "raw_sha": "deb41dcd45930f38423a25d7a0b3cd0f26376b9c5860c0a186e2c53b6841f943"
+  }
+ },
+ "cluster_stopped": true
+}

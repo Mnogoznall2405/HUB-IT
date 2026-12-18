@@ -1,0 +1,138 @@
+{
+ "mode": "fault",
+ "patches": {
+  "fast-python.patch": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+  "lane-python.patch": "aa536fd80e19457facfdde4590b32e1356111d41551399997b40d2be21e0bdcb",
+  "bridge-python.patch": "7486e2514088f0425657a58c47eb2cd150535ff57c0625a3163b85e5e9f01035",
+  "badge-python.patch": "7c20b006c289e9246a970a3522113aa31673d2988da4462d74ab5377f0522ee6",
+  "badge-writer-python.patch": "0895fa3ee525940db21158d43c0a4a6ff94e135317efb3b3423272a9d028c5a7",
+  "badge-batch-python.patch": "25e5275f5e0c9c21372cca063a4d96cc7a0ccd7d261323f6bf5651927b8a1829",
+  "route-python.patch": "a3e73333793e3f10409e8b3bdd389096dee4368de14840c08a83b2f3312485e4",
+  "route-order-python.patch": "1fdbbecb2a19a9a89b55e9952f47f8413a6cc2b088a99bee15b9f4c1ac8355c4",
+  "route-fast-python.patch": "18f53a16d85a7bc779ec63f0f06813b0bebec18cf78796816286f69a2fc9a907"
+ },
+ "binary": "253b601a98c8004f39ed430320178d02223f88552cb254b52f6b495bb1bd1b8f",
+ "harness": "c54007029fd5b3b54c938e310ace2b7587e715734882e06833f7bec25c0afc18",
+ "launcher": "516f6c974501525c3854c1152092ca74cb3b2da11f0c2bb8dfdc954edf3c798f",
+ "cases": {
+  "cookie_retry_via_rust": true,
+  "access_and_input": [
+   401,
+   403,
+   422
+  ],
+  "lost_ack_1": {
+   "upstream": 200,
+   "public": 503,
+   "seq": 2
+  },
+  "lost_ack_2": {
+   "upstream": 200,
+   "public": 503,
+   "seq": 3
+  },
+  "old_blocked_while_pending": 1,
+  "unreachable": {
+   "status": 503,
+   "commits": 0
+  },
+  "updated_rollback": {
+   "history_ids": [
+    "9bf33bda-6e63-4c97-a346-2fcf36640ea3",
+    "813def6c-66b1-4edb-b7b4-3257c6a3cfd6",
+    "2d4e0f14-2c92-4b0c-9adb-0e3d8529677e",
+    "5a81f32d-be9f-4b45-a65b-1a92ee714485"
+   ],
+   "seq": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "writer_refs": [
+    1,
+    1,
+    1,
+    0
+   ],
+   "completed_refs": [
+    1,
+    1,
+    1,
+    1
+   ],
+   "live_frames": 4,
+   "peer_counts": [
+    4,
+    1,
+    2
+   ],
+   "push": {
+    "rows": 12,
+    "sha256": "1accca736907ef7abec976650dafd6dc7c082b65dd1e4a20d1662552a226087f"
+   }
+  },
+  "old_after_drain": {
+   "pending": 0,
+   "history": 4,
+   "new_seq": 5,
+   "push": {
+    "rows": 15,
+    "sha256": "080530ac55d8bbda123f2ce93d7d9ab4fa7664698a6357a0ef64410629b650c5"
+   }
+  },
+  "python_only": {
+   "group_outside_cohort": 200,
+   "non_group": 200,
+   "markdown": 200,
+   "reply": 200,
+   "no_key": 200,
+   "contact": 200
+  },
+  "public_contract": {
+   "reply_cursor_hydration": true,
+   "anonymous_and_nonmember": true,
+   "invalid_enum_no_commit": true,
+   "sidebar_and_bootstrap": true,
+   "reaction_toggle": true,
+   "search_existing_message": true,
+   "mark_read": true,
+   "create_group_and_peer_open": true,
+   "upload_and_resume": true,
+   "folder_create_and_assign": true,
+   "forward_between_rooms": true,
+   "schedule_and_list": true,
+   "calls_without_provider": true,
+   "assistant_capability_catalog": true,
+   "task_picker": true,
+   "push_client_configuration": true,
+   "sticker_catalog": true,
+   "edit_delete": true,
+   "private_folder_detail": true,
+   "unread_counts_from_committed_state": true
+  },
+  "sixth_group_in_one_minute": 429,
+  "attachment": {
+   "chunk_retried": true,
+   "complete_retried": true,
+   "messages": 1,
+   "files": 1
+  },
+  "posting_rules": {
+   "managers_only": 403,
+   "allowed": 200,
+   "slow_mode": 429,
+   "denied_commits": 0
+  }
+ },
+ "ok": true,
+ "drivers": {
+  "acceptance.py": "0b96b255e47cbe0d6f7e168c91f180844b1e31e0021b6d7afd6f144f03e1eee1",
+  "badge_matrix.py": "0052704c29ae0a94727004a9ee0c27a58cbc32b9d82a8856481cdb85a7bb765f",
+  "group_ab.py": "90d60baa7b42c47a99f04a0ac436b97178125a06651a56452160a19efc9cc952",
+  "fast_matrix.py": "875d3663b51216677035d647673244738863b85ec1296eee8c83f6d56230b69a",
+  "group_scale.py": "94719585b74e16988dcf11ccd7b106f0d7f283047924bb08a0f9fac7fcccdd68",
+  "group_push_ab.py": "e2ce8dad44fbe5c722b6c571d0f4105d9770bf774ea593ebbc1b28f6d2a35d9c"
+ },
+ "cluster_stopped": true
+}

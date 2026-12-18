@@ -26,6 +26,7 @@ import psutil
 import requests
 
 from agent_version import AGENT_VERSION
+from agent_inventory_recovery import RecoveryIdentity
 import agent_installer
 
 try:
@@ -1322,6 +1323,8 @@ def collect_outlook_info(user_login: str, force_refresh: bool = False) -> Dict[s
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="IT-Invent inventory agent")
     parser.add_argument("--once", action="store_true", help="Collect and send one report, then exit")
+    parser.add_argument('--recover-inventory', action='store_true',
+                        help='Require the existing C# Inventory identity for local recovery')
     parser.add_argument("--check", action="store_true", help="Validate config and endpoint reachability, then exit")
     agent_installer.add_msi_args(parser)
     return parser.parse_args(argv)
@@ -3961,17 +3964,38 @@ def check_configuration(config: AgentConfig) -> bool:
     return True
 
 
-def run_loop(config: AgentConfig, run_once: bool = False) -> int:
+def run_loop(config: AgentConfig, run_once: bool = False, *, recover_inventory: bool = False) -> int:
+    recovery = None
+    if recover_inventory:
+        try:
+            queue = PROGRAM_DATA_AGENT_ROOT / 'Spool' / 'inventory'
+            if (get_inventory_queue_pending_dir() != queue / 'pending'
+                    or get_inventory_queue_dead_dir() != queue / 'dead_letter'):
+                raise ValueError('Noncanonical recovery spool')
+            recovery = RecoveryIdentity.load(PROGRAM_DATA_AGENT_ROOT, wmi)
+        except Exception as exc:
+            logging.error('Inventory recovery unavailable: %s', type(exc).__name__)
+            return 2
+
+    def collect(report_type, full):
+        payload = collect_inventory(report_type=report_type, include_full_snapshot=full)
+        if recovery is not None:
+            recovery.apply(payload)
+        return payload
+
     process_started_at = int(time.time())
     if run_once:
-        _run_scan_sidecar(run_once=True)
-        payload = collect_inventory(report_type="full_snapshot", include_full_snapshot=True)
+        if recovery is None:
+            _run_scan_sidecar(run_once=True)
+        payload = collect('full_snapshot', True)
         health_info = payload.get("health") if isinstance(payload.get("health"), dict) else {}
         try:
             maybe_notify_reboot_required(health_info, config)
         except Exception as exc:
             logging.warning("Reboot reminder check failed: %s", exc)
         sent_now = send_data(payload, config)
+        if recovery is not None and sent_now:
+            _run_scan_sidecar(run_once=True)
         _write_agent_status(
             {
                 "last_inventory_ok_at": int(time.time()) if sent_now else None,
@@ -4024,11 +4048,14 @@ def run_loop(config: AgentConfig, run_once: bool = False) -> int:
     next_full_snapshot_ts = 0
     while True:
         now_ts = int(time.time())
-        ensure_scan_sidecar_alive(now_ts)
-        include_full_snapshot = now_ts >= next_full_snapshot_ts
+        # Do not consume Scan work until Inventory accepts the recovery identity.
+        awaiting_recovery = recovery is not None and last_inventory_ok_at is None
+        if not awaiting_recovery:
+            ensure_scan_sidecar_alive(now_ts)
+        include_full_snapshot = awaiting_recovery or now_ts >= next_full_snapshot_ts
         report_type = "full_snapshot" if include_full_snapshot else "heartbeat"
         try:
-            inventory_data = collect_inventory(report_type=report_type, include_full_snapshot=include_full_snapshot)
+            inventory_data = collect(report_type, include_full_snapshot)
             health_info = inventory_data.get("health") if isinstance(inventory_data.get("health"), dict) else {}
             try:
                 maybe_notify_reboot_required(health_info, config)
@@ -4038,6 +4065,8 @@ def run_loop(config: AgentConfig, run_once: bool = False) -> int:
             if sent:
                 last_inventory_ok_at = now_ts
                 last_error = ""
+                if awaiting_recovery:
+                    ensure_scan_sidecar_alive(now_ts)
             else:
                 last_error = "INVENTORY_SEND_FAILED"
             if include_full_snapshot:
@@ -4075,6 +4104,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     global LOADED_ENV_FILES, RUN_CMD_TIMEOUT_SEC, OUTLOOK_SCAN_CACHE_TTL_SEC
     LOADED_ENV_FILES = bootstrap_env_from_files()
     args = parse_args(argv)
+    if args.recover_inventory and (args.check or agent_installer.is_msi_mode(args)):
+        return 2
     log_file_path = setup_logging()
 
     if agent_installer.is_msi_mode(args):
@@ -4141,7 +4172,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if lower_process_priority():
         logging.info("Agent runs at below-normal priority (ITINV_AGENT_LOW_PRIORITY=0 disables)")
 
-    return run_loop(config, run_once=args.once)
+    return run_loop(config, run_once=args.once, recover_inventory=args.recover_inventory)
 
 
 if __name__ == "__main__":

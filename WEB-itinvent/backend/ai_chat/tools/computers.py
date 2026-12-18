@@ -21,6 +21,7 @@ from backend.ai_chat.tools.context import (
     ITINVENT_TOOL_COMPUTERS_SEARCH,
 )
 from backend.ai_chat.tools.registry import ai_tool_registry
+from backend.services import inventory_health
 
 logger = logging.getLogger(__name__)
 
@@ -187,6 +188,7 @@ def build_computer_view(raw: dict[str, Any], *, detail: bool = False) -> dict[st
         },
     }
     if detail:
+        view["diagnostics"] = inventory_health.diagnostics(raw, int(time.time()))
         view["outlook"]["stores"] = _outlook_stores(outlook)
         view["profiles"]["items"] = _profiles(profile_sizes)
         view["logical_disks"] = [

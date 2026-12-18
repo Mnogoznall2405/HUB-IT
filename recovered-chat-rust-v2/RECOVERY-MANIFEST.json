@@ -1,0 +1,233 @@
+[
+  {
+    "path": "chat-rust/Cargo.toml",
+    "source": "Devin/User/History/-51c5134e/KMkn.toml",
+    "timestamp_ms": 1795909486331,
+    "bytes": 1179,
+    "sha256": "ffee4207228cdd16bd57ceb4727e1351bc00afc72067714749cd40cd84adcdda"
+  },
+  {
+    "path": "chat-rust/crates/chatd-auth/Cargo.toml",
+    "source": "Devin/User/History/4acc6e79/Ec17.toml",
+    "timestamp_ms": 1795890603535,
+    "bytes": 395,
+    "sha256": "a5c4e7a7c2310850d4706691a7d050aa484d8ab7358fc4f0a5c2a072e40f5488"
+  },
+  {
+    "path": "chat-rust/crates/chatd-auth/src/lib.rs",
+    "source": "Devin/User/History/46a62ae2/2dYG.rs",
+    "timestamp_ms": 1795889751803,
+    "bytes": 6535,
+    "sha256": "c9353f4efbc6354214257a748e73e4b2ad4c315d2a8da51240fa278cc2c256b1"
+  },
+  {
+    "path": "chat-rust/crates/chatd-auth/tests/auth_contract.rs",
+    "source": "Devin/User/History/5c6c4941/043E.rs",
+    "timestamp_ms": 1795907795876,
+    "bytes": 7588,
+    "sha256": "a68de26d8d1256bbcecf1dc80797528c05de908490af33b498d941b24c06418e"
+  },
+  {
+    "path": "chat-rust/crates/chatd-core/src/config.rs",
+    "source": "Devin/User/History/6a40aa8c/MHQD.rs",
+    "timestamp_ms": 1795915899501,
+    "bytes": 16661,
+    "sha256": "4627dda9b2204b4f5d61f60ada2fa3411c665b63df8a0e584c079e84a2e9b476"
+  },
+  {
+    "path": "chat-rust/crates/chatd-realtime/Cargo.toml",
+    "source": "Devin/User/History/fd923d6/RVhL.toml",
+    "timestamp_ms": 1795907415980,
+    "bytes": 318,
+    "sha256": "2c89035f2cda0479e8ec274f8d152f84c8bcb61a4d2a400d7b910cf89aa8c500"
+  },
+  {
+    "path": "chat-rust/crates/chatd-realtime/src/lib.rs",
+    "source": "Devin/User/History/bb2e03f/Ung0.rs",
+    "timestamp_ms": 1795923023427,
+    "bytes": 44398,
+    "sha256": "c692077faeffd180cbe54f0e45bc0327e60605aac401e79e957e7cca3174b7ed"
+  },
+  {
+    "path": "chat-rust/crates/chatd-realtime/src/ordered_fanout.rs",
+    "source": "Devin/User/History/-2b980cb3/Dwkt.rs",
+    "timestamp_ms": 1795915525670,
+    "bytes": 25040,
+    "sha256": "7e9c3833a90e981417b47fd790f0e9150408abcee557a75be46402e0ebecd5af"
+  },
+  {
+    "path": "chat-rust/crates/chatd-server/Cargo.toml",
+    "source": "Devin/User/History/46f5e47e/BdEG.toml",
+    "timestamp_ms": 1795905738966,
+    "bytes": 528,
+    "sha256": "e4132d6897866578a85bc0a640dff3617eeec444f0d6efc0820d23b7603854a0"
+  },
+  {
+    "path": "chat-rust/crates/chatd-server/src/lib.rs",
+    "source": "Devin/User/History/42cfa0e7/ysTJ.rs",
+    "timestamp_ms": 1795908838390,
+    "bytes": 4205,
+    "sha256": "01cdba3273310941328206ab09196f7ed6815c4c049efda4fec85bf70144126b"
+  },
+  {
+    "path": "chat-rust/crates/chatd-server/tests/delivery_worker.rs",
+    "source": "Devin/User/History/-5ccca49a/QECK.rs",
+    "timestamp_ms": 1795909139251,
+    "bytes": 10824,
+    "sha256": "ee2e464c4e3342e404b5e393edb60f49403f6af7d78f535a89f8399a20384c04"
+  },
+  {
+    "path": "chat-rust/crates/chatd-store/Cargo.toml",
+    "source": "Devin/User/History/37f31fd4/GK3W.toml",
+    "timestamp_ms": 1795909596819,
+    "bytes": 422,
+    "sha256": "b03e3381400a012f70c94e388f8b6277fd5d04f3a21aa25ac5b953612ea60929"
+  },
+  {
+    "path": "chat-rust/crates/chatd-store/examples/process_delivery_job.rs",
+    "source": "Devin/User/History/7ed4888f/UULc.rs",
+    "timestamp_ms": 1795907025483,
+    "bytes": 1641,
+    "sha256": "274f10ce5d51be7115fafbfcee1f6b88664c5930c49b0614416d029dc4ff8973"
+  },
+  {
+    "path": "chat-rust/crates/chatd-store/src/delivery.rs",
+    "source": "Devin/User/History/236ddc68/qax4.rs",
+    "timestamp_ms": 1795908684161,
+    "bytes": 24879,
+    "sha256": "0cb95b002d2235a80d14240e299a0a42810001946e7d491d4e878bed9febaedc"
+  },
+  {
+    "path": "chat-rust/crates/chatd-store/src/lib.rs",
+    "source": "Devin/User/History/33ccdc3d/TfmX.rs",
+    "timestamp_ms": 1795929839148,
+    "bytes": 158188,
+    "sha256": "a11eabd62ca145f30468be05f1b2c66392aeff08ecbac58b9565831e184ad524"
+  },
+  {
+    "path": "chat-rust/crates/chatd-store/src/message_delete.rs",
+    "source": "Devin/User/History/-c0c04a7/uZqk.rs",
+    "timestamp_ms": 1795930042364,
+    "bytes": 21841,
+    "sha256": "769c4b5ec430bb093a8fcc57d30693657418972e9b33baff77a535a949685459"
+  },
+  {
+    "path": "chat-rust/crates/chatd-store/src/message_edit.rs",
+    "source": "Devin/User/History/-5b36c426/qlNI.rs",
+    "timestamp_ms": 1795930034447,
+    "bytes": 6650,
+    "sha256": "bdbe2eba7756d9b5669fc19003d9b979caba781c8b7a26378d92bca5c0feaef2"
+  },
+  {
+    "path": "chat-rust/crates/chatd-store/src/send.rs",
+    "source": "Devin/User/History/-4df8712c/3Lt5.rs",
+    "timestamp_ms": 1795920070059,
+    "bytes": 28741,
+    "sha256": "ba531906a755f15f227c0a5b70ebb417e706bf011d99b32f1b4c053f55527c24"
+  },
+  {
+    "path": "chat-rust/crates/chatd-store/src/task_metadata.rs",
+    "source": "Devin/User/History/2e562bd9/klwB.rs",
+    "timestamp_ms": 1795921632068,
+    "bytes": 20191,
+    "sha256": "bdf92f79094d4e87d53e521d76620ecd72b2220871ee3be370377a53e8e4d9e1"
+  },
+  {
+    "path": "chat-rust/crates/chatd-store/tests/schema_contract.rs",
+    "source": "Devin/User/History/47e0e715/FmhH.rs",
+    "timestamp_ms": 1795920379081,
+    "bytes": 20511,
+    "sha256": "88a37cc6a14e8ce1863cdcdc8d3f0294b9bc01d8286926b309964698e2dfbccb"
+  },
+  {
+    "path": "chat-rust/crates/chatd-store/tests/send_core.rs",
+    "source": "Devin/User/History/-4faed231/bi9W.rs",
+    "timestamp_ms": 1795907780696,
+    "bytes": 32946,
+    "sha256": "577838c5988912f538643a2148e5b5453d462d96ebe89e0803e35d62bc276df7"
+  },
+  {
+    "path": "chat-rust/crates/chatd-transport/Cargo.toml",
+    "source": "Devin/User/History/73c5978c/BOOn.toml",
+    "timestamp_ms": 1795893699905,
+    "bytes": 707,
+    "sha256": "d3ff62c9bf209482e65508054dbbe9e0f63dda7d31555699947d9dec80ac37d8"
+  },
+  {
+    "path": "chat-rust/crates/chatd-transport/examples/send_ordering_bench.rs",
+    "source": "Devin/User/History/4293e939/yKke.rs",
+    "timestamp_ms": 1795916015237,
+    "bytes": 23905,
+    "sha256": "5aad45f93d8cc06a54c2cbdabe16e7fc81d8c1d2f6c4fb7c3dc8c3e532c527ff"
+  },
+  {
+    "path": "chat-rust/crates/chatd-transport/src/lib.rs",
+    "source": "Devin/User/History/6f9f53f5/14IR.rs",
+    "timestamp_ms": 1795930057159,
+    "bytes": 136787,
+    "sha256": "e1297b2fa7f827648fd823638e4a63f364ae07f630c558d1ba45f1b0518c55c5"
+  },
+  {
+    "path": "chat-rust/crates/chatd-transport/src/post_commit.rs",
+    "source": "Devin/User/History/-471a97dc/S213.rs",
+    "timestamp_ms": 1795923240479,
+    "bytes": 27446,
+    "sha256": "92e4031d0b2be092b5db1859d0dce4edd39d2c5c6ebca4c9f102525cf400390d"
+  },
+  {
+    "path": "chat-rust/crates/chatd-transport/tests/history_contract.rs",
+    "source": "Devin/User/History/19d75d64/wJLW.rs",
+    "timestamp_ms": 1795920114368,
+    "bytes": 27580,
+    "sha256": "386ccbbf1dc713f570229c910d0c8e37f7cf52d156fb8b690c43b6f5b0c67cd1"
+  },
+  {
+    "path": "chat-rust/crates/chatd-transport/tests/send_contract.rs",
+    "source": "Devin/User/History/-3f0a704c/SyXV.rs",
+    "timestamp_ms": 1795930132054,
+    "bytes": 65754,
+    "sha256": "5e5a2a4846805c51dfb3c91b7e0b235ac206389f86926dd80d939ef406fb88ba"
+  },
+  {
+    "path": "chat-rust/crates/chatd-transport/tests/sidebar_contract.rs",
+    "source": "Devin/User/History/-16ca67d4/5ahB.rs",
+    "timestamp_ms": 1795916683025,
+    "bytes": 24154,
+    "sha256": "b82543db2346b8222238356522fa34848576ae7e84c2914db2fcd9b664abaf93"
+  },
+  {
+    "path": "chat-rust/crates/chatd-transport/tests/ws_contract.rs",
+    "source": "Devin/User/History/-7d1f9378/zHFC.rs",
+    "timestamp_ms": 1795907796014,
+    "bytes": 14273,
+    "sha256": "c39934404039341f0c7ef04314eacf06225875ca1d875f8433d34b72ce3b4d03"
+  },
+  {
+    "path": "documentation/technical/chat-rust-v2/BENCHMARKS.md",
+    "source": "Devin/User/History/538b4107/TLJ0.md",
+    "timestamp_ms": 1795890836934,
+    "bytes": 4931,
+    "sha256": "81ad441b28fe08e808d5741938c3a22c723595985b91ca5259858f110ee9e25b"
+  },
+  {
+    "path": "evidence/cleanup-archive/.codex_ai_event_sections.txt",
+    "source": "cleanup-archive-20261208/untracked/HUB-IT-chat-rust-v2/.codex_ai_event_sections.txt",
+    "timestamp_ms": null,
+    "bytes": 5815,
+    "sha256": "9eca9fa0c2dd3ad22d82e2339665b833994a353f3646d8a52b8ea6987276e07c"
+  },
+  {
+    "path": "evidence/cleanup-archive/.codex_delivery_sections.txt",
+    "source": "cleanup-archive-20261208/untracked/HUB-IT-chat-rust-v2/.codex_delivery_sections.txt",
+    "timestamp_ms": null,
+    "bytes": 10191,
+    "sha256": "95f626267b11902b11f826e3c6c20e9e8d884d97716b9069fd26db3385c813e2"
+  },
+  {
+    "path": "evidence/cleanup-archive/.codex_rust_docs.txt",
+    "source": "cleanup-archive-20261208/untracked/HUB-IT-chat-rust-v2/.codex_rust_docs.txt",
+    "timestamp_ms": null,
+    "bytes": 42270,
+    "sha256": "0ecf68456a8fe172d1c8c3bd4866e4ad75b2a5b50d83e4bd09bf050ee8b190ca"
+  }
+]

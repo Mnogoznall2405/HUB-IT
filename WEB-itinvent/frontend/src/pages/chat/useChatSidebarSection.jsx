@@ -6,7 +6,7 @@ import useChatSupportUserId from './useChatSupportUserId';
 
 const SUPPORT_ENTRY_TITLE = 'Техподдержка HUB';
 
-export default function useChatSidebarSection(ctx) {
+export default function useChatSidebarSection(ctx, { loadSupport = true } = {}) {
   const { shell, sidebar } = buildChatPagePanesBags(ctx);
   const { theme, ui, isMobile, isPhone, mobileMotionDisabled } = shell;
   const {
@@ -59,7 +59,7 @@ export default function useChatSidebarSection(ctx) {
     skipRowEnterAnimation,
   } = sidebar;
 
-  const supportUserId = useChatSupportUserId(user?.id);
+  const supportUserId = useChatSupportUserId(loadSupport ? user?.id : null);
   const supportOpening = supportUserId > 0 && String(openingPeerId || '') === String(supportUserId);
   const supportEntry = useMemo(
     () => (supportUserId > 0

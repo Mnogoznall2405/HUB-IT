@@ -543,15 +543,30 @@ def test_claude_transport_keeps_recipient_arguments_through_http_worker(agent, m
         {"answer_markdown": "Черновик подготовлен"},
     ]
     formats = []
+    streams = []
+
+    def stream_chunks(content, usage):
+        for offset in range(0, len(content), 16):
+            delta = SimpleNamespace(content=content[offset:offset + 16])
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=delta)], usage=None)
+        yield SimpleNamespace(choices=[], usage=usage)
+
     def provider(**kwargs):
         formats.append(kwargs["response_format"]["type"])
+        stream = kwargs.get("stream", False)
+        streams.append(stream)
         payload = responses.pop(0)
         # RouterAI accepts this schema but silently closes arbitrary args maps.
         if kwargs["response_format"]["type"] == "json_schema":
             for item in payload.get("tool_calls", []):
                 item["args"] = {}
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
-            usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2))
+        content = json.dumps(payload, ensure_ascii=False)
+        usage = SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2)
+        if stream:
+            assert kwargs["stream_options"]["include_usage"] is True
+            return stream_chunks(content, usage)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))], usage=usage)
+
     client = ai_module.openrouter_client
     monkeypatch.setattr(client, "_build_client", lambda **kwargs: SimpleNamespace(
         chat=SimpleNamespace(completions=SimpleNamespace(create=provider))))
@@ -564,6 +579,7 @@ def test_claude_transport_keeps_recipient_arguments_through_http_worker(agent, m
     assert result["tool_traces"][0]["args"]["q"] == "Антонова Ольга Павловна"
     assert "подтвердите" in result["answer_markdown"]
     assert formats == ["json_object"] * 3
+    assert streams == [ai_module.AI_STREAM_ANSWER_ENABLED] * 3
     assert agent.sent == []
 
 

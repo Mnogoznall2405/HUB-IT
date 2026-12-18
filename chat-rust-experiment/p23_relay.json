@@ -1,0 +1,234 @@
+{
+  "lab": "group-ab-p23relay-x019fun1",
+  "runs": [
+    {
+      "label": "A",
+      "events": 199,
+      "waits": [],
+      "reads": 1,
+      "fetch_ms": 14.27,
+      "first_ms": 97.33,
+      "last_ms": 97.8,
+      "gaps_ms": []
+    },
+    {
+      "label": "B",
+      "events": 199,
+      "waits": [],
+      "reads": 1,
+      "fetch_ms": 2.12,
+      "first_ms": 71.21,
+      "last_ms": 71.63,
+      "gaps_ms": []
+    },
+    {
+      "label": "B",
+      "events": 199,
+      "waits": [],
+      "reads": 1,
+      "fetch_ms": 2.21,
+      "first_ms": 72.94,
+      "last_ms": 73.36,
+      "gaps_ms": []
+    },
+    {
+      "label": "A",
+      "events": 199,
+      "waits": [],
+      "reads": 1,
+      "fetch_ms": 2.14,
+      "first_ms": 72.19,
+      "last_ms": 72.61,
+      "gaps_ms": []
+    },
+    {
+      "label": "A",
+      "events": 4001,
+      "waits": [
+        2000,
+        4000
+      ],
+      "reads": 21,
+      "fetch_ms": 36.19,
+      "first_ms": 88.74,
+      "last_ms": 1135.28,
+      "gaps_ms": [
+        498.21,
+        503.85
+      ]
+    },
+    {
+      "label": "B",
+      "events": 4001,
+      "waits": [],
+      "reads": 21,
+      "fetch_ms": 18.31,
+      "first_ms": 70.79,
+      "last_ms": 117.81,
+      "gaps_ms": [
+        3.02,
+        0.53
+      ]
+    },
+    {
+      "label": "B",
+      "events": 4001,
+      "waits": [],
+      "reads": 21,
+      "fetch_ms": 18.33,
+      "first_ms": 72.51,
+      "last_ms": 119.07,
+      "gaps_ms": [
+        2.89,
+        0.59
+      ]
+    },
+    {
+      "label": "A",
+      "events": 4001,
+      "waits": [
+        2000,
+        4000
+      ],
+      "reads": 21,
+      "fetch_ms": 19.15,
+      "first_ms": 71.8,
+      "last_ms": 1117.4,
+      "gaps_ms": [
+        505.66,
+        496.15
+      ]
+    },
+    {
+      "label": "B",
+      "events": 4001,
+      "waits": [],
+      "reads": 21,
+      "fetch_ms": 19.29,
+      "first_ms": 73.24,
+      "last_ms": 121.69,
+      "gaps_ms": [
+        3.02,
+        0.68
+      ]
+    },
+    {
+      "label": "A",
+      "events": 4001,
+      "waits": [
+        2000,
+        4000
+      ],
+      "reads": 21,
+      "fetch_ms": 18.97,
+      "first_ms": 74.55,
+      "last_ms": 1119.82,
+      "gaps_ms": [
+        499.66,
+        501.98
+      ]
+    },
+    {
+      "label": "A",
+      "events": 4001,
+      "waits": [
+        2000,
+        4000
+      ],
+      "reads": 21,
+      "fetch_ms": 19.25,
+      "first_ms": 114.8,
+      "last_ms": 1159.75,
+      "gaps_ms": [
+        504.77,
+        496.84
+      ]
+    },
+    {
+      "label": "B",
+      "events": 4001,
+      "waits": [],
+      "reads": 21,
+      "fetch_ms": 18.75,
+      "first_ms": 73.55,
+      "last_ms": 120.89,
+      "gaps_ms": [
+        3.24,
+        0.57
+      ]
+    }
+  ],
+  "plan": {
+    "Plan": {
+      "Node Type": "Limit",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Startup Cost": 0.28,
+      "Total Cost": 17.47,
+      "Plan Rows": 200,
+      "Plan Width": 375,
+      "Actual Startup Time": 0.021,
+      "Actual Total Time": 0.091,
+      "Actual Rows": 200,
+      "Actual Loops": 1,
+      "Shared Hit Blocks": 17,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0,
+      "Plans": [
+        {
+          "Node Type": "Index Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Scan Direction": "Forward",
+          "Index Name": "chat_realtime_events_pkey",
+          "Relation Name": "chat_realtime_events",
+          "Alias": "chat_realtime_events",
+          "Startup Cost": 0.28,
+          "Total Cost": 172.31,
+          "Plan Rows": 2002,
+          "Plan Width": 375,
+          "Actual Startup Time": 0.02,
+          "Actual Total Time": 0.078,
+          "Actual Rows": 200,
+          "Actual Loops": 1,
+          "Index Cond": "(id > '2000'::smallint)",
+          "Rows Removed by Index Recheck": 0,
+          "Shared Hit Blocks": 17,
+          "Shared Read Blocks": 0,
+          "Shared Dirtied Blocks": 0,
+          "Shared Written Blocks": 0,
+          "Local Hit Blocks": 0,
+          "Local Read Blocks": 0,
+          "Local Dirtied Blocks": 0,
+          "Local Written Blocks": 0,
+          "Temp Read Blocks": 0,
+          "Temp Written Blocks": 0
+        }
+      ]
+    },
+    "Planning": {
+      "Shared Hit Blocks": 48,
+      "Shared Read Blocks": 0,
+      "Shared Dirtied Blocks": 0,
+      "Shared Written Blocks": 0,
+      "Local Hit Blocks": 0,
+      "Local Read Blocks": 0,
+      "Local Dirtied Blocks": 0,
+      "Local Written Blocks": 0,
+      "Temp Read Blocks": 0,
+      "Temp Written Blocks": 0
+    },
+    "Planning Time": 0.349,
+    "Triggers": [],
+    "Execution Time": 0.119
+  },
+  "stopped": true
+}

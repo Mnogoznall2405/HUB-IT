@@ -1,5 +1,5 @@
-import { useCallback } from 'react';
-import { Alert, Box } from '@mui/material';
+import { useCallback, useLayoutEffect, useRef } from 'react';
+import { Alert, Box, Button, Stack } from '@mui/material';
 import TasksDataModeRouter from '../../components/hub/tasks/TasksDataModeRouter';
 import TasksMobileHeader from '../../components/hub/tasks/TasksMobileHeader';
 import TasksDesktopToolbar from '../../components/hub/tasks/TasksDesktopToolbar';
@@ -13,6 +13,70 @@ import {
   useTasksUiSlice,
 } from './TasksPageContext';
 import { useTasksAnalyticsViewProps } from './TasksAnalyticsPanel';
+import { getTaskUnreadFocusLabel } from '../../lib/taskNavigation';
+
+function TaskQuickFilters({ filters, mobile }) {
+  const { dueState, statusFilter, focusMode, setDueState, setFocusMode, boardFiltersPanelProps } = filters;
+  const toggleDue = (value) => {
+    const active = dueState === value || (value === 'overdue' && focusMode === 'overdue');
+    if (focusMode === 'overdue') setFocusMode('all');
+    setDueState(active ? '' : value);
+  };
+  const review = statusFilter === 'review' || focusMode === 'review';
+  const toggleReview = () => {
+    if (focusMode === 'review') setFocusMode('all');
+    boardFiltersPanelProps.onStatusFilterChange(review ? '' : 'review');
+  };
+  const options = [
+    ['Сегодня', dueState === 'today', () => toggleDue('today')],
+    ['Просрочены', dueState === 'overdue' || focusMode === 'overdue', () => toggleDue('overdue')],
+    ['На проверке', review, toggleReview],
+  ];
+  if (!mobile) {
+    const comments = focusMode === 'comments';
+    options.push([getTaskUnreadFocusLabel(filters.taskDiscussionChatEnabled), comments, () => setFocusMode(comments ? 'all' : 'comments')]);
+  }
+  return (
+    <Stack
+      role="group"
+      aria-label="Быстрые фильтры задач"
+      direction="row"
+      spacing={0.5}
+      useFlexGap
+      sx={{ minWidth: 0, flexWrap: 'wrap' }}
+    >
+      {options.map(([label, active, toggle]) => (
+        <Button
+          key={label}
+          aria-pressed={active}
+          title={label === 'Сегодня' ? 'Дата срока по серверу (UTC)' : undefined}
+          onClick={() => {
+            filters.commitSearch();
+            toggle();
+          }}
+          variant={active ? 'contained' : 'outlined'}
+          disableElevation
+          sx={{
+            flex: mobile ? '1 1 auto' : undefined,
+            minWidth: 0,
+            '&&': { minHeight: mobile ? 44 : 36 },
+            px: mobile ? 0.5 : 1,
+            borderRadius: '10px',
+            fontSize: mobile ? '0.78rem' : '0.8rem',
+            fontWeight: 750,
+            lineHeight: 1.2,
+            textTransform: 'none',
+            whiteSpace: 'nowrap',
+            ...(!active ? { borderColor: 'divider', color: 'text.primary' } : {}),
+            '&.Mui-focusVisible': { outline: '2px solid', outlineColor: 'text.primary', outlineOffset: -3 },
+          }}
+        >
+          {label}
+        </Button>
+      ))}
+    </Stack>
+  );
+}
 
 export default function TasksListLayout() {
   const ui = useTasksUiSlice();
@@ -22,6 +86,15 @@ export default function TasksListLayout() {
   const detail = useTasksDetailSlice();
   const analytics = useTasksAnalyticsSlice();
   const analyticsViewProps = useTasksAnalyticsViewProps();
+  const listScrollRef = useRef(null);
+  // Reset only for a new result set, not for paging or returning from a task.
+  useLayoutEffect(() => {
+    if (listScrollRef.current) listScrollRef.current.scrollTop = 0;
+  }, [
+    filters.debouncedQ, filters.viewMode, filters.statusFilter, filters.dueState,
+    filters.focusMode, filters.hasAttachments, filters.unreadCommentsOnly,
+    filters.controllerFilter, filters.departmentFilter, filters.dateSortDirection, list.assigneeFilter,
+  ]);
 
   const handleToggleCompletedTasks = useCallback(
     () => filters.setCompletedTasksOpen((current) => !current),
@@ -72,6 +145,7 @@ export default function TasksListLayout() {
             onPersonalRoleChange={filters.handlePersonalRoleChange}
             personalRoleCounts={filters.personalRoleCounts}
           />
+          {filters.pageMode === 'list' && <TaskQuickFilters filters={filters} mobile />}
         </Box>
       ) : null}
 
@@ -104,6 +178,7 @@ export default function TasksListLayout() {
           onToggleFilters={() => filters.setShowFilters((prev) => !prev)}
           activeFilterCount={filters.activeFilterCount}
           filtersPanel={<TasksBoardFiltersContainer {...filters.boardFiltersPanelProps} />}
+          quickFilters={filters.pageMode === 'list' ? <TaskQuickFilters filters={filters} /> : null}
         />
       ) : null}
 
@@ -149,6 +224,7 @@ export default function TasksListLayout() {
           hasMoreTasks={list.hasMoreTasks}
           onLoadMoreTasks={list.loadMoreTasks}
           tasksTotal={list.tasksTotal}
+          listScrollRef={listScrollRef}
         />
       </Box>
     </>

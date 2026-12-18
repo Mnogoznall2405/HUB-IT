@@ -24,6 +24,7 @@ const COLLAPSED_REACTION_COUNT = 5;
 type Props = {
   message: ChatMessage | null;
   isOwn: boolean;
+  canDeleteMessage?: boolean;
   onClose: () => void;
   onReply: (message: ChatMessage) => void;
   onEdit: (message: ChatMessage) => void;
@@ -47,6 +48,7 @@ type Props = {
 export function MessageActionsSheet({
   message,
   isOwn,
+  canDeleteMessage = isOwn,
   onClose,
   onReply,
   onEdit,
@@ -98,7 +100,7 @@ export function MessageActionsSheet({
     && (message?.kind || 'text') === 'text'
     && message?.body_text,
   );
-  const canDelete = Boolean(isAvailable && isOwn && message?.kind !== 'system');
+  const canDelete = Boolean(isAvailable && canDeleteMessage && message?.kind !== 'system');
   const canReply = Boolean(isAvailable && message?.kind !== 'system');
   const padding = Math.max(12, insets?.top || 0, insets?.bottom || 0);
   const availableHeight = Math.max(48, viewport.height - padding * 2);

@@ -1,0 +1,230 @@
+{
+ "args": {
+  "suite": "recovery",
+  "variant": "fast",
+  "profile": "python",
+  "repeat": 1
+ },
+ "python_files_sha": "05ed85689e417d52a3410a5791595f208039e7cef9d0549807c21be7d6b9be26",
+ "patch_sha": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+ "rust_sha": "620b5f0f53239f32911f559e90e2e74008f9f5beeaef05bb54321ca90f2945e9",
+ "cases": {
+  "python->rust": {
+   "writer": "python",
+   "reader": "rust",
+   "expected": 32,
+   "connected": 32,
+   "failures": {},
+   "cursor_recovered": 32,
+   "live": 32,
+   "live_without_replay": 0,
+   "artificially_expired_claims": 1,
+   "committed": true,
+   "push": 96,
+   "first_history_status": {
+    "200": 32
+   },
+   "history_status": {
+    "200": 32
+   },
+   "live_sequences": {
+    "[2, 3]": 32
+   },
+   "pushes_by_seq": [
+    32,
+    32,
+    32
+   ],
+   "jobs": [
+    [
+     1,
+     "delivered",
+     2
+    ],
+    [
+     2,
+     "delivered",
+     1
+    ],
+    [
+     3,
+     "delivered",
+     1
+    ]
+   ],
+   "missing_push": 0,
+   "extra_push": 0,
+   "ok": true
+  },
+  "rust->python": {
+   "writer": "rust",
+   "reader": "python",
+   "expected": 32,
+   "connected": 32,
+   "failures": {},
+   "cursor_recovered": 32,
+   "live": 32,
+   "live_without_replay": 0,
+   "artificially_expired_claims": 1,
+   "committed": true,
+   "push": 96,
+   "first_history_status": {
+    "200": 16,
+    "503": 16
+   },
+   "history_status": {
+    "200": 32
+   },
+   "live_sequences": {
+    "[2, 3]": 32
+   },
+   "pushes_by_seq": [
+    32,
+    32,
+    32
+   ],
+   "jobs": [
+    [
+     1,
+     "delivered",
+     2
+    ],
+    [
+     2,
+     "delivered",
+     1
+    ],
+    [
+     3,
+     "delivered",
+     1
+    ]
+   ],
+   "missing_push": 0,
+   "extra_push": 0,
+   "ok": true
+  },
+  "python->python": {
+   "writer": "python",
+   "reader": "python",
+   "expected": 32,
+   "connected": 32,
+   "failures": {},
+   "cursor_recovered": 32,
+   "live": 32,
+   "live_without_replay": 0,
+   "artificially_expired_claims": 0,
+   "committed": true,
+   "push": 96,
+   "first_history_status": {
+    "200": 16,
+    "503": 16
+   },
+   "history_status": {
+    "200": 32
+   },
+   "live_sequences": {
+    "[2, 3]": 32
+   },
+   "pushes_by_seq": [
+    32,
+    32,
+    32
+   ],
+   "jobs": [
+    [
+     1,
+     "delivered",
+     1
+    ],
+    [
+     2,
+     "delivered",
+     1
+    ],
+    [
+     3,
+     "delivered",
+     1
+    ]
+   ],
+   "missing_push": 0,
+   "extra_push": 0,
+   "ok": true
+  },
+  "rust->rust": {
+   "writer": "rust",
+   "reader": "rust",
+   "expected": 32,
+   "connected": 32,
+   "failures": {},
+   "cursor_recovered": 32,
+   "live": 32,
+   "live_without_replay": 0,
+   "artificially_expired_claims": 1,
+   "committed": true,
+   "push": 96,
+   "first_history_status": {
+    "200": 32
+   },
+   "history_status": {
+    "200": 32
+   },
+   "live_sequences": {
+    "[2, 3]": 32
+   },
+   "pushes_by_seq": [
+    32,
+    32,
+    32
+   ],
+   "jobs": [
+    [
+     1,
+     "delivered",
+     2
+    ],
+    [
+     2,
+     "delivered",
+     1
+    ],
+    [
+     3,
+     "delivered",
+     1
+    ]
+   ],
+   "missing_push": 0,
+   "extra_push": 0,
+   "ok": true
+  },
+  "deferred-python->rust": {
+   "ok": true,
+   "before": [
+    [
+     "queued",
+     1
+    ]
+   ],
+   "rows": {
+    "rows": 7,
+    "sha256": "8f92026fecf0c4610175590801eca4659662c5b4a857cacb1155b177aee1de20"
+   }
+  },
+  "deferred-python->python": {
+   "ok": true,
+   "before": [
+    [
+     "queued",
+     1
+    ]
+   ],
+   "rows": {
+    "rows": 7,
+    "sha256": "93d66c64446c9f0fb246fd1365e3a3b6c11e24be8ca61ee1b91dac3e341fccf6"
+   }
+  }
+ },
+ "cluster_stopped": true
+}

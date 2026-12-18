@@ -1,0 +1,94 @@
+{
+  "initial": {
+    "count": 24,
+    "scrollTop": 3027,
+    "scrollHeight": 3584,
+    "clientHeight": 557,
+    "hiddenOlder": "0",
+    "firstVisible": {
+      "id": "78c4d02e-6e30-4763-8557-da4ec6946bb0",
+      "top": 59.703125
+    },
+    "loadingPill": false,
+    "showOlderButton": true
+  },
+  "pre1": {
+    "count": 74,
+    "scrollTop": 7482,
+    "scrollHeight": 11066,
+    "clientHeight": 557,
+    "hiddenOlder": "0",
+    "firstVisible": {
+      "id": "61b6a53d-aa7b-455b-8915-c271c313434a",
+      "top": 78.640625
+    },
+    "loadingPill": false,
+    "showOlderButton": true
+  },
+  "post1": {
+    "count": 74,
+    "scrollTop": 7482,
+    "scrollHeight": 11066,
+    "clientHeight": 557,
+    "hiddenOlder": "0",
+    "firstVisible": {
+      "id": "61b6a53d-aa7b-455b-8915-c271c313434a",
+      "top": 78.640625
+    },
+    "loadingPill": false,
+    "showOlderButton": true
+  },
+  "anchor1": {
+    "id": "61b6a53d-aa7b-455b-8915-c271c313434a",
+    "before": 78.640625,
+    "after": 78.640625
+  },
+  "pre2": {
+    "count": 124,
+    "scrollTop": 7557,
+    "scrollHeight": 18623,
+    "clientHeight": 557,
+    "hiddenOlder": "0",
+    "firstVisible": {
+      "id": "1d49e093-86dd-437a-b8a5-239ec074f93d",
+      "top": 79.203125
+    },
+    "loadingPill": false,
+    "showOlderButton": true
+  },
+  "post2": {
+    "count": 124,
+    "scrollTop": 7557,
+    "scrollHeight": 18623,
+    "clientHeight": 557,
+    "hiddenOlder": "0",
+    "firstVisible": {
+      "id": "1d49e093-86dd-437a-b8a5-239ec074f93d",
+      "top": 79.203125
+    },
+    "loadingPill": false,
+    "showOlderButton": true
+  },
+  "anchor2": {
+    "id": "1d49e093-86dd-437a-b8a5-239ec074f93d",
+    "before": 79.203125,
+    "after": 79.203125
+  },
+  "keyboard": {
+    "before": 400,
+    "after": 0
+  },
+  "error": {
+    "count": 24,
+    "scrollTop": 0,
+    "scrollHeight": 3584,
+    "clientHeight": 557,
+    "hiddenOlder": "0",
+    "firstVisible": {
+      "id": "61b6a53d-aa7b-455b-8915-c271c313434a",
+      "top": 78.890625
+    },
+    "loadingPill": false,
+    "showOlderButton": true
+  }
+}

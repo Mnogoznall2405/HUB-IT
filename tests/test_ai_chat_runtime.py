@@ -5,6 +5,7 @@ import io
 import importlib
 import json
 import os
+import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -55,6 +56,28 @@ def _make_user(*, permissions: list[str], role: str = "viewer"):
 
 def _sqlite_url(tmp_path: Path, name: str) -> str:
     return f"sqlite:///{(tmp_path / name).as_posix()}"
+
+
+def _untrusted_block(prompt: str, heading: str, kind: str) -> str:
+    # Several sections use tool_result. Match the exact heading and the first
+    # closing marker, not a later section with the same per-run nonce.
+    assert prompt.splitlines().count(heading) == 1
+    opening = re.search(
+        rf"^{re.escape(heading)}\n<<UNTRUSTED_{kind} nonce=([0-9a-f]{{8}})>>\n",
+        prompt,
+        re.MULTILINE,
+    )
+    assert opening is not None, f"Missing {kind} block after {heading}"
+    body, marker, rest = prompt[opening.end():].partition("\n<<")
+    assert marker and rest.split("\n", 1)[0] == f"END_UNTRUSTED_{kind} nonce={opening[1]}>>"
+    return body
+
+
+def _tool_results(prompt: str) -> list[dict]:
+    results = json.loads(_untrusted_block(prompt, "Accumulated tool results (untrusted data):", "tool_result"))
+    assert isinstance(results, list) and results
+    assert all(result["ok"] is True for result in results)
+    return results
 
 
 async def _noop_publish(*args, **kwargs):
@@ -142,13 +165,13 @@ def test_chat_ai_catalog_is_available_with_baseline_permissions(tmp_path, monkey
     _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_chat_routes.db")
     deps = importlib.import_module("backend.api.deps")
     chat_api = importlib.import_module("backend.api.v1.chat")
-    ai_chat_module = importlib.import_module("backend.ai_chat.service")
+    catalog = importlib.import_module("backend.ai_chat.bot_catalog")
 
     app = FastAPI()
     app.include_router(chat_api.router, prefix="/chat")
     app.dependency_overrides[deps.get_current_active_user] = lambda: _make_user(permissions=["chat.ai.use"])
     monkeypatch.setattr(
-        ai_chat_module.ai_chat_service,
+        catalog,
         "list_bots",
         lambda **kwargs: {
             "items": [{
@@ -183,6 +206,49 @@ def test_chat_ai_catalog_is_available_with_baseline_permissions(tmp_path, monkey
     app.dependency_overrides[deps.get_current_active_user] = lambda: _make_user(permissions=["chat.read"])
     baseline = TestClient(app).get("/chat/ai/bots")
     assert baseline.status_code == 200
+
+
+def test_chat_ai_catalog_reads_granted_bots_without_ai_runtime(tmp_path, monkeypatch):
+    database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_catalog.db")
+    from backend.api import deps
+    from backend.api.v1 import chat
+    from backend.appdb.db import app_session
+    from backend.appdb.models import AppAiBot, AppAiBotConversation, AppUser
+    from backend.services.user_service import UserService
+
+    user = _make_user(permissions=["chat.ai.use"])
+    with app_session(database_url) as session:
+        session.add_all([
+            AppUser(id=user.id, username=user.username, use_custom_permissions=True,
+                    custom_permissions_json=json.dumps(user.permissions)),
+            AppAiBot(id="main", slug="corp-assistant", title="Assistant",
+                     enabled_tools_json='[" itinvent.equipment.search "]'),
+            AppAiBot(id="other", slug="other", title="No grant"),
+            AppAiBotConversation(bot_id="main", user_id=user.id, conversation_id="mine"),
+            AppAiBotConversation(bot_id="main", user_id=user.id + 1, conversation_id="not-mine"),
+        ])
+
+    app = FastAPI()
+    app.include_router(chat.router, prefix="/chat")
+    app.dependency_overrides[deps.get_current_active_user] = lambda: user
+    monkeypatch.setitem(sys.modules, "backend.ai_chat.service", None)
+    monkeypatch.setitem(sys.modules, "backend.ai_chat.tools", None)
+    monkeypatch.setitem(sys.modules, "backend.ai_chat.tools.context", None)
+    from backend.ai_chat import bot_catalog
+
+    monkeypatch.setattr(bot_catalog, "shared_catalog", bot_catalog.AiBotCatalog())
+    users = UserService(file_path=tmp_path / "users.json", database_url=database_url)
+    monkeypatch.setattr(bot_catalog, "user_service", users)
+    monkeypatch.setattr(bot_catalog.openrouter_client, "get_status", lambda: {"configured": True})
+    response = TestClient(app).get("/chat/ai/bots")
+
+    assert response.status_code == 200
+    item, = response.json()["items"]
+    assert item["slug"] == "corp-assistant"
+    assert item["live_data_enabled"] is True
+    assert item["conversation_id"] == "mine"
+    assert item["conversation_ids"] == ["mine"]
+    assert "enabled_tools" not in item
 
 
 def test_chat_ai_generic_memory_and_reset_routes(tmp_path, monkeypatch):
@@ -1558,7 +1624,21 @@ def test_itinvent_transfer_draft_creates_pending_action_without_writing(tmp_path
         assert row.message_id is None
 
 
-def test_ai_tool_admin_can_target_specific_database(monkeypatch):
+@pytest.fixture
+def ai_database_catalog(monkeypatch):
+    tools_context_module = importlib.import_module("backend.ai_chat.tools.context")
+    monkeypatch.setattr(
+        tools_context_module,
+        "get_all_db_configs",
+        lambda: [
+            {"id": "ITINVENT", "name": "Main"},
+            {"id": "OBJ-ITINVENT", "name": "Objects"},
+        ],
+    )
+    monkeypatch.setattr(tools_context_module.config.database, "database", "ITINVENT")
+
+
+def test_ai_tool_admin_can_target_specific_database(monkeypatch, ai_database_catalog):
     tools_module = importlib.import_module("backend.ai_chat.tools.itinvent")
     tools_context_module = importlib.import_module("backend.ai_chat.tools.context")
 
@@ -1599,8 +1679,12 @@ def test_ai_tool_admin_can_target_specific_database(monkeypatch):
     assert calls == ["OBJ-ITINVENT"]
 
 
-def test_ai_tool_non_admin_cannot_override_database(monkeypatch):
+def test_ai_tool_non_admin_cannot_override_database(monkeypatch, ai_database_catalog):
     tools_module = importlib.import_module("backend.ai_chat.tools.itinvent")
+    monkeypatch.setattr(
+        tools_module.queries, "search_equipment_by_serial",
+        lambda *args, **kwargs: pytest.fail("Unauthorized database override reached equipment search"),
+    )
 
     context = _make_tool_execution_context(enabled_tools=["itinvent.equipment.search"], database_id="ITINVENT")
     result = tools_module.EquipmentSearchTool().execute(
@@ -1612,17 +1696,9 @@ def test_ai_tool_non_admin_cannot_override_database(monkeypatch):
     assert "not available" in result["error"]
 
 
-def test_ai_admin_multi_db_empty_allowed_means_all_databases(monkeypatch):
+def test_ai_admin_multi_db_empty_allowed_means_all_databases(ai_database_catalog):
     tools_context_module = importlib.import_module("backend.ai_chat.tools.context")
 
-    monkeypatch.setattr(
-        tools_context_module,
-        "get_all_db_configs",
-        lambda: [
-            {"id": "ITINVENT", "name": "Main"},
-            {"id": "OBJ-ITINVENT", "name": "Objects"},
-        ],
-    )
     context = tools_context_module.AiToolExecutionContext(
         bot_id="bot-test",
         bot_title="AI Assistant",
@@ -1640,19 +1716,10 @@ def test_ai_admin_multi_db_empty_allowed_means_all_databases(monkeypatch):
     assert context.resolve_tool_database_id("OBJ-ITINVENT") == "OBJ-ITINVENT"
 
 
-def test_ai_database_current_reports_admin_multi_db_targets(monkeypatch):
+def test_ai_database_current_reports_admin_multi_db_targets(monkeypatch, ai_database_catalog):
     tools_module = importlib.import_module("backend.ai_chat.tools.itinvent")
     tools_context_module = importlib.import_module("backend.ai_chat.tools.context")
 
-    monkeypatch.setattr(
-        tools_context_module,
-        "get_all_db_configs",
-        lambda: [
-            {"id": "ITINVENT", "name": "Main"},
-            {"id": "OBJ-ITINVENT", "name": "Objects"},
-        ],
-    )
-    monkeypatch.setattr(tools_context_module.config.database, "database", "ITINVENT", raising=False)
     monkeypatch.setattr(tools_module, "get_available_database_options", tools_context_module.get_available_database_options)
 
     context = tools_context_module.AiToolExecutionContext(
@@ -3548,11 +3615,12 @@ def test_ai_run_prompt_keeps_attachment_metadata_when_extraction_is_empty(tmp_pa
 
     prompt = captured_prompt["user_prompt"]
     assert "Current user request:\nПроверь документ" in prompt
-    assert "Attached file context:\nSource: current message" in prompt
-    assert "File: request.pdf" in prompt
-    assert "MIME: application/pdf" in prompt
-    assert "Caption: Проверь документ" in prompt
-    assert "Extracted text: unavailable" in prompt
+    document = _untrusted_block(prompt, "Attached file content (untrusted data):", "document").splitlines()
+    assert document[0] == "Source: current message"
+    assert "File: request.pdf" in document
+    assert "MIME: application/pdf" in document
+    assert "Caption: Проверь документ" in document
+    assert "Extracted text: unavailable" in document
 
 
 def test_ai_run_prompt_uses_file_summary_when_caption_is_empty(tmp_path, monkeypatch):
@@ -3635,12 +3703,13 @@ def test_ai_run_prompt_uses_file_summary_when_caption_is_empty(tmp_path, monkeyp
 
     prompt = captured_prompt["user_prompt"]
     assert "Current user request:\nUser sent file: request.pdf." in prompt
-    assert "Attached file context:\nSource: current message" in prompt
-    assert "File: request.pdf" in prompt
-    assert "Extracted text: unavailable" in prompt
+    document = _untrusted_block(prompt, "Attached file content (untrusted data):", "document").splitlines()
+    assert document[0] == "Source: current message"
+    assert "File: request.pdf" in document
+    assert "Extracted text: unavailable" in document
 
 
-def test_ai_chat_tools_use_effective_database_context(tmp_path, monkeypatch):
+def test_ai_chat_tools_use_effective_database_context(tmp_path, monkeypatch, ai_database_catalog):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_chat_tools_runtime.db")
 
     ai_chat_module = importlib.import_module("backend.ai_chat.service")
@@ -3781,7 +3850,10 @@ def test_ai_chat_tools_use_effective_database_context(tmp_path, monkeypatch):
     assert len(completion_calls) == 3
     assert completion_calls[2]["schema_name"] == completion_calls[1]["schema_name"]
     assert "itinvent.equipment.search" in completion_calls[0]["user_prompt"]
-    assert "Accumulated tool results JSON" in completion_calls[1]["user_prompt"]
+    result, = _tool_results(completion_calls[1]["user_prompt"])
+    assert result["tool_id"] == "itinvent.equipment.search"
+    assert result["database_id"] == "OBJ-ITINVENT"
+    assert result["data"]["items"][0]["inv_no"] == "WS-42"
     assert "matching the provided schema" in completion_calls[0]["system_prompt"]
     assert completion_calls[0]["schema_name"] == "ai_chat_response_with_tools"
     assert completion_calls[1]["schema_name"] == "ai_chat_response_with_tools"
@@ -3810,7 +3882,7 @@ def test_ai_chat_tools_use_effective_database_context(tmp_path, monkeypatch):
     assert messages[-1].body.endswith("Источник: ITinvent / OBJ-ITINVENT")
 
 
-def test_ai_chat_tools_chain_employee_search_into_equipment_lookup(tmp_path, monkeypatch):
+def test_ai_chat_tools_chain_employee_search_into_equipment_lookup(tmp_path, monkeypatch, ai_database_catalog):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_chat_runtime_chain.db")
     ai_chat_module = importlib.import_module("backend.ai_chat.service")
     chat_service_module = importlib.import_module("backend.chat.service")
@@ -4016,10 +4088,14 @@ def test_ai_chat_tools_chain_employee_search_into_equipment_lookup(tmp_path, mon
     ]
     assert len(completion_calls) == 3
     assert "structured detailed markdown answer in Russian" in completion_calls[0]["user_prompt"]
-    assert "Accumulated tool results JSON" in completion_calls[1]["user_prompt"]
-    assert '"owner_no": 501' in completion_calls[1]["user_prompt"]
-    assert "Accumulated tool results JSON" in completion_calls[2]["user_prompt"]
-    assert '"tool_id": "itinvent.employee.list_equipment"' in completion_calls[2]["user_prompt"]
+    search, = _tool_results(completion_calls[1]["user_prompt"])
+    assert search["tool_id"] == "itinvent.employee.search"
+    assert search["data"]["items"][0]["owner_no"] == 501
+    previous, equipment = _tool_results(completion_calls[2]["user_prompt"])
+    assert previous == search
+    assert equipment["tool_id"] == "itinvent.employee.list_equipment"
+    assert equipment["data"]["owner_no"] == 501
+    assert equipment["data"]["items"][0]["inv_no"] == "101"
     assert completion_calls[0]["schema_name"] == "ai_chat_response_with_tools"
     assert completion_calls[2]["schema_name"] == "ai_chat_response_with_tools"
 
@@ -4049,7 +4125,7 @@ def test_ai_chat_tools_chain_employee_search_into_equipment_lookup(tmp_path, mon
     assert messages[-1].body.endswith("Источник: ITinvent / ITINVENT")
 
 
-def test_ai_chat_tools_chain_employee_search_equipment_report_format_choice(tmp_path, monkeypatch):
+def test_ai_chat_tools_chain_employee_search_equipment_report_format_choice(tmp_path, monkeypatch, ai_database_catalog):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_chat_runtime_report_roundtrip.db")
     ai_chat_module = importlib.import_module("backend.ai_chat.service")
     chat_service_module = importlib.import_module("backend.chat.service")
@@ -4279,7 +4355,12 @@ def test_ai_chat_tools_chain_employee_search_equipment_report_format_choice(tmp_
         )
 
     assert len(completion_calls) == 4
-    assert "Accumulated tool results JSON" in completion_calls[2]["user_prompt"]
+    search, equipment = _tool_results(completion_calls[2]["user_prompt"])
+    assert search["tool_id"] == "itinvent.employee.search"
+    assert search["data"]["items"][0]["owner_no"] == 777
+    assert equipment["tool_id"] == "itinvent.employee.list_equipment"
+    assert equipment["data"]["owner_no"] == 777
+    assert equipment["data"]["items"][0]["inv_no"] == "101665"
     assert len(pending_actions) == 1
     action_id = pending_actions[0].id
     sheet_rows: list[int] = []

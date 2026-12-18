@@ -249,7 +249,7 @@ export function TaskMobileRailButton({
       disabled={disabled}
       sx={{
         flex: '0 0 auto',
-        minHeight: 40,
+        minHeight: '44px !important',
         borderRadius: 999,
         px: 1.45,
         textTransform: 'none',

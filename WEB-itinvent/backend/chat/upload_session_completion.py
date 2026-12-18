@@ -4,9 +4,11 @@ from __future__ import annotations
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
+from uuid import uuid4
 
+from backend.chat.media_storage import ensure_media_space, publish_staged_media, smb_enabled, staged_media_path
 from backend.chat.message_persistence import FileMessageCommittedError
-from backend.chat.upload_session_transfer import validate_upload_session_file_complete
+from backend.chat.upload_session_transfer import UploadSessionIntegrityReader, validate_upload_session_file_complete
 from backend.chat.utils import normalize_text as _normalize_text
 
 
@@ -89,6 +91,15 @@ class UploadSessionCompletionMaterializer:
             raise ValueError("conversation_id is required")
 
         conversation_dir = self._attachments_root() / conversation_id
+        if smb_enabled():
+            ensure_media_space(
+                conversation_dir.parent,
+                sum(
+                    int(item.get("original_size") or item.get("size") or 0)
+                    for item in manifest.get("files", [])
+                    if isinstance(item, dict)
+                ),
+            )
         conversation_dir.mkdir(parents=True, exist_ok=True)
         prepared: list[dict[str, Any]] = []
         moved_paths: list[Path] = []
@@ -112,23 +123,44 @@ class UploadSessionCompletionMaterializer:
                     raise ValueError("Upload session file size mismatch")
 
                 storage_name = _normalize_text(file_payload.get("storage_name"))
-                if not storage_name:
-                    raise ValueError("Upload session file is missing storage_name")
-                final_path = conversation_dir / Path(storage_name).name
+                if not storage_name or Path(storage_name).name != storage_name or storage_name in {".", ".."}:
+                    raise ValueError("Upload session file has invalid storage_name")
+                final_path = conversation_dir / storage_name
                 if final_path.exists():
-                    final_path.unlink(missing_ok=True)
+                    original_name = storage_name.split("_", 1)[1] if "_" in storage_name else storage_name
+                    storage_name = f"{uuid4()}_{original_name}"
+                    final_path = conversation_dir / storage_name
 
+                staged_path = staged_media_path(final_path)
                 try:
-                    with part_path.open("rb") as source:
+                    integrity_reader = None
+                    with part_path.open("rb") as part_source:
+                        source = part_source
+                        if "chunk_sha256" in file_payload:
+                            digests = file_payload.get("chunk_sha256")
+                            if not isinstance(digests, list):
+                                raise ValueError("Invalid upload session checksums")
+                            integrity_reader = UploadSessionIntegrityReader(
+                                part_source,
+                                expected_size=expected_size,
+                                chunk_size_bytes=int(manifest.get("chunk_size_bytes") or expected_size or 1),
+                                digests=digests,
+                            )
+                            source = integrity_reader
                         file_size, probe_bytes, total_decoded_size = self._write_decoded_transfer_payload(
                             source_stream=source,
-                            target_path=final_path,
+                            target_path=staged_path,
                             transfer_encoding=transfer_encoding,
                             expected_original_size=original_size,
                             total_size=total_decoded_size,
                         )
+                    if integrity_reader is not None:
+                        integrity_reader.verify_complete()
+                    if not staged_path.is_file() or int(staged_path.stat().st_size) != int(file_size):
+                        raise OSError("Upload session staged file size mismatch")
+                    publish_staged_media(staged_path, final_path)
                 except Exception:
-                    final_path.unlink(missing_ok=True)
+                    staged_path.unlink(missing_ok=True)
                     raise
 
                 mime_type = _normalize_text(file_payload.get("mime_type"))
@@ -137,7 +169,7 @@ class UploadSessionCompletionMaterializer:
                 moved_paths.append(final_path)
 
                 # Compress video if applicable
-                if (mime_type or "").lower().startswith("video/") and media_kind != "file":
+                if (mime_type or "").lower().startswith("video/") and media_kind != "file" and not smb_enabled():
                     try:
                         from backend.chat.video_compress import compress_video, probe_video_info
                         compressed_path = final_path.with_suffix(".compressed.mp4")

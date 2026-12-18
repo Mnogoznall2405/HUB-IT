@@ -1,0 +1,415 @@
+
+### documentation/technical/chat-rust-v2/STATUS.md
+1: # Chat Rust V2 — STATUS
+2: 
+3: Обновлено: 2026-11-28, R0 в работе.
+4: 
+5: ## Фиксированное состояние
+6: 
+7: - PR: #106, draft, `research/chat-rust-v2 -> main`.
+8: - Исходный head/base PR: head `7e9431b9f44ce311610a72f6dc3c2fdbe9f3f10f`, base API `59954cec0d070a8afb09659d85ef76f493367648`.
+9: - `origin/main`: `59954cec0d070a8afb09659d85ef76f493367648`; ветка на старте была `0 behind / 1 ahead`.
+10: - Рабочий worktree: `C:\Project\HUB-IT-chat-rust-v2`, создан отдельно, потому что `C:\Project\HUB-IT-main` занят грязной веткой `perf/my-files-v2`.
+11: - Worktree чат-ветки изначально чистый. `.codex_tmp/` используется только для локальных временных артефактов и игнорируется git.
+12: - Открытые PR на старте: #106 (этот), #105 и #74; #105/#74 затрагивают `ai_chat`, Alembic и auth/appdb. Прямого пересечения с новым `chat-rust/` нет, но интеграционные контракты AI нельзя менять.
+13: 
+14: ## Выполненные проверки baseline Python
+15: 
+16: Команда:
+17: 
+18: ```powershell
+19: pytest -q tests/test_e2e_chat_flow.py tests/test_e2e_chat_reader_compatibility.py tests/test_chat_ws_session_lifecycle.py tests/test_chat_realtime_fanout_efficiency.py --durations=10
+20: ```
+21: 
+22: Фактический результат: **35 passed, 1 skipped, 4 warnings за 45.77s**. Платформа: Windows, Python 3.12.10, pytest 9.2.0. Самые медленные: `test_employee_link_resolves_exact_unique_email_and_reuses_dialog` 6.93s; `test_chat_send_read_and_acc
+23: 
+24: Это SQLite baseline поведенческих границ, не PostgreSQL production benchmark и не подтверждение производительности.
+25: 
+26: ## Статическая инвентаризация
+27: 
+28: - В `WEB-itinvent/backend/api/v1/chat/` статически найдено **148** decorators маршрутов, включая 3 WebSocket endpoint.
+29: - Распределение по файлам: `conversations.py` 43, `ai.py` 19, `messages.py` 18, `stickers.py` 15, `ai_sandbox_internal.py` 10, `folders.py` 8, `calls.py` 6, `attachments.py` 5, `uploads.py` 5, остальное меньше.
+30: - Локальный machine-readable снимок: `.codex_tmp/chat_route_inventory.json` (не коммитить).
+31: 
+32: ## Среда
+33: 
+34: - Windows x64, Python 3.12.10 доступен; Node v26.13.0 доступен.
+35: - `rustc`/`cargo` на старте отсутствуют. MSVC linker/`vswhere` не найдены. Windows MSVC toolchain — текущий инфраструктурный blocker для R2.
+36: - Свободно на диске C: около 53.9 GB.
+37: 
+38: ## Независимые read-only агенты, запущенные для R0/R1
+39: 
+40: - `0c34124c` — инвентаризация API/клиентов чата.
+41: - `d57e094d` — архитектурный аудит Python Chat Backend.
+42: - `c37a7223` — PostgreSQL, транзакции и relay.
+43: - `e648c8b3` — WebSocket realtime и нагрузка.
+44: - `830d99d9` — безопасность и авторизация.
+45: - `698c1781` — производительность и эксплуатация.
+46: - `1f0cb8c6` — функциональная совместимость и интеграции.
+47: 
+48: ## Ключевые уже подтверждённые факты из кода/доков
+49: 
+50: - `chat` может физически быть логической схемой `chat` или legacy `public`; runtime решает это через `schema_translate_map` по наличию `chat.chat_conversations` (`backend/chat/db.py`).
+51: - `CHAT_DB_ASYNC_COMMIT=1` допускает `synchronous_commit=off`: ускоряет commit, но acknowledged сообщения/outbox могут быть потеряны при crash; это зафиксированный production risk, не цель для копирования как «норма».
+52: - PostgreSQL relay использует transaction-scoped `SHARE ROW EXCLUSIVE` перед allocation relay IDs для commit-order cursor semantics; нельзя убирать механически, нужны конкурентные crash/rollback/mixed-version тесты.
+53: - WebSocket session lease: revoked/expired credentials -> close `4401`; validation store unavailable -> `1011`; rate-limit disconnect -> `4429`; access revoked -> `1008`; inactive user -> `4400`.
+54: - Python auth contract: JWT HS256, access `token_type=access`, обязательный `session_id`, проверка revoked JTI, активного пользователя, активной session owner-bound записи и trusted device при `device_id=trusted:*`.
+55: - Chat permissions `chat.read/chat.write` входят в baseline effective permissions, но active user/session/device проверки обязательны.
+56: 
+57: ## Текущий статус этапов
+58: 
+59: | Этап | Статус |
+60: |---|---|
+61: | R0 | IN_PROGRESS: baseline снят частично, агенты работают, нужна сводная матрица контрактов |
+62: | R1 | NOT_STARTED: blueprint/threat model/gate после отчётов агентов |
+63: | R2 | BLOCKED_PARTIALLY: нет Rust/MSVC toolchain; можно проектировать workspace |
+64: | R3+ | NOT_STARTED |
+65: 
+66: ## Следующий проверяемый шаг
+67: 
+68: 1. Собрать отчёты независимых агентов, сверить критические утверждения с кодом.
+69: 2. Зафиксировать R0/R1 в `CONTRACT_MATRIX.md`, `ARCHITECTURE_AUDIT.md`, `DECISIONS.md` и threat model.
+70: 3. Решить toolchain: установить Rust + MSVC Build Tools или зафиксировать blocker с доказательством.
+71: 4. После архитектурного GO реализовать минимальный `chat-rust/` workspace и health/readiness с fail-closed dev config.
+72: 
+73: ## Обновление 2026-11-28: R2 infrastructure unblock + первый read slice
+74: 
+75: - Windows MSVC сборка восстановлена. Root cause toolchain blocker сужен до `windows_x86_64_msvc 0.48.5` через sqlx 0.8/etcetera 0.8: freshly linked build script получал `os error 5`/исчезал из target. Перевод workspace на sqlx 0.9.1 устрани
+76: - Изолированный PostgreSQL 16.6 запущен в `.codex_tmp` на loopback port 55443; чужой PostgreSQL из `HUB-IT-a8-wt` не тронут.
+77: - Alembic clean upgrade head на `hubit_chat_rust_test`: SUCCESS до `20261127_0185`; critical downgrade `head -> 20261124_0180` и повторный upgrade head: SUCCESS.
+78: - Исправлены R2 review findings: fail-closed unknown env; удалён fallback на Python `CHAT_DATABASE_URL`; добавлен global connection bound; исправлена DashMap unregister race через единый Entry critical section; добавлены pool acquire/statem
+79: - Фактическая проверка на Windows x64 MSVC: `cargo fmt` applied exit 0; `cargo clippy --all-targets -- -D warnings` exit 0 (warning manifest unused tower-http остаётся гигиеническим долгом); `cargo test --all-targets -j 2` exit 0: 13 tests 
+80: - Реализован минимальный dev-auth read slice `GET /api/v1/chat/conversations` против изолированной PostgreSQL schema `chat`. Live smoke: `/health/ready` -> ready/schema chat; authorized request user 1 вернул seeded `conv-rust-1` с owner/mem
+81: 
+82: 
+83: ## 2026-11-28 late update
+84: - MSVC workspace verified: build/test pass; after adding chatd-auth, cargo test --all-targets -j 2 PASS (16 tests total).
+85: - Added chatd-auth crate and production-compatible direct PostgreSQL auth validation seam.
+86: - Live isolated PostgreSQL smoke: bearer positive 200; malformed bearer/revoked jti/terminated session 401; dev-auth positive remains 200 only in test env.
+87: - Exact Python read contract extracted into READ_SLICE_CONTRACT.md; cursor/enrichment/search/cache parity not yet implemented.
+88: 
+89: 
+90: 
+91: ## Обновление 2026-11-28: cursor/member read slice parity milestone
+92: 
+93: - `GET /api/v1/chat/conversations` теперь реализует основной Python list contract в Rust: keyset pagination по `pinned -> last_message_at NULLS LAST -> id`, opaque base64url cursor `{p,a,t,id}`, validation `limit=1..200`, ignore invalid cur
+94: - Live verification на isolated PostgreSQL 16.6 (`hubit_chat_rust_test`, loopback 55443): page1 `[conv-page-4, conv-rust-direct]`; page2 `[conv-page-1, conv-page-2]`; page3 `[conv-page-3, conv-rust-1]`; `has_more` корректно завершается, ove
+95: - Cursor encoding проверен вставленным Python-совместимым порядком ключей `p,a,t,id` и separators without spaces.
+96: - Auth negative/positive contract теперь также покрыт executable integration test `chatd-auth/tests/auth_contract.rs` на isolated PostgreSQL: valid accept, wrong key reject, refresh reject, revoked JTI reject, terminated session reject, ina
+97: - Оставшиеся сознательные пробелы этого slice: group posting/restriction metadata пока `null`; task enrichment не подключен к таблицам задач; attachments/file preview не реконструируется; ZUP/work-profile overlay отсутствует; Python cache/a
+98: 
+99: 
+100: ## Обновление 2026-11-28: group metadata + final local gate
+101: 
+102: - Conversation list дополнен batched group enrichment: `posting_policy` с default/validation `all`, `slow_mode_seconds` по разрешённым steps, `members_send_files`, active viewer restriction + `restricted_until` (indefinite restriction отлич
+103: - Исправлено покрытие config: Python `JWT_SECRET_KEYS`/`JWT_SECRET_KEY`/`JWT_PREVIOUS_SECRET_KEYS` являются совместимым fallback, а `CHAT_RUST_*` имеет precedence; regression unit test добавлен.
+104: - Финальный локальный gate после изменений: `cargo fmt` выполнен; `cargo clippy --all-targets -- -D warnings` PASS; `cargo test --all-targets -j 2` PASS, aggregate 18 passed / 0 failed; `cargo build` PASS. Перед build был остановлен только 
+105: 
+106: 
+107: ## Обновление 2026-11-28: WS contract extracted
+108: 
+109: Subagent `7dbebe56` завершил read-only extraction Python WS contract. Ключевой вывод для architecture gate: Rust не должен выдумывать server-side replay/resync по `last_seq`; parity reconnect = replay subscriptions + REST catch-up. Перед WS
+110: 
+111: 
+112: ## Обновление 2026-11-29: transport seam extracted
+113: 
+114: `chatd-transport` выделен из `chatd-server`; server crate теперь thin composition root. После split полный workspace gate зелёный: `cargo test --all-targets -j 2` PASS (18 passed/0 failed), `cargo clippy --all-targets -- -D warnings` PASS, 
+115: 
+116: 
+117: ## Обновление 2026-11-29: WS auth/control slice + independent review closure
+118: 
+119: Независимый reviewer `36d60a48` завершён. Блокирующих дефектов не найдено; high-priority findings исправлены и покрыты regression tests:
+120: 
+121: - JWT `leeway` явно установлен в `0` вместо jsonwebtoken default 60 секунд; добавлен boundary unit test.
+122: - Keyring повторяет Python: в plural `JWT_SECRET_KEYS` прежние ключи — только tail этого списка, а `JWT_PREVIOUS_SECRET_KEYS` игнорируется; previous переменная работает только в single-key mode. Добавлен unit test.
+123: - `StoreError` классифицируется на infrastructure/timeout; auth store outage больше не маскируется в 401, read timeout/infra получает `503 + Retry-After: 1` по контракту P26.
+124: - Ветка nonempty task conversation title больше не добавляет ложный префикс `Задача:`.
+125: - Session idle validation переведена на пересчёт от `last_seen_at/created_at` с trusted-device и active mobile biometric credential ветками; touch больше не перезаписывает `idle_expires_at` упрощённой логикой и SQL-троттлится до одной запис
+126: - Реализован первый WS slice: canonical `GET /api/v1/chat/ws` handshake Bearer-first/cookie fallback, query token rejected; `chat.connected`; bootstrap/subscribe `chat.snapshot`; subscribe/unsubscribe conversation; inbox subscription; `chat
+127: - Найденный при live parity проверке transport defect исправлен: server-initiated close ранее мог быть потерян из-за immediate writer abort/control-channel close ordering. Writer теперь drains control plane, затем outbound close cause; regr
+128: - Server-side replay/resync intentionally отсутствует: parity reconnect остаётся replay subscriptions + REST catch-up. Reject-new connection admission остаётся approved temporary divergence D-012 до client-compat решения по eviction close 4
+129: 
+130: Verification на isolated PostgreSQL 16.6 (`hubit_chat_rust_test`, loopback 55443) и isolated chatd-server loopback 18022:
+131: 
+132: - Python live smoke: unauthorized handshake -> 401; query-token handshake -> 401; `chat.connected`; snapshot payload `messages_unread_total=11, conversations_unread=5`; ping/pong; positive/negative conversation subscribe; watch ids normaliz
+133: - Ticket/auth smoke: `POST /ws-ticket` -> 200 `{expires_in:300}`; valid ticket -> `chat.auth.ok`; invalid ticket -> `chat.auth.rejected`.
+134: - Rate smoke с test-only `CHAT_RUST_WS_COMMANDS_PER_SEC=1`, burst 3: exactly 3 pong, затем 3 legacy `type="error"` `rate_limited`, close code `4429`.
+135: - Executable integration test `chatd-transport/tests/ws_contract.rs` PASS: handshake rejection, connected/snapshot, ping, subscribe allow/deny, ticket auth ok/rejected, rate-limit frame/close 4429, auth lease grace `chat.auth.required` + cl
+136: - Full gate после всех изменений: `cargo fmt --check` PASS; `cargo clippy --workspace --all-targets -- -D warnings` PASS; `cargo test --workspace --all-targets -j 2` PASS, aggregate **29 passed / 0 failed**; `cargo build` PASS.
+137: 
+138: Оставшиеся WS ограничения: write commands (`chat.send_message`, mark/read/typing/client_state/polls), fanout publisher integration, durable event physical-lane differential tests, presence lifecycle/desktop state и admin/permission revocati
+139: 
+140: ## Обновление 2026-11-29: auth session expiry coverage
+141: 
+142: `chatd-auth/tests/auth_contract.rs` расширен executable negative matrix на реальной isolated PostgreSQL: external session с `last_seen_at` старше 30-minute idle window отклоняется, восстановление activity снова принимается, абсолютно expire
+143: 
+144: 
+145: ## Обновление 2026-11-29: history endpoint first slice + review closure
+146: 
+147: Реализован `GET /api/v1/chat/conversations/{conversation_id}/messages` в `chatd-store`/`chatd-transport`: active membership/access mapping 403/404, conflict anchors 400, FastAPI-compatible limit validation boundary 422, latest/before/after 
+148: 
+149: Независимые reviewers `debc2e4e` и `40d4d19d` подтвердили, что SQL pagination/access/read-receipt core не содержит high-severity расхождения. Их findings исправлены до закрытия slice: `task_id` теперь явно присутствует как `null` (bug-compa
+150: 
+151: Verification фактически выполнена на isolated PostgreSQL 16.6 (`hubit_chat_rust_test`, loopback 55443): Python live smoke `.codex_tmp/verify_history_slice.py` PASS по latest/before/after/errors/serialization; executable boundary regression 
+152: 
+153: Это **partial parity**, не full history parity: polls/action cards пока сериализуются как `null` и являются зарегистрированным integration gap; thread-bootstrap и hydrate не реализованы, хотя frontend использует их как обязательную пару; st
+154: 
+155: 
+156: ## Обновление 2026-11-29: thread-bootstrap/hydrate first slice
+157: 
+158: Реализован bounded read slice без копирования Python cache semantics:
+159: 
+160: - `GET /api/v1/chat/conversations/{id}/thread-bootstrap`: active membership once, bottom/focus/first-unread anchors, symmetric window composition по `(conversation_seq,created_at,id)`, fallback для legacy seq, lightweight/full modes, pins t
+
+### documentation/technical/chat-rust-v2/CONTRACT_MATRIX.md
+1: # Chat Rust V2 — CONTRACT MATRIX
+2: 
+3: Статус: R0 draft, основано на read-only инвентаризации агента `0c34124c` и статическом AST scan (148 routes). Каждая строка должна быть доведена до `Rust impl / tests / status` перед parity-отчётом. Префикс всех маршрутов ниже: `/api/v1/cha
+4: 
+5: ## Точки входа и эксплуатация
+6: 
+7: | Контракт | Python источник | Потребители | Rust | Тесты | Статус |
+8: |---|---|---|---|---|---|
+9: | Router mount `/api/v1/chat` | `backend/chat_main.py`, `backend/main.py`, `api/v1/chat/__init__.py` | web/mobile/desktop | — | — | INVENTORY |
+10: | `GET /health`, `/health/live`, `/health/ready`, `/health/pools` (вне `/api/v1/chat`) | `chat_main.py` | PM2/IIS/ops | — | — | REQUIRED R2 |
+11: | `CHAT_SURFACE=read` отключает только WS/diagnostic realtime, но не HTTP write endpoints | `api/v1/chat/__init__.py` | ops | — | — | PARITY RISK |
+12: 
+13: ## Критический срез R3/R4
+14: 
+15: | Контракт | Python источник | Payload/error semantics | Потребители | Rust | Тесты | Статус |
+16: |---|---|---|---|---|---|---|
+17: | `GET /conversations?q&limit&cursor` | `api/v1/chat/conversations.py` | `ChatConversationListResponse`; 401/403/400 через mapper | web/mobile/desktop | `chatd-server` + `chatd-store` | live isolated cursor/member/direct smoke; auth integra
+18: | `GET /conversations/{id}` | `conversations.py` | `ChatConversationDetailResponse` | клиенты | — | — | R3 desirable |
+19: | `GET /conversations/{id}/messages?before_message_id&after_message_id&limit` | `messages.py` | `ChatMessageListResponse`; pagination flags/cursors | клиенты | — | — | R3 REQUIRED |
+20: | `GET /conversations/{id}/thread-bootstrap` | `messages.py` | extends list response, anchors/pins/lightweight | web | — | — | R3 desirable |
+21: | `WS /ws` | `api/v1/chat/ws.py` | JSON envelope `{type,payload,sent_at,conversation_id?,request_id?}` | все realtime клиенты | — | — | R3 REQUIRED |
+22: | `POST /ws-ticket` | `ws.py` | `{ws_ticket, expires_in}`; TTL default 300 clamp 60..3600 | web | — | — | R3 auth integration |
+23: | `chat.subscribe_inbox` | `chat/ws_commands.py` | subscribe + immediate `chat.snapshot` | клиенты | — | — | R3 REQUIRED |
+24: | `chat.subscribe_conversation` | `ws_commands.py` | access check then subscribe; `chat.command.ok` | клиенты | — | — | R3 REQUIRED |
+25: | `chat.ping` | `ws_commands.py` | `chat.pong` | клиенты | — | — | R3 REQUIRED |
+26: | `chat.auth` | `api/v1/chat/ws.py` | access token/ws ticket; `chat.auth.ok/rejected`; close 4401/1011 semantics | web/desktop/mobile | — | — | R3 REQUIRED |
+27: | `chat.watch_presence` | `ws_commands.py` | max 50 ids; `chat.command.ok` | клиенты | — | — | R3 presence slice |
+28: | `chat.send_message` | `ws_commands.py` | `chat.write`; lean ACK `chat.command.ok` | клиенты | — | — | R4 REQUIRED |
+29: | `POST /conversations/{id}/messages` | `messages.py` | `SendMessageRequest` -> `ChatMessageResponse` | клиенты/offline queue | — | — | R4 REQUIRED |
+30: | `POST /conversations/{id}/read` / `chat.mark_read` | `messages.py`, `ws_commands.py` | read state + receipts | клиенты | — | — | R4/R5 |
+31: 
+32: ## WebSocket control and close semantics
+33: 
+34: | Item | Contract evidence | Rust status |
+35: |---|---|---|
+36: | Initial event | `chat.connected {connection_id,user_id}` immediately after registration | required |
+37: | Server envelope | `{type,payload,sent_at,conversation_id?,request_id?}` | required |
+38: | Client envelope | `{type,request_id?,conversation_id?,payload?}`; non-dict payload treated `{}` | required |
+39: | Command ACK | control path bypasses outbound queue; never waits optional notifications | required |
+40: | `chat.command.ok` send ACK lean payload | `command, ok, client_message_id, message_id, conversation_id, seq, created_at, status, message`; lean message may include `payload_mode:"lean"` and `reply_to_message_id` | required R4 |
+41: | auth failure | revoked/expired/dead session -> close `4401`; validation store unavailable -> `1011`; grace -> `chat.auth.required` | required |
+42: | inactive user / revoked chat access | close `4400` inactive; `1008` access revoked | required |
+43: | rate limiting | error `rate_limited`; repeated violation closes `4429` | required |
+44: | slow durable consumer | close `1013 slow consumer`; durable events must not silently drop | required |
+45: 
+46: ## Server event inventory (не исчерпывающе)
+47: 
+48: Control: `chat.connected`, `chat.snapshot`, `chat.command.ok`, `chat.error`, `chat.pong`, `chat.auth.required`, `chat.auth.ok`, `chat.auth.rejected`.
+49: Messages: `chat.message.created/updated/deleted/read/reaction`.
+50: Inbox: `chat.conversation.updated`, `chat.conversation.removed`, `chat.unread.summary`.
+51: Presence: `chat.presence.updated`, `chat.typing.started`, `chat.typing.stopped`, `chat.desktop_presence`.
+52: AI/calls/sandbox: `chat.ai.run.updated`, `chat.ai.sandbox.updated`, `chat.call.invite`, `chat.call.updated`.
+53: Volatile/coalescible: typing/presence/conversation.updated/unread.summary/desktop_presence/task_canvas/tasks.presence. Остальные durable в рамках outbound queue.
+54: 
+55: ## Полная функциональная поверхность по доменам
+56: 
+57: | Домен | HTTP routes / особенности | Статус для Rust |
+58: |---|---|---|
+59: | Conversations/group admin | 43 routes: direct/group/notes/support, members/roles/restrictions/ownership/leave, pins, reports, join/invite, ownerless admin | parity matrix required; не первый срез |
+60: | Messages | 18 routes: CRUD, forward, task-share, files, read, reactions, polls, search, attachments summary | text send/history first, остальное R5 |
+61: | Attachments | file/download preview statuses, save-to-my-files, read receipts | R6 |
+62: | Uploads | resumable create/chunk/get/complete/cancel | R6 |
+63: | Folders | 8 CRUD/membership routes | R5 |
+64: | Stickers | 15 routes; immutable file caching; favorites; versioned recent op protocol | R6 |
+65: | Push | config/upsert/delete subscription; DELETE has JSON body | R7 |
+66: | Scheduled | CRUD; validation errors use 422 unlike generic mapping | R5/R7 |
+67: | Calls | LiveKit integration; `{call,token,url}` and custom error codes | R7; media engine не переписывать |
+68: | AI chat | 19+ routes, actions/capabilities/status/retry/stop/reset/memory/bots | integration boundary Python, не переписывать в Rust core |
+69: | AI sandbox public/internal | public 4 + internal worker bridge 10; internal app не публичный IIS surface | out of first Rust scope; integration contract inventory |
+70: | Link preview/users/config/unread/health | support routes | частично R3+ |
+71: 
+72: ## Открытые parity-риски
+73: 
+74: 1. Несколько endpoints возвращают произвольные dict без response_model: export, join/invite/admin/calls/link preview. Перед Rust переносом фиксировать фактические fixtures.
+75: 2. WS lean ACK шире/отличается от HTTP `ChatMessageResponse`: нельзя слепо использовать одну модель сериализации.
+76: 3. `chat.message.created` room payload не персонализирован (`is_own=false`, delivery/read fields generalized); воспроизвести существующий внешний контракт, но зафиксировать как потенциальный UX/архитектурный дефект.
+77: 4. История пагинации имеет before/after и cursor_invalid semantics; fixture tests обязаны сравнивать exact JSON кроме documented nondeterministic timestamps.
+78: 5. Внутренние sandbox routes не должны становиться публичными в Rust.
+79: 
+80: ## Правила заполнения
+81: 
+82: Для каждой строки при переносе указать: Rust handler/module, contract tests Python fixture vs Rust response, negative tests (401/403/404/409/422), DB state assertions, WS event ordering, статус `TODO / IN_PROGRESS / PARITY / DIVERGENCE-APPR
+83: 
+84: 
+85: ## R3 `GET /conversations` partial parity detail (2026-11-28)
+86: 
+87: Implemented and live-verified on isolated PostgreSQL: pinned-first keyset ordering; batched group posting/slow-mode/files/restriction metadata; opaque cursor roundtrip/no overlap; ignore malformed opaque cursor; legacy `p` fail-fast statuse
+88: 
+89: Still missing before `PARITY`: task enrichment, attachments/file preview reconstruction, support detection, ZUP/work-profile overlay, Python cache behavior, admin IP allowlist, exhaustive differential fixtures against Python responses.
+90: 
+91: 
+92: ## WS contract extraction update (subagent `7dbebe56`, 2026-11-28)
+93: 
+94: Canonical WS endpoint is `/api/v1/chat/ws`; ticket endpoint is `POST /api/v1/chat/ws-ticket`. Handshake auth is Bearer-first then auth cookie; query token is not supported. There is intentionally **no server replay/resync protocol by `last_
+95: 
+96: Implementation-critical quirks that Rust must either reproduce or explicitly approve as divergence: rate-limit frame uses legacy `type="error"` rather than `chat.error`; `chat.room.evict` is internal transport-only and does not reach client
+97: 
+98: Mandatory first-slice semantics: max 4 connections/user with old-socket eviction close 4000; per-user token bucket 20/sec burst 40 with repeated violation close 4429; outbound queue 256; full durable queue close 1013; volatile typing/presen
+99: 
+100: 
+101: ## WS implementation update (2026-11-29)
+102: 
+103: | Контракт | Rust | Тесты | Статус |
+104: |---|---|---|---|
+105: | `WS /ws` handshake/envelope | `chatd-transport` + `chatd-realtime` | live smoke + `ws_contract.rs` | IN_PROGRESS partial parity |
+106: | `POST /ws-ticket` | `AccessTokenValidator::issue_ws_ticket` + transport handler | live smoke + integration command path | IN_PROGRESS partial parity |
+107: | `chat.connected` / bootstrap `chat.snapshot` | implemented from PostgreSQL unread summary + muted ids | live payload check + integration | PARTIAL PARITY |
+108: | `chat.subscribe_inbox` | subscription + immediate snapshot | integration | PARTIAL PARITY |
+109: | `chat.subscribe_conversation` / unsubscribe | membership-backed access check then `chat.command.ok` | integration allow/deny | PARTIAL PARITY |
+110: | `chat.ping` | `chat.pong` control frame | integration | PARITY for first slice |
+111: | `chat.watch_presence` | validation/max 50/normalized unique ids | live smoke | PARTIAL PARITY |
+112: | `chat.auth` | access token/ws ticket rebind/proof window | integration ok/rejected | PARTIAL PARITY |
+113: | auth lease close semantics | grace `chat.auth.required`, dead 4401, inactive 4400, validation unavailable 1011 | integration verifies grace+4401; others unit-mapped not live-tested | IN_PROGRESS |
+114: | rate limiting | per-user token bucket; legacy `type="error"`; repeated violation close 4429 | integration exact frame count/close | PARITY for first slice |
+115: | reconnect/resync | no server replay by design; client must replay subscriptions + REST catch-up | reconnect live smoke | PARITY-BY-DESIGN |
+116: | durable ordering/dedupe/backpressure | registry queue implementation; physical write/fanout publishers pending | realtime unit tests; transport integration pending fanout | IN_PROGRESS |
+117: 
+118: Не закрыто: write commands, typing/client-state, presence lifecycle, room/inbox fanout publishers, eviction close 4000 compatibility decision, permission revocation close 1008.
+119: 
+120: 
+121: ## History endpoint implementation update (2026-11-29)
+122: 
+123: | Контракт | Rust | Тесты | Статус |
+124: |---|---|---|---|
+125: | `GET /conversations/{id}/messages` auth+membership | Bearer/cookie auth seam + active membership; 403/404/400 mapping | live smoke + `history_contract.rs` | PARTIAL PARITY |
+126: | latest/before/after pagination | seq-aware keyset, timestamp/id fallback, overfetch, ascending output, invalid cursor empty 200 | live smoke + executable boundary test | PARITY for covered core |
+127: | message serialization core | sender/read receipts/deleted/reply/forward/task/attachments/reactions/viewer state | live smoke + executable boundary test | PARTIAL PARITY |
+128: | polls/action cards | currently `null` | none | DIVERGENCE-OPEN integration gap |
+129: | thread-bootstrap + hydrate | not implemented | none | REQUIRED NEXT |
+130: | attachment serving/sticker preview | URL payload only; file serving and sticker preview endpoint absent | payload shape smoke only | R6 REQUIRED |
+131: | exact FastAPI 422 detail-array shape | simplified `validation_error` object | negative status only | DIVERGENCE-OPEN |
+132: 
+133: Independent reviewers: `debc2e4e` full static review, `40d4d19d` focused correctness review. High findings: none; medium findings either fixed above or explicitly kept open in this matrix.
+134: 
+135: 
+136: ## Thread bootstrap/hydrate implementation update (2026-11-29)
+137: 
+138: | Контракт | Rust | Тесты | Статус |
+139: |---|---|---|---|
+140: | `GET /conversations/{id}/thread-bootstrap` auth+membership | `chatd-store::get_thread_bootstrap` + `chatd-transport` | `history_contract.rs` boundary | PARTIAL PARITY |
+141: | bottom/focus/first-unread anchors | single window read path; no duplicate `/messages` calls | bottom/focus/first-unread fixture assertions | PARITY for covered core |
+142: | lightweight/full modes | lightweight omits full receipts/reactions/member presence; full loads members/states/reads/reactions | boundary assertions | PARTIAL PARITY |
+143: | pins read path | `chat_message_pins` newest-first + live legacy `pinned_message_id` fallback | fixture order/count assertions | PARITY for covered core |
+144: | poll payload | votes batching, valid option counts, distinct voters, caller option including out-of-range semantics | fixture poll assertions | PARITY for covered core |
+145: | `GET /conversations/{id}/messages/hydrate` | dedupe/max50, membership, reactions, own-only delivery/receipt state | fixture own/peer/empty/access assertions | PARTIAL PARITY |
+146: | action cards | read-only projection D-019; lifecycle writes not in GET | `history_contract.rs` expiry/stale/mail/terminal/no-write assertions | PARTIAL PARITY |
+147: | Python bootstrap cache/epochs | intentionally not copied before measured need | none | DIVERGENCE-APPROVED for first slice |
+148: 
+149: Implementation note: bootstrap intentionally uses one store window path plus shared batched enrichment rather than two `/messages` calls; this avoids duplicate membership queries and race-between-pages. Independent reviews `59e2bed7`, `c055
+150: 
+151: 
+152: Review closure note: cross-conversation pin defense and full-mode synthetic sender for left members are regression-tested; action-card read projection is implemented without GET side effects under D-019.
+153: 
+154: 
+155: ## R4 review-hardening status 2026-11-29
+156: 
+157: | Area | Contract/status | Evidence | Status |
+158: |---|---|---|---|
+159: | production outbox worker ownership | production worker disabled unless explicit `CHAT_RUST_OUTBOX_WORKER=1` | config unit + server regression | IMPLEMENTED |
+160: | durable realtime dedupe memory | fixed-size canonical digest; shared Arc fingerprint for critical fanout | realtime unit tests + clippy | IMPLEMENTED |
+
+### documentation/technical/chat-rust-v2/ARCHITECTURE_AUDIT.md
+1: # Chat Rust V2 — ARCHITECTURE AUDIT
+2: 
+3: Статус: R0/R1 living register. Статусы: CONFIRMED / HYPOTHESIS / REJECTED / BLOCKED. Это не разрешение менять Python в рамках Rust PR; реестр нужен, чтобы не повторить подтверждённые дефекты в Rust.
+4: 
+5: ## Подтверждённые/кандидатные дефекты
+6: 
+7: | ID | Статус | Область | Доказательство | Механизм/инвариант | Влияние | Решение в Rust | Регрессионный тест |
+8: |---|---|---|---|---|---|---|---|
+9: | AA-001 | CONFIRMED locally | per-conversation send serialization | `CHAT_DB_RELEASE_READINESS.md`: 1 sender p50 ~14 ms; 4 senders в одну conversation p50 ~54 ms, p99 >108 ms; 2400 successful sends, contiguous seq/one intent проверены | `U
+10: | AA-002 | HYPOTHESIS high | PostgreSQL relay global serialization | `postgres_realtime.py`: allocation делает `LOCK TABLE ... SHARE ROW EXCLUSIVE`; docs признают cross-process serialization | BIGSERIAL id order не равен commit order; curso
+11: | AA-003 | CONFIRMED design risk | durability configuration | `chat/db.py` CHAT_DB_ASYNC_COMMIT: `synchronous_commit=off` может потерять acknowledged message+outbox; production docs фиксируют риск | ACK после commit не означает power-loss d
+12: | AA-004 | CONFIRMED corrected in Python, не копировать старую ошибку | post-commit file cleanup | historical audit исправлен: response-building failure после committed file/forward не должна удалять файлы committed message | side effects a
+13: | AA-005 | CONFIRMED corrected in Python, не копировать старую ошибку | replay response under write lock | `DATABASE_WORKLOAD_ISOLATION.md`: slow replay response ранее удерживала transaction/conversation lock; исправлено split read session 
+14: | AA-006 | CONFIRMED prepared/в основном исправлено | delivery intent recovery gap | `DATABASE_WORKLOAD_ISOLATION.md`: message commit без durable intent был воспроизведён; atomic intent добавлен | message+sequence+delivery intent атомарны; 
+15: | AA-007 | HYPOTHESIS | read/bootstrap SQL/serialization | smoke 50 VU показывал `thread-bootstrap` p95 ~5 s, но attribution отсутствует; read store сложный multi-query payload | bootstrap не должен иметь N+1/unbounded work; cache не должен
+16: | AA-008 | HYPOTHESIS | connection pool/executor sizing | actual PM2: write pool 6+1/read 5+0/write workers 8; sweep absent | admission control должен защищать interactive paths и не допускать pool exhaustion | queue wait/timeouts under bur
+17: | AA-009 | CONFIRMED architectural friction | God facade/legacy layering | ADR-0003: `service.py` был ~6400 LOC, now still 4126 LOC; many cross-cutting concerns | facade remains orchestration/cache/serialization hub; interface shallow/uncle
+18: | AA-010 | CONFIRMED semantics risk | async Python uses threadpool extensively | send path uses dedicated executors; correctness depends on blocking ORM calls outside event loop | blocking I/O must never run in async reactor; cancellation/t
+19: | AA-011 | CONFIRMED contract complexity | auth/session lifecycle distributed across several stores | JWT + revoked JTI + users + sessions + trusted device; sliding idle/trusted semantics | Rust не должен стать independent source of users/r
+20: | AA-012 | CONFIRMED contract asymmetry | WS lean ACK != HTTP model | agent inventory: lean ACK has `payload_mode`, sometimes fields absent in strict HTTP response | transport-specific payload compatibility | wrong shared serde model can br
+21: | AA-013 | HYPOTHESIS | unbounded caches/subscriptions | Python uses process-local caches, Redis optional; invalidation cross-process complex | caches must be bounded/TTL/owner-scoped | memory growth/stale ACL data | Rust caches explicitly 
+22: | AA-014 | CONFIRMED operational hazard | docs contradiction deployed/prepared | `CHAT_BACKEND_ARCHITECTURE.md` says not deployed, release doc says deployed | documentation can diverge from runtime; verify code/runtime | wrong migration ass
+23: | AA-015 | BLOCKED | production performance representativeness | no natural post-release production sends; raw artifacts absent in checkout | cannot claim Rust need/benefit yet | GO/NO-GO uncertain | baseline harness on isolated PG first; p
+24: 
+25: ## Принципы предотвращения повторения ошибок в Rust
+26: 
+27: 1. **Atomic critical write:** message, conversation sequence и durable delivery intent в одной короткой транзакции. Optional notifications/enrichment — после ACK и вне conversation lock.
+28: 2. **No transport in domain:** Axum extractors/DTO не протекают в application/persistence. SQL rows не становятся публичными контрактами без mapping.
+29: 3. **Bounded resources:** все очереди WS/outbox/caches/pools имеют лимиты, timeout, metrics и fail-loud поведение для durable events.
+30: 4. **Auth as shared contract:** Rust не создает пользователей/права; validation mirrors persisted Python contract with differential fixtures. Revocation checks не отключаются.
+31: 5. **Legacy schema routing:** runtime auto-detect `chat` vs `public` так же, как Python, but read-only inspection; no runtime DDL/migrations.
+32: 6. **Idempotency:** `(conversation_id,sender_user_id,client_message_id)` scope; replay returns existing message without duplicate side effects.
+33: 7. **Crash correctness before throughput:** rollback/crash/reconnect/duplicate tests обязательны до benchmark claims.
+34: 8. **Observability:** p50/p95/p99 ACK/delivery/history/reconnect, query count/time, pool wait, lock hold, relay lag, queue depth, CPU/RSS — встроены с первого среза.
+35: 
+36: ## Gate перед R2/R3
+37: 
+38: Текущий вердикт: **PENDING**. Можно проектировать и реализовывать только read-side skeleton после завершения threat model/ADR. Write path не реализовывать до завершения независимого PostgreSQL/security review и фиксации transaction design.
+39: 
+40: ## Дополнение после realtime audit `e648c8b3`
+41: 
+42: | ID | Статус | Дефект/инвариант | Доказательство | Требование к Rust |
+43: |---|---|---|---|---|
+44: | AA-016 | CONFIRMED | Cross-node realtime publish fire-and-forget: ACK не подтверждает accept в PostgreSQL relay | `realtime.py` `_schedule_transport_publish` создаёт task; ошибки только log | Явно разделить commit ACK/relay enqueue/delive
+45: | AA-017 | CONFIRMED | Room-only optimization локальна и ломает dual-node fanout: outside-room connection того же user на другом узле может не получить `chat.message.created` | `realtime_side_effects.py` использует local `conversation_room_
+46: | AA-018 | CONFIRMED | Room eviction/security revocation публикуется как volatile и может быть потерян под pressure | `realtime.py` room_evict durable=False; PostgreSQL volatile overflow drops as success | Revocation/eviction — durable/crit
+47: | AA-019 | CONFIRMED design limitation | Нет replay после restart relay node: cursor начинается с `MAX(id)` | `postgres_realtime.py` listener startup | Либо persisted consumer cursor/replay, либо явный snapshot/REST reconciliation contract 
+48: | AA-020 | CONFIRMED mismatch | In-socket re-auth не проверяет continuity исходной session, хотя комментарий обещает same user/session chain | `ws_auth.py` проверяет user, но переприсваивает session_id | Rust: re-auth либо строго same sessi
+49: | AA-021 | CONFIRMED | Main chat WS не имеет application-level inbound text frame cap, в отличие от hub/task-canvas | `ws.py` `receive_text()` + `json.loads` без byte cap | Лимит размера для всех endpoints; close 1009; test 1/4/16 MiB |
+50: | AA-022 | CONFIRMED | Connection-limit victim arbitrary (`set` ordering) | `realtime.py` registration eviction | deterministic oldest/LRU eviction policy и metrics |
+51: | AA-023 | CONFIRMED | Нет global ordering per connection: control bypasses queue, volatile coalesces, relay lanes parallel | `realtime.py` control fast path; `postgres_realtime.py` lanes | Documented scoped ordering; stable event ids/seq p
+52: 
+53: ## Дополнение после PostgreSQL audit `c37a7223` и security audit `830d99d9`
+54: 
+55: | ID | Статус | Дефект/инвариант | Требование к Rust |
+56: |---|---|---|---|
+57: | AA-024 | CONFIRMED | Ранние миграции с chat-only detection молча штампуются на legacy-public БД; возможны отсутствующие UQ/indexes/tables | Rust readiness обязан проверять не только таблицы, но required constraints/indexes или fail-closed
+58: | AA-025 | CONFIRMED | `chat_event_outbox` не имеет retention; растёт неограниченно | В Rust/ops plan заложить bounded retention/cleanup; не копировать отсутствие lifecycle |
+59: | AA-026 | CONFIRMED | Write pool не имеет statement_timeout; зависший write держит row-lock convoy | Rust: statement_timeout/lock_timeout/query cancellation bounded на write transactions |
+60: | AA-027 | CONFIRMED | sqlite fallback может runtime-create schema even APP_ENV=production | Rust: никогда не создавать DDL runtime; schema validation fail-closed |
+61: | AA-028 | CONFIRMED | Upload quotas отсутствуют per-user/global; multipart limits применяются после spooling | Rust R6 blocked until streaming caps, active sessions/bytes quotas, rate limits and metrics implemented |
+62: | AA-029 | CONFIRMED | Login account-scope lockout позволяет unauthenticated lockout жертвы | Не менять auth policy в Rust; threat model/owner decision, не копировать без анализа |
+63: | AA-030 | CONFIRMED | LiveKit token до 1h не отзывается после membership/call end | Rust adapter: short-lived refreshable tokens and control-plane revocation decision; не выдавать long-lived tokens |
+64: | AA-031 | CONFIRMED | Link preview failure логирует full URL incl query; upload logs filenames | Rust tracing redaction: no tokens/query/message body/original filenames by default |
+65: | AA-032 | CONFIRMED positive | Object-level ACL, SSRF pinning, invite hashing, refresh rotation, markdown sanitization в целом сильные | Сохранять parity controls, не ослаблять при переписывании |
+66: 
+67: ## Toolchain/scaffold state
+68: 
+69: - Rust stable `1.100.1` и MSVC Build Tools установлены; `vs_BuildTools` exit 0.
+70: - Создан draft Cargo workspace `chat-rust/` c crates `chatd-core`, `chatd-store`, `chatd-realtime`, `chatd-server`.
+71: - Это R2 skeleton только: config fail-closed, schema detection, bounded connection registry, health/live/ready. Нет auth validation, HTTP chat API, WS protocol, SQL queries домена или production readiness.
+72: - `cargo test --all-targets` запущен фоном shell `d2da6a`; результат ещё не зафиксирован.
+73: 
+74: ## Дополнение после architecture audit `d57e094d`
+75: 
+76: | ID | Статус | Дефект/инвариант | Требование к Rust |
+77: |---|---|---|---|
+78: | AA-033 | CONFIRMED | Delivery-state jobs могут применяться out-of-order и откатывать sender `last_read_seq`, т.к. sender path перезаписывает cursor без monotonic guard | Все read cursors — monotonic conditional update (`WHERE current < ta
+79: | AA-034 | CONFIRMED | First-ever mark_read / recipient state использует check-then-insert, race на unique constraint | `INSERT ... ON CONFLICT` как базовый primitive; concurrent first-read PG test |
+80: | AA-035 | CONFIRMED | Upload completion process-local lock + deterministic file path: loser может удалить файл winner committed message | Upload completion — durable state machine/atomic claim; ownership file проверен перед cleanup; cross-
+81: | AA-036 | CONFIRMED | Redis invalidation sync client выполняется в event loop | В Rust нет sync network I/O в Tokio task; bounded async/background invalidation worker |
+82: | AA-037 | CONFIRMED | `_deferred_*` служебные поля протекают через публичный payload и зависят от ручной choreography handlers | Typed `SendOutcome { public_message, effect_plan }`; невозможно сериализовать internal effects клиенту |
+83: | AA-038 | CONFIRMED | Transaction boundaries неоднородны: files/reactions/polls держат conversation row-lock вокруг лишней работы | Каждая команда имеет explicit minimal write set; reactions/polls не блокируют conversation sequence без нео
+84: | AA-039 | CONFIRMED | `ChatService` остаётся god object (4k+ LOC, 113 методов фиксируются contract test), hidden cycles через `sys.modules` | Rust composition root + narrow application services; dependency direction test; не создавать faca
+85: | AA-040 | CONFIRMED | Fire-and-forget `create_task` side effects: backpressure PostgreSQL relay теряется в лог; unbounded task count upstream of semaphores | Bounded channels + typed backpressure; critical effects durable or supervised; no
+86: 
+87: ## Независимое ревью scaffold
+88: 
+89: Запущен read-only reviewer `30cc5d67` после создания `chat-rust/` skeleton. Его вывод должен быть интегрирован до R3 auth/read slice.

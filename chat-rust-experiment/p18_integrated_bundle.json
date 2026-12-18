@@ -1,0 +1,66 @@
+{
+  "build-p17": {
+    "page": {
+      "files": 1,
+      "bytes": 677993,
+      "gzip": 194516
+    },
+    "cold": {
+      "files": 74,
+      "bytes": 2062284,
+      "gzip": 655410
+    },
+    "warm": {
+      "files": 48,
+      "bytes": 931170,
+      "gzip": 291427
+    },
+    "menu": {
+      "files": 12,
+      "bytes": 89268,
+      "gzip": 30931
+    },
+    "warmMenu": {
+      "files": 60,
+      "bytes": 1020438,
+      "gzip": 322358
+    },
+    "all": {
+      "files": 619,
+      "bytes": 23171637,
+      "gzip": 7508254
+    }
+  },
+  "build-p18": {
+    "page": {
+      "files": 1,
+      "bytes": 653363,
+      "gzip": 190197
+    },
+    "cold": {
+      "files": 74,
+      "bytes": 2037654,
+      "gzip": 651054
+    },
+    "warm": {
+      "files": 48,
+      "bytes": 906540,
+      "gzip": 287086
+    },
+    "menu": {
+      "files": 12,
+      "bytes": 101472,
+      "gzip": 33546
+    },
+    "warmMenu": {
+      "files": 60,
+      "bytes": 1008012,
+      "gzip": 320632
+    },
+    "all": {
+      "files": 620,
+      "bytes": 23162944,
+      "gzip": 7508464
+    }
+  }
+}

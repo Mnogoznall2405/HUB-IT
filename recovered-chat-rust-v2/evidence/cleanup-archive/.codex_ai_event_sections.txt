@@ -1,0 +1,132 @@
+
+### WEB-itinvent/backend/ai_chat/service.py
+6752:         dry_run: bool = False,
+6753:         stale_after_sec: int | None = None,
+6754:         batch_size: int | None = None,
+6755:     ) -> dict[str, Any]:
+6756:         """AI3 watchdog: queued/running rows whose updated_at is older than the
+6757:         stale threshold belong to a worker that died mid-run — mark them failed
+6758:         ("прерван") and publish chat.ai.run.updated so the thread stops
+6759:         spinning. Feature-flagged off by default (AI_RUN_WATCHDOG_ENABLED=0)."""
+6760:         stale_after = int(
+6761:             stale_after_sec
+6762:             if stale_after_sec is not None
+6763:             else os.environ.get("AI_RUN_WATCHDOG_STALE_SEC", "900") or 900
+6764:         )
+6765:         stale_after = max(60, stale_after)
+6766:         limit = int(
+6767:             batch_size
+6768:             if batch_size is not None
+6769:             else os.environ.get("AI_RUN_WATCHDOG_BATCH_SIZE", "50") or 50
+6770:         )
+6771:         limit = max(1, min(500, limit))
+---
+10731:         if partial_text is not None:
+10732:             payload["partial_text"] = _normalize_text(partial_text)
+10733:         if isinstance(step, dict) and step:
+10734:             payload["step"] = step
+10735:         self._enqueue_realtime_jobs([
+10736:             {
+10737:                 "event_type": "chat.ai.run.updated",
+10738:                 "target_scope": "both",
+10739:                 "target_user_id": int(user_id),
+10740:                 "conversation_id": _normalize_text(conversation_id),
+10741:                 "message_id": None,
+10742:                 "payload": payload,
+10743:                 "dedupe_key": None,
+10744:             }
+10745:         ])
+10746: 
+10747:     def _publish_response_preview(
+10748:         self,
+10749:         *,
+10750:         conversation_id: str,
+---
+
+### tests/test_ai_chat_runtime.py
+2935:             ).scalars()
+2936:         )
+2937:         runs = list(session.execute(select(app_models.AppAiBotRun)).scalars())
+2938:         status_outbox = list(
+2939:             session.execute(
+2940:                 select(chat_models.ChatEventOutbox)
+2941:                 .where(chat_models.ChatEventOutbox.event_type == "chat.ai.run.updated")
+2942:                 .order_by(chat_models.ChatEventOutbox.id.asc())
+2943:             ).scalars()
+2944:         )
+2945:         message_outbox = list(
+2946:             session.execute(
+2947:                 select(chat_models.ChatEventOutbox)
+2948:                 .where(chat_models.ChatEventOutbox.event_type == "chat.message.created")
+2949:                 .order_by(chat_models.ChatEventOutbox.id.asc())
+2950:             ).scalars()
+2951:         )
+2952:         typing_outbox = list(
+2953:             session.execute(
+2954:                 select(chat_models.ChatEventOutbox)
+---
+5134: 
+5135:     with chat_db.chat_session(database_url) as session:
+5136:         events = [
+5137:             json.loads(str(item.payload_json or "{}"))
+5138:             for item in session.execute(
+5139:                 select(chat_models.ChatEventOutbox)
+5140:                 .where(chat_models.ChatEventOutbox.event_type == "chat.ai.run.updated")
+5141:                 .order_by(chat_models.ChatEventOutbox.id.asc())
+5142:             ).scalars()
+5143:         ]
+5144:         answer = session.execute(
+5145:             select(chat_models.ChatMessage)
+5146:             .where(chat_models.ChatMessage.conversation_id == opened["id"])
+5147:             .order_by(chat_models.ChatMessage.conversation_seq.desc())
+5148:         ).scalars().first()
+5149: 
+5150:     assert len(streamed_calls) == 2
+5151:     # Only preview events carry the key: text -> explicit reset ("") -> cumulative final snapshots.
+5152:     previews = [item["partial_text"] for item in events if "partial_text" in item]
+5153:     assert previews[:3] == ["Сейчас проверю", "", "Нашёл"]
+---
+
+### tests/test_chat_event_outbox_service.py
+144: def test_chat_event_outbox_dispatcher_retries_and_marks_failed_jobs(chat_event_env, monkeypatch):
+145:     conversation = chat_event_env["conversation"]
+146:     worker = chat_event_env["worker"]
+147: 
+148:     monkeypatch.setenv("CHAT_EVENT_OUTBOX_MAX_ATTEMPTS", "1")
+149:     worker.enqueue_event(
+150:         event_type="chat.ai.run.updated",
+151:         target_scope="both",
+152:         target_user_id=1,
+153:         conversation_id=conversation["id"],
+154:         payload={"conversation_id": conversation["id"], "status": "queued"},
+155:     )
+156: 
+157:     async def _failing_publish(**kwargs):
+158:         raise RuntimeError("dispatcher is offline")
+159: 
+160:     monkeypatch.setattr(chat_realtime_side_effects_module.chat_realtime, "publish_inbox_event", _failing_publish)
+161:     monkeypatch.setattr(chat_realtime_side_effects_module.chat_realtime, "publish_conversation_event", _failing_publish)
+162: 
+163:     result = asyncio.run(worker.poll_once())
+---
+175:     conversation = chat_event_env["conversation"]
+176:     worker = chat_event_env["worker"]
+177:     monkeypatch.setenv("CHAT_OUTBOX_CONCURRENCY", "2")
+178: 
+179:     for index in range(5):
+180:         worker.enqueue_event(
+181:             event_type="chat.ai.run.updated",
+182:             target_scope="inbox",
+183:             target_user_id=1,
+184:             conversation_id=conversation["id"],
+185:             payload={"conversation_id": conversation["id"], "status": "queued", "index": index},
+186:         )
+187: 
+188:     active = 0
+189:     max_active = 0
+190: 
+191:     async def _slow_publish(**kwargs):
+192:         nonlocal active, max_active
+193:         active += 1
+194:         max_active = max(max_active, active)
+---

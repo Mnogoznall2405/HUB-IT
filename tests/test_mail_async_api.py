@@ -154,12 +154,19 @@ def test_bootstrap_auto_uses_only_fresh_shared_snapshot(monkeypatch):
     client = _build_client()
     monkeypatch.setenv("MAIL_SHARED_SNAPSHOT_READ_ENABLED", "1")
     monkeypatch.setattr(
+        mail_api_module.mail_service, "reconcile_bootstrap_mailboxes", lambda **kwargs: ({"id": "mbox-1"}, []),
+    )
+    monkeypatch.setattr(
         mail_api_module.mail_runtime_snapshot_service,
         "read",
         lambda **kwargs: {
             "state": "ok",
             "source": "app_snapshot",
-            "payload": {"mailboxes": [], "messages": {"items": [{"id": "snapshot-msg"}]}},
+            "payload": {
+                "selected_mailbox": {"id": "mbox-1"},
+                "mailboxes": [],
+                "messages": {"items": [{"id": "snapshot-msg"}]},
+            },
             "as_of": "2026-07-14T16:00:00+00:00",
             "last_error": "",
         },
@@ -185,17 +192,8 @@ def test_bootstrap_serves_stale_shared_snapshot_immediately(monkeypatch):
     Variant A would wait for live Exchange before responding.
     """
     client = _build_client()
-    monkeypatch.setenv("MAIL_SHARED_SNAPSHOT_READ_ENABLED", "1")
     monkeypatch.setattr(
-        mail_api_module.mail_runtime_snapshot_service,
-        "read",
-        lambda **kwargs: {
-            "state": "stale",
-            "source": "app_snapshot",
-            "payload": {"mailboxes": [], "messages": {"items": [{"id": "old-msg"}]}},
-            "as_of": "2026-07-14T08:00:00+00:00",
-            "last_error": "",
-        },
+        mail_api_module.mail_service, "reconcile_bootstrap_mailboxes", lambda **kwargs: ({"id": "mbox-1"}, []),
     )
 
     monkeypatch.setenv("MAIL_SHARED_SNAPSHOT_READ_ENABLED", "1")
@@ -205,7 +203,11 @@ def test_bootstrap_serves_stale_shared_snapshot_immediately(monkeypatch):
         lambda **kwargs: {
             "state": "stale",
             "source": "app_snapshot",
-            "payload": {"mailboxes": [], "messages": {"items": [{"id": "old-msg"}]}},
+            "payload": {
+                "selected_mailbox": {"id": "mbox-1"},
+                "mailboxes": [],
+                "messages": {"items": [{"id": "old-msg"}]},
+            },
             "as_of": "2026-07-14T08:00:00+00:00",
             "last_error": "",
         },

@@ -205,6 +205,32 @@ describe('HubRealtimeSocketClient', () => {
     release();
   });
 
+  it.each(['connecting', 'closing', 'no-close-callback'])('M115 rejoins task presence after a stalled %s', async (mode) => {
+    const { HubRealtimeSocketClient } = await loadHubRealtimeSocket();
+    const client = new HubRealtimeSocketClient();
+    const release = client.watchTaskPresence('room');
+    const old = MockWebSocket.instances[0];
+    if (mode !== 'connecting') {
+      old.emitOpen();
+      old.emitMessage({ type: 'hub.realtime.connected', payload: { connection_id: 'old' } });
+      if (mode === 'closing') old.readyState = MockWebSocket.CLOSING;
+      else old.close = () => { old.readyState = MockWebSocket.CLOSING; };
+    }
+
+    await vi.advanceTimersByTimeAsync((mode === 'connecting' ? 10_000 : mode === 'closing' ? 25_000 : 100_000) + 3500);
+
+    expect(MockWebSocket.instances).toHaveLength(2);
+    const next = MockWebSocket.instances[1];
+    next.emitOpen();
+    next.emitMessage({ type: 'hub.realtime.connected', payload: { connection_id: 'next' } });
+    old.emitClose({ code: 1005 });
+    expect(client.status).toBe('connected');
+    expect(next.sent.map((raw) => JSON.parse(raw))
+      .filter((entry) => entry.type === 'tasks.presence.join')
+      .map((entry) => entry.payload.task_id)).toEqual(['room']);
+    release();
+  });
+
   it('closes a dead connection after three missed heartbeat replies', async () => {
     const { HubRealtimeSocketClient } = await loadHubRealtimeSocket();
     const client = new HubRealtimeSocketClient();

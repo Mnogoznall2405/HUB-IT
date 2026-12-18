@@ -154,7 +154,9 @@ def test_pg_unique_index_exists_and_enforces(svc):
                 "VALUES ('r2x', 'agent', 'conv', 2, 'm2', 'running', '{}', '{}', '{}', now(), now())"
             ))
     orig = getattr(err.value, "orig", None)
-    assert getattr(orig, "sqlstate", "") == "23505", err.value
+    # psycopg 3 exposes sqlstate; psycopg2 uses pgcode for the same server error.
+    assert (getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)) == "23505", err.value
+    assert orig.diag.constraint_name == "uq_app_ai_bot_runs_running_conversation"
     # A running row for a DIFFERENT conversation is unaffected.
     with svc.session() as db:
         db.add(AppAiBotConversation(bot_id="agent", user_id=2, conversation_id="conv2"))

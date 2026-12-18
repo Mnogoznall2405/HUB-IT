@@ -104,8 +104,46 @@ export const noteInboxMessagePreview = (envelope = {}) => {
   const conversationId = normalizeConversationId(
     envelope?.conversation_id || payload?.conversation_id,
   );
-  const messageId = String(payload?.id || '').trim();
+  const deleted = envelope?.type === 'chat.message.deleted' || payload.is_deleted === true;
+  const messageId = String(payload.id || (deleted && payload.message_id) || '').trim();
   if (!conversationId || !messageId) return;
+  const previous = peekInboxMessagePreview(conversationId);
+  const sameMessage = previous && String(previous.id).trim() === messageId;
+  if (sameMessage && previous.is_deleted) return;
+  if (deleted) {
+    // Forget the content, but keep the identity so a replay cannot restore it.
+    // A deletion for another message must not displace the current preview.
+    if (previous && !sameMessage) return;
+    const entry = inboxMessagePreviewByConversation.get(conversationId);
+    inboxMessagePreviewByConversation.set(conversationId, {
+      message: {
+        id: messageId,
+        is_deleted: true,
+        conversation_seq: payload.conversation_seq || previous?.conversation_seq,
+        created_at: payload.created_at || previous?.created_at,
+      },
+      at: entry?.at ?? Date.now(),
+    });
+    pruneInboxMessagePreviews();
+    return;
+  }
+  if (envelope?.type === 'chat.message.updated') {
+    // Edits (including poll votes) are not new arrivals. Patch only the
+    // buffered message, without promoting an older message or renewing its TTL.
+    if (!sameMessage || String(payload.edited_at || '') < String(previous.edited_at || '')) return;
+    inboxMessagePreviewByConversation.get(conversationId).message = { ...previous, ...payload };
+    return;
+  }
+  if (sameMessage) return; // A repeated creation must not undo an edit.
+  if (previous) {
+    const seq = Number(payload.conversation_seq);
+    const previousSeq = Number(previous.conversation_seq);
+    if (seq > 0 && previousSeq > 0) {
+      if (seq <= previousSeq) return;
+    } else if (payload.created_at && previous.created_at && payload.created_at < previous.created_at) {
+      return;
+    }
+  }
   inboxMessagePreviewByConversation.delete(conversationId);
   inboxMessagePreviewByConversation.set(conversationId, {
     message: payload,
@@ -166,11 +204,23 @@ export const mergeInboxPreviewsIntoConversations = (items = []) => {
     const messageAt = String(message?.created_at || '').trim();
     const currentAt = String(item?.last_message_at || item?.updated_at || '').trim();
     // Keep server row if it is already newer than the buffered socket message.
+    const messageSeq = Number(message.conversation_seq);
+    if (messageSeq > 0 && Number(item.last_message_seq) > messageSeq) return item;
     if (messageAt && currentAt && currentAt.localeCompare(messageAt) > 0) {
       return item;
     }
     const nextPreview = buildPreviewText(message);
     const sameStamp = Boolean(messageAt) && currentAt === messageAt;
+    if (message.is_deleted) {
+      // A tombstone is not an arrival. Redact only a matching row and leave
+      // unread, delivery state and ordering untouched, even for ID-only deletes.
+      const lastId = String(item.last_message_id || '').trim();
+      const sameSeq = messageSeq > 0 && messageSeq === Number(item.last_message_seq);
+      const matches = lastId ? lastId === message.id : sameSeq || sameStamp;
+      if (!matches || item.last_message_preview === nextPreview) return item;
+      changed = true;
+      return { ...item, last_message_preview: nextPreview };
+    }
     const samePreview = sameStamp && String(item?.last_message_preview || '') === nextPreview;
     if (samePreview) return item;
     changed = true;
@@ -250,7 +300,12 @@ class ChatSocketClient {
     this.failedHandshakeCount = 0;
     this.rateLimitRetryAfterMs = 0;
     this.connectivityWatchersAttached = false;
-    this.handleNetworkOnline = () => this.probeSocketConnection();
+    this.onlineRecoveryAt = null;
+    this.handleNetworkOnline = () => {
+      const previous = this.socket;
+      this.probeSocketConnection();
+      if (this.socket && this.socket !== previous) this.onlineRecoveryAt = Date.now();
+    };
     this.handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       this.probeSocketConnection();
@@ -439,6 +494,7 @@ class ChatSocketClient {
     if (!url) return;
     const socket = new window.WebSocket(url);
     this.socket = socket;
+    this.onlineRecoveryAt = null;
     this.socketOpenedAt = null;
     this.armConnectTimeout(socket);
     this.setStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
@@ -480,7 +536,6 @@ class ChatSocketClient {
     };
     socket.onerror = () => {
       if (this.socket !== socket) return;
-      this.clearConnectTimeout();
       this.resumeRecoverInFlight = false;
       this.setStatus('disconnected');
     };
@@ -729,7 +784,12 @@ class ChatSocketClient {
       return;
     }
     if (eventType === 'chat.pong') {
+      const hadMissedPongs = this.missedPongs > 0;
       this.missedPongs = 0;
+      // Recover the degraded status once the transport answers again.
+      if (hadMissedPongs && this.connectionState === 'reconnecting' && this.isOpen()) {
+        this.setStatus('connected');
+      }
       this.resolvePendingRequest(requestId, payload);
       return;
     }
@@ -790,10 +850,13 @@ class ChatSocketClient {
       return;
     }
     if (eventType === 'chat.message.deleted') {
+      noteInboxMessagePreview(envelope);
+      invalidateSWRCacheByPrefix('chat', 'conversations');
       dispatchWindowEvent(CHAT_SOCKET_MESSAGE_DELETED_EVENT, envelope);
       return;
     }
     if (eventType === 'chat.message.updated') {
+      noteInboxMessagePreview(envelope);
       dispatchWindowEvent(CHAT_SOCKET_MESSAGE_UPDATED_EVENT, envelope);
       return;
     }
@@ -876,7 +939,7 @@ class ChatSocketClient {
   }
 
   handleConnectTimeout(socket) {
-    if (this.socket !== socket || socket.readyState !== WebSocket.CONNECTING) return;
+    if (this.socket !== socket || socket.readyState === WebSocket.OPEN) return;
     // #region agent log
     emitAgentDebugLog({
       location: 'chatSocket.js:connectTimeout',
@@ -933,6 +996,11 @@ class ChatSocketClient {
       this.stableConnectionTimer = null;
     }, STABLE_CONNECTION_MS);
     this.heartbeatTimer = window.setInterval(() => {
+      // A broken proxy can leave the browser waiting forever for the close frame.
+      if (this.socket?.readyState === WebSocket.CLOSING) {
+        this.forceSocketReconnect();
+        return;
+      }
       if (!this.isOpen()) {
         return;
       }
@@ -954,10 +1022,14 @@ class ChatSocketClient {
         return;
       }
       this.missedPongs += 1;
+      const socket = this.socket;
       this.sendCommand({
         type: 'chat.ping',
       }, { timeoutMs: HEARTBEAT_PROBE_TIMEOUT_MS }).catch(() => {
-        // Ping failed, will be handled by missedPongs check
+        // An outstanding ping is not a missed pong. A newer probe may already have succeeded.
+        if (this.socket === socket && this.isOpen() && this.missedPongs > 0 && this.connectionState === 'connected') {
+          this.setStatus('reconnecting');
+        }
       });
     }, HEARTBEAT_MS);
   }
@@ -979,12 +1051,13 @@ class ChatSocketClient {
     this.stopHeartbeat();
     this.clearConnectTimeout();
     const socket = this.socket;
+    this.socket = null;
+    this.resumeRecoverInFlight = false;
     if (socket) {
       try {
         socket.close();
       } catch {}
     }
-    this.socket = null;
     this.rejectPendingRequests(new Error('Chat websocket heartbeat timeout'));
     this.setStatus('disconnected');
     this.scheduleReconnect();
@@ -1024,6 +1097,17 @@ class ChatSocketClient {
     }
     if (!CHAT_WS_ENABLED || !canUseBrowserSocket()) {
       return false;
+    }
+
+    // The shell can report the same network recovery shortly after `online`.
+    // Reuse only that new handshake; probe OPEN rather than trusting its state.
+    const onlineAge = this.onlineRecoveryAt === null ? Infinity : Date.now() - this.onlineRecoveryAt;
+    if (!this.authBlocked && onlineAge >= 0 && onlineAge < STABLE_CONNECTION_MS) {
+      if (this.socket?.readyState === WebSocket.CONNECTING) return false;
+      if (this.isOpen() && this.connectionState === 'connected') {
+        this.probeSocketConnection();
+        return false;
+      }
     }
 
     this.resumeRecoverInFlight = true;
@@ -1129,17 +1213,6 @@ class ChatSocketClient {
     // Conversation subscriptions are replayed from activeConversationIds on connect.
     // Keep only the last offline intent so stale subscribe/unsubscribe commands do not flush.
     this.pendingConversationSubscriptions.clear();
-    // Extend timeouts for pending requests that were queued while offline so
-    // their request_id is still registered when the server responds after flush.
-    this.pendingRequests.forEach((pending, requestId) => {
-      window.clearTimeout(pending.timeoutId);
-      // R7: preserve the per-command timeout (e.g. SEND_MESSAGE_TIMEOUT_MS)
-      // instead of re-arming the generic REQUEST_TIMEOUT_MS.
-      pending.timeoutId = window.setTimeout(() => {
-        this.pendingRequests.delete(requestId);
-        pending.reject(new Error('Chat websocket command timed out'));
-      }, Math.max(1000, Number(pending.timeoutMs) || REQUEST_TIMEOUT_MS));
-    });
     const queued = [...this.messageQueue];
     this.messageQueue = [];
     if (queued.length === 0) return;
@@ -1181,6 +1254,16 @@ class ChatSocketClient {
         this.socket.send(JSON.stringify(payload));
       } catch {
         this.enqueueOfflineMessage(payload);
+        return;
+      }
+      // Only a command actually flushed from the offline queue gets a fresh
+      // ACK budget. Sends on the previous socket keep their original deadline.
+      const pending = this.pendingRequests.get(requestId);
+      if (pending) {
+        window.clearTimeout(pending.timeoutId);
+        pending.timeoutId = window.setTimeout(() => {
+          this.rejectPendingRequest(requestId, new Error('Chat websocket command timed out'));
+        }, pending.timeoutMs);
       }
     });
   }

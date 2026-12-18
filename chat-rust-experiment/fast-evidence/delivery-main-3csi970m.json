@@ -1,0 +1,56 @@
+{
+  "waiters": 4,
+  "conversation_available": true,
+  "matching_states": 200,
+  "plans": {
+    "advance": {
+      "Node Type": "ModifyTable",
+      "Relation Name": "chat_conversation_user_state",
+      "children": [
+        {
+          "Node Type": "Index Scan",
+          "Relation Name": "chat_conversations",
+          "Index Name": "chat_conversations_pkey",
+          "children": []
+        },
+        {
+          "Node Type": "Index Scan",
+          "Relation Name": "chat_conversations",
+          "Index Name": "chat_conversations_pkey",
+          "children": []
+        },
+        {
+          "Node Type": "Aggregate",
+          "children": [
+            {
+              "Node Type": "Nested Loop",
+              "children": [
+                {
+                  "Node Type": "Index Scan",
+                  "Relation Name": "chat_message_mentions",
+                  "Index Name": "ix_chat_message_mentions_conversation_user",
+                  "children": []
+                },
+                {
+                  "Node Type": "Index Scan",
+                  "Relation Name": "chat_messages",
+                  "Index Name": "chat_messages_pkey",
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Node Type": "Index Scan",
+          "Relation Name": "chat_conversation_user_state",
+          "Index Name": "uq_chat_conversation_user_state_conversation_user",
+          "children": []
+        }
+      ]
+    }
+  },
+  "cluster_stopped": true,
+  "source": "fd17068f7d53a67f5e36d2c7dcb74c24425e49c0370c18af3caa1ede0f0ebbd0",
+  "driver": "20741f76e0ed4908c08a67f361a95a79b78fcc2204c195546e3b6defdf0cc75b"
+}

@@ -481,7 +481,10 @@ public sealed class MailListItemViewModel : ObservableObject
     /// Ключ группы дат Outlook-стиля. Префиксы гарантируют хронологический
     /// порядок групп при строковой сортировке имён CollectionView.
     /// </summary>
-    internal static string ComputeDateGroup(string? receivedAt)
+    internal static string ComputeDateGroup(string? receivedAt) =>
+        ComputeDateGroup(receivedAt, DateTime.Now);
+
+    internal static string ComputeDateGroup(string? receivedAt, DateTime now)
     {
         if (!DateTimeOffset.TryParse(
                 receivedAt, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
@@ -490,7 +493,6 @@ public sealed class MailListItemViewModel : ObservableObject
         }
 
         var local = parsed.ToLocalTime();
-        var now = DateTime.Now;
         if (local.Date == now.Date)
         {
             return "0|Сегодня";
@@ -501,7 +503,12 @@ public sealed class MailListItemViewModel : ObservableObject
             return "1|Вчера";
         }
 
-        if (local.Date > now.Date.AddDays(-7))
+        // UI-006: «на этой неделе» — текущая календарная неделя локали
+        // (ru-RU: понедельник), а не скользящие 7 дней: в пятницу прошлые
+        // суббота/воскресенье в группу не попадают.
+        var firstDayOfWeek = CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek;
+        var daysSinceWeekStart = ((int)now.DayOfWeek - (int)firstDayOfWeek + 7) % 7;
+        if (local.Date >= now.Date.AddDays(-daysSinceWeekStart))
         {
             return "2|Ранее на этой неделе";
         }

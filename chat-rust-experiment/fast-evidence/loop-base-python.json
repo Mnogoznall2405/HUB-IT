@@ -1,0 +1,35 @@
+{
+ "args": {
+  "suite": "loop",
+  "variant": "base",
+  "profile": "python",
+  "repeat": 1,
+  "pool": 8
+ },
+ "python_files_sha": "8b4d6ecd2c9e45392a041b9afa4c1fbe09451c90468a79014add645e32afc835",
+ "patch_sha": null,
+ "lane_patch_sha": null,
+ "bridge_patch_sha": null,
+ "rust_sha": "4baf92660c0f59551dc6af1c0edd805aadb93ac8e7122e37995fad1f7de609a1",
+ "cases": {
+  "0": {
+   "ok": true,
+   "timing": {
+    "event_loop_lag_ms_p95": 344.0,
+    "event_loop_lag_ms_max": 453.0,
+    "queue_wait_ms_p95": 175.2,
+    "outbound_queue_p95": 2.0,
+    "slow_consumer_disconnects": 0
+   },
+   "health": {
+    "event_outbox_avg_job_ms": 0.0,
+    "slow_consumer_disconnects": 0,
+    "publish_queue_wait_ms_critical_p95": 0.0,
+    "relay_db_dispatch_lag_ms_p95": 0.0
+   },
+   "raw": "diagnostic-0.json.gz",
+   "raw_sha": "72cc9b95a304b0e72c2e796561c1c20f91e73ba50b819f65757a5093a0c8f9b3"
+  }
+ },
+ "cluster_stopped": true
+}

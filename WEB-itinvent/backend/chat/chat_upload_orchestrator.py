@@ -18,6 +18,7 @@ from backend.chat.models import (
 )
 import asyncio
 import gzip
+import hashlib
 import json
 import logging
 import mimetypes
@@ -40,6 +41,7 @@ from backend.chat.chat_constants import (
     CHAT_MAX_MESSAGE_BODY_LENGTH,
     CHAT_MAX_TOTAL_FILE_BYTES,
 )
+from backend.chat.media_storage import ensure_media_space, publish_staged_media, smb_enabled, staged_media_path
 from backend.chat.chat_group_permissions import enforce_files_allowed
 from backend.chat.chat_formatting import _iso, _probe_image_dimensions, _probe_video_dimensions, _safe_file_name, _utc_now
 from backend.chat.upload_session_transfer import plan_upload_session_chunk
@@ -134,6 +136,9 @@ class ChatUploadOrchestrator:
                     raise ValueError("Total upload size exceeds 1 GB")
                 prepared_files.append(prepared_item)
 
+        if smb_enabled():
+            ensure_media_space(self._service._attachments_root, total_size)
+
         session_id = str(uuid4())
         now = _utc_now()
         manifest = {
@@ -151,7 +156,9 @@ class ChatUploadOrchestrator:
             "message_id": "",
             "files": prepared_files,
         }
-        self._service._write_upload_session_manifest(manifest)
+        # The sweeper must not see a new directory before its first manifest.
+        with self._service._get_upload_session_lock(session_id):
+            self._service._write_upload_session_manifest(manifest)
         return self._service._serialize_upload_session(manifest)
 
     def get_upload_session(
@@ -195,10 +202,18 @@ class ChatUploadOrchestrator:
                 chunk_index=int(chunk_index),
                 offset=int(offset),
                 payload_size=len(normalized_payload),
-                chunk_size_bytes=self._service.upload_session_chunk_size_bytes,
+                chunk_size_bytes=int(manifest.get("chunk_size_bytes") or self._service.upload_session_chunk_size_bytes),
             )
+            digests = file_payload.get("chunk_sha256")
+            if "chunk_sha256" in file_payload and (
+                not isinstance(digests, list) or len(digests) != len(chunk_plan.received_chunks)
+            ):
+                raise ValueError("Invalid upload session checksums")
+            part_path = self._upload_session_part_path(session_id, chunk_plan.file_id)
             if chunk_plan.already_present:
-                return {
+                if not part_path.is_file():
+                    raise ValueError("Upload session file is missing")
+                duplicate_result = {
                     "session_id": _normalize_text(manifest.get("session_id")),
                     "file_id": chunk_plan.file_id,
                     "chunk_index": chunk_plan.chunk_index,
@@ -207,14 +222,34 @@ class ChatUploadOrchestrator:
                     "received_chunks": chunk_plan.received_chunks,
                     "file_complete": chunk_plan.file_complete,
                 }
+                with part_path.open("r+b") as source:
+                    source.seek(int(offset))
+                    if source.read(len(normalized_payload)) == normalized_payload:
+                        return duplicate_result
+                    if (
+                        digests is not None
+                        and chunk_plan.chunk_index < len(digests)
+                        and hashlib.sha256(normalized_payload).hexdigest() == digests[chunk_plan.chunk_index]
+                    ):
+                        source.seek(int(offset))
+                        source.write(normalized_payload)
+                        return duplicate_result
+                raise ValueError("Chunk differs from the previously uploaded bytes")
 
-            part_path = self._upload_session_part_path(session_id, _normalize_text(file_payload.get("file_id")))
             part_path.parent.mkdir(parents=True, exist_ok=True)
-            with part_path.open("ab") as target:
+            # A previous writer may have died after writing bytes but before
+            # replacing the manifest. Only its confirmed prefix is authoritative.
+            with part_path.open("r+b" if part_path.exists() else "xb") as target:
+                if target.seek(0, os.SEEK_END) < chunk_plan.received_bytes:
+                    raise ValueError("Upload session file is incomplete")
+                target.seek(chunk_plan.received_bytes)
                 target.write(normalized_payload)
+                target.truncate()
 
             file_payload["received_bytes"] = chunk_plan.next_received_bytes
             file_payload["received_chunks"] = chunk_plan.next_received_chunks
+            if digests is not None:
+                digests.append(hashlib.sha256(normalized_payload).hexdigest())
             now = _utc_now()
             manifest["updated_at"] = _iso(now) or ""
             manifest["expires_at"] = _iso(now + timedelta(seconds=self._service.upload_session_ttl_sec)) or ""
@@ -405,6 +440,23 @@ class ChatUploadOrchestrator:
         if normalized_files_meta and len(normalized_files_meta) != len(valid_uploads):
             raise ValueError("files_meta_json length must match files length")
 
+        if smb_enabled():
+            expected_total_size = 0
+            for index, upload in enumerate(valid_uploads):
+                transfer_meta = self._service._normalize_upload_transfer_meta(
+                    normalized_files_meta[index] if index < len(normalized_files_meta) else {}
+                )
+                expected_size = transfer_meta["original_size"]
+                if expected_size is None:
+                    try:
+                        upload_size = int(getattr(upload, "size", 0) or 0)
+                    except (TypeError, ValueError):
+                        upload_size = 0
+                    expected_size = upload_size if upload_size > 0 else 0
+                expected_total_size += int(expected_size or 0)
+            if expected_total_size > 0:
+                ensure_media_space(self._service._attachments_root, expected_total_size)
+
         conversation_dir = self._service._attachments_root / _normalize_text(conversation_id)
         conversation_dir.mkdir(parents=True, exist_ok=True)
 
@@ -434,7 +486,7 @@ class ChatUploadOrchestrator:
                 attachment_id = str(uuid4())
                 storage_name = f"{attachment_id}_{file_name}"
                 final_path = conversation_dir / storage_name
-                temp_path = conversation_dir / f"{storage_name}.part"
+                temp_path = staged_media_path(final_path)
 
                 try:
                     upload.file.seek(0)
@@ -453,7 +505,7 @@ class ChatUploadOrchestrator:
                         raise ValueError(f"File is empty: {file_name}")
 
                     width, height = _probe_image_dimensions(probe_bytes, mime_type)
-                    if width is None and height is None:
+                    if width is None and height is None and not smb_enabled():
                         width, height = _probe_video_dimensions(temp_path, mime_type)
                     logger.info(
                         "chat.upload_probe file=%s mime_type=%s size=%d width=%s height=%s",
@@ -463,13 +515,14 @@ class ChatUploadOrchestrator:
                         width,
                         height,
                     )
-                    temp_path.replace(final_path)
+                    publish_staged_media(temp_path, final_path)
                     written_paths.append(final_path)
 
                     # Compress video if applicable
                     if (
                         _normalize_text(mime_type).lower().startswith("video/")
                         and _normalize_text(media_kind).lower() != "file"
+                        and not smb_enabled()
                     ):
                         try:
                             from backend.chat.video_compress import compress_video, probe_video_info

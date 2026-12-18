@@ -8,7 +8,7 @@ from __future__ import annotations
 import importlib
 import itertools
 
-from test_e2e_chat_flow import chat_env  # noqa: F401  (pytest fixture)
+from test_e2e_chat_flow import _png_bytes, chat_env  # noqa: F401  (pytest fixture)
 
 chat_service_module = importlib.import_module("backend.chat.service")
 
@@ -25,6 +25,34 @@ def _create_group(client, member_ids=(2, 3), title=None) -> str:
     )
     assert created.status_code == 200, created.text
     return created.json()["id"]
+
+
+def test_only_owner_can_delete_own_or_others_group_messages(chat_env):  # noqa: F811
+    client, set_user, _drain_background = chat_env
+    base = f"/chat/conversations/{_create_group(client)}"
+    assert client.patch(f"{base}/members/2/role", json={"member_role": "moderator"}).status_code == 200
+    ids = {}
+    for author in (1, 2, 3):
+        set_user(author)
+        sent = client.post(
+            f"{base}/messages",
+            json={"body": f"from {author}", "client_message_id": f"owner-delete-{author}"},
+        )
+        assert sent.status_code == 200, sent.text
+        ids[author] = sent.json()["id"]
+    for actor in (2, 3):
+        set_user(actor)
+        for mid in ids.values():
+            denied = client.delete(f"{base}/messages/{mid}")
+            assert denied.status_code == 403, denied.text
+    set_user(1)
+    history = client.get(f"{base}/messages")
+    assert history.status_code == 200, history.text
+    assert {row["id"] for row in history.json()["items"] if not row.get("is_deleted")} >= set(ids.values())
+    for mid in ids.values():
+        deleted = client.delete(f"{base}/messages/{mid}")
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["is_deleted"] is True
 
 
 def test_group_pinning_is_limited_to_owner_and_moderators(chat_env):  # noqa: F811
@@ -689,6 +717,156 @@ def test_message_search_filters_by_person_period_and_type(chat_env):  # noqa: F8
     # Bad input is refused instead of being ignored.
     assert client.get(search_url, params={"created_from": "not-a-date"}).status_code in (400, 422)
     assert client.get(search_url, params={"kind": "poll"}).status_code == 422
+
+
+def test_list_shows_delivery_only_for_viewers_outgoing_direct_message(chat_env):  # noqa: F811
+    client, set_user, drain = chat_env
+    direct = client.post("/chat/conversations/direct", json={"peer_user_id": 2})
+    assert direct.status_code == 200, direct.text
+    cid = direct.json()["id"]
+    group = _create_group(client)
+    for target in (group, cid):
+        sent = client.post(f"/chat/conversations/{target}/messages", json={
+            "body": "list status", "client_message_id": f"status-{target}",
+        })
+        assert sent.status_code == 200, sent.text
+        drain()
+
+    def statuses(limit):
+        response = client.get("/chat/conversations", params={"limit": limit})
+        assert response.status_code == 200, response.text
+        return {row["id"]: row["last_message_delivery_status"] for row in response.json()["items"]}
+
+    before = statuses(10)
+    assert before[cid] == "sent" and before[group] is None
+    set_user(2)
+    assert statuses(10)[cid] is None
+    assert client.post(f"/chat/conversations/{cid}/read", json={"message_id": sent.json()["id"]}).status_code == 200
+    drain()
+    set_user(1)
+    # A different page size exercises the store rather than the soft-invalidated cache.
+    after = statuses(11)
+    assert after[cid] == "read" and after[group] is None
+
+
+def test_thread_hydrate_preserves_own_receipts_and_incoming_reactions(chat_env):  # noqa: F811
+    client, set_user, drain = chat_env
+    cid = _create_group(client, member_ids=(2,))
+    base = f"/chat/conversations/{cid}"
+
+    def send(body, target=base):
+        response = client.post(f"{target}/messages", json={"body": body, "client_message_id": body})
+        assert response.status_code == 200, response.text
+        drain()
+        return response.json()["id"]
+
+    def hydrate(*ids):
+        response = client.get(f"{base}/messages/hydrate", params={"message_ids": ",".join(ids)})
+        assert response.status_code == 200, response.text
+        return response.json()["items"]
+
+    other = _create_group(client, member_ids=(3,))
+    foreign = send("different thread", f"/chat/conversations/{other}")
+    first = send("question")
+    set_user(2)
+    assert client.post(f"{base}/read", json={"message_id": first}).status_code == 200
+    drain()
+    emoji = "\U0001f44d"
+    assert client.post(f"{base}/messages/{first}/reactions", json={"emoji": emoji}).status_code == 200
+    drain()
+    incoming, = hydrate(first, first, foreign, "missing")
+    assert incoming["message_id"] == first
+    assert incoming["read_by_count"] == 0 and incoming["delivery_status"] is None
+    assert incoming["reactions"] == [{"emoji": emoji, "user_ids": [2], "count": 1}]
+
+    second = send("answer")
+    set_user(1)
+    mixed = {item["message_id"]: item for item in hydrate(first, second)}
+    assert mixed[first]["read_by_count"] == 1 and mixed[first]["delivery_status"] == "read"
+    assert mixed[second]["read_by_count"] == 0 and mixed[second]["delivery_status"] is None
+    focused = client.get(f"{base}/thread-bootstrap", params={"focus_message_id": first, "limit": 1})
+    assert focused.status_code == 200, focused.text
+    assert [item["id"] for item in focused.json()["items"]] == [first]
+    assert focused.json()["has_newer"] and not focused.json()["has_older"]
+    for route in ("thread-bootstrap?lightweight=0", f"messages?after_message_id={first}"):
+        page = client.get(f"{base}/{route}")
+        assert page.status_code == 200, page.text
+        assert page.json()["viewer_last_read_message_id"] == first
+        for item in page.json()["items"]:
+            for field in ("read_by_count", "delivery_status", "reactions"):
+                assert item[field] == mixed[item["id"]][field]
+    set_user(3)
+    denied = client.get(f"{base}/messages/hydrate", params={"message_ids": second})
+    assert denied.status_code in (403, 404)
+
+
+def test_search_keeps_reply_author_and_receipts_for_users_outside_the_matches(chat_env):  # noqa: F811
+    client, set_user, drain = chat_env
+    cid = _create_group(client)
+    base = f"/chat/conversations/{cid}"
+    set_user(2)
+    original = client.post(f"{base}/messages", json={"body": "original", "client_message_id": "source"})
+    assert original.status_code == 200, original.text
+    drain()
+    set_user(1)
+    reply = client.post(f"{base}/messages", json={
+        "body": "confirmed", "reply_to_message_id": original.json()["id"], "client_message_id": "reply",
+    })
+    assert reply.status_code == 200, reply.text
+    drain()
+    set_user(3)
+    assert client.post(f"{base}/read", json={"message_id": reply.json()["id"]}).status_code == 200
+    drain()
+    set_user(1)
+    response = client.get(f"{base}/messages/search", params={"q": "confirmed"})
+    assert response.status_code == 200, response.text
+    match, = response.json()["items"]
+    assert match["sender"]["full_name"] == "Alice Sender"
+    assert match["reply_preview"]["sender_name"] == "Bob Peer"
+    assert match["delivery_status"] == "read" and match["read_by_count"] == 1
+
+
+def test_search_attachment_scope_unique_pages_and_membership(chat_env, tmp_path, monkeypatch):  # noqa: F811
+    client, set_user, drain = chat_env
+    chat_api = importlib.import_module("backend.api.v1.chat")
+    monkeypatch.setattr(chat_api.chat_service, "_attachments_root", tmp_path)
+    cid = _create_group(client, member_ids=(2,))
+    base = f"/chat/conversations/{cid}/messages"
+    ids = []
+    for index in range(2):
+        sent = client.post(
+            f"{base}/files",
+            data={"client_message_id": f"album-{index}", "body": "shared caption"},
+            files=[
+                ("files", ("photo.png", _png_bytes(), "image/png")),
+                ("files", ("invoice-one.txt", b"first", "text/plain")),
+                ("files", ("invoice-two.txt", b"second", "text/plain")),
+            ],
+        )
+        assert sent.status_code == 200, sent.text
+        ids.append(sent.json()["id"])
+        drain()
+
+    def search(**params):
+        response = client.get(f"{base}/search", params=params)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    set_user(2)
+    # The name and kind must match the same attachment. A matching caption applies to the whole album.
+    assert search(q="invoice", kind="image")["items"] == []
+    assert [row["id"] for row in search(q="shared", kind="image")["items"]] == ids[::-1]
+    first = search(q="invoice", kind="file", limit=1)
+    assert first["has_more"] and [row["id"] for row in first["items"]] == [ids[1]]
+    assert len(first["items"][0]["attachments"]) == 3
+    last = search(q="invoice", kind="file", limit=1, before_message_id=ids[1])
+    assert not last["has_more"] and [row["id"] for row in last["items"]] == [ids[0]]
+    global_url = "/chat/messages/search"
+    matches = client.get(global_url, params={"q": "invoice"}).json()
+    assert [row["message_id"] for row in matches["items"]] == ids[::-1]
+    assert client.post(f"/chat/conversations/{cid}/leave").status_code == 200
+    assert client.get(f"{base}/search", params={"q": "invoice"}).status_code in (403, 404)
+    assert client.get(global_url, params={"q": "invoice"}).json()["items"] == []
 
 
 def test_permissions_table_missing_keeps_groups_working(chat_env):  # noqa: F811

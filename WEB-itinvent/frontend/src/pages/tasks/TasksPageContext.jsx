@@ -33,7 +33,7 @@ export function TasksPageProvider({ controller, children }) {
       'taskProjects', 'taskObjects',
     ]),
     filters: pick(controller, [
-      'pageMode', 'setPageMode', 'viewMode', 'setViewMode', 'q', 'setQ', 'statusFilter',
+      'pageMode', 'setPageMode', 'viewMode', 'setViewMode', 'q', 'setQ', 'debouncedQ', 'commitSearch', 'statusFilter',
       'dueState', 'setDueState', 'controllerFilter', 'departmentFilter', 'hasAttachments',
       'unreadCommentsOnly', 'focusMode', 'setFocusMode', 'showFilters', 'setShowFilters',
       'dateSortDirection', 'setDateSortDirection',

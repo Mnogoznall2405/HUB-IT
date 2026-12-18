@@ -49,6 +49,19 @@ public sealed class NonEmptyStringToVisibilityConverter : IValueConverter
 }
 
 /// <summary>
+/// Чип-тогл строкового фильтра: Convert — value == parameter; ConvertBack —
+/// true → parameter, false → null (повторный клик снимает фильтр, как в web).
+/// </summary>
+public sealed class StringEqualsToBoolConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        string.Equals(value as string, parameter as string, StringComparison.Ordinal);
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is bool flag && flag ? parameter! : null!;
+}
+
+/// <summary>
 /// Заголовок группы дат списка писем: ключ группировки «0|Сегодня» сортируется
 /// по номеру, а в заголовке показывается только текст после «|» — группы идут
 /// в хронологическом порядке (WPF сортирует имена групп как строки).
@@ -186,6 +199,8 @@ public sealed class EmojiToVectorConverter : IValueConverter
         ["⋮"] = VectorIcons.MoreVertical,
         ["✓"] = VectorIcons.Check,
         ["✓✓"] = VectorIcons.DoneAll,
+        ["…"] = VectorIcons.Clock,
+        ["⚠"] = VectorIcons.Warning,
         ["✕"] = VectorIcons.Close,
         ["↓"] = VectorIcons.ArrowDown,
         ["⬇"] = VectorIcons.Download,
@@ -261,7 +276,7 @@ public sealed class ChatShortTimeConverter : IValueConverter
 public static class ChatScrollAssist
 {
     /// <summary>Запас прокрутки снизу в px, ниже которого лента «у конца».</summary>
-    private const double NearEndThreshold = 40.0;
+    public const double NearEndThreshold = 40.0;
 
     public static readonly DependencyProperty TrackProperty =
         DependencyProperty.RegisterAttached(
@@ -372,3 +387,20 @@ public static class ChatScrollAssist
         return null;
     }
 }
+
+/// <summary>Шаг медленного режима для списка радиокнопок диалога (WEB-38).</summary>
+public sealed record SlowModeStepOption(int Seconds, string Label);
+
+/// <summary>RadioButton выбора шага: IsChecked = (value == параметр int), ConvertBack — параметр.</summary>
+public sealed class SlowModeCheckedConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is int seconds && parameter is string text
+            && int.TryParse(text, out var step) && seconds == step;
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value is bool flag && flag && parameter is string text && int.TryParse(text, out var step)
+            ? step
+            : System.Windows.Data.Binding.DoNothing;
+}
+

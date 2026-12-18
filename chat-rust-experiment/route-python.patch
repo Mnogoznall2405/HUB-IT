@@ -1,0 +1,152 @@
+--- a/WEB-itinvent/backend/api/v1/chat/messages.py
++++ b/WEB-itinvent/backend/api/v1/chat/messages.py
+@@ -6,9 +6,11 @@
+ import time
+ from typing import Any, Literal, Optional
+ 
++import httpx
+ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+ 
+ from backend.api.deps import ensure_user_permission, get_current_database_id, require_permission
++from backend.config import config
+ from backend.chat.schemas import (
+     ChatConversationAssetsSummaryResponse,
+     ChatConversationAttachmentsResponse,
+@@ -33,6 +35,69 @@
+ 
+ router = APIRouter()
+ 
++
++def _lab_group_route_detail(response: httpx.Response) -> str:
++    if response.status_code == 503:
++        return "Chat writer unavailable; retry with the same client_message_id"
++    try:
++        body = response.json()
++    except Exception:
++        return "Chat writer request failed"
++    if isinstance(body, dict):
++        detail = body.get("detail")
++        if isinstance(detail, str) and detail.strip():
++            return detail.strip()
++    return "Chat writer request failed"
++
++
++async def _forward_lab_group_text_message(
++    *,
++    route,
++    conversation_id: str,
++    payload: SendMessageRequest,
++    auth: str,
++    current_user_id: int,
++) -> ChatMessageResponse:
++    try:
++        response = await route[1].post(
++            f"/api/v1/chat/conversations/{conversation_id}/messages",
++            headers={"Authorization": auth},
++            json=payload.model_dump(mode="json", exclude_none=True),
++        )
++    except httpx.TransportError as exc:
++        raise HTTPException(
++            status_code=503,
++            detail="Chat writer unavailable; retry with the same client_message_id",
++            headers={"Retry-After": "1"},
++        ) from exc
++    if response.status_code != 200:
++        if response.status_code in {400, 401, 403, 404, 409, 422, 429, 503}:
++            headers = {}
++            retry_after = response.headers.get("retry-after", "")
++            if retry_after.isdigit():
++                headers["Retry-After"] = str(int(retry_after))
++            raise HTTPException(
++                status_code=response.status_code,
++                detail=_lab_group_route_detail(response),
++                headers=headers or None,
++            )
++        raise HTTPException(status_code=502, detail="Chat writer returned an unexpected response")
++    try:
++        message = ChatMessageResponse.model_validate(response.json())
++    except Exception as exc:
++        raise HTTPException(status_code=502, detail="Chat writer returned an invalid response") from exc
++    if not (
++        message.id.strip()
++        and int(message.conversation_seq) > 0
++        and message.is_own is True
++        and message.conversation_kind == "group"
++        and message.conversation_id == conversation_id
++        and message.client_message_id == payload.client_message_id
++        and int(message.sender.id) == int(current_user_id)
++    ):
++        raise HTTPException(status_code=502, detail="Chat writer returned an invalid response")
++    return message
++
+ @router.delete("/conversations/{conversation_id}/messages/{message_id}", response_model=ChatMessageResponse)
+ async def delete_chat_message(
+     conversation_id: str,
+@@ -482,6 +547,41 @@
+     request_id = chat_api()._request_id_from_headers(request)
+     message_id = ""
+     try:
++        route = getattr(request.app.state, "lab_group_route", None)
++        auth = request.headers.get("authorization", "")
++        if not auth:
++            token = request.cookies.get(config.app.auth_cookie_name)
++            auth = f"Bearer {token}" if token else ""
++        if (
++            route
++            and conversation_id in route[0]
++            and payload.kind == "text"
++            and payload.body_format == "plain"
++            and not payload.reply_to_message_id
++            and payload.client_message_id
++            and payload.client_message_id.strip() == payload.client_message_id
++            and auth.lower().startswith("bearer ")
++            and auth[7:].strip()
++        ):
++            conversation = await chat_api()._run_chat_call(
++                chat_api().chat_service.get_conversation,
++                current_user_id=int(current_user.id),
++                conversation_id=conversation_id,
++            )
++            if (
++                conversation.get("kind") == "group"
++                and not conversation.get("task_id")
++                and not conversation.get("is_archived")
++            ):
++                forwarded = await _forward_lab_group_text_message(
++                    route=route,
++                    conversation_id=conversation_id,
++                    payload=payload,
++                    auth=auth,
++                    current_user_id=int(current_user.id),
++                )
++                message_id = chat_api()._normalize_text(forwarded.id)
++                return forwarded
+         message, write_meta = await chat_api()._run_chat_write_call_with_meta(
+             chat_api().chat_service.send_message,
+             current_user_id=int(current_user.id),
+@@ -519,6 +619,16 @@
+                     role=getattr(current_user, "role", None),
+                     avatar_url=getattr(current_user, "avatar_url", None),
+                 )
++        if (
++            getattr(request.app.state, "lab_group_replay_guard", False)
++            and (write_meta or {}).get("dedup_hit") == 1
++            and (write_meta or {}).get("conversation_kind") == "group"
++            and payload.kind == "text"
++            and payload.body_format == "plain"
++            and payload.client_message_id
++            and not payload.reply_to_message_id
++        ):
++            return message
+         # Return the saved message immediately; heavy side effects run in the background.
+         chat_api()._schedule_chat_message_side_effects(
+             conversation_id=conversation_id,
+@@ -535,6 +645,8 @@
+             conversation_kind=str((write_meta or {}).get("conversation_kind") or ""),
+         )
+         return message
++    except HTTPException:
++        raise
+     except Exception as exc:
+         chat_api()._raise_chat_http_error(exc)
+     finally:

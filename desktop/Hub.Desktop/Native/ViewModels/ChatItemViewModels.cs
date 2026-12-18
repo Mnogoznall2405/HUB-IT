@@ -335,13 +335,43 @@ public sealed class ConversationItemViewModel : ObservableObject
 
     private ICommand? _toggleMuteCommand;
 
-    /// <summary>Меню «Отключить/Включить уведомления».</summary>
+    /// <summary>Меню «Включить уведомления» — снять мьют (mute ставит MuteForCommand).</summary>
     public ICommand ToggleMuteCommand => _toggleMuteCommand ??= new NativeRelayCommand(_ =>
     {
         if (SettingsHandler is { } handler)
         {
             _ = handler(this, "mute");
         }
+    });
+
+    /// <summary>
+    /// Провайдер мьюта на срок — подставляет ChatViewModel (PATCH settings,
+    /// muted_until). null — «Навсегда» (is_muted без срока, как web).
+    /// </summary>
+    public Func<ConversationItemViewModel, TimeSpan?, Task>? MuteHandler { get; set; }
+
+    private ICommand? _muteForCommand;
+
+    /// <summary>
+    /// Подменю сроков мьюта (web MUTE_DURATION_OPTIONS):
+    /// "1h"/"8h"/"1d"/"7d" — muted_until = now + срок; "forever" — бессрочно.
+    /// </summary>
+    public ICommand MuteForCommand => _muteForCommand ??= new NativeRelayCommand(parameter =>
+    {
+        if (MuteHandler is not { } handler)
+        {
+            return;
+        }
+
+        var duration = (parameter as string) switch
+        {
+            "1h" => TimeSpan.FromHours(1),
+            "8h" => TimeSpan.FromHours(8),
+            "1d" => TimeSpan.FromDays(1),
+            "7d" => TimeSpan.FromDays(7),
+            _ => (TimeSpan?)null,
+        };
+        _ = handler(this, duration);
     });
 
     private ICommand? _toggleArchiveCommand;
@@ -377,6 +407,15 @@ public sealed class ConversationItemViewModel : ObservableObject
     public string? PeerUsernameText =>
         string.IsNullOrWhiteSpace(DirectPeer?.Username) ? null : "@" + DirectPeer.Username;
 
+    /// <summary>WEB-106: корпоративная почта собеседника (web corporate_email) —
+    /// строка с копированием в карточке; null/пустая — строки нет.</summary>
+    public string? PeerCorporateEmail =>
+        string.IsNullOrWhiteSpace(DirectPeer?.CorporateEmail) ? null : DirectPeer.CorporateEmail;
+
+    /// <summary>WEB-106: корпоративный телефон собеседника (web corporate_phone).</summary>
+    public string? PeerCorporatePhone =>
+        string.IsNullOrWhiteSpace(DirectPeer?.CorporatePhone) ? null : DirectPeer.CorporatePhone;
+
     /// <summary>Собеседник онлайн — зелёная точка на аватаре строки диалога.</summary>
     public bool IsOnline
     {
@@ -405,7 +444,7 @@ public sealed class ConversationItemViewModel : ObservableObject
     /// Текст статуса: серверный status_text (всегда есть в реальном трафике),
     /// fallback — «В сети» по флагу или «Был(а) HH:mm» по last_seen_at.
     /// </summary>
-    private static string? ResolvePresenceText(HubChatPresence? presence)
+    internal static string? ResolvePresenceText(HubChatPresence? presence)
     {
         if (presence is null)
         {
@@ -524,7 +563,13 @@ public sealed class ConversationItemViewModel : ObservableObject
     public string? Preview
     {
         get => _preview;
-        private set => SetProperty(ref _preview, value);
+        private set
+        {
+            if (SetProperty(ref _preview, value))
+            {
+                OnPropertyChanged(nameof(RowSecondText));
+            }
+        }
     }
 
     /// <summary>
@@ -561,6 +606,8 @@ public sealed class ConversationItemViewModel : ObservableObject
             if (SetProperty(ref _draftText, value))
             {
                 OnPropertyChanged(nameof(HasDraft));
+                OnPropertyChanged(nameof(RowThirdText));
+                OnPropertyChanged(nameof(RowThirdIsDraft));
             }
         }
     }
@@ -646,6 +693,7 @@ public sealed class ConversationItemViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(HasUnread));
                 OnPropertyChanged(nameof(UnreadBadgeText));
+                OnPropertyChanged(nameof(AutomationName));
             }
         }
     }
@@ -684,12 +732,67 @@ public sealed class ConversationItemViewModel : ObservableObject
         _ => string.Empty,
     };
 
+    /// <summary>Имя строки для UIA: заголовок + счётчик непрочитанных
+    /// (web collapsed aria-label «{title}, непрочитанных: N»).</summary>
+    public string AutomationName => HasUnread
+        ? $"{Title}, непрочитанных: {UnreadCount}"
+        : Title;
+
     /// <summary>Подпись вида диалога: «Группа · 5 участников» и т.п.</summary>
     public string? KindText
     {
         get => _kindText;
         private set => SetProperty(ref _kindText, value);
     }
+
+    /// <summary>Task-диалог — web isTaskConversation: kind="task" или есть task_id.</summary>
+    public bool IsTask { get; private set; }
+
+    /// <summary>Сырой server task_status (in_progress/review/done/…).</summary>
+    public string? TaskStatus { get; private set; }
+
+    /// <summary>Завершённая задача — web isCompletedTaskConversation (task_status=done).</summary>
+    public bool IsCompletedTask => IsTask
+        && string.Equals(TaskStatus, "done", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Подпись статус-пилюли task-строки (web getStatusMeta label).</summary>
+    public string? TaskStatusLabel { get; private set; }
+
+    /// <summary>Цвет текста пилюли (web getStatusMeta color; фиксированные hex-ы веба).</summary>
+    public Brush? TaskStatusForeground { get; private set; }
+
+    /// <summary>Фон пилюли — тот же цвет с альфой 14% (web getStatusMeta bg).</summary>
+    public Brush? TaskStatusBackground { get; private set; }
+
+    /// <summary>Мета-строка task-диалога: «Исполнитель • Срок: dd.MM HH:mm» (web taskMetaLine).</summary>
+    public string? TaskMetaLine { get; private set; }
+
+    private string? _taskPreviewText;
+
+    /// <summary>Превью для третьей строки task-строки — сырое server preview
+    /// с префиксом «Вы: » (web taskPreviewText, акцентный префикс там не выделяется).</summary>
+    public string? TaskPreviewText
+    {
+        get => _taskPreviewText;
+        private set
+        {
+            if (SetProperty(ref _taskPreviewText, value))
+            {
+                OnPropertyChanged(nameof(RowThirdText));
+            }
+        }
+    }
+
+    /// <summary>Вторая строка списка: task — мета исполнителя/срока, прочие — превью.</summary>
+    public string? RowSecondText => IsTask ? TaskMetaLine : Preview;
+
+    /// <summary>Третья строка списка: task — превью/«Черновик: …», прочие — KindText.</summary>
+    public string? RowThirdText => IsTask
+        ? (HasDraft ? $"Черновик: {DraftText}" : TaskPreviewText)
+        : KindText;
+
+    /// <summary>Третья строка показывает черновик — web красит её draft-цветом.</summary>
+    public bool RowThirdIsDraft => IsTask && HasDraft;
 
     /// <summary>Служебный диалог поддержки (is_support) — в карточке иконка 🛟.</summary>
     public bool IsSupport
@@ -710,16 +813,35 @@ public sealed class ConversationItemViewModel : ObservableObject
 
     public int OnlineMemberCount { get; private set; }
 
+    /// <summary>posting_policy группы: all|managers|closed (null — обычная отправка).</summary>
+    public string? PostingPolicy { get; private set; }
+
+    /// <summary>Медленный режим группы, секунды (0 — выключен; шаги веб-набора).</summary>
+    public int SlowModeSeconds { get; private set; }
+
+    /// <summary>members_send_files — участникам можно слать файлы (null → true).</summary>
+    public bool MembersSendFiles { get; private set; } = true;
+
+    /// <summary>viewer_restricted — участник ограничен в отправке.</summary>
+    public bool ViewerRestricted { get; private set; }
+
+    /// <summary>Срок ограничения участника (null — бессрочно/нет).</summary>
+    public DateTimeOffset? ViewerRestrictedUntil { get; private set; }
+
     /// <summary>
     /// Статус-эмодзи рядом с именем (как emoji-status в Telegram): по данным DTO —
     /// поддержка 🛟, AI-ассистент ✨, заметки 🔖; у обычных собеседников — null.
     /// </summary>
+    /// <summary>UI-011: тип «личное хранилище» — отдельный аватар-закладка.</summary>
+    public bool IsNotes => Kind == "notes";
+
     public string? StatusEmoji =>
         IsSupport ? "🛟"
         : Kind switch
         {
             "ai" => "✨",
-            "notes" => "🔖",
+            // UI-011: у «Заметок» эмодзи убран — идентичность несёт
+            // янтарный аватар-закладка, дубль у заголовка не нужен.
             _ => null,
         };
 
@@ -734,6 +856,7 @@ public sealed class ConversationItemViewModel : ObservableObject
         OnPropertyChanged(nameof(CanExportHistory));
         OnPropertyChanged(nameof(StatusEmoji));
         OnPropertyChanged(nameof(HasStatusEmoji));
+        OnPropertyChanged(nameof(IsNotes));
         IsPinned = conversation.IsPinned;
         IsMuted = conversation.IsMuted;
         MutedUntil = conversation.MutedUntil;
@@ -741,15 +864,25 @@ public sealed class ConversationItemViewModel : ObservableObject
         IsSupport = conversation.IsSupport;
         MemberCount = conversation.MemberCount;
         OnlineMemberCount = conversation.OnlineMemberCount;
+        PostingPolicy = conversation.PostingPolicy;
+        SlowModeSeconds = conversation.SlowModeSeconds ?? 0;
+        MembersSendFiles = conversation.MembersSendFiles ?? true;
+        ViewerRestricted = conversation.ViewerRestricted == true;
+        ViewerRestrictedUntil = conversation.ViewerRestrictedUntil;
         PinnedMessageId = conversation.PinnedMessageId;
         DirectPeer = conversation.DirectPeer;
         OnPropertyChanged(nameof(PeerUsernameText));
+        OnPropertyChanged(nameof(PeerCorporateEmail));
+        OnPropertyChanged(nameof(PeerCorporatePhone));
         // DTO без presence не сбрасывает живой статус от chat.presence.updated.
         if (conversation.DirectPeer?.Presence is { } presence)
         {
             ApplyPresence(presence);
         }
 
+        IsTask = string.Equals(Kind, "task", StringComparison.Ordinal)
+            || !string.IsNullOrWhiteSpace(conversation.TaskId);
+        ApplyTaskRow(conversation);
         Title = ResolveTitle(conversation);
         // Сид цвета: direct — id собеседника (цвет совпадает с его сообщениями
         // в группах), прочие — заголовок чата, как в Telegram.
@@ -763,6 +896,9 @@ public sealed class ConversationItemViewModel : ObservableObject
         // Бэкенд уже подставляет «Вы: » в preview своих сообщений — строка
         // диалога добавляет префикс сама по LastMessageIsOwn, дубль срезаем.
         Preview = StripOwnPreviewPrefix(conversation.LastMessagePreview, conversation.LastMessageIsOwn);
+        TaskPreviewText = string.IsNullOrWhiteSpace(conversation.LastMessagePreview)
+            ? "Сообщений пока нет"
+            : conversation.LastMessagePreview.Trim();
         LastMessageAt = conversation.LastMessageAt;
         LastMessageIsOwn = conversation.LastMessageIsOwn;
         // По списку диалогов read-статус не приходит — честное «отправлено»,
@@ -788,6 +924,15 @@ public sealed class ConversationItemViewModel : ObservableObject
             LastMessageAt = message.CreatedAt;
         }
 
+        if (!message.IsDeleted)
+        {
+            var structuredPreview = ChatStructuredBody.PreviewText(message.Kind, message.Body);
+            if (structuredPreview is not null)
+            {
+                message = message with { Body = structuredPreview };
+            }
+        }
+
         LastMessageIsOwn = message.IsOwn;
         LastMessageId = message.Id;
         // DTO сообщения несёт read_by_count/delivery_status — статус честный (UI-017).
@@ -801,9 +946,35 @@ public sealed class ConversationItemViewModel : ObservableObject
             ? "Сообщение удалено"
             : !string.IsNullOrWhiteSpace(message.Body)
                 ? message.Body
-                : message.Attachments is { Count: > 0 } attachments
-                    ? $"📎 {attachments.Count} {ChatPlural.Of(attachments.Count, "файл", "файла", "файлов")}"
+                : message.Kind == "file" || message.Attachments is { Count: > 0 }
+                    ? FormatAttachmentsPreview(message.Attachments)
                     : Preview;
+        // Третья строка task-строки — то же превью, но с серверным «Вы: »
+        // для своих сообщений (web taskPreviewText, без срезания префикса).
+        TaskPreviewText = message.IsOwn && !string.IsNullOrEmpty(Preview)
+            ? $"Вы: {Preview}"
+            : Preview;
+    }
+
+    /// <summary>Превью вложений как у бэкенда `last_message_preview`
+    /// (chat_serialization): 1 файл — «Файл: имя» (стикер — «Стикер»),
+    /// несколько — «Файлы: N».</summary>
+    private static string FormatAttachmentsPreview(IReadOnlyList<HubChatAttachment>? attachments)
+    {
+        var count = attachments?.Count ?? 0;
+        if (count == 1)
+        {
+            var attachment = attachments![0];
+            if (string.Equals(attachment.MediaKind, "sticker", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Стикер";
+            }
+
+            var name = attachment.FileName?.Trim();
+            return string.IsNullOrEmpty(name) ? "Файл" : $"Файл: {name}";
+        }
+
+        return count > 1 ? $"Файлы: {count}" : "Файлы";
     }
 
     public void IncrementUnread() => UnreadCount++;
@@ -828,13 +999,94 @@ public sealed class ConversationItemViewModel : ObservableObject
             || (Preview?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false);
     }
 
-    private static string ResolveTitle(HubChatConversation conversation) =>
-        conversation.Kind == "direct"
-            ? conversation.DirectPeer?.FullName
+    private static string ResolveTitle(HubChatConversation conversation)
+    {
+        if (conversation.Kind == "direct")
+        {
+            return conversation.DirectPeer?.FullName
                 ?? conversation.Title
                 ?? conversation.DirectPeer?.Username
-                ?? "Диалог"
-            : conversation.Title ?? conversation.Kind ?? "Диалог";
+                ?? "Диалог";
+        }
+
+        // Web getConversationDisplayTitle: task_title, иначе title без «Задача: ».
+        var isTask = string.Equals(conversation.Kind, "task", StringComparison.Ordinal)
+            || !string.IsNullOrWhiteSpace(conversation.TaskId);
+        if (isTask)
+        {
+            var taskTitle = conversation.TaskTitle?.Trim();
+            if (!string.IsNullOrEmpty(taskTitle))
+            {
+                return taskTitle;
+            }
+
+            var stripped = System.Text.RegularExpressions.Regex.Replace(
+                conversation.Title?.Trim() ?? string.Empty, @"^Задача:\s*", string.Empty);
+            return stripped.Length > 0 ? stripped : "Задача";
+        }
+
+        return conversation.Title ?? conversation.Kind ?? "Диалог";
+    }
+
+    /// <summary>Строка task-диалога (web ChatSidebarRows): пилюля статуса
+    /// getStatusMeta + мета-строка «Исполнитель • Срок: …».</summary>
+    private void ApplyTaskRow(HubChatConversation conversation)
+    {
+        TaskStatus = conversation.TaskStatus;
+        var (label, color) = conversation.TaskStatus switch
+        {
+            "in_progress" => ("В работе", "#d97706"),
+            "review" => ("На проверке", "#2563eb"),
+            "done" => ("Выполнена", "#059669"),
+            _ => ("Новая", "#2563eb"),
+        };
+        TaskStatusLabel = IsTask ? label : null;
+        if (IsTask)
+        {
+            var fg = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
+            fg.Freeze();
+            var bg = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color)) { Opacity = 0.14 };
+            bg.Freeze();
+            TaskStatusForeground = fg;
+            TaskStatusBackground = bg;
+        }
+        else
+        {
+            TaskStatusForeground = null;
+            TaskStatusBackground = null;
+        }
+
+        // Web getTaskConversationMetaLine + formatTaskConversationDue:
+        // «{Исполнитель|Исполнитель не назначен} • {Срок: dd.MM[, yyyy], HH:mm|Без срока}».
+        var assignee = conversation.TaskAssigneeFullName?.Trim();
+        string due;
+        if (DateTimeOffset.TryParse(conversation.TaskDueAt, CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind, out var dueAt))
+        {
+            var local = dueAt.LocalDateTime;
+            var datePart = local.Year != DateTime.Now.Year
+                ? local.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture)
+                : local.ToString("dd.MM", CultureInfo.InvariantCulture);
+            due = $"Срок: {datePart}, {local:HH:mm}";
+        }
+        else
+        {
+            due = "Без срока";
+        }
+
+        TaskMetaLine = IsTask
+            ? $"{(string.IsNullOrEmpty(assignee) ? "Исполнитель не назначен" : assignee)} • {due}"
+            : null;
+        OnPropertyChanged(nameof(IsTask));
+        OnPropertyChanged(nameof(IsCompletedTask));
+        OnPropertyChanged(nameof(TaskStatusLabel));
+        OnPropertyChanged(nameof(TaskStatusForeground));
+        OnPropertyChanged(nameof(TaskStatusBackground));
+        OnPropertyChanged(nameof(TaskMetaLine));
+        OnPropertyChanged(nameof(RowSecondText));
+        OnPropertyChanged(nameof(RowThirdText));
+        OnPropertyChanged(nameof(RowThirdIsDraft));
+    }
 
     private static string? ResolveKindText(HubChatConversation conversation) =>
         conversation.Kind switch
@@ -846,12 +1098,23 @@ public sealed class ConversationItemViewModel : ObservableObject
                     ? $" · {conversation.OnlineMemberCount} в сети"
                     : string.Empty),
             "ai" => "AI-ассистент",
-            // «Заметки» уже являются заголовком диалога — третья строка дублировала бы его.
-            "notes" => null,
-            "task" => "Чат задачи",
+            "notes" => "Личные заметки",
+            // Web getConversationHeaderSubtitle: «Статус: {label} • N участников».
+            "task" => $"Статус: {FormatTaskStatusLabel(conversation.TaskStatus)} · {conversation.MemberCount} "
+                + ChatPlural.Of(conversation.MemberCount, "участник", "участника", "участников"),
             "direct" => conversation.DirectPeer?.Department,
             _ => null,
         };
+
+    // Web chatHelpers.getStatusMeta: in_progress → «В работе»,
+    // review → «На проверке», done → «Выполнена», прочее → «Новая».
+    private static string FormatTaskStatusLabel(string? status) => status switch
+    {
+        "in_progress" => "В работе",
+        "review" => "На проверке",
+        "done" => "Выполнена",
+        _ => "Новая",
+    };
 }
 
 /// <summary>
@@ -879,6 +1142,7 @@ public sealed class ChatUserItemViewModel : ObservableObject
             : user.Username ?? "Пользователь";
         Department = user.Department;
         _avatarUrl = user.AvatarUrl;
+        _presence = user.Presence;
     }
 
     public int Id { get; }
@@ -912,6 +1176,11 @@ public sealed class ChatUserItemViewModel : ObservableObject
             ? Department
             : string.IsNullOrWhiteSpace(Username) ? string.Empty : "@" + Username;
 
+    /// <summary>Вторая строка в поисковой выдаче: присутствие, иначе отдел/@логин.</summary>
+    public string PresenceText =>
+        ConversationItemViewModel.ResolvePresenceText(_presence) ?? Subtitle;
+
+    private readonly HubChatPresence? _presence;
     private ImageSource? _avatarImage;
     private readonly string? _avatarUrl;
     private bool _avatarRequested;
@@ -1073,6 +1342,11 @@ public sealed class ChatGroupMemberItemViewModel : ObservableObject
         });
     }
 
+    /// <summary>Простая опция без member-модели — пункт «Все авторы» фильтра поиска.</summary>
+    public static ChatGroupMemberItemViewModel ForSenderFilter(int userId, string displayName) =>
+        new(new HubChatMember { User = new HubChatUser { Id = userId, FullName = displayName } },
+            canRemove: false, removeHandler: null);
+
     public int UserId { get; }
 
     public string? Username { get; }
@@ -1225,20 +1499,39 @@ public sealed class ChatAttachmentItemViewModel : ObservableObject
         HubChatAttachment attachment,
         Func<ChatAttachmentItemViewModel, Task>? openHandler,
         AuthImageLoader? imageLoader = null,
-        string? messageId = null)
+        string? messageId = null,
+        Func<ChatAttachmentItemViewModel, Task>? audioHandler = null)
     {
         _attachment = attachment;
+        PlayAudioCommand = new NativeRelayCommand(
+            _ => { if (audioHandler is { } ah) _ = ah(this); });
         Id = attachment.Id ?? string.Empty;
         var kind = attachment.MediaKind ?? attachment.Kind;
-        // Фото, отправленное «как документ» (media_kind=file): по mime_type или
-        // расширению имени всё равно картинка — превью-плитка и просмотрщик, как Telegram.
-        IsImage = string.Equals(kind, "image", StringComparison.OrdinalIgnoreCase)
-            || (attachment.MimeType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ?? false)
-            || HasImageExtension(attachment.FileName);
+        // Web resolveAttachmentKind (ChatCommon.jsx): явный fileType
+        // (media_kind/kind ∈ {image,video,audio,file,sticker}) выигрывает у
+        // mime/расширения — фото «как файл» (media_kind=file) рисуется
+        // документом-чипом, а не превью-плиткой.
+        var explicitKind = kind?.Trim().ToLowerInvariant();
+        var hasExplicitKind = explicitKind is "image" or "video" or "audio" or "file" or "sticker";
+        IsImage = explicitKind == "image"
+            || (!hasExplicitKind
+                && ((attachment.MimeType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ?? false)
+                    || HasImageExtension(attachment.FileName)));
+        IsVideo = explicitKind == "video"
+            || (!hasExplicitKind
+                && ((attachment.MimeType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ?? false)
+                    || HasVideoExtension(attachment.FileName)));
+        IsAudio = explicitKind == "audio"
+            || (!hasExplicitKind
+                && ((attachment.MimeType?.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ?? false)
+                    || HasAudioExtension(attachment.FileName)));
         FileName = string.IsNullOrWhiteSpace(attachment.FileName)
             ? kind == "sticker" ? "стикер" : "файл"
             : attachment.FileName;
         SizeText = FormatSize(attachment.EffectiveSize);
+        DurationText = attachment.DurationSeconds is > 0
+            ? $"{attachment.DurationSeconds.Value / 60}:{attachment.DurationSeconds.Value % 60:D2}"
+            : null;
         Icon = IsImage ? "🖼" : kind switch
         {
             "video" => "🎬",
@@ -1313,19 +1606,82 @@ public sealed class ChatAttachmentItemViewModel : ObservableObject
     /// <summary>media_kind/kind == "image" — клик открывает просмотрщик, не скачивание.</summary>
     public bool IsImage { get; }
 
+    /// <summary>media_kind/kind == "video" — плитка альбома с плей-оверлеем.</summary>
+    public bool IsVideo { get; }
+
+    /// <summary>media_kind/kind == "audio" — инлайн-плеер в пузыре (web
+    /// VoiceMessagePlayer), а не чип-скачивание.</summary>
+    public bool IsAudio { get; }
+
+    /// <summary>Длительность «m:ss» с сервера — как formatAudioDuration в вебе.</summary>
+    public string? DurationText { get; }
+
+    /// <summary>Бейдж длительности на видео-плитке — только когда сервер
+    /// прислал секунды (веб рисует бейдж из resolvedDuration).</summary>
+    public bool HasDurationBadge => IsVideo && DurationText is not null;
+
+    /// <summary>Играет сейчас (один MediaElement на ленту — два не звучат).</summary>
+    public bool IsAudioPlaying
+    {
+        get => _isAudioPlaying;
+        set => SetProperty(ref _isAudioPlaying, value);
+    }
+
+    /// <summary>Позиция 0..1 — прогресс мини-плеера.</summary>
+    public double AudioProgress
+    {
+        get => _audioProgress;
+        set => SetProperty(ref _audioProgress, value);
+    }
+
+    /// <summary>Текущая позиция «m:ss» рядом с длительностью.</summary>
+    public string? AudioProgressText
+    {
+        get => _audioProgressText;
+        set => SetProperty(ref _audioProgressText, value);
+    }
+
+    private bool _isAudioPlaying;
+    private double _audioProgress;
+    private string? _audioProgressText;
+
+    /// <summary>Клик по мини-плееру — play/pause через общий MediaElement.</summary>
+    public ICommand PlayAudioCommand { get; }
+
+    /// <summary>Участник альбом-сетки (web imageOnlyGallery: image+video).</summary>
+    public bool IsAlbumTile => IsImage || IsVideo;
+
+    /// <summary>Одиночное медиа-вложение — плитка-превью с просмотрщиком
+    /// (веб рисует видео тёмной плиткой с плей-кнопкой и бейджем длительности).</summary>
+    public bool IsMediaTile => IsImage || IsVideo;
+
+    /// <summary>Обычный чип скачивания — не плитка-картинка и не мини-плеер.</summary>
+    public bool IsPlainFile => !IsMediaTile && !IsAudio;
+
     public double PhotoWidth => Math.Min(280, 220 * PhotoAspectRatio);
 
     public double PhotoHeight => Math.Max(64, PhotoWidth / PhotoAspectRatio);
 
     private double PhotoAspectRatio => _attachment.Width is > 0 && _attachment.Height is > 0
         ? (double)_attachment.Width.Value / _attachment.Height.Value
-        : 4d / 3;
+        : IsVideo ? 16d / 9 : 4d / 3;
 
     /// <summary>Бэкенд не всегда шлёт mime_type — распознаём фото по расширению
     /// (форматы, которые WPF BitmapDecoder точно декодирует).</summary>
     internal static bool HasImageExtension(string? fileName) =>
         System.IO.Path.GetExtension(fileName)?.ToLowerInvariant()
             is ".png" or ".jpg" or ".jpeg" or ".gif" or ".webp" or ".bmp";
+
+    /// <summary>Видео по расширению — когда бэкенд/провайдер не дал mime_type
+    /// (isChatVideoFile в вебе опирается на mime, здесь mime может отсутствовать).</summary>
+    internal static bool HasVideoExtension(string? fileName) =>
+        System.IO.Path.GetExtension(fileName)?.ToLowerInvariant()
+            is ".mp4" or ".mov" or ".webm" or ".mkv" or ".avi" or ".m4v";
+
+    /// <summary>Аудио по расширению — как AUDIO_EXTENSIONS в web ChatCommon.</summary>
+    internal static bool HasAudioExtension(string? fileName) =>
+        System.IO.Path.GetExtension(fileName)?.ToLowerInvariant()
+            is ".ogg" or ".webm" or ".mp3" or ".wav" or ".aac" or ".m4a" or ".opus" or ".flac";
 
     /// <summary>Превью image-вложения для плитки в пузыре (null пока грузится/ошибка).</summary>
     public ImageSource? Preview
@@ -1345,6 +1701,19 @@ public sealed class ChatAttachmentItemViewModel : ObservableObject
 
     private async Task LoadPreviewAsync(AuthImageLoader imageLoader, string messageId)
     {
+        // WEB-76: как web resolveAttachmentUrlCandidates — сначала preview_url;
+        // упавшая миниатюра не блокирует путь через исходник /file. Один
+        // фолбэк — не шквал: повторных попыток после двух отказов нет.
+        if (!string.IsNullOrWhiteSpace(Model.PreviewUrl))
+        {
+            var preview = await imageLoader.LoadAsync(Model.PreviewUrl, decodePixelWidth: 480);
+            if (preview is not null)
+            {
+                Preview = preview;
+                return;
+            }
+        }
+
         var image = await imageLoader.LoadAsync(
             "chat/messages/" + Uri.EscapeDataString(messageId)
             + "/attachments/" + Uri.EscapeDataString(Id) + "/file",
@@ -1383,6 +1752,35 @@ public sealed class ChatAttachmentItemViewModel : ObservableObject
 /// сетевая upload-сессия стартует только по «Отправить». Картинка даёт
 /// мини-превью с диска, прочие — векторная иконка вида.
 /// </summary>
+/// <summary>Плитка медиа-альбома: обёртка над чипом вложения с меткой «+N»
+/// на последней показанной плитке, когда вложений больше лимита сетки.</summary>
+public sealed class ChatAlbumTileViewModel
+{
+    public ChatAlbumTileViewModel(ChatAttachmentItemViewModel item, string? hiddenCountText)
+    {
+        Item = item;
+        HiddenCountText = hiddenCountText;
+    }
+
+    public ChatAttachmentItemViewModel Item { get; }
+    public string? HiddenCountText { get; }
+    public bool HasHiddenCount => HiddenCountText is not null;
+}
+
+/// <summary>Строка медиа-альбома (web getAlbumTiles): плитки равной ширины,
+/// высота — квадрат, для одиночной плитки 16:10.</summary>
+public sealed class ChatAlbumRowViewModel
+{
+    public ChatAlbumRowViewModel(IReadOnlyList<ChatAlbumTileViewModel> tiles, double tileHeight)
+    {
+        Tiles = tiles;
+        TileHeight = tileHeight;
+    }
+
+    public IReadOnlyList<ChatAlbumTileViewModel> Tiles { get; }
+    public double TileHeight { get; }
+}
+
 public sealed class PendingAttachmentItemViewModel : ObservableObject
 {
     public PendingAttachmentItemViewModel(string path, HubChatUploadFileRequest request)
@@ -1393,6 +1791,9 @@ public sealed class PendingAttachmentItemViewModel : ObservableObject
         SizeText = ChatAttachmentItemViewModel.FormatSize(request.Size);
         IsImage = request.MimeType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true
             || ChatAttachmentItemViewModel.HasImageExtension(FileName);
+        IsVideo = !IsImage
+            && (request.MimeType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true
+                || ChatAttachmentItemViewModel.HasVideoExtension(FileName));
         IconData = IsImage
             ? Views.VectorIcons.Photo
             : request.MimeType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true
@@ -1401,42 +1802,140 @@ public sealed class PendingAttachmentItemViewModel : ObservableObject
                     ? Views.VectorIcons.Music
                     : Views.VectorIcons.Document;
 
+        ContentFingerprint = ComputeContentFingerprint(path);
         if (IsImage)
         {
-            try
-            {
-                // StreamSource + using: поток закрывается детерминированно
-                // даже при ошибке декода — UriSource при падении держал бы
-                // файл открытым до GC и upload повторно его не прочитал.
-                using var stream = System.IO.File.OpenRead(path);
-                var bitmap = new BitmapImage();
-                bitmap.BeginInit();
-                bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                bitmap.DecodePixelWidth = 96;
-                bitmap.StreamSource = stream;
-                bitmap.EndInit();
-                bitmap.Freeze();
-                Preview = bitmap;
-            }
-            catch (Exception)
-            {
-                // Битая картинка не блокирует отправку — просто строка без превью.
-            }
+            Preview = DecodePreview(path);
         }
     }
 
-    /// <summary>Путь на диске — источник для upload-чанков после подтверждения.</summary>
-    public string Path { get; }
+    /// <summary>Путь на диске — источник для upload-чанков после подтверждения.
+    /// После правки фото указывает на «-edited»-файл в temp (WEB-23);
+    /// исходный путь сохранён в _original* и восстанавливается reset'ом.</summary>
+    public string Path { get; private set; }
 
     /// <summary>Метаданные файла для upload-сессии (имя/mime/размер).</summary>
-    public HubChatUploadFileRequest Request { get; }
+    public HubChatUploadFileRequest Request { get; private set; }
 
-    public string FileName { get; }
-    public string? SizeText { get; }
+    /// <summary>Отпечаток содержимого на момент постановки в очередь (WEB-71):
+    /// SHA-256 — файл, переписанный между превью и подтверждением, не уходит
+    /// молча даже при совпавшем размере; сверяется в upload-пайплайне.</summary>
+    public string ContentFingerprint { get; private set; }
+
+    /// <summary>Полный хэш содержимого файла — size-only проверки недостаточно:
+    /// перезапись тем же размером меняет байты, не длину.</summary>
+    internal static string ComputeContentFingerprint(string path)
+    {
+        using var stream = System.IO.File.OpenRead(path);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+    }
+
+    public string FileName { get; private set; }
+    public string? SizeText { get; private set; }
     public bool IsImage { get; }
+    public bool IsVideo { get; }
+
+    /// <summary>isChatMediaFile в вебе: только image+video (аудио — отдельный сценарий).</summary>
+    public bool IsMedia => IsImage || IsVideo;
+
+    /// <summary>media_kind по умолчанию — как web buildChatSendUploadItems до
+    /// тоггла «Отправить как файл»: image/video по типу, остальное «file».</summary>
+    public string DefaultMediaKind => IsImage ? "image" : IsVideo ? "video" : "file";
+
     public Geometry IconData { get; }
-    public ImageSource? Preview { get; }
+    public ImageSource? Preview { get; private set; }
     public bool HasPreview => Preview is not null;
+
+    /// <summary>WEB-23: открывает ли web-редактор этот файл
+    /// (isChatImageEditorSupported: jpeg/png/webp).</summary>
+    public bool IsEditableImage => IsImage
+        && ChatImageEditEngine.IsSupported(Request.MimeType ?? FileName);
+
+    private string? _originalPath;
+    private HubChatUploadFileRequest? _originalRequest;
+
+    /// <summary>Файл заменён отредактированной копией (как web edits[key].recipe).</summary>
+    public bool IsEdited
+    {
+        get => _isEdited;
+        private set => SetProperty(ref _isEdited, value);
+    }
+    private bool _isEdited;
+
+    /// <summary>Подмена на результат редактора — исходный файл не трогается.</summary>
+    public void ApplyEditedImage(string editedPath, string editedFileName)
+    {
+        _originalPath ??= Path;
+        _originalRequest ??= Request;
+        var size = new System.IO.FileInfo(editedPath).Length;
+        Path = editedPath;
+        Request = Request with
+        {
+            FileName = editedFileName,
+            Size = size,
+            OriginalSize = size,
+            MimeType = editedFileName.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+                ? "image/jpeg" : "image/png",
+        };
+        FileName = editedFileName;
+        SizeText = ChatAttachmentItemViewModel.FormatSize(size);
+        ContentFingerprint = ComputeContentFingerprint(editedPath);
+        Preview = DecodePreview(editedPath);
+        IsEdited = true;
+        OnPropertyChanged(nameof(Path));
+        OnPropertyChanged(nameof(Request));
+        OnPropertyChanged(nameof(FileName));
+        OnPropertyChanged(nameof(SizeText));
+        OnPropertyChanged(nameof(Preview));
+        OnPropertyChanged(nameof(HasPreview));
+    }
+
+    /// <summary>web reset:true — вернуть исходный файл в очередь.</summary>
+    public void ResetEditedImage()
+    {
+        if (_originalPath is null || _originalRequest is null)
+        {
+            return;
+        }
+        Path = _originalPath;
+        Request = _originalRequest;
+        FileName = string.IsNullOrWhiteSpace(Request.FileName) ? "файл" : Request.FileName;
+        SizeText = ChatAttachmentItemViewModel.FormatSize(Request.Size);
+        _originalPath = null;
+        _originalRequest = null;
+        ContentFingerprint = ComputeContentFingerprint(Path);
+        Preview = DecodePreview(Path);
+        IsEdited = false;
+        OnPropertyChanged(nameof(Path));
+        OnPropertyChanged(nameof(Request));
+        OnPropertyChanged(nameof(FileName));
+        OnPropertyChanged(nameof(SizeText));
+        OnPropertyChanged(nameof(Preview));
+        OnPropertyChanged(nameof(HasPreview));
+    }
+
+    private static BitmapSource? DecodePreview(string path)
+    {
+        try
+        {
+            // StreamSource + using: поток закрывается детерминированно
+            // даже при ошибке декода — UriSource при падении держал бы
+            // файл открытым до GC и upload повторно его не прочитал.
+            using var stream = System.IO.File.OpenRead(path);
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.DecodePixelWidth = 96;
+            bitmap.StreamSource = stream;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            return bitmap;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 }
 
 /// <summary>
@@ -1653,6 +2152,91 @@ public sealed class ChatMediaItemViewModel : ObservableObject
         };
 }
 
+/// <summary>
+/// Миниатюра ленты просмотрщика (WEB-105, web ChatMediaPreviewDialog filmstrip):
+/// превью для image-вложений (тот же /file-маршрут с узким декодом), иконка
+/// вида для видео/аудио; активный элемент подсвечен и синхронизирован со
+/// стрелками/счётчиком через общий индекс. Клик — прямой выбор кадра.
+/// </summary>
+public sealed class MediaViewerFilmstripItemViewModel : ObservableObject
+{
+    /// <summary>Ширина декода миниатюры ленты — меньше плитки галереи (256).</summary>
+    internal const int FilmstripDecodeWidth = 128;
+
+    private ImageSource? _thumbnail;
+    private bool _isActive;
+
+    public MediaViewerFilmstripItemViewModel(
+        int index,
+        string messageId,
+        string attachmentId,
+        string displayName,
+        string kind,
+        ICommand openCommand,
+        AuthImageLoader? imageLoader)
+    {
+        Index = index;
+        DisplayName = displayName;
+        IsImage = kind == "image";
+        IsVideo = kind == "video";
+        OpenCommand = openCommand;
+        if (IsImage && imageLoader is not null)
+        {
+            _ = LoadThumbnailAsync(imageLoader, messageId, attachmentId);
+        }
+    }
+
+    /// <summary>Позиция в списке просмотрщика — параметр команды выбора.</summary>
+    public int Index { get; }
+
+    public string DisplayName { get; }
+
+    public bool IsImage { get; }
+
+    /// <summary>Для видео — глиф Play поверх тёмной плитки (превью-эндпоинта нет).</summary>
+    public bool IsVideo { get; }
+
+    public ICommand OpenCommand { get; }
+
+    /// <summary>Текущий кадр просмотрщика — рамка акцентом + «текущий» в UIA.</summary>
+    public bool IsActive
+    {
+        get => _isActive;
+        set => SetProperty(ref _isActive, value);
+    }
+
+    /// <summary>Превью image-вложения — null пока грузится, при ошибке и у прочих видов.</summary>
+    public ImageSource? Thumbnail
+    {
+        get => _thumbnail;
+        private set
+        {
+            if (SetProperty(ref _thumbnail, value))
+            {
+                OnPropertyChanged(nameof(HasThumbnail));
+            }
+        }
+    }
+
+    public bool HasThumbnail => Thumbnail is not null;
+
+    /// <summary>Имя для чтения диктором: файл + позиция + «текущий».</summary>
+    public string AutomationName =>
+        $"{DisplayName}, элемент {Index + 1}" + (IsActive ? ", текущий" : string.Empty);
+
+    private async Task LoadThumbnailAsync(AuthImageLoader imageLoader, string messageId, string attachmentId)
+    {
+        var image = await imageLoader.LoadAsync(
+            "chat/messages/" + Uri.EscapeDataString(messageId)
+            + "/attachments/" + Uri.EscapeDataString(attachmentId) + "/file",
+            decodePixelWidth: FilmstripDecodeWidth);
+        if (image is not null)
+        {
+            Thumbnail = image;
+        }
+    }
+}
+
 /// <summary>Вариант ответа опроса: текст, голоса, доля, отметка своего выбора.</summary>
 public sealed class ChatPollOptionViewModel
 {
@@ -1708,6 +2292,7 @@ public sealed class ChatMessageViewModel : ObservableObject
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly bool _isGroupConversation;
+    private readonly string? _viewerMemberRole;
     private readonly string _senderColorKey;
     private string? _body;
     private bool _isDeleted;
@@ -1724,9 +2309,13 @@ public sealed class ChatMessageViewModel : ObservableObject
     private bool _isGroupEnd;
     private bool _showUnreadDivider;
 
-    public ChatMessageViewModel(HubChatMessage message, bool isGroupConversation)
+    public ChatMessageViewModel(
+        HubChatMessage message,
+        bool isGroupConversation,
+        string? viewerMemberRole = null)
     {
         _isGroupConversation = isGroupConversation;
+        _viewerMemberRole = viewerMemberRole;
         Id = message.Id;
         ConversationId = message.ConversationId;
         ClientMessageId = message.ClientMessageId;
@@ -1781,6 +2370,9 @@ public sealed class ChatMessageViewModel : ObservableObject
     /// <summary>Провайдер открытия вложения — подставляет ChatViewModel (скачивание+открыть).</summary>
     public Func<ChatMessageViewModel, ChatAttachmentItemViewModel, Task>? AttachmentHandler { get; set; }
 
+    /// <summary>Play/pause аудио-чипа — ChatViewModel ставит ToggleBubbleAudioAsync.</summary>
+    public Func<ChatMessageViewModel, ChatAttachmentItemViewModel, Task>? AudioHandler { get; set; }
+
     /// <summary>
     /// Провайдер загрузки превью ссылки — подставляет ChatViewModel
     /// (GET /chat/link-preview с кэшем). Назначение запускает отложенный запрос.
@@ -1803,6 +2395,32 @@ public sealed class ChatMessageViewModel : ObservableObject
     /// <summary>Открытие http(s)-ссылки прямо в тексте пузыря — тот же внешний
     /// браузер и guard, что у карточки превью; назначает ChatViewModel.</summary>
     public Func<string, Task>? BodyLinkHandler { get; set; }
+
+    private ICommand? _openLocationCardCommand;
+    private ICommand? _openContactCardCommand;
+    private string? _locationCardUrl;
+    private string? _contactCardPhone;
+
+    /// <summary>Клик по карточке геопозиции — Яндекс.Карты во внешнем браузере (web handleOpen).</summary>
+    public ICommand OpenLocationCardCommand => _openLocationCardCommand ??= new NativeRelayCommand(_ =>
+    {
+        if (_locationCardUrl is { } url && BodyLinkHandler is { } handler)
+        {
+            _ = handler(url);
+        }
+    });
+
+    /// <summary>Клик по карточке контакта с телефоном — tel:-ссылка (web handleCall).</summary>
+    public ICommand OpenContactCardCommand => _openContactCardCommand ??= new NativeRelayCommand(_ =>
+    {
+        if (_contactCardPhone is { } phone && BodyLinkHandler is { } handler)
+        {
+            _ = handler("tel:" + phone);
+        }
+    });
+
+    /// <summary>Карточка контакта кликабельна только при наличии телефона (web role=link условно).</summary>
+    public bool ContactCardIsLink => _contactCardPhone is not null;
 
     /// <summary>Команда кликабельной ссылки в теле (LinkifiedTextBlock передаёт url).</summary>
     public ICommand OpenBodyLinkCommand => _openBodyLinkCommand ??= new NativeRelayCommand(parameter =>
@@ -1885,6 +2503,46 @@ public sealed class ChatMessageViewModel : ObservableObject
     public string? ConversationId { get; }
 
     public string? ClientMessageId { get; private set; }
+
+    private string? _sendState;
+
+    /// <summary>
+    /// Состояние оптимистичной отправки (web optimisticStatus): "sending" —
+    /// пузырь ещё в пути, "failed" — ошибка; null — сервер подтвердил
+    /// (HTTP-ответ или WS-эхо с тем же client_message_id слили его).
+    /// </summary>
+    public string? SendState
+    {
+        get => _sendState;
+        private set
+        {
+            if (SetProperty(ref _sendState, value))
+            {
+                OnPropertyChanged(nameof(IsSendPending));
+                OnPropertyChanged(nameof(IsSendFailed));
+            }
+        }
+    }
+
+    /// <summary>Пузырь в полёте — метка «…» вместо галочек доставки.</summary>
+    public bool IsSendPending => SendState == "sending";
+
+    /// <summary>Отправка упала — метка «⚠» (повтор — баннер сверху ленты).</summary>
+    public bool IsSendFailed => SendState == "failed";
+
+    /// <summary>Оптимистичная вставка: метка часов до подтверждения сервером.</summary>
+    internal void MarkSending()
+    {
+        SendState = "sending";
+        StatusText = "…";
+    }
+
+    /// <summary>Попытка не удалась — пузырь остаётся в ленте с ⚠.</summary>
+    internal void MarkSendFailed()
+    {
+        SendState = "failed";
+        StatusText = "⚠";
+    }
 
     /// <summary>Тип сообщения из DTO (kind: text|system|poll|task_share|file|…).</summary>
     public string? Kind { get; }
@@ -2014,11 +2672,34 @@ public sealed class ChatMessageViewModel : ObservableObject
 
     public string? BodyText => IsDeleted ? "Сообщение удалено" : _body;
 
+    /// <summary>Имя строки ленты для UIA/диктора: отправитель, время и текст
+    /// или описание вложения — вместо имени типа по умолчанию (WEB-09).</summary>
+    public string AutomationName
+    {
+        get
+        {
+            var content = BodyText;
+            if (string.IsNullOrWhiteSpace(content))
+            {
+                content = AttachmentItems.Count > 0
+                    ? AttachmentItems[0].FileName
+                    : PollSummaryText ?? TaskCardTitle ?? "сообщение";
+            }
+
+            var who = IsSystem ? "Системное сообщение"
+                : IsOwn ? "Исходящее сообщение"
+                : $"Сообщение от {SenderName}";
+            return string.IsNullOrEmpty(TimeText)
+                ? $"{who}: {content}"
+                : $"{who} в {TimeText}: {content}";
+        }
+    }
+
     /// <summary>Метаданные (время/«изм.»/галочки) рисуются инлайн в конце
     /// последней строки текста — пока у сообщения есть тело и нет вложений
     /// или action-карточки под ним (UI-023).</summary>
     public bool MetaInlineInText =>
-        !string.IsNullOrEmpty(BodyText) && !HasAttachmentItems && !HasActionCard;
+        !string.IsNullOrEmpty(BodyText) && !HasAttachmentItems && !HasActionCard && !HasStructuredCard;
 
     public bool IsDeleted
     {
@@ -2030,6 +2711,7 @@ public sealed class ChatMessageViewModel : ObservableObject
                 OnPropertyChanged(nameof(BodyText));
                 OnPropertyChanged(nameof(MetaInlineInText));
                 OnPropertyChanged(nameof(ShowSender));
+                OnPropertyChanged(nameof(AutomationName)); // WEB-86: UIA — «Сообщение удалено»
             }
         }
     }
@@ -2038,17 +2720,42 @@ public sealed class ChatMessageViewModel : ObservableObject
     /// (системные события рисуются центрированной плашкой без отправителя).</summary>
     public bool ShowSender => _isGroupConversation && !IsOwn && !IsDeleted && !IsSystem;
 
-    /// <summary>Можно ответить/процитировать — на неудалённое сообщение.</summary>
-    public bool CanReply => !IsDeleted;
+    /// <summary>owner/moderator в группе; роль неизвестна — решение за сервером
+    /// (web: !viewerMemberRole || isChatGroupManagerRole).</summary>
+    private bool IsViewerGroupManager =>
+        string.IsNullOrEmpty(_viewerMemberRole) || _viewerMemberRole is "owner" or "moderator";
 
-    /// <summary>Править/удалять можно только свои и неудалённые сообщения.</summary>
-    public bool CanEditOrDelete => IsOwn && !IsDeleted;
+    /// <summary>Действия меню (Ответить/Копировать/Переслать/Выделить/реакции):
+    /// web показывает их для любого сообщения с id — включая удалённое
+    /// (tombstone-превью покрывает содержимое, сервер решает операцию).</summary>
+    public bool CanReply => !string.IsNullOrEmpty(Id);
+
+    /// <summary>Меню «Изменить»: web canEditChatMessage — свои, живые, kind=text,
+    /// без вложений и с непустым телом.</summary>
+    public bool CanEdit =>
+        IsOwn
+        && !IsDeleted
+        && string.Equals(Kind, "text", StringComparison.Ordinal)
+        && !HasAttachmentItems
+        && !string.IsNullOrWhiteSpace(_body);
+
+    /// <summary>Меню «Удалить»: web canDeleteChatMessage — свои живые
+    /// не-служебные; чужие в группе — только owner/moderator.</summary>
+    public bool CanDelete =>
+        !IsDeleted
+        && !IsSystem
+        && (IsOwn || (_isGroupConversation && IsViewerGroupManager));
+
+    /// <summary>Меню «Закрепить»: web canTogglePinMessage — в группе только
+    /// owner/moderator (роль неизвестна — пункт виден, сервер отвечает 403).</summary>
+    public bool CanTogglePin =>
+        !string.IsNullOrEmpty(Id) && (!_isGroupConversation || IsViewerGroupManager);
 
     /// <summary>
-    /// Меню «Пожаловаться»: как в web — только в группе и только на чужие
-    /// сообщения (backend дублирует гейт: себя пожаловать нельзя).
+    /// Меню «Пожаловаться»: как в web — на любое чужое живое не-служебное
+    /// сообщение (в личных чатах диалог/сервер объяснит гейт по группам).
     /// </summary>
-    public bool CanReport => _isGroupConversation && !IsOwn && !IsDeleted;
+    public bool CanReport => !IsOwn && !IsDeleted && !IsSystem;
 
     /// <summary>Текст для префилла composer при правке (не tombstone-строка).</summary>
     public string? EditableBody => IsDeleted ? null : _body;
@@ -2058,7 +2765,8 @@ public sealed class ChatMessageViewModel : ObservableObject
     {
         get
         {
-            var body = _body ?? string.Empty;
+            // Удалённое — tombstone-строка, исходный текст в превью не течёт.
+            var body = BodyText ?? string.Empty;
             var trimmed = body.Length > ReplyPreviewLength ? body[..ReplyPreviewLength] + "…" : body;
             var who = IsOwn ? "Вы" : string.IsNullOrWhiteSpace(SenderName) ? "Сообщение" : SenderName;
             return $"{who}: {trimmed}";
@@ -2098,8 +2806,18 @@ public sealed class ChatMessageViewModel : ObservableObject
     public string? StatusText
     {
         get => _statusText;
-        private set => SetProperty(ref _statusText, value);
+        private set
+        {
+            if (SetProperty(ref _statusText, value))
+            {
+                OnPropertyChanged(nameof(ShowReadersMenuItem));
+            }
+        }
     }
+
+    /// <summary>Мета-пункт меню «Кто прочитал»: web показывает «Прочитали: N»
+    /// только своим прочитанным сообщениям в группах (StatusText = «✓✓»).</summary>
+    public bool ShowReadersMenuItem => _isGroupConversation && StatusText == "✓✓";
 
     /// <summary>«Переслано от Имя» — шапка пузыря при forward_preview.</summary>
     public string? ForwardText
@@ -2118,6 +2836,25 @@ public sealed class ChatMessageViewModel : ObservableObject
     /// <summary>Опрос можно закрыть — только автор и незакрытый.</summary>
     public bool CanClosePoll => IsOwn && PollOptions.Count > 0 && !IsPollClosed;
 
+    /// <summary>Мой голос в опросе (my_option_index из poll payload).</summary>
+    public int? PollMyOptionIndex { get; private set; }
+
+    /// <summary>Меню «Отменить голос»: web canCancelPollVote — открытый опрос
+    /// и мой голос стоит; повторный poll-vote тем же индексом снимает его.</summary>
+    public bool CanCancelPollVote =>
+        PollOptions.Count > 0 && !IsPollClosed && PollMyOptionIndex is >= 0;
+
+    private ICommand? _cancelPollVoteCommand;
+
+    /// <summary>Меню «Отменить голос» — тот же poll-vote с моим индексом (toggle).</summary>
+    public ICommand CancelPollVoteCommand => _cancelPollVoteCommand ??= new NativeRelayCommand(_ =>
+    {
+        if (PollMyOptionIndex is { } optionIndex && PollVoteHandler is { } handler)
+        {
+            _ = handler(this, optionIndex);
+        }
+    });
+
     public bool IsPollClosed
     {
         get => _isPollClosed;
@@ -2126,6 +2863,7 @@ public sealed class ChatMessageViewModel : ObservableObject
             if (SetProperty(ref _isPollClosed, value))
             {
                 OnPropertyChanged(nameof(CanClosePoll));
+                OnPropertyChanged(nameof(CanCancelPollVote));
             }
         }
     }
@@ -2178,6 +2916,10 @@ public sealed class ChatMessageViewModel : ObservableObject
         }
 
         ClientMessageId = message.ClientMessageId ?? ClientMessageId;
+        // Сервер подтвердил сообщение (HTTP-ответ или WS-эхо по тому же
+        // client_message_id) — оптимистичное состояние снимаем, галочки
+        // доставки восстановит Apply→ApplyDelivery.
+        SendState = null;
         Apply(message);
     }
 
@@ -2200,14 +2942,23 @@ public sealed class ChatMessageViewModel : ObservableObject
             _body = body;
             OnPropertyChanged(nameof(BodyText));
             OnPropertyChanged(nameof(MetaInlineInText));
+            OnPropertyChanged(nameof(CanEdit));
+            OnPropertyChanged(nameof(AutomationName));
             UpdateLinkPreviewSource();
         }
 
         if (editedAt is not null)
         {
             EditedText = "изм.";
+            if (_lastEditedAt is null || editedAt > _lastEditedAt)
+            {
+                _lastEditedAt = editedAt;
+            }
         }
     }
+
+    /// <summary>Максимум виденной метки правки — защита от отката старым повтором.</summary>
+    private DateTimeOffset? _lastEditedAt;
 
     /// <summary>Пометить удалённым (chat.message.deleted).</summary>
     public void MarkDeleted()
@@ -2232,10 +2983,13 @@ public sealed class ChatMessageViewModel : ObservableObject
         OnPropertyChanged(nameof(HasPoll));
         ApplyTaskCard(null);
         ApplyActionCard(null);
-        OnPropertyChanged(nameof(CanReply));
-        OnPropertyChanged(nameof(CanEditOrDelete));
+        OnPropertyChanged(nameof(CanEdit));
+        OnPropertyChanged(nameof(CanDelete));
         OnPropertyChanged(nameof(CanReport));
+        OnPropertyChanged(nameof(CanCancelPollVote));
+        PollMyOptionIndex = null;
         OnPropertyChanged(nameof(EditableBody));
+        OnPropertyChanged(nameof(ReplySummaryText));
     }
 
     /// <summary>Свежие реакции после toggle через API или realtime-события.</summary>
@@ -2255,10 +3009,21 @@ public sealed class ChatMessageViewModel : ObservableObject
             return;
         }
 
-        _body = message.Body;
-        OnPropertyChanged(nameof(BodyText));
-        OnPropertyChanged(nameof(MetaInlineInText));
-        EditedText = message.EditedAt is not null ? "изм." : null;
+        // Более старый повтор (pre-edit snapshot пришёл позже правки или после
+        // переподключения) не откатывает видимое состояние — web upsert держит
+        // свежий edited_at (WEB-69).
+        var staleRepeat = _lastEditedAt is { } seenEdit
+            && (message.EditedAt is null || message.EditedAt < seenEdit);
+        if (!staleRepeat)
+        {
+            _body = message.Body;
+            OnPropertyChanged(nameof(BodyText));
+            OnPropertyChanged(nameof(MetaInlineInText));
+            OnPropertyChanged(nameof(AutomationName));
+            EditedText = message.EditedAt is not null ? "изм." : null;
+            _lastEditedAt = message.EditedAt ?? _lastEditedAt;
+        }
+
         ReplyText = FormatReply(message.ReplyPreview);
         ReplyToMessageId = message.ReplyPreview?.Id;
         ForwardText = FormatForward(message.ForwardPreview);
@@ -2268,6 +3033,7 @@ public sealed class ChatMessageViewModel : ObservableObject
         RebuildPoll(message.Poll);
         ApplyTaskCard(message.TaskPreview);
         ApplyActionCard(message.ActionCard);
+        ApplyStructuredCard(message);
         SetSenderAvatarUrl(message.Sender?.AvatarUrl);
         UpdateLinkPreviewSource();
     }
@@ -2284,8 +3050,72 @@ public sealed class ChatMessageViewModel : ObservableObject
         OnPropertyChanged(nameof(TaskCardTitle));
         OnPropertyChanged(nameof(TaskCardMeta));
         OnPropertyChanged(nameof(TaskCardIsOverdue));
+        OnPropertyChanged(nameof(AutomationName));
         _taskCardIsOverdue = task?.IsOverdue == true;
+        // Числовой id задачи для перехода (web buildTaskDetailPath(task.id)).
+        TaskCardId = task?.Id is { } rawId && long.TryParse(rawId, out var parsedId)
+            ? parsedId
+            : null;
     }
+
+    /// <summary>kind="contact"/"location": канонический JSON в body парсится в карточку
+    /// (web ChatStructuredCards), сырым текстом JSON не показываем.</summary>
+    private void ApplyStructuredCard(HubChatMessage message)
+    {
+        _contactName = null;
+        _contactMeta = null;
+        _contactCardPhone = null;
+        _locationTitle = null;
+        _locationMeta = null;
+        _locationCardUrl = null;
+        switch (message.Kind)
+        {
+            case "contact" when ChatStructuredBody.ParseContact(message.Body) is { } contact:
+                _contactName = contact.Name;
+                var meta = string.Join(" · ", new[] { contact.Phone, contact.Organization }
+                    .Where(s => !string.IsNullOrWhiteSpace(s)));
+                _contactMeta = meta.Length > 0 ? meta : null;
+                _contactCardPhone = string.IsNullOrWhiteSpace(contact.Phone) ? null : contact.Phone;
+                _body = "Контакт: " + contact.Name;
+                break;
+            case "location" when ChatStructuredBody.ParseLocation(message.Body) is { } location:
+                _locationTitle = string.IsNullOrWhiteSpace(location.Title) ? "Геопозиция" : location.Title;
+                _locationMeta = !string.IsNullOrWhiteSpace(location.Address)
+                    ? location.Address
+                    : string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{location.Latitude:F5}, {location.Longitude:F5}");
+                _locationCardUrl = ChatStructuredBody.LocationUrl(location.Latitude, location.Longitude);
+                _body = "Геопозиция";
+                break;
+            default:
+                return;
+        }
+
+        OnPropertyChanged(nameof(BodyText));
+        OnPropertyChanged(nameof(HasContactCard));
+        OnPropertyChanged(nameof(ContactCardIsLink));
+        OnPropertyChanged(nameof(HasLocationCard));
+        OnPropertyChanged(nameof(HasStructuredCard));
+    }
+
+    /// <summary>Структурная карточка занимает место текста — тело в пузыре скрываем.</summary>
+    public bool HasStructuredCard => HasContactCard || HasLocationCard;
+
+    private string? _contactName;
+    private string? _contactMeta;
+    private string? _locationTitle;
+    private string? _locationMeta;
+
+    /// <summary>Карточка контакта: имя + «телефон · организация».</summary>
+    public bool HasContactCard => _contactName is not null;
+    public string? ContactName => _contactName;
+    public string? ContactMeta => _contactMeta;
+
+    /// <summary>Карточка геопозиции: заголовок + адрес/координаты, клик → карта.</summary>
+    public bool HasLocationCard => _locationTitle is not null;
+    public string? LocationTitle => _locationTitle;
+    public string? LocationMeta => _locationMeta;
 
     private string? _taskCardTitle;
     private string? _taskCardMeta;
@@ -2303,7 +3133,25 @@ public sealed class ChatMessageViewModel : ObservableObject
     /// <summary>Просроченная задача — мета подсвечивается danger-тоном.</summary>
     public bool TaskCardIsOverdue => _taskCardIsOverdue;
 
-    private static string FormatTaskCardMeta(HubChatTaskPreview task)
+    /// <summary>Id задачи из task_preview — клик открывает страницу задачи.</summary>
+    public long? TaskCardId { get; private set; }
+
+    /// <summary>Провайдер перехода к задаче — подставляет ChatViewModel
+    /// (навигация на страницу «Задачи», как web buildTaskDetailPath).</summary>
+    public Func<ChatMessageViewModel, Task>? TaskOpenHandler { get; set; }
+
+    private ICommand? _openTaskCardCommand;
+
+    /// <summary>Клик по карточке задачи — переход в её страницу в пределах прав.</summary>
+    public ICommand OpenTaskCardCommand => _openTaskCardCommand ??= new NativeRelayCommand(_ =>
+    {
+        if (TaskCardId is not null && TaskOpenHandler is { } handler)
+        {
+            _ = handler(this);
+        }
+    });
+
+    internal static string FormatTaskCardMeta(HubChatTaskPreview task)
     {
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(task.Id))
@@ -2350,6 +3198,7 @@ public sealed class ChatMessageViewModel : ObservableObject
         }
 
         IsPollClosed = poll?.Closed == true;
+        PollMyOptionIndex = poll?.MyOptionIndex;
         PollSummaryText = poll is null
             ? null
             : $"{poll.TotalVoters} {ChatPlural.Of(poll.TotalVoters, "голос", "голоса", "голосов")}"
@@ -2357,6 +3206,9 @@ public sealed class ChatMessageViewModel : ObservableObject
                 + (poll.Anonymous ? " · анонимный" : string.Empty);
         OnPropertyChanged(nameof(HasPoll));
         OnPropertyChanged(nameof(CanClosePoll));
+        OnPropertyChanged(nameof(CanCancelPollVote));
+        OnPropertyChanged(nameof(CanEdit));
+        OnPropertyChanged(nameof(AutomationName));
     }
 
     /// <summary>Сообщение — опрос с вариантами.</summary>
@@ -2407,15 +3259,77 @@ public sealed class ChatMessageViewModel : ObservableObject
                     attachment,
                     item => AttachmentHandler?.Invoke(this, item) ?? Task.CompletedTask,
                     ImageLoader,
-                    Id));
+                    Id,
+                    item => AudioHandler?.Invoke(this, item) ?? Task.CompletedTask));
         }
 
+        RebuildAlbum();
         OnPropertyChanged(nameof(HasAttachmentItems));
         OnPropertyChanged(nameof(MetaInlineInText));
+        OnPropertyChanged(nameof(AutomationName)); // WEB-86: имя файла входит в UIA-текст
     }
 
     /// <summary>Есть чипы вложений — строка ItemsControl видна в пузыре.</summary>
     public bool HasAttachmentItems => AttachmentItems.Count > 0;
+
+    /// <summary>Все вложения — медиа и их больше одного: рендер альбом-сеткой
+    /// (web imageOnlyGallery), чип-строка скрыта.</summary>
+    public bool HasAlbum { get; private set; }
+
+    /// <summary>Чип-строка видна только для не-альбомных наборов.</summary>
+    public bool HasNonAlbumAttachmentItems => HasAttachmentItems && !HasAlbum;
+
+    /// <summary>Строки альбом-сетки (пусто для не-альбомов).</summary>
+    public IReadOnlyList<ChatAlbumRowViewModel> AlbumRows { get; private set; } = [];
+
+    /// <summary>Ширина альбома в пузыре — как galleryPreviewMaxWidth в вебе.</summary>
+    internal const double AlbumWidth = 300;
+    internal const int AlbumMaxTiles = 10;
+
+    private void RebuildAlbum()
+    {
+        HasAlbum = AttachmentItems.Count > 1 && AttachmentItems.All(item => item.IsAlbumTile);
+        var rows = new List<ChatAlbumRowViewModel>();
+        if (HasAlbum)
+        {
+            // Web chatAlbumLayout.ROWS_BY_COUNT — раскладка по числу плиток.
+            int[] rowCounts = Math.Min(AttachmentItems.Count, AlbumMaxTiles) switch
+            {
+                2 => [2],
+                3 => [1, 2],
+                4 => [1, 3],
+                5 => [2, 3],
+                6 => [3, 3],
+                7 => [1, 3, 3],
+                8 => [2, 3, 3],
+                9 => [3, 3, 3],
+                _ => [1, 3, 3, 3],
+            };
+            var hidden = AttachmentItems.Count - AlbumMaxTiles;
+            var hiddenText = hidden > 0 ? $"+{hidden}" : null;
+            var cursor = 0;
+            const double gap = 2;
+            foreach (var perRow in rowCounts)
+            {
+                var tiles = new List<ChatAlbumTileViewModel>();
+                for (var i = 0; i < perRow; i++)
+                {
+                    cursor++;
+                    tiles.Add(new ChatAlbumTileViewModel(
+                        AttachmentItems[cursor - 1],
+                        cursor == Math.Min(AttachmentItems.Count, AlbumMaxTiles) ? hiddenText : null));
+                }
+
+                var tileWidth = (AlbumWidth - gap * (perRow - 1)) / perRow;
+                rows.Add(new ChatAlbumRowViewModel(tiles, perRow == 1 ? tileWidth * 10 / 16 : tileWidth));
+            }
+        }
+
+        AlbumRows = rows;
+        OnPropertyChanged(nameof(HasAlbum));
+        OnPropertyChanged(nameof(HasNonAlbumAttachmentItems));
+        OnPropertyChanged(nameof(AlbumRows));
+    }
 
     /// <summary>
     /// Загрузчик авторизованных картинок — подставляет ChatViewModel;
@@ -2955,6 +3869,24 @@ internal static class ChatScheduleTime
             ("tomorrow", "Завтра в 9:00", tomorrowMorning),
             ("monday", "В понедельник в 9:00", nextMonday),
         ];
+    }
+
+    /// <summary>
+    /// Локальные «дата+время» → абсолютный момент (WEB-96). DST-двусмысленность
+    /// — более ранняя (летняя) интерпретация, как JS Date в web-клиенте;
+    /// несуществующее время разрыва — офсет до перехода, JS-нормализация
+    /// сдвигает так же, а подсказка показывает исправленное время до отправки.
+    /// </summary>
+    public static DateTimeOffset ResolveLocal(DateTime wall, TimeZoneInfo? zone = null)
+    {
+        var local = zone ?? TimeZoneInfo.Local;
+        if (local.IsAmbiguousTime(wall))
+        {
+            // Большее смещение = более ранний момент — выбор JS Date (pre-transition).
+            return new DateTimeOffset(wall, local.GetAmbiguousTimeOffsets(wall).Max());
+        }
+
+        return new DateTimeOffset(wall, local.GetUtcOffset(wall));
     }
 
     /// <summary>Валидация момента отправки, как validateScheduleDate web ('' — валидно).</summary>
@@ -3716,6 +4648,14 @@ public sealed class ChatStickerPackViewModel : ObservableObject
         }
     }
 
+    /// <summary>Псевдо-пак «Недавние» (web секция recent): наполняется из
+    /// уже загруженных стикеров по сохранённым id, без DTO.</summary>
+    internal ChatStickerPackViewModel(string id, string title)
+    {
+        Id = id;
+        Title = title;
+    }
+
     public string Id { get; }
 
     public string Title { get; }
@@ -3822,4 +4762,349 @@ public sealed class ChatReactionItemViewModel
 
     /// <summary>Подпись счётчика в чипе.</summary>
     public string CountText => Count.ToString(CultureInfo.InvariantCulture);
+}
+
+/// <summary>
+/// Строка варианта ответа в диалоге «Новый опрос» (web ChatPollCreateDialog):
+/// редактируемый текст + кнопка удаления (видна, пока вариантов больше минимума).
+/// </summary>
+public sealed class ChatPollOptionItemViewModel : ObservableObject
+{
+    private string _text = string.Empty;
+    private bool _canRemove;
+    private string _automationName = "Вариант";
+
+    /// <summary>Текст варианта — валидируется непустым при отправке.</summary>
+    public string Text
+    {
+        get => _text;
+        set
+        {
+            if (SetProperty(ref _text, value))
+            {
+                Changed?.Invoke();
+            }
+        }
+    }
+
+    /// <summary>Удаление разрешено — вариантов больше минимума (web options.length > min).</summary>
+    public bool CanRemove
+    {
+        get => _canRemove;
+        set => SetProperty(ref _canRemove, value);
+    }
+
+    /// <summary>Имя для экранного диктора — «Вариант N» (web aria-label поля).</summary>
+    public string AutomationName
+    {
+        get => _automationName;
+        set => SetProperty(ref _automationName, value);
+    }
+
+    /// <summary>Поднят при смене текста — родитель пересчитывает «Создать».</summary>
+    public Action? Changed { get; set; }
+}
+
+/// <summary>
+/// Строка ссылки на вкладке «Ссылки» панели материалов (web PanelLinkRow):
+/// url + дата сообщения; клик — внешнее открытие по явному действию.
+/// </summary>
+public sealed class ChatPanelLinkItemViewModel
+{
+    public ChatPanelLinkItemViewModel(string url, string messageId, DateTimeOffset? createdAt, Func<string, Task>? openHandler)
+    {
+        Url = url;
+        MessageId = messageId;
+        DateText = createdAt is { } at
+            ? at.LocalDateTime.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture)
+            : null;
+        OpenCommand = new NativeRelayCommand(_ =>
+        {
+            if (openHandler is { } handler)
+            {
+                _ = handler(Url);
+            }
+        });
+    }
+
+    public string Url { get; }
+    public string MessageId { get; }
+    public string? DateText { get; }
+    public ICommand OpenCommand { get; }
+}
+
+/// <summary>
+/// Строка задачи на вкладке «Задачи» панели материалов (web PanelTaskRow):
+/// заголовок + мета «№ id · статус · исполнитель · до дата» из task_preview;
+/// клик — переход к сообщению-источнику в ленте (нативный аналог web onOpenTask).
+/// </summary>
+public sealed class ChatPanelTaskItemViewModel
+{
+    public ChatPanelTaskItemViewModel(
+        HubChatMessage message,
+        Func<ChatPanelTaskItemViewModel, Task>? openHandler)
+    {
+        MessageId = message.Id ?? string.Empty;
+        var task = message.TaskPreview;
+        Title = task is null || string.IsNullOrWhiteSpace(task.Title)
+            ? "Задача"
+            : task.Title.Trim();
+        Meta = task is null ? null : ChatMessageViewModel.FormatTaskCardMeta(task);
+        IsOverdue = task?.IsOverdue == true;
+        DateText = message.CreatedAt is { } at
+            ? at.LocalDateTime.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture)
+            : null;
+        OpenCommand = new NativeRelayCommand(_ =>
+        {
+            if (openHandler is { } handler)
+            {
+                _ = handler(this);
+            }
+        });
+    }
+
+    public string MessageId { get; }
+    public string Title { get; }
+    public string? Meta { get; }
+    public bool IsOverdue { get; }
+    public string? DateText { get; }
+    public ICommand OpenCommand { get; }
+}
+
+/// <summary>Строка журнала действий группы (web ChatGroupActivityDialog describeItem, WEB-39).</summary>
+public sealed class ChatGroupActivityItemViewModel
+{
+    private static readonly IReadOnlyDictionary<string, string> ActionTextMap =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["members_added"] = "добавил(а) участников",
+            ["member_removed"] = "исключил(а)",
+            ["role_changed"] = "изменил(а) роль",
+            ["ownership_transferred"] = "передал(а) права владельца",
+            ["owner_left"] = "вышел(а), передав владение",
+            ["profile_updated"] = "изменил(а) профиль группы",
+            ["invite_created"] = "создал(а) ссылку-приглашение",
+            ["invite_revoked"] = "отозвал(а) ссылку-приглашение",
+            ["member_restricted"] = "ограничил(а) отправку сообщений",
+            ["restriction_lifted"] = "снял(а) ограничение отправки",
+            ["history_exported"] = "выгрузил(а) историю группы",
+            ["message_reported"] = "пожаловался(ась) на сообщение участника",
+            ["report_closed"] = "закрыл(а) жалобу",
+            ["join_policy_changed"] = "изменил(а) правило вступления по ссылке",
+            ["join_request_approved"] = "принял(а) заявку на вступление",
+            ["join_request_rejected"] = "отклонил(а) заявку на вступление",
+            ["assign_owner"] = "назначен владелец администратором",
+            ["auto_assign_owner"] = "владелец назначен автоматически",
+            ["remove_member"] = "участник исключён администратором",
+        };
+
+    private static readonly IReadOnlyDictionary<string, string> ProfileFieldText =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["title"] = "название",
+            ["description"] = "описание",
+            ["posting_policy"] = "правила отправки",
+            ["slow_mode_seconds"] = "медленный режим",
+            ["members_send_files"] = "права на файлы",
+        };
+
+    public ChatGroupActivityItemViewModel(HubChatGroupActivityItem item)
+    {
+        ActorName = string.IsNullOrWhiteSpace(item.ActorName) ? "Участник" : item.ActorName;
+        ActionText = Describe(item);
+        CreatedAtText = item.CreatedAt is { } created
+            ? created.LocalDateTime.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture)
+            : string.Empty;
+    }
+
+    public string ActorName { get; }
+    public string ActionText { get; }
+    public string CreatedAtText { get; }
+
+    private static string Describe(HubChatGroupActivityItem item)
+    {
+        var action = item.Action ?? string.Empty;
+        var baseText = ActionTextMap.TryGetValue(action, out var known) ? known : action;
+        var target = string.IsNullOrWhiteSpace(item.TargetName) ? string.Empty : ": " + item.TargetName;
+        if (action == "role_changed")
+        {
+            var role = ReadDetailString(item.Details, "role");
+            return baseText + target + (role == "moderator" ? " (модератор)" : " (участник)");
+        }
+
+        if (action == "profile_updated")
+        {
+            var fields = ReadDetailFields(item.Details);
+            return fields.Count > 0 ? baseText + ": " + string.Join(", ", fields) : baseText;
+        }
+
+        return baseText + target;
+    }
+
+    private static string? ReadDetailString(JsonElement? details, string name)
+    {
+        if (details is { ValueKind: JsonValueKind.Object } element
+            && element.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.String)
+        {
+            return value.GetString();
+        }
+
+        return null;
+    }
+
+    private static List<string> ReadDetailFields(JsonElement? details)
+    {
+        var fields = new List<string>();
+        if (details is { ValueKind: JsonValueKind.Object } element
+            && element.TryGetProperty("fields", out var array)
+            && array.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var field in array.EnumerateArray())
+            {
+                var name = field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    fields.Add(ProfileFieldText.TryGetValue(name, out var text) ? text : name);
+                }
+            }
+        }
+
+        return fields;
+    }
+}
+
+/// <summary>Парсеры structured-тел kind="contact"/"location" — канонический JSON,
+/// сырым текстом не показываем (web chatStructuredContent).</summary>
+internal static class ChatStructuredBody
+{
+    public static (string Name, string? Phone, string? Organization)? ParseContact(string? body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body ?? string.Empty);
+            if (document.RootElement is not { ValueKind: JsonValueKind.Object } root)
+            {
+                return null;
+            }
+
+            var name = root.TryGetProperty("name", out var nameNode) && nameNode.ValueKind == JsonValueKind.String
+                ? nameNode.GetString()?.Trim()
+                : null;
+            if (string.IsNullOrEmpty(name))
+            {
+                return null;
+            }
+
+            return (name, ReadString(root, "phone"), ReadString(root, "organization"));
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static (double Latitude, double Longitude, string? Title, string? Address)? ParseLocation(string? body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body ?? string.Empty);
+            if (document.RootElement is not { ValueKind: JsonValueKind.Object } root
+                || !TryReadNumber(root, "latitude", out var latitude)
+                || !TryReadNumber(root, "longitude", out var longitude)
+                || latitude is < -90 or > 90
+                || longitude is < -180 or > 180)
+            {
+                return null;
+            }
+
+            return (latitude, longitude, ReadString(root, "title"), ReadString(root, "address"));
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Текст превью для сайдбара/цитат (web chatHelpers).</summary>
+    public static string? PreviewText(string? kind, string? body)
+    {
+        return kind switch
+        {
+            "contact" => ParseContact(body) is { } contact ? "Контакт: " + contact.Name : "Контакт",
+            "location" => "Геопозиция",
+            _ => null,
+        };
+    }
+
+    /// <summary>web buildChatLocationOpenUrl — Яндекс.Карты pt=lon,lat.</summary>
+    public static string LocationUrl(double latitude, double longitude)
+    {
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"https://yandex.ru/maps/?pt={longitude},{latitude}&z=16&l=map");
+    }
+
+    private static string? ReadString(JsonElement root, string name)
+    {
+        return root.TryGetProperty(name, out var node) && node.ValueKind == JsonValueKind.String
+            && node.GetString() is { } value && !string.IsNullOrWhiteSpace(value)
+                ? value.Trim()
+                : null;
+    }
+
+    private static bool TryReadNumber(JsonElement root, string name, out double value)
+    {
+        value = default;
+        return root.TryGetProperty(name, out var node) && node.TryGetDouble(out value);
+    }
+}
+
+/// <summary>Строка выбора контакта адресной книги для kind="contact" (web ChatContactPickDialog).</summary>
+public sealed class ChatContactShareItemViewModel : ObservableObject
+{
+    private bool _isSending;
+
+    public ChatContactShareItemViewModel(
+        HubAddressBookItem item,
+        Func<ChatContactShareItemViewModel, Task>? sendHandler)
+    {
+        Name = string.IsNullOrWhiteSpace(item.FullName) ? "Без имени" : item.FullName.Trim();
+        // web pickPrimaryPhone: сначала рабочий, затем личный.
+        Phone = FirstPhone(item.WorkPhones) ?? FirstPhone(item.PersonalPhones);
+        Organization = string.IsNullOrWhiteSpace(item.Department) ? null : item.Department.Trim();
+        Subtitle = string.Join(
+            " · ",
+            new[] { item.Department?.Trim(), item.Position?.Trim(), Phone }
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+        ShareCommand = new NativeRelayCommand(_ =>
+        {
+            if (!IsSending && sendHandler is { } handler)
+            {
+                _ = handler(this);
+            }
+        });
+    }
+
+    public string Name { get; }
+
+    public string? Phone { get; }
+
+    public string? Organization { get; }
+
+    /// <summary>«Подразделение · Должность · Телефон» — второй ряд списка.</summary>
+    public string Subtitle { get; }
+
+    public bool IsSending
+    {
+        get => _isSending;
+        set => SetProperty(ref _isSending, value);
+    }
+
+    public ICommand ShareCommand { get; }
+
+    private static string? FirstPhone(IReadOnlyList<HubAddressBookContactValue>? phones)
+    {
+        return phones?.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p.Value))?.Value?.Trim();
+    }
 }

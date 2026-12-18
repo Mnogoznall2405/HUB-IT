@@ -1,0 +1,162 @@
+{
+ "args": {
+  "mode": "contract",
+  "arm": "pynew",
+  "peers": 50,
+  "bursts": 8,
+  "repeat": 1,
+  "batch": false
+ },
+ "patches": {
+  "fast-python.patch": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+  "lane-python.patch": "aa536fd80e19457facfdde4590b32e1356111d41551399997b40d2be21e0bdcb",
+  "bridge-python.patch": "7486e2514088f0425657a58c47eb2cd150535ff57c0625a3163b85e5e9f01035",
+  "badge-python.patch": "7c20b006c289e9246a970a3522113aa31673d2988da4462d74ab5377f0522ee6",
+  "badge-writer-python.patch": "0895fa3ee525940db21158d43c0a4a6ff94e135317efb3b3423272a9d028c5a7"
+ },
+ "binary": null,
+ "harness": "e2dd7a08e22955928baee7a813b5364a097b714b3ab7a290b7f5c398f6915088",
+ "source": "fd4afa9026eec5791ece4f3203e5b0a718f646f165ca19c145c138b7c1eedac6",
+ "cases": {
+  "0": {
+   "ok": true,
+   "routes": {
+    "reply_cursor_hydration": {
+     "pass": true,
+     "evidence": {
+      "replay_and_hydrate": true
+     }
+    },
+    "anonymous_and_nonmember": {
+     "pass": true,
+     "evidence": {
+      "foreign_write_commits": 0
+     }
+    },
+    "invalid_enum_no_commit": {
+     "pass": true,
+     "evidence": {
+      "http": 422,
+      "commits": 0
+     }
+    },
+    "sidebar_and_bootstrap": {
+     "pass": true,
+     "evidence": {
+      "member_visible": true,
+      "outsider_hidden": true
+     }
+    },
+    "reaction_toggle": {
+     "pass": true,
+     "evidence": {
+      "toggle": true
+     }
+    },
+    "search_existing_message": {
+     "pass": true,
+     "evidence": {
+      "found": true
+     }
+    },
+    "mark_read": {
+     "pass": true,
+     "evidence": {
+      "response_keys": [
+       "conversation_id",
+       "message_id",
+       "read_at"
+      ]
+     }
+    },
+    "create_group_and_peer_open": {
+     "pass": true,
+     "evidence": {
+      "members": 2
+     }
+    },
+    "upload_and_resume": {
+     "pass": true,
+     "evidence": {
+      "repeated_chunk": true
+     }
+    },
+    "folder_create_and_assign": {
+     "pass": true,
+     "evidence": {
+      "owned_link": true
+     }
+    },
+    "forward_between_rooms": {
+     "pass": true,
+     "evidence": {
+      "origin_preserved": true
+     }
+    },
+    "schedule_and_list": {
+     "pass": true,
+     "evidence": {
+      "visible_pending": true
+     }
+    },
+    "calls_without_provider": {
+     "pass": true,
+     "evidence": {
+      "disabled_code": "calls_not_configured"
+     }
+    },
+    "assistant_capability_catalog": {
+     "pass": true,
+     "evidence": {
+      "catalog_rows": 26
+     }
+    },
+    "task_picker": {
+     "pass": true,
+     "evidence": {
+      "empty_tasks": true
+     }
+    },
+    "push_client_configuration": {
+     "pass": true,
+     "evidence": {
+      "provider_disabled": true
+     }
+    },
+    "sticker_catalog": {
+     "pass": true,
+     "evidence": {
+      "empty_library": true
+     }
+    },
+    "edit_delete": {
+     "pass": true,
+     "evidence": {
+      "edit_then_delete": true
+     }
+    },
+    "private_folder_detail": {
+     "pass": true,
+     "evidence": {
+      "owner_exact_payload": true,
+      "other": 404
+     }
+    },
+    "unread_counts_from_committed_state": {
+     "pass": true,
+     "evidence": {
+      "messages_unread_total": 11,
+      "conversations_unread": 2,
+      "mentions_unread_total": 2
+     }
+    }
+   },
+   "media": {
+    "ok": true,
+    "bytes": 69632,
+    "sha256": "58b06460ddcf54b1235d12fdb6801d61f30dd49c6178359225e630ff7df88b95"
+   }
+  }
+ },
+ "cluster_stopped": true
+}

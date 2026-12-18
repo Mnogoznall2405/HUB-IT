@@ -151,6 +151,38 @@ public sealed class DesktopSettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void PersistsChatSidebarWidthAndMode()
+    {
+        var store = CreateStore();
+
+        store.Update(settings => settings with
+        {
+            ChatSidebarWidth = 380,
+            ChatSidebarMode = "compact",
+        });
+
+        var loaded = store.Load();
+        Assert.Equal(380, loaded.ChatSidebarWidth);
+        Assert.Equal("compact", loaded.ChatSidebarMode);
+    }
+
+    [Theory]
+    [InlineData("rail", 380)]
+    [InlineData("compact", 100)]
+    [InlineData("compact", 600)]
+    public void RejectsInvalidChatSidebarPrefs(string mode, double width)
+    {
+        var store = CreateStore();
+        var settings = DesktopSettings.Default with
+        {
+            ChatSidebarMode = mode,
+            ChatSidebarWidth = width,
+        };
+
+        Assert.Throws<ArgumentException>(() => store.Save(settings));
+    }
+
+    [Fact]
     public void RejectsConflictingQuietModeState()
     {
         var store = CreateStore();

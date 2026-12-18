@@ -25,6 +25,7 @@ public sealed class ScanPatternTests : IDisposable
         var engine = ScanPatternEngine.Load(path, _log);
 
         Assert.True(engine.Patterns.Count >= 15, $"expected >=15 patterns, got {engine.Patterns.Count}");
+        Assert.True(engine.Complete);
         Assert.Contains(engine.Patterns, pattern => pattern.Id == "password_strict");
         Assert.Contains(engine.Patterns, pattern => pattern.Id == "dsp_official_use");
         Assert.Contains(engine.Patterns, pattern => pattern.Id == "dsp_with_exclusion");
@@ -96,6 +97,25 @@ public sealed class ScanPatternTests : IDisposable
         var matches = engine.Scan("password: Secret123! Для служебного пользования", only);
 
         Assert.All(matches, item => Assert.Equal("dsp_official_use", TextOf(item, "pattern")));
+    }
+
+    [Fact]
+    public void BadPatternRowMakesEngineIncompleteWithoutDiscardingValidRows()
+    {
+        var path = Path.Combine(_root, "patterns-invalid.yaml");
+        File.WriteAllText(path, """
+            patterns:
+              - id: valid
+                type: regex
+                pattern: 'secret'
+              - id: invalid
+                type: regex
+                pattern: '['
+            """);
+        var engine = ScanPatternEngine.Load(path, _log);
+
+        Assert.False(engine.Complete);
+        Assert.Single(engine.Patterns);
     }
 
     private static string TextOf(Dictionary<string, object?> item, string key)

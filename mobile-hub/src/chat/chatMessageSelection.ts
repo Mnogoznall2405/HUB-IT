@@ -9,6 +9,7 @@ export function canDeleteChatMessage(
   message?: ChatMessage | null,
   options: {
     conversationKind?: ChatConversationKind | string | null;
+    viewerMemberRole?: string | null;
     currentUserId?: number;
   } = {},
 ): boolean {
@@ -18,8 +19,7 @@ export function canDeleteChatMessage(
     message.is_own
     ?? (options.currentUserId != null && message.sender_user_id === options.currentUserId),
   );
-  if (isOwn) return true;
-  return String(options.conversationKind || '').trim() === 'group';
+  return String(options.conversationKind || '').trim() === 'group' ? options.viewerMemberRole === 'owner' : isOwn;
 }
 
 export function toggleSelectedMessageId(ids: string[], messageId: string): string[] {
@@ -64,6 +64,7 @@ export function canDeleteSelectedMessages(
   messages: ChatMessage[],
   options: {
     conversationKind?: ChatConversationKind | string | null;
+    viewerMemberRole?: string | null;
     currentUserId?: number;
   } = {},
 ): boolean {

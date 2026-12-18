@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from fastapi import WebSocket
 
+from backend.chat.chat_formatting import _parse_dt
 from backend.chat.utils import normalize_text as _normalize_text
 from backend.chat.postgres_realtime import (
     ChatRealtimePostgresBus,
@@ -678,10 +679,10 @@ class ChatRealtimeManager:
         self._durable_duplicates_suppressed = 0
         self._loop_lag_monitor = EventLoopLagMonitor()
         self._durable_duplicates_by_type: dict[str, int] = {}
-        self._queue_wait_ms_samples: list[float] = []
-        self._socket_send_ms_samples: list[float] = []
-        self._payload_bytes_samples: list[float] = []
-        self._outbound_queue_samples: list[float] = []
+        self._queue_wait_ms_samples: deque[float] = deque(maxlen=_SENDER_METRIC_SAMPLES)
+        self._socket_send_ms_samples: deque[float] = deque(maxlen=_SENDER_METRIC_SAMPLES)
+        self._payload_bytes_samples: deque[float] = deque(maxlen=_SENDER_METRIC_SAMPLES)
+        self._outbound_queue_samples: deque[float] = deque(maxlen=_SENDER_METRIC_SAMPLES)
 
     def _record_sender_sample(
         self,
@@ -691,20 +692,15 @@ class ChatRealtimeManager:
         payload_bytes: int | None = None,
         outbound_queue_size: int | None = None,
     ) -> None:
-        def _push(bucket: list[float], value: float) -> None:
-            bucket.append(float(value))
-            if len(bucket) > _SENDER_METRIC_SAMPLES:
-                del bucket[: len(bucket) - _SENDER_METRIC_SAMPLES]
-
         with self._lock:
             if queue_wait_ms is not None:
-                _push(self._queue_wait_ms_samples, queue_wait_ms)
+                self._queue_wait_ms_samples.append(float(queue_wait_ms))
             if socket_send_ms is not None:
-                _push(self._socket_send_ms_samples, socket_send_ms)
+                self._socket_send_ms_samples.append(float(socket_send_ms))
             if payload_bytes is not None:
-                _push(self._payload_bytes_samples, float(payload_bytes))
+                self._payload_bytes_samples.append(float(payload_bytes))
             if outbound_queue_size is not None:
-                _push(self._outbound_queue_samples, float(outbound_queue_size))
+                self._outbound_queue_samples.append(float(outbound_queue_size))
 
     @staticmethod
     def _pct(samples: list[float], p: float) -> float:
@@ -1233,6 +1229,13 @@ class ChatRealtimeManager:
         with self._lock:
             return {int(user_id) for user_id in self._user_connection_ids.keys()}
 
+    def live_delivery_targets(self, user_ids: list[int]) -> list[int]:
+        """Only local transport has a complete view of connected recipients."""
+        if self._realtime_transport != "local":
+            return user_ids
+        with self._lock:
+            return [uid for uid in user_ids if uid in self._user_connection_ids]
+
     def conversation_room_user_ids(self, *, conversation_id: str) -> set[int]:
         normalized_conversation_id = str(conversation_id or "").strip()
         if not normalized_conversation_id:
@@ -1246,11 +1249,11 @@ class ChatRealtimeManager:
             }
 
     def conversation_room_only_user_ids(self, *, conversation_id: str) -> set[int]:
-        """Users whose every local connection is subscribed to the conversation room.
-
-        Only these users are fully served by the room broadcast; a user who also has a
-        connection outside the room (second tab/device) still needs the inbox event.
-        """
+        """Skip inbox only when we can account for every connection of a user."""
+        # Another node may have the same user's inbox open. Local room echoes
+        # are already suppressed by the per-connection durable event key.
+        if self._realtime_transport != "local":
+            return set()
         normalized_conversation_id = str(conversation_id or "").strip()
         if not normalized_conversation_id:
             return set()
@@ -1479,6 +1482,7 @@ class ChatRealtimeManager:
         conversation_id: Optional[str] = None,
         request_id: Optional[str] = None,
         distribute: bool = True,
+        wait_for_relay: bool = False,
     ) -> None:
         await self.publish_inbox_events(
             user_ids=[int(user_id)],
@@ -1487,6 +1491,7 @@ class ChatRealtimeManager:
             conversation_id=conversation_id,
             request_id=request_id,
             distribute=distribute,
+            wait_for_relay=wait_for_relay,
         )
 
     async def publish_inbox_events(
@@ -1498,6 +1503,7 @@ class ChatRealtimeManager:
         conversation_id: Optional[str] = None,
         request_id: Optional[str] = None,
         distribute: bool = True,
+        wait_for_relay: bool = False,
     ) -> int:
         """One local fan-out + one Redis publish for many inbox subscribers."""
         target_user_ids = [int(item) for item in list(user_ids or []) if int(item) > 0]
@@ -1511,6 +1517,7 @@ class ChatRealtimeManager:
             conversation_id=conversation_id,
             request_id=request_id,
             distribute=distribute,
+            wait_for_relay=wait_for_relay,
         )
         return len(set(target_user_ids))
 
@@ -1542,6 +1549,7 @@ class ChatRealtimeManager:
         conversation_id: Optional[str] = None,
         request_id: Optional[str] = None,
         distribute: bool = True,
+        exclude_connection_id: Optional[str] = None,
     ) -> int:
         """Fan out once to every Chat socket owned by the target users."""
         target_user_ids = [int(item) for item in list(user_ids or []) if int(item) > 0]
@@ -1555,6 +1563,7 @@ class ChatRealtimeManager:
             conversation_id=conversation_id,
             request_id=request_id,
             distribute=distribute,
+            exclude_connection_id=exclude_connection_id,
         )
         return len(set(target_user_ids))
 
@@ -1567,6 +1576,7 @@ class ChatRealtimeManager:
         payload: Optional[dict] = None,
         request_id: Optional[str] = None,
         distribute: bool = True,
+        wait_for_relay: bool = False,
     ) -> None:
         await self._publish_targeted_event(
             distribution="conversation",
@@ -1576,6 +1586,7 @@ class ChatRealtimeManager:
             conversation_id=conversation_id,
             request_id=request_id,
             distribute=distribute,
+            wait_for_relay=wait_for_relay,
         )
 
     async def publish_conversation_room_event(
@@ -1755,6 +1766,15 @@ class ChatRealtimeManager:
             )
             return
         if distribution == "presence_watch":
+            if watched_user_id > 0 and event_type == "chat.presence.updated":
+                from backend.chat.service import chat_service
+
+                presence = payload.get("presence")
+                if isinstance(presence, dict) and presence.get("is_online") is False:
+                    stamp = _parse_dt(presence.get("last_seen_at"))
+                    if stamp is not None:
+                        self.note_user_activity(watched_user_id, at=stamp)
+                chat_service.invalidate_presence_cache(user_id=watched_user_id)
             with self._lock:
                 target_connections = [
                     connection
@@ -1791,6 +1811,18 @@ class ChatRealtimeManager:
             for item in list(event.get("target_user_ids") or [])
             if int(item) > 0
         }
+        # Drop local sidebar snapshots before a client can react to the frame.
+        if distribution == "inbox" and conversation_id and normalized_user_ids and (
+            event_type == "chat.conversation.removed"
+            or (event_type == "chat.conversation.updated" and _normalize_text(payload.get("reason")) in {
+                "settings", "member_added", "member_removed", "member_left", "member_role_updated",
+                "member_restricted", "member_restriction_lifted", "ownership_transferred",
+                "profile_updated", "pinned_message",
+            })
+        ):
+            from backend.chat.service import chat_service
+
+            chat_service._cache.invalidate_relayed_sidebar(conversation_id, normalized_user_ids)
         target_connections: list[ChatRealtimeConnection] = []
         with self._lock:
             for user_id in normalized_user_ids:
@@ -1821,6 +1853,8 @@ class ChatRealtimeManager:
         request_id: Optional[str] = None,
         watched_user_id: int = 0,
         distribute: bool = True,
+        wait_for_relay: bool = False,
+        exclude_connection_id: Optional[str] = None,
     ) -> None:
         envelope = self.build_envelope(
             event_type=event_type,
@@ -1847,6 +1881,10 @@ class ChatRealtimeManager:
                 normalized_user_ids = {int(item) for item in list(target_user_ids or []) if int(item) > 0}
                 for user_id in normalized_user_ids:
                     for connection_id in list(self._user_connection_ids.get(int(user_id), set())):
+                        # The command socket lives on this node only. Remote tabs
+                        # receive the ordinary user event without a protocol change.
+                        if connection_id == exclude_connection_id:
+                            continue
                         connection = self._connections.get(connection_id)
                         if connection is None:
                             continue
@@ -1861,20 +1899,27 @@ class ChatRealtimeManager:
             durable=durable,
             volatile_key=volatile_key,
         )
-        if distribute and self._distribution_publish_enabled():
-            self._schedule_transport_publish(
-                {
-                    "origin_node_id": self.node_id,
-                    "distribution": distribution,
-                    "target_user_ids": [int(item) for item in list(target_user_ids or []) if int(item) > 0],
-                    "watched_user_id": int(watched_user_id or 0),
-                    "event_type": str(event_type or "").strip(),
-                    "payload": payload or {},
-                    "conversation_id": _normalize_text(conversation_id) or None,
-                    "request_id": request_id,
-                },
-                durable=durable,
-            )
+        if not distribute or self._realtime_transport == "local":
+            return
+        if not self._distribution_publish_enabled():
+            if wait_for_relay:
+                raise RuntimeError("Chat inbox relay is unavailable")
+            return
+        frame = {
+            "origin_node_id": self.node_id,
+            "distribution": distribution,
+            "target_user_ids": [int(item) for item in list(target_user_ids or []) if int(item) > 0],
+            "watched_user_id": int(watched_user_id or 0),
+            "event_type": str(event_type or "").strip(),
+            "payload": payload or {},
+            "conversation_id": _normalize_text(conversation_id) or None,
+            "request_id": request_id,
+        }
+        if wait_for_relay:
+            # Local snapshots can coalesce. A volatile relay enqueue may silently drop them.
+            await self._publish_transport_with_retry(frame, durable=True)
+        else:
+            self._schedule_transport_publish(frame, durable=durable)
 
     def _distribution_publish_enabled(self) -> bool:
         if self._realtime_transport == "local":
@@ -1932,8 +1977,8 @@ class ChatRealtimeManager:
                     published = await self._transport_bus.publish(payload, durable=durable)
                 else:
                     published = await self._transport_bus.publish(payload)
-                if self._realtime_transport == "postgres" and not published:
-                    raise RuntimeError("PostgreSQL realtime relay did not acknowledge event")
+                if not published:
+                    raise RuntimeError("Chat realtime relay did not acknowledge event")
                 return
             except asyncio.CancelledError:
                 raise
@@ -2023,12 +2068,20 @@ class ChatRealtimeManager:
     ) -> None:
         if not target_connections:
             return
-        # Serialize once for the whole fan-out; writers send prebuilt text.
+        # The logical event is shared; only the history of seen keys is per socket.
+        durable_key = None
         try:
             encoded_payload = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"), default=str)
+            if durable and len(target_connections) > 1:
+                durable_key = self._durable_event_key(envelope)
         except Exception:
             encoded_payload = None
         event_type = _normalize_text((envelope or {}).get("type"))
+        # Share only immutable durable frames. The timestamp marks the start
+        # of this fan-out; coalesced markers and dedupe history stay per socket.
+        shared_frame = None
+        if durable and encoded_payload is not None and len(target_connections) > 1:
+            shared_frame = (encoded_payload, None, time.perf_counter(), len(encoded_payload))
         failed_connection_ids: list[str] = []
         for connection in target_connections:
             per_conn_key = volatile_key
@@ -2040,6 +2093,8 @@ class ChatRealtimeManager:
                 encoded_payload=encoded_payload,
                 durable=durable,
                 volatile_key=per_conn_key,
+                durable_key=durable_key,
+                shared_frame=shared_frame,
             )
             if ok is True:
                 continue
@@ -2060,6 +2115,8 @@ class ChatRealtimeManager:
         encoded_payload: Optional[str],
         durable: bool,
         volatile_key: Optional[str] = None,
+        durable_key: Optional[str] = None,
+        shared_frame: tuple[str, None, float, int] | None = None,
     ) -> bool:
         """Non-blocking enqueue into a per-connection outbound queue (no await / no send).
 
@@ -2068,10 +2125,14 @@ class ChatRealtimeManager:
         replaced while a marker sits in the queue — last state wins.
         """
         try:
-            body: str | dict = encoded_payload if encoded_payload is not None else dict(envelope)
-            payload_bytes = len(body) if isinstance(body, str) else len(json.dumps(body, default=str))
-            enqueued_at = time.perf_counter()
-            durable_key = self._durable_event_key(envelope) if durable else None
+            if shared_frame is not None:
+                body, _, enqueued_at, payload_bytes = shared_frame
+            else:
+                body: str | dict = encoded_payload if encoded_payload is not None else dict(envelope)
+                payload_bytes = len(body) if isinstance(body, str) else len(json.dumps(body, default=str))
+                enqueued_at = time.perf_counter()
+            if durable and durable_key is None:
+                durable_key = self._durable_event_key(envelope)
             if durable_key and durable_key in connection.recent_durable_event_keys:
                 connection.recent_durable_event_keys.move_to_end(durable_key)
                 connection.durable_duplicates_suppressed += 1
@@ -2107,7 +2168,7 @@ class ChatRealtimeManager:
                 with self._lock:
                     self._queue_full_count += 1
                 return False
-            connection.outbound_queue.put_nowait((body, None, enqueued_at, payload_bytes))
+            connection.outbound_queue.put_nowait(shared_frame or (body, None, enqueued_at, payload_bytes))
             if durable_key:
                 connection.recent_durable_event_keys[durable_key] = None
                 while len(connection.recent_durable_event_keys) > _CHAT_WS_DURABLE_DEDUPE_SIZE:

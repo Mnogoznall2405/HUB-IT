@@ -282,6 +282,7 @@ export default function useReadReceipts({
       effectiveLastReadMessageIdRef.current,
       lastSentMessageIdRef.current,
     );
+    if (latestReadId === normalizedMessageId) return false;
     const nextLatest = resolveLatestMessageIdFromState(orderState, latestReadId, normalizedMessageId);
     return nextLatest === normalizedMessageId;
   }, []);

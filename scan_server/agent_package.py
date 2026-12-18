@@ -2,17 +2,35 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
-import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote, urlsplit
 
-from agent_version import AGENT_VERSION
+if sys.platform == "win32":
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
 
-logger = logging.getLogger("scan-server")
+    class _FileBasicInfo(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_longlong) for name in ("creation", "access", "write", "change")] + [
+            ("attributes", wintypes.DWORD)
+        ]
 
-_SHA_CACHE: dict[str, tuple[float, int, str]] = {}
+    _get_info = ctypes.WinDLL("kernel32", winmode=0x800).GetFileInformationByHandleEx
+    _get_info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    _get_info.restype = wintypes.BOOL
+
+
+_MAINTENANCE_ONLY_ERROR = "Maintenance-only MSI cannot be used for self_update"
 
 
 @dataclass(frozen=True)
@@ -35,15 +53,151 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _cached_sha256(path: Path) -> str:
-    key = str(path.resolve())
-    stat = path.stat()
-    cached = _SHA_CACHE.get(key)
-    if cached and cached[0] == stat.st_mtime and cached[1] == stat.st_size:
-        return cached[2]
-    value = _sha256_file(path)
-    _SHA_CACHE[key] = (stat.st_mtime, stat.st_size, value)
-    return value
+def _read_msi_product_version(path: Path) -> str:
+    """Read ProductVersion from an MSI database without executing it."""
+    resolved = path.resolve()
+    if sys.platform.startswith("win"):
+        handle_type = wintypes.UINT
+        try:
+            msi = ctypes.WinDLL("msi", winmode=0x800)
+        except (OSError, AttributeError) as exc:
+            raise ValueError("Unable to load the Windows MSI read-only database API") from exc
+
+        msi.MsiOpenDatabaseW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(handle_type)]
+        msi.MsiOpenDatabaseW.restype = wintypes.UINT
+        msi.MsiDatabaseOpenViewW.argtypes = [handle_type, wintypes.LPCWSTR, ctypes.POINTER(handle_type)]
+        msi.MsiDatabaseOpenViewW.restype = wintypes.UINT
+        msi.MsiViewExecute.argtypes = [handle_type, handle_type]
+        msi.MsiViewExecute.restype = wintypes.UINT
+        msi.MsiViewFetch.argtypes = [handle_type, ctypes.POINTER(handle_type)]
+        msi.MsiViewFetch.restype = wintypes.UINT
+        msi.MsiRecordGetStringW.argtypes = [handle_type, wintypes.UINT, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        msi.MsiRecordGetStringW.restype = wintypes.UINT
+        msi.MsiCloseHandle.argtypes = [handle_type]
+        msi.MsiCloseHandle.restype = wintypes.UINT
+
+        def close_handle(handle: wintypes.UINT) -> None:
+            if handle.value:
+                msi.MsiCloseHandle(handle)
+
+        with ExitStack() as stack:
+            database = handle_type(0)
+            status = msi.MsiOpenDatabaseW(str(resolved), None, ctypes.byref(database))
+            if status != 0 or not database.value:
+                raise ValueError(f"Invalid or unreadable MSI database (MsiOpenDatabaseW error {status})")
+            stack.callback(close_handle, database)
+
+            view = handle_type(0)
+            query = (
+                "SELECT `Value` FROM `Property` WHERE `Property`='ProductVersion' "
+                "OR `Property`='HUB_MAINTENANCE_ONLY'"
+            )
+            status = msi.MsiDatabaseOpenViewW(database, query, ctypes.byref(view))
+            if status != 0 or not view.value:
+                raise ValueError(f"MSI ProductVersion query could not be opened (error {status})")
+            stack.callback(close_handle, view)
+
+            status = msi.MsiViewExecute(view, handle_type(0))
+            if status != 0:
+                raise ValueError(f"MSI ProductVersion query could not execute (error {status})")
+
+            row = handle_type(0)
+            status = msi.MsiViewFetch(view, ctypes.byref(row))
+            if status != 0 or not row.value:
+                raise ValueError("MSI ProductVersion property is missing")
+            stack.callback(close_handle, row)
+
+            buffer = ctypes.create_unicode_buffer(64)
+            length = wintypes.DWORD(64)
+            status = msi.MsiRecordGetStringW(row, 1, buffer, ctypes.byref(length))
+            if status != 0:
+                raise ValueError(f"MSI ProductVersion value is missing or too long (error {status})")
+            value = buffer.value.strip()
+            if not value:
+                raise ValueError("MSI ProductVersion property is empty")
+
+            # Property is the primary key, so two rows mean the marker is present in either order.
+            second_row = handle_type(0)
+            status = msi.MsiViewFetch(view, ctypes.byref(second_row))
+            if status == 0:
+                stack.callback(close_handle, second_row)
+                raise ValueError(_MAINTENANCE_ONLY_ERROR)
+            if status != 259:  # ERROR_NO_MORE_ITEMS
+                raise ValueError(f"MSI maintenance property check failed (error {status})")
+            return value
+
+    msiinfo = shutil.which("msiinfo")
+    if not msiinfo:
+        raise ValueError("Reading MSI ProductVersion off Windows requires msitools (msiinfo)")
+    try:
+        result = subprocess.run(
+            [msiinfo, "export", str(resolved), "Property"],
+            check=True,
+            capture_output=True,
+            timeout=15,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"Unable to read MSI ProductVersion with msitools: {type(exc).__name__}") from exc
+
+    rows = []
+    for line in result.stdout.splitlines():
+        columns = line.split("\t")
+        if columns[0] == "HUB_MAINTENANCE_ONLY":
+            raise ValueError(_MAINTENANCE_ONLY_ERROR)
+        if len(columns) >= 2 and columns[0] == "ProductVersion":
+            rows.append(columns[1].strip())
+    if len(rows) != 1 or not rows[0]:
+        raise ValueError("MSI ProductVersion property is missing or not unique")
+    return rows[0]
+
+
+def _version(text: str) -> str:
+    if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,4})", text) or any(
+        number > high for number, high in zip(map(int, text.split(".")), (255, 255, 65535))
+    ):
+        raise ValueError("Invalid MSI ProductVersion / SCAN_AGENT_PACKAGE_VERSION (expected major.minor.build)")
+    return text
+
+
+def _stamp(path: Path) -> Optional[tuple[int, ...]]:
+    if sys.platform == "win32":
+        with path.open("rb") as src:
+            stat = os.fstat(src.fileno())
+            basic = _FileBasicInfo()
+            if not _get_info(
+                msvcrt.get_osfhandle(src.fileno()),
+                0,
+                ctypes.byref(basic),
+                ctypes.sizeof(basic),
+            ) or not basic.change:
+                return None
+            change = basic.change
+    else:
+        stat = path.stat()
+        change = stat.st_ctime_ns
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, change)
+
+
+def _local_identity(path: Path, stamp: tuple[int, ...]) -> tuple[str, str]:
+    version = _version(_read_msi_product_version(path))
+    sha = _sha256_file(path)
+    if _stamp(path) != stamp:
+        raise ValueError("MSI changed while reading its release metadata; retry")
+    return version, sha
+
+
+_cached_local_identity = functools.lru_cache(maxsize=8)(_local_identity)
+
+
+def _uncached_local_identity(path: Path) -> tuple[str, str]:
+    first_sha = _sha256_file(path)
+    version = _version(_read_msi_product_version(path))
+    second_sha = _sha256_file(path)
+    if first_sha != second_sha:
+        raise ValueError("MSI changed while reading its release metadata; retry")
+    return version, second_sha
 
 
 def resolve_agent_package(
@@ -51,55 +205,77 @@ def resolve_agent_package(
     package_path: str = "",
     package_url: str = "",
     package_sha256: str = "",
+    package_version: str = "",
 ) -> AgentPackageInfo:
     """
     Build server-controlled self_update payload fields.
 
-    Priority:
-    1. Local MSI path (SCAN_AGENT_PACKAGE_PATH) — preferred; can serve via /agent-package
-    2. External URL (SCAN_AGENT_PACKAGE_URL) — UNC or https; requires SHA256
+    A local MSI is authoritative for both SHA-256 and ProductVersion. URL-only
+    mode never dereferences the URL and requires explicit trusted SHA-256 and
+    version pins. Opaque external URLs cannot be checked for the MSI marker;
+    only recognizable maintenance filenames can be rejected without the file.
     """
     path_text = str(package_path or "").strip()
     url_text = str(package_url or "").strip()
     sha_text = str(package_sha256 or "").strip().lower()
-    expected = str(AGENT_VERSION or "").strip() or "unknown"
+    version_text = str(package_version or "").strip()
+    if sha_text and not re.fullmatch(r"[0-9a-f]{64}", sha_text):
+        raise ValueError("SCAN_AGENT_PACKAGE_SHA256 must be exactly 64 lowercase hexadecimal characters")
+    if version_text:
+        version_text = _version(version_text)
+    if url_text and re.fullmatch(
+        r"HUB-IT-Agent-(?:Migration|Upgrade)-[0-9]+\.[0-9]+\.[0-9]+-win64\.msi",
+        Path(unquote(urlsplit(url_text).path).replace(chr(92), "/")).name,
+        re.IGNORECASE,
+    ):
+        raise ValueError(_MAINTENANCE_ONLY_ERROR)
 
     local_path: Optional[Path] = None
     if path_text:
-        candidate = Path(path_text)
-        if candidate.is_file():
-            local_path = candidate
-        else:
-            raise FileNotFoundError(f"Agent package file not found: {candidate}")
+        try:
+            candidate = Path(path_text)
+            if not candidate.is_file():
+                raise FileNotFoundError("Agent package file not found or is not a regular file")
+            local_path = candidate.resolve()
+            stamp = _stamp(local_path)
+            if stamp is None:
+                actual_version, actual_sha = _uncached_local_identity(local_path)
+            else:
+                actual_version, actual_sha = _cached_local_identity(local_path, stamp)
+        except FileNotFoundError as exc:
+            raise FileNotFoundError("Agent package file not found or is not a regular file") from exc
+        except OSError as exc:
+            raise ValueError("Unable to read configured local MSI") from exc
 
-    if local_path is not None:
-        sha = sha_text or _cached_sha256(local_path)
-        msi_url = url_text or "agent-package"
+        if sha_text and sha_text != actual_sha:
+            raise ValueError("SCAN_AGENT_PACKAGE_SHA256 does not match the configured local MSI")
+        if version_text and version_text != actual_version:
+            raise ValueError("SCAN_AGENT_PACKAGE_VERSION does not match the configured local MSI ProductVersion")
         return AgentPackageInfo(
-            msi_url=msi_url,
-            msi_sha256=sha,
-            expected_version=expected,
+            msi_url=url_text or "agent-package",
+            msi_sha256=actual_sha,
+            expected_version=actual_version,
             filename=local_path.name,
             local_path=local_path,
         )
 
     if url_text:
-        if not sha_text or len(sha_text) != 64:
-            raise ValueError(
-                "SCAN_AGENT_PACKAGE_SHA256 (64 hex chars) is required when using SCAN_AGENT_PACKAGE_URL without a local file"
-            )
-        filename = Path(url_text.replace("\\", "/").rstrip("/")).name or f"IT-Invent-Agent-{expected}-win64.msi"
+        if not sha_text:
+            raise ValueError("SCAN_AGENT_PACKAGE_SHA256 is required when using SCAN_AGENT_PACKAGE_URL without a local file")
+        if not version_text:
+            raise ValueError("SCAN_AGENT_PACKAGE_VERSION is required when using SCAN_AGENT_PACKAGE_URL without a local file")
+        filename = Path(url_text.replace("\\", "/").rstrip("/")).name or f"IT-Invent-Agent-{version_text}-win64.msi"
         return AgentPackageInfo(
             msi_url=url_text,
             msi_sha256=sha_text,
-            expected_version=expected,
+            expected_version=version_text,
             filename=filename,
             local_path=None,
         )
 
     raise FileNotFoundError(
         "Agent package is not configured. Set SCAN_AGENT_PACKAGE_PATH to an MSI file "
-        "(recommended) or SCAN_AGENT_PACKAGE_URL + SCAN_AGENT_PACKAGE_SHA256."
+        "(recommended) or SCAN_AGENT_PACKAGE_URL with SCAN_AGENT_PACKAGE_SHA256 and SCAN_AGENT_PACKAGE_VERSION."
     )
 
 

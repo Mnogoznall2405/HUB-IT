@@ -3,14 +3,31 @@ import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import { useId } from 'react';
 import useMobileInstallerFeed from '../../hooks/useMobileInstallerFeed';
+import { getPwaInstallState } from '../../lib/pwaInstall';
 import { formatMobileInstallerSize } from '../../lib/mobileInstallerFeed';
 import '../desktop/DesktopInstallerDownload.css';
 import './MobileInstallerDownload.css';
 
 export default function MobileInstallerDownload({ variant = 'default' }) {
   const metadataId = useId();
-  const state = useMobileInstallerFeed();
+  const { ios, installed } = getPwaInstallState();
+  const state = useMobileInstallerFeed({ enabled: !ios });
   const rootClassName = `desktop-installer-download desktop-installer-download--${variant} mobile-installer-download`;
+
+  if (ios) {
+    if (installed) return null;
+    return (
+      <div className={rootClassName}>
+        <span className="desktop-installer-download__icon" aria-hidden="true">
+          <InfoOutlinedIcon fontSize="small" />
+        </span>
+        <span className="desktop-installer-download__copy">
+          <span className="desktop-installer-download__title">HUB-IT на экране «Домой»</span>
+          <span className="desktop-installer-download__meta">В Safari нажмите «Поделиться», затем «На экран Домой».</span>
+        </span>
+      </div>
+    );
+  }
 
   if (state.status === 'ready') {
     const sizeLabel = formatMobileInstallerSize(state.feed.sizeBytes);

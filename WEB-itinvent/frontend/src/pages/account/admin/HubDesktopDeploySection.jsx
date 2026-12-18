@@ -47,6 +47,7 @@ const FILTERS = [
   { id: 'current', label: 'Актуальные', color: 'success' },
   { id: 'outdated', label: 'Устаревшие', color: 'warning' },
   { id: 'not_installed', label: 'Не установлен' },
+  { id: 'unverified', label: 'Не подтверждено', color: 'warning' },
   { id: 'unknown', label: 'Нет данных' },
   { id: 'installing', label: 'Установка идёт', color: 'info' },
   { id: 'failed', label: 'Ошибка', color: 'error' },
@@ -74,6 +75,8 @@ function versionCmp(a, b) {
   }
   return 0;
 }
+
+const validVersion = (value) => /^[vV]?\d+(?:\.\d+){0,7}$/.test(String(value || '').trim());
 
 function formatAgo(tsSec) {
   const ts = Number(tsSec) || 0;
@@ -137,24 +140,15 @@ function resolveRow(agent, pkg, installed, task) {
   const online = Boolean(agent?.is_online);
   const taskActive = Boolean(task && (task.is_active || ACTIVE_STATUSES.has(String(task.status || '').toLowerCase())));
   const installedVersion = String(installed?.version || task?.result?.installed_version || '').trim();
-  const taskVersion = String(task?.payload?.version || '').trim();
-  const taskOk = task && String(task.status) === 'completed'
-    && ['installed', 'already_installed'].includes(String(task?.result?.phase || ''));
-  // A finished task proves "current" only for the package it actually deployed:
-  // an old completed install must not pin the row to "Актуальная" after a newer
-  // package is published. Unversioned tasks keep the previous optimistic reading.
-  const taskProvesCurrent = taskOk
-    && (!pkg.version || !taskVersion || versionCmp(taskVersion, pkg.version) >= 0);
+  const taskCompleted = task && String(task.status || '').toLowerCase() === 'completed';
   const taskFailed = task && ['failed', 'expired'].includes(String(task.status));
   const supported = !agentVersion || versionCmp(agentVersion, MIN_INSTALL_AGENT_VERSION) >= 0;
 
   let status = 'not_installed';
   if (taskActive) status = 'installing';
-  else if (
-    (installedVersion && pkg.version && versionCmp(installedVersion, pkg.version) >= 0)
-    || taskProvesCurrent
-  ) status = 'current';
-  else if (installedVersion || taskOk) status = 'outdated';
+  else if (validVersion(installedVersion) && validVersion(pkg.version) && versionCmp(installedVersion, pkg.version) >= 0) status = 'current';
+  else if (validVersion(installedVersion) && validVersion(pkg.version)) status = 'outdated';
+  else if (taskCompleted || installedVersion) status = 'unverified';
   else if (taskFailed) status = 'failed';
   else if (!supported) status = 'unsupported';
   // No software inventory at all → "нет данных", not a confident "не установлен".
@@ -212,8 +206,7 @@ export default function HubDesktopDeploySection({ canScanTasks }) {
       if (!mountedRef.current) return;
 
       const packages = Array.isArray(packData?.packages) ? packData.packages : [];
-      const pack = packages.find((item) => item.package_id === 'hub-desktop' && item.ok)
-        || packages.find((item) => item.ok)
+      const pack = packages.find((item) => item && item.package_id === 'hub-desktop' && item.ok === true)
         || null;
       setConfigured(Boolean(packData?.configured));
       setConfigError(String(packData?.error || ''));
@@ -225,7 +218,7 @@ export default function HubDesktopDeploySection({ canScanTasks }) {
       );
 
       const installedMap = new Map();
-      for (const item of softwareData?.items || []) {
+      for (const item of (Array.isArray(softwareData?.items) ? softwareData.items : [])) {
         const key = String(item?.hostname || '').trim().toUpperCase();
         if (!key) continue;
         installedMap.set(key, {
@@ -405,6 +398,7 @@ export default function HubDesktopDeploySection({ canScanTasks }) {
       failed: { label: 'Ошибка', color: 'error' },
       unsupported: { label: 'Старый агент' },
       unknown: { label: 'Нет данных' },
+      unverified: { label: 'Не подтверждено', color: 'warning' },
       not_installed: { label: 'Не установлен' },
     };
     const item = map[row.status] || map.not_installed;
@@ -457,7 +451,7 @@ export default function HubDesktopDeploySection({ canScanTasks }) {
             <Chip
               size="small"
               variant="outlined"
-              color={pkg && versionCmp(row.installedVersion, pkg.version) >= 0 ? 'success' : 'warning'}
+              color={pkg && validVersion(row.installedVersion) && validVersion(pkg.version) && versionCmp(row.installedVersion, pkg.version) >= 0 ? 'success' : 'warning'}
               label={row.installedVersion}
             />
           </Tooltip>

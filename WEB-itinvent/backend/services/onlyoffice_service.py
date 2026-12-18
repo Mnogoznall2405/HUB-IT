@@ -301,6 +301,17 @@ def read_url_token(settings: OnlyOfficeSettings, token: str, kind: str) -> dict:
     return claims
 
 
+def _document_permissions(file_name: str, *, can_edit: bool, can_comment: bool) -> dict:
+    permissions = {"edit": can_edit, "download": True, "print": True, "comment": can_comment}
+    if document_type_for(file_name) == "cell":
+        # The Protection tab lets a user lock ranges for everyone else, but this deployment has
+        # no onRequestUsers flow, so a range creator can never grant other editors access: the
+        # feature can only break filtering/editing for the whole team. Hidden, not blocked —
+        # existing protected documents keep their protection, nobody can add new one.
+        permissions["protect"] = False
+    return permissions
+
+
 def build_editor_config(
     settings: OnlyOfficeSettings,
     *,
@@ -328,7 +339,7 @@ def build_editor_config(
             "key": str(document_key or "") or build_document_key(file_id, revision),
             "title": file_name,
             "url": f"{base}/source?t={quote(source_token)}",
-            "permissions": {"edit": can_edit, "download": True, "print": True, "comment": can_comment},
+            "permissions": _document_permissions(file_name, can_edit=can_edit, can_comment=can_comment),
         },
         "editorConfig": {
             # A commenter opens the editor in "edit" mode with edit=false/comment=true: Document Server limits it to comments.
@@ -469,17 +480,36 @@ def rewrite_document_url(settings: OnlyOfficeSettings, url: str) -> str:
 
 
 def fetch_document(settings: OnlyOfficeSettings, url: str, destination: Path, *, max_bytes: int) -> int:
-    """Stream the saved document into ``destination`` with a hard size limit."""
+    """Stream the saved document into ``destination`` with a hard size limit.
+
+    A response that ends short of its declared length must not be mistaken for a complete
+    document: the per-read timeout alone cannot detect a truncated or dripping transfer.
+    """
     internal_url = rewrite_document_url(settings, url)
     written = 0
+    deadline = time.monotonic() + max(float(settings.fetch_timeout_sec), 5.0) * 4
     with httpx.Client(timeout=settings.fetch_timeout_sec, follow_redirects=False) as client:
-        with client.stream("GET", internal_url) as response:
+        # identity encoding: the content-length completeness check compares decoded
+        # bytes against wire bytes, which breaks if the response is gzip-compressed.
+        with client.stream("GET", internal_url, headers={"Accept-Encoding": "identity"}) as response:
             if response.status_code != 200:
                 raise OnlyOfficeError(f"Document Server returned {response.status_code}")
+            declared = response.headers.get("content-length")
             with destination.open("wb") as target:
                 for chunk in response.iter_bytes(1024 * 1024):
+                    if time.monotonic() > deadline:
+                        raise OnlyOfficeError("Document download exceeded the overall time budget")
                     written += len(chunk)
                     if written > max_bytes:
                         raise OnlyOfficeError("Saved document exceeds the size limit")
                     target.write(chunk)
+            if declared is not None:
+                try:
+                    expected = int(declared)
+                except ValueError:
+                    expected = -1
+                if expected >= 0 and written != expected:
+                    raise OnlyOfficeError(
+                        f"Document download truncated: {written} of {expected} bytes received"
+                    )
     return written

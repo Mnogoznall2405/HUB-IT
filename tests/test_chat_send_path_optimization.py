@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select
@@ -276,6 +277,55 @@ def test_delivery_outbox_unread_is_idempotent(chat_env):
             )
         ).scalar_one()
     assert int(recipient_state.unread_count) == 1
+
+
+def test_delivery_outbox_deleted_room_acknowledged_without_notifications(chat_env, monkeypatch):
+    from backend.chat.event_outbox_service import ChatEventOutboxService
+
+    worker = ChatEventOutboxService()
+    conversation_id = str(uuid4())
+    message_id = str(uuid4())
+    with chat_db_module.chat_session() as session:
+        session.add(
+            chat_models_module.ChatEventOutbox(
+                event_type=CHAT_MESSAGE_DELIVERY_STATE_EVENT,
+                target_scope="system",
+                target_user_id=1,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                payload_json=json.dumps({
+                    "sender_user_id": 1,
+                    "member_user_ids": [1, 2],
+                    "conversation_seq": 1,
+                    "enqueue_push": True,
+                }),
+                dedupe_key=f"delivery_state_gone:{message_id}",
+                status="queued",
+                attempt_count=0,
+            )
+        )
+
+    job = worker.claim_delivery_state_job_for_message(message_id=message_id)
+    assert job is not None
+    refresh = AsyncMock()
+    notify = AsyncMock()
+    monkeypatch.setattr(worker, "_refresh_after_commit", refresh)
+    monkeypatch.setattr(worker, "_enqueue_notifications", notify)
+
+    outcome = asyncio.run(worker.process_job(job))
+
+    assert outcome == "delivered"
+    refresh.assert_not_awaited()
+    notify.assert_not_awaited()
+    with chat_db_module.chat_session() as session:
+        row = session.get(chat_models_module.ChatEventOutbox, job.id)
+        state_count = session.execute(
+            select(func.count())
+            .select_from(chat_models_module.ChatConversationUserState)
+            .where(chat_models_module.ChatConversationUserState.conversation_id == conversation_id)
+        ).scalar_one()
+    assert row.status == "delivered"
+    assert int(state_count) == 0
 
 
 def test_text_persist_avoids_second_db_session(chat_env):

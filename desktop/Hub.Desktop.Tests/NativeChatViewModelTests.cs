@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Net;
 using System.Text.Json;
 using Hub.Desktop.Native.Api;
 using Hub.Desktop.Native.ViewModels;
@@ -95,6 +97,167 @@ public sealed class NativeChatViewModelTests
         var read = new ConversationItemViewModel(new HubChatConversation { Id = "n1", Kind = "direct" });
         Assert.Equal(string.Empty, read.UnreadBadgeText);
         Assert.False(read.HasUnread);
+    }
+
+    [Fact]
+    public void KindTextMatchesWebHeaderSubtitleForTaskAndNotes()
+    {
+        // WEB-04: web getConversationHeaderSubtitle — task: «Статус: {label} • N участников»,
+        // notes: «Личные заметки».
+        var task = new ConversationItemViewModel(new HubChatConversation
+        {
+            Id = "t1",
+            Kind = "task",
+            Title = "Ремонт",
+            TaskStatus = "in_progress",
+            MemberCount = 5,
+        });
+        Assert.Equal("Статус: В работе · 5 участников", task.KindText);
+
+        var done = new ConversationItemViewModel(new HubChatConversation
+        {
+            Id = "t2",
+            Kind = "task",
+            Title = "Аудит",
+            TaskStatus = "done",
+            MemberCount = 1,
+        });
+        Assert.Equal("Статус: Выполнена · 1 участник", done.KindText);
+
+        var notes = new ConversationItemViewModel(new HubChatConversation { Id = "n2", Kind = "notes" });
+        Assert.Equal("Личные заметки", notes.KindText);
+    }
+
+    [Fact]
+    public void NotesConversationUsesDedicatedAvatarWithoutStatusEmoji()
+    {
+        // UI-011: «Заметки» — не рядовой контакт: отдельный аватар-закладка
+        // (IsNotes → янтарный оверлей в списке и карточке), 🔖 у заголовка
+        // убран, идентичность не дублируется эмодзи.
+        var notes = new ConversationItemViewModel(new HubChatConversation { Id = "n3", Kind = "notes" });
+        Assert.True(notes.IsNotes);
+        Assert.Null(notes.StatusEmoji);
+        Assert.False(notes.HasStatusEmoji);
+
+        // Остальные типы не затронуты.
+        var ai = new ConversationItemViewModel(new HubChatConversation { Id = "a1", Kind = "ai" });
+        Assert.False(ai.IsNotes);
+        Assert.Equal("✨", ai.StatusEmoji);
+
+        var direct = new ConversationItemViewModel(new HubChatConversation { Id = "d1", Kind = "direct" });
+        Assert.False(direct.IsNotes);
+        Assert.Null(direct.StatusEmoji);
+    }
+
+    [Fact]
+    public void TaskConversationRowMatchesWebPresentation()
+    {
+        // Web ChatSidebarRows: task-строка = title(task_title/без «Задача: ») +
+        // статус-пилюля getStatusMeta + мета «Исполнитель • Срок: …» + превью
+        // третьей строкой с сырым «Вы: ».
+        var task = new ConversationItemViewModel(new HubChatConversation
+        {
+            Id = "t1",
+            Kind = "task",
+            Title = "Задача: Проверить новый сервер",
+            TaskTitle = "Проверить новый сервер",
+            TaskStatus = "in_progress",
+            TaskAssigneeFullName = "Иван Исполнитель",
+            TaskDueAt = "2999-06-18T14:30:00+00:00",
+            MemberCount = 5,
+            LastMessagePreview = "Вы: Файл: plan.docx",
+            LastMessageIsOwn = true,
+        });
+
+        Assert.True(task.IsTask);
+        Assert.Equal("Проверить новый сервер", task.Title);
+        Assert.Equal("В работе", task.TaskStatusLabel);
+        Assert.NotNull(task.TaskStatusForeground);
+        Assert.NotNull(task.TaskStatusBackground);
+        var expectedDue = new DateTimeOffset(2999, 6, 18, 14, 30, 0, TimeSpan.Zero).LocalDateTime;
+        Assert.Equal($"Иван Исполнитель • Срок: {expectedDue:dd.MM.yyyy}, {expectedDue:HH:mm}", task.TaskMetaLine);
+        Assert.Equal(task.TaskMetaLine, task.RowSecondText);
+        Assert.Equal("Вы: Файл: plan.docx", task.RowThirdText);
+        Assert.False(task.RowThirdIsDraft);
+        // Подзаголовок шапки не пострадал — web getConversationHeaderSubtitle.
+        Assert.Equal("Статус: В работе · 5 участников", task.KindText);
+
+        // Черновик task-строки — третьей строкой с draft-маркером.
+        task.SetDraft("набросок");
+        Assert.Equal("Черновик: набросок", task.RowThirdText);
+        Assert.True(task.RowThirdIsDraft);
+
+        // Без task_title — срезается префикс «Задача: »; без исполнителя/срока —
+        // веб-фоллбэки мета-строки.
+        var bare = new ConversationItemViewModel(new HubChatConversation
+        {
+            Id = "t2",
+            Kind = "task",
+            Title = "Задача: Без метаданных",
+            TaskStatus = "done",
+        });
+        Assert.Equal("Без метаданных", bare.Title);
+        Assert.Equal("Выполнена", bare.TaskStatusLabel);
+        Assert.Equal("Исполнитель не назначен • Без срока", bare.TaskMetaLine);
+
+        // task_id без kind="task" — веб тоже считает диалогом задачи.
+        var byTaskId = new ConversationItemViewModel(new HubChatConversation
+        {
+            Id = "t3",
+            Kind = "group",
+            Title = "Группа задачи",
+            TaskId = "task-9",
+        });
+        Assert.True(byTaskId.IsTask);
+        Assert.Equal("Новая", byTaskId.TaskStatusLabel);
+    }
+
+    [Fact]
+    public void ConversationRowAttachmentPreviewMatchesServerFormat()
+    {
+        // Backend chat_serialization: 1 вложение → «Файл: имя» (стикер → «Стикер»),
+        // несколько → «Файлы: N» — realtime-обновление строки повторяет формат.
+        var item = new ConversationItemViewModel(new HubChatConversation { Id = "c1", Kind = "direct", Title = "A" });
+
+        item.UpdateLastMessage(new HubChatMessage
+        {
+            Id = "m1",
+            Kind = "file",
+            Attachments = [new HubChatAttachment { FileName = "spec.pdf" }],
+        });
+        Assert.Equal("Файл: spec.pdf", item.Preview);
+
+        item.UpdateLastMessage(new HubChatMessage
+        {
+            Id = "m2",
+            Kind = "file",
+            Attachments =
+            [
+                new HubChatAttachment { FileName = "a.png" },
+                new HubChatAttachment { FileName = "b.png" },
+            ],
+        });
+        Assert.Equal("Файлы: 2", item.Preview);
+
+        item.UpdateLastMessage(new HubChatMessage
+        {
+            Id = "m3",
+            Kind = "file",
+            Attachments = [new HubChatAttachment { FileName = "hi.webp", MediaKind = "sticker" }],
+        });
+        Assert.Equal("Стикер", item.Preview);
+
+        // Текст сообщения важнее вложений; удалённое — служебная подпись.
+        item.UpdateLastMessage(new HubChatMessage
+        {
+            Id = "m4",
+            Kind = "file",
+            Body = "смотри файл",
+            Attachments = [new HubChatAttachment { FileName = "a.png" }],
+        });
+        Assert.Equal("смотри файл", item.Preview);
+        item.UpdateLastMessage(new HubChatMessage { Id = "m5", IsDeleted = true });
+        Assert.Equal("Сообщение удалено", item.Preview);
     }
 
     [Fact]
@@ -551,6 +714,39 @@ public sealed class NativeChatViewModelTests
         Assert.DoesNotContain(model.GroupMembers, m => m.CanRemove);
     }
 
+    /// WEB-91: вторая сторона сняла права, пока открыта панель участников —
+    /// гейты и кнопки строк пересчитываются по свежей роли, устаревшее меню
+    /// не предлагает недоступные действия.
+    [Fact]
+    public async Task RoleDemotionWhileMembersPanelOpenDisablesManagement()
+    {
+        var api = MembersApiFixture("owner");
+        var realtime = new FakeChatRealtime();
+        var model = new ChatViewModel(api, realtime);
+        await api.RestoreSessionAsync(CancellationToken.None);
+        await model.LoadAsync();
+        model.ActiveFolderKey = ChatViewModel.GroupsFolderKey;
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.ToggleMembersPanelCommand).ExecuteAsync(null);
+        Assert.True(model.CanManageGroupMembers);
+        Assert.True(model.CanManageGroupOwners);
+        Assert.Contains(model.GroupMembers, m => m.CanRemove);
+
+        // Владелец передал права/снял: summary и detail уже отдают member.
+        api.ChatConversations = new HubChatConversationList
+        {
+            Items = [Conv("g1", kind: "group", title: "Команда") with { ViewerMemberRole = "member" }],
+        };
+        api.ConversationDetailResult = api.ConversationDetailResult! with { ViewerMemberRole = "member" };
+        realtime.RaiseEvent("chat.conversation.updated", "{}");
+
+        await WaitFor(() => !model.CanManageGroupMembers, TimeSpan.FromSeconds(5));
+        await WaitFor(() => model.GroupMembers.All(m => !m.CanRemove), TimeSpan.FromSeconds(5));
+        Assert.False(model.CanManageGroupOwners);
+        Assert.True(model.IsMembersPanelOpen); // панель не закрывается — данные остаются видимыми
+    }
+
     [Fact]
     public async Task RemoveMemberCallsApiAndRefreshesPanel()
     {
@@ -891,7 +1087,1449 @@ public sealed class NativeChatViewModelTests
 
         Assert.True(model.HasBannerError);
         Assert.Equal("важное сообщение", model.ComposerText);
+        // WEB-54: оптимистичный пузырь остаётся в ленте с ⚠ (web failed).
+        var failedBubble = Assert.Single(model.Messages);
+        Assert.True(failedBubble.IsSendFailed);
+    }
+
+    /// WEB-13: повтор после сбоя идёт с тем же client_message_id —
+    /// серверная дедупликация не даёт двойной вставки, как retry в web.
+    [Fact]
+    public async Task SendRetryReusesClientMessageId()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "текст повтора";
+
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        Assert.True(model.HasBannerError);
+
+        api.ChatSendException = null;
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+
+        Assert.Equal(2, api.SentClientMessageIds.Count);
+        var retryId = Assert.IsType<string>(api.SentClientMessageIds[0]);
+        Assert.False(string.IsNullOrEmpty(retryId));
+        Assert.Equal(retryId, api.SentClientMessageIds[1]);
+        Assert.Single(api.SentMessages);
+        Assert.Equal(string.Empty, model.ComposerText);
+        Assert.False(model.HasBannerError);
+    }
+
+    /// WEB-14: переключение диалога во время in-flight отправки —
+    /// сообщение встаёт в ИСХОДНЫЙ диалог, не в открытую чужую ленту.
+    [Fact]
+    public async Task SendInFlightGoesToOriginalConversation()
+    {
+        var gate = new TaskCompletionSource();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            SendMessageGate = () => gate.Task,
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "in-flight текст";
+
+        var sendTask = ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c2");
+        await WaitFor(() => !model.IsLoadingMessages);
+        gate.SetResult();
+        await sendTask;
+
+        Assert.Single(api.SentMessages);
+        Assert.Equal("c1", api.SentMessages[0].ConversationId);
         Assert.Empty(model.Messages);
+        Assert.Equal(string.Empty, model.ComposerText);
+    }
+
+    /// WEB-53: детерминированный вариант WEB-14 — во время in-flight отправки
+    /// в B открыт и набран свой черновик: ответ A не очищает его и не
+    /// вставляется в ленту B.
+    [Fact]
+    public async Task SendInFlightKeepsOtherConversationDraft()
+    {
+        var gate = new TaskCompletionSource();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            SendMessageGate = () => gate.Task,
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "in-flight текст";
+
+        var sendTask = ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c2");
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "черновик второго";
+        gate.SetResult();
+        await sendTask;
+
+        Assert.Single(api.SentMessages);
+        Assert.Equal("c1", api.SentMessages[0].ConversationId);
+        Assert.Empty(model.Messages);
+        Assert.Equal("черновик второго", model.ComposerText);
+    }
+
+    /// WEB-51: неизменный повтор — та же попытка и тот же client_message_id;
+    /// изменённый текст — новая попытка с новым id (сохраняется отдельно).
+    [Fact]
+    public async Task SendRetryWithEditedTextGetsNewClientMessageId()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "попытка A";
+
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        Assert.True(model.HasBannerError);
+
+        api.ChatSendException = null;
+        model.ComposerText = "изменённая попытка B";
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+
+        Assert.Equal(2, api.SentClientMessageIds.Count);
+        Assert.NotEqual(api.SentClientMessageIds[0], api.SentClientMessageIds[1]);
+        var sent = Assert.Single(api.SentMessages);
+        Assert.Equal("изменённая попытка B", sent.Body);
+    }
+
+    /// WEB-51: смена цели ответа после сбоя — тоже новая попытка:
+    /// reply_to входит в идемпотентный ключ, а не только текст.
+    [Fact]
+    public async Task SendRetryWithChangedReplyGetsNewClientMessageId()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m1", "c1", "входящее", DateTimeOffset.UtcNow)],
+            },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.BeginReplyCommand.Execute(model.Messages[0]);
+        model.ComposerText = "ответ";
+
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        api.ChatSendException = null;
+
+        model.CancelComposerContextCommand.Execute(null);
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+
+        Assert.Equal(2, api.SentClientMessageIds.Count);
+        Assert.NotEqual(api.SentClientMessageIds[0], api.SentClientMessageIds[1]);
+    }
+
+    /// WEB-52: «Повторить» в баннере после сбоя отправки replay'ит именно
+    /// попытку (тот же client_message_id), а не перезагружает список чатов.
+    [Fact]
+    public async Task BannerRetryReplaysFailedSend()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        var listCalls = api.ConversationsCallCount;
+        model.ComposerText = "важное сообщение";
+
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        Assert.True(model.HasBannerError);
+
+        api.ChatSendException = null;
+        await ((NativeAsyncCommand)model.RetryCommand).ExecuteAsync(null);
+
+        var sent = Assert.Single(api.SentMessages);
+        Assert.Equal("важное сообщение", sent.Body);
+        Assert.Equal(2, api.SentClientMessageIds.Count);
+        Assert.Equal(api.SentClientMessageIds[0], api.SentClientMessageIds[1]);
+        Assert.Equal(listCalls, api.ConversationsCallCount);
+        Assert.Single(model.Messages);
+        Assert.Equal(string.Empty, model.ComposerText);
+        Assert.False(model.HasBannerError);
+    }
+
+    /// WEB-52: баннерный «Повторить» при открытом ДРУГОМ диалоге отправляет
+    /// сохранённую попытку в её диалог, а не черновик открытого.
+    [Fact]
+    public async Task BannerRetrySendsStoredPayloadNotOtherDraft()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "текст первого";
+
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        api.ChatSendException = null;
+
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c2");
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "черновик второго";
+        await ((NativeAsyncCommand)model.RetryCommand).ExecuteAsync(null);
+
+        var sent = Assert.Single(api.SentMessages);
+        Assert.Equal("c1", sent.ConversationId);
+        Assert.Equal("текст первого", sent.Body);
+        Assert.Equal("черновик второго", model.ComposerText);
+        Assert.Empty(model.Messages);
+        Assert.False(model.HasBannerError);
+    }
+
+    /// WEB-52: при ошибке истории баннерный «Повторить» перечитывает историю,
+    /// а не replay сохранённой failed-отправки другого диалога.
+    [Fact]
+    public async Task BannerRetryOnHistoryErrorRetriesHistoryNotStoredSend()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m1", "c2", "текст истории", DateTimeOffset.UtcNow)],
+            },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "не отправилось";
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        Assert.Single(api.SentClientMessageIds);
+
+        // Переключаемся в c2: его история падает — баннер показывает ошибку истории.
+        api.ChatMessagesException = new HubApiException(HubApiErrorKind.Transport, "history down");
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c2");
+        await WaitFor(() => model.HasBannerError);
+        Assert.True(model.HasHistoryError);
+        api.ChatMessagesException = null;
+
+        await ((NativeAsyncCommand)model.RetryCommand).ExecuteAsync(null);
+
+        // Повторилась именно история c2 — отправка c1 НЕ запускалась повторно.
+        Assert.Single(api.SentClientMessageIds);
+        Assert.Empty(api.SentMessages);
+        Assert.Equal("c2", api.LastMessagesConversationId);
+        Assert.Contains(model.Messages, m => m.Id == "m1");
+        Assert.False(model.HasBannerError);
+    }
+
+    /// WEB-52: при ошибке списка диалогов баннерный «Повторить» перечитывает
+    /// список — сохранённая failed-отправка другого диалога не запускается.
+    [Fact]
+    public async Task BannerRetryOnListErrorRetriesListNotStoredSend()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "не отправилось";
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        Assert.Single(api.SentClientMessageIds);
+
+        // Список ломается → баннер ошибки списка поверх failed-отправки.
+        api.ChatConversationsException = new HubApiException(HubApiErrorKind.Transport, "list down");
+        var callCount = api.ConversationsCallCount;
+        await ((NativeAsyncCommand)model.RefreshConversationsCommand).ExecuteAsync(null);
+        Assert.True(model.HasBannerError);
+        api.ChatConversationsException = null;
+
+        await ((NativeAsyncCommand)model.RetryCommand).ExecuteAsync(null);
+
+        Assert.Single(api.SentClientMessageIds);
+        Assert.Empty(api.SentMessages);
+        Assert.True(api.ConversationsCallCount > callCount);
+        Assert.False(model.HasBannerError);
+    }
+
+    /// WEB-56: неудачные попытки не переживают выход из аккаунта — после Reset()
+    /// «Повторить» не отправляет нагрузку старой сессии.
+    [Fact]
+    public async Task FailedSendDoesNotSurviveLogout()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "тайное сообщение";
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        Assert.Single(api.SentClientMessageIds);
+        api.ChatSendException = null;
+
+        model.Reset();
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "текст новой сессии";
+
+        await ((NativeAsyncCommand)model.RetryCommand).ExecuteAsync(null);
+
+        // Replay старой попытки не случился: отправка не вызывалась вообще,
+        // черновик новой сессии не тронут.
+        Assert.Single(api.SentClientMessageIds);
+        Assert.Empty(api.SentMessages);
+        Assert.Equal("текст новой сессии", model.ComposerText);
+    }
+
+    /// WEB-56: ответ отправки, вернувшийся после Reset(), не применяется —
+    /// сообщение не встаёт в ленту, failed-send не восстанавливается.
+    [Fact]
+    public async Task LateSendResponseFromOldSessionIsNotApplied()
+    {
+        var gate = new TaskCompletionSource();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            SendMessageGate = () => gate.Task,
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "запоздалая отправка";
+
+        var sendTask = ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        model.Reset();
+        gate.SetResult();
+        await sendTask;
+
+        Assert.Empty(model.Messages);
+        Assert.False(model.HasBannerError);
+        Assert.Single(api.SentClientMessageIds);
+    }
+
+    /// WEB-58: окончательный отказ сервера (400) не предлагает повтор той же
+    /// нагрузки — failed-send не сохраняется, кнопки «Повторить» нет.
+    [Fact]
+    public async Task RejectedSendDoesNotOfferRetryOfSamePayload()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(
+                HubApiErrorKind.Http, "invalid text", HttpStatusCode.BadRequest),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "отклонённый текст";
+
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+
+        Assert.True(model.HasBannerError);
+        Assert.False(model.HasBannerRetry);
+        Assert.Single(api.SentClientMessageIds);
+
+        // Даже вызов RetryCommand напрямую повторной отправки не делает.
+        api.ChatSendException = null;
+        await ((NativeAsyncCommand)model.RetryCommand).ExecuteAsync(null);
+        Assert.Single(api.SentClientMessageIds);
+        Assert.Empty(api.SentMessages);
+    }
+
+    /// WEB-14/55: запоздалое подтверждение отправки A не стирает черновик B
+    /// того же чата — ни в поле после возврата, ни в хранилище.
+    [Fact]
+    public async Task LateSendAckKeepsNewerDraftInStoreAndComposer()
+    {
+        var gate = new TaskCompletionSource();
+        var draftStore = new FakeChatDraftStore();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            SendMessageGate = () => gate.Task,
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime(), draftStore);
+        await model.LoadAsync();
+        var c1 = model.Conversations.First(c => c.Id == "c1");
+        model.SelectedConversation = c1;
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        model.ComposerText = "A";
+        var sendTask = ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        model.ComposerText = "B"; // новый текст за время полёта A
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c2");
+        await WaitFor(() => !model.IsLoadingMessages);
+        gate.SetResult();
+        await sendTask;
+
+        model.SelectedConversation = c1;
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        Assert.Single(api.SentMessages);
+        Assert.Equal(("c1", "A"), api.SentMessages[0]);
+        Assert.Equal("B", model.ComposerText);
+        Assert.Equal("B", draftStore.StoredDrafts["c1"]);
+    }
+
+    /// WEB-14/55: неизменённый черновик сгорает после подтверждения, а текст,
+    /// набранный после сбоя, повтор через баннер не стирает.
+    [Fact]
+    public async Task BannerRetryBurnsMatchingDraftKeepsNewer()
+    {
+        var draftStore = new FakeChatDraftStore();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime(), draftStore);
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        // Случай 1: черновик не менялся после сбоя — retry его сгорает.
+        model.ComposerText = "текст";
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        api.ChatSendException = null;
+        await ((NativeAsyncCommand)model.RetryCommand).ExecuteAsync(null);
+        Assert.Single(api.SentMessages);
+        await WaitFor(() => !draftStore.StoredDrafts.ContainsKey("c1"));
+
+        // Случай 2: после сбоя набрали другой текст — retry replay'ит старую
+        // попытку, а свежий черновик остаётся и в поле, и в хранилище.
+        api.ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down");
+        model.ComposerText = "второй текст";
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        model.ComposerText = "ещё свежее";
+        await WaitFor(() => draftStore.StoredDrafts.ContainsKey("c1"));
+        api.ChatSendException = null;
+        await ((NativeAsyncCommand)model.RetryCommand).ExecuteAsync(null);
+
+        Assert.Equal(2, api.SentMessages.Count);
+        Assert.Equal(("c1", "второй текст"), api.SentMessages[1]);
+        Assert.Equal("ещё свежее", model.ComposerText);
+        Assert.Equal("ещё свежее", draftStore.StoredDrafts["c1"]);
+    }
+
+    /// WEB-54: задержанная отправка видна оптимистичным пузырём («…»,
+    /// web optimisticStatus=sending); подтверждение сливает его в одну
+    /// строку с галочкой доставки — без второго пузыря.
+    [Fact]
+    public async Task SendShowsPendingBubbleThenConfirms()
+    {
+        var gate = new TaskCompletionSource();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            SendMessageGate = () => gate.Task,
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "летит";
+
+        var sendTask = ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        await WaitFor(() => model.Messages.Count == 1);
+        Assert.True(model.Messages[0].IsSendPending);
+        Assert.Equal("…", model.Messages[0].StatusText);
+        Assert.Equal("летит", model.Messages[0].BodyText);
+
+        gate.SetResult();
+        await sendTask;
+
+        var delivered = Assert.Single(model.Messages);
+        Assert.Null(delivered.SendState);
+        Assert.False(delivered.IsSendPending);
+    }
+
+    /// WEB-54: ошибка оставляет ⚠-пузырь в ленте; баннерный «Повторить»
+    /// возвращает его в «…», и после ответа — всё та же единственная строка.
+    [Fact]
+    public async Task SendFailureLeavesFailedBubbleUntilRetry()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "важное";
+
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+
+        var bubble = Assert.Single(model.Messages);
+        Assert.True(bubble.IsSendFailed);
+        Assert.Equal("⚠", bubble.StatusText);
+        Assert.True(model.HasBannerError);
+
+        api.ChatSendException = null;
+        await ((NativeAsyncCommand)model.RetryCommand).ExecuteAsync(null);
+
+        var delivered = Assert.Single(model.Messages);
+        Assert.Null(delivered.SendState);
+        Assert.Equal("✓", delivered.StatusText);
+        Assert.False(model.HasBannerError);
+    }
+
+    /// WEB-55: подтверждение отправленного A не стирает новый ввод B,
+    /// набранный в том же поле, пока A был в полёте.
+    [Fact]
+    public async Task SendAckKeepsNewlyTypedComposerText()
+    {
+        var gate = new TaskCompletionSource();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            SendMessageGate = () => gate.Task,
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "сообщение A";
+
+        var sendTask = ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        model.ComposerText = "черновик B";
+        gate.SetResult();
+        await sendTask;
+
+        Assert.Single(api.SentMessages);
+        Assert.Equal("сообщение A", api.SentMessages[0].Body);
+        Assert.Equal("черновик B", model.ComposerText);
+        Assert.Single(model.Messages);
+    }
+
+    /// WEB-56: неудачные отправки в двух диалогах не замещают друг друга —
+    /// «Повторить» на каждом диалоге replay'ит её собственные id и нагрузку.
+    [Fact]
+    public async Task FailedSendsAreIndependentPerConversation()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "текст первого";
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c2");
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "текст второго";
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+
+        api.ChatSendException = null;
+        // На c2 — «Повторить» replay'ит попытку c2, не черновик и не попытку c1.
+        await ((NativeAsyncCommand)model.RetryCommand).ExecuteAsync(null);
+        Assert.Single(api.SentMessages);
+        Assert.Equal(("c2", "текст второго"), api.SentMessages[0]);
+
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.RetryCommand).ExecuteAsync(null);
+
+        Assert.Equal(2, api.SentMessages.Count);
+        Assert.Equal(("c1", "текст первого"), api.SentMessages[1]);
+        // Каждая попытка сохранила собственный client_message_id (1,2 — исходные;
+        // 3 — replay c2 с id[1], 4 — replay c1 с id[0]).
+        Assert.Equal(4, api.SentClientMessageIds.Count);
+        Assert.Equal(api.SentClientMessageIds[1], api.SentClientMessageIds[2]);
+        Assert.Equal(api.SentClientMessageIds[0], api.SentClientMessageIds[3]);
+    }
+
+    /// WEB-58: отказ сервера (400 с detail) и сетевой сбой показывают разные
+    /// конкретные причины — текст не смешивается в один «не удалось».
+    [Fact]
+    public async Task SendFailureShowsServerReasonDistinctFromTransport()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(
+                HubApiErrorKind.Http,
+                "Сообщение слишком длинное (максимум 8000 символов)",
+                System.Net.HttpStatusCode.BadRequest),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        model.ComposerText = "длинный";
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        await WaitFor(() => model.HasBannerError);
+        Assert.Contains("Сообщение слишком длинное", model.BannerErrorText);
+        Assert.Contains(model.Messages, m => m.IsSendFailed); // пузырь остаётся для повтора
+
+        // Сетевой сбой — своя формулировка про соединение, не серверный текст.
+        api.ChatSendException = new HubApiException(HubApiErrorKind.Transport, "down");
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        await WaitFor(() => model.BannerErrorText?.Contains("соединени") == true);
+    }
+
+    /// WEB-60: оригинал удалили/изменили, пока выбирали получателя — пересылка
+    /// идёт по id (сервер отдаёт актуальное тело); удалённый оригинал отвечает
+    /// ошибкой, а не «пустой пересылкой», панель и контекст сохраняются.
+    [Fact]
+    public async Task ForwardOfDeletedOriginalShowsErrorKeepsContext()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m1", "c1", "исходный", DateTimeOffset.UtcNow)],
+            },
+            ForwardException = new HubApiException(
+                HubApiErrorKind.Http, "Message not found", System.Net.HttpStatusCode.NotFound),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        model.BeginForwardCommand.Execute(model.Messages[0]);
+        var target = model.ForwardTargets.First(t => t.Id == "c2");
+        await ((NativeAsyncCommand)model.PickForwardTargetCommand).ExecuteAsync(target);
+
+        await WaitFor(() => model.HasBannerError);
+        Assert.Single(api.ForwardCalls);
+        Assert.True(model.IsForwardPanelOpen);      // контекст не потерян — можно выбрать заново
+        Assert.NotNull(model.ForwardingMessage);
+        Assert.DoesNotContain(model.Conversations.First(c => c.Id == "c2").Title, "forward");
+    }
+
+    /// WEB-67: догрузка старшей страницы через полночь — ровно один разделитель
+    /// на дату: у первого сообщения дня пилюля, у продолжения дня её нет.
+    [Fact]
+    public async Task OlderPageAcrossMidnightKeepsOneSeparatorPerDay()
+    {
+        var today = DateTime.Today.AddHours(8);
+        var yesterday = today.AddDays(-1).AddHours(15); // 23:00 вчера
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m3", "c1", "утро", today), Msg("m4", "c1", "ещё утро", today.AddMinutes(2))],
+                HasOlder = true,
+                OlderCursorMessageId = "m3",
+            },
+            ChatMessagesFactory = before => before is null
+                ? new HubChatMessageList
+                {
+                    Items = [Msg("m3", "c1", "утро", today), Msg("m4", "c1", "ещё утро", today.AddMinutes(2))],
+                    HasOlder = true,
+                    OlderCursorMessageId = "m3",
+                }
+                : new HubChatMessageList
+                {
+                    Items = [Msg("m1", "c1", "вечер", yesterday), Msg("m2", "c1", "ночь", yesterday.AddMinutes(30))],
+                },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 2);
+
+        await ((NativeAsyncCommand)model.LoadOlderCommand).ExecuteAsync(null);
+        await WaitFor(() => model.Messages.Count == 4);
+
+        Assert.True(model.Messages[0].ShowDaySeparator);  // вчера — первая строка
+        Assert.Equal("Вчера", model.Messages[0].DaySeparatorText);
+        Assert.False(model.Messages[1].ShowDaySeparator); // тот же вчерашний день
+        Assert.True(model.Messages[2].ShowDaySeparator);  // полночь пересекли — новая дата
+        Assert.Equal("Сегодня", model.Messages[2].DaySeparatorText);
+        Assert.False(model.Messages[3].ShowDaySeparator);
+    }
+
+    /// WEB-67: стык страниц внутри одного дня — разделитель только у первой
+    /// строки дня, у головы текущей страницы дубля нет.
+    [Fact]
+    public async Task OlderPageSameDayDoesNotDuplicateSeparator()
+    {
+        var today = DateTime.Today.AddHours(8);
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m3", "c1", "десять", today.AddHours(2))],
+                HasOlder = true,
+                OlderCursorMessageId = "m3",
+            },
+            ChatMessagesFactory = before => before is null
+                ? new HubChatMessageList
+                {
+                    Items = [Msg("m3", "c1", "десять", today.AddHours(2))],
+                    HasOlder = true,
+                    OlderCursorMessageId = "m3",
+                }
+                : new HubChatMessageList
+                {
+                    Items = [Msg("m1", "c1", "восемь", today), Msg("m2", "c1", "девять", today.AddHours(1))],
+                },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 1);
+
+        await ((NativeAsyncCommand)model.LoadOlderCommand).ExecuteAsync(null);
+        await WaitFor(() => model.Messages.Count == 3);
+
+        Assert.True(model.Messages[0].ShowDaySeparator);
+        Assert.False(model.Messages[1].ShowDaySeparator);
+        Assert.False(model.Messages[2].ShowDaySeparator); // старый верх страницы — без дубля
+    }
+
+    /// WEB-104: при открытом пикере подписи эмодзи идёт в AttachmentCaption,
+    /// черновик композера не трогается; после закрытия — снова в черновик.
+    [Fact]
+    public async Task CaptionEmojiPickerInsertsIntoCaptionNotComposer()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        var filePath = Path.Combine(Path.GetTempPath(), $"cap-{Guid.NewGuid():N}.txt");
+        await File.WriteAllTextAsync(filePath, "x");
+        try
+        {
+            await model.AttachFilesAsync([filePath], CancellationToken.None);
+            Assert.True(model.IsAttachmentConfirmOpen);
+            model.ComposerText = "черновик";
+
+            model.IsCaptionEmojiOpen = true;
+            model.InsertEmojiCommand.Execute("😀");
+            Assert.Equal("😀", model.AttachmentCaption);
+            Assert.Equal("черновик", model.ComposerText);
+
+            model.IsCaptionEmojiOpen = false;
+            model.InsertEmojiCommand.Execute("🎉");
+            Assert.Equal("😀", model.AttachmentCaption);
+            Assert.Equal("черновик🎉", model.ComposerText);
+        }
+        finally
+        {
+            File.Delete(filePath);
+        }
+    }
+
+    /// WEB-86: после события UIA-имя возвращает актуальный текст или
+    /// «Сообщение удалено», не прежнее содержимое — диктор читает новое.
+    [Fact]
+    public async Task AutomationNameRefreshesOnEditAndDelete()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m1", "c1", "старое", DateTimeOffset.UtcNow)],
+            },
+        };
+        var realtime = new FakeChatRealtime();
+        var model = new ChatViewModel(api, realtime);
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 1);
+        var message = model.Messages[0];
+        var changed = new List<string?>();
+        message.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+        realtime.RaiseEvent("chat.message.updated", """
+            {"message":{"id":"m1","conversation_id":"c1","kind":"text","body":"новое тело","edited_at":"2024-01-01T10:00:00Z"}}
+            """);
+        Assert.Contains(nameof(ChatMessageViewModel.AutomationName), changed);
+        Assert.Contains("новое тело", message.AutomationName);
+
+        changed.Clear();
+        realtime.RaiseEvent("chat.message.deleted", """{"message_id":"m1","conversation_id":"c1"}""");
+        Assert.Contains(nameof(ChatMessageViewModel.AutomationName), changed);
+        Assert.Contains("Сообщение удалено", message.AutomationName);
+        Assert.DoesNotContain("новое тело", message.AutomationName);
+    }
+
+    /// WEB-77: чат закрыли, пока StartAsync микрофона ещё в полёте — запись не
+    /// должна «догнать» чужой диалог: рекордер обрывается, микрофон не
+    /// остаётся включённым, черновик в новом чате не появляется.
+    [Fact]
+    public async Task VoiceStartInFlightAbortsOnConversationSwitch()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var recorder = new FakeNativeVoiceRecorder
+        {
+            StartGate = new TaskCompletionSource<object?>(),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime())
+        {
+            VoiceRecorderFactory = () => recorder,
+        };
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        var startTask = ((NativeAsyncCommand)model.StartVoiceRecordingCommand).ExecuteAsync(null);
+        // Запрос доступа к микрофону ещё не завершён — уходим в другой чат.
+        model.SelectedConversation =
+            model.Conversations.First(c => !ReferenceEquals(c, model.SelectedConversation));
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        recorder.StartGate.SetResult(null);
+        await startTask;
+
+        Assert.True(recorder.Aborted);
+        Assert.True(recorder.Disposed);
+        Assert.False(model.IsVoiceRecording);
+        Assert.False(model.VoiceBarVisible);
+        Assert.False(model.HasVoiceDraft);
+    }
+
+    /// WEB-75: быстрое листание при медленном декоде — запоздавший ответ
+    /// первого фото не перезаписывает уже показанное второе (marker-гард
+    /// _mediaViewerLoadMarker).
+    [Fact]
+    public async Task MediaViewerStaleDecodeDoesNotOverwriteCurrent()
+    {
+        var gateA = new TaskCompletionSource<byte[]>();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    new HubChatMessage
+                    {
+                        Id = "m1",
+                        ConversationId = "c1",
+                        Kind = "text",
+                        Body = "фото",
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Attachments =
+                        [
+                            new HubChatAttachment
+                            {
+                                Id = "a1", Kind = "image", FileName = "первое.png",
+                                MimeType = "image/png",
+                            },
+                            new HubChatAttachment
+                            {
+                                Id = "a2", Kind = "image", FileName = "второе.png",
+                                MimeType = "image/png",
+                            },
+                        ],
+                    },
+                ],
+            },
+            ImageDownloadAsyncFactory = path => path.Contains("/a1/", StringComparison.Ordinal)
+                ? gateA.Task
+                : Task.FromResult(TestImageBytes.Png1X1),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 1);
+
+        model.Messages[0].AttachmentItems[0].OpenCommand.Execute(null);
+        await WaitFor(() => model.IsMediaViewerLoading); // первое в полёте
+        model.MediaViewerNextCommand.Execute(null);
+        await WaitFor(() => model.MediaViewerTitle == "второе.png" && !model.IsMediaViewerLoading);
+
+        // Запоздалый декод первого — снимок устарел, второе не перезаписывается.
+        gateA.SetResult(TestImageBytes.Png1X1);
+        await Task.Delay(50);
+        Assert.Equal("второе.png", model.MediaViewerTitle);
+        Assert.Equal("2 из 2", model.MediaViewerCounterText);
+        Assert.NotNull(model.MediaViewerImage);
+    }
+
+    /// WEB-74: сбой финализации complete после загруженных чанков —
+    /// ручной повтор идёт под тем же client_message_id и не дублирует
+    /// сообщение (серверная идемпотентность по ключу).
+    [Fact]
+    public async Task AttachCompleteFailureRetriesWithSameClientMessageId()
+    {
+        var filePath = Path.Combine(Path.GetTempPath(), $"hub-test-{Guid.NewGuid():N}.txt");
+        await File.WriteAllBytesAsync(filePath, new byte[1024]);
+        try
+        {
+            var api = new FakeHubApiClient
+            {
+                ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+                ChatMessages = new HubChatMessageList { Items = [] },
+                UploadChunkSize = 64 * 1024,
+                UploadCompleteException = new InvalidOperationException("lost complete"),
+                UploadCompletedMessage = Msg("m-ok", "c1", "файл", DateTimeOffset.UtcNow),
+            };
+            var model = new ChatViewModel(api, new FakeChatRealtime());
+            await model.LoadAsync();
+            model.SelectedConversation = model.Conversations[0];
+            await WaitFor(() => !model.IsLoadingMessages);
+
+            await model.AttachFilesAsync([filePath], CancellationToken.None);
+            await ((NativeAsyncCommand)model.ConfirmAttachmentsCommand).ExecuteAsync(null);
+
+            Assert.NotNull(model.BannerErrorText);
+            Assert.Single(model.PendingAttachments);
+            Assert.Empty(api.CompletedSessions);
+            var firstSessionId = Assert.Single(api.UploadSessionRequests).ClientMessageId;
+
+            api.UploadCompleteException = null;
+            await ((NativeAsyncCommand)model.ConfirmAttachmentsCommand).ExecuteAsync(null);
+
+            Assert.Equal(2, api.UploadSessionRequests.Count);
+            Assert.Equal(firstSessionId, api.UploadSessionRequests[1].ClientMessageId);
+            Assert.Single(api.CompletedSessions);
+            Assert.Single(model.Messages);
+            Assert.Empty(model.PendingAttachments);
+        }
+        finally
+        {
+            File.Delete(filePath);
+        }
+    }
+
+    /// WEB-71: исходный файл исчез между предпросмотром и отправкой —
+    /// upload-сессия не стартует, баннер называет файл, очередь жива.
+    [Fact]
+    public async Task AttachSendReportsVanishedSourceFile()
+    {
+        var filePath = Path.Combine(Path.GetTempPath(), $"hub-test-{Guid.NewGuid():N}.txt");
+        await File.WriteAllBytesAsync(filePath, new byte[1024]);
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        await model.AttachFilesAsync([filePath], CancellationToken.None);
+        Assert.Single(model.PendingAttachments);
+
+        File.Delete(filePath); // ушёл между предпросмотром и «Отправить»
+        await ((NativeAsyncCommand)model.ConfirmAttachmentsCommand).ExecuteAsync(null);
+
+        Assert.Contains("не найден", model.BannerErrorText);
+        Assert.Empty(api.UploadSessionRequests);
+        Assert.Single(model.PendingAttachments); // очередь не потеряна
+    }
+
+    /// WEB-71: исходник переписали другим содержимым ТОГО ЖЕ размера — upload
+    /// не стартует молча: баннер про изменение, подпись и остальные файлы целы.
+    [Fact]
+    public async Task AttachSendReportsSameSizeContentSwap()
+    {
+        var filePath = Path.Combine(Path.GetTempPath(), $"hub-test-{Guid.NewGuid():N}.txt");
+        var keepPath = Path.Combine(Path.GetTempPath(), $"hub-test-{Guid.NewGuid():N}.bin");
+        await File.WriteAllBytesAsync(filePath, Enumerable.Repeat((byte)'A', 1024).ToArray());
+        await File.WriteAllBytesAsync(keepPath, Enumerable.Repeat((byte)'K', 512).ToArray());
+        try
+        {
+            var api = new FakeHubApiClient
+            {
+                ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+                ChatMessages = new HubChatMessageList { Items = [] },
+            };
+            var model = new ChatViewModel(api, new FakeChatRealtime());
+            await model.LoadAsync();
+            model.SelectedConversation = model.Conversations[0];
+            await WaitFor(() => !model.IsLoadingMessages);
+
+            await model.AttachFilesAsync([filePath, keepPath], CancellationToken.None);
+            Assert.Equal(2, model.PendingAttachments.Count);
+            model.AttachmentCaption = "подпись";
+
+            // Подмена содержимого с сохранением размера — size-only не видит.
+            await File.WriteAllBytesAsync(filePath, Enumerable.Repeat((byte)'B', 1024).ToArray());
+            await ((NativeAsyncCommand)model.ConfirmAttachmentsCommand).ExecuteAsync(null);
+
+            Assert.Contains("изменился", model.BannerErrorText);
+            Assert.Empty(api.UploadSessionRequests);
+            Assert.Equal(2, model.PendingAttachments.Count);
+            Assert.Equal("подпись", model.AttachmentCaption);
+        }
+        finally
+        {
+            File.Delete(filePath);
+            File.Delete(keepPath);
+        }
+    }
+
+    /// WEB-70: утрата членства при открытой истории и поиске — лента чистится,
+    /// хиты глобального поиска в удалённый диалог недоступны.
+    [Fact]
+    public async Task RemovedConversationClearsFeedAndSearchHits()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList
+            {
+                Items = [Conv("c1"), Conv("c2")],
+            },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m1", "c1", "лента", DateTimeOffset.UtcNow)],
+            },
+        };
+        var realtime = new FakeChatRealtime();
+        var model = new ChatViewModel(api, realtime);
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => model.Messages.Count == 1);
+        model.GlobalSearchResults.Add(new HubChatGlobalSearchHit
+        {
+            ConversationId = "c1",
+            MessageId = "m1",
+            Preview = "лента",
+        });
+        model.GlobalSearchResults.Add(new HubChatGlobalSearchHit
+        {
+            ConversationId = "c2",
+            MessageId = "m9",
+            Preview = "другой",
+        });
+
+        realtime.RaiseEvent(
+            "chat.conversation.removed",
+            "{\"conversation_id\":\"c1\"}");
+
+        Assert.Null(model.SelectedConversation);
+        Assert.Empty(model.Messages);
+        Assert.DoesNotContain(model.Conversations, c => c.Id == "c1");
+        Assert.Single(model.GlobalSearchResults);
+        Assert.Equal("c2", model.GlobalSearchResults[0].ConversationId);
+    }
+
+    /// WEB-69: правка приходит раньше/независимо от повтора создания — более
+    /// старый снимок message_received не откатывает новое состояние.
+    [Fact]
+    public async Task StaleMessageEchoDoesNotRollbackNewerEdit()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m1", "c1", "исходное", now.AddMinutes(-1), own: true)],
+            },
+        };
+        var realtime = new FakeChatRealtime();
+        var model = new ChatViewModel(api, realtime);
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => model.Messages.Count == 1);
+
+        // Правка пришла по WS первой.
+        realtime.RaiseEvent(
+            "chat.message.updated",
+            "{\"message\":{\"id\":\"m1\",\"conversation_id\":\"c1\",\"kind\":\"text\"," +
+            "\"body\":\"отредактировано\",\"edited_at\":\"" + now.ToString("o") + "\"}}");
+        Assert.Equal("отредактировано", model.Messages[0].BodyText);
+        Assert.Equal("изм.", model.Messages[0].EditedText);
+
+        // Запоздалый pre-edit снимок (повтор создания) — состояние не откатывается.
+        realtime.RaiseEvent(
+            "chat.message_received",
+            "{\"message\":{\"id\":\"m1\",\"conversation_id\":\"c1\",\"kind\":\"text\"," +
+            "\"body\":\"исходное\",\"created_at\":\"" + now.AddMinutes(-1).ToString("o") + "\"}}");
+        Assert.Single(model.Messages);
+        Assert.Equal("отредактировано", model.Messages[0].BodyText);
+        Assert.Equal("изм.", model.Messages[0].EditedText);
+    }
+
+    /// WEB-68: бейдж «Вниз» — собственное исходящее не считается, удалённое
+    /// входящее выпадает из счётчика, повторное событие не дублирует.
+    [Fact]
+    public async Task ScrollFabBadgeSkipsOwnDeletedAndDuplicate()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    Msg("i1", "c1", "входящее", now.AddMinutes(-2)),
+                    Msg("o1", "c1", "своё", now.AddMinutes(-1), own: true),
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => model.Messages.Count == 2);
+
+        // Ниже фолда пришли: чужое + своё — бейдж считает только чужое.
+        model.NotifyMessagesBelowViewport(
+            new System.Collections.ArrayList { model.Messages[0], model.Messages[1] });
+        Assert.Equal("1", model.ScrollFabBadgeText);
+
+        // Повторное событие для того же сообщения — без дубля.
+        model.NotifyMessagesBelowViewport(new System.Collections.ArrayList { model.Messages[0] });
+        Assert.Equal("1", model.ScrollFabBadgeText);
+
+        // Входящее удалено — выпадает из счётчика (web пропускает is_deleted).
+        model.Messages[0].Update(new HubChatMessage
+        {
+            Id = "i1",
+            ConversationId = "c1",
+            Body = "",
+            Kind = "text",
+            IsDeleted = true,
+            CreatedAt = now.AddMinutes(-2),
+        });
+        Assert.Null(model.ScrollFabBadgeText);
+    }
+
+    /// WEB-65: «Вниз» из якорного окна догружает промежуток до последнего
+    /// сообщения (web jump-to-latest + loadNewerMessages по has_newer).
+    [Fact]
+    public async Task ScrollToEndFromAnchorWindowLoadsNewerGap()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m1", "c1", "первое", now.AddMinutes(-10))],
+            },
+            ThreadBootstrapResult = new HubChatThreadBootstrap
+            {
+                Items =
+                [
+                    Msg("m10", "c1", "якорь-2", now.AddMinutes(-3)),
+                    Msg("m11", "c1", "якорь-1", now.AddMinutes(-2)),
+                    Msg("m12", "c1", "якорь", now.AddMinutes(-1)),
+                ],
+                HasOlder = false,
+                HasNewer = true,
+                NewerCursorMessageId = "m12",
+                InitialAnchorMessageId = "m10",
+            },
+        };
+        api.ChatMessagesAsyncFactory = (_, _) => Task.FromResult(
+            api.LastAfterMessageId is not null
+                ? new HubChatMessageList
+                {
+                    Items =
+                    [
+                        Msg("m13", "c1", "новее 1", now.AddSeconds(-30)),
+                        Msg("m14", "c1", "последнее", now),
+                    ],
+                    HasNewer = false,
+                }
+                : new HubChatMessageList
+                {
+                    Items = [Msg("m1", "c1", "первое", now.AddMinutes(-10))],
+                });
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => model.Messages.Count == 1);
+
+        // Переход к далёкому якорю — окно отрезано от хвоста.
+        model.PickSearchResultCommand.Execute(model.Messages[0]);
+        await WaitFor(() => model.Messages.Count == 3 && model.Messages[2].Id == "m12");
+        Assert.True(model.HasNewer);
+
+        var signalBefore = model.ScrollToEndSignal;
+        await ((NativeAsyncCommand)model.ScrollToEndCommand).ExecuteAsync(null);
+
+        Assert.Equal(["m10", "m11", "m12", "m13", "m14"], model.Messages.Select(m => m.Id).ToArray());
+        Assert.False(model.HasNewer);
+        Assert.True(model.ScrollToEndSignal > signalBefore);
+    }
+
+    /// WEB-64: старая страница и новое входящее приходят одновременно —
+    /// порядок хронологический, новое садится в хвост, старые — сверху.
+    [Fact]
+    public async Task OlderPageAndIncomingInterleaveChronologically()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var gate = new TaskCompletionSource<HubChatMessageList>();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessagesAsyncFactory = (_, before) => before is null
+                ? Task.FromResult(new HubChatMessageList
+                {
+                    Items = [Msg("m10", "c1", "текущее", now)],
+                    HasOlder = true,
+                    OlderCursorMessageId = "m10",
+                })
+                : gate.Task,
+        };
+        var realtime = new FakeChatRealtime();
+        var model = new ChatViewModel(api, realtime);
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => model.Messages.Count == 1 && model.HasOlder);
+
+        var loadTask = ((NativeAsyncCommand)model.LoadOlderCommand).ExecuteAsync(null);
+        // Пока старая страница в полёте — новое входящее в хвост.
+        realtime.RaiseEvent(
+            "chat.message_received",
+            "{\"message\":{\"id\":\"m20\",\"conversation_id\":\"c1\",\"kind\":\"text\"," +
+            "\"body\":\"новое\",\"created_at\":\"" + now.AddMinutes(1).ToString("o") + "\"}}");
+        gate.SetResult(new HubChatMessageList
+        {
+            Items =
+            [
+                Msg("m5", "c1", "старое 2", now.AddMinutes(-3)),
+                Msg("m6", "c1", "старое 1", now.AddMinutes(-2)),
+            ],
+            HasOlder = false,
+        });
+        await loadTask;
+
+        Assert.Equal(["m5", "m6", "m10", "m20"], model.Messages.Select(m => m.Id).ToArray());
+    }
+
+    /// WEB-63: страница целиком из уже видимых ID — дублей нет, курсор не
+    /// продвинулся → история исчерпана, повторных запросов нет (web
+    /// olderHistoryExhausted / appendedCount===0 → hasMore=false).
+    [Fact]
+    public async Task FullyOverlappingOlderPageMarksHistoryExhausted()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var olderCalls = 0;
+        HubChatMessageList Page(string? before) => before is null
+            ? new HubChatMessageList
+            {
+                Items =
+                [
+                    Msg("m1", "c1", "старое", now.AddMinutes(-2)),
+                    Msg("m2", "c1", "новее", now.AddMinutes(-1)),
+                ],
+                HasOlder = true,
+                OlderCursorMessageId = "m1",
+            }
+            : new HubChatMessageList
+            {
+                Items =
+                [
+                    Msg("m1", "c1", "старое", now.AddMinutes(-2)),
+                    Msg("m2", "c1", "новее", now.AddMinutes(-1)),
+                ],
+                HasOlder = true,
+                OlderCursorMessageId = "m1",
+            };
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessagesFactory = before =>
+            {
+                if (before is not null)
+                {
+                    olderCalls++;
+                }
+
+                return Page(before);
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => model.Messages.Count == 2);
+        Assert.True(model.HasOlder);
+
+        await ((NativeAsyncCommand)model.LoadOlderCommand).ExecuteAsync(null);
+
+        // Дублей нет, история исчерпана — повторный запрос не уходит.
+        Assert.Equal(2, model.Messages.Count);
+        Assert.False(model.HasOlder);
+        Assert.False(model.LoadOlderCommand.CanExecute(null));
+        Assert.Equal(1, olderCalls);
+    }
+
+    /// WEB-61: устаревшая страница A не трогает ленту B; быстрый возврат в A
+    /// запускает свежую загрузку.
+    [Fact]
+    public async Task StaleHistoryPageDoesNotReplaceCurrentFeed()
+    {
+        var gateA = new TaskCompletionSource<HubChatMessageList>();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessagesAsyncFactory = (conversationId, _) => conversationId == "c1"
+                ? gateA.Task
+                : Task.FromResult(new HubChatMessageList
+                {
+                    Items = [Msg("b1", "c2", "лента B", DateTimeOffset.UtcNow)],
+                }),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        // Первая страница A в полёте — уходим в B.
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c2");
+        await WaitFor(() => model.Messages.Count == 1 && model.Messages[0].Id == "b1");
+
+        // Устаревший ответ A приходит позже — лента B не меняется.
+        gateA.SetResult(new HubChatMessageList
+        {
+            Items = [Msg("a1", "c1", "старая страница A", DateTimeOffset.UtcNow)],
+        });
+        await Task.Delay(50);
+        Assert.Single(model.Messages);
+        Assert.Equal("b1", model.Messages[0].Id);
+        Assert.Equal("c2", model.SelectedConversation?.Id);
+
+        // Быстрый возврат в A — новая загрузка снова ждёт ответа и затем лента A.
+        var gateA2 = new TaskCompletionSource<HubChatMessageList>();
+        api.ChatMessagesAsyncFactory = (conversationId, _) => conversationId == "c1"
+            ? gateA2.Task
+            : Task.FromResult(new HubChatMessageList());
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        Assert.True(model.IsLoadingMessages);
+        gateA2.SetResult(new HubChatMessageList
+        {
+            Items = [Msg("a2", "c1", "свежая A", DateTimeOffset.UtcNow)],
+        });
+        await WaitFor(() => model.Messages.Count == 1 && model.Messages[0].Id == "a2");
+        Assert.False(model.IsLoadingMessages);
+    }
+
+    /// WEB-57: запоздавший ответ правки после переключения чата — обновляет
+    /// только A; черновик и контекст ответа B остаются на месте.
+    [Fact]
+    public async Task LateEditAckKeepsOtherConversationReplyContext()
+    {
+        var gate = new TaskCompletionSource();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m1", "c1", "исходное", DateTimeOffset.UtcNow, own: true)],
+            },
+            EditMessageGate = () => gate.Task,
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.BeginEditCommand.Execute(model.Messages[0]);
+        model.ComposerText = "правка A";
+
+        var sendTask = ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c2");
+        await WaitFor(() => !model.IsLoadingMessages && model.Messages.Count > 0);
+        model.BeginReplyCommand.Execute(model.Messages[0]);
+        model.ComposerText = "ответ B";
+        gate.SetResult();
+        await sendTask;
+
+        // Правка ушла в A и ответ B не потерян.
+        Assert.Single(api.EditedMessages);
+        Assert.Equal(("c1", "m1", "правка A"), api.EditedMessages[0]);
+        Assert.Equal("ответ B", model.ComposerText);
+        Assert.NotNull(model.ReplyingTo);
+    }
+
+    /// WEB-13: новая отправка в другой диалог получает свежий id,
+    /// id провалившейся попытки утекать в чужой диалог не должен.
+    [Fact]
+    public async Task SendRetryClientMessageIdScopedToConversation()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ChatSendException = new HubApiException(HubApiErrorKind.Transport, "network down"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "текст первого";
+
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+        api.ChatSendException = null;
+
+        model.SelectedConversation = model.Conversations[1];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "текст второго";
+        await ((NativeAsyncCommand)model.SendCommand).ExecuteAsync(null);
+
+        Assert.Equal(2, api.SentClientMessageIds.Count);
+        Assert.NotEqual(api.SentClientMessageIds[0], api.SentClientMessageIds[1]);
     }
 
     [Fact]
@@ -1028,6 +2666,40 @@ public sealed class NativeChatViewModelTests
 
         realtime.RaiseState(HubChatRealtimeState.Disconnected);
         Assert.Equal("офлайн", model.ConnectionStatusText);
+    }
+
+    [Fact]
+    public async Task ConnectionPillHiddenWhileConnectedAndDelayedOnFailure()
+    {
+        var realtime = new FakeChatRealtime();
+        var model = new ChatViewModel(new FakeHubApiClient(), realtime);
+        await model.LoadAsync();
+
+        // UI-010/web CHAT_CONNECTION_INDICATOR_DELAY_MS: нормальное
+        // соединение не занимает шапку пилюлей.
+        realtime.RaiseState(HubChatRealtimeState.Connected);
+        await WaitFor(() => model.ConnectionStatusText == "в сети");
+        Assert.False(model.IsConnectionPillVisible);
+
+        // Краткий реконнект (<2 с) не должен мигать пилюлей.
+        realtime.RaiseState(HubChatRealtimeState.Reconnecting);
+        await Task.Delay(150);
+        Assert.False(model.IsConnectionPillVisible);
+        realtime.RaiseState(HubChatRealtimeState.Connected);
+        await WaitFor(() => model.ConnectionStatusText == "в сети");
+        await Task.Delay(2100);
+        Assert.False(model.IsConnectionPillVisible);
+
+        // Затяжной сбой — пилюля появляется после задержки.
+        realtime.RaiseState(HubChatRealtimeState.Reconnecting);
+        Assert.False(model.IsConnectionPillVisible);
+        await WaitFor(() => model.IsConnectionPillVisible);
+        Assert.Equal("переподключение…", model.ConnectionStatusText);
+
+        // Восстановление прячет её без задержки.
+        realtime.RaiseState(HubChatRealtimeState.Connected);
+        await WaitFor(() => !model.IsConnectionPillVisible);
+        Assert.Equal("в сети", model.ConnectionStatusText);
     }
 
     [Fact]
@@ -1342,6 +3014,110 @@ public sealed class NativeChatViewModelTests
         Assert.Equal("c1", model.SelectedConversation?.Id);
     }
 
+    [Fact]
+    public async Task SelectConversationByIdWithAnchorBootstrapsAroundMessage()
+    {
+        // Web /chat?conversation=<id>&message=<id>: диалог выбирается,
+        // лента пересобирается срезом вокруг якоря (UI-029).
+        var anchor = Msg("m-anchor", "c2", "якорь", DateTimeOffset.UtcNow.AddMinutes(-5));
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ThreadBootstrapResult = new HubChatThreadBootstrap
+            {
+                Items =
+                [
+                    anchor,
+                    Msg("m-newer", "c2", "новее", DateTimeOffset.UtcNow),
+                ],
+                HasOlder = true,
+                OlderCursorMessageId = "m-anchor",
+                InitialAnchorMessageId = "m-anchor",
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+
+        await model.SelectConversationByIdAsync("c2", anchorMessageId: "m-anchor");
+
+        await WaitFor(() => model.SelectedConversation?.Id == "c2");
+        await WaitFor(() => api.ThreadBootstrapCalls.Count == 1);
+        Assert.Equal(("c2", (string?)"m-anchor", 40), api.ThreadBootstrapCalls[0]);
+        await WaitFor(() => model.SelectedMessage?.Id == "m-anchor");
+        Assert.True(model.HasOlder);
+    }
+
+    /// WEB-95: уведомление при свежем запуске — целевой диалог ещё не в списке,
+    /// якорное сообщение далеко от хвоста. Pending-выбор дожидается появления
+    /// диалога, лента собирается bootstrap-срезом вокруг якоря, has_newer
+    /// остаётся для «Вниз». Черновик текущего диалога не трогаем.
+    [Fact]
+    public async Task NotificationJumpWaitsForConversationAndBootstrapsAnchor()
+    {
+        var anchor = Msg("m-old", "c2", "старая новость", DateTimeOffset.UtcNow.AddDays(-2));
+        var api = new FakeHubApiClient
+        {
+            // Холодный старт: c2 ещё не пришёл ни в одной странице списка.
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [Msg("m1", "c1", "привет", DateTimeOffset.UtcNow)] },
+            ThreadBootstrapResult = new HubChatThreadBootstrap
+            {
+                Items = [anchor],
+                HasOlder = true,
+                OlderCursorMessageId = "m-old",
+                HasNewer = true,
+                NewerCursorMessageId = "m-old",
+                InitialAnchorMessageId = "m-old",
+            },
+        };
+        var realtime2 = new FakeChatRealtime();
+        var model = new ChatViewModel(api, realtime2);
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ComposerText = "черновик c1";
+
+        // Уведомление ведёт в c2 к старому сообщению — диалога пока нет.
+        await model.SelectConversationByIdAsync("c2", anchorMessageId: "m-old");
+        Assert.Equal("c1", model.SelectedConversation?.Id); // текущий выбор не сброшен
+
+        api.ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] };
+        realtime2.RaiseEvent("chat.conversation.updated", "{}");
+
+        await WaitFor(() => model.SelectedConversation?.Id == "c2", TimeSpan.FromSeconds(5));
+        await WaitFor(() => api.ThreadBootstrapCalls.Count == 1);
+        Assert.Equal(("c2", (string?)"m-old", 40), api.ThreadBootstrapCalls[0]);
+        await WaitFor(() => model.SelectedMessage?.Id == "m-old");
+        Assert.True(model.HasNewer); // срез отрезан от хвоста — «Вниз» догрузит промежуток
+        // Черновик c1 сохранён: возврат восстанавливает текст.
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => !model.IsLoadingMessages);
+        Assert.Equal("черновик c1", model.ComposerText);
+    }
+
+    /// WEB-95: якорь удалён/недоступен — сервер отвечает 404, показываем
+    /// понятный итог, лента не остаётся в неопределённом состоянии.
+    [Fact]
+    public async Task NotificationJumpToMissingAnchorShowsOutcome()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1"), Conv("c2")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ThreadBootstrapException = new HubApiException(
+                HubApiErrorKind.Http, "Not Found", System.Net.HttpStatusCode.NotFound),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+
+        await model.SelectConversationByIdAsync("c2", anchorMessageId: "m-gone");
+
+        await WaitFor(() => api.ThreadBootstrapCalls.Count == 1);
+        await WaitFor(() => model.HasBannerError);
+        Assert.False(string.IsNullOrWhiteSpace(model.BannerErrorText));
+    }
+
     // ---- Серверный поиск диалогов ----
 
     [Fact]
@@ -1393,6 +3169,42 @@ public sealed class NativeChatViewModelTests
         await Task.Delay(500);
         Assert.Equal(["g2"], model.Conversations.Select(c => c.Id).ToArray());
         Assert.False(model.HasBannerError);
+    }
+
+    [Fact]
+    public async Task SidebarSearchQueriesPeopleAndPickOpensDirect()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatUsers = new HubChatUserList
+            {
+                Items =
+                [
+                    new HubChatUser { Id = 7, Username = "e2e_user", FullName = "E2E Пользователь" },
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+
+        // Тот же запрос идёт и в getUsers — секция «Люди» веб-выдачи.
+        model.SearchText = "e2e";
+
+        await WaitFor(() => api.ChatUsersQueries.Count == 1);
+        Assert.Equal(("e2e", 12), api.ChatUsersQueries[0]);
+        await WaitFor(() => model.SidebarFoundUsers.Count == 1);
+        Assert.True(model.HasSidebarPeopleResults);
+        Assert.False(model.IsConversationSearchEmpty);
+
+        // Клик по человеку открывает/создаёт прямой диалог, как onOpenPeer в вебе.
+        await ((NativeAsyncCommand)model.PickUserCommand).ExecuteAsync(model.SidebarFoundUsers[0]);
+        Assert.Equal([7], api.CreatedDirectConversations);
+        Assert.Equal("direct-7", model.SelectedConversation?.Id);
+        Assert.Equal(string.Empty, model.SearchText);
+
+        model.SearchText = string.Empty;
+        Assert.Empty(model.SidebarFoundUsers);
     }
 
     [Fact]
@@ -1502,7 +3314,7 @@ public sealed class NativeChatViewModelTests
         await WaitFor(() => model.Messages.Count == 1);
 
         var message = model.Messages[0];
-        Assert.True(message.CanEditOrDelete);
+        Assert.True(message.CanDelete);
         // «Удалить» открывает модал подтверждения — API ещё не вызван.
         await ((NativeAsyncCommand)model.DeleteMessageCommand).ExecuteAsync(message);
         Assert.True(model.IsDeleteConfirmOpen);
@@ -1514,8 +3326,11 @@ public sealed class NativeChatViewModelTests
         Assert.False(model.IsDeleteConfirmOpen);
         Assert.Equal(("c1", "m1"), Assert.Single(api.DeletedMessages));
         Assert.True(message.IsDeleted);
-        Assert.False(message.CanReply);
-        Assert.False(message.CanEditOrDelete);
+        Assert.False(message.CanEdit);
+        Assert.False(message.CanDelete);
+        // Web-паритет: меню удалённого показывает Ответить/Переслать/Закрепить —
+        // tombstone-превью покрывает содержимое, сервер решает операцию.
+        Assert.True(message.CanReply);
     }
 
     [Fact]
@@ -1713,6 +3528,118 @@ public sealed class NativeChatViewModelTests
         Assert.Equal("c1", model.Conversations[0].Id);
     }
 
+    /// WEB-101: мьют на срок — PATCH только с muted_until = now + срок,
+    /// is_muted не шлётся (бэкенд сам ставит флаг по будущему дедлайну),
+    /// как web ConversationNotificationsToggle.
+    [Fact]
+    public async Task MuteForDurationSendsMutedUntil()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList
+            {
+                Items = [Conv("c1")],
+            },
+            ConversationSettingsResult = new HubChatConversation
+            {
+                Id = "c1",
+                Kind = "direct",
+                Title = "Диалог c1",
+                IsMuted = true,
+                MutedUntil = DateTimeOffset.UtcNow.AddHours(8),
+                LastMessageAt = DateTimeOffset.UtcNow,
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+
+        var item = model.Conversations[0];
+        var before = DateTimeOffset.UtcNow;
+        item.MuteForCommand.Execute("8h");
+        await WaitFor(() => api.UpdatedConversationSettings.Count == 1);
+        var after = DateTimeOffset.UtcNow;
+
+        var call = api.UpdatedConversationSettings[0];
+        Assert.Equal("c1", call.ConversationId);
+        Assert.Null(call.IsMuted);
+        var until = Assert.IsType<DateTimeOffset>(call.MutedUntil);
+        Assert.InRange(until, before.AddHours(8), after.AddHours(8).AddSeconds(5));
+    }
+
+    /// WEB-101: «Навсегда» — is_muted=true без дедлайна (web hours<=0 ветка).
+    [Fact]
+    public async Task MuteForeverSendsIsMutedWithoutUntil()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList
+            {
+                Items = [Conv("c1")],
+            },
+            ConversationSettingsResult = new HubChatConversation
+            {
+                Id = "c1",
+                Kind = "direct",
+                Title = "Диалог c1",
+                IsMuted = true,
+                LastMessageAt = DateTimeOffset.UtcNow,
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+
+        model.Conversations[0].MuteForCommand.Execute("forever");
+        await WaitFor(() => api.UpdatedConversationSettings.Count == 1);
+
+        var call = api.UpdatedConversationSettings[0];
+        Assert.Equal((bool?)true, call.IsMuted);
+        Assert.Null(call.MutedUntil);
+    }
+
+    /// WEB-101: снятие мьюта — is_muted=false (бэкенд чистит muted_until).
+    [Fact]
+    public async Task UnmuteSendsIsMutedFalse()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList
+            {
+                Items =
+                [
+                    new HubChatConversation
+                    {
+                        Id = "c1",
+                        Kind = "direct",
+                        Title = "Диалог c1",
+                        IsMuted = true,
+                        MutedUntil = DateTimeOffset.UtcNow.AddDays(1),
+                        LastMessageAt = DateTimeOffset.UtcNow,
+                    },
+                ],
+            },
+            ConversationSettingsResult = new HubChatConversation
+            {
+                Id = "c1",
+                Kind = "direct",
+                Title = "Диалог c1",
+                IsMuted = false,
+                LastMessageAt = DateTimeOffset.UtcNow,
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+
+        var item = model.Conversations[0];
+        Assert.True(item.IsEffectivelyMuted);
+        item.ToggleMuteCommand.Execute(null);
+        await WaitFor(() => api.UpdatedConversationSettings.Count == 1);
+
+        var call = api.UpdatedConversationSettings[0];
+        Assert.Equal((bool?)false, call.IsMuted);
+        Assert.Null(call.MutedUntil);
+        Assert.False(item.IsMuted);
+    }
+
     [Fact]
     public async Task MutedConversationSkipsNotification()
     {
@@ -1747,6 +3674,100 @@ public sealed class NativeChatViewModelTests
         realtime.RaiseEvent("chat.message_received",
             "{\"id\":\"m2\",\"conversation_id\":\"c1\",\"kind\":\"text\",\"body\":\"громко\"}");
         await WaitFor(() => notifications.Count == 1);
+    }
+
+    [Fact]
+    public async Task MutedConversationStillNotifiesOnMention()
+    {
+        // WEB-43 / web chatSocketNotificationPlan: suppress только когда
+        // нет mention текущего пользователя — @me пробивает mute.
+        var realtime = new FakeChatRealtime();
+        var api = new FakeHubApiClient
+        {
+            StoredSession = new NativeSession(
+                AccessToken: "t",
+                RefreshToken: "r",
+                ClientDeviceId: "d",
+                AccessTokenExpiresAtUtc: DateTimeOffset.UtcNow.AddHours(1),
+                UserId: 7,
+                UserName: "me",
+                FullName: "Я"),
+            ChatConversations = new HubChatConversationList
+            {
+                Items =
+                [
+                    new HubChatConversation
+                    {
+                        Id = "c2",
+                        Kind = "direct",
+                        Title = "Тихий",
+                        IsMuted = true,
+                    },
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, realtime);
+        var notifications = new List<ChatMessageNotification>();
+        model.NotificationRequested += (_, n) => notifications.Add(n);
+        await api.RestoreSessionAsync(CancellationToken.None);
+        await model.LoadAsync();
+
+        realtime.RaiseEvent("chat.message_received",
+            "{\"id\":\"m1\",\"conversation_id\":\"c2\",\"kind\":\"text\",\"body\":\"@me смотри\",\"mentioned_user_ids\":[7]}");
+        await WaitFor(() => notifications.Count == 1);
+
+        // Чужой mention в том же muted-чате по-прежнему глушится.
+        realtime.RaiseEvent("chat.message_received",
+            "{\"id\":\"m2\",\"conversation_id\":\"c2\",\"kind\":\"text\",\"body\":\"@other\",\"mentioned_user_ids\":[42]}");
+        await Task.Delay(120);
+        Assert.Single(notifications);
+    }
+
+    [Fact]
+    public async Task ReconnectResyncsConversationsAndOpenThread()
+    {
+        // WEB-44: первый Connected — без ресинка (LoadAsync только что
+        // всё загрузил); Reconnecting→Connected — список и лента дочитываются.
+        var realtime = new FakeChatRealtime();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m1", "c1", "было", DateTimeOffset.UtcNow)],
+            },
+        };
+        var model = new ChatViewModel(api, realtime);
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 1);
+
+        var messageCalls = 0;
+        api.ChatMessagesFactory = _ =>
+        {
+            messageCalls++;
+            return api.ChatMessages;
+        };
+        var callsAfterLoad = api.ConversationsCallCount;
+        realtime.RaiseState(HubChatRealtimeState.Connected); // первый коннект
+        await Task.Delay(250);
+        Assert.Equal(callsAfterLoad, api.ConversationsCallCount);
+        Assert.Equal(0, messageCalls);
+
+        api.ChatMessages = new HubChatMessageList
+        {
+            Items =
+            [
+                Msg("m1", "c1", "было", DateTimeOffset.UtcNow),
+                Msg("m2", "c1", "пропущенное", DateTimeOffset.UtcNow.AddSeconds(5)),
+            ],
+        };
+        realtime.RaiseState(HubChatRealtimeState.Reconnecting);
+        realtime.RaiseState(HubChatRealtimeState.Connected);
+        await WaitFor(() => api.ConversationsCallCount > callsAfterLoad);
+        await WaitFor(() => model.Messages.Count == 2);
+        Assert.True(messageCalls > 0);
+        Assert.Equal("пропущенное", model.Messages[^1].BodyText);
     }
 
     [Fact]
@@ -1831,6 +3852,204 @@ public sealed class NativeChatViewModelTests
         model.SelectedConversation = model.Conversations.First(c => c.Id == "c2");
         Assert.False(model.IsMessageSearchOpen);
         Assert.Equal(string.Empty, model.MessageSearchText);
+    }
+
+    [Fact]
+    public async Task MessageSearchFiltersWorkWithoutTextQuery()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            MessageSearchResult = new HubChatMessageSearchResult
+            {
+                Items = [Msg("m-img", "c1", "фото", DateTimeOffset.UtcNow)],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        model.ToggleMessageSearchCommand.Execute(null);
+        // Фильтр без текста — веб ищет и по одним фильтрам.
+        model.SearchKind = "image";
+
+        await WaitFor(() => api.MessageSearchFilterCalls.Count == 1);
+        var call = api.MessageSearchFilterCalls[0];
+        Assert.Equal("c1", call.ConversationId);
+        Assert.Equal("image", call.Filters?.Kind);
+        Assert.Null(call.Filters?.SenderUserId);
+        await WaitFor(() => model.SearchResults.Count == 1);
+        Assert.Equal("фото", model.SearchResults[0].BodyText);
+    }
+
+    [Fact]
+    public async Task MessageSearchDateFiltersUseLocalDayBoundaries()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        model.ToggleMessageSearchCommand.Execute(null);
+        var day = new DateTime(2025, 6, 15);
+        model.SearchCreatedFrom = day;
+        model.SearchCreatedTo = day.AddDays(2);
+        model.MessageSearchText = "текст";
+
+        await WaitFor(() => api.MessageSearchFilterCalls.Count >= 1);
+        var filters = api.MessageSearchFilterCalls[^1].Filters;
+        Assert.NotNull(filters);
+        // День переводится в границы локального времени → ISO (web dayBoundary).
+        var from = DateTimeOffset.Parse(filters.CreatedFrom!, null, System.Globalization.DateTimeStyles.RoundtripKind);
+        var to = DateTimeOffset.Parse(filters.CreatedTo!, null, System.Globalization.DateTimeStyles.RoundtripKind);
+        Assert.Equal(new DateTimeOffset(day.Date), from);
+        Assert.Equal(new DateTimeOffset(day.Date.AddDays(3).AddMilliseconds(-1)), to);
+    }
+
+    [Fact]
+    public async Task MessageSearchKindChipTogglesOffAndClears()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        model.ToggleMessageSearchCommand.Execute(null);
+        model.SearchKind = "image";
+        Assert.True(model.HasSearchFilters);
+        // Повторный клик по чипу снимает фильтр (web onClick toggle).
+        model.SearchKind = "image";
+        Assert.Null(model.SearchKind);
+        Assert.False(model.HasSearchFilters);
+
+        // Закрытие панели сбрасывает все фильтры.
+        model.SearchKind = "file";
+        model.SearchCreatedFrom = new DateTime(2025, 6, 1);
+        model.SearchSenderUserId = 42;
+        model.ToggleMessageSearchCommand.Execute(null);
+        Assert.Null(model.SearchKind);
+        Assert.Null(model.SearchCreatedFrom);
+        Assert.Null(model.SearchSenderUserId);
+        Assert.False(model.HasSearchFilters);
+    }
+
+    [Fact]
+    public async Task MessageSearchSenderFilterPassesUserId()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        model.ToggleMessageSearchCommand.Execute(null);
+        model.SearchSenderUserId = 42;
+        model.MessageSearchText = "привет";
+
+        await WaitFor(() => api.MessageSearchFilterCalls.Count >= 1);
+        var filters = api.MessageSearchFilterCalls[^1].Filters;
+        Assert.Equal(42, filters?.SenderUserId);
+        // «Все авторы» (0) фильтром не считается.
+        model.SearchSenderUserId = 0;
+        Assert.False(model.HasSearchFilters || model.SearchSenderUserId is > 0);
+    }
+
+    [Fact]
+    public async Task MessageSearchLoadMorePagesByBeforeMessageId()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        var now = DateTimeOffset.UtcNow;
+        api.MessageSearchResult = new HubChatMessageSearchResult
+        {
+            Items = [Msg("m2", "c1", "второе", now)],
+            HasMore = true,
+        };
+        model.ToggleMessageSearchCommand.Execute(null);
+        model.MessageSearchText = "текст";
+        await WaitFor(() => model.SearchResults.Count == 1);
+        Assert.True(model.SearchHasMore);
+
+        // Вторая страница: before_message_id = id последнего результата (web).
+        api.MessageSearchResult = new HubChatMessageSearchResult
+        {
+            Items =
+            [
+                Msg("m2", "c1", "дубль второго", now.AddMinutes(-1)), // сервер не должен присылать — страховка
+                Msg("m1", "c1", "первое", now.AddMinutes(-2)),
+            ],
+            HasMore = false,
+        };
+        await ((NativeAsyncCommand)model.LoadMoreSearchResultsCommand).ExecuteAsync(null);
+
+        var second = api.MessageSearchFilterCalls[^1];
+        Assert.Equal("m2", second.Filters?.BeforeMessageId);
+        await WaitFor(() => model.SearchResults.Count == 2);
+        Assert.Equal("m1", model.SearchResults[^1].Id); // дубль m2 отфильтрован
+        await WaitFor(() => !model.SearchHasMore && !model.IsSearchingMessages);
+    }
+
+    [Fact]
+    public async Task MessageSearchSenderOptionsLoadedForGroupOnly()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList
+            {
+                Items = [Conv("g1", kind: "group"), Conv("d1")],
+            },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ConversationDetailResult = new HubChatConversationDetail
+            {
+                Id = "g1",
+                Kind = "group",
+                Members =
+                [
+                    new HubChatMember { User = new HubChatUser { Id = 3, FullName = "Админ" } },
+                    new HubChatMember { User = new HubChatUser { Id = 4, FullName = "Юзер" } },
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "g1");
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        model.ToggleMessageSearchCommand.Execute(null);
+        await WaitFor(() => model.SearchSenderOptions.Count == 3);
+        Assert.True(model.IsSearchSenderFilterVisible);
+        Assert.Equal(0, model.SearchSenderOptions[0].UserId); // «Все авторы»
+        Assert.Equal(3, model.SearchSenderOptions[1].UserId);
+
+        model.ToggleMessageSearchCommand.Execute(null);
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "d1");
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.ToggleMessageSearchCommand.Execute(null);
+        Assert.False(model.IsSearchSenderFilterVisible); // direct — пикера нет (web)
     }
 
     [Fact]
@@ -1944,6 +4163,59 @@ public sealed class NativeChatViewModelTests
         await WaitFor(() => api.PinnedCalls.Count == 2);
         Assert.Equal(("c1", "m1", false), api.PinnedCalls[1]);
         await WaitFor(() => model.HasPinnedMessages);
+    }
+
+    [Fact]
+    public async Task PinnedBarCyclesThroughMultiplePins()
+    {
+        // WEB-20/web PinnedMessageBar: плашка показывает один закреп со счётчиком
+        // «· N из M», клик открывает его и переключает на следующий; крестик открепляет.
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    Msg("m-top", "c1", "новейший", DateTimeOffset.UtcNow),
+                    Msg("m-old", "c1", "старший", DateTimeOffset.UtcNow.AddMinutes(-10)),
+                ],
+            },
+            PinnedMessages =
+            {
+                new HubChatPinnedMessage { Id = "m-top", SenderName = "Devin", Preview = "новейший" },
+                new HubChatPinnedMessage { Id = "m-old", SenderName = "Devin", Preview = "старший" },
+            },
+            ThreadBootstrapResult = new HubChatThreadBootstrap
+            {
+                Items = [Msg("m-x", "c1", "x", DateTimeOffset.UtcNow)],
+                InitialAnchorMessageId = "m-x",
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.HasPinnedMessages);
+
+        Assert.Equal("Закреплённое сообщение · 1 из 2", model.PinnedBarTitleText);
+        Assert.Contains("новейший", model.PinnedBarPreviewText);
+
+        // Первый клик — к новейшему; плашка переключается на старший.
+        await ((NativeAsyncCommand)model.JumpToPinnedCommand).ExecuteAsync(null);
+        Assert.Equal(("c1", (string?)"m-top", 40), api.ThreadBootstrapCalls[0]);
+        Assert.Equal("Закреплённое сообщение · 2 из 2", model.PinnedBarTitleText);
+        Assert.Contains("старший", model.PinnedBarPreviewText);
+
+        // Второй клик — к старшему; круг возвращает на новейший.
+        await ((NativeAsyncCommand)model.JumpToPinnedCommand).ExecuteAsync(null);
+        Assert.Equal(("c1", (string?)"m-old", 40), api.ThreadBootstrapCalls[1]);
+        Assert.Equal("Закреплённое сообщение · 1 из 2", model.PinnedBarTitleText);
+
+        // Крестик плашки — откреп показанного (новейшего после круга).
+        await ((NativeAsyncCommand)model.UnpinShownPinnedCommand).ExecuteAsync(null);
+        Assert.Equal(("c1", "m-top", true), Assert.Single(api.PinnedCalls));
+        await WaitFor(() => model.PinnedBarTitleText == "Закреплённое сообщение");
+        Assert.Single(model.PinnedMessages);
     }
 
     [Fact]
@@ -2160,6 +4432,39 @@ public sealed class NativeChatViewModelTests
         Assert.Equal(("c1", (string?)"m-orig", 40), api.ThreadBootstrapCalls[0]);
         await WaitFor(() => model.SelectedMessage?.Id == "m-orig");
         Assert.True(model.Messages.Single(m => m.Id == "m-orig").IsHighlighted);
+    }
+
+    [Fact]
+    public async Task ReplyQuoteClickShowsBannerWhenBootstrapDenied()
+    {
+        // Цитата указывает на недоступный/несуществующий оригинал:
+        // bootstrap 403/404 → явный баннер, лента не ломается.
+        var reply = new HubChatMessage
+        {
+            Id = "m-reply",
+            ConversationId = "c1",
+            Kind = "text",
+            Body = "ответ на недоступное",
+            CreatedAt = DateTimeOffset.UtcNow,
+            Sender = new HubChatUser { Id = 7, Username = "peer", FullName = "Пётр" },
+            ReplyPreview = new HubChatReplyPreview { Id = "m-gone", SenderName = "Пётр" },
+        };
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [reply] },
+            ThreadBootstrapException = new HubApiException(HubApiErrorKind.Http, "404"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        model.Messages.Single(m => m.Id == "m-reply").OpenReplyTargetCommand.Execute(null);
+
+        await WaitFor(() => api.ThreadBootstrapCalls.Count == 1);
+        await WaitFor(() => !string.IsNullOrEmpty(model.BannerErrorText));
+        Assert.Single(api.ThreadBootstrapCalls);
     }
 
     [Fact]
@@ -2419,6 +4724,261 @@ public sealed class NativeChatViewModelTests
     }
 
     [Fact]
+    public async Task SendMediaAsFilesToggleSendsFileMediaKindForMedia()
+    {
+        // Web sendMediaAsFiles: медиа → media_kind=file (оригинал-документ);
+        // без тоггла image/video уходят со своим kind. Тоггл есть только
+        // при медиа-очереди и сбрасывается после отправки/очистки.
+        var png = Path.Combine(Path.GetTempPath(), $"hub-test-{Guid.NewGuid():N}.png");
+        var txt = Path.Combine(Path.GetTempPath(), $"hub-test-{Guid.NewGuid():N}.txt");
+        await File.WriteAllBytesAsync(png, [137, 80, 78]);
+        await File.WriteAllBytesAsync(txt, [65]);
+        try
+        {
+            var api = new FakeHubApiClient
+            {
+                ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+                ChatMessages = new HubChatMessageList { Items = [] },
+                UploadChunkSize = 64 * 1024,
+                UploadCompletedMessage = Msg("m1", "c1", "файл", DateTimeOffset.UtcNow),
+            };
+            var model = new ChatViewModel(api, new FakeChatRealtime());
+            await model.LoadAsync();
+            model.SelectedConversation = model.Conversations[0];
+            await WaitFor(() => !model.IsLoadingMessages);
+
+            // Медиа по умолчанию: media_kind=image, тоггл виден.
+            await model.AttachFilesAsync([png], CancellationToken.None);
+            Assert.True(model.HasPendingMediaItems);
+            Assert.False(model.SendMediaAsFiles);
+            await ((NativeAsyncCommand)model.ConfirmAttachmentsCommand).ExecuteAsync(null);
+            Assert.Equal("image",
+                Assert.Single(api.UploadSessionRequests[^1].Files).MediaKind);
+            Assert.False(model.SendMediaAsFiles);
+
+            // Тоггл «Отправить как файл»: и медиа, и немедиа → file.
+            await model.AttachFilesAsync([png, txt], CancellationToken.None);
+            Assert.True(model.HasPendingMediaItems);
+            model.SendMediaAsFiles = true;
+            await ((NativeAsyncCommand)model.ConfirmAttachmentsCommand).ExecuteAsync(null);
+            var files = api.UploadSessionRequests[^1].Files;
+            Assert.Equal(["file", "file"], files.Select(f => f.MediaKind));
+            Assert.False(model.SendMediaAsFiles);
+
+            // Без медиа тоггла нет.
+            await model.AttachFilesAsync([txt], CancellationToken.None);
+            Assert.False(model.HasPendingMediaItems);
+            await ((NativeAsyncCommand)model.ConfirmAttachmentsCommand).ExecuteAsync(null);
+            Assert.Equal("file",
+                Assert.Single(api.UploadSessionRequests[^1].Files).MediaKind);
+        }
+        finally
+        {
+            File.Delete(png);
+            File.Delete(txt);
+        }
+    }
+
+    [Fact]
+    public void AttachmentFileMediaKindRendersAsDocumentNotImage()
+    {
+        // Web resolveAttachmentKind: явный media_kind выигрывает у mime/расширения —
+        // фото «как файл» (media_kind=file) показывается чипом документа,
+        // а не превью-плиткой с просмотрщиком.
+        var asFile = new ChatAttachmentItemViewModel(new HubChatAttachment
+        {
+            Id = "a1",
+            FileName = "photo.png",
+            MimeType = "image/png",
+            MediaKind = "file",
+        }, null);
+        Assert.False(asFile.IsImage);
+        Assert.Same(Hub.Desktop.Native.Views.VectorIcons.Document, asFile.IconData);
+
+        var asImage = new ChatAttachmentItemViewModel(new HubChatAttachment
+        {
+            Id = "a2",
+            FileName = "photo.png",
+            MimeType = "image/png",
+            MediaKind = "image",
+        }, null);
+        Assert.True(asImage.IsImage);
+
+        // Без явного kind (старые записи) — как раньше по mime.
+        var legacy = new ChatAttachmentItemViewModel(new HubChatAttachment
+        {
+            Id = "a3",
+            FileName = "photo.png",
+            MimeType = "image/png",
+        }, null);
+        Assert.True(legacy.IsImage);
+    }
+
+    [Fact]
+    public async Task MediaAlbumGroupsTilesByWebLayout()
+    {
+        // Web imageOnlyGallery: 2+ вложения все image/video → альбом-сетка
+        // по ROWS_BY_COUNT chatAlbumLayout; порядок сохранён, «+N» >10.
+        var images = Enumerable.Range(1, 4)
+            .Select(i => new HubChatAttachment
+            {
+                Id = $"a{i}",
+                FileName = $"p{i}.png",
+                MimeType = "image/png",
+                MediaKind = "image",
+            }).ToArray();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    new HubChatMessage
+                    {
+                        Id = "m-album", ConversationId = "c1", Kind = "text",
+                        Body = "подпись альбома",
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Attachments = images,
+                    },
+                    new HubChatMessage
+                    {
+                        Id = "m-mix", ConversationId = "c1", Kind = "text",
+                        CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+                        Attachments =
+                        [
+                            new HubChatAttachment
+                            {
+                                Id = "b1", FileName = "p.png",
+                                MimeType = "image/png", MediaKind = "image",
+                            },
+                            new HubChatAttachment
+                            {
+                                Id = "b2", FileName = "doc.txt",
+                                MimeType = "text/plain", MediaKind = "file",
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 2);
+
+        var album = model.Messages.Single(m => m.Id == "m-album");
+        Assert.True(album.HasAlbum);
+        Assert.False(album.HasNonAlbumAttachmentItems);
+        // 4 плитки → раскладка [1,3], порядок вложений сохранён.
+        Assert.Equal([1, 3], album.AlbumRows.Select(r => r.Tiles.Count));
+        Assert.Equal(
+            ["a1", "a2", "a3", "a4"],
+            album.AlbumRows.SelectMany(r => r.Tiles).Select(t => t.Item.Id));
+        Assert.All(album.AlbumRows.SelectMany(r => r.Tiles), t => Assert.False(t.HasHiddenCount));
+
+        // Смесь image+file — чип-строка, альбома нет.
+        var mix = model.Messages.Single(m => m.Id == "m-mix");
+        Assert.False(mix.HasAlbum);
+        Assert.True(mix.HasNonAlbumAttachmentItems);
+    }
+
+    [Fact]
+    public async Task AttachFilesChunkFailureRetriesWithSameClientMessageId()
+    {
+        // WEB-25: отказ чанка → ошибка понятна, модал/очередь/черновик целы;
+        // повтор — тот же client_message_id → complete один раз (дедуп бэкенда).
+        var filePath = Path.Combine(Path.GetTempPath(), $"hub-test-{Guid.NewGuid():N}.txt");
+        await File.WriteAllBytesAsync(filePath, [1, 2, 3]);
+        try
+        {
+            var api = new FakeHubApiClient
+            {
+                ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+                ChatMessages = new HubChatMessageList { Items = [] },
+                UploadChunkSize = 64 * 1024,
+                UploadChunkException = new InvalidOperationException("network down"),
+                UploadCompletedMessage = Msg("m-ok", "c1", "файл", DateTimeOffset.UtcNow),
+            };
+            var model = new ChatViewModel(api, new FakeChatRealtime());
+            await model.LoadAsync();
+            model.SelectedConversation = model.Conversations[0];
+            await WaitFor(() => !model.IsLoadingMessages);
+
+            await model.AttachFilesAsync([filePath], CancellationToken.None);
+            model.ComposerText = "черновик жив";
+
+            await ((NativeAsyncCommand)model.ConfirmAttachmentsCommand).ExecuteAsync(null);
+            Assert.NotNull(model.BannerErrorText);
+            Assert.True(model.IsAttachmentConfirmOpen);
+            Assert.Single(model.PendingAttachments);
+            Assert.Equal("черновик жив", model.ComposerText);
+            Assert.Empty(api.CompletedSessions);
+
+            api.UploadChunkException = null;
+            await ((NativeAsyncCommand)model.ConfirmAttachmentsCommand).ExecuteAsync(null);
+            Assert.Equal(2, api.UploadSessionRequests.Count);
+            Assert.Equal(
+                api.UploadSessionRequests[0].ClientMessageId,
+                api.UploadSessionRequests[1].ClientMessageId);
+            Assert.Single(api.CompletedSessions);
+            Assert.Single(model.Messages);
+        }
+        finally
+        {
+            File.Delete(filePath);
+        }
+    }
+
+    [Fact]
+    public async Task AttachFilesCancelDuringUploadAborts()
+    {
+        // WEB-25: «Отмена» во время живой загрузки прерывает чанки —
+        // complete не вызывается, сообщение не приезжает.
+        var filePath = Path.Combine(Path.GetTempPath(), $"hub-test-{Guid.NewGuid():N}.txt");
+        await File.WriteAllBytesAsync(filePath, new byte[1024]);
+        try
+        {
+            var chunkStarted = new TaskCompletionSource();
+            var releaseChunk = new TaskCompletionSource();
+            var api = new FakeHubApiClient
+            {
+                ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+                ChatMessages = new HubChatMessageList { Items = [] },
+                UploadChunkSize = 512,
+                UploadChunkGate = async (_, _, _, ct) =>
+                {
+                    chunkStarted.TrySetResult();
+                    await releaseChunk.Task.WaitAsync(ct);
+                },
+            };
+            var model = new ChatViewModel(api, new FakeChatRealtime());
+            await model.LoadAsync();
+            model.SelectedConversation = model.Conversations[0];
+            await WaitFor(() => !model.IsLoadingMessages);
+
+            await model.AttachFilesAsync([filePath], CancellationToken.None);
+            var send = ((NativeAsyncCommand)model.ConfirmAttachmentsCommand)
+                .ExecuteAsync(null);
+            await chunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            model.CancelAttachmentsCommand.Execute(null);
+            Assert.False(model.IsAttachmentConfirmOpen);
+            Assert.Empty(model.PendingAttachments);
+            releaseChunk.TrySetCanceled();
+            await send.WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitFor(() => !model.IsUploading);
+
+            Assert.Empty(api.CompletedSessions);
+            Assert.Empty(model.Messages);
+        }
+        finally
+        {
+            File.Delete(filePath);
+        }
+    }
+
+    [Fact]
     public async Task AttachFilesWithoutSelectionDoesNothing()
     {
         var api = new FakeHubApiClient
@@ -2461,12 +5021,14 @@ public sealed class NativeChatViewModelTests
 
             await model.AttachFilesAsync([filePath], CancellationToken.None);
             Assert.True(model.IsAttachmentConfirmOpen);
-            Assert.Equal("Отправить файл", model.PendingAttachmentTitleText);
+            // Заголовок — как web getChatUploadDialogTitle: одна картинка
+            // «Отправить изображение», смешанный набор — «Отправить файлы».
+            Assert.Equal("Отправить изображение", model.PendingAttachmentTitleText);
 
             // Повторный выбор в том же диалоге дополняет очередь.
             await model.AttachFilesAsync([filePath2], CancellationToken.None);
             Assert.Equal(2, model.PendingAttachments.Count);
-            Assert.Equal("Отправить 2 файла", model.PendingAttachmentTitleText);
+            Assert.Equal("Отправить файлы", model.PendingAttachmentTitleText);
 
             // Главное: сеть не тронута до подтверждения.
             Assert.Empty(api.UploadSessionRequests);
@@ -3425,13 +5987,360 @@ public sealed class NativeChatViewModelTests
         var bubble = model.Messages[0];
         Assert.True(bubble.CanClosePoll);
 
+        // Web: «Остановить опрос» спрашивает «Остановить опрос?» — без API до подтверждения.
         bubble.ClosePollCommand.Execute(null);
+        Assert.True(model.IsPollCloseConfirmOpen);
+        Assert.Empty(api.PollCloseCalls);
+
+        // Отмена закрывает модал без запроса.
+        model.CancelPollCloseCommand.Execute(null);
+        Assert.False(model.IsPollCloseConfirmOpen);
+        Assert.Empty(api.PollCloseCalls);
+
+        bubble.ClosePollCommand.Execute(null);
+        await ((NativeAsyncCommand)model.ConfirmPollCloseCommand).ExecuteAsync(null);
 
         await WaitFor(() => api.PollCloseCalls.Count == 1);
         Assert.Equal(("c1", "m1"), api.PollCloseCalls[0]);
         await WaitFor(() => bubble.IsPollClosed);
+        Assert.False(model.IsPollCloseConfirmOpen);
         Assert.False(bubble.CanClosePoll);
         Assert.True(bubble.PollOptions.All(option => option.IsClosed));
+    }
+
+    [Fact]
+    public async Task CancelPollVoteRepostsMyOptionIndex()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                // Web: «Отменить голос» — тот же poll-vote с моим индексом (toggle на backend).
+                Items = [PollMsg("m1", "c1") with
+                {
+                    Poll = new HubChatPoll
+                    {
+                        Question = "Куда идём?",
+                        Options =
+                        [
+                            new HubChatPollOption { Text = "Кино", Votes = 1 },
+                            new HubChatPollOption { Text = "Кафе", Votes = 2 },
+                        ],
+                        TotalVoters = 3,
+                        MyOptionIndex = 1,
+                    },
+                }],
+            },
+            PollResult = new HubChatPollVoteResult
+            {
+                MessageId = "m1",
+                Action = "unvoted",
+                Poll = new HubChatPoll
+                {
+                    Question = "Куда идём?",
+                    Options =
+                    [
+                        new HubChatPollOption { Text = "Кино", Votes = 1 },
+                        new HubChatPollOption { Text = "Кафе", Votes = 1 },
+                    ],
+                    TotalVoters = 2,
+                },
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 1);
+
+        var bubble = model.Messages[0];
+        Assert.True(bubble.CanCancelPollVote);
+        Assert.Equal(1, bubble.PollMyOptionIndex);
+
+        bubble.CancelPollVoteCommand.Execute(null);
+
+        await WaitFor(() => api.PollVoteCalls.Count == 1);
+        Assert.Equal(("c1", "m1", 1), api.PollVoteCalls[0]);
+        await WaitFor(() => !bubble.CanCancelPollVote);
+        Assert.Null(bubble.PollMyOptionIndex);
+    }
+
+    // ---- Создание опроса из меню «+» (web ChatPollCreateDialog, kind="poll") ----
+
+    [Fact]
+    public async Task PollCreateDialogOpensWithWebDefaultsAndValidatesInput()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+
+        model.OpenPollCreateCommand.Execute(null);
+
+        // Web reset(): пустой вопрос, два пустых варианта, анонимность включена.
+        Assert.True(model.IsPollCreateOpen);
+        Assert.Equal(string.Empty, model.PollQuestion);
+        Assert.Equal(2, model.PollOptions.Count);
+        Assert.True(model.PollAnonymous);
+        Assert.False(model.CanSendPoll);
+        Assert.False(((NativeAsyncCommand)model.ConfirmPollCreateCommand).CanExecute(null));
+
+        model.PollQuestion = "Куда идём?";
+        Assert.False(model.CanSendPoll);
+
+        model.PollOptions[0].Text = "Кино";
+        Assert.False(model.CanSendPoll);
+
+        model.PollOptions[1].Text = "Кафе";
+        Assert.True(model.CanSendPoll);
+        Assert.True(((NativeAsyncCommand)model.ConfirmPollCreateCommand).CanExecute(null));
+    }
+
+    [Fact]
+    public async Task PollCreateOptionListRespectsMinMaxBounds()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        model.OpenPollCreateCommand.Execute(null);
+
+        // Web: крестик удаления виден только при options.length > min.
+        Assert.All(model.PollOptions, option => Assert.False(option.CanRemove));
+
+        model.AddPollOptionCommand.Execute(null);
+        Assert.Equal(3, model.PollOptions.Count);
+        Assert.All(model.PollOptions, option => Assert.True(option.CanRemove));
+        Assert.Equal("Вариант 3", model.PollOptions[2].AutomationName);
+
+        // Веб-максимум: «Вариант» перестаёт добавлять.
+        while (model.PollOptions.Count < ChatViewModel.PollMaxOptions)
+        {
+            model.AddPollOptionCommand.Execute(null);
+        }
+
+        Assert.Equal(ChatViewModel.PollMaxOptions, model.PollOptions.Count);
+        Assert.False(model.CanAddPollOption);
+        model.AddPollOptionCommand.Execute(null);
+        Assert.Equal(ChatViewModel.PollMaxOptions, model.PollOptions.Count);
+
+        // До минимума — дальше удалять нельзя.
+        while (model.PollOptions.Count > ChatViewModel.PollMinOptions)
+        {
+            model.RemovePollOptionCommand.Execute(model.PollOptions[0]);
+        }
+
+        Assert.Equal(ChatViewModel.PollMinOptions, model.PollOptions.Count);
+        Assert.All(model.PollOptions, option => Assert.False(option.CanRemove));
+        model.RemovePollOptionCommand.Execute(model.PollOptions[0]);
+        Assert.Equal(ChatViewModel.PollMinOptions, model.PollOptions.Count);
+    }
+
+    [Fact]
+    public async Task PollCreateSendPostsCanonicalJsonWithKindPoll()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            // Бэкенд возвращает сообщение с poll-payload — как живой POST /messages.
+            SendMessageFactory = () => PollMsg("m-poll", "c1", own: true),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+
+        model.OpenPollCreateCommand.Execute(null);
+        model.PollQuestion = "  Куда идём? ";
+        model.PollOptions[0].Text = " Кино ";
+        model.PollOptions[1].Text = "Кафе";
+        model.AddPollOptionCommand.Execute(null);
+        model.PollOptions[2].Text = "   ";
+        model.PollAnonymous = false;
+
+        await ((NativeAsyncCommand)model.ConfirmPollCreateCommand).ExecuteAsync(null);
+        await WaitFor(() => api.SentMessageKinds.Count == 1);
+
+        // Structured send как у web: kind="poll", тело — canonical JSON
+        // {question, options, anonymous}, client_message_id сгенерирован.
+        Assert.Equal("poll", api.SentMessageKinds[0]);
+        Assert.Single(api.SentMessages);
+        var sent = api.SentMessages[0];
+        Assert.Equal("c1", sent.ConversationId);
+        Assert.False(string.IsNullOrEmpty(api.SentClientMessageIds[0]));
+
+        using var doc = JsonDocument.Parse(sent.Body);
+        var root = doc.RootElement;
+        Assert.Equal("Куда идём?", root.GetProperty("question").GetString());
+        var options = root.GetProperty("options")
+            .EnumerateArray()
+            .Select(option => option.GetString())
+            .ToArray();
+        // Пустой вариант отфильтрован, значения обрезаны (web trim+filter).
+        Assert.Equal(new[] { "Кино", "Кафе" }, options);
+        Assert.False(root.GetProperty("anonymous").GetBoolean());
+
+        // Web reset() после успешной отправки: диалог закрыт, состояние по умолчанию.
+        Assert.False(model.IsPollCreateOpen);
+        Assert.Equal(string.Empty, model.PollQuestion);
+        Assert.Equal(2, model.PollOptions.Count);
+        Assert.True(model.PollAnonymous);
+
+        // Сообщение вставлено в ленту снизу (applyOutgoingThreadMessage).
+        await WaitFor(() => model.Messages.Count == 1);
+        Assert.True(model.Messages[0].HasPoll);
+        Assert.Equal("Куда идём?", model.Messages[0].BodyText);
+    }
+
+    [Fact]
+    public async Task PollCreateSendFailureKeepsDialogOpenWithInput()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatSendException = new InvalidOperationException("сеть недоступна"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+
+        model.OpenPollCreateCommand.Execute(null);
+        model.PollQuestion = "Куда идём?";
+        model.PollOptions[0].Text = "Кино";
+        model.PollOptions[1].Text = "Кафе";
+
+        await ((NativeAsyncCommand)model.ConfirmPollCreateCommand).ExecuteAsync(null);
+        await WaitFor(() => api.SentMessageKinds.Count == 1);
+
+        // Web: ошибка — уведомление, диалог остаётся с введёнными данными.
+        Assert.True(model.IsPollCreateOpen);
+        Assert.Equal("Куда идём?", model.PollQuestion);
+        Assert.False(model.IsPollSending);
+        Assert.False(string.IsNullOrEmpty(model.BannerErrorText));
+        Assert.Empty(model.Messages);
+    }
+
+    [Fact]
+    public async Task PollCreateCancelResetsStateWithoutSending()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+
+        model.OpenPollCreateCommand.Execute(null);
+        model.PollQuestion = "Черновик вопроса";
+        model.AddPollOptionCommand.Execute(null);
+        model.PollAnonymous = false;
+
+        model.CancelPollCreateCommand.Execute(null);
+
+        Assert.False(model.IsPollCreateOpen);
+        Assert.Empty(api.SentMessages);
+
+        // Web reset при закрытии: повторное открытие — чистая форма.
+        model.OpenPollCreateCommand.Execute(null);
+        Assert.Equal(string.Empty, model.PollQuestion);
+        Assert.Equal(2, model.PollOptions.Count);
+        Assert.True(model.PollAnonymous);
+    }
+
+    // ---- Меню сообщения: права по роли в группе (web canDeleteChatMessage/canTogglePinMessage) ----
+
+    [Fact]
+    public async Task GroupModeratorSeesDeleteAndPinOnOthersMessage()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList
+            {
+                Items = [Conv("g1", kind: "group", title: "Команда") with { ViewerMemberRole = "moderator" }],
+            },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m1", "g1", "чужое", DateTimeOffset.UtcNow)],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 1);
+
+        var message = model.Messages[0];
+        Assert.False(message.IsOwn);
+        Assert.True(message.CanDelete);
+        Assert.True(message.CanTogglePin);
+        Assert.True(message.CanReport);
+        Assert.False(message.CanEdit);
+    }
+
+    [Fact]
+    public async Task GroupMemberSeesNoDeleteOrPinOnOthersMessage()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList
+            {
+                Items = [Conv("g1", kind: "group", title: "Команда") with { ViewerMemberRole = "member" }],
+            },
+            ChatMessages = new HubChatMessageList
+            {
+                Items = [Msg("m1", "g1", "чужое", DateTimeOffset.UtcNow)],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 1);
+
+        var message = model.Messages[0];
+        Assert.False(message.CanDelete);
+        Assert.False(message.CanTogglePin);
+        // Свои действия (ответить/переслать/пожаловаться) остаются.
+        Assert.True(message.CanReply);
+        Assert.True(message.CanReport);
+    }
+
+    [Fact]
+    public async Task OwnFileMessageShowsDeleteButNotEdit()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                // Web canEditChatMessage: kind="file" и вложения правке не подлежат.
+                Items = [Msg("m1", "c1", "подпись", DateTimeOffset.UtcNow, own: true) with
+                {
+                    Kind = "file",
+                    Attachments =
+                    [
+                        new HubChatAttachment
+                        {
+                            Id = "a1",
+                            FileName = "док.pdf",
+                            SizeBytes = 1024,
+                        },
+                    ],
+                }],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 1);
+
+        var message = model.Messages[0];
+        Assert.True(message.CanDelete);
+        Assert.False(message.CanEdit);
     }
 
     // ---- Пересылка ----
@@ -3471,6 +6380,142 @@ public sealed class NativeChatViewModelTests
         Assert.Null(model.ForwardingMessage);
         // Как в web — после пересылки переходим в целевой диалог.
         Assert.Equal("c2", model.SelectedConversation?.Id);
+    }
+
+    [Fact]
+    public async Task ForwardSelectedBatchPreservesOrderAndTarget()
+    {
+        // WEB-19: пакетная пересылка шлёт сообщения в хронологическом
+        // порядке тому же получателю — как веб forward-модал.
+        var now = DateTimeOffset.UtcNow;
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList
+            {
+                Items = [Conv("c1"), Conv("c2")],
+            },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    Msg("m-old", "c1", "старое", now.AddMinutes(-10)),
+                    Msg("m-mid", "c1", "среднее", now.AddMinutes(-5)),
+                    Msg("m-new", "c1", "новое", now),
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => model.Messages.Count == 3);
+
+        // «Выделить» на среднем + добор нового и старого — порядок в пакете
+        // всё равно хронологический, не порядок кликов.
+        model.BeginSelectCommand.Execute(model.Messages[1]);
+        model.ToggleMessageSelectionCommand.Execute(model.Messages[2]);
+        model.ToggleMessageSelectionCommand.Execute(model.Messages[0]);
+        Assert.True(model.IsSelectionMode);
+
+        model.ForwardSelectedCommand.Execute(null);
+        Assert.False(model.IsSelectionMode); // режим снят при открытии панели
+        Assert.True(model.IsForwardPanelOpen);
+        Assert.Null(model.ForwardingMessage);
+
+        var target = model.Conversations.First(c => c.Id == "c2");
+        await ((NativeAsyncCommand)model.PickForwardTargetCommand).ExecuteAsync(target);
+
+        await WaitFor(() => api.ForwardCalls.Count == 3);
+        Assert.Equal(
+            ["m-old", "m-mid", "m-new"],
+            api.ForwardCalls.Select(call => call.SourceMessageId).ToArray());
+        Assert.True(api.ForwardCalls.All(call => call.ConversationId == "c2"));
+        Assert.False(model.IsForwardPanelOpen);
+        Assert.Equal("c2", model.SelectedConversation?.Id);
+    }
+
+    [Fact]
+    public async Task ExitSelectionCancelsWithoutAction()
+    {
+        // WEB-19: Esc → ExitSelectionCommand снимает выбор, не выполняя
+        // ни пересылки, ни удаления (resolveChatEscapeAction в вебе).
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList
+            {
+                Items = [Conv("c1"), Conv("c2")],
+            },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    Msg("m1", "c1", "первое", DateTimeOffset.UtcNow.AddMinutes(-2)),
+                    Msg("m2", "c1", "второе", DateTimeOffset.UtcNow),
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => model.Messages.Count == 2);
+
+        model.BeginSelectCommand.Execute(model.Messages[0]);
+        model.ToggleMessageSelectionCommand.Execute(model.Messages[1]);
+        Assert.True(model.IsSelectionMode);
+        Assert.Equal(2, model.SelectedCount);
+
+        model.ExitSelectionCommand.Execute(null);
+
+        Assert.False(model.IsSelectionMode);
+        Assert.Equal(0, model.SelectedCount);
+        Assert.False(model.IsForwardPanelOpen);
+        Assert.False(model.IsDeleteConfirmOpen);
+        Assert.Empty(api.ForwardCalls);
+        Assert.Empty(api.DeletedMessages);
+    }
+
+    /// WEB-59: пакетное удаление при частичном отказе — подтверждённые
+    /// сервером применяются, отказавшие остаются с понятным итогом.
+    [Fact]
+    public async Task BatchDeleteKeepsFailedAndSummarizes()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    Msg("m1", "c1", "первое", now.AddMinutes(-2), own: true),
+                    Msg("m2", "c1", "второе", now.AddMinutes(-1), own: true),
+                    Msg("m3", "c1", "третье", now, own: true),
+                ],
+            },
+            DeleteExceptionFor = id => id == "m2"
+                ? new HubApiException(HubApiErrorKind.Http, "Нельзя удалить чужое сообщение", System.Net.HttpStatusCode.Forbidden)
+                : null,
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations.First(c => c.Id == "c1");
+        await WaitFor(() => model.Messages.Count == 3);
+
+        model.BeginSelectCommand.Execute(model.Messages[0]);
+        model.ToggleMessageSelectionCommand.Execute(model.Messages[1]);
+        model.ToggleMessageSelectionCommand.Execute(model.Messages[2]);
+        model.DeleteSelectedCommand.Execute(null);
+        await ((NativeAsyncCommand)model.ConfirmDeleteCommand).ExecuteAsync(null);
+
+        // Удалены только подтверждённые сервером; m2 остался живым.
+        Assert.Equal(2, api.DeletedMessages.Count);
+        Assert.DoesNotContain(api.DeletedMessages, call => call.MessageId == "m2");
+        var failedMessage = model.Messages.First(message => message.Id == "m2");
+        Assert.False(failedMessage.IsDeleted);
+        Assert.True(model.Messages.First(message => message.Id == "m1").IsDeleted);
+        Assert.True(model.Messages.First(message => message.Id == "m3").IsDeleted);
+        Assert.False(model.IsDeleteConfirmOpen);
+        Assert.False(model.IsSelectionMode);
+        Assert.Contains("2 из 3", model.BannerErrorText);
     }
 
     // ---- Глобальный поиск по сообщениям ----
@@ -4143,6 +7188,50 @@ public sealed class NativeChatViewModelTests
     }
 
     [Fact]
+    public async Task PeerCardMaterialEntryOpensPanelOnRequestedTab()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ConversationAttachments = new HubChatConversationAttachmentPage
+            {
+                Items =
+                [
+                    new HubChatConversationAttachmentItem
+                    {
+                        Id = "f1",
+                        MessageId = "m1",
+                        Kind = "file",
+                        FileName = "док.pdf",
+                        MimeType = "application/pdf",
+                    },
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        // UI-030: вход «Материалы → Файлы» карточки собеседника открывает
+        // галерею сразу на вкладке «Файлы», минуя дефолтную «Медиа».
+        await ((NativeAsyncCommand)model.OpenMediaPanelWithTabCommand).ExecuteAsync("file");
+
+        Assert.True(model.IsMediaPanelOpen);
+        Assert.False(model.IsLoadingMedia);
+        Assert.Equal("file", model.SelectedMediaTab);
+        Assert.Single(model.MediaItems);
+        Assert.Equal("f1", model.MediaItems[0].Id);
+        // Открытие тянет дефолтную вкладку (image+video), затем вход —
+        // файловый поток без курсора.
+        Assert.Equal(
+            [("c1", "image", (string?)null), ("c1", "video", (string?)null), ("c1", "file", (string?)null)],
+            api.ConversationAttachmentCalls
+                .Select(c => (c.ConversationId, c.Kind, c.BeforeAttachmentId)).ToArray());
+    }
+
+    [Fact]
     public async Task MediaImageTileLoadsThumbnailThroughDownloadPath()
     {
         var api = new FakeHubApiClient
@@ -4322,10 +7411,13 @@ public sealed class NativeChatViewModelTests
 
         await ((NativeAsyncCommand)model.ToggleMediaPanelCommand).ExecuteAsync(null);
 
-        Assert.True(model.HasBannerError);
-        Assert.True(model.IsMediaPanelOpen); // панель не падает — повторный вход перезапросит
+        // Ошибка показывается во вкладке с «Повторить» (web attachmentsError),
+        // а не баннером ленты и не фальшивым «Нет медиа».
+        Assert.True(model.IsMediaPanelOpen);
         Assert.False(model.IsLoadingMedia);
-        Assert.Equal("Нет медиа", model.MediaEmptyText);
+        Assert.Equal("Не удалось загрузить материалы", model.MediaErrorText);
+        Assert.True(model.ShowMediaRetry);
+        Assert.Null(model.MediaEmptyText);
     }
 
     [Fact]
@@ -4510,6 +7602,299 @@ public sealed class NativeChatViewModelTests
                 .Select(c => (c.ConversationId, c.Kind, c.BeforeAttachmentId)).ToArray());
     }
 
+    [Fact]
+    public async Task MediaPanelSummaryCountsComeFromAssetsSummary()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            AssetsSummary = new HubChatAssetsSummary
+            {
+                PhotosCount = 3,
+                VideosCount = 1,
+                FilesCount = 7,
+                AudioCount = 2,
+                SharedTasksCount = 5,
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.ToggleMediaPanelCommand).ExecuteAsync(null);
+
+        // Бейджи вкладок — только из надёжного источника (assets-summary).
+        Assert.Equal("Медиа · 4", model.MediaTabLabel);
+        Assert.Equal("Файлы · 7", model.FilesTabLabel);
+        Assert.Equal("Голосовые · 2", model.AudioTabLabel);
+        Assert.Equal("Задачи · 5", model.TasksTabLabel);
+        // Ссылки без серверного счётчика — бейджа нет до полного скана истории.
+        Assert.Equal("Ссылки", model.LinksTabLabel);
+        Assert.Equal(["c1"], api.AssetsSummaryCalls);
+    }
+
+    [Fact]
+    public async Task MediaPanelSummaryFailureLeavesTabsWithoutBadges()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            AssetsSummaryException = new InvalidOperationException("boom"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.ToggleMediaPanelCommand).ExecuteAsync(null);
+
+        Assert.Equal("Медиа", model.MediaTabLabel);
+        Assert.Equal("Задачи", model.TasksTabLabel);
+        Assert.True(model.IsMediaPanelOpen);
+    }
+
+    [Fact]
+    public async Task MediaPanelLinksTabExtractsAndOpensUrls()
+    {
+        var opened = new List<string>();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    Msg("m3", "c1", "смотри https://example.com/page и https://example.com/page",
+                        DateTimeOffset.UtcNow),
+                    Msg("m2", "c1", "ранее https://other.test/a?b=1",
+                        DateTimeOffset.UtcNow.AddHours(-1)),
+                    Msg("m1", "c1", "без ссылок", DateTimeOffset.UtcNow.AddHours(-2)),
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime()) { LinkOpener = url => { opened.Add(url); return Task.CompletedTask; } };
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.ToggleMediaPanelCommand).ExecuteAsync(null);
+
+        await ((NativeAsyncCommand)model.SelectMediaTabCommand).ExecuteAsync("link");
+
+        Assert.True(model.IsLinksTabSelected);
+        Assert.False(model.ShowMediaGrid);
+        // Дедуп по url, свежие сверху.
+        Assert.Equal(
+            ["https://example.com/page", "https://other.test/a?b=1"],
+            model.PanelLinkItems.Select(i => i.Url).ToArray());
+        Assert.Null(model.MediaEmptyText);
+        Assert.False(model.HasMoreMedia);
+        // После полного скана истории бейдж — собранное число.
+        Assert.Equal("Ссылки · 2", model.LinksTabLabel);
+
+        // Явный клик → внешнее открытие.
+        model.PanelLinkItems[0].OpenCommand.Execute(null);
+        Assert.Equal(["https://example.com/page"], opened);
+    }
+
+    [Fact]
+    public async Task MediaPanelLinksEmptyStateAndHistoryPaging()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.ToggleMediaPanelCommand).ExecuteAsync(null);
+        await ((NativeAsyncCommand)model.SelectMediaTabCommand).ExecuteAsync("link");
+
+        Assert.Empty(model.PanelLinkItems);
+        Assert.Equal("Нет ссылок", model.MediaEmptyText);
+
+        // Первая страница истории с курсором → «Показать ещё» догружает по before_id.
+        api.ChatMessagesFactory = before => before is null
+            ? new HubChatMessageList
+            {
+                Items = [Msg("m9", "c1", "https://a.test", DateTimeOffset.UtcNow)],
+                HasOlder = true,
+                OlderCursorMessageId = "m9",
+            }
+            : new HubChatMessageList
+            {
+                Items = [Msg("m5", "c1", "https://b.test", DateTimeOffset.UtcNow.AddDays(-1))],
+                HasOlder = false,
+            };
+        var model2 = new ChatViewModel(api, new FakeChatRealtime());
+        await model2.LoadAsync();
+        model2.SelectedConversation = model2.Conversations[0];
+        await WaitFor(() => !model2.IsLoadingMessages);
+        await ((NativeAsyncCommand)model2.ToggleMediaPanelCommand).ExecuteAsync(null);
+        await ((NativeAsyncCommand)model2.SelectMediaTabCommand).ExecuteAsync("link");
+
+        Assert.True(model2.HasMoreMedia);
+        Assert.Single(model2.PanelLinkItems);
+        await ((NativeAsyncCommand)model2.LoadMoreMediaCommand).ExecuteAsync(null);
+
+        Assert.Equal("m9", api.LastBeforeMessageId);
+        Assert.Equal(
+            ["https://a.test", "https://b.test"],
+            model2.PanelLinkItems.Select(i => i.Url).ToArray());
+        Assert.False(model2.HasMoreMedia);
+    }
+
+    [Fact]
+    public async Task MediaPanelTasksTabCollectsSharesAndJumpsToMessage()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    new HubChatMessage
+                    {
+                        Id = "m2",
+                        ConversationId = "c1",
+                        Kind = "task_share",
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        TaskPreview = new HubChatTaskPreview
+                        {
+                            Id = "42",
+                            Title = "Починить принтер",
+                            Status = "in_progress",
+                        },
+                    },
+                    Msg("m1", "c1", "обычное", DateTimeOffset.UtcNow.AddHours(-1)),
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.ToggleMediaPanelCommand).ExecuteAsync(null);
+        await ((NativeAsyncCommand)model.SelectMediaTabCommand).ExecuteAsync("task");
+
+        Assert.True(model.IsTasksTabSelected);
+        var task = Assert.Single(model.PanelTaskItems);
+        Assert.Equal("Починить принтер", task.Title);
+        Assert.Contains("№ 42", task.Meta);
+        Assert.Null(model.MediaEmptyText);
+
+        // Клик по строке — переход к сообщению-источнику, панель закрывается.
+        task.OpenCommand.Execute(null);
+        await WaitFor(() => api.ThreadBootstrapCalls.Count == 1);
+        Assert.Equal("m2", api.ThreadBootstrapCalls[0].FocusMessageId);
+        Assert.False(model.IsMediaPanelOpen);
+    }
+
+    [Fact]
+    public async Task MediaPanelTasksEmptyState()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [Msg("m1", "c1", "текст", DateTimeOffset.UtcNow)] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.ToggleMediaPanelCommand).ExecuteAsync(null);
+        await ((NativeAsyncCommand)model.SelectMediaTabCommand).ExecuteAsync("task");
+
+        Assert.Empty(model.PanelTaskItems);
+        Assert.Equal("Нет задач", model.MediaEmptyText);
+    }
+
+    [Fact]
+    public async Task MediaPanelStreamErrorShowsRetryAndRecovers()
+    {
+        var failFile = true;
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ConversationAttachmentsFactory = (_, kind, _) =>
+            {
+                if (kind == "file" && failFile)
+                {
+                    throw new InvalidOperationException("сбой сети");
+                }
+
+                return new HubChatConversationAttachmentPage
+                {
+                    Items = kind == "file"
+                        ? [new HubChatConversationAttachmentItem
+                        {
+                            Id = "f1",
+                            MediaKind = "file",
+                            FileName = "doc.pdf",
+                        }]
+                        : [],
+                };
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.ToggleMediaPanelCommand).ExecuteAsync(null);
+        await ((NativeAsyncCommand)model.SelectMediaTabCommand).ExecuteAsync("file");
+
+        // Ошибка — отдельное состояние, не «Нет файлов».
+        Assert.Equal("Не удалось загрузить материалы", model.MediaErrorText);
+        Assert.True(model.ShowMediaRetry);
+        Assert.Null(model.MediaEmptyText);
+        Assert.Null(model.BannerErrorText);
+
+        // «Повторить» после восстановления — страница догружается.
+        failFile = false;
+        await ((NativeAsyncCommand)model.RetryMediaCommand).ExecuteAsync(null);
+
+        Assert.Null(model.MediaErrorText);
+        Assert.False(model.ShowMediaRetry);
+        var file = Assert.Single(model.MediaItems);
+        Assert.Equal("doc.pdf", file.FileName);
+    }
+
+    [Fact]
+    public async Task MediaPanelHistoryErrorShowsRetryAndRecovers()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.ToggleMediaPanelCommand).ExecuteAsync(null);
+
+        api.ChatMessagesException = new InvalidOperationException("история недоступна");
+        await ((NativeAsyncCommand)model.SelectMediaTabCommand).ExecuteAsync("link");
+
+        Assert.Equal("Не удалось загрузить материалы", model.MediaErrorText);
+        Assert.Null(model.MediaEmptyText);
+
+        api.ChatMessagesException = null;
+        api.ChatMessages = new HubChatMessageList
+        {
+            Items = [Msg("m1", "c1", "https://ok.test", DateTimeOffset.UtcNow)],
+        };
+        await ((NativeAsyncCommand)model.RetryMediaCommand).ExecuteAsync(null);
+
+        Assert.Null(model.MediaErrorText);
+        var link = Assert.Single(model.PanelLinkItems);
+        Assert.Equal("https://ok.test", link.Url);
+    }
+
     // ---- Единый просмотрщик медиа (UI-026) ----
 
     private static HubChatMessage MediaMsg(
@@ -4624,6 +8009,176 @@ public sealed class NativeChatViewModelTests
             Assert.False(model.MediaViewerIsVideo);
             Assert.NotNull(model.MediaViewerMediaSource);
             Assert.Equal([("m1", "au1")], api.DownloadCalls.ToArray());
+        }
+        finally
+        {
+            DeleteTempDownloads("m1-au1-трек.mp3");
+        }
+    }
+
+    [Fact]
+    public void AudioClassificationHonorsExplicitMediaKind()
+    {
+        // WEB-28 / web resolveAttachmentKind: явный media_kind выигрывает —
+        // аудио «как файл» остаётся чипом документа, а не мини-плеером;
+        // без kind старые записи распознаются по mime/расширению.
+        var audio = new ChatAttachmentItemViewModel(new HubChatAttachment
+        {
+            Id = "a1",
+            FileName = "voice.ogg",
+            MimeType = "audio/ogg",
+            MediaKind = "audio",
+            DurationSeconds = 65,
+        }, null);
+        Assert.True(audio.IsAudio);
+        Assert.False(audio.IsPlainFile);
+        Assert.Equal("1:05", audio.DurationText);
+
+        var asFile = new ChatAttachmentItemViewModel(new HubChatAttachment
+        {
+            Id = "a2",
+            FileName = "voice.ogg",
+            MimeType = "audio/ogg",
+            MediaKind = "file",
+        }, null);
+        Assert.False(asFile.IsAudio);
+        Assert.True(asFile.IsPlainFile);
+
+        var legacy = new ChatAttachmentItemViewModel(new HubChatAttachment
+        {
+            Id = "a3",
+            FileName = "voice.m4a",
+            MimeType = "audio/mp4",
+        }, null);
+        Assert.True(legacy.IsAudio);
+    }
+
+    [Fact]
+    public void SingleVideoRendersMediaTileNotFileChip()
+    {
+        // WEB-28 / web AttachmentCard video: одиночное видео — тёмная плитка
+        // с плей-кнопкой и бейджем длительности, клик → просмотрщик.
+        var video = new ChatAttachmentItemViewModel(new HubChatAttachment
+        {
+            Id = "v1",
+            FileName = "кино.mp4",
+            MimeType = "video/mp4",
+            MediaKind = "video",
+            DurationSeconds = 83,
+        }, null);
+        Assert.True(video.IsVideo);
+        Assert.True(video.IsMediaTile);
+        Assert.False(video.IsPlainFile);
+        Assert.True(video.HasDurationBadge);
+        Assert.Equal("1:23", video.DurationText);
+    }
+
+    [Fact]
+    public async Task AudioChipPlaysInlineWithoutOpeningViewer()
+    {
+        // WEB-28 / web VoiceMessagePlayer: клик по аудио играет инлайн в
+        // пузыре (play→pause→play), просмотрщик не открывается, temp-файл
+        // переиспользуется без повторной сети.
+        var api = new FakeHubApiClient { DownloadBytes = [1, 2, 3] };
+        DeleteTempDownloads("m1-au1-трек.mp3");
+        try
+        {
+            var model = await LoadedChatAsync(
+                api, MediaMsg("m1", "au1", "трек.mp3", "audio"));
+            var item = model.Messages[0].AttachmentItems[0];
+            Assert.True(item.IsAudio);
+
+            item.PlayAudioCommand.Execute(null);
+            await WaitFor(() => model.IsBubbleAudioPlaying);
+            Assert.False(model.IsMediaViewerOpen);
+            Assert.True(item.IsAudioPlaying);
+            Assert.Same(item, model.BubbleAudioItem);
+            Assert.NotNull(model.BubbleAudioSource);
+            Assert.True(File.Exists(model.BubbleAudioSource));
+            Assert.Equal([("m1", "au1")], api.DownloadCalls.ToArray());
+
+            // Пауза на том же элементе — без новой загрузки.
+            item.PlayAudioCommand.Execute(null);
+            await WaitFor(() => !model.IsBubbleAudioPlaying);
+            Assert.False(item.IsAudioPlaying);
+            Assert.Single(api.DownloadCalls);
+
+            // Повторный play — temp-файл уже на диске, сети нет.
+            item.PlayAudioCommand.Execute(null);
+            await WaitFor(() => model.IsBubbleAudioPlaying);
+            Assert.Single(api.DownloadCalls);
+        }
+        finally
+        {
+            DeleteTempDownloads("m1-au1-трек.mp3");
+        }
+    }
+
+    [Fact]
+    public async Task SecondAudioStopsFirstPlayback()
+    {
+        // Один звук за раз (веб держит один audio-элемент на плеер, а фокус
+        // второго плеера останавливает первый): старт второго аудио гасит
+        // первый — кнопка обратно в play, прогресс сброшен.
+        var api = new FakeHubApiClient { DownloadBytes = [1, 2, 3] };
+        DeleteTempDownloads("m1-a1-один.mp3", "m2-a2-два.mp3");
+        try
+        {
+            var model = await LoadedChatAsync(
+                api,
+                MediaMsg("m1", "a1", "один.mp3", "audio"),
+                MediaMsg("m2", "a2", "два.mp3", "audio"));
+            var first = model.Messages.Single(m => m.Id == "m1").AttachmentItems[0];
+            var second = model.Messages.Single(m => m.Id == "m2").AttachmentItems[0];
+
+            first.PlayAudioCommand.Execute(null);
+            await WaitFor(() => model.IsBubbleAudioPlaying);
+            second.PlayAudioCommand.Execute(null);
+            await WaitFor(() =>
+                ReferenceEquals(model.BubbleAudioItem, second)
+                && model.IsBubbleAudioPlaying);
+
+            Assert.False(first.IsAudioPlaying);
+            Assert.Equal(0, first.AudioProgress);
+            Assert.True(second.IsAudioPlaying);
+        }
+        finally
+        {
+            DeleteTempDownloads("m1-a1-один.mp3", "m2-a2-два.mp3");
+        }
+    }
+
+    [Fact]
+    public async Task BubbleAudioStopsOnConversationSwitch()
+    {
+        // Играющий мини-плеер не должен звучать из другого диалога —
+        // смена SelectedConversation останавливает воспроизведение.
+        var api = new FakeHubApiClient { DownloadBytes = [1, 2, 3] };
+        DeleteTempDownloads("m1-au1-трек.mp3");
+        try
+        {
+            api.ChatConversations = new HubChatConversationList
+            {
+                Items = [Conv("c1"), Conv("c2")],
+            };
+            api.ChatMessages = new HubChatMessageList
+            {
+                Items = [MediaMsg("m1", "au1", "трек.mp3", "audio")],
+            };
+            var model = new ChatViewModel(api, new FakeChatRealtime());
+            await model.LoadAsync();
+            model.SelectedConversation = model.Conversations[0];
+            await WaitFor(() => model.Messages.Count == 1);
+            var item = model.Messages[0].AttachmentItems[0];
+
+            item.PlayAudioCommand.Execute(null);
+            await WaitFor(() => model.IsBubbleAudioPlaying);
+
+            model.SelectedConversation = model.Conversations[1];
+            Assert.False(model.IsBubbleAudioPlaying);
+            Assert.Null(model.BubbleAudioSource);
+            Assert.False(item.IsAudioPlaying);
+            Assert.Equal(0, item.AudioProgress);
         }
         finally
         {
@@ -4930,6 +8485,478 @@ public sealed class NativeChatViewModelTests
         Assert.Empty(api.DownloadCalls);
     }
 
+    /// WEB-105: лента миниатюр — прямой выбор непоследовательного кадра,
+    /// активная миниатюра синхронизирована со стрелками и счётчиком; при одном
+    /// элементе лента скрыта.
+    [Fact]
+    public async Task MediaViewerFilmstripSelectsFrameDirectly()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    new HubChatMessage
+                    {
+                        Id = "m1",
+                        ConversationId = "c1",
+                        Kind = "text",
+                        Body = "фото",
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Attachments =
+                        [
+                            new HubChatAttachment
+                            {
+                                Id = "a1", Kind = "image", FileName = "первое.png",
+                                MimeType = "image/png",
+                            },
+                            new HubChatAttachment
+                            {
+                                Id = "a2", Kind = "image", FileName = "второе.png",
+                                MimeType = "image/png",
+                            },
+                            new HubChatAttachment
+                            {
+                                Id = "a3", Kind = "image", FileName = "третье.png",
+                                MimeType = "image/png",
+                            },
+                        ],
+                    },
+                ],
+            },
+            ImageDownloadBytesFactory = _ => TestImageBytes.Png1X1,
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 1);
+
+        // Открываем по второму вложению — лента из трёх, активна вторая.
+        model.Messages[0].AttachmentItems[1].OpenCommand.Execute(null);
+        await WaitFor(() => model.MediaViewerTitle == "второе.png");
+        Assert.True(model.MediaViewerFilmstripVisible);
+        Assert.Equal(3, model.MediaViewerFilmstrip.Count);
+        Assert.False(model.MediaViewerFilmstrip[0].IsActive);
+        Assert.True(model.MediaViewerFilmstrip[1].IsActive);
+
+        // Прямой выбор непоследовательного кадра: 2 → 0.
+        model.SelectMediaViewerIndexCommand.Execute(0);
+        await WaitFor(() => model.MediaViewerTitle == "первое.png");
+        Assert.Equal("1 из 3", model.MediaViewerCounterText);
+        Assert.True(model.MediaViewerFilmstrip[0].IsActive);
+        Assert.False(model.MediaViewerFilmstrip[1].IsActive);
+
+        // Стрелка двигает и активную миниатюру.
+        model.MediaViewerNextCommand.Execute(null);
+        await WaitFor(() => model.MediaViewerTitle == "второе.png");
+        Assert.True(model.MediaViewerFilmstrip[1].IsActive);
+    }
+
+    /// WEB-106: инфо-строки карточки — корпоративная почта/телефон собеседника
+    /// копируются по команде; пустые поля строк не дают, чужие данные не
+    /// раскрываются (команда без значения молчит).
+    [Fact]
+    public async Task PeerCardCopiesCorporateEmailAndPhone()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList
+            {
+                Items =
+                [
+                    new HubChatConversation
+                    {
+                        Id = "c1",
+                        Kind = "direct",
+                        Title = "Иванов",
+                        LastMessageAt = DateTimeOffset.UtcNow,
+                        DirectPeer = new HubChatUser
+                        {
+                            Id = 9,
+                            Username = "ivanov",
+                            FullName = "Иванов И.И.",
+                            CorporateEmail = "ivanov@corp.local",
+                            CorporatePhone = "+7 900 111-22-33",
+                        },
+                    },
+                ],
+            },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        string? copied = null;
+        model.ClipboardSetter = text => copied = text;
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        var peer = model.SelectedConversation!;
+        Assert.Equal("ivanov@corp.local", peer.PeerCorporateEmail);
+        Assert.Equal("+7 900 111-22-33", peer.PeerCorporatePhone);
+
+        model.CopyPeerInfoCommand.Execute("email");
+        Assert.Equal("ivanov@corp.local", copied);
+        Assert.Equal("email", model.CopiedPeerInfoField);
+
+        model.CopyPeerInfoCommand.Execute("phone");
+        Assert.Equal("+7 900 111-22-33", copied);
+        Assert.Equal("phone", model.CopiedPeerInfoField);
+    }
+
+    /// WEB-106: без корпоративных полей копировать нечего — команда молчит,
+    /// буфер не трогается.
+    [Fact]
+    public async Task PeerCardCopySilentWithoutCorporateFields()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        var touched = false;
+        model.ClipboardSetter = _ => touched = true;
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        Assert.Null(model.SelectedConversation!.PeerCorporateEmail);
+        Assert.Null(model.SelectedConversation.PeerCorporatePhone);
+        model.CopyPeerInfoCommand.Execute("email");
+        model.CopyPeerInfoCommand.Execute("phone");
+        Assert.False(touched);
+        Assert.Null(model.CopiedPeerInfoField);
+    }
+
+    /// WEB-76: миниатюра (preview_url) падает, но исходник доступен — плитка
+    /// получает картинку через /file; постоянно падающая миниатюра не вызывает
+    /// шквал запросов (одна попытка + кэш лоадера).
+    [Fact]
+    public async Task BrokenThumbnailFallsBackToOriginalWithoutStorm()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    new HubChatMessage
+                    {
+                        Id = "m1",
+                        ConversationId = "c1",
+                        Kind = "text",
+                        Body = "фото",
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Attachments =
+                        [
+                            new HubChatAttachment
+                            {
+                                Id = "a1", Kind = "image", FileName = "фото.png",
+                                MimeType = "image/png",
+                                PreviewUrl = "chat/previews/a1",
+                            },
+                        ],
+                    },
+                ],
+            },
+            // preview_url отдаёт мусор, исходник — валидный PNG.
+            ImageDownloadBytesFactory = path => path.Contains("previews", StringComparison.Ordinal)
+                ? [1, 2, 3]
+                : TestImageBytes.Png1X1,
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 1);
+
+        var attachment = model.Messages[0].AttachmentItems[0];
+        await WaitFor(() => attachment.Preview is not null);
+
+        var calls = api.ImageDownloadCalls;
+        Assert.Single(calls, c => c.Contains("previews", StringComparison.Ordinal));
+        Assert.Contains(calls, c => c.EndsWith("/file", StringComparison.Ordinal));
+        Assert.True(calls.FindIndex(c => c.Contains("previews", StringComparison.Ordinal))
+            < calls.FindIndex(c => c.EndsWith("/file", StringComparison.Ordinal)));
+    }
+
+    /// WEB-93: удаление вложения другим клиентом — плитка галереи исчезает,
+    /// в открытом просмотрщике текущий кадр заменяется соседним, а при опустении
+    /// списка просмотрщик закрывается (ничего «живого» из кэша не остаётся).
+    [Fact]
+    public async Task ExternalDeleteRemovesGalleryTileAndViewerEntry()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    new HubChatMessage
+                    {
+                        Id = "m1", ConversationId = "c1", Kind = "text",
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Attachments =
+                        [
+                            new HubChatAttachment
+                            {
+                                Id = "a1", Kind = "image", FileName = "один.png",
+                                MimeType = "image/png",
+                            },
+                        ],
+                    },
+                    new HubChatMessage
+                    {
+                        Id = "m2", ConversationId = "c1", Kind = "text",
+                        CreatedAt = DateTimeOffset.UtcNow.AddMinutes(1),
+                        Attachments =
+                        [
+                            new HubChatAttachment
+                            {
+                                Id = "a2", Kind = "image", FileName = "два.png",
+                                MimeType = "image/png",
+                            },
+                        ],
+                    },
+                ],
+            },
+            ImageDownloadBytesFactory = _ => TestImageBytes.Png1X1,
+            ConversationAttachmentsFactory = (_, kind, _) => kind != "image"
+                ? new HubChatConversationAttachmentPage { Items = [] }
+                : new HubChatConversationAttachmentPage
+                {
+                    Items =
+                    [
+                        new HubChatConversationAttachmentItem
+                        {
+                            Id = "a2", MessageId = "m2", MediaKind = "image",
+                            FileName = "два.png",
+                        },
+                        new HubChatConversationAttachmentItem
+                        {
+                            Id = "a1", MessageId = "m1", MediaKind = "image",
+                            FileName = "один.png",
+                        },
+                    ],
+                },
+        };
+        var realtime = new FakeChatRealtime();
+        var model = new ChatViewModel(api, realtime);
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 2);
+
+        // Галерея открыта — обе плитки; просмотрщик открыт на втором кадре.
+        await ((NativeAsyncCommand)model.ToggleMediaPanelCommand).ExecuteAsync(null);
+        await WaitFor(() => model.MediaItems.Count == 2);
+        model.Messages[1].AttachmentItems[0].OpenCommand.Execute(null);
+        await WaitFor(() => model.MediaViewerTitle == "два.png");
+        Assert.Equal("2 из 2", model.MediaViewerCounterText);
+
+        // Чужое удаление не-текущего кадра: кадр тот же, счётчик скрыт
+        // (виден только при >1 элементов), лента пересчитана.
+        realtime.RaiseEvent("chat.message.deleted", """{"message_id":"m1","conversation_id":"c1"}""");
+        await WaitFor(() => model.MediaViewerFilmstrip.Count == 1);
+        Assert.Equal("два.png", model.MediaViewerTitle);
+        Assert.Null(model.MediaViewerCounterText);
+        Assert.Single(model.MediaItems);
+
+        // Чужое удаление текущего — список опустел → просмотрщик закрывается.
+        realtime.RaiseEvent("chat.message.deleted", """{"message_id":"m2","conversation_id":"c1"}""");
+        await WaitFor(() => !model.IsMediaViewerOpen);
+        Assert.Empty(model.MediaViewerFilmstrip);
+        Assert.Empty(model.MediaItems);
+    }
+
+    /// WEB-94: кэш вкладок чистится по удалённому сообщению — плитка не
+    /// возвращается при смене вкладки, строки «Ссылок» исчезают, потоки
+    /// остальных вкладок не перезагружаются.
+    [Fact]
+    public async Task ExternalDeletePurgesPanelCachesAcrossTabs()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    new HubChatMessage
+                    {
+                        Id = "m1", ConversationId = "c1", Kind = "text",
+                        Body = "смотри https://example.com/doc",
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Attachments =
+                        [
+                            new HubChatAttachment
+                            {
+                                Id = "a1", Kind = "image", FileName = "один.png",
+                                MimeType = "image/png",
+                            },
+                        ],
+                    },
+                    new HubChatMessage
+                    {
+                        Id = "m2", ConversationId = "c1", Kind = "text",
+                        CreatedAt = DateTimeOffset.UtcNow.AddMinutes(1),
+                        Attachments =
+                        [
+                            new HubChatAttachment
+                            {
+                                Id = "a2", Kind = "image", FileName = "два.png",
+                                MimeType = "image/png",
+                            },
+                            new HubChatAttachment
+                            {
+                                Id = "f1", Kind = "file", FileName = "отчёт.pdf",
+                                MimeType = "application/pdf",
+                            },
+                        ],
+                    },
+                ],
+            },
+            ConversationAttachmentsFactory = (_, kind, _) => kind switch
+            {
+                "image" => new HubChatConversationAttachmentPage
+                {
+                    Items =
+                    [
+                        new HubChatConversationAttachmentItem
+                        {
+                            Id = "a2", MessageId = "m2", MediaKind = "image",
+                            FileName = "два.png",
+                        },
+                        new HubChatConversationAttachmentItem
+                        {
+                            Id = "a1", MessageId = "m1", MediaKind = "image",
+                            FileName = "один.png",
+                        },
+                    ],
+                },
+                "file" => new HubChatConversationAttachmentPage
+                {
+                    Items =
+                    [
+                        new HubChatConversationAttachmentItem
+                        {
+                            Id = "f1", MessageId = "m2", Kind = "file",
+                            FileName = "отчёт.pdf",
+                        },
+                    ],
+                },
+                _ => new HubChatConversationAttachmentPage { Items = [] },
+            },
+        };
+        var realtime = new FakeChatRealtime();
+        var model = new ChatViewModel(api, realtime);
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 2);
+
+        await ((NativeAsyncCommand)model.ToggleMediaPanelCommand).ExecuteAsync(null);
+        await WaitFor(() => model.MediaItems.Count == 2);
+        await ((NativeAsyncCommand)model.SelectMediaTabCommand).ExecuteAsync("link");
+        await WaitFor(() => model.PanelLinkItems.Count == 1);
+        await ((NativeAsyncCommand)model.SelectMediaTabCommand).ExecuteAsync("file");
+        await WaitFor(() => model.MediaItems.Count == 1);
+        await ((NativeAsyncCommand)model.SelectMediaTabCommand).ExecuteAsync("media");
+        await WaitFor(() => model.MediaItems.Count == 2);
+        var imageCalls = api.ConversationAttachmentCalls.Count(c => c.Kind == "image");
+
+        realtime.RaiseEvent("chat.message.deleted", """{"message_id":"m1","conversation_id":"c1"}""");
+        await WaitFor(() => model.MediaItems.Count == 1);
+        Assert.Equal("m2", model.MediaItems[0].MessageId);
+        Assert.Empty(model.PanelLinkItems);
+
+        // Смена вкладки не воскрешает удалённую плитку и не перезагружает потоки.
+        await ((NativeAsyncCommand)model.SelectMediaTabCommand).ExecuteAsync("file");
+        await WaitFor(() => model.MediaItems.Count == 1);
+        await ((NativeAsyncCommand)model.SelectMediaTabCommand).ExecuteAsync("media");
+        Assert.Single(model.MediaItems);
+        Assert.Equal(imageCalls, api.ConversationAttachmentCalls.Count(c => c.Kind == "image"));
+    }
+
+    /// WEB-73: два вложения с одинаковым именем из разных сообщений не
+    /// смешиваются — запросы идут по своим (message, attachment) id, а
+    /// temp-пути различны; Unicode-имя сохраняется в имени temp-файла.
+    [Fact]
+    public async Task SameNamedAttachmentsKeepDistinctIdsAndTempPaths()
+    {
+        var api = new FakeHubApiClient { DownloadBytes = [1, 2, 3] };
+        DeleteTempDownloads("m1-v1-кино.mp4", "m2-v2-кино.mp4");
+        try
+        {
+            var model = await LoadedChatAsync(
+                api,
+                new HubChatMessage
+                {
+                    Id = "m1", ConversationId = "c1", Kind = "text",
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    Attachments =
+                    [
+                        new HubChatAttachment
+                        {
+                            Id = "a1", Kind = "file", FileName = "отчёт.pdf",
+                            MimeType = "application/pdf",
+                        },
+                        new HubChatAttachment
+                        {
+                            Id = "v1", Kind = "video", MediaKind = "video",
+                            FileName = "кино.mp4", MimeType = "video/mp4",
+                        },
+                    ],
+                },
+                new HubChatMessage
+                {
+                    Id = "m2", ConversationId = "c1", Kind = "text",
+                    CreatedAt = DateTimeOffset.UtcNow.AddMinutes(1),
+                    Attachments =
+                    [
+                        new HubChatAttachment
+                        {
+                            Id = "a2", Kind = "file", FileName = "отчёт.pdf",
+                            MimeType = "application/pdf",
+                        },
+                        new HubChatAttachment
+                        {
+                            Id = "v2", Kind = "video", MediaKind = "video",
+                            FileName = "кино.mp4", MimeType = "video/mp4",
+                        },
+                    ],
+                });
+            var saved = new List<(HubChatAttachment Attachment, string? MessageId)>();
+            model.AttachmentSaver = (attachment, messageId) =>
+            {
+                saved.Add((attachment, messageId));
+                return Task.CompletedTask;
+            };
+
+            // Одинаковые имена файловых чипов — сейвер получает свои id.
+            model.Messages[0].AttachmentItems[0].OpenCommand.Execute(null);
+            model.Messages[1].AttachmentItems[0].OpenCommand.Execute(null);
+            Assert.Equal([("a1", "m1"), ("a2", "m2")],
+                saved.Select(s => (s.Attachment.Id, s.MessageId)).ToArray());
+
+            // Одноимённые видео — temp-пути различны по (message, attachment) id.
+            model.Messages[0].AttachmentItems[1].OpenCommand.Execute(null);
+            await WaitFor(() => model.MediaViewerIsVideo && model.MediaViewerTitle == "кино.mp4");
+            model.Messages[1].AttachmentItems[1].OpenCommand.Execute(null);
+            await WaitFor(() => api.DownloadCalls.Count == 2);
+
+            Assert.Equal([("m1", "v1"), ("m2", "v2")], api.DownloadCalls.ToArray());
+            var directory = Path.Combine(Path.GetTempPath(), "hub-desktop", "attachments");
+            Assert.True(File.Exists(Path.Combine(directory, "m1-v1-кино.mp4")));
+            Assert.True(File.Exists(Path.Combine(directory, "m2-v2-кино.mp4")));
+        }
+        finally
+        {
+            DeleteTempDownloads("m1-v1-кино.mp4", "m2-v2-кино.mp4");
+        }
+    }
+
     // ---- Экспорт истории диалога ----
 
     [Fact]
@@ -4986,6 +9013,42 @@ public sealed class NativeChatViewModelTests
 
         Assert.Empty(api.ExportCalls);
         Assert.Null(model.UploadStatusText);
+    }
+
+    /// WEB-97: сбой стрима не оставляет «готового» неполного файла — пишется
+    /// .part и удаляется; целевой путь (в т.ч. Unicode) не трогается.
+    [Fact]
+    public async Task ExportFailureLeavesNoPartialFileAtTarget()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            ExportException = new IOException("сбой стрима на середине"),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        var path = Path.Combine(
+            Path.GetTempPath(), "hub-export-отчёт-" + Guid.NewGuid().ToString("N") + ".txt");
+        var partial = path + ".part";
+        // Занятый целевой файл имитирует уже существующий: сбой не должен
+        // его испортить — запись идёт в .part.
+        await File.WriteAllTextAsync(path, "старое содержимое");
+        model.ExportTargetPicker = _ => new ChatExportTarget(path, "txt");
+        try
+        {
+            model.Conversations[0].ExportHistoryCommand.Execute(null);
+            await WaitFor(() => model.BannerErrorText is not null);
+
+            Assert.Equal("старое содержимое", await File.ReadAllTextAsync(path));
+            Assert.False(File.Exists(partial));
+            Assert.Null(model.UploadStatusText);
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(partial);
+        }
     }
 
     [Fact]
@@ -5267,6 +9330,29 @@ public sealed class NativeChatViewModelTests
         await WaitFor(() => model.HasBannerError);
     }
 
+    [Fact]
+    public async Task RestrictMemberFailureLeavesNoFalseStatus()
+    {
+        var api = MembersApiFixture("owner");
+        api.RestrictMemberException = new HubApiException(HubApiErrorKind.Transport, "down");
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await api.RestoreSessionAsync(CancellationToken.None);
+        await model.LoadAsync();
+        model.ActiveFolderKey = ChatViewModel.GroupsFolderKey;
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.ToggleMembersPanelCommand).ExecuteAsync(null);
+
+        var ivan = Assert.Single(model.GroupMembers, m => m.UserId == 42);
+        ivan.RestrictCommand.Execute("3600");
+        await WaitFor(() => model.HasBannerError);
+
+        // Отказ не оставляет ложного статуса: без detail от сервера
+        // строка остаётся неограниченной (нет оптимистичной мутации).
+        Assert.False(ivan.IsRestricted);
+        Assert.Null(ivan.RestrictedText);
+    }
+
     // ---- Заявки на вступление ----
 
     /// <summary>Открывает настройки группы (owner) — там живут заявки/жалобы/ссылка.</summary>
@@ -5327,6 +9413,42 @@ public sealed class NativeChatViewModelTests
         Assert.Equal(56, model.JoinRequests[0].UserId);
     }
 
+    /// WEB-92: второй модератор решил соседнюю заявку, пока панель открыта —
+    /// после моего решения список перечитывается с сервера (web decide → load),
+    /// чужой итог виден без «зависших» строк и без исчезновения лишнего.
+    [Fact]
+    public async Task JoinRequestResolveReloadsListPickingUpOtherModerator()
+    {
+        var api = MembersApiFixture("owner");
+        api.JoinRequestsResult = new HubChatJoinRequestList
+        {
+            Items =
+            [
+                new HubChatJoinRequestItem { Id = 11, UserId = 42, UserName = "ivan" },
+                new HubChatJoinRequestItem { Id = 12, UserId = 56, UserName = "anna" },
+            ],
+            OpenCount = 2,
+        };
+        var model = await OpenGroupSettingsAsync(api);
+        await ((NativeAsyncCommand)model.ToggleJoinRequestsPanelCommand).ExecuteAsync(null);
+        Assert.Equal(2, model.JoinRequests.Count);
+        var callsAfterOpen = api.JoinRequestsCalls.Count;
+
+        // Пока панель открыта, второй модератор отклонил заявку 11:
+        // серверный список pending уже без неё.
+        api.JoinRequestsResult = new HubChatJoinRequestList
+        {
+            Items = [new HubChatJoinRequestItem { Id = 12, UserId = 56, UserName = "anna" }],
+            OpenCount = 1,
+        };
+        model.JoinRequests.Single(r => r.Id == 12).ApproveCommand.Execute(null);
+
+        // Моё решение + перезагрузка: итог сервера — обе заявки закрыты.
+        await WaitFor(() => model.JoinRequests.Count == 0);
+        Assert.Equal(callsAfterOpen + 1, api.JoinRequestsCalls.Count); // решение → перезагрузка
+        Assert.Equal(("g1", 12L, "approve"), api.JoinRequestDecisionCalls[0]);
+    }
+
     [Fact]
     public async Task JoinApprovalToggleWritesModeAndRollbackOnError()
     {
@@ -5369,6 +9491,205 @@ public sealed class NativeChatViewModelTests
         Assert.Empty(api.ReportsCalls);
     }
 
+    // ---- WEB-38: лимиты группы (posting_policy / slow_mode / files) ----
+
+    [Fact]
+    public async Task GroupPostingPolicyTogglePatchesManagers()
+    {
+        var api = MembersApiFixture("owner");
+        api.ConversationDetailResult = api.ConversationDetailResult! with { PostingPolicy = "all" };
+        var model = await OpenGroupSettingsAsync(api);
+        Assert.True(model.CanManageGroupOwners);
+        Assert.Equal("Писать могут только админы", model.GroupPostingPolicyText);
+
+        api.GroupProfileResult = api.ConversationDetailResult with { PostingPolicy = "managers" };
+        await ((NativeAsyncCommand)model.ToggleGroupPostingPolicyCommand).ExecuteAsync(null);
+
+        var call = Assert.Single(api.GroupProfileCalls);
+        Assert.Equal(("g1", null, null, "managers", null, null), call);
+        Assert.Equal("Разрешить писать всем", model.GroupPostingPolicyText);
+
+        // Второй тогл возвращает all (симметрия web-кнопки).
+        api.GroupProfileResult = api.ConversationDetailResult;
+        await ((NativeAsyncCommand)model.ToggleGroupPostingPolicyCommand).ExecuteAsync(null);
+        Assert.Equal("all", api.GroupProfileCalls[^1].PostingPolicy);
+    }
+
+    [Fact]
+    public async Task GroupMembersSendFilesTogglePatchesFalse()
+    {
+        var api = MembersApiFixture("owner");
+        var model = await OpenGroupSettingsAsync(api);
+        Assert.Equal("Запретить файлы участникам", model.GroupMembersSendFilesText);
+
+        api.GroupProfileResult = api.ConversationDetailResult! with { MembersSendFiles = false };
+        await ((NativeAsyncCommand)model.ToggleMembersSendFilesCommand).ExecuteAsync(null);
+
+        var call = Assert.Single(api.GroupProfileCalls);
+        Assert.False(call.MembersSendFiles);
+        Assert.Equal("Разрешить файлы участникам", model.GroupMembersSendFilesText);
+    }
+
+    [Fact]
+    public async Task GroupSlowModeApplyPatchesSelectedStepAndRejectsInvalid()
+    {
+        var api = MembersApiFixture("owner");
+        var model = await OpenGroupSettingsAsync(api);
+        Assert.Equal("Медленный режим", model.GroupSlowModeText);
+
+        model.OpenSlowModeDialogCommand.Execute(null);
+        Assert.True(model.IsSlowModeDialogOpen);
+        model.SetSlowModeCommand.Execute("300");
+        Assert.Equal(300, model.SlowModeDraftSeconds);
+        // Несуществующий шаг веб-набора не принимается в черновик.
+        model.SetSlowModeCommand.Execute("45");
+        Assert.Equal(300, model.SlowModeDraftSeconds);
+
+        api.GroupProfileResult = api.ConversationDetailResult! with { SlowModeSeconds = 300 };
+        await ((NativeAsyncCommand)model.ApplySlowModeCommand).ExecuteAsync(null);
+
+        var call = Assert.Single(api.GroupProfileCalls);
+        Assert.Equal(300, call.SlowModeSeconds);
+        Assert.False(model.IsSlowModeDialogOpen);
+        Assert.Equal("Медленный режим: 5 минут", model.GroupSlowModeText);
+    }
+
+    [Fact]
+    public async Task GroupCloseIsArmedThenPatchesClosed()
+    {
+        var api = MembersApiFixture("owner");
+        var model = await OpenGroupSettingsAsync(api);
+        Assert.Equal("Закрыть группу", model.GroupCloseGroupText);
+
+        await ((NativeAsyncCommand)model.ToggleGroupClosedCommand).ExecuteAsync(null);
+        Assert.Empty(api.GroupProfileCalls); // первый тап — только armed
+        Assert.Equal("Точно закрыть группу?", model.GroupCloseGroupText);
+
+        api.GroupProfileResult = api.ConversationDetailResult! with { PostingPolicy = "closed" };
+        await ((NativeAsyncCommand)model.ToggleGroupClosedCommand).ExecuteAsync(null);
+        var call = Assert.Single(api.GroupProfileCalls);
+        Assert.Equal("closed", call.PostingPolicy);
+        Assert.Equal("Открыть группу", model.GroupCloseGroupText);
+    }
+
+    private static async Task<ChatViewModel> SelectGroupConversationAsync(FakeHubApiClient api)
+    {
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await api.RestoreSessionAsync(CancellationToken.None);
+        await model.LoadAsync();
+        model.ActiveFolderKey = ChatViewModel.GroupsFolderKey;
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        return model;
+    }
+
+    private static void ReplaceGroupConversation(
+        FakeHubApiClient api, string role, string? postingPolicy = null,
+        bool? viewerRestricted = null, DateTimeOffset? viewerRestrictedUntil = null)
+    {
+        api.ChatConversations = new HubChatConversationList
+        {
+            Items =
+            [
+                Conv("g1", kind: "group", title: "Команда") with
+                {
+                    ViewerMemberRole = role,
+                    PostingPolicy = postingPolicy,
+                    ViewerRestricted = viewerRestricted,
+                    ViewerRestrictedUntil = viewerRestrictedUntil,
+                },
+            ],
+        };
+        api.ConversationDetailResult = api.ConversationDetailResult! with
+        {
+            ViewerMemberRole = role,
+            PostingPolicy = postingPolicy,
+            ViewerRestricted = viewerRestricted,
+            ViewerRestrictedUntil = viewerRestrictedUntil,
+        };
+    }
+
+    [Fact]
+    public async Task PostingRestrictedTextFollowsPolicyRoleAndRestriction()
+    {
+        // member + managers → плашка вместо композера (web postingRestricted).
+        var api = MembersApiFixture("member");
+        ReplaceGroupConversation(api, "member", postingPolicy: "managers");
+        var memberModel = await SelectGroupConversationAsync(api);
+        Assert.Equal(
+            "Писать в эту группу могут только владелец и модераторы.",
+            memberModel.PostingRestrictedText);
+
+        // owner на той же политике пишет свободно.
+        var ownerApi = MembersApiFixture("owner");
+        ReplaceGroupConversation(ownerApi, "owner", postingPolicy: "managers");
+        var ownerModel = await SelectGroupConversationAsync(ownerApi);
+        Assert.Null(ownerModel.PostingRestrictedText);
+
+        // closed глушит даже владельца (web: текст закрытой группы).
+        var closedApi = MembersApiFixture("owner");
+        ReplaceGroupConversation(closedApi, "owner", postingPolicy: "closed");
+        var closedModel = await SelectGroupConversationAsync(closedApi);
+        Assert.Equal("Группа закрыта: писать в неё нельзя.", closedModel.PostingRestrictedText);
+    }
+
+    [Fact]
+    public async Task PostingRestrictedTextForViewerRestrictionUntil()
+    {
+        var api = MembersApiFixture("member");
+        ReplaceGroupConversation(api, "member", viewerRestricted: true);
+        var model = await SelectGroupConversationAsync(api);
+        Assert.Equal("Вам ограничена отправка сообщений в этой группе.", model.PostingRestrictedText);
+
+        // Истёкшее ограничение плашку не показывает.
+        var expiredApi = MembersApiFixture("member");
+        ReplaceGroupConversation(
+            expiredApi, "member", viewerRestricted: true,
+            viewerRestrictedUntil: DateTimeOffset.UtcNow.AddMinutes(-5));
+        var expiredModel = await SelectGroupConversationAsync(expiredApi);
+        Assert.Null(expiredModel.PostingRestrictedText);
+    }
+
+    [Fact]
+    public void DescribeErrorShowsSlowModeServerDetail()
+    {
+        var exception = new HubApiException(
+            HubApiErrorKind.Http,
+            "Медленный режим: следующее сообщение можно отправить через 8 с",
+            System.Net.HttpStatusCode.TooManyRequests);
+        Assert.Equal(
+            "Медленный режим: следующее сообщение можно отправить через 8 с",
+            TasksViewModel.DescribeError(exception));
+
+        var fallback = new HubApiException(
+            HubApiErrorKind.Http, "HTTP 429 Too Many Requests",
+            System.Net.HttpStatusCode.TooManyRequests);
+        Assert.Equal(
+            "Слишком много попыток. Подождите минуту и повторите.",
+            TasksViewModel.DescribeError(fallback));
+    }
+
+    /// WEB-107: отказ сервера на отправку файла (members_send_files=false)
+    /// показывает серверный detail, а не общий «нет прав».
+    [Fact]
+    public void DescribeErrorShowsForbiddenServerDetail()
+    {
+        var exception = new HubApiException(
+            HubApiErrorKind.Http,
+            "В этой группе файлы могут отправлять только владелец и модераторы",
+            System.Net.HttpStatusCode.Forbidden);
+        Assert.Equal(
+            "В этой группе файлы могут отправлять только владелец и модераторы",
+            TasksViewModel.DescribeError(exception));
+
+        var fallback = new HubApiException(
+            HubApiErrorKind.Http, "HTTP 403 Forbidden",
+            System.Net.HttpStatusCode.Forbidden);
+        Assert.Equal(
+            "Недостаточно прав для этого действия.",
+            TasksViewModel.DescribeError(fallback));
+    }
+
     // ---- Жалобы на сообщения ----
 
     [Fact]
@@ -5404,7 +9725,7 @@ public sealed class NativeChatViewModelTests
     }
 
     [Fact]
-    public async Task ReportHiddenForOwnMessagesAndDirectChats()
+    public async Task ReportHiddenForOwnMessagesButShownForForeignInDirectChats()
     {
         var api = new FakeHubApiClient
         {
@@ -5423,9 +9744,10 @@ public sealed class NativeChatViewModelTests
         model.SelectedConversation = model.Conversations[0];
         await WaitFor(() => model.Messages.Count == 2);
 
-        // Прямой диалог: жалоб нет вовсе (пункт есть только в группах, как в web).
+        // Web показывает «Пожаловаться» на чужом сообщении и в личке:
+        // гейт по группам объясняет диалог/сервер, а не скрытый пункт.
         Assert.False(model.Messages[0].CanReport);
-        Assert.False(model.Messages[1].CanReport);
+        Assert.True(model.Messages[1].CanReport);
         Assert.Empty(api.ReportCalls);
     }
 
@@ -5471,6 +9793,92 @@ public sealed class NativeChatViewModelTests
         Assert.Equal(("g1", 21L, "resolved"), api.ReportResolveCalls[0]);
         Assert.Single(model.MessageReports);
         Assert.Equal(22, model.MessageReports[0].Id);
+    }
+
+    [Fact]
+    public async Task GroupActivityListsItemsAndShowsErrorState()
+    {
+        var api = MembersApiFixture("owner");
+        api.GroupActivityResult = new HubChatGroupActivityList
+        {
+            Items =
+            [
+                new HubChatGroupActivityItem
+                {
+                    Id = 7,
+                    Action = "member_removed",
+                    ActorName = "Иван",
+                    TargetName = "Пётр",
+                    CreatedAt = new DateTimeOffset(2025, 1, 5, 12, 30, 0, TimeSpan.Zero),
+                },
+                new HubChatGroupActivityItem
+                {
+                    Id = 8,
+                    Action = "role_changed",
+                    ActorName = "Иван",
+                    TargetName = "Мария",
+                    Details = JsonDocument.Parse("""{"role":"moderator"}""").RootElement.Clone(),
+                },
+            ],
+        };
+        var model = await OpenGroupSettingsAsync(api);
+        await ((NativeAsyncCommand)model.ToggleGroupActivityCommand).ExecuteAsync(null);
+
+        Assert.True(model.IsGroupActivityOpen);
+        Assert.Equal(["g1"], api.GroupActivityCalls);
+        Assert.Equal(2, model.GroupActivityItems.Count);
+        Assert.Equal("исключил(а): Пётр", model.GroupActivityItems[0].ActionText);
+        Assert.Equal("изменил(а) роль: Мария (модератор)", model.GroupActivityItems[1].ActionText);
+        Assert.Equal(
+            new DateTimeOffset(2025, 1, 5, 12, 30, 0, TimeSpan.Zero).LocalDateTime
+                .ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture),
+            model.GroupActivityItems[0].CreatedAtText);
+
+        // Ошибка загрузки — видимое состояние, а не ложная пустота (web error state).
+        var apiFail = MembersApiFixture("owner");
+        apiFail.GroupActivityException = new InvalidOperationException("boom");
+        var modelFail = await OpenGroupSettingsAsync(apiFail);
+        await ((NativeAsyncCommand)modelFail.ToggleGroupActivityCommand).ExecuteAsync(null);
+        Assert.True(modelFail.IsGroupActivityOpen);
+        Assert.Equal("Не удалось загрузить журнал действий.", modelFail.GroupActivityError);
+        Assert.Empty(modelFail.GroupActivityItems);
+
+        // Обычный участник журнал не открывает (server fail-closed + гейт).
+        var apiMember = MembersApiFixture("member");
+        var modelMember = new ChatViewModel(apiMember, new FakeChatRealtime());
+        await apiMember.RestoreSessionAsync(CancellationToken.None);
+        await modelMember.LoadAsync();
+        modelMember.ActiveFolderKey = ChatViewModel.GroupsFolderKey;
+        modelMember.SelectedConversation = modelMember.Conversations[0];
+        await WaitFor(() => !modelMember.IsLoadingMessages);
+        await ((NativeAsyncCommand)modelMember.ToggleGroupSettingsCommand).ExecuteAsync(null);
+        Assert.False(modelMember.ToggleGroupActivityCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task ReportAlreadyReportedShowsNoticeWithoutDuplicate()
+    {
+        var api = MembersApiFixture("member");
+        api.ChatMessages = new HubChatMessageList
+        {
+            Items = [Msg("m1", "g1", "спам", DateTimeOffset.UtcNow)],
+        };
+        api.ReportResult = new HubChatMessageReportResult { Id = 9, AlreadyReported = true };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await api.RestoreSessionAsync(CancellationToken.None);
+        await model.LoadAsync();
+        model.ActiveFolderKey = ChatViewModel.GroupsFolderKey;
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 1);
+
+        var message = Assert.Single(model.Messages);
+        Assert.True(message.CanReport);
+        model.BeginReportCommand.Execute(message);
+        await ((NativeAsyncCommand)model.SubmitReportCommand).ExecuteAsync(null);
+
+        Assert.Single(api.ReportCalls); // повтор по серверному already_reported — не дубль
+        Assert.Equal("Вы уже жаловались на это сообщение.", model.UploadStatusText);
+        Assert.False(model.IsReportDialogOpen);
     }
 
     // ---- Ссылка-приглашение и профиль группы ----
@@ -5665,6 +10073,208 @@ public sealed class NativeChatViewModelTests
         Assert.True(message.HasTaskCard);
         Assert.Equal("Починить принтер", message.TaskCardTitle);
         Assert.False(model.IsTaskShareOpen); // панель закрыта после отправки
+
+        // WEB-46: клик по карточке — переход к задаче (web buildTaskDetailPath).
+        long? openedTaskId = null;
+        model.TaskOpenRequested += (_, taskId) => openedTaskId = taskId;
+        message.OpenTaskCardCommand.Execute(null);
+        Assert.Equal(42, openedTaskId);
+    }
+
+    [Fact]
+    public async Task StructuredContactAndLocationRenderCardsNotRawJson()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList
+            {
+                Items =
+                [
+                    new HubChatMessage
+                    {
+                        Id = "m-contact",
+                        ConversationId = "c1",
+                        Kind = "contact",
+                        Body = """{"name":"Пётр Иванов","phone":"+7 900 111-22-33","organization":"ИТ-отдел"}""",
+                        CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-2),
+                    },
+                    new HubChatMessage
+                    {
+                        Id = "m-loc",
+                        ConversationId = "c1",
+                        Kind = "location",
+                        Body = """{"latitude":55.75583,"longitude":37.61778,"title":"Офис"}""",
+                        CreatedAt = DateTimeOffset.UtcNow,
+                    },
+                ],
+            },
+        };
+        var realtime = new FakeChatRealtime();
+        var model = new ChatViewModel(api, realtime);
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => model.Messages.Count == 2);
+
+        var contact = model.Messages[0];
+        Assert.True(contact.HasContactCard);
+        Assert.True(contact.HasStructuredCard);
+        Assert.Equal("Пётр Иванов", contact.ContactName);
+        Assert.Equal("+7 900 111-22-33 · ИТ-отдел", contact.ContactMeta);
+        Assert.True(contact.ContactCardIsLink);
+        Assert.False(contact.MetaInlineInText); // мета — отдельной строкой, тело скрыто
+
+        var location = model.Messages[1];
+        Assert.True(location.HasLocationCard);
+        Assert.Equal("Офис", location.LocationTitle);
+        Assert.Equal("55.75583, 37.61778", location.LocationMeta);
+
+        // Клик по карточке геопозиции — Яндекс.Карта во внешнем браузере.
+        string? opened = null;
+        location.BodyLinkHandler = url => { opened = url; return Task.CompletedTask; };
+        location.OpenLocationCardCommand.Execute(null);
+        Assert.Equal("https://yandex.ru/maps/?pt=37.61778,55.75583&z=16&l=map", opened);
+
+        // Превью в сайдбаре у пришедшего по realtime — «Геопозиция», а не JSON.
+        realtime.RaiseEvent(
+            "chat.message_received",
+            "{\"message\":{\"id\":\"m-loc2\",\"conversation_id\":\"c1\",\"kind\":\"location\"," +
+            "\"body\":\"{\\\"latitude\\\":55.7,\\\"longitude\\\":37.6}\",\"created_at\":\"" +
+            DateTimeOffset.UtcNow.ToString("o") + "\"}}");
+        await WaitFor(() => model.Messages.Count == 3);
+        Assert.Equal("Геопозиция", model.Conversations[0].Preview);
+        Assert.True(model.Messages[2].HasLocationCard);
+    }
+
+    [Fact]
+    public async Task ContactShareSendsStructuredMessageAndShowsCard()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+            AddressBookPage = new HubAddressBookPage
+            {
+                Items =
+                [
+                    new HubAddressBookItem
+                    {
+                        FullName = "Пётр Иванов",
+                        Department = "ИТ-отдел",
+                        Position = "Инженер",
+                        WorkPhones = [new HubAddressBookContactValue { Value = "+7 900 111-22-33" }],
+                    },
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        await ((NativeAsyncCommand)model.ToggleContactShareCommand).ExecuteAsync(null);
+        Assert.True(model.IsContactShareOpen);
+        var item = Assert.Single(model.ContactShareItems);
+        Assert.Equal("Пётр Иванов", item.Name);
+        Assert.Equal("+7 900 111-22-33", item.Phone);
+        Assert.Equal("ИТ-отдел", item.Organization);
+
+        item.ShareCommand.Execute(null);
+        await WaitFor(() => api.SentMessageKinds.Count == 1);
+        await WaitFor(() => model.Messages.Count == 1);
+
+        Assert.Equal("contact", api.SentMessageKinds[0]);
+        var sent = model.Messages[0];
+        Assert.True(sent.HasContactCard);
+        Assert.Equal("Пётр Иванов", sent.ContactName);
+        Assert.Equal("+7 900 111-22-33 · ИТ-отдел", sent.ContactMeta);
+        Assert.False(model.IsContactShareOpen);
+    }
+
+    [Fact]
+    public async Task LocationShareConfirmsCoordsThenSendsStructuredMessage()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.LocationResolver = () => Task.FromResult<(double, double, double)?>((55.755831, 37.617673, 35));
+
+        model.ToggleLocationShareCommand.Execute(null);
+        Assert.True(model.IsLocationShareOpen);
+
+        await WaitFor(() => model.HasLocationDraft);
+        Assert.Equal("Координаты: 55.755831, 37.617673 · Точность: ±35 м", model.LocationShareCoordsText);
+        Assert.True(model.CanSendLocationShare);
+
+        model.SendLocationShareCommand.Execute(null);
+        await WaitFor(() => api.SentMessageKinds.Count == 1);
+        await WaitFor(() => model.Messages.Count == 1);
+
+        Assert.Equal("location", api.SentMessageKinds[0]);
+        Assert.Contains("55.755831", api.SentMessages[0].Body);
+        var sent = model.Messages[0];
+        Assert.True(sent.HasLocationCard);
+        Assert.Equal("55.75583, 37.61767", sent.LocationMeta);
+        Assert.False(model.IsLocationShareOpen);
+    }
+
+    [Fact]
+    public async Task LocationShareDeniedShowsInlineErrorWithoutSend()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        model.LocationResolver = () => Task.FromResult<(double, double, double)?>(null);
+
+        model.ToggleLocationShareCommand.Execute(null);
+        await WaitFor(() => model.HasLocationShareError);
+        Assert.Contains("недоступна", model.LocationShareError);
+        Assert.False(model.CanSendLocationShare);
+        Assert.Empty(api.SentMessages); // отказ геолокации — отправки нет (web отказ)
+    }
+
+    [Fact]
+    public async Task EmojiPanelTracksRecentsAndFiltersBySearch()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatMessages = new HubChatMessageList { Items = [] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        // До первой вставки «Недавних» нет; секции — только категории.
+        Assert.DoesNotContain(
+            model.VisibleEmojiSections, section => section.Title == "Недавние");
+
+        model.InsertEmojiCommand.Execute("🎉");
+        model.InsertEmojiCommand.Execute("😂");
+        model.InsertEmojiCommand.Execute("🎉"); // повтор — дедуп, последний первым
+        Assert.Equal(["🎉", "😂"], model.RecentEmojis.ToArray());
+        Assert.Equal("🎉😂🎉", model.ComposerText);
+        Assert.Equal("Недавние", model.VisibleEmojiSections.First().Title);
+
+        // Поиск фильтрует секции и гасит «Недавние» (web picker search).
+        model.EmojiSearchText = "🎂";
+        var filtered = model.VisibleEmojiSections.ToList();
+        Assert.DoesNotContain(filtered, section => section.Title == "Недавние");
+        Assert.Single(filtered);
+        Assert.Equal(["🎂"], filtered[0].Emojis);
     }
 
     [Fact]
@@ -5743,6 +10353,14 @@ public sealed class NativeChatViewModelTests
 
         await model.JoinConversationByInviteTokenAsync("tok-1");
 
+        // Web: join только после явного подтверждения в диалоге.
+        Assert.True(model.IsInviteJoinConfirmOpen);
+        Assert.Equal("Вступить в беседу «Группа»?", model.InviteJoinTitle);
+        Assert.Equal("Вступить", model.InviteJoinConfirmLabel);
+        Assert.Empty(api.InviteJoinCalls);
+        await ((NativeAsyncCommand)model.ConfirmInviteJoinCommand).ExecuteAsync(null);
+
+        Assert.False(model.IsInviteJoinConfirmOpen);
         Assert.Equal("tok-1", Assert.Single(api.InviteJoinCalls));
         var item = Assert.Single(model.Conversations, c => c.Id == "g-joined");
         Assert.Same(item, model.SelectedConversation);
@@ -5754,6 +10372,12 @@ public sealed class NativeChatViewModelTests
         var api = new FakeHubApiClient
         {
             ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            InvitePreviewResult = new HubChatInvitePreview
+            {
+                Title = "Закрытая",
+                RequiresApproval = true,
+                MemberCount = 5,
+            },
             InviteJoinResult = new HubChatInviteJoinResult { Requested = true },
         };
         var model = new ChatViewModel(api, new FakeChatRealtime());
@@ -5761,9 +10385,75 @@ public sealed class NativeChatViewModelTests
 
         await model.JoinConversationByInviteTokenAsync("tok-2");
 
+        Assert.True(model.IsInviteJoinConfirmOpen);
+        Assert.Equal("Отправить заявку в беседу «Закрытая»?", model.InviteJoinTitle);
+        Assert.Equal("Отправить заявку", model.InviteJoinConfirmLabel);
+        Assert.Contains("после одобрения", model.InviteJoinMessage);
+        await ((NativeAsyncCommand)model.ConfirmInviteJoinCommand).ExecuteAsync(null);
+
         Assert.True(model.HasBannerError);
         Assert.Contains("Заявка", model.BannerErrorText);
         Assert.Null(model.SelectedConversation);
+    }
+
+    [Fact]
+    public async Task InviteJoinCancelSkipsNetworkCall()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+
+        await model.JoinConversationByInviteTokenAsync("tok-3");
+        Assert.True(model.IsInviteJoinConfirmOpen);
+
+        model.CancelInviteJoinCommand.Execute(null);
+
+        Assert.False(model.IsInviteJoinConfirmOpen);
+        Assert.Empty(api.InviteJoinCalls);
+    }
+
+    [Fact]
+    public async Task InviteJoinPendingRequestShowsInfoWithoutDialog()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            InvitePreviewResult = new HubChatInvitePreview
+            {
+                Title = "Закрытая",
+                RequiresApproval = true,
+                RequestStatus = "pending",
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+
+        await model.JoinConversationByInviteTokenAsync("tok-4");
+
+        Assert.False(model.IsInviteJoinConfirmOpen);
+        Assert.Empty(api.InviteJoinCalls);
+        Assert.Contains("уже отправлена", model.BannerErrorText);
+    }
+
+    [Fact]
+    public async Task InviteJoinRevokedLinkShowsFriendlyError()
+    {
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            InviteLinkException = new HubApiException(HubApiErrorKind.Http, "Invite link not found or expired", System.Net.HttpStatusCode.NotFound),
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+
+        await model.JoinConversationByInviteTokenAsync("tok-dead");
+
+        Assert.False(model.IsInviteJoinConfirmOpen);
+        Assert.Empty(api.InviteJoinCalls);
+        Assert.Equal("Ссылка-приглашение недействительна или устарела.", model.BannerErrorText);
     }
 
     // ---- Гидратация статусов загруженных сообщений ----
@@ -6083,6 +10773,45 @@ public sealed class NativeChatViewModelTests
             ChatScheduleTime.Validate(new DateTimeOffset(now.AddHours(2)), new DateTimeOffset(now)));
     }
 
+    /// WEB-96: переход «назад» (CET 26.10.2025 03:00+2 → 02:00+1) — локальное
+    /// 02:30 существует дважды; как JS Date в web, берём более раннюю (DST)
+    /// интерпретацию — серверный момент совпадает с web-клиентом.
+    [Fact]
+    public void ScheduleResolveLocalAmbiguousTimePicksEarlierInstant()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Central European Standard Time");
+        var wall = new DateTime(2025, 10, 26, 2, 30, 0);
+
+        Assert.True(zone.IsAmbiguousTime(wall));
+        var resolved = ChatScheduleTime.ResolveLocal(wall, zone);
+
+        Assert.Equal(TimeSpan.FromHours(2), resolved.Offset);
+        Assert.Equal(
+            new DateTime(2025, 10, 26, 0, 30, 0, DateTimeKind.Utc),
+            resolved.UtcDateTime);
+        // Отображение — то же локальное время, что ввёл пользователь.
+        Assert.Equal(new DateTime(2025, 10, 26, 2, 30, 0), resolved.DateTime);
+    }
+
+    /// WEB-96: разрыв «вперёд» (CET 30.03.2025 02:00+1 → 03:00+2) — локального
+    /// 02:30 нет; офсет до перехода как у JS-нормализации → реальное время
+    /// показа 03:30 попадает в подсказку «Будет отправлено …» до отправки.
+    [Fact]
+    public void ScheduleResolveLocalInvalidTimeUsesPreGapOffset()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Central European Standard Time");
+        var wall = new DateTime(2025, 3, 30, 2, 30, 0);
+
+        Assert.True(zone.IsInvalidTime(wall));
+        var resolved = ChatScheduleTime.ResolveLocal(wall, zone);
+
+        Assert.Equal(TimeSpan.FromHours(1), resolved.Offset);
+        // 02:30 +01:00 = 01:30Z → в зоне отображается 03:30 +02:00.
+        Assert.Equal(
+            new DateTime(2025, 3, 30, 3, 30, 0),
+            TimeZoneInfo.ConvertTimeFromUtc(resolved.UtcDateTime, zone));
+    }
+
     // ---- Хелперы ----
 
     // ---- Папки диалогов (вкладки + CRUD + членство) ----
@@ -6144,6 +10873,56 @@ public sealed class NativeChatViewModelTests
 
         model.ActiveFolderKey = "tasks";
         Assert.Equal(["t1"], model.Conversations.Select(c => c.Id).ToArray());
+    }
+
+    /// <summary>
+    /// WEB-82: папка «Задачи» — web taskSections: task_status=done уходит в
+    /// сворачиваемую секцию «Завершённые» (по умолчанию закрыта), «Активные»
+    /// остаются основным списком; выход из папки возвращает плоский вид.
+    /// </summary>
+    [Fact]
+    public async Task TasksFolderSplitsCompletedIntoCollapsibleSection()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList
+            {
+                Items =
+                [
+                    Conv("t1", lastAt: now, kind: "task"),
+                    Conv("t2", lastAt: now.AddSeconds(-1), kind: "task")
+                        with { TaskStatus = "done" },
+                    Conv("t3", lastAt: now.AddSeconds(-2), kind: "task")
+                        with { TaskStatus = "in_progress" },
+                    Conv("d1", lastAt: now.AddSeconds(-3), kind: "direct"),
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+
+        model.ActiveFolderKey = ChatViewModel.TasksFolderKey;
+
+        Assert.True(model.IsTasksFolderView);
+        // Основной список — только активные, в общем порядке (pin → дата).
+        Assert.Equal(["t1", "t3"], model.Conversations.Select(c => c.Id).ToArray());
+        Assert.Equal(["t2"], model.CompletedTaskConversations.Select(c => c.Id).ToArray());
+        // «Завершённые» по умолчанию свёрнуты — виден только заголовок-счётчик.
+        Assert.False(model.CompletedTasksOpen);
+        Assert.False(model.IsCompletedTasksListVisible);
+        Assert.Equal("Активные · 2", model.ActiveTasksHeaderText);
+        Assert.Equal("Завершённые · 1 ▾", model.CompletedTasksHeaderText);
+
+        model.ToggleCompletedTasksCommand.Execute(null);
+        Assert.True(model.IsCompletedTasksListVisible);
+        Assert.Equal("Завершённые · 1 ▴", model.CompletedTasksHeaderText);
+
+        // Выход из папки — плоский список, секция очищена.
+        model.ActiveFolderKey = ChatViewModel.AllFolderKey;
+        Assert.False(model.IsTasksFolderView);
+        Assert.Equal(["t1", "t2", "t3", "d1"], model.Conversations.Select(c => c.Id).ToArray());
+        Assert.Empty(model.CompletedTaskConversations);
     }
 
     [Fact]
@@ -6443,6 +11222,166 @@ public sealed class NativeChatViewModelTests
         await WaitFor(() => !model.IsLoadingMessages);
 
         Assert.DoesNotContain(model.Messages, m => m.Id == "sticker-msg-1");
+    }
+
+    [Fact]
+    public async Task DifferentStickerSendsInParallelSameStickerDeduped()
+    {
+        // Web useChatStickerSending (D3 аудита): лок по ключу
+        // conversationId:stickerId — второй разный стикер шлётся параллельно,
+        // повторный клик по тому же в полёте игнорируется.
+        var gateCalls = 0;
+        var firstGate = new TaskCompletionSource();
+        var secondGate = new TaskCompletionSource();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatStickerPacks = new HubChatStickerPackList
+            {
+                Items =
+                [
+                    new HubChatStickerPack
+                    {
+                        Id = "pack1",
+                        Stickers =
+                        [
+                            new HubChatSticker { Id = "s1" },
+                            new HubChatSticker { Id = "s2" },
+                        ],
+                    },
+                ],
+            },
+        };
+        api.ChatStickerSendDelay = () =>
+            Interlocked.Increment(ref gateCalls) switch
+            {
+                1 => firstGate.Task,
+                3 => secondGate.Task,
+                _ => Task.CompletedTask,
+            };
+        var model = new ChatViewModel(api, new FakeChatRealtime());
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        await ((NativeAsyncCommand)model.ToggleStickerPanelCommand).ExecuteAsync(null);
+        var pack = model.StickerPacks.First(p => p.Id == "pack1");
+
+        var firstSend = ((NativeAsyncCommand)pack.Stickers[0].SendCommand).ExecuteAsync(null);
+        // Второй стикер во время полёта первого — НЕ проглатывается (web-фикс D3).
+        await ((NativeAsyncCommand)pack.Stickers[1].SendCommand).ExecuteAsync(null);
+        Assert.True(model.IsSendingSticker);
+        firstGate.SetResult();
+        await firstSend;
+        Assert.Equal(2, api.ChatStickerSendCalls.Count);
+        Assert.False(model.IsSendingSticker);
+
+        // Тот же стикер в полёте — дедуп: повторный клик не добавляет вызов.
+        var thirdSend = ((NativeAsyncCommand)pack.Stickers[0].SendCommand).ExecuteAsync(null);
+        var duplicate = ((NativeAsyncCommand)pack.Stickers[0].SendCommand).ExecuteAsync(null);
+        await duplicate;
+        // Третья отправка ещё на гейте API — счётчик вызовов не вырос от дубля.
+        Assert.Equal(2, api.ChatStickerSendCalls.Count);
+        secondGate.SetResult();
+        await thirdSend;
+        Assert.Equal(3, api.ChatStickerSendCalls.Count);
+    }
+
+    [Fact]
+    public async Task StickerSendCollectsRecentPackFirstWithDedup()
+    {
+        // UI-031/web TelegramStickersTab: «Недавние» первым — дедуп, cap,
+        // запись в per-user стор после успешной отправки.
+        var store = new FakeRecentStickersStore();
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatStickerPacks = new HubChatStickerPackList
+            {
+                Items =
+                [
+                    new HubChatStickerPack
+                    {
+                        Id = "pack1",
+                        Stickers =
+                        [
+                            new HubChatSticker { Id = "s1", Emoji = "😺" },
+                            new HubChatSticker { Id = "s2", Emoji = "🐶" },
+                        ],
+                    },
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime())
+        {
+            RecentStickersStore = store,
+        };
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+        await ((NativeAsyncCommand)model.ToggleStickerPanelCommand).ExecuteAsync(null);
+
+        var pack = Assert.Single(model.StickerPacks);
+        await ((NativeAsyncCommand)pack.Stickers[1].SendCommand).ExecuteAsync(null);
+        await ((NativeAsyncCommand)pack.Stickers[0].SendCommand).ExecuteAsync(null);
+
+        var recents = model.StickerPacks[0];
+        Assert.Equal("Недавние", recents.Title);
+        Assert.Equal(
+            ["s1", "s2"],
+            recents.Stickers.Select(sticker => sticker.Id).ToArray());
+        Assert.Equal(
+            ["s1", "s2"],
+            store.SaveCalls.Last().ToArray());
+
+        // Повтор s2 — дедуп: s2 снова в начало, без дубля.
+        await ((NativeAsyncCommand)recents.Stickers[1].SendCommand).ExecuteAsync(null);
+        Assert.Equal(
+            ["s2", "s1"],
+            model.StickerPacks[0].Stickers.Select(sticker => sticker.Id).ToArray());
+    }
+
+    [Fact]
+    public async Task StickerPanelPreloadsRecentsAndSelectsThemFirst()
+    {
+        var store = new FakeRecentStickersStore();
+        store.StoredIds.AddRange(["s3", "s1", "missing"]);
+        var api = new FakeHubApiClient
+        {
+            ChatConversations = new HubChatConversationList { Items = [Conv("c1")] },
+            ChatStickerPacks = new HubChatStickerPackList
+            {
+                Items =
+                [
+                    new HubChatStickerPack
+                    {
+                        Id = "pack1",
+                        Stickers =
+                        [
+                            new HubChatSticker { Id = "s1" },
+                            new HubChatSticker { Id = "s3" },
+                        ],
+                    },
+                ],
+            },
+        };
+        var model = new ChatViewModel(api, new FakeChatRealtime())
+        {
+            RecentStickersStore = store,
+        };
+        await model.LoadAsync();
+        model.SelectedConversation = model.Conversations[0];
+        await WaitFor(() => !model.IsLoadingMessages);
+
+        await ((NativeAsyncCommand)model.ToggleStickerPanelCommand).ExecuteAsync(null);
+
+        var recents = model.StickerPacks[0];
+        Assert.Equal("Недавние", recents.Title);
+        // «missing» не резолвится в загруженный пак — тихо пропускается.
+        Assert.Equal(
+            ["s3", "s1"],
+            recents.Stickers.Select(sticker => sticker.Id).ToArray());
+        Assert.Same(recents, model.SelectedStickerPack);
     }
 
     // ---- ИИ-ассистент и action_card ----
@@ -7477,6 +12416,67 @@ public sealed class NativeChatViewModelTests
         });
     }
 
+    [Fact]
+    public void LongConversationListRealizesOnlyVisibleRows()
+    {
+        RunOnSta(() =>
+        {
+            // UI-007: плоский шаблон списка давал бесконечную меру — создавался
+            // контейнер на каждый из 500+ диалогов. Теперь список ограничен
+            // вьюпортом колонки и держит только видимые строки.
+            var conversations = Enumerable.Range(1, 500)
+                .Select(i => Conv($"c{i}"))
+                .ToList();
+            var api = new FakeHubApiClient
+            {
+                ChatConversations = new HubChatConversationList { Items = conversations },
+            };
+            var model = new ChatViewModel(api, new FakeChatRealtime());
+            Pump(model.LoadAsync());
+            PumpUntil(() => model.Conversations.Count == 500, TimeSpan.FromSeconds(15));
+
+            var view = new Native.Views.ChatView { DataContext = model };
+            var window = ShowOffscreenView(view);
+            try
+            {
+                window.Width = 1024;
+                window.Height = 640;
+                window.UpdateLayout();
+
+                var list = (System.Windows.Controls.ListBox)view.FindName("ConversationList");
+                Assert.NotNull(list);
+                PumpUntil(() => list.Items.Count == 500, TimeSpan.FromSeconds(10));
+                window.UpdateLayout();
+
+                var realized = 0;
+                var stack = new Stack<System.Windows.DependencyObject>();
+                stack.Push(list);
+                while (stack.Count > 0)
+                {
+                    var node = stack.Pop();
+                    if (node is System.Windows.Controls.ListBoxItem)
+                    {
+                        realized++;
+                    }
+
+                    var count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(node);
+                    for (var i = 0; i < count; i++)
+                    {
+                        stack.Push(System.Windows.Media.VisualTreeHelper.GetChild(node, i));
+                    }
+                }
+
+                // Видимых строк при 640px — порядка десятка; без виртуализации
+                // реализовались бы все 500 контейнеров (до исправления — 501/501).
+                Assert.InRange(realized, 1, 60);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
     private static HubChatConversation Conv(
         string id,
         DateTimeOffset? lastAt = null,
@@ -7533,4 +12533,76 @@ public sealed class NativeChatViewModelTests
 
         Assert.True(condition(), "Условие не выполнено за отведённое время.");
     }
+
+    // ─── WEB-02: режимы сайдбара (web useChatSidebarSizing) ───────────────
+
+    [Fact]
+    public void SidebarModeNormalizesAndNotifies()
+    {
+        var model = new ChatViewModel(new FakeHubApiClient(), new FakeChatRealtime());
+        var persisted = new List<string>();
+        model.SidebarModeChanged += persisted.Add;
+
+        Assert.Equal("expanded", model.SidebarMode);
+        Assert.True(model.SidebarExpanded);
+        Assert.False(model.SidebarAvatarOnlyRows);
+
+        model.SetSidebarMode("compact");
+        Assert.Equal("compact", model.SidebarMode);
+        Assert.True(model.SidebarCompact);
+        Assert.False(model.SidebarAvatarOnlyRows);
+        Assert.Equal(["compact"], persisted);
+
+        model.SetSidebarMode("collapsed");
+        Assert.True(model.SidebarCollapsed);
+        Assert.True(model.SidebarAvatarOnlyRows);
+
+        model.SetSidebarMode("bogus");
+        Assert.Equal("expanded", model.SidebarMode);
+        Assert.Equal(["compact", "collapsed", "expanded"], persisted);
+    }
+
+    [Fact]
+    public void SidebarAutoCollapseHoldsUntilUserExpands()
+    {
+        var model = new ChatViewModel(new FakeHubApiClient(), new FakeChatRealtime());
+
+        // Контейнер < CHAT_SIDEBAR_MIN + CHAT_THREAD_MIN (620) — авто-рейл.
+        model.UpdateSidebarAutoCollapse(true);
+        Assert.True(model.SidebarCollapsed);
+
+        // Явное разворачивание запоминается в сессии: повторное сужение не сворачивает.
+        model.SetSidebarMode("expanded");
+        model.UpdateSidebarAutoCollapse(true);
+        Assert.True(model.SidebarExpanded);
+    }
+
+    [Fact]
+    public void SidebarSearchExpandRestoresPersistedMode()
+    {
+        var model = new ChatViewModel(new FakeHubApiClient(), new FakeChatRealtime());
+        model.SetSidebarMode("compact");
+
+        model.SetSidebarSearchExpanded(true);
+        Assert.True(model.SidebarExpanded);
+        Assert.True(model.SidebarSearchExpanded);
+        Assert.Equal("compact", model.SidebarMode);
+
+        model.SetSidebarSearchExpanded(false);
+        Assert.True(model.SidebarCompact);
+    }
+
+    [Fact]
+    public void SidebarModeCommandMapsParameters()
+    {
+        var model = new ChatViewModel(new FakeHubApiClient(), new FakeChatRealtime());
+
+        model.SetSidebarModeCommand.Execute("collapsed");
+        Assert.True(model.SidebarCollapsed);
+        model.SetSidebarModeCommand.Execute(null);
+        Assert.True(model.SidebarExpanded);
+    }
 }
+
+
+

@@ -150,17 +150,48 @@ public sealed class DesktopSystemLifecycleTests
     private DesktopSystemLifecycleBroadcaster CreateBroadcaster(DesktopWindowManager manager) =>
         new(manager, () => OccurredUtc);
 
-    [Fact]
-    public void MaxAgeMatchesTheFrontendTtlOfOneHundredTwentySeconds()
+    [Theory]
+    [InlineData(0, 119999, true)]
+    [InlineData(0, 120000, true)]
+    [InlineData(0, 120001, false)]
+    [InlineData(750, 119249, true)]
+    [InlineData(750, 119250, true)]
+    [InlineData(750, 119250, true, 9999)]
+    [InlineData(750, 119251, false)]
+    [InlineData(750, 119999, false)]
+    [InlineData(750, 120000, false)]
+    [InlineData(750, 120001, false)]
+    public void PendingDeliveryUsesTheV1TimestampAndDoesNotReplay(
+        int fractionMs, int waitMs, bool expectedDelivery, int extraTicks = 0)
     {
-        Assert.Equal(TimeSpan.FromSeconds(120), DesktopSystemLifecycleMessage.MaxAge);
-        Assert.Equal(TimeSpan.FromSeconds(5), DesktopSystemLifecycleMessage.MaxFutureSkew);
-        Assert.Equal(DesktopSystemLifecycleMessage.MaxAge, DesktopSystemLifecycleBroadcaster.MaxEventAge);
-        Assert.Equal(DesktopSystemLifecycleMessage.MaxFutureSkew, DesktopSystemLifecycleBroadcaster.MaxFutureSkew);
+        var now = OccurredUtc.AddMilliseconds(fractionMs);
+        var message = new DesktopSystemLifecycleMessage(
+            DesktopSystemLifecycleKind.Resume, 1, now, null);
+        using var payload = JsonDocument.Parse(DesktopBridgeProtocol.CreateSystemLifecycleMessage(message));
+        Assert.Equal("2026-08-19T10:00:00Z", payload.RootElement.GetProperty("occurredUtc").GetString());
+        var manager = new DesktopWindowManager(BaseUri);
+        var broadcaster = new DesktopSystemLifecycleBroadcaster(manager, () => now);
+        manager.AttachLifecycleBroadcaster(broadcaster);
+        var window = new DesktopWindowManagerTestsWindow();
+        manager.RegisterPrimary(window);
+        broadcaster.Publish(message);
+
+        now = now.AddMilliseconds(waitMs).AddTicks(extraTicks);
+        window.BridgeReady = true;
+        manager.NotifyBridgeReady(window);
+        Assert.Equal(expectedDelivery, broadcaster.CurrentMessage != null);
+        Assert.Equal(expectedDelivery ? 1 : 0, window.LifecycleMessages.Count);
+
+        manager.NotifyBridgeReady(window);
+        broadcaster.Publish(message);
+        Assert.Equal(expectedDelivery ? 1 : 0, window.LifecycleMessages.Count);
     }
 
-    [Fact]
-    public void EventFiveSecondsInTheFutureIsAccepted()
+    [Theory]
+    [InlineData(4999, true)]
+    [InlineData(5000, true)]
+    [InlineData(5001, false)]
+    public void FutureSkewIsLimitedBeforeSerialization(int skewMs, bool accepted)
     {
         var manager = new DesktopWindowManager(BaseUri);
         var broadcaster = CreateBroadcaster(manager);
@@ -171,11 +202,10 @@ public sealed class DesktopSystemLifecycleTests
         broadcaster.Publish(new DesktopSystemLifecycleMessage(
             DesktopSystemLifecycleKind.Resume,
             6,
-            OccurredUtc.AddSeconds(5),
+            OccurredUtc.AddMilliseconds(skewMs),
             null));
 
-        Assert.Single(primary.LifecycleMessages);
-        Assert.Equal(6, primary.LifecycleMessages[0].Generation);
+        Assert.Equal(accepted ? 1 : 0, primary.LifecycleMessages.Count);
     }
 
     [Fact]

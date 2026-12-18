@@ -110,8 +110,12 @@ def test_stale_worker_cannot_finalize_a_new_attempt(recovery_env, monkeypatch, o
     module = importlib.import_module(type(worker).__module__)
     original_claim_jobs = worker.claim_jobs
     if model.__name__ == "ChatEventOutbox":
-        async def publish(payload):
+        publications = []
+
+        async def publish(payload, *, wait_for_relay, retry):
+            publications.append((wait_for_relay, retry))
             await asyncio.to_thread(deliver)
+
         monkeypatch.setattr(module, "publish_event_job", publish)
         profile = importlib.import_module("backend.chat.latency_profile")
         monkeypatch.setattr(profile, "event_outbox_poll_enabled", lambda: True)
@@ -161,11 +165,15 @@ def test_stale_worker_cannot_finalize_a_new_attempt(recovery_env, monkeypatch, o
             assert outcome.get(counter, 0) == 0
     else:
         assert outcome == "superseded"
-    if not new_finished:
         assert process(new_job) == terminal_status
-        with session_scope() as session:
-            assert session.get(model, job_id).status == terminal_status
+    with session_scope() as session:
+        row = session.get(model, job_id)
+        assert row.status == terminal_status
+        assert row.attempt_count == new_job.attempt_count
     assert calls == 2  # At-least-once delivery; the DB state belongs to the new attempt.
+    if model.__name__ == "ChatEventOutbox":
+        # Assert outside process_job: publication exceptions are handled as delivery failures.
+        assert publications == [(True, False), (True, True)]
 
 
 def _interleave_after_read(monkeypatch, worker, session_scope, callback):

@@ -1,0 +1,93 @@
+--- a/WEB-itinvent/backend/chat/message_persistence.py
++++ b/WEB-itinvent/backend/chat/message_persistence.py
+@@ -9,7 +9,7 @@
+ from typing import Any, Callable
+ from uuid import uuid4
+ 
+-from sqlalchemy import insert, select
++from sqlalchemy import insert, select, text
+ from sqlalchemy.exc import IntegrityError
+ 
+ from backend.chat.chat_constants import CHAT_GROUP_MANAGER_ROLES
+@@ -343,6 +343,15 @@
+                 reply_to_message_id=reply_to_message_id,
+             )
+             stage_metrics["membership_ms"] = (time.perf_counter() - stage_started_at) * 1000.0
++
++            ordered_relay = (
++                durable_group_push and write_dialect_name == 'postgresql'
++                and conversation_kind == 'group' and kind == 'text'
++                and os.getenv('APP_ENV') == 'test'
++                and os.getenv('CHAT_RUST_LAB_PYTHON_RELAY') == '1'
++                and os.getenv('CHAT_REALTIME_TRANSPORT') == 'postgres'
++                and conversation_id in os.getenv('CHAT_LAB_GROUP_ROUTE_ROOMS', '').split(',')
++            )
+ 
+             existing_message = self._find_existing_client_message(
+                 session=session,
+@@ -500,6 +509,19 @@
+                         created_at=now,
+                         updated_at=now,
+                     ))
++                    if ordered_relay:
++                        # Append before releasing the sequence lock, not from the post-ACK publisher.
++                        reference = {
++                            'origin_node_id': 'python-lab-writer', 'distribution': 'hubit_group_ref_v1',
++                            'event_type': 'chat.message.created', 'conversation_id': written_conversation_id,
++                            'target_user_ids': [],
++                            'payload': {'message_id': prepared_message_id, 'sender_user_id': int(current_user_id),
++                                        'members': [int(i) for i in member_user_ids if int(i) != int(current_user_id)],
++                                        'mention_all_allowed': bool(delivery_job['payload'].get('mention_all_allowed'))},
++                        }
++                        session.execute(text('LOCK TABLE chat.chat_realtime_events IN SHARE ROW EXCLUSIVE MODE'))
++                        session.execute(text("INSERT INTO chat.chat_realtime_events (origin_node_id,payload_json,expires_at) VALUES ('python-lab-writer',:payload,now()+interval '1 hour')"), {'payload': json.dumps(reference, separators=(',', ':'))})
++                        session.execute(text("SELECT pg_notify('itinvent_chat_events','{}')"))
+                     stage_metrics["outbox_insert_ms"] = (time.perf_counter() - outbox_started_at) * 1000.0
+                     stage_metrics["insert_total_ms"] += stage_metrics["outbox_insert_ms"]
+                     stage_metrics["prepare_write_ms"] = stage_metrics["insert_total_ms"]
+@@ -636,6 +658,9 @@
+ 
+         if not dedup_hit and post_commit_serialize:
+             payload["_push_in_delivery_job"] = bool(push_in_delivery_job)
++
++        if ordered_relay:
++            payload['_lab_relay_owns_created'] = True
+ 
+         # Detach payload from any ORM identity (plain JSON-compatible dict).
+         encode_started_at = time.perf_counter()
+--- a/WEB-itinvent/backend/chat/service.py
++++ b/WEB-itinvent/backend/chat/service.py
+@@ -2842,8 +2842,10 @@
+             if not str(key).startswith("_")
+         }
+         public_message["mentioned_user_ids"] = list(mentioned_user_ids or [])
+-        needs_enrichment = str(public_message.get("payload_mode") or "") == "lean"
++        relay_owns_created = bool(payload.pop("_lab_relay_owns_created", False))
++        needs_enrichment = not relay_owns_created and str(public_message.get("payload_mode") or "") == "lean"
+         payload["_deferred_realtime_publish"] = {
++            "lab_relay_owns_created": relay_owns_created,
+             "conversation_id": _normalize_text(payload.get("conversation_id")) or _normalize_text(conversation_id),
+             "message_id": _normalize_text(payload.get("id")) or message_id,
+             "sender_user_id": int(current_user_id),
+--- a/WEB-itinvent/backend/chat/realtime.py
++++ b/WEB-itinvent/backend/chat/realtime.py
+@@ -1846,7 +1846,7 @@
+             if (
+                 os.getenv("APP_ENV") == "test"
+                 and os.getenv("CHAT_RUST_LAB_PYTHON_RELAY") == "1"
+-                and event.get("origin_node_id") == "rust-lab-writer"
++                and event.get("origin_node_id") in {"rust-lab-writer", "python-lab-writer"}
+                 and event.get("event_type") == "chat.message.created"
+             ):
+                 await self._dispatch_group_reference(event)
+--- a/WEB-itinvent/backend/api/v1/chat/_common.py
++++ b/WEB-itinvent/backend/api/v1/chat/_common.py
+@@ -870,6 +870,8 @@
+     )
+ 
+     realtime = deferred_realtime_publish if isinstance(deferred_realtime_publish, dict) else {}
++    if realtime.get("lab_relay_owns_created"):
++        return {}
+     trace_id = str(realtime.get("trace_id") or "")[:32]
+     started = time.perf_counter()
+     critical_queue_enter()

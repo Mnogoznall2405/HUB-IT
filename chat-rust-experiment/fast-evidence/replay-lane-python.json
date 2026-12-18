@@ -1,0 +1,101 @@
+{
+ "args": {
+  "suite": "replay",
+  "variant": "lane",
+  "profile": "python",
+  "repeat": 1,
+  "pool": 8
+ },
+ "python_files_sha": "2724fda88e768c8434a4d6905d5b58e117b98eb35e34b0da0a056daa30328cc0",
+ "patch_sha": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+ "lane_patch_sha": "aa536fd80e19457facfdde4590b32e1356111d41551399997b40d2be21e0bdcb",
+ "rust_sha": "525afa631ef2f6ee2dbdcd00f821316d13be3d4d92bb61aa87267e3aa2c9814c",
+ "cases": {
+  "replay": {
+   "ok": true,
+   "states": [
+    [
+     930000,
+     3,
+     0,
+     0,
+     false,
+     false,
+     false
+    ],
+    [
+     930001,
+     2,
+     1,
+     1,
+     false,
+     false,
+     false
+    ],
+    [
+     930002,
+     3,
+     0,
+     0,
+     false,
+     false,
+     false
+    ],
+    [
+     930003,
+     0,
+     3,
+     1,
+     false,
+     false,
+     false
+    ]
+   ],
+   "expected": [
+    [
+     930000,
+     3,
+     0,
+     0,
+     false,
+     false,
+     false
+    ],
+    [
+     930001,
+     2,
+     1,
+     1,
+     false,
+     false,
+     false
+    ],
+    [
+     930002,
+     3,
+     0,
+     0,
+     false,
+     false,
+     false
+    ],
+    [
+     930003,
+     0,
+     3,
+     1,
+     false,
+     false,
+     false
+    ]
+   ],
+   "jobs": [
+    [
+     "delivered",
+     3
+    ]
+   ]
+  }
+ },
+ "cluster_stopped": true
+}

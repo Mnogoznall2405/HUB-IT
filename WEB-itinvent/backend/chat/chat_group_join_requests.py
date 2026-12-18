@@ -314,5 +314,6 @@ class ChatGroupJoinRequests:
             self._service._invalidate_conversation_views_for_users(
                 conversation_id=_normalize_text(conversation_key),
                 user_ids=sorted(affected_user_ids),
+                hard=True,
             )
         return result

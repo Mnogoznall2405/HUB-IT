@@ -47,6 +47,7 @@ export const chatMessageSendingAPI = {
       {
         task_id: taskId,
         reply_to_message_id: options?.reply_to_message_id || undefined,
+        ...(options?.client_message_id ? { client_message_id: options.client_message_id } : {}),
       },
     );
     return response.data;

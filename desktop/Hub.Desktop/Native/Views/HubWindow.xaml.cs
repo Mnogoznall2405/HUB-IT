@@ -21,6 +21,7 @@ public partial class HubWindow : Window
     private readonly IDesktopNotificationService? _notifications;
     private string? _pendingPage;
     private string? _pendingConversationId;
+    private string? _pendingMessageId;
     private (string? ReminderId, string? SourceTaskId)? _pendingUploadActReminder;
     private string? _pendingInviteToken;
 
@@ -158,6 +159,10 @@ public partial class HubWindow : Window
         _pendingConversationId = _pendingPage == "chat"
             ? TryGetQueryValue(route, "conversation")
             : null;
+        // Якорь сообщения «?message=» — веб раскрывает его и убирает из query.
+        _pendingMessageId = _pendingPage == "chat"
+            ? TryGetQueryValue(route, "message")
+            : null;
         // Ссылка-приглашение «/chat?join=TOKEN» — как web useChatInviteJoin.
         _pendingInviteToken = _pendingPage == "chat"
             ? TryGetQueryValue(route, "join")
@@ -179,10 +184,13 @@ public partial class HubWindow : Window
 
         _viewModel.NavigateToPageCommand.Execute(_pendingPage);
         _pendingPage = null;
+        var anchorMessageId = _pendingMessageId;
+        _pendingMessageId = null;
         if (_pendingConversationId is { } conversationId)
         {
             _pendingConversationId = null;
-            _ = _viewModel.Chat.SelectConversationByIdAsync(conversationId);
+            _ = _viewModel.Chat.SelectConversationByIdAsync(
+                conversationId, anchorMessageId: anchorMessageId);
         }
 
         if (_pendingInviteToken is { } inviteToken)

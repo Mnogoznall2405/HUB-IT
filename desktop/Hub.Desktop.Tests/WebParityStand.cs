@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -52,6 +53,7 @@ public sealed class WebParityStand
         "ComposerInput", "MessageSearchPanel", "GroupSettingsPanel",
         "PeerInfoPanel", "HistoryScrollViewer", "MediaViewerOverlay",
         "HeaderMessageSearchButton",
+        "CompactSearchButton", "SidebarSplitter",
         "DeleteCancelButton", "MentionList", "StickerPanel",
     };
 
@@ -64,8 +66,22 @@ public sealed class WebParityStand
             return; // env-gated: в обычном прогоне стенд не участвует
         }
 
-        var cmdDir = Environment.GetEnvironmentVariable("HUB_PARITY_CMD_DIR")
-            ?? Path.Combine(Path.GetTempPath(), "hub-parity-cmd");
+        // WEB-99: стенд — только разрешённый тестовый endpoint. Loopback по
+        // умолчанию; удалённый хост — только явным HUB_PARITY_ALLOW_REMOTE=1,
+        // иначе приёмка молча могла бы уйти на продакшн.
+        if (!Uri.TryCreate(backend, UriKind.Absolute, out var backendUri)
+            || !IsLoopbackHost(backendUri.Host))
+        {
+            var allowed = string.Equals(
+                Environment.GetEnvironmentVariable("HUB_PARITY_ALLOW_REMOTE"),
+                "1", StringComparison.Ordinal);
+            Assert.True(
+                allowed,
+                $"Стенд отказал в endpoint '{backend}': не loopback. "
+                + "Для тестового удалённого хоста задайте HUB_PARITY_ALLOW_REMOTE=1.");
+        }
+
+        var cmdDir = ResolveCommandDir();
         var outDir = Environment.GetEnvironmentVariable("HUB_PARITY_OUT")
             ?? Path.Combine(cmdDir, "shots");
         var username = Environment.GetEnvironmentVariable("HUB_PARITY_USER") ?? "e2e_admin";
@@ -76,6 +92,7 @@ public sealed class WebParityStand
         var height = double.TryParse(Environment.GetEnvironmentVariable("HUB_PARITY_H"), out var h) ? h : 720;
         Directory.CreateDirectory(cmdDir);
         Directory.CreateDirectory(outDir);
+        _output.WriteLine($"cmdDir={cmdDir}\noutDir={outDir}");
         File.WriteAllText(
             Path.Combine(cmdDir, "stand.meta.json"),
             JsonSerializer.Serialize(new { backend, user = username, startedUtc = DateTimeOffset.UtcNow }));
@@ -97,6 +114,70 @@ public sealed class WebParityStand
         Assert.True(thread.Join(TimeSpan.FromMinutes(30)), "Стенд не завершился за 30 минут.");
         Assert.Null(captured);
     }
+
+    /// <summary>
+    /// WEB-99: без явного HUB_PARITY_CMD_DIR каждый запуск получает свой
+    /// подкаталог %TEMP%/hub-parity-cmd/&lt;время&gt;-&lt;pid&gt;-&lt;guid&gt; —
+    /// параллельные прогоны не перехватывают командные файлы друг друга
+    /// и не смешивают артефакты. Родитель стабилен: драйвер находит прогоны
+    /// по шаблону hub-parity-cmd/*/stand.ready.
+    /// </summary>
+    internal static string ResolveCommandDir()
+    {
+        var configured = Environment.GetEnvironmentVariable("HUB_PARITY_CMD_DIR");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            return configured;
+        }
+
+        var runId = $"{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss-fff}-"
+            + $"{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}";
+        return Path.Combine(Path.GetTempPath(), "hub-parity-cmd", runId);
+    }
+
+    /// <summary>
+    /// WEB-99: два «параллельных» запуска без явных путей получают разные
+    /// каталоги — командный файл одного не доходит до другого.
+    /// </summary>
+    [Fact]
+    public void DefaultCommandDirIsUniquePerRun()
+    {
+        var saved = Environment.GetEnvironmentVariable("HUB_PARITY_CMD_DIR");
+        Environment.SetEnvironmentVariable("HUB_PARITY_CMD_DIR", null);
+        try
+        {
+            var first = ResolveCommandDir();
+            var second = ResolveCommandDir();
+            Assert.NotEqual(first, second);
+            var parent = Path.Combine(Path.GetTempPath(), "hub-parity-cmd");
+            Assert.Equal(parent, Path.GetDirectoryName(first));
+            Assert.Equal(parent, Path.GetDirectoryName(second));
+
+            Directory.CreateDirectory(first);
+            Directory.CreateDirectory(second);
+            try
+            {
+                File.WriteAllText(Path.Combine(first, "probe.cmd.json"), "{}");
+                Assert.Single(Directory.GetFiles(first, "*.cmd.json"));
+                Assert.Empty(Directory.GetFiles(second, "*.cmd.json"));
+            }
+            finally
+            {
+                Directory.Delete(first, recursive: true);
+                Directory.Delete(second, recursive: true);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HUB_PARITY_CMD_DIR", saved);
+        }
+    }
+
+    /// <summary>loopback-хост разрешён стенду без дополнительного флага.</summary>
+    private static bool IsLoopbackHost(string host) =>
+        string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+        || host is "127.0.0.1" or "::1"
+        || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
 
     private static void Run(
         string backend, string username, string password, string theme, string route,
@@ -151,6 +232,35 @@ public sealed class WebParityStand
         NativeThemeManager.Apply(theme);
         window.UpdateLayout();
         LogTheme("ready");
+        // WEB-99: метаданные прогона рядом с артефактами — версии, роль, тема,
+        // DPI; учётные данные в отчёт не пишем (только имя/роль пользователя).
+        try
+        {
+            var meTask = api.GetCurrentUserAsync(CancellationToken.None);
+            Pump(meTask);
+            var me = meTask.Result;
+            File.WriteAllText(
+                Path.Combine(cmdDir, "stand.meta.json"),
+                JsonSerializer.Serialize(new
+                {
+                    backend = new Uri(backend).GetLeftPart(UriPartial.Authority),
+                    user = api.CurrentSession?.UserName,
+                    fullName = api.CurrentSession?.FullName,
+                    userRole = me?.Role,
+                    theme,
+                    route,
+                    dpi = VisualTreeHelper.GetDpi(window).PixelsPerInchX,
+                    runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+                    os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+                    assemblyVersion = typeof(WebParityStand).Assembly.GetName().Version?.ToString(),
+                    readyUtc = DateTimeOffset.UtcNow,
+                }));
+        }
+        catch
+        {
+            // Мета необязательна для команд — стенд работает и без неё.
+        }
+
         File.WriteAllText(Path.Combine(cmdDir, "stand.ready"), DateTimeOffset.UtcNow.ToString("O"));
 
         var done = Path.Combine(cmdDir, "stand.done");
@@ -207,7 +317,19 @@ public sealed class WebParityStand
                     {
                         NativeThemeManager.Apply(standTheme);
                     }
-                    var result = Execute(window, api, doc.RootElement, outDir);
+                    Dictionary<string, object?> result;
+                    try
+                    {
+                        result = Execute(window, api, doc.RootElement, outDir);
+                    }
+                    catch (Exception execError)
+                    {
+                        // Одна падающая команда не должна блокировать очередь:
+                        // отвечаем ok=false, файл удаляется ниже на общем пути.
+                        File.AppendAllText(Path.Combine(cmdDir, "stand.errors.log"),
+                            $"{DateTime.Now:HH:mm:ss.fff} EXEC {name}: {execError}\n");
+                        result = Fail($"{execError.GetType().Name}: {execError.Message}");
+                    }
                     if (opName == "theme" && result.TryGetValue("ok", out var okFlag) && okFlag is true)
                     {
                         standTheme = doc.RootElement.TryGetProperty("value", out var vEl)
@@ -304,6 +426,13 @@ public sealed class WebParityStand
                 window.UpdateLayout();
                 return Ok("nav");
 
+            case "route":
+                // Повторная навигация: Window_Loaded второй InitializeAsync может
+                // вернуть роут на "/home" после стартового NavigateToRoute.
+                window.NavigateToRoute(GetStr(cmd, "route", "/chat"));
+                window.UpdateLayout();
+                return Ok("route");
+
             case "invoke":
             {
                 var target = Resolve(vm, GetStr(cmd, "path", ""));
@@ -366,7 +495,254 @@ public sealed class WebParityStand
                     return Ok($"executed {cmdName}");
                 }
 
+                // Команды самого сообщения (OpenReplyTargetCommand и др. —
+                // клик по цитате в пузыре идёт без параметра). ReactionCommand
+                // принимает строку эмодзи через "param":"👍". Вложенные пути
+                // с индексаторами — "PollOptions[0].VoteCommand" — резолвит Resolve.
+                if (Resolve(target, cmdName) is ICommand bubbleCommand)
+                {
+                    var bubbleParam = cmd.TryGetProperty("param", out var bp)
+                        && bp.ValueKind == JsonValueKind.String
+                            ? bp.GetString()
+                            : null;
+                    if (!bubbleCommand.CanExecute(bubbleParam))
+                    {
+                        return Fail($"command {cmdName} CanExecute=false");
+                    }
+
+                    bubbleCommand.Execute(bubbleParam);
+                    window.UpdateLayout();
+                    return Ok($"executed {cmdName} on message");
+                }
+
+                return Fail($"command {cmdName} not found on Chat or message");
+            }
+
+            case "pending_cmd":
+            {
+                // Команда над строкой очереди вложений модала подтверждения:
+                // {"op":"pending_cmd","cmd":"BeginEditPendingAttachmentCommand","index":0}.
+                var pending = vm.Chat.PendingAttachments.ToList();
+                var pendingIndex = (int)GetDouble(cmd, "index", -1);
+                var resolvedPending = pendingIndex < 0 ? pending.Count + pendingIndex : pendingIndex;
+                if (resolvedPending < 0 || resolvedPending >= pending.Count)
+                {
+                    return Fail($"pending attachment not found; count={pending.Count}");
+                }
+
+                var pendingItem = pending[resolvedPending];
+                var pendingCmdName = GetStr(cmd, "cmd", "");
+                if (vm.Chat.GetType().GetProperty(pendingCmdName)?.GetValue(vm.Chat) is ICommand pendingCommand)
+                {
+                    if (!pendingCommand.CanExecute(pendingItem))
+                    {
+                        return Fail($"command {pendingCmdName} CanExecute=false");
+                    }
+
+                    pendingCommand.Execute(pendingItem);
+                    window.UpdateLayout();
+                    return Ok($"executed {pendingCmdName}");
+                }
+
+                return Fail($"command {pendingCmdName} not found on Chat");
+            }
+
+            case "people_cmd":
+            {
+                // Команда над строкой «Люди» сайдбар-поиска:
+                // {"op":"people_cmd","cmd":"PickUserCommand","index":0}.
+                var people = vm.Chat.SidebarFoundUsers.ToList();
+                var index = (int)GetDouble(cmd, "index", 0);
+                var target = index >= 0 && index < people.Count ? people[index] : null;
+                if (target is null)
+                {
+                    return Fail($"person not found; count={people.Count}");
+                }
+
+                var cmdName = GetStr(cmd, "cmd", "PickUserCommand");
+                var cmdProp = vm.Chat.GetType().GetProperty(cmdName);
+                if (cmdProp?.GetValue(vm.Chat) is ICommand peopleCommand)
+                {
+                    if (!peopleCommand.CanExecute(target))
+                    {
+                        return Fail($"command {cmdName} CanExecute=false");
+                    }
+
+                    peopleCommand.Execute(target);
+                    window.UpdateLayout();
+                    return Ok($"executed {cmdName} on {target.DisplayName}");
+                }
+
                 return Fail($"command {cmdName} not found on Chat");
+            }
+
+            case "forward_pick":
+            {
+                // Выбор цели пересылки: {"op":"forward_pick","index":0}
+                // по коллекции Chat.ForwardTargets → PickForwardTargetCommand.
+                var targets = vm.Chat.ForwardTargets.ToList();
+                var fwdIndex = (int)GetDouble(cmd, "index", 0);
+                var fwdTarget = fwdIndex >= 0 && fwdIndex < targets.Count ? targets[fwdIndex] : null;
+                if (fwdTarget is null)
+                {
+                    return Fail($"forward target not found; count={targets.Count}");
+                }
+
+                var pickCmd = vm.Chat.PickForwardTargetCommand;
+                if (!pickCmd.CanExecute(fwdTarget))
+                {
+                    return Fail($"PickForwardTargetCommand CanExecute=false");
+                }
+
+                pickCmd.Execute(fwdTarget);
+                window.UpdateLayout();
+                return Ok($"picked {fwdTarget.Title}");
+            }
+
+            case "ctx_open":
+            {
+                // Открыть реальное контекстное меню пузыря и вернуть пункты:
+                // {"op":"ctx_open","index":-1}|{"own":true}|{"id":"<mid>"}.
+                // result: {items:[header…]} — проверка набора действий и обрезки у края.
+                var ctxMessages = vm.Chat.Messages.OfType<ChatMessageViewModel>().ToList();
+                ChatMessageViewModel? ctxTarget = null;
+                if (cmd.TryGetProperty("id", out var ctxIdEl))
+                {
+                    ctxTarget = ctxMessages.FirstOrDefault(m => m.Id == ctxIdEl.GetString());
+                }
+                else if (cmd.TryGetProperty("own", out var ctxOwnEl) && ctxOwnEl.ValueKind == JsonValueKind.True)
+                {
+                    ctxTarget = ctxMessages.LastOrDefault(m => m.IsOwn);
+                }
+                else
+                {
+                    var ctxIdx = (int)GetDouble(cmd, "index", -1);
+                    var resolvedIdx = ctxIdx < 0 ? ctxMessages.Count + ctxIdx : ctxIdx;
+                    ctxTarget = resolvedIdx >= 0 && resolvedIdx < ctxMessages.Count
+                        ? ctxMessages[resolvedIdx]
+                        : null;
+                }
+
+                if (ctxTarget is null)
+                {
+                    return Fail($"message not found; count={ctxMessages.Count}");
+                }
+
+                if (FindNamed(window, "MessagesList") is not System.Windows.Controls.ListBox list)
+                {
+                    return Fail("MessagesList not found");
+                }
+
+                var itemIndex = ctxMessages.IndexOf(ctxTarget);
+                if (list.ItemContainerGenerator.ContainerFromIndex(itemIndex) is not DependencyObject container)
+                {
+                    return Fail($"container not realized; index={itemIndex}");
+                }
+
+                FrameworkElement? menuHost = null;
+                var pendingHosts = new Queue<DependencyObject>();
+                pendingHosts.Enqueue(container);
+                while (pendingHosts.Count > 0 && menuHost is null)
+                {
+                    var current = pendingHosts.Dequeue();
+                    if (current is FrameworkElement element && element.ContextMenu is not null)
+                    {
+                        menuHost = element;
+                        continue;
+                    }
+
+                    for (var i = 0; i < VisualTreeHelper.GetChildrenCount(current); i++)
+                    {
+                        pendingHosts.Enqueue(VisualTreeHelper.GetChild(current, i));
+                    }
+                }
+
+                if (menuHost?.ContextMenu is not { } contextMenu)
+                {
+                    return Fail("no context menu under container");
+                }
+
+                // При программном IsOpen PlacementTarget не выставляется сам —
+                // без него биндинги пунктов теряют DataContext и всё видно сразу.
+                contextMenu.PlacementTarget = menuHost;
+                contextMenu.IsOpen = true;
+                window.UpdateLayout();
+                var items = contextMenu.Items.OfType<MenuItem>()
+                    .Where(item => item.IsVisible)
+                    .Select(item => item.Header?.ToString() ?? string.Empty)
+                    .ToList();
+
+                // Экранный прямоугольник popup: проверка, что меню целиком
+                // помещается в пределы экрана (UI-029 — край окна без обрезки).
+                object? menuRect = null;
+                {
+                    var firstItem = contextMenu.Items.OfType<MenuItem>()
+                        .FirstOrDefault(item => item.IsVisible);
+                    if (firstItem is not null)
+                    {
+                        DependencyObject root = firstItem;
+                        while (VisualTreeHelper.GetParent(root) is { } parent)
+                        {
+                            root = parent;
+                        }
+
+                        if (root is Visual rootVisual)
+                        {
+                            var bounds = VisualTreeHelper.GetDescendantBounds(rootVisual);
+                            var origin = rootVisual.PointToScreen(new Point(bounds.X, bounds.Y));
+                            menuRect = new
+                            {
+                                x = Math.Round(origin.X, 1),
+                                y = Math.Round(origin.Y, 1),
+                                w = Math.Round(bounds.Width, 1),
+                                h = Math.Round(bounds.Height, 1),
+                                screenW = Math.Round(SystemParameters.WorkArea.Width, 1),
+                                screenH = Math.Round(SystemParameters.WorkArea.Height, 1),
+                            };
+                        }
+                    }
+                }
+
+                // Меню — отдельный popup-HWND: оконный RenderTargetBitmap его не
+                // ловит, поэтому рендерим визуал самого popup-дерева.
+                string? shotPath = null;
+                var shotName = GetStr(cmd, "shot", "");
+                if (!string.IsNullOrEmpty(shotName))
+                {
+                    var firstItem = contextMenu.Items.OfType<MenuItem>()
+                        .FirstOrDefault(item => item.IsVisible);
+                    if (firstItem is not null)
+                    {
+                        DependencyObject root = firstItem;
+                        while (VisualTreeHelper.GetParent(root) is { } parent)
+                        {
+                            root = parent;
+                        }
+
+                        if (root is Visual rootVisual)
+                        {
+                            var bounds = VisualTreeHelper.GetDescendantBounds(rootVisual);
+                            if (bounds is { Width: > 1, Height: > 1 })
+                            {
+                                var rtb = new RenderTargetBitmap(
+                                    (int)Math.Ceiling(bounds.Width),
+                                    (int)Math.Ceiling(bounds.Height),
+                                    96, 96, PixelFormats.Pbgra32);
+                                rtb.Render(rootVisual);
+                                var encoder = new PngBitmapEncoder();
+                                encoder.Frames.Add(BitmapFrame.Create(rtb));
+                                shotPath = Path.Combine(outDir, shotName);
+                                Directory.CreateDirectory(outDir);
+                                using (var stream = File.Create(shotPath))
+                                {
+                                    encoder.Save(stream);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                return Ok(new { items, shot = shotPath, rect = menuRect });
             }
 
             case "key":
@@ -374,7 +750,7 @@ public sealed class WebParityStand
                 // Реальный ввод через конвейер InputManager: {"op":"key","key":"Tab",
                 //   "mods":"ctrl"} — модификаторы жмутся как настоящие KeyDown/KeyUp.
                 var keyName = GetStr(cmd, "key", "Tab");
-                var key = (Key)Enum.Parse(typeof(Key), keyName);
+                var key = (Key)Enum.Parse(typeof(Key), keyName, true);
                 var mods = GetStr(cmd, "mods", "").Split(
                     ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 var modKeys = new List<Key>();
@@ -383,7 +759,7 @@ public sealed class WebParityStand
                     modKeys.Add(m.Equals("ctrl", StringComparison.OrdinalIgnoreCase) ? Key.LeftCtrl
                         : m.Equals("shift", StringComparison.OrdinalIgnoreCase) ? Key.LeftShift
                         : m.Equals("alt", StringComparison.OrdinalIgnoreCase) ? Key.LeftAlt
-                        : (Key)Enum.Parse(typeof(Key), m));
+                        : (Key)Enum.Parse(typeof(Key), m, true));
                 }
 
                 var source = PresentationSource.FromVisual(window)
@@ -411,18 +787,19 @@ public sealed class WebParityStand
                 // модификаторы (нужно для Ctrl+F и прочих сочетаний). Требует,
                 // чтобы окно стенда было foreground — проверяем GetForegroundWindow.
                 var keyName = GetStr(cmd, "key", "F");
-                var key = (Key)Enum.Parse(typeof(Key), keyName);
+                var key = (Key)Enum.Parse(typeof(Key), keyName, true);
                 var mods = GetStr(cmd, "mods", "").Split(
                     ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 var modKeys = mods.Select(m =>
                         m.Equals("ctrl", StringComparison.OrdinalIgnoreCase) ? Key.LeftCtrl
                         : m.Equals("shift", StringComparison.OrdinalIgnoreCase) ? Key.LeftShift
                         : m.Equals("alt", StringComparison.OrdinalIgnoreCase) ? Key.LeftAlt
-                        : (Key)Enum.Parse(typeof(Key), m))
+                        : (Key)Enum.Parse(typeof(Key), m, true))
                     .ToList();
                 var hwnd = new System.Windows.Interop.WindowInteropHelper(window).Handle;
-                // Foreground-lock: право на SetForegroundWindow получает процесс,
-                // который последним генерировал ввод. Тапаем безобидный Ctrl.
+                // WPF-активация + foreground-lock трюк: право на SetForegroundWindow
+                // получает процесс, последним генерировавший ввод (тап безобидного Ctrl).
+                _ = window.Activate();
                 keybd_event(0x11, 0, 0, UIntPtr.Zero);
                 keybd_event(0x11, 0, KeyeventfKeyup, UIntPtr.Zero);
                 Thread.Sleep(50);
@@ -458,6 +835,65 @@ public sealed class WebParityStand
                 PumpUntil(() => false, TimeSpan.FromMilliseconds(150));
                 window.UpdateLayout();
                 return Ok($"key_os {keyName}; focused={Keyboard.FocusedElement?.GetType().Name}");
+            }
+
+            case "mouse_wheel":
+            {
+                // Настоящее колесо ОС (mouse_event MOUSEEVENTF_WHEEL) над лентой —
+                // идёт через MessagesList_PreviewMouseWheel → ScrollChanged →
+                // QueueOlderHistory, как у пользователя с мышью.
+                var elName = GetStr(cmd, "element", "MessagesList");
+                var el = (FindNamed(window, elName) ?? FindByAutomationName(window, elName))
+                    as FrameworkElement;
+                if (el is null)
+                {
+                    return Fail($"element not found: {elName}");
+                }
+
+                var wheelDelta = (int)GetDouble(cmd, "delta", 120);
+                var clicks = (int)GetDouble(cmd, "clicks", 1);
+                var hwnd = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+                _ = window.Activate();
+                keybd_event(0x11, 0, 0, UIntPtr.Zero);
+                keybd_event(0x11, 0, KeyeventfKeyup, UIntPtr.Zero);
+                Thread.Sleep(50);
+                _ = SetForegroundWindow(hwnd);
+                PumpUntil(() => false, TimeSpan.FromMilliseconds(250));
+                if (GetForegroundWindow() != hwnd)
+                {
+                    _ = SetForegroundWindow(hwnd);
+                    PumpUntil(() => false, TimeSpan.FromMilliseconds(250));
+                }
+
+                if (GetForegroundWindow() != hwnd)
+                {
+                    return Fail("window is not foreground; OS input would go elsewhere");
+                }
+
+                var pt = el.PointToScreen(
+                    new System.Windows.Point(el.ActualWidth / 2, el.ActualHeight / 2));
+                _ = SetCursorPos((int)pt.X, (int)pt.Y);
+                Thread.Sleep(60);
+                for (var i = 0; i < clicks; i++)
+                {
+                    var input = new INPUT
+                    {
+                        type = InputMouse,
+                        mi = new MOUSEINPUT
+                        {
+                            dwFlags = MouseeventfWheel,
+                            mouseData = wheelDelta,
+                        },
+                    };
+                    _ = SendInput(
+                        1, new[] { input },
+                        System.Runtime.InteropServices.Marshal.SizeOf<INPUT>());
+                    Thread.Sleep(80);
+                }
+
+                PumpUntil(() => false, TimeSpan.FromMilliseconds(150));
+                window.UpdateLayout();
+                return Ok($"wheel {wheelDelta}x{clicks} at {(int)pt.X},{(int)pt.Y}");
             }
 
             case "focus_el":
@@ -530,6 +966,33 @@ public sealed class WebParityStand
                 return Ok(target?.ToString());
             }
 
+            case "drop":
+            {
+                // {"op":"drop","paths":["C:\\a.png",...]} — файловый ввод
+                // (скрепка/вставка/drop сходятся в AttachDroppedFilesCommand →
+                //  общий модал подтверждения). OS-DnD в неинтерактивной сессии
+                // не синтезируется.
+                var paths = cmd.TryGetProperty("paths", out var pathsEl)
+                    && pathsEl.ValueKind == JsonValueKind.Array
+                        ? pathsEl.EnumerateArray()
+                            .Select(e => e.GetString() ?? "")
+                            .Where(s => s.Length > 0)
+                            .ToArray()
+                        : [];
+                var dropCommand = vm.Chat.AttachDroppedFilesCommand;
+                if (!dropCommand.CanExecute(paths))
+                {
+                    return Fail("AttachDroppedFilesCommand CanExecute=false");
+                }
+
+                dropCommand.Execute(paths);
+                PumpUntil(() => vm.Chat.IsAttachmentConfirmOpen
+                    || !string.IsNullOrEmpty(vm.Chat.BannerErrorText),
+                    TimeSpan.FromSeconds(15));
+                window.UpdateLayout();
+                return Ok(vm.Chat.PendingAttachmentTitleText);
+            }
+
             case "send_text":
                 vm.Chat.ComposerText = GetStr(cmd, "text", "");
                 vm.Chat.SendCommand.Execute(null);
@@ -557,6 +1020,91 @@ public sealed class WebParityStand
                 var dump = Measure(window, names);
                 File.WriteAllText(Path.Combine(outDir, name), JsonSerializer.Serialize(dump, new JsonSerializerOptions { WriteIndented = true }));
                 return Ok(name);
+            }
+
+            case "scroll":
+            {
+                // Прокрутка области: {"op":"scroll","element":"MessagesList",
+                //   "to":"top"|"offset":N|"delta":N} через внутренний ScrollViewer.
+                // Дельта вверх при offset<=160 триггерит автоподгрузку истории,
+                // как колесо мыши (QueueOlderHistory → LoadOlderCommand).
+                var hostName = GetStr(cmd, "element", "MessagesList");
+                var host = (FindNamed(window, hostName) as DependencyObject) ?? window;
+                ScrollViewer? sv = null;
+                var pending = new Queue<DependencyObject>();
+                pending.Enqueue(host);
+                while (pending.Count > 0 && sv is null)
+                {
+                    var current = pending.Dequeue();
+                    if (current is ScrollViewer found)
+                    {
+                        sv = found;
+                        break;
+                    }
+
+                    for (var i = 0; i < VisualTreeHelper.GetChildrenCount(current); i++)
+                    {
+                        pending.Enqueue(VisualTreeHelper.GetChild(current, i));
+                    }
+                }
+
+                if (sv is null)
+                {
+                    return Fail($"no ScrollViewer under {hostName}");
+                }
+
+                if (GetStr(cmd, "to", "") == "top")
+                {
+                    sv.ScrollToTop();
+                }
+                else if (cmd.TryGetProperty("offset", out var offsetEl))
+                {
+                    sv.ScrollToVerticalOffset(offsetEl.GetDouble());
+                }
+                else if (cmd.TryGetProperty("delta", out var deltaEl))
+                {
+                    sv.ScrollToVerticalOffset(sv.VerticalOffset + deltaEl.GetDouble());
+                }
+
+                window.UpdateLayout();
+                return Ok(new
+                {
+                    sv.VerticalOffset,
+                    sv.ScrollableHeight,
+                    sv.ViewportHeight,
+                    sv.ExtentHeight,
+                });
+            }
+
+            case "rows":
+            {
+                // Реализованные строки MessagesList: [{index, auto, y, h}] —
+                // якорь для проверки стабильности позиции при догрузке (UI-020).
+                if (FindNamed(window, "MessagesList") is not System.Windows.Controls.ListBox list)
+                {
+                    return Fail("MessagesList not found");
+                }
+
+                var rows = new List<object>();
+                for (var i = 0; i < list.Items.Count; i++)
+                {
+                    if (list.ItemContainerGenerator.ContainerFromIndex(i)
+                        is FrameworkElement container && container.IsVisible)
+                    {
+                        var top = container.TransformToAncestor(list)
+                            .Transform(new Point(0, 0));
+                        rows.Add(new
+                        {
+                            index = i,
+                            auto = System.Windows.Automation.AutomationProperties
+                                .GetName(container),
+                            y = Math.Round(top.Y, 1),
+                            h = Math.Round(container.RenderSize.Height, 1),
+                        });
+                    }
+                }
+
+                return Ok(rows);
             }
 
             case "wait":
@@ -613,12 +1161,32 @@ public sealed class WebParityStand
         foreach (var part in path.Split('.', StringSplitOptions.RemoveEmptyEntries))
         {
             if (current is null) return null;
-            var prop = current.GetType().GetProperty(part,
-                System.Reflection.BindingFlags.Public
-                | System.Reflection.BindingFlags.NonPublic
-                | System.Reflection.BindingFlags.Instance);
-            if (prop is null) return null;
-            current = prop.GetValue(current);
+            var bracket = part.IndexOf('[');
+            var name = bracket >= 0 ? part[..bracket] : part;
+            if (name.Length > 0)
+            {
+                var prop = current.GetType().GetProperty(name,
+                    System.Reflection.BindingFlags.Public
+                    | System.Reflection.BindingFlags.NonPublic
+                    | System.Reflection.BindingFlags.Instance);
+                if (prop is null) return null;
+                current = prop.GetValue(current);
+            }
+
+            // "Messages[0]" — индексатор по коллекции/IList.
+            if (bracket >= 0 && current is not null)
+            {
+                var end = part.IndexOf(']', bracket);
+                if (end < 0
+                    || !int.TryParse(part[(bracket + 1)..end], out var idx)
+                    || current is not System.Collections.IList list
+                    || idx < 0 || idx >= list.Count)
+                {
+                    return null;
+                }
+
+                current = list[idx];
+            }
         }
 
         return current;
@@ -626,18 +1194,15 @@ public sealed class WebParityStand
 
     private static void SetProp(object root, string path, JsonElement value)
     {
-        var segments = path.Split('.', StringSplitOptions.RemoveEmptyEntries);
-        object? current = root;
-        for (var i = 0; i < segments.Length - 1; i++)
-        {
-            current = current?.GetType().GetProperty(segments[i],
-                System.Reflection.BindingFlags.Public
-                | System.Reflection.BindingFlags.NonPublic
-                | System.Reflection.BindingFlags.Instance)?.GetValue(current);
-        }
+        // Родительский путь — через Resolve: поддерживаются индексаторы
+        // ("Chat.PollOptions[0].Text"), как в get.
+        var lastDot = path.LastIndexOf('.');
+        var parentPath = lastDot > 0 ? path[..lastDot] : string.Empty;
+        var leaf = lastDot > 0 ? path[(lastDot + 1)..] : path;
+        var current = string.IsNullOrEmpty(parentPath) ? root : Resolve(root, parentPath);
 
         if (current is null) throw new InvalidOperationException($"path root not found: {path}");
-        var prop = current.GetType().GetProperty(segments[^1],
+        var prop = current.GetType().GetProperty(leaf,
             System.Reflection.BindingFlags.Public
             | System.Reflection.BindingFlags.NonPublic
             | System.Reflection.BindingFlags.Instance)
@@ -762,6 +1327,37 @@ public sealed class WebParityStand
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
+
+    private const uint MouseeventfWheel = 0x0800;
+    private const uint InputMouse = 0;
+
+    [System.Runtime.InteropServices.StructLayout(
+        System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public int mouseData;
+        public uint dwFlags;
+        public uint time;
+        public nint dwExtraInfo;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(
+        System.Runtime.InteropServices.LayoutKind.Explicit)]
+    private struct INPUT
+    {
+        [System.Runtime.InteropServices.FieldOffset(0)]
+        public uint type;
+        [System.Runtime.InteropServices.FieldOffset(8)]
+        public MOUSEINPUT mi;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetCursorPos(int x, int y);
 
     /// <summary>Кадр ровно по клиентскому размеру окна — паритет с веб-вьюпортом.</summary>
     private static void SaveWindowPng(Window window, string path)

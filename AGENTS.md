@@ -18,6 +18,12 @@ If docs contradict code or production facts, record the contradiction and verify
 - Touch only task-related files; follow neighbouring code style and the `router/handler → service → store` layering. No drive-by refactoring, no "future" dependencies, no unrequested public behaviour changes.
 - The working tree may be dirty: never overwrite others' changes, never use `git reset --hard`/`git checkout --`, no commits or branches unless asked.
 
+### Git and pull requests
+
+- Remote `origin` is GitHub `Mnogoznall2405/HUB-IT` over HTTPS. When asked for a branch/commit/PR, do it yourself: commit (message file in `.codex_tmp/`, not PowerShell heredoc), `git push`, then create the PR — do not stop at a compare link or ask for a token.
+- `gh` CLI is not installed, but a working PAT is in Windows Credential Manager. Get it non-interactively with `"protocol=https`nhost=github.com`n" | git credential fill` (the `password=` line), then call the REST API: `POST https://api.github.com/repos/Mnogoznall2405/HUB-IT/pulls` with `Authorization: Bearer <token>` (run it as a `.ps1` script file — inline quoting breaks).
+- Never print, persist or commit the token; use it only in the same command/script invocation. If `credential fill` returns no password, only then ask the user.
+
 ## Production safety
 
 Production is read-only by default. Lack of staging never permits testing on production: use a local environment, test DB or isolated harness.
@@ -85,7 +91,7 @@ Source of truth for legacy ITINVENT and equipment. `pyodbc`: parameterized `?` q
 - **LLM:** all OpenRouter/LLM calls only through `shared/llm/`; no local `OpenAI()` clients; never log confidential prompts/responses without redaction.
 - **Scan / Inventory:** do not mix. Scan = `scan_agent/`, `scan_server/`, schema `scan` (or an explicitly allowed dev fallback); Inventory = `agent.py`, `agent/`, `inventory_server/`. Read [SCAN_ARCHITECTURE.md](documentation/technical/SCAN_ARCHITECTURE.md) before changing Scan routes/proxy.
 - **Agent composition:** Inventory + Scan retains document scanning, self-update and software installation. DLP user monitoring (file egress, browser history/activity, screenshots, Telegram/MAX probes) is excluded from both inventory runtimes and the MSI; legacy flags cannot enable it. Keep server-side DLP data separate from agent-removal work; see `agent/README.md`.
-- **Desktop:** `desktop/` is a thin WPF/WebView2 shell of the portal (the web frontend is shared by browser and Desktop); auth, REST, WebSocket and business logic stay in frontend/backend. Preserve the origin/navigation policy.
+- **Desktop:** `desktop/` is a thin WPF/WebView2 shell of the portal (the web frontend is shared by browser and Desktop); auth, REST, WebSocket and business logic stay in frontend/backend. Preserve the origin/navigation policy. The fully native XAML chat (`desktop/Hub.Desktop/Native/`) is frozen pending a product decision: do not change or extend it unless explicitly asked; chat work goes to the web frontend and the WebView2 shell.
 - **Mobile:** the live app is Expo React Native in `mobile-hub/`; never restore the old `mobile-android/` or Capacitor (a native-push API does not imply a Capacitor client).
 - **Auth:** read [AUTH_SECURITY_STACK.md](documentation/technical/AUTH_SECURITY_STACK.md) first. Never change session lifetime, refresh rotation, device trust, WebAuthn origin/RP ID or 2FA policy as a side effect. One client's failure must not weaken server checks for others.
 

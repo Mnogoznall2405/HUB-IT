@@ -30,6 +30,7 @@ import { formatTaskAssigneesSummary } from '../../../pages/tasks/taskUserUtils';
 import { stripMarkdownForPreview } from '../../../pages/tasks/taskRichText';
 import { buildTaskTagChips } from '../../../pages/tasks/taskTagModel';
 import {
+  formatDateTime,
   formatShortDate,
   getInitials,
   getTaskCommentPreview,
@@ -69,6 +70,11 @@ const TaskCard = memo(function TaskCard({
   const isTransferReminder = isTransferActUploadTask(task);
   const priority = priorityMeta(task?.priority);
   const canOpenTransferAct = canOpenTransferActUpload(task);
+  const mobileAssigneeCount = Math.max(
+    Number(task?.assignees?.length || 0),
+    Number(task?.assignee_user_ids?.length || 0),
+  );
+  const mobileAssigneeLabel = mobileAssigneeCount > 1 ? 'Исполнители' : 'Исполнитель';
   const mobileCardMenuItems = buildMobileTaskCardMenuItems({
     canEdit,
     canDelete,
@@ -198,17 +204,16 @@ const TaskCard = memo(function TaskCard({
             </Typography>
           ) : null}
 
-          <Stack direction="row" spacing={0.45} alignItems="center" sx={{ minWidth: 0 }}>
+          <Stack direction="row" spacing={0.45} alignItems="center" useFlexGap flexWrap="wrap" sx={{ minWidth: 0 }}>
             <Typography variant="caption" sx={{ color: statusMeta(task?.status).color, fontWeight: 900, flexShrink: 0 }}>
               {statusMeta(task?.status).label}
             </Typography>
             <Typography variant="caption" sx={{ color: ui.subtleText, flexShrink: 0 }}>·</Typography>
             <Typography variant="caption" sx={{ color: task?.is_overdue ? '#dc2626' : ui.subtleText, fontWeight: 800, flexShrink: 0 }}>
-              {task?.due_at ? formatShortDate(task.due_at) : 'Без срока'}
+              {task?.due_at ? formatDateTime(task.due_at) : 'Без срока'}
             </Typography>
-            <Typography variant="caption" sx={{ color: ui.subtleText, flexShrink: 0 }}>·</Typography>
-            <Typography variant="caption" sx={{ color: ui.subtleText, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {formatTaskAssigneesSummary(task, { compact: true })}
+            <Typography variant="caption" sx={{ color: ui.subtleText, minWidth: 0, flexBasis: '100%', overflowWrap: 'anywhere' }}>
+              {mobileAssigneeLabel}: {formatTaskAssigneesSummary(task, { compact: true })}
             </Typography>
           </Stack>
 

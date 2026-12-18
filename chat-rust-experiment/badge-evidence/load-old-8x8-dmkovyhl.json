@@ -1,0 +1,32 @@
+{
+ "args": {
+  "mode": "load",
+  "arm": "old",
+  "peers": 8,
+  "bursts": 8,
+  "repeat": 1
+ },
+ "patches": {
+  "fast-python.patch": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+  "lane-python.patch": "aa536fd80e19457facfdde4590b32e1356111d41551399997b40d2be21e0bdcb",
+  "bridge-python.patch": "7486e2514088f0425657a58c47eb2cd150535ff57c0625a3163b85e5e9f01035"
+ },
+ "binary": "e42799d5a77348c51ee0560a843a4544f81b5c5edecbc88f9fc0ea35a11d5f89",
+ "harness": "7ec36c1eb4810051513dbacd93598099e47fcc2019c801c79b9e6c2598a922bf",
+ "source": "21645b71a1300fd363b38c7b949008ebac4bf840715ae10bb6616e961e2ecb5d",
+ "cases": {
+  "0": {
+   "ok": false,
+   "phase": "warmup",
+   "peers": 8,
+   "message_clients": 8,
+   "badges": 0,
+   "sidebars": 0,
+   "example": {
+    "summary": [],
+    "sidebar": []
+   }
+  }
+ },
+ "cluster_stopped": true
+}

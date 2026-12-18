@@ -1,0 +1,252 @@
+{
+  "database": "isolated SQLite",
+  "percentiles": [
+    50,
+    95,
+    99
+  ],
+  "samples_per_case": 60,
+  "warmups": 5,
+  "source_sha256": {
+    "WEB-itinvent/backend/chat/chat_cache.py": "b81d6ede5b930f6bfe49726c9aecc48cc383f94dad6514fe5b026b90d903401b",
+    "WEB-itinvent/backend/chat/chat_thread_read_store.py": "5cc623fda2c2c19e7fd4bdaff727d696d63aad8a954b6bb00842d59377d50e2f",
+    "WEB-itinvent/backend/chat/chat_serialization.py": "cc2dee87c1e274b47925045a917c3ee898a1be95b7d64614b9e3472269f2761d",
+    "WEB-itinvent/backend/chat/service.py": "5f8a48b9bf6647774f84f4dd375320863fc17af8d706625c788442f42fafc429",
+    "tests/test_e2e_chat_message_updates.py": "dc40c144ebc13b050cfb6a0d349e39818de58e3e119c5076ff619f51a5268c38",
+    "WEB-itinvent/frontend/src/pages/chat/chatThreadMessages.js": "84b8c283e6a8c9e749714329184f02262ceb5409aa310f0c46d0d568fab876d9",
+    "mobile-hub/src/chat/chatStructuredMessage.ts": "a7ecb666a03890ea00ce845f3b0cf1c9332e4e16ce06b653848f1e412791784c"
+  },
+  "runs": {
+    "before": {
+      "text-latest": {
+        "ms": [
+          0.0048,
+          0.0052,
+          0.0062
+        ],
+        "sql": 0.0,
+        "votes_sql": 0.0
+      },
+      "text-light": {
+        "ms": [
+          1.9037,
+          1.9449,
+          2.0818
+        ],
+        "sql": 3.0,
+        "votes_sql": 0.0
+      },
+      "text-full": {
+        "ms": [
+          1.9091,
+          1.9458,
+          2.067
+        ],
+        "sql": 3.0,
+        "votes_sql": 0.0
+      },
+      "poll-latest": {
+        "ms": [
+          0.0048,
+          0.0053,
+          0.0079
+        ],
+        "sql": 0.0,
+        "votes_sql": 0.0
+      },
+      "poll-light": {
+        "ms": [
+          1.869,
+          1.9904,
+          3.557
+        ],
+        "sql": 3.0,
+        "votes_sql": 0.0
+      },
+      "poll-full": {
+        "ms": [
+          1.8706,
+          2.06,
+          2.1452
+        ],
+        "sql": 3.0,
+        "votes_sql": 0.0
+      },
+      "fanout": {
+        "ms": [
+          5.8878,
+          6.2377,
+          6.4021
+        ],
+        "sql": 10.0,
+        "votes_sql": 2.0
+      }
+    },
+    "candidate": {
+      "text-latest": {
+        "ms": [
+          1.6571,
+          1.689,
+          1.9194
+        ],
+        "sql": 3.0,
+        "votes_sql": 0.0
+      },
+      "text-light": {
+        "ms": [
+          1.886,
+          1.9349,
+          2.0496
+        ],
+        "sql": 3.0,
+        "votes_sql": 0.0
+      },
+      "text-full": {
+        "ms": [
+          2.3701,
+          2.4796,
+          2.6564
+        ],
+        "sql": 4.0,
+        "votes_sql": 0.0
+      },
+      "poll-latest": {
+        "ms": [
+          2.6353,
+          2.7431,
+          2.8828
+        ],
+        "sql": 5.0,
+        "votes_sql": 1.0
+      },
+      "poll-light": {
+        "ms": [
+          2.88,
+          2.9806,
+          3.0444
+        ],
+        "sql": 5.0,
+        "votes_sql": 1.0
+      },
+      "poll-full": {
+        "ms": [
+          3.3822,
+          3.5105,
+          3.7728
+        ],
+        "sql": 6.0,
+        "votes_sql": 1.0
+      },
+      "fanout": {
+        "ms": [
+          5.1983,
+          5.388,
+          5.5432
+        ],
+        "sql": 9.0,
+        "votes_sql": 1.0
+      }
+    },
+    "final": {
+      "text-latest": {
+        "ms": [
+          0.0049,
+          0.0052,
+          0.006
+        ],
+        "sql": 0.0,
+        "votes_sql": 0.0
+      },
+      "text-light": {
+        "ms": [
+          1.9194,
+          1.958,
+          2.0931
+        ],
+        "sql": 3.0,
+        "votes_sql": 0.0
+      },
+      "text-full": {
+        "ms": [
+          1.919,
+          1.9525,
+          2.06
+        ],
+        "sql": 3.0,
+        "votes_sql": 0.0
+      },
+      "poll-latest": {
+        "ms": [
+          0.005,
+          0.0053,
+          0.0059
+        ],
+        "sql": 0.0,
+        "votes_sql": 0.0
+      },
+      "poll-light": {
+        "ms": [
+          1.9066,
+          1.9912,
+          2.2276
+        ],
+        "sql": 3.0,
+        "votes_sql": 0.0
+      },
+      "poll-full": {
+        "ms": [
+          1.9064,
+          1.9514,
+          2.0352
+        ],
+        "sql": 3.0,
+        "votes_sql": 0.0
+      },
+      "fanout": {
+        "ms": [
+          5.5211,
+          5.6945,
+          6.0613
+        ],
+        "sql": 10.0,
+        "votes_sql": 1.0
+      },
+      "fanout200": {
+        "ms": [
+          7.9582,
+          8.136,
+          8.2273
+        ],
+        "sql": 10.0,
+        "votes_sql": 1.0
+      },
+      "shared-poll-latest": {
+        "ms": [
+          2.584,
+          2.7199,
+          2.8536
+        ],
+        "sql": 5.0,
+        "votes_sql": 1.0
+      },
+      "shared-poll-light": {
+        "ms": [
+          2.822,
+          2.939,
+          3.022
+        ],
+        "sql": 5.0,
+        "votes_sql": 1.0
+      },
+      "shared-poll-full": {
+        "ms": [
+          3.3519,
+          3.5232,
+          3.6087
+        ],
+        "sql": 6.0,
+        "votes_sql": 1.0
+      }
+    }
+  }
+}

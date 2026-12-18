@@ -289,6 +289,20 @@ describe('useReadReceipts', () => {
     }
   });
 
+  it('does not re-queue the confirmed boundary when switching threads before debounce', async () => {
+    const io = installIntersectionObserverMock();
+    const markRead = vi.fn().mockResolvedValue({ ok: true });
+    const onOptimisticRead = vi.fn();
+    try {
+      const { rerender } = render(<ReadReceiptsHarness conversationId="A" messages={MESSAGES}
+        viewerLastReadMessageId="msg-a" markRead={markRead} onOptimisticRead={onOptimisticRead} />);
+      act(() => io.instances[0].trigger([{ target: document.querySelector('[data-chat-message-id="msg-a"]'), isIntersecting: true }]));
+      rerender(<ReadReceiptsHarness conversationId="B" messages={[]} markRead={markRead} />);
+      expect(onOptimisticRead).not.toHaveBeenCalled();
+      expect(markRead).not.toHaveBeenCalled();
+    } finally { io.restore(); }
+  });
+
   it('counts incoming messages after the read marker as pending and shrinks as they are seen', async () => {
     const observer = installIntersectionObserverMock();
     const markRead = vi.fn().mockResolvedValue({ ok: true });

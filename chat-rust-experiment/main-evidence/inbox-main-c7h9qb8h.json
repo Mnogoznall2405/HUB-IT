@@ -1,0 +1,103 @@
+{
+ "cluster_stopped": true,
+ "cases": {
+  "after_ack": {
+   "ok": true,
+   "before_commit": [],
+   "sidebar": [
+    [
+     1,
+     1
+    ]
+   ],
+   "summary": [
+    [
+     1,
+     1,
+     1
+    ]
+   ],
+   "states": [
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ]
+   ],
+   "text_frames": 1,
+   "api": [
+    1,
+    1
+   ]
+  },
+  "poller": {
+   "ok": true,
+   "before_commit": [],
+   "sidebar": [
+    [
+     1,
+     1
+    ]
+   ],
+   "summary": [
+    [
+     1,
+     1,
+     1
+    ]
+   ],
+   "states": [
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ]
+   ],
+   "text_frames": 1,
+   "api": [
+    1,
+    1
+   ]
+  }
+ },
+ "driver": "296ac4aac60cfb40cf73453768a557fbf7ff8055cd7c8c4cf3bcf2be07967bf6",
+ "sources": {
+  "api/v1/chat/_common.py": "b420b953c475bc4eaf31676026ce6f5422dd364afc787700f70d0aba88da07e9",
+  "chat/event_outbox_service.py": "81d5ce7c6b01383c3b9cb2ff571f88f7f0fdd3ca0373627b0464755e3f0bd882",
+  "chat/realtime_side_effects.py": "d5c5968cedc20e5172af45bb065235c45c9519a1e042b4de30d11d3c7a8f7a16",
+  "chat/realtime_publisher.py": "1fe3029d50484566216e56807b5de9b2603156ba2daaebcec5a3bfc855ffc3a2",
+  "chat/chat_delivery_state.py": "fd17068f7d53a67f5e36d2c7dcb74c24425e49c0370c18af3caa1ede0f0ebbd0",
+  "chat/realtime.py": "1f04a88a39678b448d44537da6203c27f46bd977ebfde76b64b0a1a33020a83c",
+  "chat/service.py": "5b263594a41ef0fef973b4d2a12bca2cce43bd596499485f0f2905c32560d71a"
+ }
+}

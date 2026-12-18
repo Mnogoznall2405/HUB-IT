@@ -862,7 +862,12 @@ class ChatRealtimePostgresBus:
                         if self._reconnect_event is not None and self._reconnect_event.is_set():
                             self._reconnect_event.clear()
                             raise ConnectionError("PostgreSQL realtime reconnect requested")
-                        await self._wait_for_notification()
+                        # After ten full batches the tail may predate LISTEN.
+                        # No further NOTIFY is guaranteed for those rows.
+                        if self._relay_caught_up:
+                            await self._wait_for_notification()
+                        else:
+                            await asyncio.sleep(0)
                         await self._drain_relay()
                         await self._refresh_presence_if_due()
                 except asyncio.CancelledError:

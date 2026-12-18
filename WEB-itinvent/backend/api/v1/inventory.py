@@ -7,18 +7,20 @@ import threading
 import time
 import os
 import hashlib
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from backend.api.deps import ensure_user_permission, get_current_database_id, require_permission
 from backend.api.v1.database import get_all_db_configs
 from backend.appdb.db import ensure_app_schema_initialized, get_app_database_url, get_app_engine, is_app_database_configured
+from backend.appdb import inventory_assignment, inventory_control
 from backend.appdb.inventory_store import AppInventoryStore
 from backend.appdb.sql_compat import SqlAlchemyCompatConnection
 from backend.config import config
@@ -26,10 +28,12 @@ from backend.db_schema import schema_name
 from backend import inventory_runtime
 from backend.models.auth import User
 from backend.services.user_db_selection_service import user_db_selection_service
-from backend.services import inventory_binding
+from backend.services import inventory_binding, inventory_health, inventory_identity, inventory_incidents, inventory_refresh, inventory_rollout
 from backend.services import it_object_branch_scope
 from backend.services import inventory_read
+from backend.services import computer_workspace
 from backend.services.inventory_binding import EMPTY_BRANCH_LABEL, UNASSIGNED_BRANCH_LABEL
+from backend.services.it_objects_service import objects_database_id
 from backend.utils.network_scope import (
     DEFAULT_INVENTORY_NETWORK_SCOPE_MAP,
     INVENTORY_NETWORK_SCOPE_RULES,
@@ -40,6 +44,7 @@ from backend.services.authorization_service import (
     PERM_COMPUTERS_MANAGE,
     PERM_COMPUTERS_READ,
     PERM_COMPUTERS_READ_ALL,
+    PERM_IT_OBJECTS_READ,
 )
 from local_store import get_local_store
 
@@ -453,8 +458,14 @@ class InventoryPayload(BaseModel):
     agent_runtime: Optional[Dict[str, Any]] = None
     ops_health: Optional[Dict[str, Any]] = None
     software_inventory: Optional[Dict[str, Any]] = None
+    hardware_passport: Optional[Dict[str, Any]] = None
     usb_devices: Optional[Dict[str, Any]] = None
     timestamp: int
+
+
+class InventoryAutomation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
 
 
 def _normalize_report_type(value: Optional[str]) -> str:
@@ -2128,12 +2139,42 @@ def _resolve_filter_host_keys(
         return None
 
 
+def _reported_adapter_keys(row: Dict[str, Any]) -> set[str]:
+    network = row.get("network")
+    devices = network.get("devices") if isinstance(network, dict) else None
+    if not isinstance(devices, list):
+        return set()
+    return {
+        mac for device in devices
+        if isinstance(device, dict) and device.get("virtual") is False and device.get("physical") is not False
+        if (mac := inventory_binding.normalize_mac(device.get("mac_address")))
+    }
+
+
+def _matching_unbound_hardware(rows: List[Dict[str, Any]]) -> bool:
+    serials = {inventory_identity.serial(row.get("system_serial")) for row in rows}
+    if len(serials) != 1 or None in serials:
+        return False
+    serial = next(iter(serials))
+    if len(re.sub(r"[^a-z0-9]", "", serial)) < 5:
+        return False
+    shared = _reported_adapter_keys(rows[0])
+    for row in rows[1:]:
+        shared.intersection_update(_reported_adapter_keys(row))
+        if not shared:
+            return False
+    return bool(shared)
+
+
 def _merge_records_of_same_card(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Один ПК с несколькими сетевыми картами приходит строками по каждому MAC: показываем одну.
 
-    Сливаем только строки с одной карточкой ITINVENT (БД + инв. №), одним именем хоста и одним
-    признаком скрытия. Остаётся строка с самым свежим last_seen_at; остальные MAC попадают в
-    alias_macs, число слитых строк в merged_hosts_count. Разные имена на одной карточке не сливаем:
+    Сливаем либо строки одной карточки ITINVENT (БД + инв. №, имя хоста и признак скрытия),
+    либо непривязанные видимые строки одного scope, у которых совпадают системный серийный номер
+    и хотя бы один сообщённый физический сетевой адаптер. Для unbound-пути также требуется
+    однозначно свежая строка; стабильные identity/hardware_hash не используются как основание
+    для слияния. Остаётся строка с самым свежим last_seen_at; остальные MAC попадают в alias_macs,
+    число слитых строк в merged_hosts_count. Разные имена на одной карточке не сливаем:
     это возможная ошибка привязки, её нельзя прятать. Данные агента не удаляются.
     """
     groups: Dict[tuple, List[Dict[str, Any]]] = {}
@@ -2141,23 +2182,54 @@ def _merge_records_of_same_card(records: List[Dict[str, Any]]) -> List[Dict[str,
         inv_no = _normalize_text(item.get("inventory_inv_no"))
         db_id = _normalize_text(item.get("database_id"))
         hostname = _normalize_text(item.get("hostname")).lower()
-        if not inv_no or not db_id or not hostname:
+        if not hostname:
             continue
-        groups.setdefault((db_id, inv_no, hostname, bool(item.get("is_hidden"))), []).append(item)
+        if inv_no and db_id:
+            group = (db_id, inv_no, hostname, bool(item.get("is_hidden")))
+        elif not inv_no and not item.get("is_hidden") and not item.get("hidden_at"):
+            group = (db_id, "", hostname, False, _normalize_text(item.get("branch_no")),
+                     _normalize_text(item.get("branch_name")), _normalize_text(item.get("assignment_source")))
+        else:
+            continue
+        groups.setdefault(group, []).append(item)
 
     drop: set = set()
+    conflicts = set()
     for rows in groups.values():
         if len(rows) < 2:
             continue
+        serials = {value for row in rows if (value := inventory_identity.serial(row.get("system_serial")))}
+        identities = {
+            identity.get("id") for row in rows
+            if isinstance((identity := row.get("inventory_identity")), dict) and identity.get("id")
+        }
+        hardware = {
+            value for row in rows
+            if isinstance((identity := row.get("inventory_identity")), dict)
+            and isinstance((value := identity.get("hardware_hash")), str)
+            and re.fullmatch(r"[0-9a-f]{64}", value)
+        }
+        if len(serials) > 1 or len(identities) > 1 or len(hardware) > 1:
+            conflicts.update(id(row) for row in rows)
+            continue
+        if not _normalize_text(rows[0].get("inventory_inv_no")):
+            if identities or hardware or not _matching_unbound_hardware(rows):
+                continue
+            if any(_to_int(row.get("last_seen_at"), default=0) <= 0 for row in rows):
+                continue
+            newest = max(_to_int(row.get("last_seen_at"), default=0) for row in rows)
+            if sum(_to_int(row.get("last_seen_at"), default=0) == newest for row in rows) != 1:
+                continue
         keeper = max(rows, key=lambda row: (_to_int(row.get("last_seen_at"), default=0), bool(_normalize_text(row.get("mac_address")))))
         keeper["alias_macs"] = [
             _normalize_text(row.get("mac_address")) for row in rows if row is not keeper and _normalize_text(row.get("mac_address"))
         ]
         keeper["merged_hosts_count"] = len(rows)
         drop.update(id(row) for row in rows if row is not keeper)
-    if not drop:
+    if not drop and not conflicts:
         return records
-    return [item for item in records if id(item) not in drop]
+    return [{**item, "identity_conflict": True} if id(item) in conflicts else item
+            for item in records if id(item) not in drop]
 
 
 def _collect_scoped_computer_records(**kwargs: Any) -> List[Dict[str, Any]]:
@@ -2202,6 +2274,8 @@ def _collect_all_scoped_computer_records(
     copy_items сохранён для совместимости: записи, отданные из кэша, всегда новые dict.
     """
     fields = _parse_computer_search_fields(search_fields)
+    if "identity" in fields and re.fullmatch(r"(?:[a-fA-F0-9]{2}[:-]){5}[a-fA-F0-9]{2}", _normalize_text(q)):
+        q = _normalize_mac(q)
     app_store = _get_inventory_app_store()
     requested_scope = _normalize_scope(scope)
     can_read_all = _can_read_all_databases(current_user)
@@ -2850,7 +2924,8 @@ def _compute_scoped_records(
     reverse = _normalize_text(sort_dir).lower() == "desc"
     records.sort(key=lambda item: _computer_sort_key(item, normalized_sort_by), reverse=reverse)
     if cache_key is not None:
-        snapshot = tuple(dict(item) for item in records)
+        snapshot = tuple(computer_workspace.cache_row(item) for item in records)
+        records = list(snapshot)
         with _computers_records_cache_lock:
             _computers_records_cache[cache_key] = (time.monotonic(), content_version, snapshot)
             _computers_records_cache.move_to_end(cache_key)
@@ -2914,6 +2989,7 @@ def _computer_summary(records: List[Dict[str, Any]]) -> Dict[str, Any]:
 def receive_inventory(
     payload: InventoryPayload,
     x_api_key: Optional[str] = Header(None),
+    background_tasks: BackgroundTasks = None,
 ):
     """
     Receive inventory data from PC agents.
@@ -2935,7 +3011,11 @@ def receive_inventory(
         get_local_store=get_local_store,
     )
     try:
-        return inventory_runtime.process_inventory_payload(_model_dump(payload))
+        payload_dict = _model_dump(payload)
+        result = inventory_runtime.process_inventory_payload(payload_dict)
+        return {**result, **inventory_runtime.inventory_refresh_ack(payload_dict, background_tasks)}
+    except inventory_runtime.IdentityConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Inventory identity conflict") from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -3069,8 +3149,11 @@ def _build_computers_search_payload(
     offset: int = 0,
     include_summary: bool = False,
     content_version: Optional[tuple] = None,
+    workspace: Optional[dict] = None,
 ) -> Dict[str, Any]:
     fields = _parse_computer_search_fields(search_fields)
+    if "identity" in fields and re.fullmatch(r"(?:[a-fA-F0-9]{2}[:-]){5}[a-fA-F0-9]{2}", _normalize_text(q)):
+        q = _normalize_mac(q)
     needle = _normalize_text(q).lower()
     now_ts = int(time.time())
     if content_version is None and _get_inventory_app_store() is not None:
@@ -3155,6 +3238,8 @@ def _build_computers_search_payload(
             _attach_network_fields(records)
             records = _apply_search_filter(records, q, fields)
 
+        if workspace is not None:
+            records, _ = computer_workspace.select_records(records, now_ts, workspace)
         total = len(records)
         safe_offset = max(0, int(offset or 0))
         if limit is None:
@@ -3165,7 +3250,43 @@ def _build_computers_search_payload(
             # Копируем только страницу: обогащение ниже меняет элементы, кэш не должен.
             page_items = [dict(item) for item in records[safe_offset:safe_offset + safe_limit]]
 
-        if page_items:
+        if page_items and workspace is not None:
+            tokens = _search_tokens(needle) if needle else []
+            compact_items = []
+            reuse_facts = bool(workspace.get('quick') or workspace.get('version_q'))
+            fact_keys = (
+                'agent_version', 'os_name', 'desktop_version', 'desktop_checked_at', 'desktop_state',
+                'desktop_source', 'last_full_snapshot_at', 'system_serial', 'ws_connected', 'scan_state',
+                'scan_alive', 'defender_realtime', 'profile_bytes', 'disk_free_gb', 'flags',
+            )
+
+            def _keep_compact(key, value):
+                if key in ('outlook_active_path', 'outlook', 'hidden_reason', 'hidden_by'):
+                    return False
+                if key in ('desktop_version', 'desktop_checked_at'):
+                    return True
+                return value is not None and value != '' and value != [] and value != {}
+
+            for item in page_items:
+                if reuse_facts:
+                    facts_part = {key: item[key] for key in fact_keys if key in item}
+                else:
+                    facts_part = computer_workspace.facts(item, now_ts, workspace)
+                projected = {
+                    **_project_card_computer(_trim_computer_list_record(item)),
+                    **facts_part,
+                    'cpu_model': item.get('cpu_model'),
+                    'ram_gb': item.get('ram_gb'),
+                    'last_seen_at': item.get('last_seen_at'),
+                }
+                if tokens:
+                    field_texts = _record_search_field_texts(item, fields)
+                    matched = [key for key, value in field_texts.items() if any(token in value for token in tokens)]
+                    if matched:
+                        projected['matched_fields'] = matched
+                compact_items.append({key: value for key, value in projected.items() if _keep_compact(key, value)})
+            page_items = compact_items
+        elif page_items:
             network_cache_enrich: Dict[str, Optional[Dict[str, Any]]] = {}
 
             def _attach_network_fields_enrich(items: List[Dict[str, Any]]) -> None:
@@ -3253,6 +3374,7 @@ def _build_computer_detail_payload(
     mac_address: str,
     db_id_selected: Optional[str],
     scope: str,
+    section: str = 'full',
 ) -> Dict[str, Any]:
     normalized_mac = _normalize_mac(mac_address) or _normalize_text(mac_address)
     if not normalized_mac:
@@ -3375,11 +3497,12 @@ def _build_computer_detail_payload(
     if not it_object_branch_scope.computer_allowed(record, it_object_branch_scope.computer_scope(current_user)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Computer not found")
 
-    record["monitors"] = _enrich_monitors_with_inventory(
-        record.get("monitors"),
-        record.get("database_id"),
-        db_candidates=_get_accessible_db_ids(current_user),
-    )
+    if section in ('full', 'system', 'agent'):
+        record["monitors"] = _enrich_monitors_with_inventory(
+            record.get("monitors"),
+            record.get("database_id"),
+            db_candidates=_get_accessible_db_ids(current_user),
+        )
 
     ip_primary = _normalize_text(record.get("ip_primary"))
     ip_list = record.get("ip_list") if isinstance(record.get("ip_list"), list) else []
@@ -3390,18 +3513,21 @@ def _build_computer_detail_payload(
     record["ip_primary"] = ip_primary
     record["ip_list"] = _dedupe_strings(ip_list)
 
-    # Только события этого хоста: фильтр по MAC/hostname в SQL, без чтения 90 дней по всем ПК.
-    changes = _prune_old_changes(
-        _load_changes(
-            since_ts=now_ts - HISTORY_RETENTION_DAYS * 24 * 60 * 60,
-            host_mac=_normalize_mac(mac_value),
-            host_hostname=hostname,
-        ),
-        now_ts,
-    )
-    changes_index = _build_changes_index(changes, now_ts)
-    change_key = _event_host_key(mac_value, hostname)
-    change_meta = changes_index.get(change_key, {})
+    if section in ('overview', 'files', 'software', 'security'):
+        change_meta = {}
+    else:
+        # Только события этого хоста: фильтр по MAC/hostname в SQL, без чтения 90 дней по всем ПК.
+        changes = _prune_old_changes(
+            _load_changes(
+                since_ts=now_ts - HISTORY_RETENTION_DAYS * 24 * 60 * 60,
+                host_mac=_normalize_mac(mac_value),
+                host_hostname=hostname,
+            ),
+            now_ts,
+        )
+        changes_index = _build_changes_index(changes, now_ts)
+        change_key = _event_host_key(mac_value, hostname)
+        change_meta = changes_index.get(change_key, {})
     record["last_change_at"] = change_meta.get("last_change_at")
     record["changes_count_30d"] = int(change_meta.get("changes_count_30d") or 0)
     record["has_hardware_changes"] = record["changes_count_30d"] > 0
@@ -3426,10 +3552,13 @@ def _build_computer_detail_payload(
 
     try:
         for row in page_items:
-            _enrich_outlook_fields(row)
-            _enrich_user_profile_size_fields(row)
+            if section not in ('overview', 'security'):
+                _enrich_outlook_fields(row)
+            if section not in ('overview', 'security', 'software', 'agent', 'system'):
+                _enrich_user_profile_size_fields(row)
             row["recent_changes"] = change_meta.get("recent_changes") or []
-        _attach_network_fields(page_items)
+        if section not in ('overview', 'files', 'software', 'security'):
+            _attach_network_fields(page_items)
     finally:
         if network_conn is not None:
             try:
@@ -3497,6 +3626,18 @@ def get_object_computer_detail(*, database_id: str, branch_no: Any, mac_address:
     return _project_mobile_computer(payload, detail=True)
 
 
+def _workspace_response(payload, request, response):
+    if request is None or response is None:
+        return payload
+    encoded = JSONResponse(content=payload)
+    tag = 'W/"workspace-' + hashlib.sha256(encoded.body).hexdigest() + '"'
+    encoded.headers["ETag"] = tag
+    encoded.headers["Cache-Control"] = "private, no-cache"
+    if request.headers.get("if-none-match") == tag:
+        return Response(status_code=304, headers={"ETag": tag, "Cache-Control": "private, no-cache"})
+    return encoded
+
+
 @router.get("/computers/summary")
 def get_computers_summary(
     request: Request = None,
@@ -3513,17 +3654,28 @@ def get_computers_summary(
     include_hidden: bool = Query(False),
     hidden_only: bool = Query(False),
     hide_vm_172: bool = Query(False),
+    quick: str = Query(""),
+    room: str = Query(""),
+    version_q: str = Query(""),
+    desktop_target: str = Query(""),
+    agent_target: str = Query(""),
+    desktop_published: int = Query(0),
+    analytics: bool = Query(False),
+    view: str = Query(""),
 ):
     """Return aggregate counts for computers matching the current filters."""
     content_version = _inventory_content_version()
     etag = _inventory_data_etag(content_version)
-    if etag and request is not None and request.headers.get("if-none-match") == etag:
+    workspace_view = _normalize_text(view).lower() == "workspace"
+    if not workspace_view and etag and request is not None and request.headers.get("if-none-match") == etag:
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
     include_hidden = _query_bool(include_hidden, False)
     hidden_only = _query_bool(hidden_only, False)
     hide_vm_172 = _query_bool(hide_vm_172, False)
     changed_only = _query_bool(changed_only, False)
     fields = _parse_computer_search_fields(search_fields)
+    if "identity" in fields and re.fullmatch(r"(?:[a-fA-F0-9]{2}[:-]){5}[a-fA-F0-9]{2}", _normalize_text(q)):
+        q = _normalize_mac(q)
     needle = _normalize_text(q).lower()
     network_conn: Optional[Any] = None
     network_index: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None
@@ -3582,6 +3734,18 @@ def get_computers_summary(
                 network_conn.close()
             except Exception:
                 pass
+    if workspace_view:
+        opts = dict(
+            quick=quick,
+            room=room,
+            version_q=version_q,
+            desktop=desktop_target,
+            agent=agent_target,
+            published=max(0, int(desktop_published or 0)),
+            summary=True,
+            analytics=_query_bool(analytics, False),
+        )
+        return _workspace_response(computer_workspace.select_records(records, int(time.time()), opts)[1], request, response)
     if etag and response is not None:
         response.headers["ETag"] = etag
     return _computer_summary(records)
@@ -3610,6 +3774,13 @@ def search_computers(
     include_summary: bool = Query(False),
     mobile_safe: bool = Query(False),
     view: str = Query(""),
+    quick: str = Query(""),
+    room: str = Query(""),
+    version_q: str = Query(""),
+    desktop_target: str = Query(""),
+    agent_target: str = Query(""),
+    desktop_published: int = Query(0),
+    analytics: bool = Query(False),
 ):
     """Return paginated collected computers with fielded server-side search.
 
@@ -3617,8 +3788,9 @@ def search_computers(
     """
     content_version = _inventory_content_version()
     etag = _inventory_data_etag(content_version)
+    workspace_view = _normalize_text(view).lower() == "workspace"
     request_id = request.headers.get("x-request-id", "") if request is not None else ""
-    if etag and request is not None and request.headers.get("if-none-match") == etag:
+    if not workspace_view and etag and request is not None and request.headers.get("if-none-match") == etag:
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
     started_at = time.perf_counter()
     payload = _build_computers_search_payload(
@@ -3640,6 +3812,16 @@ def search_computers(
         limit=limit,
         offset=offset,
         include_summary=_query_bool(include_summary, False),
+        **({'workspace': dict(
+            quick=quick,
+            room=room,
+            version_q=version_q,
+            desktop=desktop_target,
+            agent=agent_target,
+            published=max(0, int(desktop_published or 0)),
+            summary=False,
+            analytics=False,
+        )} if workspace_view else {}),
     )
     logger.info(
         "computers_search rid=%s scope=%s q_len=%d filters=%s%s%s%s total=%s items=%d ms=%.1f",
@@ -3654,7 +3836,7 @@ def search_computers(
         len(payload.get("items") or []),
         (time.perf_counter() - started_at) * 1000,
     )
-    if etag and response is not None:
+    if not workspace_view and etag and response is not None:
         response.headers["ETag"] = etag
     if _query_bool(mobile_safe, False):
         payload["items"] = [
@@ -3664,6 +3846,8 @@ def search_computers(
         ]
     elif _normalize_text(view).lower() == "card":
         payload["items"] = [_project_card_computer(item) for item in payload.get("items", []) if isinstance(item, dict)]
+    if workspace_view:
+        return _workspace_response(payload, request, response)
     return payload
 
 
@@ -3786,6 +3970,9 @@ def search_computers_software(
     for host in hosts:
         software = host.get("software_inventory") if isinstance(host.get("software_inventory"), dict) else {}
         items = [item for item in list(software.get("items") or []) if isinstance(item, dict)]
+        portable = software.get("portable")
+        if isinstance(portable, dict) and isinstance(portable.get("items"), list):
+            items.extend({**item, "scope": "portable"} for item in portable["items"] if isinstance(item, dict))
         if items:
             hosts_with_software += 1
         mac_value = _normalize_mac(host.get("mac_address"))
@@ -3795,12 +3982,13 @@ def search_computers_software(
             if needle not in name.lower():
                 continue
             version = _normalize_text(item.get("display_version"))
-            if below_key is not None and _software_version_key(version) >= below_key:
+            if below_key is not None and (not version or _software_version_key(version) >= below_key):
                 continue
             installs.append(
                 {
                     "program": name,
                     "version": version,
+                    "scope": _normalize_text(item.get("scope")),
                     "publisher": _normalize_text(item.get("publisher")),
                     "install_date": _normalize_text(item.get("install_date")),
                     "hostname": _normalize_text(host.get("hostname")),
@@ -3890,12 +4078,50 @@ def get_computers_software_presence(
     }
 
 
+@router.get("/computers/software/compliance")
+def get_computers_software_compliance(
+    current_user: User = Depends(require_permission(PERM_COMPUTERS_READ)),
+    db_id_selected: Optional[str] = Depends(get_current_database_id),
+    scope: str = Query("selected"),
+    q: str = Query(..., min_length=1, max_length=120),
+    minimum: str = Query(..., max_length=80, pattern=r"^[vV]?[0-9]{1,9}(?:\.[0-9]{1,9}){0,7}$"),
+    branch: str = Query("", max_length=160),
+    limit: int = Query(2000, ge=1, le=10000),
+):
+    name = q.strip()
+    if not name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Query is too short")
+    hosts, visible = _visible_host_payloads(current_user=current_user, db_id_selected=db_id_selected, scope=scope)
+    rows = []
+    for host in hosts:
+        mac = _normalize_mac(host.get("mac_address"))
+        record = visible.get(mac) or {}
+        branch_name = _normalize_text(record.get("branch_name"))
+        if branch.strip() and branch_name != branch.strip():
+            continue
+        software = host.get("software_inventory") if isinstance(host.get("software_inventory"), dict) else {}
+        rows.append({
+            **inventory_health.software_status(software, name, minimum),
+            "hostname": _normalize_text(host.get("hostname")),
+            "mac_address": mac,
+            "branch_name": branch_name,
+            "collected_at": software.get("collected_at"),
+        })
+    return {
+        "items": rows[:limit],
+        "total": len(rows),
+        "truncated": len(rows) > limit,
+        "counts": dict(Counter(row["status"] for row in rows)),
+    }
+
+
 FLEET_SILENT_AFTER_SEC = 7 * 24 * 3600
 FLEET_QUEUE_BACKLOG = 50
 FLEET_SPOOL_BACKLOG = 500
 # Порядок = важность: сверху то, что требует действия раньше.
 FLEET_ISSUE_ORDER = (
     "silent",
+    *inventory_health.ISSUES,
     "fs_dead",
     "dead_letter",
     "scan_down",
@@ -3909,7 +4135,7 @@ def _fleet_host_issues(host: Dict[str, Any], *, now_ts: int, latest_key: tuple) 
     runtime = host.get("agent_runtime") if isinstance(host.get("agent_runtime"), dict) else {}
     sidecars = runtime.get("sidecars") if isinstance(runtime.get("sidecars"), dict) else {}
     fs_info = sidecars.get("fs_egress") if isinstance(sidecars.get("fs_egress"), dict) else None
-    scan_info = sidecars.get("scan") if isinstance(sidecars.get("scan"), dict) else None
+    scan = inventory_health.scan_observation(runtime, now_ts)
     version = _normalize_text(runtime.get("agent_version"))
     last_seen = _to_int(host.get("last_seen_at") or host.get("timestamp"), default=0)
     age = (now_ts - last_seen) if last_seen > 0 else None
@@ -3928,13 +4154,13 @@ def _fleet_host_issues(host: Dict[str, Any], *, now_ts: int, latest_key: tuple) 
         issues.append("fs_dead")
     if inv_dead + scan_dead + fs_dead_letter > 0:
         issues.append("dead_letter")
-    if scan_info is not None and not scan_info.get("alive"):
+    if scan["alive"] is False:
         issues.append("scan_down")
     if inv_queue >= FLEET_QUEUE_BACKLOG or scan_outbox >= FLEET_QUEUE_BACKLOG or fs_pending >= FLEET_SPOOL_BACKLOG:
         issues.append("backlog")
     if version and _software_version_key(version) < latest_key:
         issues.append("old_version")
-    if fs_info is None:
+    if fs_info is None and version and _software_version_key(version) < (1, 4, 26):
         issues.append("no_egress")
     return {
         "issues": issues,
@@ -3945,7 +4171,8 @@ def _fleet_host_issues(host: Dict[str, Any], *, now_ts: int, latest_key: tuple) 
         "pending": {"inventory": inv_queue, "scan": scan_outbox, "fs_egress": fs_pending},
         "fs_egress_enabled": bool(fs_info.get("enabled")) if fs_info is not None else None,
         "fs_egress_alive": bool(fs_info.get("alive")) if fs_info is not None else None,
-        "scan_alive": bool(scan_info.get("alive")) if scan_info is not None else None,
+        "scan_alive": scan["alive"],
+        "scan_heartbeat": scan["state"],
     }
 
 
@@ -3962,6 +4189,7 @@ def get_fleet_health(
     """
     hosts, visible = _visible_host_payloads(current_user=current_user, db_id_selected=db_id_selected, scope=scope)
     now_ts = int(time.time())
+    shared = inventory_health.shared_monitors(hosts, now_ts)
 
     version_counts: Dict[str, int] = {}
     for host in hosts:
@@ -3979,12 +4207,21 @@ def get_fleet_health(
         "fs_egress_alive": 0,
         "scan_reporting": 0,
         "scan_alive": 0,
+        "scan_heartbeat": {"acknowledged": 0, "unconfirmed": 0, "stale": 0, "unknown": 0},
         "dead_letter_total": 0,
         "dead_letter_hosts": 0,
     }
     problems: List[Dict[str, Any]] = []
     for host in hosts:
         info = _fleet_host_issues(host, now_ts=now_ts, latest_key=latest_key)
+        diag = inventory_health.diagnostics(host, now_ts)
+        info["issues"].extend(issue["code"] for issue in diag["issues"])
+        record = visible.get(_normalize_mac(host.get("mac_address"))) or {}
+        if record.get("is_unassigned") is True:
+            info["issues"].append("unbound")
+        if host.get("mac_address") in shared:
+            info["issues"].append("monitor_shared")
+        info["disk_forecast"] = diag["disk_forecast"]
         age = info["age_sec"]
         if age is None or age > FLEET_SILENT_AFTER_SEC:
             buckets["silent"] += 1
@@ -3998,6 +4235,7 @@ def get_fleet_health(
             sidecars_summary["fs_egress_reporting"] += 1
             if info["fs_egress_alive"]:
                 sidecars_summary["fs_egress_alive"] += 1
+        sidecars_summary["scan_heartbeat"][info["scan_heartbeat"]] += 1
         if info["scan_alive"] is not None:
             sidecars_summary["scan_reporting"] += 1
             if info["scan_alive"]:
@@ -4037,10 +4275,15 @@ def get_fleet_health(
         "generated_at": now_ts,
         "computers_total": len(hosts),
         "latest_version": latest_version,
+        "rollout": inventory_rollout.planning_report(hosts, now_ts, ONLINE_MAX_AGE_SECONDS, limit, visible=visible),
         "age_buckets": buckets,
         "versions": versions,
         "sidecars": sidecars_summary,
         "issue_counts": issue_counts,
+        "issue_catalog": {
+            key: {"title": value[1], "severity": value[0], "action": value[2]}
+            for key, value in inventory_health.ISSUES.items()
+        },
         "problems": problems[:limit],
         "problems_total": len(problems),
         "truncated": len(problems) > limit,
@@ -4223,6 +4466,8 @@ def get_computer_detail(
     db_id_selected: Optional[str] = Depends(get_current_database_id),
     scope: str = Query("selected"),
     mobile_safe: bool = Query(False),
+    refresh_progress: bool = Query(False),
+    section: Literal['full', 'overview', 'system', 'files', 'software', 'security', 'agent'] = Query('full'),
 ):
     """Return full inventory payload for a single computer."""
     payload = _build_computer_detail_payload(
@@ -4230,10 +4475,134 @@ def get_computer_detail(
         mac_address=mac_address,
         db_id_selected=db_id_selected,
         scope=scope,
+        **({'section': section} if section != 'full' else {}),
     )
     if _query_bool(mobile_safe, False):
         return _project_mobile_computer(payload, detail=True)
+    now = int(time.time())
+    payload["diagnostics"] = inventory_health.diagnostics(payload, now, reconcile=True)
+    runtime = payload.get("agent_runtime")
+    payload["diagnostics"]["scan_observation"] = inventory_health.scan_observation(runtime if isinstance(runtime, dict) else {}, now)
+    if _query_bool(refresh_progress, False):
+        ensure_user_permission(current_user, PERM_COMPUTERS_MANAGE)
+        store = _get_inventory_app_store()
+        if store is not None and not payload.get("is_hidden") and not payload.get("hidden_at"):
+            payload["diagnostics"]["refresh_progress"] = inventory_refresh.progress(store, payload, now)
+    objects_db = objects_database_id()
+    if payload.get("database_id") == objects_db and payload.get("branch_no"):
+        try:
+            ensure_user_permission(current_user, PERM_IT_OBJECTS_READ)
+        except HTTPException as exc:
+            if exc.status_code != status.HTTP_403_FORBIDDEN:
+                raise
+        else:
+            payload["it_object_ref"] = f"{objects_db}:{payload['branch_no']}"
+    if section != 'full':
+        return computer_workspace.project(payload, section, now)
     return payload
+
+
+@router.post("/computers/{mac_address}/refresh", status_code=status.HTTP_202_ACCEPTED)
+def request_computer_refresh(
+    mac_address: str,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(require_permission(PERM_COMPUTERS_MANAGE)),
+    db_id_selected: Optional[str] = Depends(get_current_database_id),
+    scope: str = Query("selected"),
+):
+    ensure_user_permission(current_user, PERM_COMPUTERS_READ)
+    app_store = _get_inventory_app_store()
+    if app_store is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Inventory app database is not configured")
+    host = _build_computer_detail_payload(
+        current_user=current_user, mac_address=mac_address, db_id_selected=db_id_selected, scope=scope
+    )
+    if host.get("is_hidden"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Computer not found")
+    runtime = host.get("agent_runtime")
+    if not isinstance(runtime, dict) or runtime.get("inventory_refresh_supported") is not True or not _normalize_text(host.get("hostname")):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Agent does not support Inventory refresh")
+    try:
+        result = inventory_refresh.request_refresh(app_store, host, current_user.id, int(time.time()))
+        identity = host.get("inventory_identity")
+        pilot = inventory_refresh.pilot_id()
+        if pilot and isinstance(identity, dict) and identity.get("id") == pilot:
+            background_tasks.add_task(inventory_refresh.notify_refresh, app_store.database_url)
+        return result
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Computer not found") from exc
+    except inventory_refresh.RefreshRateLimited as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Inventory refresh is rate limited") from exc
+
+
+def _automation_context(current_user: User, mac_address: str, db_id_selected: Optional[str], scope: str):
+    ensure_user_permission(current_user, PERM_COMPUTERS_READ)
+    if str(current_user.role or "").strip().lower() != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator required")
+    store = _get_inventory_app_store()
+    if store is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Inventory app database is not configured")
+    host = _build_computer_detail_payload(
+        current_user=current_user, mac_address=mac_address, db_id_selected=db_id_selected, scope=scope
+    )
+    if host.get("is_hidden"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Computer not found")
+    objects_db = objects_database_id()
+    assignment = inventory_assignment.resolve_assignment(store.database_url, mac_address, objects_db)
+    if (
+        not isinstance(assignment, dict) or not host.get("branch_no") or host.get("database_id") != objects_db
+        or assignment.get("hostname") != host.get("hostname")
+        or assignment.get("branch_ref") != f"{objects_db}:{host['branch_no']}"
+    ):
+        assignment = None
+    return store, host, assignment
+
+
+def _automation_public(state: dict, assignment: Optional[dict]) -> dict:
+    result = inventory_incidents.public_rule(state)
+    result["available"] = assignment is not None
+    rule = state.get("automation") or {}
+    if result["enabled"] and rule.get("assignment") != assignment:
+        result["needs_review"] = True
+    return result
+
+
+@router.get("/computers/{mac_address}/automation")
+def get_computer_automation(
+    mac_address: str,
+    current_user: User = Depends(require_permission(PERM_COMPUTERS_MANAGE)),
+    db_id_selected: Optional[str] = Depends(get_current_database_id),
+    scope: str = Query("selected"),
+):
+    store, host, assignment = _automation_context(current_user, mac_address, db_id_selected, scope)
+    state = inventory_control.read_control(store.database_url, host["mac_address"])
+    return _automation_public(state, assignment)
+
+
+@router.put("/computers/{mac_address}/automation")
+def set_computer_automation(
+    mac_address: str,
+    payload: InventoryAutomation,
+    current_user: User = Depends(require_permission(PERM_COMPUTERS_MANAGE)),
+    db_id_selected: Optional[str] = Depends(get_current_database_id),
+    scope: str = Query("selected"),
+):
+    store, host, assignment = _automation_context(current_user, mac_address, db_id_selected, scope)
+    if payload.enabled and assignment is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Computer assignment is not unique")
+
+    def change(state: dict) -> dict:
+        inventory_incidents.configure(
+            state, enabled=payload.enabled, actor_id=current_user.id, assignment=assignment, now=int(time.time())
+        )
+        return _automation_public(state, assignment)
+
+    try:
+        result = inventory_control.update_control(store.database_url, host["mac_address"], change)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Computer not found") from exc
+    logger.info("Inventory automation configured user=%s mac=%s enabled=%s", current_user.id, _normalize_mac(mac_address), payload.enabled)
+    return result
 
 
 def _ensure_computer_in_scope(current_user: User, mac_address: str) -> None:

@@ -7,6 +7,13 @@ import GroupRoundedIcon from '@mui/icons-material/GroupRounded';
 import CloudDoneRoundedIcon from '@mui/icons-material/CloudDoneRounded';
 import useMyFilesEditorSession from './useMyFilesEditorSession';
 
+const statusChipSx = {
+  height: 22,
+  flexShrink: 0,
+  '& .MuiChip-label': { px: 0.65, fontSize: 12 },
+  '& .MuiChip-deleteIcon': { fontSize: 15 },
+};
+
 /** The same live document surface serves the dialog, browser tab and Desktop workspace. */
 const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
   fileId, initialCompare = '', onError, onConfig, onStatusChange, onRequestClose, onTitleChange, onRequestHistory, onRequestRename, onRequestSharingSettings, active = true,
@@ -35,6 +42,19 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
   const syncedAt = status.save === 'submitted' && status.savedAt
     ? new Date(status.savedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
     : '';
+  const saveLabel = status.offline ? 'Нет связи'
+    : status.phase === 'blocked' ? 'Доступ изменён'
+    : status.phase === 'error' ? 'Ошибка редактора'
+    : status.phase === 'refreshing' ? 'Восстанавливаем документ'
+    : status.save === 'dirty' ? 'Есть неотправленные правки'
+    : status.save === 'submitted' ? (syncedAt ? `Синхронизировано ${syncedAt}` : 'Правки на сервере редактора')
+    : status.phase === 'loading' ? 'Подключаем редактор'
+    : status.phase === 'action-required' ? 'Требуется действие в редакторе'
+    : status.phase === 'opening' ? 'Загружаем документ' : 'Редактор готов';
+  const saveColor = status.offline || status.save === 'dirty' ? 'warning'
+    : status.phase === 'blocked' || status.phase === 'error' ? 'error'
+    : status.save === 'submitted' ? 'info' : 'default';
+  const showSyncedIcon = status.save === 'submitted' && !status.offline && !stopped;
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
@@ -54,48 +74,67 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
           </Stack>
         </Alert>
       ) : null}
+      <Stack
+        data-testid="my-files-office-status-strip"
+        direction="row"
+        spacing={0.75}
+        alignItems="center"
+        sx={{
+          flexShrink: 0,
+          minHeight: 26,
+          px: 0.75,
+          py: 0.125,
+          borderBottom: 1,
+          borderColor: 'divider',
+          bgcolor: 'background.paper',
+          overflowX: 'auto',
+          overflowY: 'hidden',
+          flexWrap: 'nowrap',
+          scrollbarWidth: 'thin',
+        }}
+      >
+        <Tooltip
+          arrow
+          title="Передача правок серверу редактора ещё не означает сохранение файла в HUB. HUB получает файл после завершения совместной сессии."
+        >
+          <Chip
+            size="small"
+            variant="outlined"
+            icon={showSyncedIcon ? <CloudDoneRoundedIcon sx={{ fontSize: 15 }} /> : undefined}
+            label={saveLabel}
+            aria-label={saveLabel}
+            color={saveColor}
+            data-testid="my-files-office-save-state"
+            role="status"
+            aria-live="polite"
+            sx={statusChipSx}
+          />
+        </Tooltip>
+        {showCoeditors ? (
+          <Tooltip
+            arrow
+            title={isSpreadsheet
+              ? `Сейчас с вами в документе работают: ${coeditorsLabel}. Фильтры и сортировка видны всем участникам — для личной фильтрации используйте «Вид → Представление листа».`
+              : `Сейчас с вами в документе работают: ${coeditorsLabel}.`}
+          >
+            <Chip
+              size="small"
+              variant="outlined"
+              color={isSpreadsheet ? 'warning' : 'info'}
+              icon={<GroupRoundedIcon sx={{ fontSize: 15 }} />}
+              label={isSpreadsheet ? `ещё ${coeditorsTotal} · фильтры общие` : `ещё ${coeditorsTotal}`}
+              onDelete={() => setDismissedCoeditors(coeditorsSignature)}
+              data-testid="my-files-office-coeditors"
+              aria-label={isSpreadsheet
+                ? `В документе работают ещё ${coeditorsTotal}: ${coeditorsLabel}. Фильтры и сортировка видны всем участникам.`
+                : `В документе работают ещё ${coeditorsTotal}: ${coeditorsLabel}.`}
+              sx={statusChipSx}
+            />
+          </Tooltip>
+        ) : null}
+      </Stack>
       <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>
         <Box ref={session.hostRef} data-testid="my-files-office-editor" sx={{ position: 'absolute', inset: 0 }} />
-        <Stack direction="row" spacing={0.75} alignItems="center"
-          sx={{ position: 'absolute', bottom: 6, left: '50%', transform: 'translateX(-50%)', zIndex: 3 }}>
-          {syncedAt ? (
-            <Tooltip
-              arrow
-              title="Правки переданы серверу редактора. Файл в HUB обновляется при сохранении совместной сессии."
-            >
-              <Chip
-                size="small"
-                variant="outlined"
-                icon={<CloudDoneRoundedIcon sx={{ fontSize: 16 }} />}
-                label={`Синхронизировано ${syncedAt}`}
-                data-testid="my-files-office-synced"
-                aria-label={`Правки синхронизированы в ${syncedAt}`}
-                sx={{ boxShadow: 3, bgcolor: 'background.paper' }}
-              />
-            </Tooltip>
-          ) : null}
-          {showCoeditors ? (
-            <Tooltip
-              arrow
-              title={isSpreadsheet
-                ? `Сейчас с вами в документе работают: ${coeditorsLabel}. Фильтры и сортировка видны всем участникам — для личной фильтрации используйте «Вид → Представление листа».`
-                : `Сейчас с вами в документе работают: ${coeditorsLabel}.`}
-            >
-              <Chip
-                size="small"
-                color={isSpreadsheet ? 'warning' : 'info'}
-                icon={<GroupRoundedIcon sx={{ fontSize: 16 }} />}
-                label={isSpreadsheet ? `ещё ${coeditorsTotal} · фильтры общие` : `ещё ${coeditorsTotal}`}
-                onDelete={() => setDismissedCoeditors(coeditorsSignature)}
-                data-testid="my-files-office-coeditors"
-                aria-label={isSpreadsheet
-                  ? `В документе работают ещё ${coeditorsTotal}: ${coeditorsLabel}. Фильтры и сортировка видны всем участникам.`
-                  : `В документе работают ещё ${coeditorsTotal}: ${coeditorsLabel}.`}
-                sx={{ boxShadow: 3 }}
-              />
-            </Tooltip>
-          ) : null}
-        </Stack>
         {!status.frameReady && !stopped ? (
           <Stack alignItems="center" justifyContent="center" sx={{ position: 'absolute', inset: 0, bgcolor: 'background.paper' }}>
             <CircularProgress aria-label="Загрузка редактора" />

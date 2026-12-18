@@ -59,20 +59,6 @@ function readWindowControlsOverlayState() {
   };
 }
 
-async function detectOfflineReady() {
-  if (typeof window === 'undefined' || !('caches' in window)) return false;
-  const shellCandidates = ['/', '/index.html'];
-  for (const candidate of shellCandidates) {
-    try {
-      const match = await window.caches.match(candidate, { ignoreSearch: true });
-      if (match) return true;
-    } catch {
-      // Ignore cache read failures.
-    }
-  }
-  return false;
-}
-
 function updateDocumentModeState(snapshot) {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -131,13 +117,12 @@ function requestServiceWorkerRuntimeState() {
   }
 }
 
-async function syncOfflineShellState() {
-  const offlineReady = await detectOfflineReady();
+function syncOfflineShellState() {
   updateRuntimeState({
-    offlineReady,
     displayMode: getDisplayMode(),
     ...readWindowControlsOverlayState(),
   });
+  requestServiceWorkerRuntimeState();
 }
 
 function bindDisplayModeListeners() {
@@ -172,7 +157,7 @@ function bindRuntimeListeners() {
       : {};
     updateRuntimeState({
       serviceWorkerVersion: String(detail?.version || '').trim(),
-      offlineReady: Boolean(detail?.offline_ready),
+      offlineReady: detail?.shell_assets_checked === true && Boolean(detail?.offline_ready),
       updateAvailable: detail?.reason === 'update-available'
         ? true
         : detail?.reason === 'activated' || detail?.reason === 'snapshot'
@@ -183,8 +168,7 @@ function bindRuntimeListeners() {
 
   swControllerChangeHandler = () => {
     if (!pendingReloadAfterUpdate) {
-      void syncOfflineShellState();
-      requestServiceWorkerRuntimeState();
+      syncOfflineShellState();
       return;
     }
     pendingReloadAfterUpdate = false;
@@ -203,7 +187,7 @@ function watchInstallingWorker(worker) {
     }
     if (worker.state === 'activated') {
       updateRuntimeState({ updateAvailable: false });
-      void syncOfflineShellState();
+      syncOfflineShellState();
     }
   });
 }
@@ -245,7 +229,7 @@ export function bindPwaRuntime(registration) {
   bindRuntimeListeners();
 
   if (!currentRegistration) {
-    void syncOfflineShellState();
+    syncOfflineShellState();
     return;
   }
 
@@ -259,8 +243,7 @@ export function bindPwaRuntime(registration) {
     watchInstallingWorker(currentRegistration.installing);
   });
 
-  void syncOfflineShellState();
-  requestServiceWorkerRuntimeState();
+  syncOfflineShellState();
 }
 
 export async function applyPwaUpdate() {
@@ -279,7 +262,6 @@ export async function applyPwaUpdate() {
 export function refreshPwaInstallState() {
   bindDisplayModeListeners();
   bindRuntimeListeners();
-  void syncOfflineShellState();
-  requestServiceWorkerRuntimeState();
+  syncOfflineShellState();
   emitChange();
 }

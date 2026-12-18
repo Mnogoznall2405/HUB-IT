@@ -1,14 +1,27 @@
 """Filesystem-backed chat upload session manifests."""
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
+import os
 import shutil
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import RLock
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 from backend.chat.utils import normalize_text as _normalize_text
+
+
+class UploadSessionBusy(TimeoutError):
+    """A competing upload operation still owns the session."""
 
 
 def _parse_dt(value: object) -> Optional[datetime]:
@@ -51,8 +64,6 @@ class ChatUploadSessionStore:
         self._cleanup_interval_sec = cleanup_interval_sec
         self._normalize_transfer_encoding = normalize_transfer_encoding
         self._now = now
-        self._locks_lock = RLock()
-        self._locks: dict[str, RLock] = {}
         self._last_cleanup_at: datetime | None = None
 
     @property
@@ -67,23 +78,34 @@ class ChatUploadSessionStore:
     def cleanup_interval_sec(self) -> int:
         return int(self._cleanup_interval_sec())
 
-    def lock_for(self, session_id: str) -> RLock:
-        normalized_session_id = _normalize_text(session_id)
-        if not normalized_session_id:
-            raise ValueError("session_id is required")
-        with self._locks_lock:
-            lock = self._locks.get(normalized_session_id)
-            if lock is None:
-                lock = RLock()
-                self._locks[normalized_session_id] = lock
-            return lock
-
-    def release_lock(self, session_id: str) -> None:
-        normalized_session_id = _normalize_text(session_id)
-        if not normalized_session_id:
-            return
-        with self._locks_lock:
-            self._locks.pop(normalized_session_id, None)
+    @contextmanager
+    def lock_for(self, session_id: str, *, blocking: bool = True) -> Iterator[bool]:
+        # Stable stripes outside the removable session directories: cancellation
+        # cannot split waiters across different lock files. Close releases on crash.
+        name = self.session_dir(session_id).name.casefold()
+        stripe = hashlib.sha256(name.encode("utf-8")).hexdigest()[:3]
+        locks = self._upload_sessions_root() / ".locks"
+        locks.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + 30
+        with (locks / stripe).open("a+b") as handle:
+            while True:
+                try:
+                    if os.name == "nt":
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    if not blocking:
+                        yield False
+                        return
+                    if time.monotonic() >= deadline:
+                        raise UploadSessionBusy("Upload session is busy") from exc
+                    time.sleep(0.02)
+            yield True
 
     def session_dir(self, session_id: str) -> Path:
         normalized_session_id = _normalize_text(session_id)
@@ -136,12 +158,24 @@ class ChatUploadSessionStore:
             json.dumps(manifest, ensure_ascii=False, separators=(",", ":")),
             encoding="utf-8",
         )
-        temp_path.replace(manifest_path)
+        # Windows: os.replace падает PermissionError, пока свежий manifest.json
+        # кратковременно держит AV-сканер/индексатор — transient, поэтому
+        # несколько быстрых повторов до честной ошибки.
+        last_error: Optional[PermissionError] = None
+        for attempt in range(5):
+            try:
+                temp_path.replace(manifest_path)
+                return
+            except PermissionError as exc:
+                last_error = exc
+                if attempt < 4:
+                    time.sleep(0.05 * (attempt + 1))
+        temp_path.unlink(missing_ok=True)
+        raise last_error  # type: ignore[misc]
 
     def delete_session_dir(self, session_id: str) -> None:
         session_dir = self.session_dir(session_id)
         shutil.rmtree(session_dir, ignore_errors=True)
-        self.release_lock(session_id)
 
     def delete_for_conversation(self, conversation_id: str) -> int:
         normalized_conversation_id = _normalize_text(conversation_id)
@@ -152,7 +186,7 @@ class ChatUploadSessionStore:
             return 0
         deleted = 0
         for session_dir in list(root.iterdir()):
-            if not session_dir.is_dir():
+            if session_dir.name == ".locks" or not session_dir.is_dir():
                 continue
             session_id = _normalize_text(session_dir.name)
             lock = self.lock_for(session_id)
@@ -185,11 +219,12 @@ class ChatUploadSessionStore:
         root = self._upload_sessions_root()
         root.mkdir(parents=True, exist_ok=True)
         for session_dir in list(root.iterdir()):
-            if not session_dir.is_dir():
+            if session_dir.name == ".locks" or not session_dir.is_dir():
                 continue
             session_id = _normalize_text(session_dir.name)
-            lock = self.lock_for(session_id)
-            with lock:
+            with self.lock_for(session_id, blocking=False) as acquired:
+                if not acquired:
+                    continue
                 try:
                     manifest = self.load_manifest(session_id)
                 except LookupError:

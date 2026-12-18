@@ -1216,6 +1216,56 @@ describe('native Chat screens', () => {
     await view.unmount();
   });
 
+  it.each(['socket', 'reconnect', 'late HTTP'])('keeps the observed confirmation after a missing or stale ACK: %s', async (source) => {
+    jest.useFakeTimers();
+    try {
+      const queue = createNativeChatOutbox(1, 'conversation-1');
+      let finish!: (message: import('../../api/types').ChatMessage) => void;
+      let timeout!: (cause: unknown) => void;
+      mockedChatApi.sendTextMessage.mockReturnValueOnce(new Promise((resolve, reject) => {
+        finish = resolve;
+        timeout = reject;
+      }));
+      const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await act(async () => { await jest.advanceTimersByTimeAsync(100); });
+      await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Original text');
+      await fireEvent.press(view.getByLabelText('Отправить сообщение'));
+      await act(async () => { await jest.advanceTimersByTimeAsync(100); });
+      expect(mockedChatApi.sendTextMessage).toHaveBeenCalledTimes(1);
+      const sent = { id: 'observed', conversation_id: 'conversation-1', sender_user_id: 1,
+        body_text: 'Original text', client_message_id: mockedChatApi.sendTextMessage.mock.calls[0][2]?.clientMessageId };
+      expect(sent.client_message_id).toBeTruthy();
+      const edited = { ...sent, body_text: 'Updated text' };
+      await act(async () => {
+        if (source === 'reconnect') {
+          const page = await mockedChatApi.getMessagesPage('conversation-1');
+          mockedChatApi.getMessagesPage.mockResolvedValueOnce({ ...page, items: [edited] });
+          emitSocket('status', 'reconnecting');
+          emitSocket('status', 'connected');
+        } else {
+          emitSocket('chat.message.created', { payload: { message: sent } });
+          emitSocket('chat.message.updated', { payload: { message: edited } });
+          emitSocket('chat.message.created', { payload: { message: sent } });
+        }
+      });
+      expect(view.getAllByText('Updated text')).toHaveLength(1);
+      await act(async () => {
+        if (source === 'late HTTP') finish(sent);
+        else timeout({ code: 'ECONNABORTED' });
+        // Past both the first network retry and a deferred local history commit.
+        await jest.advanceTimersByTimeAsync(6200);
+      });
+      expect(mockedChatApi.sendTextMessage).toHaveBeenCalledTimes(1);
+      expect(await queue.read()).toHaveLength(0);
+      expect(view.getAllByText('Updated text')).toHaveLength(1);
+      expect(view.queryByText('Original text')).toBeNull();
+      expect(view.queryByTestId('chat-message-sending-clock')).toBeNull();
+      await view.unmount();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('restores one offline bubble across remount and confirms it once after reconnect', async () => {
     const queue = createNativeChatOutbox(1, 'conversation-1');
     mockedChatApi.sendTextMessage.mockImplementationOnce(async (dialog, body, options) => ({

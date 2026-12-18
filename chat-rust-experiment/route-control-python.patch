@@ -1,0 +1,11 @@
+--- a/WEB-itinvent/backend/chat/message_persistence.py
++++ b/WEB-itinvent/backend/chat/message_persistence.py
+@@ -348,7 +348,7 @@
+                 and conversation_kind == 'group' and kind == 'text'
+                 and os.getenv('APP_ENV') == 'test'
+                 and os.getenv('CHAT_RUST_LAB_PYTHON_RELAY') == '1'
+                 and os.getenv('CHAT_REALTIME_TRANSPORT') == 'postgres'
+-                and conversation_id in os.getenv('CHAT_LAB_GROUP_ROUTE_ROOMS', '').split(',')
++                and conversation_id in os.getenv('CHAT_LAB_GROUP_ROUTE_ROOMS', os.getenv('CHAT_LAB_ORDER_ONLY_ROOMS', '')).split(',')
+             )
+ 

@@ -1,0 +1,550 @@
+{
+ "build": "p25",
+ "chromium": "153.0.8010.12",
+ "index_sha256": "e1a655037c22a559e979bf7be221d032550003d9bcd1260885cb67d37f5b2a1c",
+ "runs": [
+  {
+   "fixture": "ttmy05zm",
+   "arm": "A",
+   "ms": {
+    "frame": [
+     976,
+     975
+    ],
+    "firstKey": [
+     1015,
+     1013
+    ],
+    "historyResponse": [
+     1217,
+     1259
+    ],
+    "historyFrame": [
+     1322,
+     1323
+    ],
+    "reloadFrame": [
+     312,
+     259
+    ],
+    "health": [
+     614
+    ],
+    "bots": [
+     1577
+    ],
+    "both": [
+     2202
+    ],
+    "botsReady": [
+     3523
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     265,
+     910
+    ],
+    [
+     "thread-bootstrap",
+     868,
+     1217
+    ],
+    [
+     "health",
+     1321,
+     1935
+    ],
+    [
+     "bots",
+     1946,
+     3523
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "4xi_bt9u",
+   "arm": "B",
+   "ms": {
+    "frame": [
+     959,
+     957
+    ],
+    "firstKey": [
+     1011,
+     1018
+    ],
+    "historyResponse": [
+     1351,
+     1372
+    ],
+    "historyFrame": [
+     1457,
+     1459
+    ],
+    "reloadFrame": [
+     278,
+     278
+    ],
+    "health": [
+     714
+    ],
+    "bots": [
+     977
+    ],
+    "both": [
+     1701
+    ],
+    "botsReady": [
+     3157
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     274,
+     826
+    ],
+    [
+     "thread-bootstrap",
+     949,
+     1351
+    ],
+    [
+     "health",
+     1456,
+     2170
+    ],
+    [
+     "bots",
+     2180,
+     3157
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "lr728ux8",
+   "arm": "B",
+   "ms": {
+    "frame": [
+     933,
+     932
+    ],
+    "firstKey": [
+     986,
+     985
+    ],
+    "historyResponse": [
+     1303,
+     1323
+    ],
+    "historyFrame": [
+     1404,
+     1395
+    ],
+    "reloadFrame": [
+     343,
+     290
+    ],
+    "health": [
+     625
+    ],
+    "bots": [
+     913
+    ],
+    "both": [
+     1550
+    ],
+    "botsReady": [
+     2954
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     276,
+     752
+    ],
+    [
+     "thread-bootstrap",
+     923,
+     1303
+    ],
+    [
+     "health",
+     1404,
+     2029
+    ],
+    [
+     "bots",
+     2041,
+     2954
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "klpeqowr",
+   "arm": "A",
+   "ms": {
+    "frame": [
+     985,
+     987
+    ],
+    "firstKey": [
+     1028,
+     1029
+    ],
+    "historyResponse": [
+     1343,
+     1387
+    ],
+    "historyFrame": [
+     1447,
+     1454
+    ],
+    "reloadFrame": [
+     294,
+     288
+    ],
+    "health": [
+     774
+    ],
+    "bots": [
+     1639
+    ],
+    "both": [
+     2422
+    ],
+    "botsReady": [
+     3868
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     301,
+     822
+    ],
+    [
+     "thread-bootstrap",
+     974,
+     1343
+    ],
+    [
+     "health",
+     1446,
+     2220
+    ],
+    [
+     "bots",
+     2229,
+     3868
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "0kg1kpnh",
+   "arm": "B",
+   "ms": {
+    "frame": [
+     965,
+     948
+    ],
+    "firstKey": [
+     1083,
+     1010
+    ],
+    "historyResponse": [
+     1309,
+     1310
+    ],
+    "historyFrame": [
+     1409,
+     1390
+    ],
+    "reloadFrame": [
+     256,
+     254
+    ],
+    "health": [
+     627
+    ],
+    "bots": [
+     927
+    ],
+    "both": [
+     1566
+    ],
+    "botsReady": [
+     2975
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     277,
+     773
+    ],
+    [
+     "thread-bootstrap",
+     956,
+     1309
+    ],
+    [
+     "health",
+     1409,
+     2036
+    ],
+    [
+     "bots",
+     2048,
+     2975
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "t009i2e2",
+   "arm": "A",
+   "ms": {
+    "frame": [
+     967,
+     969
+    ],
+    "firstKey": [
+     1014,
+     1014
+    ],
+    "historyResponse": [
+     1223,
+     1291
+    ],
+    "historyFrame": [
+     1321,
+     1357
+    ],
+    "reloadFrame": [
+     247,
+     247
+    ],
+    "health": [
+     652
+    ],
+    "bots": [
+     1554
+    ],
+    "both": [
+     2216
+    ],
+    "botsReady": [
+     3537
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     308,
+     894
+    ],
+    [
+     "thread-bootstrap",
+     905,
+     1223
+    ],
+    [
+     "health",
+     1321,
+     1973
+    ],
+    [
+     "bots",
+     1983,
+     3537
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "nkn517az",
+   "arm": "A",
+   "ms": {
+    "frame": [
+     934,
+     933
+    ],
+    "firstKey": [
+     984,
+     982
+    ],
+    "historyResponse": [
+     1307,
+     1325
+    ],
+    "historyFrame": [
+     1399,
+     1386
+    ],
+    "reloadFrame": [
+     265,
+     270
+    ],
+    "health": [
+     614
+    ],
+    "bots": [
+     1523
+    ],
+    "both": [
+     2149
+    ],
+    "botsReady": [
+     3547
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     277,
+     847
+    ],
+    [
+     "thread-bootstrap",
+     926,
+     1307
+    ],
+    [
+     "health",
+     1398,
+     2012
+    ],
+    [
+     "bots",
+     2024,
+     3547
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "6imqt1w7",
+   "arm": "B",
+   "ms": {
+    "frame": [
+     934,
+     933
+    ],
+    "firstKey": [
+     974,
+     974
+    ],
+    "historyResponse": [
+     1087,
+     1144
+    ],
+    "historyFrame": [
+     1193,
+     1220
+    ],
+    "reloadFrame": [
+     257,
+     254
+    ],
+    "health": [
+     823
+    ],
+    "bots": [
+     943
+    ],
+    "both": [
+     1776
+    ],
+    "botsReady": [
+     2968
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     278,
+     776
+    ],
+    [
+     "thread-bootstrap",
+     923,
+     1087
+    ],
+    [
+     "health",
+     1192,
+     2015
+    ],
+    [
+     "bots",
+     2025,
+     2968
+    ]
+   ],
+   "typedBeforeResponse": 2
+  }
+ ],
+ "gtvl8tc9": {
+  "order": {
+   "wire": [
+    2,
+    1
+   ],
+   "rendered": [
+    "P25-author-1",
+    "P25-author-0"
+   ],
+   "latest": "P25-author-0",
+   "restored": true
+  },
+  "build": "p25"
+ },
+ "rlkj9tiw": {
+  "order": {
+   "wire": [
+    2,
+    1
+   ],
+   "rendered": [
+    "P25-author-1",
+    "P25-author-0"
+   ],
+   "latest": "P25-author-0",
+   "restored": true
+  },
+  "build": "p25"
+ },
+ "wfnx_1ph": {
+  "ok": true,
+  "ui_build": "p25"
+ },
+ "e2af0ing": {
+  "sendToPeer": 368,
+  "build": "p25"
+ },
+ "pc44nusu": {
+  "switch": [
+   95,
+   76,
+   78,
+   79,
+   77,
+   94,
+   80,
+   64
+  ],
+  "sendToPeer": 138,
+  "build": "p25"
+ },
+ "t_5pvj37": {
+  "build": "p25"
+ }
+}

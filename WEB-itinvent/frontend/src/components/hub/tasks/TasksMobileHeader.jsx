@@ -244,6 +244,7 @@ export default function TasksMobileHeader({
           compact
           fullWidth
           counts={personalRoleCounts}
+          assigneeLabel={bottomMode === 'list' ? 'Мои' : undefined}
         />
       ) : null}
     </Stack>

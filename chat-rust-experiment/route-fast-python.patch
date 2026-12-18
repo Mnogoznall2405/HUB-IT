@@ -1,0 +1,50 @@
+--- a/WEB-itinvent/backend/chat/service.py
++++ b/WEB-itinvent/backend/chat/service.py
+@@ -45,6 +45,7 @@
+ from backend.chat.chat_folder_service import ChatFolderService
+ from backend.chat.chat_forward_materializer import ChatForwardMaterializer
+ from backend.chat.chat_group_service import ChatGroupService
++from backend.chat.chat_group_settings import enforce_group_posting_policy
+ from backend.chat.chat_group_admin import ChatGroupAdminService
+ from backend.chat.chat_group_invites import ChatGroupInviteService
+ from backend.chat.chat_membership import ChatMembership
+@@ -1728,6 +1729,17 @@
+             conversation_id=conversation_id,
+         )
+ 
++    def can_route_lab_group_text(self, *, current_user_id: int, conversation_id: str) -> bool:
++        self._ensure_available()
++        with chat_session() as session:
++            conversation = self._require_membership(
++                session=session, conversation_id=conversation_id, current_user_id=int(current_user_id),
++            )
++            if conversation.kind != "group" or conversation.task_id or conversation.is_archived:
++                return False
++            enforce_group_posting_policy(session, conversation, int(current_user_id))
++            return True
++
+     def verify_conversation_access(
+         self,
+         *,
+--- a/WEB-itinvent/backend/api/v1/chat/messages.py
++++ b/WEB-itinvent/backend/api/v1/chat/messages.py
+@@ -563,16 +563,12 @@
+             and auth.lower().startswith("bearer ")
+             and auth[7:].strip()
+         ):
+-            conversation = await chat_api()._run_chat_call(
+-                chat_api().chat_service.get_conversation,
++            eligible = await chat_api()._run_chat_call(
++                chat_api().chat_service.can_route_lab_group_text,
+                 current_user_id=int(current_user.id),
+                 conversation_id=conversation_id,
+             )
+-            if (
+-                conversation.get("kind") == "group"
+-                and not conversation.get("task_id")
+-                and not conversation.get("is_archived")
+-            ):
++            if eligible:
+                 forwarded = await _forward_lab_group_text_message(
+                     route=route,
+                     conversation_id=conversation_id,

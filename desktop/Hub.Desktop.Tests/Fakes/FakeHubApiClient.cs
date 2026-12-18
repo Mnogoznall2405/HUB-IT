@@ -4532,13 +4532,34 @@ public class FakeHubApiClient : IHubApiClient
         string body,
         string? clientMessageId,
         string? replyToMessageId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? kind = null)
     {
+        SentClientMessageIds.Add(clientMessageId);
+        SentMessageKinds.Add(kind);
         if (ChatSendException is not null)
         {
             return Task.FromException<HubChatMessage>(ChatSendException);
         }
 
+        if (SendMessageGate is { } gate)
+        {
+            return gate().ContinueWith(
+                _ => SendChatMessageCore(conversationId, body, replyToMessageId, kind, clientMessageId),
+                cancellationToken,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default);
+        }
+
+        return Task.FromResult(SendChatMessageCore(conversationId, body, replyToMessageId, kind, clientMessageId));
+    }
+
+    /// <summary>Держатель in-flight отправки: пока таск не завершён, ответа нет.</summary>
+    public Func<Task>? SendMessageGate { get; set; }
+
+    private HubChatMessage SendChatMessageCore(
+        string conversationId, string body, string? replyToMessageId, string? kind, string? clientMessageId)
+    {
         SentMessages.Add((conversationId, body));
         SentMessageDetails.Add((conversationId, body, replyToMessageId));
         var message = SendMessageFactory?.Invoke() ?? new HubChatMessage
@@ -4546,15 +4567,24 @@ public class FakeHubApiClient : IHubApiClient
             Id = "m-" + SentMessages.Count,
             ConversationId = conversationId,
             Body = body,
-            Kind = "text",
+            Kind = kind ?? "text",
             IsOwn = true,
+            // Сервер эхоит client_message_id обратно — по нему лента сливает
+            // оптимистичный пузырь с подтверждённым сообщением.
+            ClientMessageId = clientMessageId,
             CreatedAt = DateTimeOffset.UtcNow,
         };
-        return Task.FromResult(message);
+        return message;
     }
 
     /// <summary>(conversationId, body, replyToMessageId) — проверка reply-параметра.</summary>
     public List<(string ConversationId, string Body, string? ReplyToMessageId)> SentMessageDetails { get; } = [];
+
+    /// <summary>kind каждой попытки отправки (null — обычный текст).</summary>
+    public List<string?> SentMessageKinds { get; } = [];
+
+    /// <summary>client_message_id каждой попытки отправки, включая провалившиеся.</summary>
+    public List<string?> SentClientMessageIds { get; } = [];
 
     public Task<HubChatMessage> EditChatMessageAsync(
         string conversationId,
@@ -4567,6 +4597,23 @@ public class FakeHubApiClient : IHubApiClient
             return Task.FromException<HubChatMessage>(ChatEditException);
         }
 
+        if (EditMessageGate is { } gate)
+        {
+            return gate().ContinueWith(
+                _ => EditChatMessageCore(conversationId, messageId, body),
+                cancellationToken,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default);
+        }
+
+        return Task.FromResult(EditChatMessageCore(conversationId, messageId, body));
+    }
+
+    /// <summary>Держатель in-flight правки: пока таск не завершён, ответа нет.</summary>
+    public Func<Task>? EditMessageGate { get; set; }
+
+    private HubChatMessage EditChatMessageCore(string conversationId, string messageId, string body)
+    {
         EditedMessages.Add((conversationId, messageId, body));
         var message = EditMessageResult ?? new HubChatMessage
         {
@@ -4578,7 +4625,7 @@ public class FakeHubApiClient : IHubApiClient
             CreatedAt = DateTimeOffset.UtcNow,
             EditedAt = DateTimeOffset.UtcNow,
         };
-        return Task.FromResult(message);
+        return message;
     }
 
     public Exception? ChatEditException { get; set; }
@@ -4595,6 +4642,11 @@ public class FakeHubApiClient : IHubApiClient
             return Task.FromException<HubChatMessage>(ChatDeleteException);
         }
 
+        if (DeleteExceptionFor?.Invoke(messageId) is { } selective)
+        {
+            return Task.FromException<HubChatMessage>(selective);
+        }
+
         DeletedMessages.Add((conversationId, messageId));
         var message = DeleteMessageResult ?? new HubChatMessage
         {
@@ -4609,6 +4661,8 @@ public class FakeHubApiClient : IHubApiClient
     }
 
     public Exception? ChatDeleteException { get; set; }
+    /// <summary>Частичный отказ: вернуть исключение для конкретного messageId.</summary>
+    public Func<string, Exception?>? DeleteExceptionFor { get; set; }
     public HubChatMessage? DeleteMessageResult { get; set; }
     public List<(string ConversationId, string MessageId)> DeletedMessages { get; } = [];
 
@@ -4860,6 +4914,14 @@ public class FakeHubApiClient : IHubApiClient
         string conversationId,
         string query,
         int limit,
+        CancellationToken cancellationToken) =>
+        SearchChatMessagesAsync(conversationId, query, limit, null, cancellationToken);
+
+    public Task<HubChatMessageSearchResult> SearchChatMessagesAsync(
+        string conversationId,
+        string query,
+        int limit,
+        HubChatSearchFilters? filters,
         CancellationToken cancellationToken)
     {
         if (ChatSearchException is not null)
@@ -4868,12 +4930,14 @@ public class FakeHubApiClient : IHubApiClient
         }
 
         MessageSearchQueries.Add((conversationId, query, limit));
+        MessageSearchFilterCalls.Add((conversationId, query, limit, filters));
         return Task.FromResult(MessageSearchResult ?? new HubChatMessageSearchResult { Items = [] });
     }
 
     public Exception? ChatSearchException { get; set; }
     public HubChatMessageSearchResult? MessageSearchResult { get; set; }
     public List<(string ConversationId, string Query, int Limit)> MessageSearchQueries { get; } = [];
+    public List<(string ConversationId, string Query, int Limit, HubChatSearchFilters? Filters)> MessageSearchFilterCalls { get; } = [];
 
     public Task<HubChatThreadBootstrap> GetChatThreadBootstrapAsync(
         string conversationId,
@@ -4881,12 +4945,12 @@ public class FakeHubApiClient : IHubApiClient
         int limit,
         CancellationToken cancellationToken)
     {
+        ThreadBootstrapCalls.Add((conversationId, focusMessageId, limit));
         if (ThreadBootstrapException is not null)
         {
             return Task.FromException<HubChatThreadBootstrap>(ThreadBootstrapException);
         }
 
-        ThreadBootstrapCalls.Add((conversationId, focusMessageId, limit));
         return Task.FromResult(ThreadBootstrapResult ?? new HubChatThreadBootstrap { Items = [] });
     }
 
@@ -4923,7 +4987,7 @@ public class FakeHubApiClient : IHubApiClient
         return Task.FromResult(session);
     }
 
-    public Task<HubChatUploadChunk> UploadChatChunkAsync(
+    public async Task<HubChatUploadChunk> UploadChatChunkAsync(
         string sessionId,
         string fileId,
         int chunkIndex,
@@ -4933,11 +4997,16 @@ public class FakeHubApiClient : IHubApiClient
     {
         if (UploadChunkException is not null)
         {
-            return Task.FromException<HubChatUploadChunk>(UploadChunkException);
+            throw UploadChunkException;
+        }
+
+        if (UploadChunkGate is not null)
+        {
+            await UploadChunkGate(sessionId, fileId, chunkIndex, cancellationToken);
         }
 
         UploadedChunks.Add((sessionId, fileId, chunkIndex, offset, data.ToArray()));
-        return Task.FromResult(new HubChatUploadChunk { FileComplete = true });
+        return new HubChatUploadChunk { FileComplete = true };
     }
 
     public Task<HubChatMessage> CompleteChatUploadSessionAsync(
@@ -4987,6 +5056,9 @@ public class FakeHubApiClient : IHubApiClient
     /// <summary>Точка ожидания внутри загрузки — для теста дедупликации
     /// параллельных скачиваний (UI-026).</summary>
     public Func<Task>? DownloadGate { get; set; }
+    /// <summary>Точка ожидания внутри чанка — для теста отмены живой загрузки
+    /// (WEB-25): токен стенда пробрасывается, отмена модала прерывает ожидание.</summary>
+    public Func<string, string, int, CancellationToken, Task>? UploadChunkGate { get; set; }
     public List<(string ConversationId, string? Body, string? ReplyId, string? ClientMessageId, IReadOnlyList<HubChatUploadFileRequest> Files)>
         UploadSessionRequests { get; } = [];
     public List<(string SessionId, string FileId, int ChunkIndex, long Offset, byte[] Data)>
@@ -5002,12 +5074,12 @@ public class FakeHubApiClient : IHubApiClient
         string? replyToMessageId,
         CancellationToken cancellationToken)
     {
+        ForwardCalls.Add((conversationId, sourceMessageId, body, clientMessageId, replyToMessageId));
         if (ForwardException is not null)
         {
             return Task.FromException<HubChatMessage>(ForwardException);
         }
 
-        ForwardCalls.Add((conversationId, sourceMessageId, body, clientMessageId, replyToMessageId));
         return Task.FromResult(ForwardResult ?? new HubChatMessage
         {
             Id = "m-forward-" + ForwardCalls.Count,
@@ -5106,6 +5178,19 @@ public class FakeHubApiClient : IHubApiClient
         return Task.FromResult(new HubChatConversationAttachmentPage { Items = items });
     }
 
+    public Task<HubChatAssetsSummary> GetChatConversationAssetsSummaryAsync(
+        string conversationId,
+        CancellationToken cancellationToken)
+    {
+        AssetsSummaryCalls.Add(conversationId);
+        if (AssetsSummaryException is not null)
+        {
+            return Task.FromException<HubChatAssetsSummary>(AssetsSummaryException);
+        }
+
+        return Task.FromResult(AssetsSummary ?? new HubChatAssetsSummary());
+    }
+
     public Exception? LinkPreviewException { get; set; }
     public HubChatLinkPreview? LinkPreviewResult { get; set; }
 
@@ -5119,6 +5204,11 @@ public class FakeHubApiClient : IHubApiClient
     /// <summary>Если задана — отвечает на запрос галереи по (conversationId, kind, cursor).</summary>
     public Func<string, string, string?, HubChatConversationAttachmentPage>? ConversationAttachmentsFactory { get; set; }
     public List<(string ConversationId, string Kind, string? BeforeAttachmentId)> ConversationAttachmentCalls { get; } = [];
+
+    /// <summary>Счётчики общих материалов для бейджей вкладок панели.</summary>
+    public Exception? AssetsSummaryException { get; set; }
+    public HubChatAssetsSummary? AssetsSummary { get; set; }
+    public List<string> AssetsSummaryCalls { get; } = [];
 
     public async Task<HubChatExportResult> ExportChatConversationAsync(
         string conversationId,
@@ -5188,6 +5278,9 @@ public class FakeHubApiClient : IHubApiClient
     public Exception? ReportsException { get; set; }
     public HubChatMessageReportList ReportsResult { get; set; } = new() { Items = [] };
     public List<string> ReportsCalls { get; } = [];
+    public Exception? GroupActivityException { get; set; }
+    public HubChatGroupActivityList? GroupActivityResult { get; set; }
+    public List<string> GroupActivityCalls { get; } = [];
     public Exception? ReportResolveException { get; set; }
     public List<(string ConversationId, long ReportId, string Resolution)> ReportResolveCalls { get; } = [];
     public Exception? InviteLinkException { get; set; }
@@ -5310,12 +5403,21 @@ public class FakeHubApiClient : IHubApiClient
             return Task.FromException<HubChatJoinRequestResolution>(JoinRequestDecisionException);
         }
 
-        return Task.FromResult(JoinRequestDecisionResult ?? new HubChatJoinRequestResolution
+        // Сервер: решённая заявка покидает список pending (уже решённая — тоже:
+        // ответ несёт финальный status, а list отдаёт только open).
+        var resolved = JoinRequestDecisionResult ?? new HubChatJoinRequestResolution
         {
             Id = requestId,
             Status = decision == "approve" ? "approved" : "rejected",
             Added = decision == "approve",
-        });
+        };
+        JoinRequestsResult = JoinRequestsResult with
+        {
+            Items = (JoinRequestsResult.Items ?? [])
+                .Where(item => item.Id != requestId).ToList(),
+            OpenCount = Math.Max(0, JoinRequestsResult.OpenCount - 1),
+        };
+        return Task.FromResult(resolved);
     }
 
     public Task<HubChatMessageReportResult> ReportChatMessageAsync(
@@ -5352,6 +5454,19 @@ public class FakeHubApiClient : IHubApiClient
         return Task.FromResult(ReportsResult);
     }
 
+    public Task<HubChatGroupActivityList> GetChatGroupActivityAsync(
+        string conversationId,
+        CancellationToken cancellationToken)
+    {
+        GroupActivityCalls.Add(conversationId);
+        if (GroupActivityException is not null)
+        {
+            return Task.FromException<HubChatGroupActivityList>(GroupActivityException);
+        }
+
+        return Task.FromResult(GroupActivityResult ?? new HubChatGroupActivityList { Items = [] });
+    }
+
     public Task<HubChatMessageReportResolution> ResolveChatMessageReportAsync(
         string conversationId,
         long reportId,
@@ -5364,6 +5479,13 @@ public class FakeHubApiClient : IHubApiClient
             return Task.FromException<HubChatMessageReportResolution>(ReportResolveException);
         }
 
+        // Сервер: обработанная жалоба покидает список open.
+        ReportsResult = ReportsResult with
+        {
+            Items = (ReportsResult.Items ?? [])
+                .Where(item => item.Id != reportId).ToList(),
+            OpenCount = Math.Max(0, ReportsResult.OpenCount - 1),
+        };
         return Task.FromResult(new HubChatMessageReportResolution
         {
             Id = reportId,
@@ -5406,8 +5528,11 @@ public class FakeHubApiClient : IHubApiClient
             return Task.FromException<HubChatInvitePreview>(InviteLinkException);
         }
 
-        return Task.FromResult(new HubChatInvitePreview { Title = "Группа" });
+        return Task.FromResult(InvitePreviewResult ?? new HubChatInvitePreview { Title = "Группа" });
     }
+
+    /// <summary>Превью invite-ссылки для сценариев вступления (web previewGroupInvite).</summary>
+    public HubChatInvitePreview? InvitePreviewResult { get; set; }
 
     public Task<HubChatInviteJoinResult> JoinChatByInviteLinkAsync(
         string token,
@@ -5949,6 +6074,9 @@ public class FakeHubApiClient : IHubApiClient
     public List<string> ChatStickerImportSources { get; } = [];
     public List<(string ConversationId, string StickerId, string? ClientMessageId, string? ReplyToMessageId)> ChatStickerSendCalls { get; } = [];
 
+    /// <summary>Шов гонки отправки стикеров: тест держит ответ через TaskCompletionSource.</summary>
+    public Func<Task>? ChatStickerSendDelay { get; set; }
+
     public Task<HubChatStickerPackList> GetChatStickerPacksAsync(CancellationToken cancellationToken)
     {
         ChatStickerPacksCallCount++;
@@ -5985,17 +6113,22 @@ public class FakeHubApiClient : IHubApiClient
         return Task.FromResult(item);
     }
 
-    public Task<HubChatMessage> SendChatStickerMessageAsync(
+    public async Task<HubChatMessage> SendChatStickerMessageAsync(
         string conversationId,
         string stickerId,
         string? clientMessageId,
         string? replyToMessageId,
         CancellationToken cancellationToken)
     {
+        if (ChatStickerSendDelay is not null)
+        {
+            await ChatStickerSendDelay();
+        }
+
         ChatStickerSendCalls.Add((conversationId, stickerId, clientMessageId, replyToMessageId));
         if (ChatStickerSendException is not null)
         {
-            return Task.FromException<HubChatMessage>(ChatStickerSendException);
+            throw ChatStickerSendException;
         }
 
         var message = ChatStickerSendFactory?.Invoke(conversationId, clientMessageId, replyToMessageId)
@@ -6018,7 +6151,7 @@ public class FakeHubApiClient : IHubApiClient
                     },
                 ],
             };
-        return Task.FromResult(message);
+        return message;
     }
 
     // ---- ИИ-ассистент (/chat/ai/*) ----

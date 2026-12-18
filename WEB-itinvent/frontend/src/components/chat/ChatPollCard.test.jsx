@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import { describe, expect, it, vi } from 'vitest';
 
+import { upsertThreadMessagesInList } from '../../pages/chat/chatThreadMessageMerge';
+import { reconcileThreadMessages } from '../../pages/chat/chatThreadMessages';
 import { ChatPollCard, formatPollVotes } from './ChatStructuredCards';
 
 const theme = createTheme();
@@ -47,6 +49,23 @@ describe('formatPollVotes', () => {
 });
 
 describe('ChatPollCard (R50)', () => {
+  it('updates my first choice even when another voter replaces my vote and totals stay the same', () => {
+    const message = (choice) => ({
+      id: 'poll-1', conversation_id: 'room', kind: 'poll', renderKey: 'poll-1',
+      poll: poll({ anonymous: true, my_option_index: choice }),
+    });
+    const initial = message(null);
+    const { rerender } = renderCard({ poll: initial.poll });
+    const live = upsertThreadMessagesInList([initial], message(0), { activeConversationId: 'room' });
+    rerender(card({ poll: live[0].poll }));
+    expect(screen.getByTestId('chat-poll-mine')).toBeInTheDocument();
+
+    const reopened = reconcileThreadMessages(live, [message(null)], { conversationId: 'room' });
+    rerender(card({ poll: reopened[0].poll, onVote: vi.fn() }));
+    expect(screen.queryByTestId('chat-poll-mine')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Вариант Столовая' })).toBeEnabled();
+  });
+
   it('before voting shows plain rows without percentages and votes at once on click', async () => {
     const onVote = vi.fn().mockResolvedValue(undefined);
     renderCard({ poll: poll(), onVote });

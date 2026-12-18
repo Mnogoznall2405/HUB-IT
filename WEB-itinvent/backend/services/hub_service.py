@@ -589,6 +589,10 @@ class TaskCanvasRevisionConflict(RuntimeError):
         super().__init__("Task canvas revision conflict")
 
 
+class MessageTaskConflict(RuntimeError):
+    """An operation ID cannot be reused to create another task."""
+
+
 class TaskHasSubtasks(ValueError):
     """Raised when a task with subtasks is about to be deleted."""
 
@@ -7100,6 +7104,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         parent_task_id: Optional[str] = None,
         actor: dict[str, Any],
         initial_status: str = "new",
+        inventory_task_id: str | None = None,
+        message_request_id: str | None = None,
     ) -> dict[str, Any]:
         started_at = time.perf_counter()
         stages: dict[str, float] = {}
@@ -7141,7 +7147,10 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 raise PermissionError("Task cannot be assigned in the selected department")
 
         now_iso = _utc_now_iso()
-        task_id = str(uuid.uuid4())
+        task_id = str(uuid.UUID(inventory_task_id)) if inventory_task_id else str(uuid.uuid4())
+        if message_request_id:
+            # Worker-independent retry key; the primary key arbitrates concurrent inserts.
+            task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"hubit:message-task:{int(actor['id'])}:{message_request_id}"))
         priority_text = _normalize_text(priority, "normal").lower()
         if priority_text not in {"low", "normal", "high", "urgent"}:
             priority_text = "normal"
@@ -7182,7 +7191,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 normalized_email_deadline_remind_hours = _normalize_email_deadline_remind_hours(email_deadline_remind_hours)
             serialized_observer_user_ids = self._serialize_json_list(normalized_observer_ids)
             serialized_assignee_user_ids = self._serialize_json_list(normalized_assignee_ids)
-            conn.execute(
+            conflict_clause = "ON CONFLICT (id) DO NOTHING" if message_request_id else ""
+            inserted = conn.execute(
                 f"""
                 INSERT INTO {self._TASKS_TABLE}
                 (id, title, description, status, due_at, email_deadline_remind_hours, priority, checklist_items, project_id, object_id, protocol_date, completed_at, completed_at_source,
@@ -7192,6 +7202,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                  created_by_user_id, created_by_username, created_by_full_name, created_at, updated_at,
                  parent_task_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                {conflict_clause}
                 """,
                 (
                     task_id,
@@ -7225,6 +7236,18 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                     _normalize_text(parent_task_id) or None,
                 ),
             )
+            if message_request_id and self._rowcount(inserted) == 0:
+                existing = self._task_access_or_raise(conn, task_id=task_id, user_id=actor_id)
+                if (
+                    int(existing["created_by_user_id"]) != actor_id
+                    or existing["description"] != _normalize_text(description)
+                    or existing["title"] != title_text
+                    or int(existing["assignee_user_id"]) != assignee_id
+                    or existing["project_id"] != validated_project_id
+                    or (existing["due_at"] or None) != normalized_due_at
+                ):
+                    raise MessageTaskConflict("Задача по этому запросу уже существует с другими данными.")
+                return {**self._task_with_latest_report(conn, existing, viewer_user_id=actor_id), "_message_replay": True}
             self._log_status_change(
                 conn,
                 task_id=task_id,

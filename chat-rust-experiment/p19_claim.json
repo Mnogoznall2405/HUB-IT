@@ -1,0 +1,881 @@
+{
+  "baseline": {
+    "fixture": "rn_unsjp",
+    "sources": {
+      "A": "bcb15196df624e26299882f57c581f296a9f59eed0e8a7d48155d6e2417fc921",
+      "B": "bcb15196df624e26299882f57c581f296a9f59eed0e8a7d48155d6e2417fc921"
+    },
+    "psycopg": {
+      "batches": {
+        "25": {
+          "A": {
+            "n": 22,
+            "ms": {
+              "p50": 23.47,
+              "p95": 24.5,
+              "p99": 25.07
+            },
+            "calls": [
+              26
+            ],
+            "plans": {
+              "totals": {
+                "ms": 3.618,
+                "hits": 982,
+                "reads": 0,
+                "wal": 35294
+              },
+              "examples": [
+                {
+                  "ms": 1.537,
+                  "hits": 259,
+                  "reads": 0,
+                  "wal": 1350,
+                  "nodes": [
+                    [
+                      "Limit",
+                      null,
+                      25
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      25
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      25
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      2195
+                    ]
+                  ]
+                },
+                {
+                  "ms": 0.064,
+                  "hits": 30,
+                  "reads": 0,
+                  "wal": 841,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      1
+                    ],
+                    [
+                      "Index Scan",
+                      "chat_push_outbox_pkey",
+                      1
+                    ]
+                  ]
+                }
+              ]
+            }
+          },
+          "B": {
+            "n": 22,
+            "ms": {
+              "p50": 23.48,
+              "p95": 24.47,
+              "p99": 24.84
+            },
+            "calls": [
+              26
+            ],
+            "plans": {
+              "totals": {
+                "ms": 3.085,
+                "hits": 977,
+                "reads": 0,
+                "wal": 22906
+              },
+              "examples": [
+                {
+                  "ms": 1.53,
+                  "hits": 259,
+                  "reads": 0,
+                  "wal": 1350,
+                  "nodes": [
+                    [
+                      "Limit",
+                      null,
+                      25
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      25
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      25
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      2195
+                    ]
+                  ]
+                },
+                {
+                  "ms": 0.06,
+                  "hits": 31,
+                  "reads": 0,
+                  "wal": 841,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      1
+                    ],
+                    [
+                      "Index Scan",
+                      "chat_push_outbox_pkey",
+                      1
+                    ]
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "200": {
+          "A": {
+            "n": 22,
+            "ms": {
+              "p50": 174.63,
+              "p95": 178.75,
+              "p99": 179.2
+            },
+            "calls": [
+              201
+            ],
+            "plans": {
+              "totals": {
+                "ms": 13.839,
+                "hits": 6149,
+                "reads": 0,
+                "wal": 205080
+              },
+              "examples": [
+                {
+                  "ms": 0.927,
+                  "hits": 321,
+                  "reads": 0,
+                  "wal": 10857,
+                  "nodes": [
+                    [
+                      "Limit",
+                      null,
+                      200
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      200
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      200
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      995
+                    ]
+                  ]
+                },
+                {
+                  "ms": 0.07,
+                  "hits": 28,
+                  "reads": 0,
+                  "wal": 803,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      1
+                    ],
+                    [
+                      "Index Scan",
+                      "chat_push_outbox_pkey",
+                      1
+                    ]
+                  ]
+                }
+              ]
+            }
+          },
+          "B": {
+            "n": 22,
+            "ms": {
+              "p50": 173.78,
+              "p95": 179.89,
+              "p99": 213.55
+            },
+            "calls": [
+              201
+            ],
+            "plans": {
+              "totals": {
+                "ms": 13.439,
+                "hits": 6460,
+                "reads": 0,
+                "wal": 183894
+              },
+              "examples": [
+                {
+                  "ms": 0.891,
+                  "hits": 321,
+                  "reads": 0,
+                  "wal": 10857,
+                  "nodes": [
+                    [
+                      "Limit",
+                      null,
+                      200
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      200
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      200
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      995
+                    ]
+                  ]
+                },
+                {
+                  "ms": 0.157,
+                  "hits": 32,
+                  "reads": 0,
+                  "wal": 912,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      1
+                    ],
+                    [
+                      "Index Scan",
+                      "chat_push_outbox_pkey",
+                      1
+                    ]
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "concurrent": 50,
+      "held_reclaimed": true,
+      "stale_owner_rejected": true
+    },
+    "stopped": true
+  },
+  "psycopg": {
+    "fixture": "y_frrfsy",
+    "sources": {
+      "A": "bcb15196df624e26299882f57c581f296a9f59eed0e8a7d48155d6e2417fc921",
+      "B": "4d9b7c7a29274f005b9ef3bd853dcdfffafcd3ea5dcc67949781527cd11f271a"
+    },
+    "psycopg": {
+      "batches": {
+        "25": {
+          "A": {
+            "n": 22,
+            "ms": {
+              "p50": 23.92,
+              "p95": 25.35,
+              "p99": 26.35
+            },
+            "calls": [
+              26
+            ],
+            "plans": {
+              "totals": {
+                "ms": 3.661,
+                "hits": 982,
+                "reads": 0,
+                "wal": 35294
+              },
+              "examples": [
+                {
+                  "ms": 1.565,
+                  "hits": 259,
+                  "reads": 0,
+                  "wal": 1350,
+                  "nodes": [
+                    [
+                      "Limit",
+                      null,
+                      25
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      25
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      25
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      2195
+                    ]
+                  ]
+                },
+                {
+                  "ms": 0.071,
+                  "hits": 30,
+                  "reads": 0,
+                  "wal": 841,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      1
+                    ],
+                    [
+                      "Index Scan",
+                      "chat_push_outbox_pkey",
+                      1
+                    ]
+                  ]
+                }
+              ]
+            }
+          },
+          "B": {
+            "n": 22,
+            "ms": {
+              "p50": 4.32,
+              "p95": 4.6,
+              "p99": 5.55
+            },
+            "calls": [
+              1
+            ],
+            "plans": {
+              "totals": {
+                "ms": 1.973,
+                "hits": 945,
+                "reads": 0,
+                "wal": 22906
+              },
+              "examples": [
+                {
+                  "ms": 1.973,
+                  "hits": 945,
+                  "reads": 0,
+                  "wal": 22906,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      25
+                    ],
+                    [
+                      "Limit",
+                      null,
+                      25
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      25
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      25
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      2195
+                    ],
+                    [
+                      "Nested Loop",
+                      null,
+                      25
+                    ],
+                    [
+                      "CTE Scan",
+                      null,
+                      25
+                    ],
+                    [
+                      "Index Scan",
+                      "chat_push_outbox_pkey",
+                      1
+                    ]
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "200": {
+          "A": {
+            "n": 22,
+            "ms": {
+              "p50": 178.44,
+              "p95": 188.12,
+              "p99": 190.5
+            },
+            "calls": [
+              201
+            ],
+            "plans": {
+              "totals": {
+                "ms": 14.792,
+                "hits": 6149,
+                "reads": 0,
+                "wal": 205080
+              },
+              "examples": [
+                {
+                  "ms": 0.903,
+                  "hits": 321,
+                  "reads": 0,
+                  "wal": 10857,
+                  "nodes": [
+                    [
+                      "Limit",
+                      null,
+                      200
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      200
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      200
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      995
+                    ]
+                  ]
+                },
+                {
+                  "ms": 0.082,
+                  "hits": 28,
+                  "reads": 0,
+                  "wal": 803,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      1
+                    ],
+                    [
+                      "Index Scan",
+                      "chat_push_outbox_pkey",
+                      1
+                    ]
+                  ]
+                }
+              ]
+            }
+          },
+          "B": {
+            "n": 22,
+            "ms": {
+              "p50": 15.89,
+              "p95": 33.52,
+              "p99": 59.96
+            },
+            "calls": [
+              1
+            ],
+            "plans": {
+              "totals": {
+                "ms": 11.485,
+                "hits": 5644,
+                "reads": 0,
+                "wal": 183894
+              },
+              "examples": [
+                {
+                  "ms": 11.485,
+                  "hits": 5644,
+                  "reads": 0,
+                  "wal": 183894,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      200
+                    ],
+                    [
+                      "Limit",
+                      null,
+                      200
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      200
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      200
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      995
+                    ],
+                    [
+                      "Hash Join",
+                      null,
+                      200
+                    ],
+                    [
+                      "CTE Scan",
+                      null,
+                      200
+                    ],
+                    [
+                      "Hash",
+                      null,
+                      14460
+                    ],
+                    [
+                      "Seq Scan",
+                      null,
+                      14460
+                    ]
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "concurrent": 50,
+      "held_reclaimed": true,
+      "stale_owner_rejected": true
+    },
+    "stopped": true
+  },
+  "psycopg2": {
+    "fixture": "nhzir4mx",
+    "sources": {
+      "A": "bcb15196df624e26299882f57c581f296a9f59eed0e8a7d48155d6e2417fc921",
+      "B": "4d9b7c7a29274f005b9ef3bd853dcdfffafcd3ea5dcc67949781527cd11f271a"
+    },
+    "psycopg2": {
+      "batches": {
+        "25": {
+          "A": {
+            "n": 22,
+            "ms": {
+              "p50": 26.11,
+              "p95": 27.2,
+              "p99": 27.79
+            },
+            "calls": [
+              26
+            ],
+            "plans": {
+              "totals": {
+                "ms": 3.82,
+                "hits": 982,
+                "reads": 0,
+                "wal": 35294
+              },
+              "examples": [
+                {
+                  "ms": 1.613,
+                  "hits": 259,
+                  "reads": 0,
+                  "wal": 1350,
+                  "nodes": [
+                    [
+                      "Limit",
+                      null,
+                      25
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      25
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      25
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      2195
+                    ]
+                  ]
+                },
+                {
+                  "ms": 0.099,
+                  "hits": 30,
+                  "reads": 0,
+                  "wal": 841,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      1
+                    ],
+                    [
+                      "Index Scan",
+                      "chat_push_outbox_pkey",
+                      1
+                    ]
+                  ]
+                }
+              ]
+            }
+          },
+          "B": {
+            "n": 22,
+            "ms": {
+              "p50": 4.45,
+              "p95": 4.7,
+              "p99": 4.94
+            },
+            "calls": [
+              1
+            ],
+            "plans": {
+              "totals": {
+                "ms": 1.886,
+                "hits": 945,
+                "reads": 0,
+                "wal": 22906
+              },
+              "examples": [
+                {
+                  "ms": 1.886,
+                  "hits": 945,
+                  "reads": 0,
+                  "wal": 22906,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      25
+                    ],
+                    [
+                      "Limit",
+                      null,
+                      25
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      25
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      25
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      2195
+                    ],
+                    [
+                      "Nested Loop",
+                      null,
+                      25
+                    ],
+                    [
+                      "CTE Scan",
+                      null,
+                      25
+                    ],
+                    [
+                      "Index Scan",
+                      "chat_push_outbox_pkey",
+                      1
+                    ]
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "200": {
+          "A": {
+            "n": 22,
+            "ms": {
+              "p50": 192.48,
+              "p95": 198.34,
+              "p99": 232.48
+            },
+            "calls": [
+              201
+            ],
+            "plans": {
+              "totals": {
+                "ms": 14.976,
+                "hits": 6149,
+                "reads": 0,
+                "wal": 205080
+              },
+              "examples": [
+                {
+                  "ms": 0.957,
+                  "hits": 321,
+                  "reads": 0,
+                  "wal": 10857,
+                  "nodes": [
+                    [
+                      "Limit",
+                      null,
+                      200
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      200
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      200
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      995
+                    ]
+                  ]
+                },
+                {
+                  "ms": 0.079,
+                  "hits": 28,
+                  "reads": 0,
+                  "wal": 803,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      1
+                    ],
+                    [
+                      "Index Scan",
+                      "chat_push_outbox_pkey",
+                      1
+                    ]
+                  ]
+                }
+              ]
+            }
+          },
+          "B": {
+            "n": 22,
+            "ms": {
+              "p50": 16.28,
+              "p95": 20.63,
+              "p99": 65.64
+            },
+            "calls": [
+              1
+            ],
+            "plans": {
+              "totals": {
+                "ms": 11.03,
+                "hits": 5644,
+                "reads": 0,
+                "wal": 183894
+              },
+              "examples": [
+                {
+                  "ms": 11.03,
+                  "hits": 5644,
+                  "reads": 0,
+                  "wal": 183894,
+                  "nodes": [
+                    [
+                      "ModifyTable",
+                      null,
+                      200
+                    ],
+                    [
+                      "Limit",
+                      null,
+                      200
+                    ],
+                    [
+                      "LockRows",
+                      null,
+                      200
+                    ],
+                    [
+                      "Incremental Sort",
+                      null,
+                      200
+                    ],
+                    [
+                      "Index Scan",
+                      "ix_chat_push_outbox_status_next_attempt_at",
+                      995
+                    ],
+                    [
+                      "Hash Join",
+                      null,
+                      200
+                    ],
+                    [
+                      "CTE Scan",
+                      null,
+                      200
+                    ],
+                    [
+                      "Hash",
+                      null,
+                      14460
+                    ],
+                    [
+                      "Seq Scan",
+                      null,
+                      14460
+                    ]
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "concurrent": 50,
+      "held_reclaimed": true,
+      "stale_owner_rejected": true
+    },
+    "stopped": true
+  }
+}

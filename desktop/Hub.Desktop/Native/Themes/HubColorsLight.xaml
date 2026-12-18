@@ -104,19 +104,28 @@
     <SolidColorBrush x:Key="HubChatOutTextBrush" Color="#1D2126" />
     <SolidColorBrush x:Key="HubChatOutTextMutedBrush" Color="#4C6E8C" />
     <SolidColorBrush x:Key="HubChatSecondaryBrush" Color="#707579" />
+    <!-- Приглушённые мета-строки результатов поиска — совпадает с вторичным
+         (web light secondaryText #707579, на белой панели ~4,8:1). -->
+    <SolidColorBrush x:Key="HubChatSearchMutedBrush" Color="#707579" />
     <SolidColorBrush x:Key="HubChatHoverBrush" Color="#F4F4F5" />
     <!-- Hover строки сообщения — едва заметный чёрный тинт ~5% (tdesktop historyMsgHover). -->
     <SolidColorBrush x:Key="HubChatRowHoverBrush" Color="#0D000000" />
     <!-- Вспышка строки после перехода к якорю (reply/pinned/search):
          акцент ~20%, как msgSelectOverlay в tdesktop. -->
     <SolidColorBrush x:Key="HubChatRowFlashBrush" Color="#333390EC" />
-    <SolidColorBrush x:Key="HubChatRowSelectedBrush" Color="#3390EC" />
-    <SolidColorBrush x:Key="HubChatRowSelectedTextBrush" Color="#DCE9F7" />
+    <!-- Выбор строки — web rowActive #2570C4 (не общий акцент): белый title
+         ~5.0:1, meta rgba(255,255,255,0.92)≈#F2F6FA ~4.6:1 (UI-001). -->
+    <SolidColorBrush x:Key="HubChatRowSelectedBrush" Color="#2570C4" />
+    <SolidColorBrush x:Key="HubChatRowSelectedTextBrush" Color="#F2F6FA" />
     <SolidColorBrush x:Key="HubChatAccentBrush" Color="#3390EC" />
     <SolidColorBrush x:Key="HubChatAccentHoverBrush" Color="#42A2EE" />
     <SolidColorBrush x:Key="HubChatAccentPressedBrush" Color="#2B84D6" />
     <SolidColorBrush x:Key="HubChatOnAccentBrush" Color="#FFFFFF" />
     <SolidColorBrush x:Key="HubChatMutedBadgeBrush" Color="#C4C9CC" />
+    <!-- «Заметки»: янтарный круг аватара + иконка закладки
+         (web NotesConversationAvatar: warning 14% / warning.dark). -->
+    <SolidColorBrush x:Key="HubChatNotesAvatarBrush" Color="#24ED6C02" />
+    <SolidColorBrush x:Key="HubChatNotesIconBrush" Color="#E65100" />
     <SolidColorBrush x:Key="HubChatLinkBrush" Color="#2481CC" />
     <!-- Ссылка в исходящем пузыре #C3E2F6 — более тёмный синий (tdesktop own-link),
          обычный #2481CC на нём теряется. -->

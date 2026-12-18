@@ -1,0 +1,1711 @@
+{
+ "args": {
+  "suite": "survey",
+  "variant": "fast",
+  "profile": "python",
+  "repeat": 1,
+  "pool": 8
+ },
+ "python_files_sha": "05ed85689e417d52a3410a5791595f208039e7cef9d0549807c21be7d6b9be26",
+ "patch_sha": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+ "rust_sha": "620b5f0f53239f32911f559e90e2e74008f9f5beeaef05bb54321ca90f2945e9",
+ "cases": {
+  "0": {
+   "ok": true,
+   "routes": [
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/admin/groups/{conversation_id}/members/{target_user_id}",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/ai/conversations/{conversation_id}",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/ai/memory",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/ai/memory/{memory_id}",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/conversations/{conversation_id}",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/conversations/{conversation_id}/avatar",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/conversations/{conversation_id}/invite-link",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/conversations/{conversation_id}/members/{user_id}",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/conversations/{conversation_id}/members/{user_id}/restriction",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/{message_id}",
+     "group": "messages",
+     "rust_registered": true,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/conversations/{conversation_id}/pinned-messages/{message_id}",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/folders/{folder_id}",
+     "group": "folders",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/folders/{folder_id}/conversations/{conversation_id}",
+     "group": "folders",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/push-subscription",
+     "group": "push",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/scheduled/{scheduled_id}",
+     "group": "scheduled",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/sticker-packs/{pack_id}",
+     "group": "stickers",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "DELETE",
+     "path": "/api/v1/chat/upload-sessions/{session_id}",
+     "group": "uploads",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/admin/groups/ownerless",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_a_success_latency",
+     "statuses": {
+      "403": 10
+     },
+     "response_shapes": [],
+     "ms": [],
+     "percentiles": {}
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/admin/groups/{conversation_id}",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_a_success_latency",
+     "statuses": {
+      "403": 10
+     },
+     "response_shapes": [],
+     "ms": [],
+     "percentiles": {}
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/admin/groups/{conversation_id}/audit",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_a_success_latency",
+     "statuses": {
+      "403": 10
+     },
+     "response_shapes": [],
+     "ms": [],
+     "percentiles": {}
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/ai/assistant/capabilities",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "assistant,capabilities,group_permissions,source"
+     ],
+     "ms": [
+      82.293,
+      81.489,
+      93.42,
+      84.016,
+      81.52,
+      81.324,
+      80.935,
+      80.977,
+      83.225,
+      83.379
+     ],
+     "percentiles": {
+      "p50": 81.52,
+      "p95": 93.42,
+      "p99": 93.42
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/ai/bots",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "configured,items"
+     ],
+     "ms": [
+      2.26,
+      2.088,
+      2.061,
+      2.286,
+      2.066,
+      2.115,
+      2.039,
+      1.964,
+      1.976,
+      1.955
+     ],
+     "percentiles": {
+      "p50": 2.06,
+      "p95": 2.29,
+      "p99": 2.29
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/ai/conversations/{conversation_id}/access",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_a_success_latency",
+     "statuses": {
+      "404": 10
+     },
+     "response_shapes": [],
+     "ms": [],
+     "percentiles": {}
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/ai/memory",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "enabled,items,limits"
+     ],
+     "ms": [
+      3.356,
+      3.475,
+      3.335,
+      3.729,
+      3.522,
+      3.421,
+      3.463,
+      3.503,
+      3.758,
+      3.49
+     ],
+     "percentiles": {
+      "p50": 3.48,
+      "p95": 3.76,
+      "p99": 3.76
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/ai/sandbox/conversations/{conversation_id}",
+     "group": "ai_sandbox",
+     "rust_registered": false,
+     "state": "external_or_sandbox_not_invoked"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/calls/config",
+     "group": "calls",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "enabled"
+     ],
+     "ms": [
+      1.983,
+      1.927,
+      1.908,
+      1.836,
+      1.858,
+      1.779,
+      1.752,
+      1.761,
+      1.805,
+      1.874
+     ],
+     "percentiles": {
+      "p50": 1.84,
+      "p95": 1.98,
+      "p99": 1.98
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/config",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "group_max_members,scheduled_messages_enabled,support_user_id"
+     ],
+     "ms": [
+      1.962,
+      1.921,
+      1.899,
+      1.885,
+      1.885,
+      1.893,
+      1.874,
+      1.886,
+      1.868,
+      2.054
+     ],
+     "percentiles": {
+      "p50": 1.89,
+      "p95": 2.05,
+      "p99": 2.05
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations",
+     "group": "conversations",
+     "rust_registered": true,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "has_more,items,next_cursor"
+     ],
+     "ms": [
+      3.561,
+      3.039,
+      2.888,
+      2.898,
+      2.944,
+      2.887,
+      2.856,
+      2.884,
+      2.699,
+      3.352
+     ],
+     "percentiles": {
+      "p50": 2.89,
+      "p95": 3.56,
+      "p99": 3.56
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "avatar_url,created_at,description,direct_peer,id,is_archived,is_muted,is_pinned,is_support,kind,last_message_at,last_message_delivery_status,last_message_is_own,last_message_preview,last_message_seq,member_count,member_preview,members,members_send_files,muted_until,online_member_count,pinned_at,pinned_message_id,posting_policy,slow_mode_seconds,task_assignee_full_name,task_completed_at,task_due_at,task_id,task_status,task_title,title,unread_count,unread_mention_count,updated_at,viewer_last_read_seq,viewer_member_role,viewer_restricted,viewer_restricted_until"
+     ],
+     "ms": [
+      2.706,
+      2.307,
+      2.257,
+      2.263,
+      2.266,
+      2.23,
+      2.34,
+      2.208,
+      2.253,
+      2.189
+     ],
+     "percentiles": {
+      "p50": 2.26,
+      "p95": 2.71,
+      "p99": 2.71
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/activity",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "items"
+     ],
+     "ms": [
+      6.436,
+      5.478,
+      5.318,
+      5.348,
+      5.403,
+      5.723,
+      5.612,
+      5.862,
+      5.806,
+      5.512
+     ],
+     "percentiles": {
+      "p50": 5.51,
+      "p95": 6.44,
+      "p99": 6.44
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/ai-status",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_a_success_latency",
+     "statuses": {
+      "404": 10
+     },
+     "response_shapes": [],
+     "ms": [],
+     "percentiles": {}
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/assets-summary",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "audio_count,files_count,photos_count,recent_audio,recent_files,recent_photos,recent_videos,shared_tasks_count,videos_count"
+     ],
+     "ms": [
+      14.815,
+      15.297,
+      13.506,
+      13.178,
+      12.398,
+      12.485,
+      11.683,
+      11.787,
+      12.263,
+      11.907
+     ],
+     "percentiles": {
+      "p50": 12.4,
+      "p95": 15.3,
+      "p99": 15.3
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/attachments",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "has_more,items,next_before_attachment_id"
+     ],
+     "ms": [
+      4.845,
+      4.789,
+      4.789,
+      4.807,
+      4.868,
+      4.8,
+      5.016,
+      4.838,
+      4.718,
+      4.77
+     ],
+     "percentiles": {
+      "p50": 4.8,
+      "p95": 5.02,
+      "p99": 5.02
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/calls/active",
+     "group": "calls",
+     "rust_registered": false,
+     "state": "not_a_success_latency",
+     "statuses": {
+      "503": 10
+     },
+     "response_shapes": [],
+     "ms": [],
+     "percentiles": {}
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/export",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "text/plain"
+     ],
+     "ms": [
+      9.47,
+      9.559,
+      9.21,
+      8.635,
+      9.213,
+      9.267,
+      9.973,
+      10.603,
+      10.524,
+      10.028
+     ],
+     "percentiles": {
+      "p50": 9.47,
+      "p95": 10.6,
+      "p99": 10.6
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/join-requests",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "approval_required,items,open_count"
+     ],
+     "ms": [
+      8.212,
+      7.198,
+      7.127,
+      6.923,
+      7.254,
+      7.217,
+      7.141,
+      7.002,
+      7.239,
+      7.454
+     ],
+     "percentiles": {
+      "p50": 7.2,
+      "p95": 8.21,
+      "p99": 8.21
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages",
+     "group": "messages",
+     "rust_registered": true,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "cursor_invalid,has_more,has_newer,has_older,items,newer_cursor_message_id,older_cursor_message_id,viewer_last_read_at,viewer_last_read_message_id"
+     ],
+     "ms": [
+      2.593,
+      2.536,
+      2.855,
+      2.628,
+      2.409,
+      2.542,
+      2.877,
+      2.666,
+      2.586,
+      2.525
+     ],
+     "percentiles": {
+      "p50": 2.59,
+      "p95": 2.88,
+      "p99": 2.88
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/hydrate",
+     "group": "messages",
+     "rust_registered": true,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "items"
+     ],
+     "ms": [
+      8.999,
+      8.904,
+      8.778,
+      9.154,
+      9.224,
+      8.679,
+      8.534,
+      8.987,
+      9.072,
+      9.091
+     ],
+     "percentiles": {
+      "p50": 8.99,
+      "p95": 9.22,
+      "p99": 9.22
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/search",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "has_more,items"
+     ],
+     "ms": [
+      9.693,
+      9.695,
+      10.244,
+      10.394,
+      10.046,
+      10.385,
+      9.778,
+      9.894,
+      9.397,
+      9.6
+     ],
+     "percentiles": {
+      "p50": 9.78,
+      "p95": 10.39,
+      "p99": 10.39
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/pinned-messages",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "items"
+     ],
+     "ms": [
+      5.307,
+      4.71,
+      4.979,
+      4.636,
+      4.583,
+      4.703,
+      4.96,
+      4.699,
+      4.667,
+      4.74
+     ],
+     "percentiles": {
+      "p50": 4.7,
+      "p95": 5.31,
+      "p99": 5.31
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/reports",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "items,open_count"
+     ],
+     "ms": [
+      7.905,
+      6.892,
+      6.719,
+      7.12,
+      6.807,
+      6.879,
+      6.668,
+      6.906,
+      6.662,
+      6.59
+     ],
+     "percentiles": {
+      "p50": 6.81,
+      "p95": 7.91,
+      "p99": 7.91
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/scheduled",
+     "group": "scheduled",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "items"
+     ],
+     "ms": [
+      4.066,
+      4.181,
+      3.758,
+      3.909,
+      3.48,
+      3.75,
+      3.658,
+      3.703,
+      3.881,
+      3.808
+     ],
+     "percentiles": {
+      "p50": 3.76,
+      "p95": 4.18,
+      "p99": 4.18
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/shareable-tasks",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "items"
+     ],
+     "ms": [
+      4.856,
+      4.717,
+      4.977,
+      4.9,
+      4.866,
+      4.732,
+      4.814,
+      4.81,
+      4.924,
+      4.836
+     ],
+     "percentiles": {
+      "p50": 4.84,
+      "p95": 4.98,
+      "p99": 4.98
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/conversations/{conversation_id}/thread-bootstrap",
+     "group": "messages",
+     "rust_registered": true,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "cursor_invalid,has_more,has_newer,has_older,initial_anchor_message_id,initial_anchor_mode,items,newer_cursor_message_id,older_cursor_message_id,pinned_message,pinned_message_id,pinned_messages,viewer_last_read_at,viewer_last_read_message_id"
+     ],
+     "ms": [
+      19.08,
+      6.469,
+      6.719,
+      5.712,
+      5.401,
+      5.399,
+      5.513,
+      5.658,
+      5.68,
+      5.52
+     ],
+     "percentiles": {
+      "p50": 5.66,
+      "p95": 19.08,
+      "p99": 19.08
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/folders",
+     "group": "folders",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "conversation_ids_by_folder,folder_unread_counts,items"
+     ],
+     "ms": [
+      7.576,
+      5.838,
+      6.019,
+      6.003,
+      5.942,
+      5.748,
+      5.593,
+      5.391,
+      5.358,
+      5.389
+     ],
+     "percentiles": {
+      "p50": 5.75,
+      "p95": 7.58,
+      "p99": 7.58
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/folders/{folder_id}",
+     "group": "folders",
+     "rust_registered": true,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "conversation_count,conversation_ids,created_at,id,name,sort_order,unread_count,updated_at"
+     ],
+     "ms": [
+      4.618,
+      4.533,
+      4.54,
+      4.566,
+      4.77,
+      4.645,
+      5.088,
+      4.885,
+      4.648,
+      4.627
+     ],
+     "percentiles": {
+      "p50": 4.63,
+      "p95": 5.09,
+      "p99": 5.09
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/group-avatars/{filename}",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "needs_separate_asset_or_invite_fixture"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/health",
+     "group": "health",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "ai_kb_index_age_sec,ai_last_run_duration_ms,ai_worker_concurrency,available,configured,database_url_masked,enabled,event_dispatcher_active,event_outbox_avg_job_ms,event_outbox_backlog,event_outbox_failed,event_outbox_oldest_queued_age_sec,event_outbox_processing,local_connection_count,outbound_queue_depth,postgres_connections,presence_watch_count,publish_background_total,publish_batch_size_latest,publish_batch_size_max,publish_batch_size_p95,publish_batches_total,publish_critical_total,publish_critical_waiters,publish_events_total,publish_queue_capacity,publish_queue_depth,publish_queue_wait_ms_background_latest,publish_queue_wait_ms_background_max,publish_queue_wait_ms_background_p95,publish_queue_wait_ms_critical_latest,publish_queue_wait_ms_critical_max,publish_queue_wait_ms_critical_p95,publish_volatile_dropped,publish_volatile_total,pubsub_subscribed,push_outbox_backlog,push_outbox_failed,push_outbox_oldest_queued_age_sec,push_outbox_processing,push_outbox_ready,read_cache_metrics,realtime_available,realtime_configured,realtime_mode,realtime_node_id,realtime_subscriber_ready,realtime_transport,redis_available,redis_configured,relay_caught_up,relay_current_batch_size,relay_cursor,relay_db_dispatch_lag_ms_latest,relay_db_dispatch_lag_ms_max,relay_db_dispatch_lag_ms_p95,relay_last_batch_size,route_metrics,slow_consumer_disconnects,write_path,ws_rate_limited_connections,ws_rate_limited_count"
+     ],
+     "ms": [
+      2.288,
+      2.189,
+      2.313,
+      2.275,
+      2.23,
+      2.365,
+      2.12,
+      2.127,
+      2.395,
+      2.319
+     ],
+     "percentiles": {
+      "p50": 2.27,
+      "p95": 2.4,
+      "p99": 2.4
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/invite-links/{token}",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "needs_separate_asset_or_invite_fixture"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/link-preview",
+     "group": "link_preview",
+     "rust_registered": false,
+     "state": "external_or_sandbox_not_invoked"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/messages/search",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "has_more,items"
+     ],
+     "ms": [
+      5.754,
+      5.393,
+      5.383,
+      5.649,
+      6.061,
+      5.599,
+      5.653,
+      5.706,
+      6.136,
+      5.976
+     ],
+     "percentiles": {
+      "p50": 5.65,
+      "p95": 6.14,
+      "p99": 6.14
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/messages/{message_id}/attachments/{attachment_id}/file",
+     "group": "attachments",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "text/plain"
+     ],
+     "ms": [
+      7.093,
+      7.343,
+      8.156,
+      6.794,
+      6.593,
+      7.16,
+      6.658,
+      6.357,
+      6.319,
+      6.633
+     ],
+     "percentiles": {
+      "p50": 6.66,
+      "p95": 8.16,
+      "p99": 8.16
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/messages/{message_id}/attachments/{attachment_id}/preview",
+     "group": "attachments",
+     "rust_registered": false,
+     "state": "not_a_success_latency",
+     "statuses": {
+      "400": 10
+     },
+     "response_shapes": [],
+     "ms": [],
+     "percentiles": {}
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/messages/{message_id}/attachments/{attachment_id}/preview/pdf",
+     "group": "attachments",
+     "rust_registered": false,
+     "state": "not_a_success_latency",
+     "statuses": {
+      "400": 10
+     },
+     "response_shapes": [],
+     "ms": [],
+     "percentiles": {}
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/messages/{message_id}/reads",
+     "group": "attachments",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "items"
+     ],
+     "ms": [
+      7.403,
+      7.563,
+      7.424,
+      7.56,
+      7.283,
+      7.829,
+      7.311,
+      7.236,
+      6.979,
+      7.513
+     ],
+     "percentiles": {
+      "p50": 7.4,
+      "p95": 7.83,
+      "p99": 7.83
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/push-config",
+     "group": "push",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "badge_url,enabled,icon_url,requires_installed_pwa,vapid_public_key"
+     ],
+     "ms": [
+      1.912,
+      2.066,
+      2.027,
+      2.001,
+      1.936,
+      2.04,
+      1.987,
+      2.045,
+      2.057,
+      2.179
+     ],
+     "percentiles": {
+      "p50": 2.03,
+      "p95": 2.18,
+      "p99": 2.18
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/sticker-packs",
+     "group": "stickers",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "items"
+     ],
+     "ms": [
+      5.006,
+      4.896,
+      5.009,
+      5.249,
+      4.897,
+      4.774,
+      4.766,
+      4.788,
+      4.872,
+      4.643
+     ],
+     "percentiles": {
+      "p50": 4.87,
+      "p95": 5.25,
+      "p99": 5.25
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/sticker-packs/preview/{short_name}",
+     "group": "stickers",
+     "rust_registered": false,
+     "state": "needs_separate_asset_or_invite_fixture"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/sticker-packs/preview/{short_name}/stickers/{sticker_id}/file",
+     "group": "stickers",
+     "rust_registered": false,
+     "state": "needs_separate_asset_or_invite_fixture"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/sticker-packs/preview/{short_name}/stickers/{sticker_id}/preview",
+     "group": "stickers",
+     "rust_registered": false,
+     "state": "needs_separate_asset_or_invite_fixture"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/stickers/{sticker_id}/file",
+     "group": "stickers",
+     "rust_registered": false,
+     "state": "needs_separate_asset_or_invite_fixture"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/stickers/{sticker_id}/preview",
+     "group": "stickers",
+     "rust_registered": false,
+     "state": "needs_separate_asset_or_invite_fixture"
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/unread-summary",
+     "group": "conversations",
+     "rust_registered": true,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "conversations_unread,mentions_unread_total,messages_unread_total"
+     ],
+     "ms": [
+      2.156,
+      2.195,
+      2.229,
+      2.1,
+      2.028,
+      2.117,
+      2.015,
+      2.101,
+      2.39,
+      1.943
+     ],
+     "percentiles": {
+      "p50": 2.1,
+      "p95": 2.39,
+      "p99": 2.39
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/upload-sessions/{session_id}",
+     "group": "uploads",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "chunk_size_bytes,expires_at,files,message_id,session_id,status"
+     ],
+     "ms": [
+      6.135,
+      5.94,
+      6.14,
+      5.613,
+      5.441,
+      5.584,
+      5.371,
+      5.162,
+      5.098,
+      5.075
+     ],
+     "percentiles": {
+      "p50": 5.44,
+      "p95": 6.14,
+      "p99": 6.14
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/users",
+     "group": "users",
+     "rust_registered": false,
+     "state": "returned_2xx_not_a_behavioral_gate",
+     "statuses": {
+      "200": 10
+     },
+     "response_shapes": [
+      "items"
+     ],
+     "ms": [
+      4.799,
+      4.735,
+      4.871,
+      4.69,
+      4.878,
+      4.607,
+      4.73,
+      4.783,
+      4.969,
+      4.686
+     ],
+     "percentiles": {
+      "p50": 4.74,
+      "p95": 4.97,
+      "p99": 4.97
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/api/v1/chat/users/resolve",
+     "group": "users",
+     "rust_registered": false,
+     "state": "not_a_success_latency",
+     "statuses": {
+      "400": 10
+     },
+     "response_shapes": [],
+     "ms": [],
+     "percentiles": {}
+    },
+    {
+     "method": "PATCH",
+     "path": "/api/v1/chat/ai/conversations/{conversation_id}",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PATCH",
+     "path": "/api/v1/chat/ai/memory/settings",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PATCH",
+     "path": "/api/v1/chat/ai/memory/{memory_id}",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PATCH",
+     "path": "/api/v1/chat/conversations/{conversation_id}/members/{user_id}/role",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PATCH",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/{message_id}",
+     "group": "messages",
+     "rust_registered": true,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PATCH",
+     "path": "/api/v1/chat/conversations/{conversation_id}/profile",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PATCH",
+     "path": "/api/v1/chat/conversations/{conversation_id}/settings",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PATCH",
+     "path": "/api/v1/chat/folders/{folder_id}",
+     "group": "folders",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PATCH",
+     "path": "/api/v1/chat/scheduled/{scheduled_id}",
+     "group": "scheduled",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/admin/groups/auto-owner",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/admin/groups/{conversation_id}/owner",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ai/actions/{action_id}/cancel",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ai/actions/{action_id}/confirm",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ai/bots/{bot_id}/conversations",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ai/bots/{bot_id}/open",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ai/conversations",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ai/conversations/{conversation_id}/reset-context",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ai/conversations/{conversation_id}/retry",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ai/conversations/{conversation_id}/stop",
+     "group": "ai",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ai/sandbox/conversations/{conversation_id}/archive/attach",
+     "group": "ai_sandbox",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ai/sandbox/files/{file_id}/attach",
+     "group": "ai_sandbox",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ai/sandbox/permissions/{permission_id}/respond",
+     "group": "ai_sandbox",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/calls/{call_id}/decline",
+     "group": "calls",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/calls/{call_id}/join",
+     "group": "calls",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/calls/{call_id}/leave",
+     "group": "calls",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/direct",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/group",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/notes",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/support",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/avatar",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/calls",
+     "group": "calls",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/invite-link",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/leave",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/members",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages",
+     "group": "messages",
+     "rust_registered": true,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/files",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/forward",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/sticker",
+     "group": "stickers",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/task-share",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/{message_id}/poll-close",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/{message_id}/poll-vote",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/{message_id}/reactions",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/messages/{message_id}/report",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/ownership",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/read",
+     "group": "messages",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/scheduled",
+     "group": "scheduled",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/conversations/{conversation_id}/upload-sessions",
+     "group": "uploads",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/folders",
+     "group": "folders",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/folders/{folder_id}/conversations/{conversation_id}",
+     "group": "folders",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/invite-links/{token}/join",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/messages/{message_id}/attachments/{attachment_id}/save-to-my-files",
+     "group": "attachments",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/sticker-packs/import",
+     "group": "stickers",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/upload-sessions/{session_id}/complete",
+     "group": "uploads",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "POST",
+     "path": "/api/v1/chat/ws-ticket",
+     "group": "ws",
+     "rust_registered": true,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PUT",
+     "path": "/api/v1/chat/conversations/{conversation_id}/join-approval",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PUT",
+     "path": "/api/v1/chat/conversations/{conversation_id}/join-requests/{request_id}",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PUT",
+     "path": "/api/v1/chat/conversations/{conversation_id}/members/{user_id}/restriction",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PUT",
+     "path": "/api/v1/chat/conversations/{conversation_id}/pinned-message",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PUT",
+     "path": "/api/v1/chat/conversations/{conversation_id}/pinned-messages/{message_id}",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PUT",
+     "path": "/api/v1/chat/conversations/{conversation_id}/reports/{report_id}",
+     "group": "conversations",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PUT",
+     "path": "/api/v1/chat/folders/{folder_id}/conversations",
+     "group": "folders",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PUT",
+     "path": "/api/v1/chat/push-subscription",
+     "group": "push",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "PUT",
+     "path": "/api/v1/chat/upload-sessions/{session_id}/files/{file_id}/chunks/{chunk_index}",
+     "group": "uploads",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "WEBSOCKET",
+     "path": "/api/v1/chat/hub-realtime/ws",
+     "group": "hub_realtime_ws",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "WEBSOCKET",
+     "path": "/api/v1/chat/task-canvas/ws",
+     "group": "task_canvas_ws",
+     "rust_registered": false,
+     "state": "not_timed_by_read_survey"
+    },
+    {
+     "method": "WEBSOCKET",
+     "path": "/api/v1/chat/ws",
+     "group": "ws",
+     "rust_registered": true,
+     "state": "not_timed_by_read_survey"
+    }
+   ]
+  }
+ },
+ "cluster_stopped": true
+}

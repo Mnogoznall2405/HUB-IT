@@ -29,6 +29,10 @@ vi.mock('../../contexts/AuthContext', () => ({
 }));
 
 vi.mock('../../lib/chatSocket', () => ({
+  CHAT_SOCKET_CONVERSATION_REMOVED_EVENT: 'chat-ws-conversation-removed',
+  CHAT_SOCKET_MESSAGE_CREATED_EVENT: 'chat-ws-message-created',
+  CHAT_SOCKET_MESSAGE_DELETED_EVENT: 'chat-ws-message-deleted',
+  CHAT_SOCKET_MESSAGE_UPDATED_EVENT: 'chat-ws-message-updated',
   CHAT_SOCKET_SESSION_EXPIRED_EVENT: 'chat-ws-session-expired',
   chatSocket: chatMocks,
 }));
@@ -44,8 +48,21 @@ vi.mock('../../lib/debugClientLog', () => ({
 }));
 
 import ChatSocketBootstrap, { AUTH_TOKEN_REFRESHED_EVENT } from './ChatSocketBootstrap';
-import { CHAT_SOCKET_SESSION_EXPIRED_EVENT } from '../../lib/chatSocket';
+import {
+  CHAT_SOCKET_CONVERSATION_REMOVED_EVENT,
+  CHAT_SOCKET_MESSAGE_CREATED_EVENT,
+  CHAT_SOCKET_MESSAGE_DELETED_EVENT,
+  CHAT_SOCKET_MESSAGE_UPDATED_EVENT,
+  CHAT_SOCKET_SESSION_EXPIRED_EVENT,
+} from '../../lib/chatSocket';
 import { DESKTOP_LIFECYCLE_RECOVERY_EVENT } from '../../lib/desktopLifecycle';
+import {
+  clearSWRCache,
+  getOrFetchSWR,
+  peekSWRCache,
+  setSWRCache,
+} from '../../lib/swrCache';
+import { buildChatThreadCacheKeyParts } from '../../pages/chat/chatCacheKeys';
 
 const flushMicrotasks = async (times = 2) => {
   for (let index = 0; index < times; index += 1) {
@@ -55,6 +72,7 @@ const flushMicrotasks = async (times = 2) => {
 
 describe('ChatSocketBootstrap desktop recovery', () => {
   beforeEach(() => {
+    clearSWRCache();
     chatMocks.recoverAfterSystemResume.mockClear();
     chatMocks.resetAuthBlock.mockClear();
     chatMocks.subscribeInbox.mockReset();
@@ -67,7 +85,45 @@ describe('ChatSocketBootstrap desktop recovery', () => {
   });
 
   afterEach(() => {
+    clearSWRCache();
     vi.useRealTimers();
+  });
+
+  it.each([
+    CHAT_SOCKET_MESSAGE_CREATED_EVENT,
+    CHAT_SOCKET_MESSAGE_DELETED_EVENT,
+    CHAT_SOCKET_MESSAGE_UPDATED_EVENT,
+    CHAT_SOCKET_CONVERSATION_REMOVED_EVENT,
+  ])('invalidates and detaches only the affected inactive thread cache on %s', async (eventType) => {
+    const { unmount } = render(<ChatSocketBootstrap />);
+    const key = buildChatThreadCacheKeyParts(7, 'background');
+    const other = buildChatThreadCacheKeyParts(7, 'other');
+    const peer = buildChatThreadCacheKeyParts(8, 'background');
+    const notify = () => window.dispatchEvent(new CustomEvent(eventType, {
+      detail: { conversation_id: 'background' },
+    }));
+    try {
+      for (const cacheKey of [key, other, peer]) {
+        setSWRCache(cacheKey, { items: [{ id: 'old' }] });
+      }
+      notify();
+      expect(peekSWRCache(key)).toBeNull();
+      expect(peekSWRCache(other)).not.toBeNull();
+      expect(peekSWRCache(peer)).not.toBeNull();
+
+      let finish;
+      const loading = getOrFetchSWR(key, () => new Promise((resolve) => {
+        finish = resolve;
+      }));
+      await Promise.resolve();
+      notify();
+      finish({ items: [{ id: 'old' }] });
+      await loading;
+      expect(peekSWRCache(key)).toBeNull();
+    } finally {
+      unmount();
+      clearSWRCache();
+    }
   });
 
   it('coalesces auth-token-refreshed and desktop lifecycle into one reconnect', async () => {

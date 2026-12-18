@@ -723,7 +723,7 @@ public sealed class NativeAbsencesViewModelTests
         var api = ManageApi();
         api.AbsenceCreateException = new HubApiException(
             HubApiErrorKind.Http,
-            "Недостаточно прав для управления отсутствиями",
+            "HTTP 403 Forbidden",
             System.Net.HttpStatusCode.Forbidden);
         var model = new AbsencesViewModel(api);
         await model.LoadAsync();

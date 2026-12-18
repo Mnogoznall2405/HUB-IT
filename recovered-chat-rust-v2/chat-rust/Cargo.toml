@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/chatd-core",
+    "crates/chatd-auth",
+    "crates/chatd-store",
+    "crates/chatd-realtime",
+    "crates/chatd-transport",
+    "crates/chatd-server",
+]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.85"
+license = "Proprietary"
+
+[workspace.dependencies]
+anyhow = "1.0"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+dashmap = "6"
+futures-util = "0.3"
+jsonwebtoken = "9.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+sha1 = "0.10"
+sha2 = "0.11"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "chrono", "uuid", "json"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.29", features = ["v4"] }

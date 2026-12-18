@@ -18,6 +18,7 @@ export default function TaskRoleScopeSwitch({
   compact = false,
   fullWidth = false,
   counts = {},
+  assigneeLabel = 'Исполняю',
 }) {
   const theme = useTheme();
   const personalValue = value === 'assignee' || value === 'creator' ? value : '';
@@ -63,16 +64,20 @@ export default function TaskRoleScopeSwitch({
         },
       }}
     >
-      {ROLE_OPTIONS.map((option) => (
-        <ToggleButton
-          key={option.value}
-          value={option.value}
-          data-testid={option.testId}
-          aria-label={option.label}
-        >
-          {formatCountLabel(option.label, counts[option.value])}
-        </ToggleButton>
-      ))}
+      {ROLE_OPTIONS.map((option) => {
+        const label = option.value === 'assignee' ? assigneeLabel : option.label;
+        return (
+          <ToggleButton
+            key={option.value}
+            value={option.value}
+            data-testid={option.testId}
+            aria-label={label}
+            title={option.value === 'assignee' ? 'Задачи, где я исполнитель' : 'Созданные мной задачи'}
+          >
+            {formatCountLabel(label, counts[option.value])}
+          </ToggleButton>
+        );
+      })}
     </ToggleButtonGroup>
   );
 }

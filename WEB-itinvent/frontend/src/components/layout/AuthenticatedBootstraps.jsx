@@ -1,6 +1,11 @@
 import { useCallback, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { chatConversationsAPI } from '../../api/chatConversations';
 import { useAuth } from '../../contexts/AuthContext';
+import { needsAboutOnboarding } from '../../lib/aboutOnboarding';
+import { CHAT_SWR_STALE_TIME_MS } from '../../lib/chat/chatReadPolicy';
+import { getOrFetchSWR } from '../../lib/swrCache';
+import { buildChatConversationsCacheKeyParts } from '../../pages/chat/chatCacheKeys';
 import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
 import {
   applyChatPushDiagnostic,
@@ -255,6 +260,20 @@ export const AppPushBootstrap = () => {
 // mobile shell bridge. Mounted behind <PostAuthGate> so the public login and
 // shared-file pages neither run nor download this subtree.
 export default function AuthenticatedBootstraps() {
+  const { user, hasPermission, loading } = useAuth();
+  const { pathname } = useLocation();
+  const inboxUser = CHAT_FEATURE_ENABLED && pathname === '/chat' && !loading && user?.id
+    && !needsAboutOnboarding(user) && hasPermission('chat.read') ? user.id : null;
+  useEffect(() => {
+    if (!inboxUser) return;
+    // Share the first read with the page. Only the page revalidates stale data.
+    void getOrFetchSWR(
+      buildChatConversationsCacheKeyParts(inboxUser),
+      () => chatConversationsAPI.getConversations({ q: '', limit: 50 }),
+      { staleTimeMs: CHAT_SWR_STALE_TIME_MS, revalidateStale: false },
+    ).catch(() => {});
+  }, [inboxUser]);
+
   return (
     <>
       <DesktopProtocolHandoff />

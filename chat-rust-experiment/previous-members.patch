@@ -1,0 +1,168 @@
+diff --git b/WEB-itinvent/backend/chat/chat_conversation_read_store.py a/WEB-itinvent/backend/chat/chat_conversation_read_store.py
+index 454e15751..2349a9421 100644
+--- b/WEB-itinvent/backend/chat/chat_conversation_read_store.py
++++ a/WEB-itinvent/backend/chat/chat_conversation_read_store.py
+@@ -11,7 +11,6 @@ from sqlalchemy import and_, case, exists, func, or_, select
+ from sqlalchemy.orm import aliased
+ 
+ from backend.chat.chat_formatting import _iso
+-from backend.chat.chat_serialization import summarize_members
+ from backend.chat.db import chat_read_session as chat_session
+ from backend.chat.models import (
+     ChatConversation,
+@@ -664,8 +663,7 @@ class ChatConversationReadStore:
+                 for item in members
+                 if int(item.user_id) > 0
+             ]
+-            member_id_set = set(member_ids)
+-            allowed_user_ids = [item for item in normalized_user_ids if item in member_id_set]
++            allowed_user_ids = [item for item in normalized_user_ids if item in member_ids]
+             if not allowed_user_ids:
+                 return {}
+             states = list(
+@@ -685,7 +683,7 @@ class ChatConversationReadStore:
+                 message_ids=[last_message.id],
+             ).get(last_message.id, []) if last_message is not None else []
+             reads_by_message_id: dict[str, list[ChatMessageRead]] = {}
+-            if last_message is not None and conversation.kind == "direct":
++            if last_message is not None:
+                 reads = list(
+                     session.execute(
+                         select(ChatMessageRead).where(ChatMessageRead.message_id == last_message.id)
+@@ -698,8 +696,6 @@ class ChatConversationReadStore:
+                 presence_map=presence_map,
+                 user_ids=member_ids,
+             )
+-            # Membership and presence are shared within this batch, not the viewer's read state.
+-            overview = summarize_members(members, users_by_id) if len(allowed_user_ids) > 1 else None
+             payloads = {
+                 int(user_id): self._service._serialize_conversation(
+                     session=session,
+@@ -707,7 +703,6 @@ class ChatConversationReadStore:
+                     current_user_id=int(user_id),
+                     users_by_id=users_by_id,
+                     members=members,
+-                    member_overview=overview,
+                     state=states_by_user_id.get(int(user_id)),
+                     last_message=last_message,
+                     unread_count=max(0, int(getattr(states_by_user_id.get(int(user_id)), "unread_count", 0) or 0)),
+diff --git b/WEB-itinvent/backend/chat/chat_serialization.py a/WEB-itinvent/backend/chat/chat_serialization.py
+index 822094a12..604ba4bcd 100644
+--- b/WEB-itinvent/backend/chat/chat_serialization.py
++++ a/WEB-itinvent/backend/chat/chat_serialization.py
+@@ -2,7 +2,7 @@
+ from __future__ import annotations
+ 
+ 
+-from typing import TYPE_CHECKING, Any, NamedTuple, Optional
++from typing import TYPE_CHECKING, Any, Optional
+ 
+ from sqlalchemy import and_, func, or_, select
+ 
+@@ -36,34 +36,6 @@ if TYPE_CHECKING:
+     from backend.chat.service import ChatService
+ 
+ 
+-class MemberOverview(NamedTuple):
+-    count: int
+-    online: int
+-    preview: list[dict[str, Any]]
+-    roles: dict[int, str]
+-
+-
+-def summarize_members(members: list[ChatMember], users_by_id: dict[int, dict]) -> MemberOverview:
+-    count = online = 0
+-    roles = {}
+-    preview = []
+-    for member in members:
+-        user_id = int(member.user_id)
+-        roles[user_id] = _normalize_member_role(member.member_role)
+-        user = users_by_id.get(user_id)
+-        if user is None:
+-            continue
+-        count += 1
+-        online += int(bool((user.get("presence") or {}).get("is_online")))
+-        if len(preview) < 5:
+-            preview.append({
+-                "user": user,
+-                "member_role": _normalize_text(member.member_role) or "member",
+-                "joined_at": _iso(member.joined_at) or "",
+-            })
+-    return MemberOverview(count, online, preview, roles)
+-
+-
+ class ChatSerialization:
+     def __init__(self, service: "ChatService") -> None:
+         self._service = service
+@@ -273,19 +245,31 @@ class ChatSerialization:
+         reads_by_message_id: Optional[dict[str, list[ChatMessageRead]]] = None,
+         states_by_user_id: Optional[dict[int, ChatConversationUserState]] = None,
+         ai_bot_id: Optional[str] = None,
+-        member_overview: Optional[MemberOverview] = None,
+     ) -> dict:
+-        overview = member_overview or summarize_members(members, users_by_id)
+-        member_count = overview.count
+-        online_member_count = overview.online
+-        member_preview = [dict(item) for item in overview.preview] if member_overview else overview.preview
+-        viewer_member_role = overview.roles.get(int(current_user_id))
+         direct_peer = None
+-        if conversation.kind == "direct":
+-            for member in members:
+-                user_id = int(member.user_id)
+-                if user_id != int(current_user_id) and users_by_id.get(user_id) is not None:
+-                    direct_peer = users_by_id[user_id]
++        member_count = 0
++        online_member_count = 0
++        member_preview: list[dict[str, Any]] = []
++        viewer_member_role = None
++        for member in members:
++            if int(member.user_id) == int(current_user_id):
++                viewer_member_role = _normalize_member_role(member.member_role)
++            user_payload = users_by_id.get(int(member.user_id))
++            if user_payload is None:
++                continue
++            member_count += 1
++            if bool((user_payload.get("presence") or {}).get("is_online")):
++                online_member_count += 1
++            if len(member_preview) < 5:
++                member_preview.append(
++                    {
++                        "user": user_payload,
++                        "member_role": _normalize_text(member.member_role) or "member",
++                        "joined_at": _iso(member.joined_at) or "",
++                    }
++                )
++            if conversation.kind == "direct" and int(member.user_id) != int(current_user_id):
++                direct_peer = user_payload
+ 
+         title = _normalize_text(conversation.title)
+         task_id_value = _normalize_text(getattr(conversation, "task_id", None)) or None
+diff --git b/WEB-itinvent/backend/chat/service.py a/WEB-itinvent/backend/chat/service.py
+index 8b6a0a0ec..bbae31549 100644
+--- b/WEB-itinvent/backend/chat/service.py
++++ a/WEB-itinvent/backend/chat/service.py
+@@ -54,7 +54,7 @@ from backend.chat.chat_mentions import (
+ )
+ from backend.chat.chat_notification_orchestrator import ChatNotificationOrchestrator
+ from backend.chat.chat_presence_service import ChatPresenceService
+-from backend.chat.chat_serialization import ChatSerialization, MemberOverview
++from backend.chat.chat_serialization import ChatSerialization
+ from backend.chat.chat_thread_read_store import ChatThreadReadStore
+ from backend.chat.chat_upload_orchestrator import ChatUploadOrchestrator
+ from backend.chat.db import (
+@@ -3638,7 +3638,6 @@ class ChatService:
+         reads_by_message_id: Optional[dict[str, list]] = None,
+         states_by_user_id: Optional[dict[int, ChatConversationUserState]] = None,
+         ai_bot_id: Optional[str] = None,
+-        member_overview: Optional[MemberOverview] = None,
+     ) -> dict:
+         return self._serialization._serialize_conversation(
+             session=session,
+@@ -3656,7 +3655,6 @@ class ChatService:
+             reads_by_message_id=reads_by_message_id,
+             states_by_user_id=states_by_user_id,
+             ai_bot_id=ai_bot_id,
+-            member_overview=member_overview,
+         )
+     def _collect_message_payload_user_ids(
+         self,

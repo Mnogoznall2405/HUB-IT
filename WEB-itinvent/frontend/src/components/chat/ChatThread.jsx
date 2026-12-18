@@ -935,6 +935,21 @@ function ChatThread({
     }
   }, [threadContentRef, threadScrollRef]);
 
+  useLayoutEffect(() => {
+    const container = threadScrollRef.current;
+    if (!container) return undefined;
+    // A queued force-pin must not override an explicit message jump on the next frame.
+    const releasePin = () => {
+      if (threadPinnedScrollFrameRef.current !== null) {
+        window.cancelAnimationFrame(threadPinnedScrollFrameRef.current);
+        threadPinnedScrollFrameRef.current = null;
+      }
+      threadPinnedToBottomRef.current = false;
+    };
+    container.addEventListener('chat-message-reveal', releasePin);
+    return () => container.removeEventListener('chat-message-reveal', releasePin);
+  }, [activeConversationId, threadScrollRef, messagesLoading]);
+
   const schedulePinnedBottomScrollRef = useRef(schedulePinnedBottomScroll);
   schedulePinnedBottomScrollRef.current = schedulePinnedBottomScroll;
 

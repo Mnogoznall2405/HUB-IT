@@ -13,6 +13,8 @@ export default function useChatConversationActionsController({
   handleRemoteConversationRemoved,
   notifyApiError,
   notifyInfo,
+  patchSearchConversations,
+  setConversationDetailsById,
   setConversations,
   upsertSearchConversation,
 }) {
@@ -27,17 +29,27 @@ export default function useChatConversationActionsController({
     setSettingsUpdating(true);
     try {
       const updated = await chatAPI.updateConversationSettings(conversationId, payload);
-      setConversations((current) => {
-        const next = current.map((item) => (item.id === updated.id ? updated : item));
-        return sortSidebarConversations(next);
-      });
-      upsertSearchConversation(updated);
+      // Only the changed settings belong to this response. The socket may
+      // already have delivered a newer preview, read cursor or group role.
+      const changes = {};
+      if (payload.is_archived != null) changes.is_archived = updated.is_archived;
+      if (payload.is_pinned != null) changes.is_pinned = updated.is_pinned;
+      if (payload.is_muted != null || payload.muted_until != null) {
+        changes.is_muted = updated.is_muted;
+        changes.muted_until = updated.muted_until ?? null;
+      }
+      const patch = (item) => (item.id === conversationId ? { ...item, ...changes } : item);
+      setConversations((current) => sortSidebarConversations(current.map(patch)));
+      patchSearchConversations(patch);
+      setConversationDetailsById((current) => (current[conversationId]
+        ? { ...current, [conversationId]: patch(current[conversationId]) }
+        : current));
     } catch (error) {
       notifyApiError(error, 'Не удалось обновить настройки чата.');
     } finally {
       setSettingsUpdating(false);
     }
-  }, [activeConversationId, notifyApiError, setConversations, upsertSearchConversation]);
+  }, [activeConversationId, notifyApiError, patchSearchConversations, setConversationDetailsById, setConversations]);
 
   const requestDeleteConversation = useCallback((conversation) => {
     const conversationId = String(conversation?.id || '').trim();

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from backend.appdb.models import AppMyFile, AppMyFileBlob
 from backend.models.auth import User
 from backend.services.my_files_antivirus_service import SecurityScanResult
 from backend.services.my_files_service import MyFilesService
+from backend.services import my_files_storage_layout as storage_layout
 from backend.services.my_files_storage_layout import (
     _same_unc_share,
     _unc_share_root,
@@ -175,6 +177,31 @@ def test_publish_same_unc_share_size_mismatch_keeps_source(tmp_path: Path, monke
     assert not destination.exists()
 
 
+def test_publish_hashes_copied_bytes_during_write(tmp_path: Path, monkeypatch):
+    source = tmp_path / "src.bin"
+    payload = b"publish-payload" * 4096
+    source.write_bytes(payload)
+    destination = tmp_path / "users" / "1" / "blobs" / "aa" / "bb" / "payload.bin"
+    calls = []
+    original = storage_layout.sha256_file
+
+    def spy(path):
+        calls.append(str(path))
+        return original(path)
+
+    monkeypatch.setattr(storage_layout, "sha256_file", spy)
+    result = publish_local_to_blob(
+        source=source,
+        destination=destination,
+        expected_sha256=hashlib.sha256(payload).hexdigest(),
+        expected_size=len(payload),
+    )
+
+    assert result == destination
+    assert destination.read_bytes() == payload
+    assert calls == []
+
+
 def test_process_file_on_ready_row_is_noop(tmp_path: Path):
     service = _new_service(tmp_path)
     uploaded = _upload(service, _user(7), "a.bin", b"same-bytes")
@@ -231,6 +258,9 @@ def test_purge_keeps_blob_file_on_rollback_and_removes_it_after_commit(tmp_path:
 
     # Нормальный purge: файл удаляется после успешного commit.
     service.purge_file(file_id=uploaded["id"], user_id=7, actor=_user(7))
+    deadline = time.monotonic() + 2
+    while blob_path.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert not blob_path.exists()
     with app_session(database_url) as session:
         assert session.get(AppMyFileBlob, blob_id) is None

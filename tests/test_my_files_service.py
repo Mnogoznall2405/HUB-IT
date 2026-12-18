@@ -522,6 +522,28 @@ def test_zstd_compression_rejects_candidate_below_min_savings(monkeypatch, tmp_p
     assert stored.mode == "stored"
 
 
+def test_zstd_compression_hashes_output_during_write(monkeypatch, tmp_path):
+    service = _new_service(tmp_path)
+    payload = b"compressible text " * 4096
+    source = tmp_path / "data.txt"
+    source.write_bytes(payload)
+    calls = []
+    original = mfs._sha256_file
+
+    def spy(path, *args, **kwargs):
+        calls.append(str(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(mfs, "_sha256_file", spy)
+    stored = service._try_zstd_compression(source, len(payload), "text/plain", "data.txt")
+
+    assert stored is not None
+    assert stored.mode == STORAGE_ZSTD
+    assert calls == []
+    assert stored.stored_sha256 == hashlib.sha256(stored.path.read_bytes()).hexdigest()
+    assert stored.stored_size_bytes == stored.path.stat().st_size
+
+
 def test_download_grant_is_single_use_and_expiry_bound(tmp_path):
     service = _new_service(tmp_path)
     spool_path = _stage_upload(service, "native.bin", b"native-download")

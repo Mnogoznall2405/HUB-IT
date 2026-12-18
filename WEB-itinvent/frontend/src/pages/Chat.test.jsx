@@ -32,6 +32,8 @@ import {
   shouldRequestConversationAiStatus,
 } from './Chat';
 
+const enabledTransport = { chatFeatureEnabled: true, chatWsEnabled: true };
+
 describe('Chat page AI helpers', () => {
   it('settles user-initiated instant bottom scroll for outgoing messages', () => {
     expect(getChatBottomInstantSettleFrames({ userInitiated: true })).toBe(2);
@@ -331,10 +333,30 @@ describe('Chat page AI helpers', () => {
     }));
   });
 
+  it('keeps transport offline and skips polling even with recent activity when chat is disabled', () => {
+    const now = Date.now();
+    const disabled = { activeConversationId: 'ai-conv-1', chatFeatureEnabled: false, chatWsEnabled: true };
+    expect(resolveActiveThreadTransportState({
+      ...disabled,
+      socketStatus: 'connected',
+      lastSocketActivityAt: now,
+      now,
+    })).toBe('offline');
+    expect(shouldPollActiveThreadIncrementally({ ...disabled, transportState: 'offline' })).toBe(false);
+    expect(shouldPollActiveAiThread({
+      ...disabled,
+      activeConversationKind: 'ai',
+      aiStatus: { status: 'running' },
+      canUseAiChat: true,
+      transportState: 'offline',
+    })).toBe(false);
+  });
+
   it('marks the active thread transport healthy only when websocket activity is recent', () => {
     const now = Date.now();
 
     expect(resolveActiveThreadTransportState({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       socketStatus: 'connected',
       lastSocketActivityAt: now,
@@ -342,6 +364,7 @@ describe('Chat page AI helpers', () => {
     })).toBe('healthy');
 
     expect(resolveActiveThreadTransportState({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       socketStatus: 'connected',
       lastSocketActivityAt: now - 120_000,
@@ -349,6 +372,7 @@ describe('Chat page AI helpers', () => {
     })).toBe('degraded');
 
     expect(resolveActiveThreadTransportState({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       socketStatus: 'reconnecting',
       lastSocketActivityAt: now,
@@ -356,6 +380,7 @@ describe('Chat page AI helpers', () => {
     })).toBe('degraded');
 
     expect(resolveActiveThreadTransportState({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       socketStatus: 'disconnected',
       lastSocketActivityAt: now,
@@ -365,16 +390,19 @@ describe('Chat page AI helpers', () => {
 
   it('polls the active thread only when transport is degraded or offline', () => {
     expect(shouldPollActiveThreadIncrementally({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       transportState: 'healthy',
     })).toBe(false);
 
     expect(shouldPollActiveThreadIncrementally({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       transportState: 'degraded',
     })).toBe(true);
 
     expect(shouldPollActiveThreadIncrementally({
+      ...enabledTransport,
       activeConversationId: 'conv-1',
       transportState: 'offline',
     })).toBe(true);
@@ -382,6 +410,7 @@ describe('Chat page AI helpers', () => {
 
   it('enables AI status polling only while the run is active or transport is unhealthy', () => {
     expect(shouldPollActiveAiThread({
+      ...enabledTransport,
       activeConversationId: 'ai-conv-1',
       activeConversationKind: 'ai',
       aiStatus: { status: 'running' },
@@ -391,6 +420,7 @@ describe('Chat page AI helpers', () => {
     })).toBe(true);
 
     expect(shouldPollActiveAiThread({
+      ...enabledTransport,
       activeConversationId: 'ai-conv-1',
       activeConversationKind: 'ai',
       aiStatus: { status: 'completed' },
@@ -400,6 +430,7 @@ describe('Chat page AI helpers', () => {
     })).toBe(true);
 
     expect(shouldPollActiveAiThread({
+      ...enabledTransport,
       activeConversationId: 'ai-conv-1',
       activeConversationKind: 'ai',
       aiStatus: { status: 'completed' },
@@ -409,6 +440,7 @@ describe('Chat page AI helpers', () => {
     })).toBe(false);
 
     expect(shouldPollActiveAiThread({
+      ...enabledTransport,
       activeConversationId: 'direct-1',
       activeConversationKind: 'direct',
       aiStatus: { status: 'running' },

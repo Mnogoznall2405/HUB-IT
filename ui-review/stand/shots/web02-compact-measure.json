@@ -1,0 +1,127 @@
+{
+  "window": {
+    "Width": 1280,
+    "Height": 720,
+    "Dpi": 96
+  },
+  "elements": {
+    "ChatAreaGrid": {
+      "X": 217,
+      "Y": 41,
+      "W": 1062,
+      "H": 678,
+      "Visible": true
+    },
+    "SidebarHost": {
+      "X": 217,
+      "Y": 41,
+      "W": 176,
+      "H": 678,
+      "Visible": true
+    },
+    "ChatDropArea": {
+      "X": 398,
+      "Y": 41,
+      "W": 881,
+      "H": 678,
+      "Visible": true
+    },
+    "MessagesList": {
+      "X": 398,
+      "Y": 272,
+      "W": 243,
+      "H": 199,
+      "Visible": false
+    },
+    "ComposerInput": {
+      "X": 456,
+      "Y": 517,
+      "W": 135,
+      "H": 46,
+      "Visible": false
+    },
+    "MessageSearchPanel": {
+      "X": 398,
+      "Y": 288,
+      "W": 243,
+      "H": 183,
+      "Visible": false
+    },
+    "GroupSettingsPanel": {
+      "X": 398,
+      "Y": 272,
+      "W": 0,
+      "H": 0,
+      "Visible": false
+    },
+    "PeerInfoPanel": {
+      "X": 885,
+      "Y": 41,
+      "W": 0,
+      "H": 0,
+      "Visible": false
+    },
+    "HistoryScrollViewer": {
+      "X": 398,
+      "Y": 272,
+      "W": 243,
+      "H": 199,
+      "Visible": false
+    },
+    "MediaViewerOverlay": {
+      "X": 217,
+      "Y": 41,
+      "W": 0,
+      "H": 0,
+      "Visible": false
+    },
+    "HeaderMessageSearchButton": {
+      "X": 418,
+      "Y": 68,
+      "W": 40,
+      "H": 36,
+      "Visible": false
+    },
+    "CompactSearchButton": {
+      "X": 283,
+      "Y": 51,
+      "W": 10,
+      "H": 38,
+      "Visible": true
+    },
+    "SidebarSplitter": {
+      "X": 393,
+      "Y": 41,
+      "W": 5,
+      "H": 678,
+      "Visible": true
+    },
+    "DeleteCancelButton": {
+      "X": 515,
+      "Y": 395,
+      "W": 62,
+      "H": 36,
+      "Visible": false
+    },
+    "MentionList": {
+      "X": 403,
+      "Y": 372,
+      "W": 233,
+      "H": 36,
+      "Visible": false
+    },
+    "StickerPanel": {
+      "X": 295,
+      "Y": 279,
+      "W": 0,
+      "H": 0,
+      "Visible": false
+    }
+  },
+  "vm": {
+    "Title": null,
+    "Messages": 0,
+    "Conversations": 2,
+    "ComposerText": ""
+  }
+}

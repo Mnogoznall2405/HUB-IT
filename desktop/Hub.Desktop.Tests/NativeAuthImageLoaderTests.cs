@@ -1,3 +1,6 @@
+using System.IO;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Hub.Desktop.Native;
 using Hub.Desktop.Native.Api;
 using Hub.Desktop.Tests.Fakes;
@@ -14,6 +17,50 @@ internal static class TestImageBytes
 
 public sealed class NativeAuthImageLoaderTests
 {
+    /// JPEG с EXIF-тегом ориентации (ifd0 / tag 274) — для WEB-72.
+    private static byte[] EncodeJpegWithExifOrientation(int width, int height, ushort orientation)
+    {
+        var pixels = new byte[width * height * 4];
+        var source = BitmapSource.Create(
+            width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
+        var metadata = new BitmapMetadata("jpg");
+        metadata.SetQuery("/app1/ifd/{ushort=274}", orientation);
+        var encoder = new JpegBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(source, null, metadata, null));
+        using var stream = new MemoryStream();
+        encoder.Save(stream);
+        return stream.ToArray();
+    }
+
+    [Fact]
+    public async Task JpegExifOrientationIsAppliedOnDecode()
+    {
+        // WEB-72: кадр 4×2 с поворотом EXIF (orientation=6, 90° по часовой)
+        // декодируется уже ориентированным — портрет не ложится набок.
+        var jpeg = EncodeJpegWithExifOrientation(width: 4, height: 2, orientation: 6);
+        var api = new FakeHubApiClient { ImageDownloadBytes = jpeg };
+        var loader = new AuthImageLoader(api);
+
+        var image = await loader.LoadAsync("chat/messages/m1/attachments/a1/file");
+
+        Assert.NotNull(image);
+        Assert.Equal(2, image!.PixelWidth);
+        Assert.Equal(4, image.PixelHeight);
+    }
+
+    [Fact]
+    public void JpegFixtureCarriesExifOrientationTag()
+    {
+        // Контроль фикстуры: тег 274 реально записан в JPEG (иначе тест выше
+        // проверял бы не поворот, а отсутствие метаданных).
+        var jpeg = EncodeJpegWithExifOrientation(width: 4, height: 2, orientation: 6);
+        using var stream = new MemoryStream(jpeg);
+        var decoder = new JpegBitmapDecoder(
+            stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+        var metadata = (BitmapMetadata)decoder.Frames[0].Metadata!;
+        Assert.Equal((ushort)6, metadata.GetQuery("/app1/ifd/{ushort=274}"));
+    }
+
     [Fact]
     public async Task LoadReturnsFrozenBitmapForImageBytes()
     {

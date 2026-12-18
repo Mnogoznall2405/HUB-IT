@@ -6,6 +6,7 @@ import { isAiConversation, resolveAiBotForConversation } from '../../chat/chatAi
 import { mediaItemFromConversationAttachment, type ChatMediaItem } from '../../chat/chatMedia';
 import { groupFilesBlockReason } from '../../chat/chatModels';
 import { resolveChatMessageIsOwn } from '../../chat/chatState';
+import { canDeleteChatMessage } from '../../chat/chatMessageSelection';
 import { getNativeChatQueueState } from '../../chat/nativeChatOutbox';
 import { MessageActionsSheet } from '../../components/chat/MessageActionsSheet';
 import { ChatAttachmentActionsSheet } from '../../components/chat/ChatAttachmentActionsSheet';
@@ -208,6 +209,13 @@ export function ChatThreadOverlays({
       <MessageActionsSheet
         message={actionMessage}
         isOwn={Boolean(actionMessage && resolveChatMessageIsOwn(actionMessage, userId))}
+        canDeleteMessage={Boolean(
+          conversation && canDeleteChatMessage(actionMessage, {
+            conversationKind: conversation.kind,
+            viewerMemberRole: conversation.viewer_member_role,
+            currentUserId: userId,
+          }),
+        )}
         anchor={actionAnchor}
         onClose={() => {
           setActionMessage(null);

@@ -1,0 +1,1039 @@
+[
+  {
+    "peers": 50,
+    "rate": 1,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 50,
+    "final_badges_and_sidebars": 50,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 3344,
+    "sql_exec_ms": 194.26,
+    "wal_bytes": 2411912,
+    "schedule_lag_ms": 10.51,
+    "percentiles": {
+      "ack": {
+        "p50": 10.56,
+        "p95": 12.37,
+        "p99": 12.69
+      },
+      "text": {
+        "p50": 26.1,
+        "p95": 28.92,
+        "p99": 29.86
+      },
+      "badge": {
+        "p50": 111.83,
+        "p95": 118.29,
+        "p99": 118.39
+      }
+    },
+    "push": 1272,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 8906.2,
+      "rss_bytes": 229117952,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 2.5,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 23.0
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 7875.0,
+      "rss_bytes": 204963840,
+      "event_loop_lag_ms_p95": 0.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 5.3,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 9.5
+    }
+  },
+  {
+    "peers": 50,
+    "rate": 5,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 50,
+    "final_badges_and_sidebars": 50,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 3124,
+    "sql_exec_ms": 193.45,
+    "wal_bytes": 2394016,
+    "schedule_lag_ms": 11.31,
+    "percentiles": {
+      "ack": {
+        "p50": 10.48,
+        "p95": 12.02,
+        "p99": 14.86
+      },
+      "text": {
+        "p50": 24.7,
+        "p95": 27.02,
+        "p99": 31.99
+      },
+      "badge": {
+        "p50": 110.77,
+        "p95": 114.79,
+        "p99": 115.47
+      }
+    },
+    "push": 1272,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 9062.5,
+      "rss_bytes": 228372480,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 3.2,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 89.2
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 7640.6,
+      "rss_bytes": 204738560,
+      "event_loop_lag_ms_p95": 16.0,
+      "event_loop_lag_ms_max": 16.0,
+      "queue_wait_ms_p95": 4.1,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 8.8
+    }
+  },
+  {
+    "peers": 50,
+    "rate": 10,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 50,
+    "final_badges_and_sidebars": 50,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 3144,
+    "sql_exec_ms": 189.54,
+    "wal_bytes": 2900040,
+    "schedule_lag_ms": 15.95,
+    "percentiles": {
+      "ack": {
+        "p50": 12.1,
+        "p95": 20.58,
+        "p99": 29.93
+      },
+      "text": {
+        "p50": 27.81,
+        "p95": 41.15,
+        "p99": 41.46
+      },
+      "badge": {
+        "p50": 182.43,
+        "p95": 209.47,
+        "p99": 215.82
+      }
+    },
+    "push": 1272,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 9062.5,
+      "rss_bytes": 228737024,
+      "event_loop_lag_ms_p95": 0.0,
+      "event_loop_lag_ms_max": 0.0,
+      "queue_wait_ms_p95": 2.8,
+      "publish_queue_wait_ms_critical_p95": 15.0,
+      "relay_db_dispatch_lag_ms_p95": 24.2
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 7890.6,
+      "rss_bytes": 206077952,
+      "event_loop_lag_ms_p95": 0.0,
+      "event_loop_lag_ms_max": 0.0,
+      "queue_wait_ms_p95": 4.7,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 11.8
+    }
+  },
+  {
+    "peers": 50,
+    "rate": 20,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 50,
+    "final_badges_and_sidebars": 50,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 1759,
+    "sql_exec_ms": 175.99,
+    "wal_bytes": 2131032,
+    "schedule_lag_ms": 12.95,
+    "percentiles": {
+      "ack": {
+        "p50": 32.91,
+        "p95": 47.84,
+        "p99": 52.56
+      },
+      "text": {
+        "p50": 54.85,
+        "p95": 77.7,
+        "p99": 84.58
+      },
+      "badge": {
+        "p50": 487.06,
+        "p95": 690.74,
+        "p99": 734.72
+      }
+    },
+    "push": 1272,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 8312.5,
+      "rss_bytes": 229699584,
+      "event_loop_lag_ms_p95": 16.0,
+      "event_loop_lag_ms_max": 16.0,
+      "queue_wait_ms_p95": 3.8,
+      "publish_queue_wait_ms_critical_p95": 16.0,
+      "relay_db_dispatch_lag_ms_p95": 22.4
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 7218.8,
+      "rss_bytes": 205615104,
+      "event_loop_lag_ms_p95": 0.0,
+      "event_loop_lag_ms_max": 0.0,
+      "queue_wait_ms_p95": 4.2,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 16.4
+    }
+  },
+  {
+    "peers": 200,
+    "rate": 1,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 200,
+    "final_badges_and_sidebars": 200,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 3345,
+    "sql_exec_ms": 652.77,
+    "wal_bytes": 8026464,
+    "schedule_lag_ms": 11.45,
+    "percentiles": {
+      "ack": {
+        "p50": 12.73,
+        "p95": 15.02,
+        "p99": 15.86
+      },
+      "text": {
+        "p50": 49.45,
+        "p95": 53.43,
+        "p99": 60.27
+      },
+      "badge": {
+        "p50": 192.88,
+        "p95": 350.68,
+        "p99": 376.3
+      }
+    },
+    "push": 4872,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 10546.9,
+      "rss_bytes": 230592512,
+      "event_loop_lag_ms_p95": 0.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 3.5,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 43.1
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 13421.9,
+      "rss_bytes": 218198016,
+      "event_loop_lag_ms_p95": 0.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 25.0,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 24.0
+    }
+  },
+  {
+    "peers": 200,
+    "rate": 5,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 200,
+    "final_badges_and_sidebars": 200,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 3218,
+    "sql_exec_ms": 408.03,
+    "wal_bytes": 8144752,
+    "schedule_lag_ms": 16.72,
+    "percentiles": {
+      "ack": {
+        "p50": 12.83,
+        "p95": 52.63,
+        "p99": 119.27
+      },
+      "text": {
+        "p50": 42.72,
+        "p95": 121.13,
+        "p99": 162.28
+      },
+      "badge": {
+        "p50": 191.18,
+        "p95": 410.74,
+        "p99": 436.81
+      }
+    },
+    "push": 4872,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 10625.0,
+      "rss_bytes": 232665088,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 3.7,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 33.1
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 12687.5,
+      "rss_bytes": 220676096,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 25.2,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 23.8
+    }
+  },
+  {
+    "peers": 200,
+    "rate": 10,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 200,
+    "final_badges_and_sidebars": 200,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 1888,
+    "sql_exec_ms": 736.47,
+    "wal_bytes": 7498160,
+    "schedule_lag_ms": 10.48,
+    "percentiles": {
+      "ack": {
+        "p50": 28.48,
+        "p95": 116.03,
+        "p99": 166.52
+      },
+      "text": {
+        "p50": 77.25,
+        "p95": 170.42,
+        "p99": 204.61
+      },
+      "badge": {
+        "p50": 613.94,
+        "p95": 1017.8,
+        "p99": 1108.63
+      }
+    },
+    "push": 4872,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 9718.8,
+      "rss_bytes": 233390080,
+      "event_loop_lag_ms_p95": 0.0,
+      "event_loop_lag_ms_max": 0.0,
+      "queue_wait_ms_p95": 3.9,
+      "publish_queue_wait_ms_critical_p95": 16.0,
+      "relay_db_dispatch_lag_ms_p95": 43.2
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 12234.4,
+      "rss_bytes": 218738688,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 23.9,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 43.8
+    }
+  },
+  {
+    "peers": 200,
+    "rate": 20,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 200,
+    "final_badges_and_sidebars": 200,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 1687,
+    "sql_exec_ms": 287.79,
+    "wal_bytes": 6970544,
+    "schedule_lag_ms": 12.97,
+    "percentiles": {
+      "ack": {
+        "p50": 330.02,
+        "p95": 468.72,
+        "p99": 475.06
+      },
+      "text": {
+        "p50": 386.64,
+        "p95": 520.15,
+        "p99": 520.96
+      },
+      "badge": {
+        "p50": 1152.73,
+        "p95": 1487.51,
+        "p99": 1541.13
+      }
+    },
+    "push": 4872,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 9265.6,
+      "rss_bytes": 232116224,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 7.2,
+      "publish_queue_wait_ms_critical_p95": 16.0,
+      "relay_db_dispatch_lag_ms_p95": 53.0
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 12125.0,
+      "rss_bytes": 218947584,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 19.8,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 39.0
+    }
+  },
+  {
+    "peers": 500,
+    "rate": 1,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 500,
+    "final_badges_and_sidebars": 500,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 3447,
+    "sql_exec_ms": 2173.5,
+    "wal_bytes": 19410424,
+    "schedule_lag_ms": 4.72,
+    "percentiles": {
+      "ack": {
+        "p50": 16.75,
+        "p95": 20.44,
+        "p99": 22.14
+      },
+      "text": {
+        "p50": 91.01,
+        "p95": 101.68,
+        "p99": 102.94
+      },
+      "badge": {
+        "p50": 383.86,
+        "p95": 559.81,
+        "p99": 592.83
+      }
+    },
+    "push": 12072,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 14093.8,
+      "rss_bytes": 235511808,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 16.0,
+      "queue_wait_ms_p95": 5.6,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 26.5
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 25203.1,
+      "rss_bytes": 256147456,
+      "event_loop_lag_ms_p95": 31.0,
+      "event_loop_lag_ms_max": 47.0,
+      "queue_wait_ms_p95": 60.0,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 99.1
+    }
+  },
+  {
+    "peers": 500,
+    "rate": 5,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 500,
+    "final_badges_and_sidebars": 500,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 2113,
+    "sql_exec_ms": 726.92,
+    "wal_bytes": 19080432,
+    "schedule_lag_ms": 12.19,
+    "percentiles": {
+      "ack": {
+        "p50": 56.73,
+        "p95": 185.51,
+        "p99": 208.7
+      },
+      "text": {
+        "p50": 167.04,
+        "p95": 340.63,
+        "p99": 451.27
+      },
+      "badge": {
+        "p50": 927.85,
+        "p95": 1333.79,
+        "p99": 1529.86
+      }
+    },
+    "push": 12072,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 12218.8,
+      "rss_bytes": 240271360,
+      "event_loop_lag_ms_p95": 0.0,
+      "event_loop_lag_ms_max": 140.0,
+      "queue_wait_ms_p95": 8.0,
+      "publish_queue_wait_ms_critical_p95": 16.0,
+      "relay_db_dispatch_lag_ms_p95": 28.7
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 22546.9,
+      "rss_bytes": 259072000,
+      "event_loop_lag_ms_p95": 0.0,
+      "event_loop_lag_ms_max": 0.0,
+      "queue_wait_ms_p95": 38.8,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 186.6
+    }
+  },
+  {
+    "peers": 500,
+    "rate": 10,
+    "ok": false,
+    "correct": true,
+    "schedule_ok": false,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 500,
+    "final_badges_and_sidebars": 500,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 1979,
+    "sql_exec_ms": 2168.57,
+    "wal_bytes": 19196528,
+    "schedule_lag_ms": 82.4,
+    "percentiles": {
+      "ack": {
+        "p50": 284.55,
+        "p95": 693.07,
+        "p99": 694.59
+      },
+      "text": {
+        "p50": 592.62,
+        "p95": 853.23,
+        "p99": 884.19
+      },
+      "badge": {
+        "p50": 1934.88,
+        "p95": 2529.48,
+        "p99": 2639.09
+      }
+    },
+    "push": 12072,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 11796.9,
+      "rss_bytes": 237834240,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 16.8,
+      "publish_queue_wait_ms_critical_p95": 31.0,
+      "relay_db_dispatch_lag_ms_p95": 27.8
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 22437.5,
+      "rss_bytes": 258002944,
+      "event_loop_lag_ms_p95": 31.0,
+      "event_loop_lag_ms_max": 47.0,
+      "queue_wait_ms_p95": 35.2,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 208.0
+    }
+  },
+  {
+    "peers": 500,
+    "rate": 20,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 500,
+    "final_badges_and_sidebars": 500,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 1800,
+    "sql_exec_ms": 600.54,
+    "wal_bytes": 18566504,
+    "schedule_lag_ms": 11.98,
+    "percentiles": {
+      "ack": {
+        "p50": 710.9,
+        "p95": 1654.56,
+        "p99": 1695.62
+      },
+      "text": {
+        "p50": 1095.92,
+        "p95": 1810.21,
+        "p99": 1880.6
+      },
+      "badge": {
+        "p50": 2718.02,
+        "p95": 2840.84,
+        "p99": 2887.86
+      }
+    },
+    "push": 12072,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 11781.2,
+      "rss_bytes": 238493696,
+      "event_loop_lag_ms_p95": 0.0,
+      "event_loop_lag_ms_max": 15.0,
+      "queue_wait_ms_p95": 13.7,
+      "publish_queue_wait_ms_critical_p95": 172.0,
+      "relay_db_dispatch_lag_ms_p95": 24.7
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 22031.2,
+      "rss_bytes": 259174400,
+      "event_loop_lag_ms_p95": 0.0,
+      "event_loop_lag_ms_max": 78.0,
+      "queue_wait_ms_p95": 39.7,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 111.6
+    }
+  },
+  {
+    "peers": 1000,
+    "rate": 1,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 1000,
+    "final_badges_and_sidebars": 1000,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 3525,
+    "sql_exec_ms": 1610.24,
+    "wal_bytes": 38701024,
+    "schedule_lag_ms": 27.81,
+    "percentiles": {
+      "ack": {
+        "p50": 23.46,
+        "p95": 37.67,
+        "p99": 195.13
+      },
+      "text": {
+        "p50": 176.91,
+        "p95": 342.37,
+        "p99": 421.07
+      },
+      "badge": {
+        "p50": 877.51,
+        "p95": 1137.71,
+        "p99": 1154.68
+      }
+    },
+    "push": 24072,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 20843.8,
+      "rss_bytes": 245096448,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 31.0,
+      "queue_wait_ms_p95": 9.7,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 11.5
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 47546.9,
+      "rss_bytes": 319344640,
+      "event_loop_lag_ms_p95": 156.0,
+      "event_loop_lag_ms_max": 281.0,
+      "queue_wait_ms_p95": 116.2,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 157.8
+    }
+  },
+  {
+    "peers": 1000,
+    "rate": 5,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 1000,
+    "final_badges_and_sidebars": 1000,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 1911,
+    "sql_exec_ms": 1800.48,
+    "wal_bytes": 37191960,
+    "schedule_lag_ms": 12.55,
+    "percentiles": {
+      "ack": {
+        "p50": 446.6,
+        "p95": 809.73,
+        "p99": 867.2
+      },
+      "text": {
+        "p50": 848.47,
+        "p95": 1743.01,
+        "p99": 1928.52
+      },
+      "badge": {
+        "p50": 3614.08,
+        "p95": 5164.92,
+        "p99": 5339.81
+      }
+    },
+    "push": 24072,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 16109.4,
+      "rss_bytes": 248127488,
+      "event_loop_lag_ms_p95": 47.0,
+      "event_loop_lag_ms_max": 125.0,
+      "queue_wait_ms_p95": 14.3,
+      "publish_queue_wait_ms_critical_p95": 203.0,
+      "relay_db_dispatch_lag_ms_p95": 34.6
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 42765.6,
+      "rss_bytes": 322924544,
+      "event_loop_lag_ms_p95": 125.0,
+      "event_loop_lag_ms_max": 219.0,
+      "queue_wait_ms_p95": 148.1,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 438.1
+    }
+  },
+  {
+    "peers": 1000,
+    "rate": 10,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 1000,
+    "final_badges_and_sidebars": 1000,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 2143,
+    "sql_exec_ms": 17263.75,
+    "wal_bytes": 38559216,
+    "schedule_lag_ms": 12.61,
+    "percentiles": {
+      "ack": {
+        "p50": 1330.61,
+        "p95": 2966.47,
+        "p99": 2987.47
+      },
+      "text": {
+        "p50": 1937.21,
+        "p95": 3264.07,
+        "p99": 3783.88
+      },
+      "badge": {
+        "p50": 4979.13,
+        "p95": 6677.11,
+        "p99": 6724.46
+      }
+    },
+    "push": 24072,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 17390.6,
+      "rss_bytes": 249778176,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 110.0,
+      "queue_wait_ms_p95": 14.6,
+      "publish_queue_wait_ms_critical_p95": 31.0,
+      "relay_db_dispatch_lag_ms_p95": 15.9
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 42046.9,
+      "rss_bytes": 321581056,
+      "event_loop_lag_ms_p95": 172.0,
+      "event_loop_lag_ms_max": 515.0,
+      "queue_wait_ms_p95": 124.8,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 303.8
+    }
+  },
+  {
+    "peers": 1000,
+    "rate": 20,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 1000,
+    "final_badges_and_sidebars": 1000,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 2259,
+    "sql_exec_ms": 23767.54,
+    "wal_bytes": 37907328,
+    "schedule_lag_ms": 12.64,
+    "percentiles": {
+      "ack": {
+        "p50": 2057.56,
+        "p95": 4347.6,
+        "p99": 4423.56
+      },
+      "text": {
+        "p50": 2667.78,
+        "p95": 4987.73,
+        "p99": 5279.28
+      },
+      "badge": {
+        "p50": 6054.36,
+        "p95": 8474.49,
+        "p99": 8634.02
+      }
+    },
+    "push": 24072,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 17062.5,
+      "rss_bytes": 251084800,
+      "event_loop_lag_ms_p95": 125.0,
+      "event_loop_lag_ms_max": 187.0,
+      "queue_wait_ms_p95": 18.9,
+      "publish_queue_wait_ms_critical_p95": 62.0,
+      "relay_db_dispatch_lag_ms_p95": 12.8
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 43203.1,
+      "rss_bytes": 325554176,
+      "event_loop_lag_ms_p95": 140.0,
+      "event_loop_lag_ms_max": 328.0,
+      "queue_wait_ms_p95": 96.9,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 292.2
+    }
+  },
+  {
+    "peers": 500,
+    "rate": 10,
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 500,
+    "final_badges_and_sidebars": 500,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 1812,
+    "sql_exec_ms": 640.95,
+    "wal_bytes": 18219328,
+    "schedule_lag_ms": 12.02,
+    "percentiles": {
+      "ack": {
+        "p50": 286.14,
+        "p95": 666.95,
+        "p99": 689.65
+      },
+      "text": {
+        "p50": 508.42,
+        "p95": 890.66,
+        "p99": 892.76
+      },
+      "badge": {
+        "p50": 2096.48,
+        "p95": 2622.53,
+        "p99": 2716.31
+      }
+    },
+    "push": 12072,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 11640.6,
+      "rss_bytes": 236916736,
+      "event_loop_lag_ms_p95": 15.0,
+      "event_loop_lag_ms_max": 140.0,
+      "queue_wait_ms_p95": 13.0,
+      "publish_queue_wait_ms_critical_p95": 47.0,
+      "relay_db_dispatch_lag_ms_p95": 26.1
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 23109.4,
+      "rss_bytes": 258007040,
+      "event_loop_lag_ms_p95": 78.0,
+      "event_loop_lag_ms_max": 218.0,
+      "queue_wait_ms_p95": 64.5,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 172.2
+    }
+  }
+]

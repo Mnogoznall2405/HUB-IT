@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+from datetime import timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -18,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from backend.api.deps import ensure_user_any_permission, ensure_user_permission, get_current_active_user, require_any_permission, require_permission
 from backend.models.auth import User
+from backend.models.hub_message_task import MessageTaskCreate
 from backend.models.hub_task_canvas import TaskCanvasResponse, TaskCanvasUpdateRequest
 from backend.services.authorization_service import (
     PERM_ANNOUNCEMENTS_MODERATE,
@@ -40,6 +42,7 @@ from backend.services.access_policy_service import (
     user_is_department_manager,
 )
 from backend.services.hub_service import (
+    MessageTaskConflict,
     TaskCanvasRevisionConflict,
     TaskCanvasTooLarge,
     TaskHasSubtasks,
@@ -49,12 +52,14 @@ from backend.services.hub_service import (
 from backend.services.task_attachment_preview_service import task_attachment_preview_service
 from backend.services.hub_task_transitions import TaskTransitionConflict, note_side_effect_failure
 from backend.services.task_email_service import task_email_service
+from backend.chat.db import ChatConfigurationError
 from backend.chat.task_discussion import (
     delete_task_discussion,
     ensure_task_discussion,
     get_task_discussion,
     is_task_discussion_chat_enabled,
     publish_task_discussion_updated,
+    task_message_link,
 )
 from backend.services.task_analytics_export_service import build_task_analytics_excel
 from backend.services.transfer_act_reminder_service import transfer_act_reminder_service
@@ -1558,6 +1563,51 @@ async def export_task_analytics(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers=headers,
     )
+
+
+@router.post("/tasks/from-message")
+async def create_task_from_message(
+    payload: MessageTaskCreate,
+    current_user: User = Depends(require_any_permission((PERM_TASKS_CREATE, PERM_TASKS_WRITE))),
+):
+    ensure_user_permission(current_user, PERM_CHAT_READ)
+    actor_id = int(current_user.id)
+    try:
+        link = await run_in_threadpool(
+            task_message_link,
+            actor_user_id=actor_id,
+            conversation_id=payload.conversation_id,
+            message_id=payload.message_id,
+        )
+        task = await run_in_threadpool(
+            hub_service.create_task,
+            actor=_actor_dict(current_user),
+            message_request_id=str(payload.request_id),
+            title=payload.title,
+            description=link,
+            assignee_user_id=payload.assignee_user_id,
+            controller_user_id=0,
+            project_id=payload.project_id,
+            due_at=(
+                payload.due_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+                if payload.due_at
+                else None
+            ),
+        )
+    except ChatConfigurationError as exc:
+        raise HTTPException(status_code=503, detail="Чат временно недоступен.") from exc
+    except MessageTaskConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Нет доступа к сообщению или задаче.") from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Исходное сообщение недоступно.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    replay = task.pop("_message_replay", False)
+    if not replay:
+        await _safe_provision_task_discussion(task=task, actor_user_id=actor_id)
+    return {"items": [task], "created": 0 if replay else 1}
 
 
 @router.post("/tasks")

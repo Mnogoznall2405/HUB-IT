@@ -6,22 +6,64 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from backend.chat.chat_read_cache_redis import chat_read_cache_redis
+from backend.chat.realtime import resolve_chat_realtime_transport
 from backend.chat.utils import normalize_text as _normalize_text
+from backend.config import config
 
 if TYPE_CHECKING:
     from backend.chat.service import ChatService
 
 
+_SHARED_LIST_SIZE = "50"
+
+
+def _use_shared_cache(bucket: str, extra: str) -> bool:
+    # Writers can invalidate only the known list key across nodes. Other page
+    # sizes stay local, where a relayed change can drop every size in use.
+    if bucket == "conversations" and extra != _SHARED_LIST_SIZE:
+        return False
+    return chat_read_cache_redis.supports_bucket(bucket)
+
+
 class ChatCache:
     def __init__(self, service: "ChatService") -> None:
         self._service = service
+        self.shared_thread_writers = (
+            resolve_chat_realtime_transport() != "local" or bool(config.redis.url)
+        )
+        self.thread_revision = 0
+        # List cache keys vary only by page size (1..200). Remember the sizes
+        # used here, not a second index of every cached user and conversation.
+        self._sidebar_sizes: set[str] = set()
+
+    def invalidate_relayed_sidebar(self, conversation_id: str, user_ids: set[int]) -> None:
+        # The writer already invalidated shared keys. Never scan the whole cache
+        # or contact Redis for each personal frame on the receiving node.
+        with self._service._cache_lock:
+            cache = self._service._runtime_cache
+            for uid in user_ids:
+                cache.pop(self._cache_key(user_id=uid, bucket="unread_summary"), None)
+                cache.pop(self._cache_key(user_id=uid, bucket="conversation_detail", extra=conversation_id), None)
+                for size in self._sidebar_sizes:
+                    cache.pop(self._cache_key(user_id=uid, bucket="conversations", extra=size), None)
+
+    def invalidate_thread_activity(self, conversation_id: str) -> None:
+        if self.shared_thread_writers:
+            return  # Other workers can write too; reads refresh mutable fields from DB.
+        prefix = f"{conversation_id}|"
+        with self._service._cache_lock:
+            self.thread_revision += 1
+            for key in list(self._service._runtime_cache):
+                parts = key.split("::", 2)
+                if len(parts) == 3 and parts[1] in {"thread_latest", "thread_bootstrap"} and parts[2].startswith(prefix):
+                    self._service._runtime_cache.pop(key, None)
 
     def _cache_key(self, *, user_id: int, bucket: str, extra: str = "") -> str:
         return f"{int(user_id)}::{_normalize_text(bucket)}::{_normalize_text(extra)}"
 
     def _cache_get(self, *, user_id: int, bucket: str, extra: str = "") -> Any:
         key = self._service._cache_key(user_id=int(user_id), bucket=bucket, extra=extra)
-        if chat_read_cache_redis.supports_bucket(bucket):
+        if _use_shared_cache(bucket, extra):
             redis_value = chat_read_cache_redis.get(key)
             if redis_value is not None:
                 return redis_value
@@ -35,13 +77,21 @@ class ChatCache:
                 return None
             return value
 
-    def _cache_set(self, *, user_id: int, bucket: str, value: Any, extra: str = "", ttl_sec: int | None = None) -> Any:
+    def _cache_set(
+        self, *, user_id: int, bucket: str, value: Any, extra: str = "",
+        ttl_sec: int | None = None, thread_revision: int | None = None,
+    ) -> Any:
         ttl = max(1, int(ttl_sec or self._service.chat_cache_ttl_sec))
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
         key = self._service._cache_key(user_id=int(user_id), bucket=bucket, extra=extra)
         with self._service._cache_lock:
+            # A read started before a toggle must not put stale state back.
+            if thread_revision is not None and thread_revision != self.thread_revision:
+                return value
+            if bucket == "conversations":
+                self._sidebar_sizes.add(extra)
             self._service._runtime_cache[key] = (expires_at, value)
-        if chat_read_cache_redis.supports_bucket(bucket):
+        if _use_shared_cache(bucket, extra):
             chat_read_cache_redis.set(key, value, ttl)
         return value
 
@@ -92,7 +142,7 @@ class ChatCache:
         conversations_key = self._service._cache_key(
             user_id=reader_id,
             bucket="conversations",
-            extra="50",
+            extra=_SHARED_LIST_SIZE,
         )
         unread_key = self._service._cache_key(user_id=reader_id, bucket="unread_summary")
         detail_key = self._service._cache_key(
@@ -144,7 +194,7 @@ class ChatCache:
         # Exact Redis deletes for shared list buckets — avoid SCAN-per-user on every send.
         chat_read_cache_redis.delete_keys(
             [
-                self._service._cache_key(user_id=user_id, bucket="conversations", extra="50")
+                self._service._cache_key(user_id=user_id, bucket="conversations", extra=_SHARED_LIST_SIZE)
                 for user_id in target_user_ids
             ]
             + [

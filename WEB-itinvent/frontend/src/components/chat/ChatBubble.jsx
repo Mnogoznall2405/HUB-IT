@@ -1537,7 +1537,7 @@ export function ChatBubble({
     '&::after': !groupedWithNext ? getBubbleTailSx(Boolean(message?.is_own), bubbleBg, ui) : undefined,
   };
   const messageContentNode = task ? (
-          <TaskShareCard task={task} navigate={navigate} ui={ui} theme={theme} isOwn={Boolean(message?.is_own)} />
+          <TaskShareCard task={task} sourceMessageId={message.id} navigate={navigate} ui={ui} theme={theme} isOwn={Boolean(message?.is_own)} />
         ) : isStructuredKind ? (
           <Stack spacing={0.9}>
             {String(message?.kind || '').trim() === 'location' ? (

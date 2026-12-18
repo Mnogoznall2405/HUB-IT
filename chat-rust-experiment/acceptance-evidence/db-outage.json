@@ -1,0 +1,16 @@
+{
+ "suite": "db-outage",
+ "reference": false,
+ "rust_sha256": "4baf92660c0f59551dc6af1c0edd805aadb93ac8e7122e37995fad1f7de609a1",
+ "cases": {
+  "python": {
+   "while_down": 500,
+   "ok": true
+  },
+  "rust": {
+   "while_down": 503,
+   "ok": true
+  }
+ },
+ "cluster_stopped": true
+}

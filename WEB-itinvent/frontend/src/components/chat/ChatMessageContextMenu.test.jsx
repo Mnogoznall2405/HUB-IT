@@ -86,17 +86,17 @@ describe('ChatMessageContextMenu action list (Д2-6)', () => {
     expect(screen.queryByRole('menuitem', { name: 'Кто прочитал' })).not.toBeInTheDocument();
   });
 
-  it('hides edit for incoming messages but keeps moderation delete in groups', () => {
+  it('hides edit for incoming messages but keeps owner delete in groups', () => {
     renderMenu({
       message: { id: 'msg-2', kind: 'text', body: 'incoming', is_own: false },
-      activeConversation: { id: 'conv-1', kind: 'group' },
+      activeConversation: { id: 'conv-1', kind: 'group', viewer_member_role: 'owner' },
     });
 
     expect(screen.queryByRole('menuitem', { name: 'Изменить' })).not.toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: 'Удалить сообщение' })).toBeInTheDocument();
   });
 
-  it('hides pin and moderation delete from a plain group member but keeps them for moderators', () => {
+  it('hides pin and delete from a plain group member; moderators can pin but not delete', () => {
     const incoming = { id: 'msg-3', kind: 'text', body: 'incoming', is_own: false };
     const { unmount } = renderMenu({
       message: incoming,
@@ -111,7 +111,14 @@ describe('ChatMessageContextMenu action list (Д2-6)', () => {
       activeConversation: { id: 'conv-1', kind: 'group', viewer_member_role: 'moderator' },
     });
     expect(screen.getByRole('menuitem', { name: 'Закрепить' })).toBeInTheDocument();
-    expect(screen.getByRole('menuitem', { name: 'Удалить сообщение' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Удалить сообщение' })).not.toBeInTheDocument();
+  });
+
+  it.each(['member', 'moderator', undefined])('does not offer group delete to %s even for own messages', (role) => {
+    renderMenu({
+      activeConversation: { id: 'conv-1', kind: 'group', viewer_member_role: role },
+    });
+    expect(screen.queryByRole('menuitem', { name: 'Удалить сообщение' })).not.toBeInTheDocument();
   });
 
   it('shows the compact footer «Прочитали: N» for own group messages and previews readers on hover', async () => {

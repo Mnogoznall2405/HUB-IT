@@ -420,7 +420,7 @@ public sealed class NativeWarehouseViewModelTests
             },
             Warehouse1cMovementDetailException = new HubApiException(
                 HubApiErrorKind.Http,
-                "forbidden",
+                "HTTP 403 Forbidden",
                 HttpStatusCode.Forbidden),
         };
         var model = new WarehouseViewModel(api);

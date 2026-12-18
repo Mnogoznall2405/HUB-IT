@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
 import useChatMessageActionsController from './useChatMessageActionsController';
+import useChatConversationSyncCallbacks from './useChatConversationSyncCallbacks';
 import { chatAPI } from '../../api/client';
 
 vi.mock('../../api/client', () => ({ chatAPI: { confirmAiAction: vi.fn(), cancelAiAction: vi.fn() } }));
@@ -135,5 +137,44 @@ describe('useChatMessageActionsController', () => {
     chatAPI.confirmAiAction.mockResolvedValue({ id: 'action-1', status: 'confirmed' });
     await act(async () => { await result.current.confirmAiAction(card, { id: 'm1' }); });
     expect(chatAPI.confirmAiAction).toHaveBeenCalledTimes(2);
+  });
+
+  it('serializes cancel against another cancel and confirmation of the same card', async () => {
+    const card = { id: 'a1' };
+    const message = { id: 'm1' };
+    const { result } = renderHook(() => useChatMessageActionsController(baseArgs));
+    chatAPI.confirmAiAction.mockClear();
+    chatAPI.cancelAiAction.mockResolvedValue({ ...card, status: 'cancelled' });
+    await act(async () => {
+      await Promise.all([
+        result.current.cancelAiAction(card, message),
+        result.current.cancelAiAction(card, message),
+        result.current.confirmAiAction(card, message),
+      ]);
+    });
+    expect(chatAPI.cancelAiAction).toHaveBeenCalledTimes(1);
+    expect(chatAPI.confirmAiAction).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('does not roll back a newer card or a deletion (deleted=%s)', async (deleted) => {
+    const card = { id: 'a1', status: 'pending' };
+    const message = { id: 'm1', action_card: card };
+    const { result } = renderHook(() => {
+      const [messages, setMessages] = useState([message]);
+      const { patchThreadMessage } = useChatConversationSyncCallbacks({ setMessages });
+      const actions = useChatMessageActionsController({ ...baseArgs, messages, patchThreadMessage });
+      return { messages, setMessages, actions };
+    });
+    let resolve;
+    chatAPI.cancelAiAction.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    const pending = result.current.actions.cancelAiAction(card, message);
+    const latest = deleted ? null : { ...card, status: 'confirmed', updated_at: '2026-05-01T10:00:00.123900Z' };
+    act(() => result.current.setMessages([{ ...message, action_card: latest, is_deleted: deleted }]));
+    await act(async () => {
+      resolve({ ...card, status: 'cancelled', updated_at: '2026-05-01T10:00:00.123400Z' });
+      await pending;
+    });
+    expect(result.current.messages).toHaveLength(1);
+    expect(result.current.messages[0].action_card).toEqual(latest);
   });
 });

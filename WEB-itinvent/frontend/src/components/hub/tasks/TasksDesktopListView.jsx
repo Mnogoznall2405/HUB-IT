@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import {
   Box,
   Button,
@@ -13,6 +13,7 @@ import {
   TableSortLabel,
   Typography,
 } from '@mui/material';
+import { useEventCallback } from '@mui/material/utils';
 import TaskListSectionHeader from '../TaskListSectionHeader';
 import { getOfficeEmptyStateSx, getOfficePanelSx } from '../../../theme/officeUiTokens';
 import TasksListTableRow from './TasksListTableRow';
@@ -33,14 +34,14 @@ const sortTasksByActivity = (items, direction) => [...items].sort((left, right) 
     : rightTimestamp - leftTimestamp;
 });
 
-function TaskListRow({
+const TaskListRow = memo(function TaskListRow({
   task,
   ui,
   alpha,
   taskDiscussionChatEnabled,
   projectLabel,
   canDeleteTask,
-  menuItems,
+  getTaskActionMenuItems,
   onOpenTask,
   onDeleteTask,
   onMenuSelect,
@@ -57,13 +58,13 @@ function TaskListRow({
       taskDiscussionChatEnabled={taskDiscussionChatEnabled}
       projectLabel={projectLabel}
       canDelete={canDeleteTask?.(task) === true}
-      menuItems={menuItems}
+      menuItems={getTaskActionMenuItems?.(task) || []}
       onOpen={handleOpen}
       onDelete={onDeleteTask}
       onMenuSelect={onMenuSelect}
     />
   );
-}
+});
 
 export default function TasksDesktopListView({
   ui,
@@ -71,6 +72,7 @@ export default function TasksDesktopListView({
   loading = false,
   visibleTaskItems = [],
   taskListSections,
+  listScrollRef,
   dateSortDirection = 'desc',
   onDateSortDirectionChange,
   completedTasksOpen = false,
@@ -86,6 +88,11 @@ export default function TasksDesktopListView({
   onLoadMore,
   tasksTotal = 0,
 }) {
+  // Row events must see the current route and selection without rerendering unchanged rows.
+  const handleOpen = useEventCallback((task) => onOpenTask?.(task));
+  const handleDelete = useEventCallback((task) => onDeleteTask?.(task));
+  const handleMenuSelect = useEventCallback((task, key) => onTaskMenuSelect?.(task, key));
+
   const { active, completed } = taskListSections || { active: { items: [] }, completed: { items: [] } };
   const activeSourceItems = Array.isArray(active?.items) ? active.items : [];
   const completedSourceItems = Array.isArray(completed?.items) ? completed.items : [];
@@ -120,7 +127,7 @@ export default function TasksDesktopListView({
         flexDirection: 'column',
       }}
     >
-      <TableContainer sx={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
+      <TableContainer ref={listScrollRef} sx={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
         <Table stickyHeader size="small" aria-label="Список задач">
           <TableHead>
             <TableRow>
@@ -193,10 +200,10 @@ export default function TasksDesktopListView({
                       taskDiscussionChatEnabled={taskDiscussionChatEnabled}
                       projectLabel={resolveProjectLabel(task)}
                       canDeleteTask={canDeleteTask}
-                      menuItems={getTaskActionMenuItems?.(task) || []}
-                      onOpenTask={onOpenTask}
-                      onDeleteTask={onDeleteTask}
-                      onMenuSelect={onTaskMenuSelect}
+                      getTaskActionMenuItems={getTaskActionMenuItems}
+                      onOpenTask={handleOpen}
+                      onDeleteTask={handleDelete}
+                      onMenuSelect={handleMenuSelect}
                     />
                   ))
                 ) : (
@@ -229,10 +236,10 @@ export default function TasksDesktopListView({
                         taskDiscussionChatEnabled={taskDiscussionChatEnabled}
                         projectLabel={resolveProjectLabel(task)}
                         canDeleteTask={canDeleteTask}
-                        menuItems={getTaskActionMenuItems?.(task) || []}
-                        onOpenTask={onOpenTask}
-                        onDeleteTask={onDeleteTask}
-                        onMenuSelect={onTaskMenuSelect}
+                        getTaskActionMenuItems={getTaskActionMenuItems}
+                        onOpenTask={handleOpen}
+                        onDeleteTask={handleDelete}
+                        onMenuSelect={handleMenuSelect}
                       />
                     ))
                   ) : (

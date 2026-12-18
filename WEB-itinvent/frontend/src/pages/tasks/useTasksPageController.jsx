@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMediaQuery } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
+import { useEventCallback } from '@mui/material/utils';
 import hubTaskAnalyticsAPI from '../../api/hubTaskAnalytics';
 import hubTaskSupportAPI from '../../api/hubTaskSupport';
 import hubMarkdownAPI from '../../api/hubMarkdown';
@@ -619,12 +620,31 @@ export default function useTasksPageController() {
     details.canSubmitTask,
   ]);
 
+  const openCard = useEventCallback(onOpenTaskDetails);
+  const editCard = useEventCallback(onOpenEditTask);
+  const deleteCard = useEventCallback(onDeleteTask);
+  const copyCardLink = useEventCallback(onCopyTaskLink);
+  const openCardReminder = useEventCallback(openTransferActReminder);
+  const runCardAction = useEventCallback(handleTaskMenuAction);
+  const cardActions = useMemo(() => ({
+    onOpen: openCard,
+    onEdit: editCard,
+    onDelete: deleteCard,
+    onCopyLink: copyCardLink,
+    onOpenTransferAct: openCardReminder,
+    onStart: (item) => runCardAction(item, 'start'),
+    onSubmit: (item) => runCardAction(item, 'submit'),
+    onReview: (item) => runCardAction(item, 'review'),
+    onCloseTask: (item) => runCardAction(item, 'close'),
+    onReopen: (item) => runCardAction(item, 'reopen'),
+  }), [copyCardLink, deleteCard, editCard, openCard, openCardReminder, runCardAction]);
+
   const renderTaskCard = useCallback((task, column) => (
     <TaskCard
-        task={task}
+      task={task}
       column={column}
       isMobile={isMobile}
-        ui={ui}
+      ui={ui}
       canEdit={details.canEditTask(task)}
       canDelete={details.canDeleteTask(task)}
       canStart={details.canStartTask(task)}
@@ -632,16 +652,7 @@ export default function useTasksPageController() {
       canReview={details.canReviewTask(task)}
       canClose={details.canCloseTask(task)}
       canReopen={details.canReopenTask(task)}
-      onOpen={onOpenTaskDetails}
-      onEdit={onOpenEditTask}
-      onDelete={onDeleteTask}
-      onCopyLink={onCopyTaskLink}
-      onOpenTransferAct={openTransferActReminder}
-      onStart={(item) => handleTaskMenuAction(item, 'start')}
-      onSubmit={(item) => handleTaskMenuAction(item, 'submit')}
-      onReview={(item) => handleTaskMenuAction(item, 'review')}
-      onCloseTask={(item) => handleTaskMenuAction(item, 'close')}
-      onReopen={(item) => handleTaskMenuAction(item, 'reopen')}
+      {...cardActions}
     />
   ), [
     details.canCloseTask,
@@ -651,13 +662,8 @@ export default function useTasksPageController() {
     details.canReviewTask,
     details.canStartTask,
     details.canSubmitTask,
-    handleTaskMenuAction,
+    cardActions,
     isMobile,
-    onCopyTaskLink,
-    onDeleteTask,
-    onOpenEditTask,
-    onOpenTaskDetails,
-    openTransferActReminder,
     ui,
   ]);
 
@@ -838,7 +844,8 @@ export default function useTasksPageController() {
     pageMode: filters.pageMode,
     setPageMode: handleSetPageMode,
     detailsOpen: details.detailsOpen,
-    detailsTask: details.detailsTask,
+    // An uncached task switch can leave the previous detail in state until the new GET resolves.
+    detailsTask: String(details.detailsTask?.id || '') === details.selectedTaskId ? details.detailsTask : null,
     detailsLoading: details.detailsLoading,
     selectedMobileTaskView: details.selectedMobileTaskView,
     selectedTaskTab: details.selectedTaskTab,
@@ -897,6 +904,8 @@ export default function useTasksPageController() {
     mobileSearchOpen: filters.mobileSearchOpen,
     setMobileSearchOpen: filters.setMobileSearchOpen,
     q: filters.q,
+    debouncedQ: filters.debouncedQ,
+    commitSearch: filters.commitSearch,
     setQ: filters.setQ,
     statusFilter: filters.statusFilter,
     dueState: filters.dueState,

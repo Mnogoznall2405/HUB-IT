@@ -1,0 +1,46 @@
+{
+  "A": {
+    "1": {
+      "deliveries": 20,
+      "frames": 20,
+      "bytes": 2480
+    },
+    "50": {
+      "deliveries": 1000,
+      "frames": 1000,
+      "bytes": 124000
+    },
+    "200": {
+      "deliveries": 4000,
+      "frames": 4000,
+      "bytes": 496000
+    },
+    "1000": {
+      "deliveries": 20000,
+      "frames": 20000,
+      "bytes": 2480000
+    }
+  },
+  "B": {
+    "1": {
+      "deliveries": 20,
+      "frames": 20,
+      "bytes": 2480
+    },
+    "50": {
+      "deliveries": 1000,
+      "frames": 20,
+      "bytes": 2480
+    },
+    "200": {
+      "deliveries": 4000,
+      "frames": 20,
+      "bytes": 2480
+    },
+    "1000": {
+      "deliveries": 20000,
+      "frames": 20,
+      "bytes": 2480
+    }
+  }
+}

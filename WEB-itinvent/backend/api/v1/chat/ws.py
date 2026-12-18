@@ -375,7 +375,8 @@ async def chat_websocket(websocket: WebSocket):
                 )
                 continue
 
-            if message_type not in {"chat.typing", "chat.ping"}:
+            # A quiet tab still renews its shared presence lease via throttled pings.
+            if message_type != "chat.typing":
                 chat_api().chat_realtime.touch_presence(connection_id)
 
             try:

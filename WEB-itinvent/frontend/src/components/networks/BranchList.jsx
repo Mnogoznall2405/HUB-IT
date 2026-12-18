@@ -45,6 +45,7 @@ export default function BranchList({
               borderColor: ui.borderSoft,
               boxShadow: 'none',
               overflow: 'hidden',
+              position: 'relative',
             }}
           >
             <CardActionArea
@@ -59,33 +60,7 @@ export default function BranchList({
                       {branch.branch_code}
                     </Typography>
                   </Box>
-                  {canEdit && (
-                    <Stack direction="row" spacing={0.5} onClick={(e) => e.stopPropagation()}>
-                      <IconButton
-                        aria-label={`Редактировать филиал ${branch.name}`}
-                        size="small"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (onEditClick) onEditClick(branch);
-                        }}
-                        sx={{ bgcolor: ui.actionBg, '&:hover': { bgcolor: ui.actionHover }, minWidth: 36, minHeight: 36 }}
-                      >
-                        <EditIcon fontSize="small" />
-                      </IconButton>
-                      <IconButton
-                        aria-label={`Удалить филиал ${branch.name}`}
-                        size="small"
-                        color="error"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (onDeleteClick) onDeleteClick(branch);
-                        }}
-                        sx={{ bgcolor: ui.actionBg, '&:hover': { bgcolor: ui.actionHover }, minWidth: 36, minHeight: 36 }}
-                      >
-                        <DeleteIcon fontSize="small" />
-                      </IconButton>
-                    </Stack>
-                  )}
+                  {canEdit && <Box sx={{ width: 80, flexShrink: 0 }} />}
                 </Stack>
                 <Stack direction="row" spacing={0.8} useFlexGap flexWrap="wrap">
                   <Chip size="small" label={`Уст: ${branch.devices_count || 0}`} />
@@ -101,6 +76,37 @@ export default function BranchList({
                 )}
               </Box>
             </CardActionArea>
+            {canEdit && (
+              <Stack
+                direction="row"
+                spacing={0.5}
+                sx={{ position: 'absolute', top: 14, right: 12, zIndex: 2 }}
+              >
+                <IconButton
+                  aria-label={`Редактировать филиал ${branch.name}`}
+                  size="small"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onEditClick) onEditClick(branch);
+                  }}
+                  sx={{ bgcolor: ui.actionBg, '&:hover': { bgcolor: ui.actionHover }, minWidth: 36, minHeight: 36 }}
+                >
+                  <EditIcon fontSize="small" />
+                </IconButton>
+                <IconButton
+                  aria-label={`Удалить филиал ${branch.name}`}
+                  size="small"
+                  color="error"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onDeleteClick) onDeleteClick(branch);
+                  }}
+                  sx={{ bgcolor: ui.actionBg, '&:hover': { bgcolor: ui.actionHover }, minWidth: 36, minHeight: 36 }}
+                >
+                  <DeleteIcon fontSize="small" />
+                </IconButton>
+              </Stack>
+            )}
           </Card>
         </Grid>
       ))}

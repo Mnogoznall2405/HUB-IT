@@ -1,0 +1,4 @@
+HUB-IT ONLYOFFICE text acceptance file
+Line 2: привет, мир — кириллица
+Line 3: tab-separated	and	numbers	12345
+The quick brown fox jumps over the lazy dog.

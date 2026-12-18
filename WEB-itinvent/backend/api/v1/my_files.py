@@ -154,7 +154,7 @@ async def _stream_request_to_spool(request: Request, spool_path: Path, *, expect
                     raise MyFilesValidationError("File exceeds upload limit")
                 if size > int(expected_size):
                     raise MyFilesValidationError("Uploaded file size does not match reservation")
-                target.write(chunk)
+                await run_in_threadpool(target.write, chunk)
     except Exception:
         try:
             spool_path.unlink(missing_ok=True)

@@ -1,0 +1,80 @@
+{
+ "cluster_stopped": true,
+ "cases": [
+  {
+   "ok": false,
+   "phase": "setup",
+   "connected": 22,
+   "http": 401,
+   "reader_setup": {
+    "before": {
+     "active": 200,
+     "within_expiry": 200,
+     "total": 200
+    },
+    "after": {
+     "active": 200,
+     "within_expiry": 200,
+     "total": 200
+    }
+   },
+   "transport": "postgres",
+   "local_copies": [
+    0,
+    0
+   ],
+   "pinned_preserved": false,
+   "timing": [
+    {
+     "event_loop_lag_ms_p95": 0.0,
+     "event_loop_lag_ms_max": 0.0,
+     "queue_wait_ms_p95": 2.0,
+     "outbound_queue_p95": 1.0,
+     "slow_consumer_disconnects": 0,
+     "samples_ms": {
+      "_publish_transport_with_retry": [
+       24.218,
+       24.133,
+       23.487,
+       23.44,
+       5.021,
+       2.152
+      ]
+     },
+     "cpu_ms": 5515.6,
+     "rss_bytes": 192028672
+    },
+    {
+     "event_loop_lag_ms_p95": 0.0,
+     "event_loop_lag_ms_max": 0.0,
+     "queue_wait_ms_p95": 0.6,
+     "outbound_queue_p95": 2.0,
+     "slow_consumer_disconnects": 0,
+     "samples_ms": {
+      "_publish_transport_with_retry": [
+       13.521,
+       15.708
+      ]
+     },
+     "cpu_ms": 5562.5,
+     "rss_bytes": 190955520
+    }
+   ],
+   "publish_errors": 0
+  }
+ ],
+ "driver": "75e96071ac7fe635bfd305083064d4b88c245ab0d720e7820d2db736634250d7",
+ "launcher": "020a166a05c1d2d404bf7d52e235cb9750ebb572cb1ca52e029c36d624d73945",
+ "sources": {
+  "chat/realtime.py": "919f9a01124cf079aa802f901653dd8ed574c7cc98f086f56ed092f6e6799d7e",
+  "chat/event_outbox_service.py": "91c2222bb4c4f9f84bcab8ae2659b3c4aadcac702182d33a99b621e4814add0d",
+  "chat/service.py": "82c95692cb1ba2459c03ec6a35c2f36e5b964ec3f0d3321e2a53c02c410460bc",
+  "api/v1/chat/_common.py": "5858f1ae455878b15fc1f1f8028f1ad4a55a5854927ff38968573376df037bee",
+  "chat/message_persistence.py": "8cf8efb56688fab1f1c8c848745d1abb34180b5f0b095cce6a2f721b839d4efb",
+  "chat/chat_notification_orchestrator.py": "c35f83727a20145719129253727f6c98ea8bb7470206e7ebe70caed3b12c7d2f",
+  "chat/notification_dispatcher.py": "27408a7f6c94b41f996163b62fe7b304cce25aa51b1dadfea2f744c362cd3eac",
+  "chat/realtime_publisher.py": "1fe3029d50484566216e56807b5de9b2603156ba2daaebcec5a3bfc855ffc3a2",
+  "chat/realtime_side_effects.py": "3a7ffc10aa9f8b0c24c5377a8572e1aca51a240b0230074fa8118fed46fb7fb5",
+  "chat/chat_delivery_state.py": "fd17068f7d53a67f5e36d2c7dcb74c24425e49c0370c18af3caa1ede0f0ebbd0"
+ }
+}

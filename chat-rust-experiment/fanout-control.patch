@@ -1,0 +1,42 @@
+--- a/WEB-itinvent/backend/chat/realtime.py
++++ b/WEB-itinvent/backend/chat/realtime.py
+@@ -2044,12 +2044,9 @@
+     ) -> None:
+         if not target_connections:
+             return
+-        # The logical event is shared; only the history of seen keys is per socket.
+-        durable_key = None
++        # Serialize once for the whole fan-out; writers send prebuilt text.
+         try:
+             encoded_payload = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"), default=str)
+-            if durable and len(target_connections) > 1:
+-                durable_key = self._durable_event_key(envelope)
+         except Exception:
+             encoded_payload = None
+         event_type = _normalize_text((envelope or {}).get("type"))
+@@ -2064,7 +2061,6 @@
+                 encoded_payload=encoded_payload,
+                 durable=durable,
+                 volatile_key=per_conn_key,
+-                durable_key=durable_key,
+             )
+             if ok is True:
+                 continue
+@@ -2085,7 +2081,6 @@
+         encoded_payload: Optional[str],
+         durable: bool,
+         volatile_key: Optional[str] = None,
+-        durable_key: Optional[str] = None,
+     ) -> bool:
+         """Non-blocking enqueue into a per-connection outbound queue (no await / no send).
+ 
+@@ -2097,8 +2092,7 @@
+             body: str | dict = encoded_payload if encoded_payload is not None else dict(envelope)
+             payload_bytes = len(body) if isinstance(body, str) else len(json.dumps(body, default=str))
+             enqueued_at = time.perf_counter()
+-            if durable and durable_key is None:
+-                durable_key = self._durable_event_key(envelope)
++            durable_key = self._durable_event_key(envelope) if durable else None
+             if durable_key and durable_key in connection.recent_durable_event_keys:
+                 connection.recent_durable_event_keys.move_to_end(durable_key)
+                 connection.durable_duplicates_suppressed += 1

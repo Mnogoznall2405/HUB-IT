@@ -413,7 +413,7 @@ public sealed class NativeConstructionViewModelTests
             ConstructionObjects = ObjectsPage(Summary("grp-1", "ЖК")),
             ConstructionObjectDetailException = new HubApiException(
                 HubApiErrorKind.Http,
-                "forbidden",
+                "HTTP 403 Forbidden",
                 HttpStatusCode.Forbidden),
         };
         var model = new ConstructionViewModel(api);

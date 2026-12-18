@@ -1351,8 +1351,21 @@ public sealed class TasksViewModel : ObservableObject
             "Сессия истекла. Войдите заново.",
         HubApiException { StatusCode: System.Net.HttpStatusCode.Unauthorized } =>
             "Неверный логин или пароль.",
+        // 403 несёт серверный detail (например, «В этой группе файлы могут
+        // отправлять только владелец и модераторы») — показываем его, как web.
+        // Голая reason-фраза («Forbidden») и «HTTP 403 …» detail'ем не считаются.
+        HubApiException { StatusCode: System.Net.HttpStatusCode.Forbidden } apiEx
+            when !string.IsNullOrWhiteSpace(apiEx.Message)
+                 && !apiEx.Message.StartsWith("HTTP ", StringComparison.Ordinal)
+                 && !apiEx.Message.Equals(nameof(System.Net.HttpStatusCode.Forbidden),
+                         StringComparison.OrdinalIgnoreCase) => apiEx.Message,
         HubApiException { StatusCode: System.Net.HttpStatusCode.Forbidden } =>
             "Недостаточно прав для этого действия.",
+        // 429 несёт серверный detail (например, «Медленный режим: … через N с»
+        // из chat_group_limits) — показываем его, как web error notification.
+        HubApiException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } apiEx
+            when !string.IsNullOrWhiteSpace(apiEx.Message)
+                 && !apiEx.Message.StartsWith("HTTP ", StringComparison.Ordinal) => apiEx.Message,
         HubApiException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } =>
             "Слишком много попыток. Подождите минуту и повторите.",
         HubApiException apiEx when !string.IsNullOrWhiteSpace(apiEx.Message) =>

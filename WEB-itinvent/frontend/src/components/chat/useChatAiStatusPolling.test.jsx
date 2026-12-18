@@ -14,7 +14,11 @@ vi.mock('../../api/client', () => ({
 
 const setAiStatusByConversation = vi.fn();
 
-function Harness({ aiStatus, intervalMs = 1000, ...overrides }) {
+function Harness({ aiStatus, intervalMs = 1000, chatFeatureEnabled = true, ...overrides }) {
+  const shouldPoll = React.useCallback(
+    (options) => shouldPollActiveAiThread({ ...options, chatFeatureEnabled, chatWsEnabled: true }),
+    [chatFeatureEnabled],
+  );
   useChatAiStatusPolling({
     activeConversationId: 'ai-conv-1',
     activeConversationKind: 'ai',
@@ -24,7 +28,7 @@ function Harness({ aiStatus, intervalMs = 1000, ...overrides }) {
     intervalMs,
     mergeAiStatusPayload,
     setAiStatusByConversation,
-    shouldPollActiveAiThread,
+    shouldPollActiveAiThread: shouldPoll,
     socketStatus: 'connected',
     ...overrides,
   });
@@ -43,6 +47,12 @@ describe('useChatAiStatusPolling', () => {
   afterEach(() => {
     vi.clearAllMocks();
     vi.useRealTimers();
+  });
+
+  it('does not poll a running AI conversation when chat is disabled', async () => {
+    render(<Harness aiStatus={{ status: 'running' }} chatFeatureEnabled={false} />);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(chatAPI.getConversationAiStatus).not.toHaveBeenCalled();
   });
 
   it('does not restart polling when aiStatus object reference changes but status stays the same', async () => {

@@ -1,0 +1,740 @@
+{
+ "build": "p25",
+ "chromium": "153.0.8010.12",
+ "index_sha256": "e1a655037c22a559e979bf7be221d032550003d9bcd1260885cb67d37f5b2a1c",
+ "runs": [
+  {
+   "fixture": "3uxah9j_",
+   "arm": "A",
+   "ms": {
+    "frame": [
+     1199,
+     1195
+    ],
+    "firstKey": [
+     1257,
+     1251
+    ],
+    "historyResponse": [
+     1556,
+     1600
+    ],
+    "historyFrame": [
+     1671,
+     1667
+    ],
+    "reloadFrame": [
+     276,
+     278
+    ],
+    "health": [
+     701
+    ],
+    "bots": [
+     1700
+    ],
+    "both": [
+     2411
+    ],
+    "botsReady": [
+     4070
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     467,
+     930
+    ],
+    [
+     "thread-bootstrap",
+     1201,
+     1556
+    ],
+    [
+     "health",
+     1659,
+     2360
+    ],
+    [
+     "bots",
+     2370,
+     4070
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "w5876ac0",
+   "arm": "B",
+   "ms": {
+    "frame": [
+     3507,
+     3463
+    ],
+    "firstKey": [
+     3538,
+     3521
+    ],
+    "historyResponse": [
+     2703,
+     2701
+    ],
+    "historyFrame": [
+     3507,
+     3463
+    ],
+    "reloadFrame": [
+     459,
+     466
+    ],
+    "health": [
+     1233
+    ],
+    "bots": [
+     495
+    ],
+    "both": [
+     1740
+    ],
+    "botsReady": [
+     5254
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     672,
+     3362
+    ],
+    [
+     "thread-bootstrap",
+     1158,
+     2703
+    ],
+    [
+     "health",
+     3514,
+     4747
+    ],
+    [
+     "bots",
+     4759,
+     5254
+    ]
+   ],
+   "typedBeforeResponse": 0
+  },
+  {
+   "fixture": "v3bekdcq",
+   "arm": "B",
+   "ms": {
+    "frame": [
+     1035,
+     1034
+    ],
+    "firstKey": [
+     1087,
+     1085
+    ],
+    "historyResponse": [
+     1405,
+     1446
+    ],
+    "historyFrame": [
+     1501,
+     1511
+    ],
+    "reloadFrame": [
+     263,
+     270
+    ],
+    "health": [
+     750
+    ],
+    "bots": [
+     171
+    ],
+    "both": [
+     930
+    ],
+    "botsReady": [
+     2431
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     319,
+     793
+    ],
+    [
+     "thread-bootstrap",
+     1038,
+     1405
+    ],
+    [
+     "health",
+     1501,
+     2251
+    ],
+    [
+     "bots",
+     2260,
+     2431
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "6388gm6d",
+   "arm": "A",
+   "ms": {
+    "frame": [
+     908,
+     905
+    ],
+    "firstKey": [
+     966,
+     973
+    ],
+    "historyResponse": [
+     1043,
+     1086
+    ],
+    "historyFrame": [
+     1153,
+     1151
+    ],
+    "reloadFrame": [
+     229,
+     227
+    ],
+    "health": [
+     782
+    ],
+    "bots": [
+     1606
+    ],
+    "both": [
+     2398
+    ],
+    "botsReady": [
+     3550
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     261,
+     834
+    ],
+    [
+     "thread-bootstrap",
+     846,
+     1043
+    ],
+    [
+     "health",
+     1152,
+     1934
+    ],
+    [
+     "bots",
+     1944,
+     3550
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "t7mrlg_n",
+   "arm": "B",
+   "ms": {
+    "frame": [
+     975,
+     977
+    ],
+    "firstKey": [
+     1020,
+     1019
+    ],
+    "historyResponse": [
+     1321,
+     1339
+    ],
+    "historyFrame": [
+     1421,
+     1415
+    ],
+    "reloadFrame": [
+     265,
+     262
+    ],
+    "health": [
+     619
+    ],
+    "bots": [
+     115
+    ],
+    "both": [
+     743
+    ],
+    "botsReady": [
+     2164
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     313,
+     810
+    ],
+    [
+     "thread-bootstrap",
+     963,
+     1321
+    ],
+    [
+     "health",
+     1421,
+     2040
+    ],
+    [
+     "bots",
+     2049,
+     2164
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "u26tor6n",
+   "arm": "A",
+   "ms": {
+    "frame": [
+     918,
+     922
+    ],
+    "firstKey": [
+     973,
+     960
+    ],
+    "historyResponse": [
+     1224,
+     1267
+    ],
+    "historyFrame": [
+     1329,
+     1356
+    ],
+    "reloadFrame": [
+     253,
+     254
+    ],
+    "health": [
+     617
+    ],
+    "bots": [
+     1557
+    ],
+    "both": [
+     2184
+    ],
+    "botsReady": [
+     3503
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     266,
+     836
+    ],
+    [
+     "thread-bootstrap",
+     857,
+     1224
+    ],
+    [
+     "health",
+     1319,
+     1936
+    ],
+    [
+     "bots",
+     1946,
+     3503
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "maob0g5k",
+   "arm": "A",
+   "ms": {
+    "frame": [
+     933,
+     932
+    ],
+    "firstKey": [
+     969,
+     974
+    ],
+    "historyResponse": [
+     1245,
+     1284
+    ],
+    "historyFrame": [
+     1345,
+     1346
+    ],
+    "reloadFrame": [
+     272,
+     220
+    ],
+    "health": [
+     614
+    ],
+    "bots": [
+     1495
+    ],
+    "both": [
+     2118
+    ],
+    "botsReady": [
+     3463
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     271,
+     854
+    ],
+    [
+     "thread-bootstrap",
+     872,
+     1245
+    ],
+    [
+     "health",
+     1345,
+     1959
+    ],
+    [
+     "bots",
+     1968,
+     3463
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "deeiwe49",
+   "arm": "B",
+   "ms": {
+    "frame": [
+     1925,
+     1818
+    ],
+    "firstKey": [
+     2006,
+     1995
+    ],
+    "historyResponse": [
+     1748,
+     1818
+    ],
+    "historyFrame": [
+     1925,
+     1938
+    ],
+    "reloadFrame": [
+     408,
+     788
+    ],
+    "health": [
+     1461
+    ],
+    "bots": [
+     232
+    ],
+    "both": [
+     1705
+    ],
+    "botsReady": [
+     3637
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     475,
+     1750
+    ],
+    [
+     "thread-bootstrap",
+     1328,
+     1748
+    ],
+    [
+     "health",
+     1932,
+     3393
+    ],
+    [
+     "bots",
+     3405,
+     3637
+    ]
+   ],
+   "typedBeforeResponse": 0
+  },
+  {
+   "fixture": "11ptv_oi",
+   "arm": "B",
+   "ms": {
+    "frame": [
+     1193,
+     1136
+    ],
+    "firstKey": [
+     1229,
+     1193
+    ],
+    "historyResponse": [
+     1970,
+     1968
+    ],
+    "historyFrame": [
+     2077,
+     2053
+    ],
+    "reloadFrame": [
+     402,
+     421
+    ],
+    "health": [
+     645
+    ],
+    "bots": [
+     127
+    ],
+    "both": [
+     782
+    ],
+    "botsReady": [
+     2849
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     446,
+     995
+    ],
+    [
+     "thread-bootstrap",
+     1171,
+     1970
+    ],
+    [
+     "health",
+     2067,
+     2712
+    ],
+    [
+     "bots",
+     2722,
+     2849
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "axcrdb75",
+   "arm": "A",
+   "ms": {
+    "frame": [
+     1727,
+     1634
+    ],
+    "firstKey": [
+     1768,
+     1782
+    ],
+    "historyResponse": [
+     1574,
+     1626
+    ],
+    "historyFrame": [
+     1727,
+     1726
+    ],
+    "reloadFrame": [
+     342,
+     265
+    ],
+    "health": [
+     632
+    ],
+    "bots": [
+     1977
+    ],
+    "both": [
+     2619
+    ],
+    "botsReady": [
+     4353
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     281,
+     1574
+    ],
+    [
+     "thread-bootstrap",
+     913,
+     1574
+    ],
+    [
+     "health",
+     1734,
+     2366
+    ],
+    [
+     "bots",
+     2376,
+     4353
+    ]
+   ],
+   "typedBeforeResponse": 0
+  },
+  {
+   "fixture": "hkk6g3or",
+   "arm": "A",
+   "ms": {
+    "frame": [
+     960,
+     962
+    ],
+    "firstKey": [
+     1518,
+     1529
+    ],
+    "historyResponse": [
+     1614,
+     1655
+    ],
+    "historyFrame": [
+     1734,
+     1731
+    ],
+    "reloadFrame": [
+     269,
+     277
+    ],
+    "health": [
+     676
+    ],
+    "bots": [
+     2426
+    ],
+    "both": [
+     3112
+    ],
+    "botsReady": [
+     4829
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     274,
+     895
+    ],
+    [
+     "thread-bootstrap",
+     899,
+     1614
+    ],
+    [
+     "health",
+     1717,
+     2393
+    ],
+    [
+     "bots",
+     2403,
+     4829
+    ]
+   ],
+   "typedBeforeResponse": 2
+  },
+  {
+   "fixture": "sqai1vby",
+   "arm": "B",
+   "ms": {
+    "frame": [
+     948,
+     945
+    ],
+    "firstKey": [
+     996,
+     993
+    ],
+    "historyResponse": [
+     1294,
+     1313
+    ],
+    "historyFrame": [
+     1395,
+     1390
+    ],
+    "reloadFrame": [
+     338,
+     272
+    ],
+    "health": [
+     618
+    ],
+    "bots": [
+     113
+    ],
+    "both": [
+     742
+    ],
+    "botsReady": [
+     2137
+    ]
+   },
+   "secondary": [
+    [
+     "conversations",
+     287,
+     765
+    ],
+    [
+     "thread-bootstrap",
+     938,
+     1294
+    ],
+    [
+     "health",
+     1395,
+     2013
+    ],
+    [
+     "bots",
+     2024,
+     2137
+    ]
+   ],
+   "typedBeforeResponse": 2
+  }
+ ],
+ "integration": true
+}

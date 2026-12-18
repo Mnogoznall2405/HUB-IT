@@ -1,0 +1,64 @@
+--- a/WEB-itinvent/backend/chat/postgres_realtime.py
++++ b/WEB-itinvent/backend/chat/postgres_realtime.py
+@@ -14,6 +14,7 @@
+ import re
+ from dataclasses import dataclass
+ from datetime import datetime, timezone
++from itertools import groupby
+ from typing import Any
+ 
+ from sqlalchemy.engine import make_url
+@@ -1010,19 +1011,50 @@
+ 
+         semaphore = asyncio.Semaphore(self._delivery_concurrency)
+ 
++        def inbox_batch_key(payload):
++            if payload.get("origin_node_id") != "rust-lab-delivery" or payload.get("event_type") != "chat.message.delivery_state" or payload.get("distribution") != "hubit_inbox_ref_v1":
++                return None
++            ref = payload.get("payload")
++            room = payload.get("conversation_id")
++            if not isinstance(ref, dict) or not isinstance(room, str) or not room or not isinstance(ref.get("message_id"), str) or not ref["message_id"]:
++                return None
++            members = ref.get("members")
++            if not isinstance(members, list) or not members or not all(type(i) is int and i > 0 for i in members):
++                return None
++            return room, tuple(sorted(set(members)))
++
++        inbox_batch_enabled = (
++            os.getenv("APP_ENV") == "test"
++            and os.getenv("CHAT_RUST_LAB_PYTHON_RELAY") == "1"
++        )
++
++        def delivery_groups(items):
++            if not inbox_batch_enabled:
++                for item in items:
++                    yield [item]
++                return
++            for key, grouped in groupby(items, key=lambda item: inbox_batch_key(item[1])):
++                if key is None:
++                    for item in grouped:
++                        yield [item]
++                else:
++                    yield list(grouped)
++
+         async def _deliver_lane(items: list[tuple[int, dict, Any]]) -> None:
+             async with semaphore:
+-                for event_id, payload, created_at in items:
++                for group in delivery_groups(items):
++                    event_id, payload, created_at = group[-1]
+                     try:
+                         self._record_relay_db_dispatch_lag(created_at)
+                         await self._manager.handle_distributed_event(payload)
+                     except asyncio.CancelledError:
+                         raise
+                     except Exception as exc:
+-                        outcomes[event_id] = exc
++                        outcomes[group[0][0]] = exc
+                         # Do not overtake the failed event inside one conversation.
+                         return
+-                    outcomes[event_id] = None
++                    for grouped_id, _, _ in group:
++                        outcomes[grouped_id] = None
+ 
+         if lanes:
+             await asyncio.gather(*[_deliver_lane(items) for items in lanes.values()])

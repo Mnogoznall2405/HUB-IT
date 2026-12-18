@@ -1,0 +1,1342 @@
+{
+  "control": [
+    {
+      "fixture": "i1umeo5r",
+      "peers": 1000,
+      "rate": 20,
+      "author_gates": 1,
+      "sql_ms": {
+        "UPDATE chat_conversation_user_state": 857.84,
+        "WITH chat_push_outbox": 577.35,
+        "SELECT chat_conversation_user_state chat_members chat_conversations": 228.18,
+        "SELECT chat_conversation_user_state": 179.91,
+        "SELECT": 86.45,
+        "SELECT chat_members chat_conversation_user_state": 85.15,
+        "SELECT chat_realtime_events": 63.43,
+        "SELECT chat_members": 60.84,
+        "SELECT chat_push_outbox": 48.67,
+        "INSERT": 44.81,
+        "INSERT chat_event_outbox": 26.53,
+        "SELECT sessions": 21.2
+      },
+      "lock_waits": {
+        "samples": 335
+      },
+      "author_wait_ms": {
+        "p50": 1240.42,
+        "p95": 2861.46,
+        "p99": 2972.51
+      },
+      "wire_ack_ms": {
+        "p50": 161.97,
+        "p95": 342.09,
+        "p99": 384.94
+      },
+      "ok": true,
+      "correct": true,
+      "schedule_ok": true,
+      "phase": "timed",
+      "offered": 20,
+      "text_clients": 1000,
+      "final_badges_and_sidebars": 1000,
+      "settled_without_resend": true,
+      "retry_no_extra": true,
+      "regressing_badges": 0,
+      "jobs": {
+        "delivered": 24
+      },
+      "sql_calls": 2038,
+      "sql_exec_ms": 1664.8,
+      "wal_bytes": 37115480,
+      "schedule_lag_ms": 32.31,
+      "percentiles": {
+        "ack": {
+          "p50": 1582.52,
+          "p95": 3002.6,
+          "p99": 3110.11
+        },
+        "text": {
+          "p50": 2069.16,
+          "p95": 3326.38,
+          "p99": 3935.41
+        },
+        "badge": {
+          "p50": 4960.08,
+          "p95": 5673.64,
+          "p99": 5730.2
+        }
+      },
+      "badge_frames": 9000,
+      "sidebar_frames": 9001,
+      "push": 24072,
+      "writer": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 14796.9,
+        "rss_bytes": 222973952,
+        "event_loop_lag_ms_p95": 31.0,
+        "event_loop_lag_ms_max": 156.0,
+        "queue_wait_ms_p95": 13.1,
+        "publish_queue_wait_ms_critical_p95": 62.0,
+        "relay_db_dispatch_lag_ms_p95": 11.5,
+        "socket_send_ms_p95": 6.9,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 1978,
+          "total_ms": 10.28,
+          "p50": 0.0,
+          "p95": 0.0,
+          "p99": 0.1
+        },
+        "handle_distributed_event": {
+          "n": 1732,
+          "total_ms": 47.34,
+          "p50": 0.02,
+          "p95": 0.05,
+          "p99": 0.06
+        },
+        "_get_unread_summaries": {
+          "n": 10,
+          "total_ms": 829.25,
+          "p50": 39.31,
+          "p95": 467.9,
+          "p99": 467.9
+        },
+        "_get_conversation_updates_for_users": {
+          "n": 10,
+          "total_ms": 2803.04,
+          "p50": 171.09,
+          "p95": 717.33,
+          "p99": 717.33
+        },
+        "publish_inbox_meta_after_message_created": {
+          "n": 10,
+          "total_ms": 6826.23,
+          "p50": 334.89,
+          "p95": 2272.61,
+          "p99": 2272.61
+        },
+        "refresh_delivered_inbox": {
+          "n": 10,
+          "total_ms": 7343.62,
+          "p50": 359.09,
+          "p95": 2374.66,
+          "p99": 2374.66
+        },
+        "_publish_transport_with_retry": {
+          "n": 221,
+          "total_ms": 15915.12,
+          "p50": 33.5,
+          "p95": 295.42,
+          "p99": 383.13
+        }
+      },
+      "reader": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 40953.1,
+        "rss_bytes": 322842624,
+        "event_loop_lag_ms_p95": 47.0,
+        "event_loop_lag_ms_max": 437.0,
+        "queue_wait_ms_p95": 95.0,
+        "publish_queue_wait_ms_critical_p95": 0.0,
+        "relay_db_dispatch_lag_ms_p95": 432.3,
+        "socket_send_ms_p95": 0.1,
+        "outbound_queue_p95": 0.0,
+        "_broadcast_local": {
+          "n": 1977,
+          "total_ms": 571.65,
+          "p50": 0.0,
+          "p95": 0.01,
+          "p99": 5.2
+        },
+        "handle_distributed_event": {
+          "n": 221,
+          "total_ms": 647.92,
+          "p50": 0.04,
+          "p95": 6.62,
+          "p99": 8.07
+        },
+        "_publish_transport_with_retry": {
+          "n": 1748,
+          "total_ms": 47103.01,
+          "p50": 23.9,
+          "p95": 52.75,
+          "p99": 65.88
+        }
+      }
+    },
+    {
+      "fixture": "qlp5867v",
+      "peers": 1000,
+      "rate": 20,
+      "author_gates": 4,
+      "sql_ms": {
+        "WITH chat_push_outbox": 553.59,
+        "UPDATE chat_conversation_user_state": 444.36,
+        "UPDATE chat_conversations": 232.14,
+        "SELECT": 88.49,
+        "SELECT chat_conversation_user_state": 86.85,
+        "SELECT chat_members chat_conversation_user_state": 79.23,
+        "SELECT chat_realtime_events": 64.17,
+        "SELECT chat_members": 60.92,
+        "SELECT chat_conversation_user_state chat_members chat_conversations": 53.59,
+        "SELECT chat_push_outbox": 47.47,
+        "INSERT": 46.27,
+        "INSERT chat_event_outbox": 26.78
+      },
+      "lock_waits": {
+        "samples": 332,
+        "relation": 3,
+        "transactionid": 2
+      },
+      "author_wait_ms": {
+        "p50": 157.14,
+        "p95": 1574.7,
+        "p99": 1788.33
+      },
+      "wire_ack_ms": {
+        "p50": 512.46,
+        "p95": 1165.44,
+        "p99": 1449.62
+      },
+      "ok": true,
+      "correct": true,
+      "schedule_ok": true,
+      "phase": "timed",
+      "offered": 20,
+      "text_clients": 1000,
+      "final_badges_and_sidebars": 1000,
+      "settled_without_resend": true,
+      "retry_no_extra": true,
+      "regressing_badges": 0,
+      "jobs": {
+        "delivered": 24
+      },
+      "sql_calls": 1985,
+      "sql_exec_ms": 1236.58,
+      "wal_bytes": 36214200,
+      "schedule_lag_ms": 21.81,
+      "percentiles": {
+        "ack": {
+          "p50": 1030.73,
+          "p95": 2298.4,
+          "p99": 2387.86
+        },
+        "text": {
+          "p50": 1552.91,
+          "p95": 2558.39,
+          "p99": 2953.88
+        },
+        "badge": {
+          "p50": 5112.2,
+          "p95": 5711.69,
+          "p99": 5736.09
+        }
+      },
+      "badge_frames": 10000,
+      "sidebar_frames": 10000,
+      "push": 24072,
+      "writer": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 14656.2,
+        "rss_bytes": 221188096,
+        "event_loop_lag_ms_p95": 16.0,
+        "event_loop_lag_ms_max": 141.0,
+        "queue_wait_ms_p95": 28.0,
+        "publish_queue_wait_ms_critical_p95": 125.0,
+        "relay_db_dispatch_lag_ms_p95": 13.9,
+        "socket_send_ms_p95": 11.1,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 1973,
+          "total_ms": 10.49,
+          "p50": 0.0,
+          "p95": 0.0,
+          "p99": 0.11
+        },
+        "handle_distributed_event": {
+          "n": 1726,
+          "total_ms": 47.66,
+          "p50": 0.02,
+          "p95": 0.05,
+          "p99": 0.06
+        },
+        "_get_unread_summaries": {
+          "n": 10,
+          "total_ms": 1449.45,
+          "p50": 35.03,
+          "p95": 488.3,
+          "p99": 488.3
+        },
+        "_get_conversation_updates_for_users": {
+          "n": 10,
+          "total_ms": 2707.18,
+          "p50": 114.12,
+          "p95": 876.99,
+          "p99": 876.99
+        },
+        "publish_inbox_meta_after_message_created": {
+          "n": 10,
+          "total_ms": 6744.57,
+          "p50": 303.75,
+          "p95": 3282.26,
+          "p99": 3282.26
+        },
+        "refresh_delivered_inbox": {
+          "n": 10,
+          "total_ms": 7137.16,
+          "p50": 323.5,
+          "p95": 3518.11,
+          "p99": 3518.11
+        },
+        "_publish_transport_with_retry": {
+          "n": 222,
+          "total_ms": 26168.79,
+          "p50": 27.06,
+          "p95": 449.62,
+          "p99": 531.45
+        }
+      },
+      "reader": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 40687.5,
+        "rss_bytes": 321372160,
+        "event_loop_lag_ms_p95": 79.0,
+        "event_loop_lag_ms_max": 141.0,
+        "queue_wait_ms_p95": 113.8,
+        "publish_queue_wait_ms_critical_p95": 0.0,
+        "relay_db_dispatch_lag_ms_p95": 371.5,
+        "socket_send_ms_p95": 0.2,
+        "outbound_queue_p95": 0.0,
+        "_broadcast_local": {
+          "n": 1974,
+          "total_ms": 319.85,
+          "p50": 0.0,
+          "p95": 0.01,
+          "p99": 5.25
+        },
+        "handle_distributed_event": {
+          "n": 222,
+          "total_ms": 399.42,
+          "p50": 0.04,
+          "p95": 6.94,
+          "p99": 8.68
+        },
+        "_publish_transport_with_retry": {
+          "n": 1747,
+          "total_ms": 58068.4,
+          "p50": 26.28,
+          "p95": 59.65,
+          "p99": 257.72
+        }
+      }
+    },
+    {
+      "fixture": "tcdlhkcz",
+      "peers": 1000,
+      "rate": 20,
+      "author_gates": 4,
+      "sql_ms": {
+        "WITH chat_push_outbox": 530.1,
+        "UPDATE chat_conversation_user_state": 477.87,
+        "UPDATE chat_conversations": 200.95,
+        "SELECT": 87.78,
+        "SELECT chat_conversation_user_state": 80.76,
+        "SELECT chat_realtime_events": 63.25,
+        "SELECT chat_members": 57.61,
+        "INSERT": 53.22,
+        "SELECT chat_push_outbox": 48.3,
+        "SELECT chat_members chat_conversation_user_state": 34.29,
+        "SELECT chat_conversation_user_state chat_members chat_conversations": 27.96,
+        "INSERT chat_event_outbox": 26.84
+      },
+      "lock_waits": {
+        "samples": 364,
+        "transactionid": 1
+      },
+      "author_wait_ms": {
+        "p50": 342.43,
+        "p95": 1475.88,
+        "p99": 1572.09
+      },
+      "wire_ack_ms": {
+        "p50": 579.92,
+        "p95": 923.12,
+        "p99": 980.35
+      },
+      "ok": true,
+      "correct": true,
+      "schedule_ok": true,
+      "phase": "timed",
+      "offered": 20,
+      "text_clients": 1000,
+      "final_badges_and_sidebars": 1000,
+      "settled_without_resend": true,
+      "retry_no_extra": true,
+      "regressing_badges": 0,
+      "jobs": {
+        "delivered": 24
+      },
+      "sql_calls": 2022,
+      "sql_exec_ms": 1154.08,
+      "wal_bytes": 36158392,
+      "schedule_lag_ms": 18.39,
+      "percentiles": {
+        "ack": {
+          "p50": 945.53,
+          "p95": 2193.74,
+          "p99": 2401.2
+        },
+        "text": {
+          "p50": 1558.51,
+          "p95": 2707.36,
+          "p99": 2745.2
+        },
+        "badge": {
+          "p50": 4758.36,
+          "p95": 5466.44,
+          "p99": 5513.03
+        }
+      },
+      "badge_frames": 10000,
+      "sidebar_frames": 10000,
+      "push": 24072,
+      "writer": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 15546.9,
+        "rss_bytes": 224485376,
+        "event_loop_lag_ms_p95": 94.0,
+        "event_loop_lag_ms_max": 140.0,
+        "queue_wait_ms_p95": 29.4,
+        "publish_queue_wait_ms_critical_p95": 250.0,
+        "relay_db_dispatch_lag_ms_p95": 12.7,
+        "socket_send_ms_p95": 11.8,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 1988,
+          "total_ms": 10.72,
+          "p50": 0.0,
+          "p95": 0.0,
+          "p99": 0.11
+        },
+        "handle_distributed_event": {
+          "n": 1743,
+          "total_ms": 48.56,
+          "p50": 0.02,
+          "p95": 0.05,
+          "p99": 0.07
+        },
+        "_get_unread_summaries": {
+          "n": 10,
+          "total_ms": 777.9,
+          "p50": 34.55,
+          "p95": 405.43,
+          "p99": 405.43
+        },
+        "_get_conversation_updates_for_users": {
+          "n": 10,
+          "total_ms": 2340.17,
+          "p50": 146.73,
+          "p95": 490.83,
+          "p99": 490.83
+        },
+        "publish_inbox_meta_after_message_created": {
+          "n": 10,
+          "total_ms": 6618.89,
+          "p50": 329.74,
+          "p95": 3344.31,
+          "p99": 3344.31
+        },
+        "refresh_delivered_inbox": {
+          "n": 10,
+          "total_ms": 6921.07,
+          "p50": 351.1,
+          "p95": 3476.79,
+          "p99": 3476.79
+        },
+        "_publish_transport_with_retry": {
+          "n": 220,
+          "total_ms": 19757.26,
+          "p50": 24.18,
+          "p95": 332.93,
+          "p99": 371.32
+        }
+      },
+      "reader": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 43000.0,
+        "rss_bytes": 322179072,
+        "event_loop_lag_ms_p95": 125.0,
+        "event_loop_lag_ms_max": 437.0,
+        "queue_wait_ms_p95": 102.2,
+        "publish_queue_wait_ms_critical_p95": 0.0,
+        "relay_db_dispatch_lag_ms_p95": 314.9,
+        "socket_send_ms_p95": 0.1,
+        "outbound_queue_p95": 0.0,
+        "_broadcast_local": {
+          "n": 1985,
+          "total_ms": 322.62,
+          "p50": 0.0,
+          "p95": 0.01,
+          "p99": 5.24
+        },
+        "handle_distributed_event": {
+          "n": 220,
+          "total_ms": 402.87,
+          "p50": 0.04,
+          "p95": 6.66,
+          "p99": 7.75
+        },
+        "_publish_transport_with_retry": {
+          "n": 1759,
+          "total_ms": 65838.47,
+          "p50": 26.36,
+          "p95": 84.4,
+          "p99": 267.31
+        }
+      }
+    },
+    {
+      "fixture": "myrtabej",
+      "peers": 1000,
+      "rate": 20,
+      "author_gates": 1,
+      "sql_ms": {
+        "WITH chat_push_outbox": 710.04,
+        "UPDATE chat_conversation_user_state": 480.26,
+        "SELECT chat_conversation_user_state chat_members chat_conversations": 250.98,
+        "SELECT chat_members chat_conversation_user_state": 93.33,
+        "SELECT chat_conversation_user_state": 92.87,
+        "SELECT": 91.73,
+        "SELECT chat_realtime_events": 65.15,
+        "SELECT chat_members": 63.25,
+        "SELECT chat_push_outbox": 49.87,
+        "INSERT": 46.93,
+        "INSERT chat_event_outbox": 33.92,
+        "SELECT sessions": 22.07
+      },
+      "lock_waits": {
+        "samples": 348
+      },
+      "author_wait_ms": {
+        "p50": 1368.45,
+        "p95": 3145.97,
+        "p99": 3243.23
+      },
+      "wire_ack_ms": {
+        "p50": 175.54,
+        "p95": 421.38,
+        "p99": 445.13
+      },
+      "ok": true,
+      "correct": true,
+      "schedule_ok": true,
+      "phase": "timed",
+      "offered": 20,
+      "text_clients": 1000,
+      "final_badges_and_sidebars": 1000,
+      "settled_without_resend": true,
+      "retry_no_extra": true,
+      "regressing_badges": 0,
+      "jobs": {
+        "delivered": 24
+      },
+      "sql_calls": 2044,
+      "sql_exec_ms": 1364.81,
+      "wal_bytes": 36473688,
+      "schedule_lag_ms": 24.84,
+      "percentiles": {
+        "ack": {
+          "p50": 1726.23,
+          "p95": 3305.5,
+          "p99": 3348.3
+        },
+        "text": {
+          "p50": 2176.77,
+          "p95": 4149.58,
+          "p99": 4494.05
+        },
+        "badge": {
+          "p50": 5415.95,
+          "p95": 5829.32,
+          "p99": 5891.67
+        }
+      },
+      "badge_frames": 9000,
+      "sidebar_frames": 9000,
+      "push": 24072,
+      "writer": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 15828.1,
+        "rss_bytes": 221315072,
+        "event_loop_lag_ms_p95": 47.0,
+        "event_loop_lag_ms_max": 172.0,
+        "queue_wait_ms_p95": 22.6,
+        "publish_queue_wait_ms_critical_p95": 78.0,
+        "relay_db_dispatch_lag_ms_p95": 13.1,
+        "socket_send_ms_p95": 10.1,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 1938,
+          "total_ms": 11.38,
+          "p50": 0.0,
+          "p95": 0.0,
+          "p99": 0.12
+        },
+        "handle_distributed_event": {
+          "n": 1692,
+          "total_ms": 47.53,
+          "p50": 0.02,
+          "p95": 0.05,
+          "p99": 0.06
+        },
+        "_get_unread_summaries": {
+          "n": 10,
+          "total_ms": 1149.7,
+          "p50": 47.73,
+          "p95": 571.02,
+          "p99": 571.02
+        },
+        "_get_conversation_updates_for_users": {
+          "n": 10,
+          "total_ms": 2929.67,
+          "p50": 136.72,
+          "p95": 783.25,
+          "p99": 783.25
+        },
+        "publish_inbox_meta_after_message_created": {
+          "n": 10,
+          "total_ms": 7265.35,
+          "p50": 318.16,
+          "p95": 2494.15,
+          "p99": 2494.15
+        },
+        "refresh_delivered_inbox": {
+          "n": 10,
+          "total_ms": 7756.69,
+          "p50": 331.1,
+          "p95": 2561.32,
+          "p99": 2561.32
+        },
+        "_publish_transport_with_retry": {
+          "n": 221,
+          "total_ms": 17416.99,
+          "p50": 44.05,
+          "p95": 334.9,
+          "p99": 411.73
+        }
+      },
+      "reader": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 42171.9,
+        "rss_bytes": 315498496,
+        "event_loop_lag_ms_p95": 63.0,
+        "event_loop_lag_ms_max": 469.0,
+        "queue_wait_ms_p95": 157.2,
+        "publish_queue_wait_ms_critical_p95": 0.0,
+        "relay_db_dispatch_lag_ms_p95": 439.3,
+        "socket_send_ms_p95": 0.1,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 1959,
+          "total_ms": 327.21,
+          "p50": 0.0,
+          "p95": 0.01,
+          "p99": 5.4
+        },
+        "handle_distributed_event": {
+          "n": 221,
+          "total_ms": 411.53,
+          "p50": 0.04,
+          "p95": 6.9,
+          "p99": 8.88
+        },
+        "_publish_transport_with_retry": {
+          "n": 1728,
+          "total_ms": 54631.42,
+          "p50": 27.12,
+          "p95": 65.4,
+          "p99": 98.77
+        }
+      }
+    }
+  ],
+  "rejectedRelay": [
+    {
+      "fixture": "wgu7_ei_",
+      "peers": 1000,
+      "rate": 20,
+      "author_gates": 4,
+      "sql_ms": {
+        "WITH chat_push_outbox": 531.9,
+        "UPDATE chat_conversation_user_state": 428.52,
+        "UPDATE chat_conversations": 293.26,
+        "SELECT chat_conversation_user_state chat_members chat_conversations": 238.32,
+        "SELECT chat_conversation_user_state": 96.97,
+        "SELECT": 92.53,
+        "SELECT chat_members chat_conversation_user_state": 79.77,
+        "SELECT chat_realtime_events": 76.84,
+        "SELECT chat_members": 67.89,
+        "SELECT chat_push_outbox": 49.19,
+        "INSERT": 48.05,
+        "INSERT chat_event_outbox": 37.64
+      },
+      "lock_waits": {
+        "samples": 342,
+        "relation": 1,
+        "transactionid": 1
+      },
+      "author_wait_ms": {
+        "p50": 508.13,
+        "p95": 1494.33,
+        "p99": 1618.2
+      },
+      "wire_ack_ms": {
+        "p50": 594.94,
+        "p95": 898.9,
+        "p99": 999.12
+      },
+      "ok": true,
+      "correct": true,
+      "schedule_ok": true,
+      "phase": "timed",
+      "offered": 20,
+      "text_clients": 1000,
+      "final_badges_and_sidebars": 1000,
+      "settled_without_resend": true,
+      "retry_no_extra": true,
+      "regressing_badges": 0,
+      "jobs": {
+        "delivered": 24
+      },
+      "sql_calls": 1772,
+      "sql_exec_ms": 1399.88,
+      "wal_bytes": 35766448,
+      "schedule_lag_ms": 5.55,
+      "percentiles": {
+        "ack": {
+          "p50": 1057.02,
+          "p95": 2258.05,
+          "p99": 2517.1
+        },
+        "text": {
+          "p50": 1820.97,
+          "p95": 2820.83,
+          "p99": 2926.59
+        },
+        "badge": {
+          "p50": 4950.05,
+          "p95": 6337.15,
+          "p99": 6699.88
+        }
+      },
+      "badge_frames": 16000,
+      "sidebar_frames": 16000,
+      "push": 24072,
+      "writer": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 15437.5,
+        "rss_bytes": 222920704,
+        "event_loop_lag_ms_p95": 47.0,
+        "event_loop_lag_ms_max": 62.0,
+        "queue_wait_ms_p95": 27.6,
+        "publish_queue_wait_ms_critical_p95": 234.0,
+        "relay_db_dispatch_lag_ms_p95": 11.2,
+        "socket_send_ms_p95": 9.7,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 2058,
+          "total_ms": 10.68,
+          "p50": 0.0,
+          "p95": 0.0,
+          "p99": 0.1
+        },
+        "handle_distributed_event": {
+          "n": 1741,
+          "total_ms": 48.5,
+          "p50": 0.02,
+          "p95": 0.05,
+          "p99": 0.06
+        },
+        "_get_unread_summaries": {
+          "n": 16,
+          "total_ms": 1797.62,
+          "p50": 38.71,
+          "p95": 622.02,
+          "p99": 622.02
+        },
+        "_get_conversation_updates_for_users": {
+          "n": 16,
+          "total_ms": 4332.47,
+          "p50": 125.94,
+          "p95": 802.92,
+          "p99": 802.92
+        },
+        "publish_inbox_meta_after_message_created": {
+          "n": 16,
+          "total_ms": 6578.84,
+          "p50": 223.36,
+          "p95": 1067.12,
+          "p99": 1067.12
+        },
+        "refresh_delivered_inbox": {
+          "n": 16,
+          "total_ms": 8006.15,
+          "p50": 243.17,
+          "p95": 1420.56,
+          "p99": 1420.56
+        },
+        "_publish_transport_with_retry": {
+          "n": 292,
+          "total_ms": 25762.72,
+          "p50": 31.45,
+          "p95": 353.51,
+          "p99": 403.94
+        }
+      },
+      "reader": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 41359.4,
+        "rss_bytes": 324341760,
+        "event_loop_lag_ms_p95": 156.0,
+        "event_loop_lag_ms_max": 281.0,
+        "queue_wait_ms_p95": 123.0,
+        "publish_queue_wait_ms_critical_p95": 0.0,
+        "relay_db_dispatch_lag_ms_p95": 337.1,
+        "socket_send_ms_p95": 0.1,
+        "outbound_queue_p95": 0.0,
+        "_broadcast_local": {
+          "n": 2060,
+          "total_ms": 616.18,
+          "p50": 0.0,
+          "p95": 0.03,
+          "p99": 5.17
+        },
+        "handle_distributed_event": {
+          "n": 292,
+          "total_ms": 706.62,
+          "p50": 0.03,
+          "p95": 6.51,
+          "p99": 7.06
+        },
+        "_publish_transport_with_retry": {
+          "n": 1761,
+          "total_ms": 51783.07,
+          "p50": 24.08,
+          "p95": 54.03,
+          "p99": 72.86
+        }
+      }
+    },
+    {
+      "fixture": "wo88yrwv",
+      "peers": 1000,
+      "rate": 20,
+      "author_gates": 1,
+      "sql_ms": {
+        "UPDATE chat_conversation_user_state": 541.14,
+        "WITH chat_push_outbox": 529.43,
+        "SELECT chat_conversation_user_state chat_members chat_conversations": 225.8,
+        "SELECT chat_conversation_user_state": 97.08,
+        "SELECT": 85.3,
+        "SELECT chat_members chat_conversation_user_state": 77.82,
+        "SELECT chat_realtime_events": 70.1,
+        "SELECT chat_members": 63.81,
+        "INSERT chat_event_outbox": 56.57,
+        "SELECT chat_push_outbox": 47.05,
+        "INSERT": 44.25,
+        "SELECT sessions": 20.52
+      },
+      "lock_waits": {
+        "samples": 333
+      },
+      "author_wait_ms": {
+        "p50": 1369.21,
+        "p95": 3388.11,
+        "p99": 3520.16
+      },
+      "wire_ack_ms": {
+        "p50": 201.33,
+        "p95": 416.49,
+        "p99": 423.49
+      },
+      "ok": true,
+      "correct": true,
+      "schedule_ok": true,
+      "phase": "timed",
+      "offered": 20,
+      "text_clients": 1000,
+      "final_badges_and_sidebars": 1000,
+      "settled_without_resend": true,
+      "retry_no_extra": true,
+      "regressing_badges": 0,
+      "jobs": {
+        "delivered": 24
+      },
+      "sql_calls": 1735,
+      "sql_exec_ms": 1317.21,
+      "wal_bytes": 36696272,
+      "schedule_lag_ms": 8.8,
+      "percentiles": {
+        "ack": {
+          "p50": 1658.96,
+          "p95": 3562.3,
+          "p99": 3638.2
+        },
+        "text": {
+          "p50": 2169.71,
+          "p95": 4253.42,
+          "p99": 4378.27
+        },
+        "badge": {
+          "p50": 4864.02,
+          "p95": 5698.55,
+          "p99": 5755.81
+        }
+      },
+      "badge_frames": 13000,
+      "sidebar_frames": 14000,
+      "push": 24072,
+      "writer": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 14937.5,
+        "rss_bytes": 222154752,
+        "event_loop_lag_ms_p95": 109.0,
+        "event_loop_lag_ms_max": 141.0,
+        "queue_wait_ms_p95": 17.8,
+        "publish_queue_wait_ms_critical_p95": 203.0,
+        "relay_db_dispatch_lag_ms_p95": 10.2,
+        "socket_send_ms_p95": 8.4,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 2045,
+          "total_ms": 10.46,
+          "p50": 0.0,
+          "p95": 0.0,
+          "p99": 0.1
+        },
+        "handle_distributed_event": {
+          "n": 1753,
+          "total_ms": 46.85,
+          "p50": 0.02,
+          "p95": 0.05,
+          "p99": 0.06
+        },
+        "_get_unread_summaries": {
+          "n": 14,
+          "total_ms": 1587.31,
+          "p50": 49.25,
+          "p95": 516.4,
+          "p99": 516.4
+        },
+        "_get_conversation_updates_for_users": {
+          "n": 14,
+          "total_ms": 3775.93,
+          "p50": 246.35,
+          "p95": 680.4,
+          "p99": 680.4
+        },
+        "publish_inbox_meta_after_message_created": {
+          "n": 14,
+          "total_ms": 6534.0,
+          "p50": 401.55,
+          "p95": 903.41,
+          "p99": 903.41
+        },
+        "refresh_delivered_inbox": {
+          "n": 14,
+          "total_ms": 7290.01,
+          "p50": 426.95,
+          "p95": 957.51,
+          "p99": 957.51
+        },
+        "_publish_transport_with_retry": {
+          "n": 267,
+          "total_ms": 24961.2,
+          "p50": 53.12,
+          "p95": 291.58,
+          "p99": 364.28
+        }
+      },
+      "reader": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 40312.5,
+        "rss_bytes": 325750784,
+        "event_loop_lag_ms_p95": 140.0,
+        "event_loop_lag_ms_max": 266.0,
+        "queue_wait_ms_p95": 131.8,
+        "publish_queue_wait_ms_critical_p95": 0.0,
+        "relay_db_dispatch_lag_ms_p95": 284.2,
+        "socket_send_ms_p95": 0.1,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 2042,
+          "total_ms": 319.98,
+          "p50": 0.0,
+          "p95": 0.02,
+          "p99": 4.91
+        },
+        "handle_distributed_event": {
+          "n": 267,
+          "total_ms": 402.14,
+          "p50": 0.03,
+          "p95": 6.32,
+          "p99": 8.17
+        },
+        "_publish_transport_with_retry": {
+          "n": 1770,
+          "total_ms": 48687.98,
+          "p50": 23.14,
+          "p95": 55.4,
+          "p99": 101.13
+        }
+      }
+    },
+    {
+      "fixture": "jp82pjxm",
+      "peers": 1000,
+      "rate": 20,
+      "author_gates": 1,
+      "sql_ms": {
+        "WITH chat_push_outbox": 554.29,
+        "UPDATE chat_conversation_user_state": 463.78,
+        "SELECT chat_conversation_user_state chat_members chat_conversations": 276.54,
+        "SELECT chat_members chat_conversation_user_state": 119.8,
+        "SELECT chat_conversation_user_state": 102.39,
+        "SELECT": 98.38,
+        "SELECT chat_realtime_events": 74.2,
+        "SELECT chat_members": 68.7,
+        "SELECT chat_push_outbox": 49.24,
+        "INSERT": 47.82,
+        "INSERT chat_event_outbox": 37.26,
+        "SELECT sessions": 20.47
+      },
+      "lock_waits": {
+        "samples": 340
+      },
+      "author_wait_ms": {
+        "p50": 1402.17,
+        "p95": 3482.61,
+        "p99": 3655.37
+      },
+      "wire_ack_ms": {
+        "p50": 220.87,
+        "p95": 423.08,
+        "p99": 439.08
+      },
+      "ok": true,
+      "correct": true,
+      "schedule_ok": true,
+      "phase": "timed",
+      "offered": 20,
+      "text_clients": 1000,
+      "final_badges_and_sidebars": 1000,
+      "settled_without_resend": true,
+      "retry_no_extra": true,
+      "regressing_badges": 0,
+      "jobs": {
+        "delivered": 24
+      },
+      "sql_calls": 1819,
+      "sql_exec_ms": 1289.69,
+      "wal_bytes": 37089008,
+      "schedule_lag_ms": 14.77,
+      "percentiles": {
+        "ack": {
+          "p50": 1805.11,
+          "p95": 3703.49,
+          "p99": 4003.49
+        },
+        "text": {
+          "p50": 2306.18,
+          "p95": 4297.12,
+          "p99": 4659.66
+        },
+        "badge": {
+          "p50": 4973.13,
+          "p95": 6324.32,
+          "p99": 6542.13
+        }
+      },
+      "badge_frames": 15000,
+      "sidebar_frames": 16000,
+      "push": 24072,
+      "writer": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 15500.0,
+        "rss_bytes": 222187520,
+        "event_loop_lag_ms_p95": 62.0,
+        "event_loop_lag_ms_max": 141.0,
+        "queue_wait_ms_p95": 24.9,
+        "publish_queue_wait_ms_critical_p95": 47.0,
+        "relay_db_dispatch_lag_ms_p95": 10.9,
+        "socket_send_ms_p95": 11.5,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 2081,
+          "total_ms": 10.84,
+          "p50": 0.0,
+          "p95": 0.0,
+          "p99": 0.11
+        },
+        "handle_distributed_event": {
+          "n": 1763,
+          "total_ms": 47.84,
+          "p50": 0.02,
+          "p95": 0.05,
+          "p99": 0.06
+        },
+        "_get_unread_summaries": {
+          "n": 16,
+          "total_ms": 1678.52,
+          "p50": 46.97,
+          "p95": 547.68,
+          "p99": 547.68
+        },
+        "_get_conversation_updates_for_users": {
+          "n": 16,
+          "total_ms": 4700.08,
+          "p50": 270.91,
+          "p95": 703.64,
+          "p99": 703.64
+        },
+        "publish_inbox_meta_after_message_created": {
+          "n": 16,
+          "total_ms": 7282.98,
+          "p50": 368.35,
+          "p95": 901.61,
+          "p99": 901.61
+        },
+        "refresh_delivered_inbox": {
+          "n": 16,
+          "total_ms": 8338.74,
+          "p50": 374.08,
+          "p95": 1106.68,
+          "p99": 1106.68
+        },
+        "_publish_transport_with_retry": {
+          "n": 293,
+          "total_ms": 19537.94,
+          "p50": 43.51,
+          "p95": 257.23,
+          "p99": 292.0
+        }
+      },
+      "reader": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 41640.6,
+        "rss_bytes": 325132288,
+        "event_loop_lag_ms_p95": 125.0,
+        "event_loop_lag_ms_max": 250.0,
+        "queue_wait_ms_p95": 144.5,
+        "publish_queue_wait_ms_critical_p95": 0.0,
+        "relay_db_dispatch_lag_ms_p95": 313.9,
+        "socket_send_ms_p95": 0.1,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 2077,
+          "total_ms": 875.67,
+          "p50": 0.0,
+          "p95": 0.03,
+          "p99": 5.14
+        },
+        "handle_distributed_event": {
+          "n": 293,
+          "total_ms": 966.19,
+          "p50": 0.03,
+          "p95": 6.69,
+          "p99": 9.47
+        },
+        "_publish_transport_with_retry": {
+          "n": 1775,
+          "total_ms": 49261.55,
+          "p50": 23.96,
+          "p95": 55.15,
+          "p99": 73.41
+        }
+      }
+    },
+    {
+      "fixture": "pkz6pgm4",
+      "peers": 1000,
+      "rate": 20,
+      "author_gates": 4,
+      "sql_ms": {
+        "WITH chat_push_outbox": 595.48,
+        "UPDATE chat_conversation_user_state": 454.98,
+        "SELECT chat_conversation_user_state chat_members chat_conversations": 249.17,
+        "UPDATE chat_conversations": 246.91,
+        "SELECT chat_conversation_user_state": 93.75,
+        "SELECT chat_members chat_conversation_user_state": 83.52,
+        "SELECT": 82.75,
+        "SELECT chat_realtime_events": 78.08,
+        "SELECT chat_members": 72.98,
+        "INSERT": 52.46,
+        "SELECT chat_push_outbox": 50.45,
+        "INSERT chat_event_outbox": 35.7
+      },
+      "lock_waits": {
+        "samples": 381,
+        "transactionid": 1,
+        "tuple": 2,
+        "relation": 1
+      },
+      "author_wait_ms": {
+        "p50": 203.99,
+        "p95": 1700.26,
+        "p99": 1733.81
+      },
+      "wire_ack_ms": {
+        "p50": 650.07,
+        "p95": 884.62,
+        "p99": 1248.21
+      },
+      "ok": true,
+      "correct": true,
+      "schedule_ok": true,
+      "phase": "timed",
+      "offered": 20,
+      "text_clients": 1000,
+      "final_badges_and_sidebars": 1000,
+      "settled_without_resend": true,
+      "retry_no_extra": true,
+      "regressing_badges": 0,
+      "jobs": {
+        "delivered": 24
+      },
+      "sql_calls": 1800,
+      "sql_exec_ms": 1334.58,
+      "wal_bytes": 36346880,
+      "schedule_lag_ms": 15.9,
+      "percentiles": {
+        "ack": {
+          "p50": 1085.61,
+          "p95": 2531.18,
+          "p99": 2584.89
+        },
+        "text": {
+          "p50": 1579.78,
+          "p95": 2750.2,
+          "p99": 3023.38
+        },
+        "badge": {
+          "p50": 5412.18,
+          "p95": 7315.6,
+          "p99": 7416.84
+        }
+      },
+      "badge_frames": 14000,
+      "sidebar_frames": 15000,
+      "push": 24072,
+      "writer": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 16359.4,
+        "rss_bytes": 225427456,
+        "event_loop_lag_ms_p95": 110.0,
+        "event_loop_lag_ms_max": 140.0,
+        "queue_wait_ms_p95": 87.0,
+        "publish_queue_wait_ms_critical_p95": 234.0,
+        "relay_db_dispatch_lag_ms_p95": 21.3,
+        "socket_send_ms_p95": 11.1,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 2094,
+          "total_ms": 11.03,
+          "p50": 0.0,
+          "p95": 0.0,
+          "p99": 0.11
+        },
+        "handle_distributed_event": {
+          "n": 1765,
+          "total_ms": 47.81,
+          "p50": 0.02,
+          "p95": 0.05,
+          "p99": 0.07
+        },
+        "_get_unread_summaries": {
+          "n": 17,
+          "total_ms": 1776.68,
+          "p50": 50.06,
+          "p95": 465.28,
+          "p99": 465.28
+        },
+        "_get_conversation_updates_for_users": {
+          "n": 17,
+          "total_ms": 4749.31,
+          "p50": 273.53,
+          "p95": 1079.7,
+          "p99": 1079.7
+        },
+        "publish_inbox_meta_after_message_created": {
+          "n": 17,
+          "total_ms": 6829.21,
+          "p50": 334.08,
+          "p95": 1755.33,
+          "p99": 1755.33
+        },
+        "refresh_delivered_inbox": {
+          "n": 17,
+          "total_ms": 8193.68,
+          "p50": 349.72,
+          "p95": 2076.72,
+          "p99": 2076.72
+        },
+        "_publish_transport_with_retry": {
+          "n": 304,
+          "total_ms": 23683.08,
+          "p50": 19.36,
+          "p95": 376.61,
+          "p99": 408.68
+        }
+      },
+      "reader": {
+        "slow_consumer_disconnects": 0,
+        "queue_full_count": 0,
+        "cpu_ms": 44953.1,
+        "rss_bytes": 322412544,
+        "event_loop_lag_ms_p95": 140.0,
+        "event_loop_lag_ms_max": 250.0,
+        "queue_wait_ms_p95": 182.3,
+        "publish_queue_wait_ms_critical_p95": 0.0,
+        "relay_db_dispatch_lag_ms_p95": 451.3,
+        "socket_send_ms_p95": 0.1,
+        "outbound_queue_p95": 1.0,
+        "_broadcast_local": {
+          "n": 2094,
+          "total_ms": 385.06,
+          "p50": 0.0,
+          "p95": 0.03,
+          "p99": 5.47
+        },
+        "handle_distributed_event": {
+          "n": 304,
+          "total_ms": 485.78,
+          "p50": 0.04,
+          "p95": 7.05,
+          "p99": 8.11
+        },
+        "_publish_transport_with_retry": {
+          "n": 1783,
+          "total_ms": 64061.66,
+          "p50": 28.3,
+          "p95": 80.12,
+          "p99": 160.04
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+--- a/WEB-itinvent/backend/chat/realtime_side_effects.py
++++ b/WEB-itinvent/backend/chat/realtime_side_effects.py
+@@ -501,7 +501,7 @@
+                 key = json.dumps(view, ensure_ascii=False, separators=(",", ":"))
+                 groups.setdefault(key, []).append(uid)
+ 
+-        for users in groups.values():
++        async def publish_group(users: list[int]) -> None:
+             if len(users) == 1:
+                 await chat_realtime.publish_inbox_event(
+                     user_id=users[0], event_type=event_type, conversation_id=room, payload=views[users[0]],
+@@ -513,5 +513,17 @@
+                     wait_for_relay=wait_for_relay,
+                 )
+ 
++        if not wait_for_relay or len(groups) < 2:
++            for users in groups.values():
++                await publish_group(users)
++            return
++        # Disjoint audiences can share a relay flush. Bound the number of
++        # outstanding acknowledgements even if every viewer has a unique view.
++        audiences = list(groups.values())
++        for start in range(0, len(audiences), 16):
++            async with asyncio.TaskGroup() as batch:
++                for users in audiences[start:start + 16]:
++                    batch.create_task(publish_group(users))
++
+     await publish_views("chat.conversation.updated", conversation_updates_by_user, normalized_conversation_id)
+     await publish_views("chat.unread.summary", unread_summaries_by_user, None)

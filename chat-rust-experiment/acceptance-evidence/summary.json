@@ -1,0 +1,355 @@
+{
+  "sha256": {
+    "admission.json": "ca638d347fe9563e36e4badad374a3085609bb5f1be79a7b6d3381bd38f63480",
+    "contract.json": "a3538c82b421cf68121de10e8c671dd332be1e5ccef60a0ca7843a03bedf3ff7",
+    "db-outage.json": "fba196321c8bd78c3f2fa5527fcb5d8b9ebb829d9e1bfb8d6377312a2e6f9377",
+    "expired-claim.json": "0a60456d6ffc75085f031aad829fbd2239c09d856daf5bf3bef26a5e1e53be9e",
+    "native.json": "9ce937db1fd61232a8a90e334bf6168f89cf3c902b656f3fa4b6ac701ed2e5b2",
+    "recovery-first-frames.json": "5ae08e01ef0d4ab478bc0de3d3787655671a16b2c01a076ee4174e2ed06bde4a",
+    "recovery.json": "e31c09a526a85f841a1e8e5f120581300f95bee5e6d38ddc0475d043d3c457ea",
+    "reference-python.json": "d2b8c095608f1171493b9cb25fc624fa4d387d99c5343ba8f6b920398b72f95a",
+    "writers.json": "b43eb302ff40748882c7c8d9cbdfb41fad920cb80353ec8a53a0ddeef78d9186"
+  },
+  "coverage": {
+    "route_total": 132,
+    "rust_registered": 11,
+    "ws_commands": 12,
+    "rust_dispatch": 7,
+    "cases": {
+      "python": {
+        "pass": 20
+      },
+      "rust": {
+        "pass": 7,
+        "fail": 13
+      }
+    }
+  },
+  "writers": [
+    {
+      "width": 8,
+      "arm": "python",
+      "topology": "same",
+      "ack": 16,
+      "offered": 16,
+      "per_round": [
+        8,
+        8
+      ],
+      "both_correct": true,
+      "pooled_ack_p95_ms": 373.297
+    },
+    {
+      "width": 8,
+      "arm": "rust",
+      "topology": "same",
+      "ack": 16,
+      "offered": 16,
+      "per_round": [
+        8,
+        8
+      ],
+      "both_correct": true,
+      "pooled_ack_p95_ms": 123.064
+    },
+    {
+      "width": 8,
+      "arm": "python",
+      "topology": "separate",
+      "ack": 16,
+      "offered": 16,
+      "per_round": [
+        8,
+        8
+      ],
+      "both_correct": true,
+      "pooled_ack_p95_ms": 295.089
+    },
+    {
+      "width": 8,
+      "arm": "rust",
+      "topology": "separate",
+      "ack": 16,
+      "offered": 16,
+      "per_round": [
+        8,
+        8
+      ],
+      "both_correct": true,
+      "pooled_ack_p95_ms": 91.091
+    },
+    {
+      "width": 32,
+      "arm": "python",
+      "topology": "same",
+      "ack": 64,
+      "offered": 64,
+      "per_round": [
+        32,
+        32
+      ],
+      "both_correct": true,
+      "pooled_ack_p95_ms": 1509.773
+    },
+    {
+      "width": 32,
+      "arm": "rust",
+      "topology": "same",
+      "ack": 64,
+      "offered": 64,
+      "per_round": [
+        32,
+        32
+      ],
+      "both_correct": true,
+      "pooled_ack_p95_ms": 455.97
+    },
+    {
+      "width": 32,
+      "arm": "python",
+      "topology": "separate",
+      "ack": 64,
+      "offered": 64,
+      "per_round": [
+        32,
+        32
+      ],
+      "both_correct": true,
+      "pooled_ack_p95_ms": 1291.378
+    },
+    {
+      "width": 32,
+      "arm": "rust",
+      "topology": "separate",
+      "ack": 64,
+      "offered": 64,
+      "per_round": [
+        32,
+        32
+      ],
+      "both_correct": true,
+      "pooled_ack_p95_ms": 168.6
+    },
+    {
+      "width": 200,
+      "arm": "python",
+      "topology": "same",
+      "ack": 400,
+      "offered": 400,
+      "per_round": [
+        200,
+        200
+      ],
+      "both_correct": true,
+      "pooled_ack_p95_ms": 11156.803
+    },
+    {
+      "width": 200,
+      "arm": "rust",
+      "topology": "same",
+      "ack": 125,
+      "offered": 400,
+      "per_round": [
+        64,
+        61
+      ],
+      "both_correct": false,
+      "pooled_ack_p95_ms": null
+    },
+    {
+      "width": 200,
+      "arm": "python",
+      "topology": "separate",
+      "ack": 400,
+      "offered": 400,
+      "per_round": [
+        200,
+        200
+      ],
+      "both_correct": true,
+      "pooled_ack_p95_ms": 10670.797
+    },
+    {
+      "width": 200,
+      "arm": "rust",
+      "topology": "separate",
+      "ack": 400,
+      "offered": 400,
+      "per_round": [
+        200,
+        200
+      ],
+      "both_correct": true,
+      "pooled_ack_p95_ms": 1240.204
+    }
+  ],
+  "admission": [
+    {
+      "round": "0-2000",
+      "ack": 69,
+      "correct": false,
+      "statuses": {
+        "200": 69,
+        "503": 131
+      },
+      "reasons": {
+        "Chat write admission timed out": 131
+      },
+      "p95_ms": null
+    },
+    {
+      "round": "1-10000",
+      "ack": 200,
+      "correct": true,
+      "statuses": {
+        "200": 200
+      },
+      "reasons": {},
+      "p95_ms": 5938.33
+    },
+    {
+      "round": "2-10000",
+      "ack": 200,
+      "correct": true,
+      "statuses": {
+        "200": 200
+      },
+      "reasons": {},
+      "p95_ms": 7020.284
+    },
+    {
+      "round": "3-2000",
+      "ack": 45,
+      "correct": false,
+      "statuses": {
+        "200": 45,
+        "503": 155
+      },
+      "reasons": {
+        "Chat write admission timed out": 155
+      },
+      "p95_ms": null
+    }
+  ],
+  "recovery": {
+    "recovery": {
+      "python->python": {
+        "connected": 32,
+        "cursor_recovered": 32,
+        "live": 32,
+        "pushes_by_seq": [
+          32,
+          0,
+          32
+        ],
+        "artificially_expired_claims": 0,
+        "ok": false
+      },
+      "rust->rust": {
+        "connected": 32,
+        "cursor_recovered": 32,
+        "live": 32,
+        "pushes_by_seq": [
+          0,
+          32,
+          32
+        ],
+        "artificially_expired_claims": 0,
+        "ok": false
+      },
+      "rust->python": {
+        "connected": 32,
+        "cursor_recovered": 32,
+        "live": 32,
+        "pushes_by_seq": [
+          0,
+          0,
+          32
+        ],
+        "artificially_expired_claims": 0,
+        "ok": false
+      },
+      "python->rust": {
+        "connected": 32,
+        "cursor_recovered": 32,
+        "live": 32,
+        "pushes_by_seq": [
+          32,
+          0,
+          32
+        ],
+        "artificially_expired_claims": 0,
+        "ok": false
+      }
+    },
+    "expired-claim": {
+      "python->python": {
+        "connected": 32,
+        "cursor_recovered": 32,
+        "live": 32,
+        "pushes_by_seq": [
+          0,
+          0,
+          32
+        ],
+        "artificially_expired_claims": 1,
+        "ok": false
+      },
+      "rust->rust": {
+        "connected": 32,
+        "cursor_recovered": 32,
+        "live": 32,
+        "pushes_by_seq": [
+          32,
+          32,
+          32
+        ],
+        "artificially_expired_claims": 1,
+        "ok": true
+      },
+      "rust->python": {
+        "connected": 32,
+        "cursor_recovered": 32,
+        "live": 32,
+        "pushes_by_seq": [
+          0,
+          0,
+          32
+        ],
+        "artificially_expired_claims": 1,
+        "ok": false
+      },
+      "python->rust": {
+        "connected": 32,
+        "cursor_recovered": 32,
+        "live": 32,
+        "pushes_by_seq": [
+          32,
+          0,
+          32
+        ],
+        "artificially_expired_claims": 0,
+        "ok": false
+      }
+    }
+  },
+  "native": {
+    "ok": 82,
+    "FAILED": 6
+  },
+  "python": {
+    "pass": 274,
+    "failure": 6,
+    "skipped": 1
+  },
+  "outage": {
+    "python": {
+      "while_down": 500,
+      "ok": true
+    },
+    "rust": {
+      "while_down": 503,
+      "ok": true
+    }
+  }
+}

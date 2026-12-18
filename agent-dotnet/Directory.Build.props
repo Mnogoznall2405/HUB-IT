@@ -1,5 +1,11 @@
 <Project>
   <PropertyGroup>
+    <AgentReleaseVersion>1.4.31</AgentReleaseVersion>
+    <Version>$(AgentReleaseVersion)</Version>
+    <AssemblyVersion>$(AgentReleaseVersion).0</AssemblyVersion>
+    <FileVersion>$(AgentReleaseVersion).0</FileVersion>
+    <InformationalVersion>$(AgentReleaseVersion)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <TargetFramework>net8.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

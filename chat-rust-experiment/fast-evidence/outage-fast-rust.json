@@ -1,0 +1,19 @@
+{
+ "args": {
+  "suite": "outage",
+  "variant": "fast",
+  "profile": "rust",
+  "repeat": 1,
+  "pool": 8
+ },
+ "python_files_sha": "05ed85689e417d52a3410a5791595f208039e7cef9d0549807c21be7d6b9be26",
+ "patch_sha": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+ "rust_sha": "620b5f0f53239f32911f559e90e2e74008f9f5beeaef05bb54321ca90f2945e9",
+ "cases": {
+  "outage": {
+   "while_down": 503,
+   "ok": true
+  }
+ },
+ "cluster_stopped": true
+}

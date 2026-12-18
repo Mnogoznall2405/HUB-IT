@@ -1,0 +1,488 @@
+{
+ "args": {
+  "candidate": true,
+  "mode": "native",
+  "arm": "new",
+  "peers": 50,
+  "bursts": 8,
+  "repeat": 1,
+  "batch": false
+ },
+ "patches": {
+  "fast-python.patch": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+  "lane-python.patch": "aa536fd80e19457facfdde4590b32e1356111d41551399997b40d2be21e0bdcb",
+  "bridge-python.patch": "7486e2514088f0425657a58c47eb2cd150535ff57c0625a3163b85e5e9f01035",
+  "badge-python.patch": "7c20b006c289e9246a970a3522113aa31673d2988da4462d74ab5377f0522ee6"
+ },
+ "binary": "d718e21fb9a1c64881ea0f137318efa74d635ac3bf0177befdeb66764aff1cc4",
+ "harness": "07b1f2af596bf774383d3068554e03143cf4134ecb3a6bcb2b3c351364d2f4f2",
+ "source": "79445d2a646acf600b479ee9841eca11c8d83837c6d73cc672a13c805fa9311c",
+ "cases": {
+  "workspace": {
+   "ok": false,
+   "binaries": [
+    {
+     "target": "auth_contract-ea25a662ae0faf25",
+     "exit": 0,
+     "tests": [
+      [
+       "access_token_matches_persisted_auth_contract",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    },
+    {
+     "target": "chatd_transport-a6c1db889c9ce027",
+     "exit": 0,
+     "tests": [
+      [
+       "post_commit::tests::metadata_pending_coalesces_same_conversation_into_one_batch",
+       "ok"
+      ],
+      [
+       "post_commit::tests::metadata_pending_dedupes_same_message_and_prefers_prepared_application",
+       "ok"
+      ],
+      [
+       "tests::conversation_list_requires_explicit_dev_user",
+       "ok"
+      ],
+      [
+       "tests::cursor_missing_p_defaults_like_python_but_null_still_type_errors",
+       "ok"
+      ],
+      [
+       "tests::legacy_task_preview_scalar_coercion_matches_python_normalize_text",
+       "ok"
+      ],
+      [
+       "tests::liveness_endpoint_returns_ok",
+       "ok"
+      ],
+      [
+       "tests::production_write_surface_is_fail_closed_without_explicit_single_node_opt_in",
+       "ok"
+      ],
+      [
+       "tests::readiness_without_database_is_503",
+       "ok"
+      ],
+      [
+       "tests::structured_sidebar_preview_matches_python_labels",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    },
+    {
+     "target": "delivery_worker-0c305bc8f73da203",
+     "exit": 0,
+     "tests": [
+      [
+       "due_delivery_worker_coalesces_burst_metadata_before_completion",
+       "ok"
+      ],
+      [
+       "due_delivery_worker_publishes_unread_summary_to_inbox_subscriber",
+       "ok"
+      ],
+      [
+       "production_outbox_worker_is_disabled_without_explicit_ownership_flag",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    },
+    {
+     "target": "chatd_server-7decd3d70354a26d",
+     "exit": 0,
+     "tests": [],
+     "diagnostics": []
+    },
+    {
+     "target": "ws_contract-766ade759a12654a",
+     "exit": 0,
+     "tests": [
+      [
+       "websocket_contract_live",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    },
+    {
+     "target": "send_contract-519b5e6caffca2ca",
+     "exit": 101,
+     "tests": [
+      [
+       "concurrent_http_and_ws_sends_publish_created_in_conversation_seq_order_on_peer_sockets",
+       "ok"
+      ],
+      [
+       "http_delete_direct_message_is_idempotent_tombstone",
+       "ok"
+      ],
+      [
+       "http_delete_enrichment_failure_rolls_back_tombstone_and_group_system_message",
+       "ok"
+      ],
+      [
+       "http_delete_group_message_unpins_recounts_mentions_and_orders_system_created",
+       "ok"
+      ],
+      [
+       "http_delete_preserves_live_legacy_only_pin_when_table_pin_is_deleted",
+       "ok"
+      ],
+      [
+       "http_patch_edit_enforces_owner_text_and_not_deleted_contract",
+       "ok"
+      ],
+      [
+       "http_patch_edit_enrichment_failure_rolls_back_committed_response_snapshot",
+       "ok"
+      ],
+      [
+       "http_patch_edit_returns_full_message_and_publishes_updated",
+       "ok"
+      ],
+      [
+       "http_post_send_enforces_validation_and_lookup_error_contract",
+       "ok"
+      ],
+      [
+       "http_post_send_returns_python_message_response_shape",
+       "ok"
+      ],
+      [
+       "websocket_send_error_mapping_matches_python_command_contract",
+       "ok"
+      ],
+      [
+       "websocket_send_returns_lean_ack_and_publishes_recipient_created",
+       "FAILED"
+      ]
+     ],
+     "diagnostics": [
+      "thread 'websocket_send_returns_lean_ack_and_publishes_recipient_created' (99348) panicked at crates\\chatd-transport\\tests\\send_contract.rs:1045:5:",
+      "assertion `left == right` failed",
+      "left: String(\"conv-rust-send-transport\")",
+      "right: Null"
+     ]
+    },
+    {
+     "target": "history_contract-54caf39d2ef82a17",
+     "exit": 0,
+     "tests": [
+      [
+       "thread_history_contract_live",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    },
+    {
+     "target": "chatd_server-844d5c035439e357",
+     "exit": 0,
+     "tests": [],
+     "diagnostics": []
+    },
+    {
+     "target": "sidebar_contract-bb35b3347cccd758",
+     "exit": 0,
+     "tests": [
+      [
+       "conversation_sidebar_file_preview_uses_exact_attachment_metadata",
+       "ok"
+      ],
+      [
+       "conversation_sidebar_marks_physically_missing_task_without_acl_confusion",
+       "ok"
+      ],
+      [
+       "conversation_sidebar_task_metadata_is_per_viewer_acl_sensitive",
+       "ok"
+      ],
+      [
+       "conversation_sidebar_text_preview_uses_python_180_char_boundary",
+       "ok"
+      ],
+      [
+       "realtime_conversation_summary_loader_preserves_per_viewer_task_acl",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    },
+    {
+     "target": "schema_contract-49a92546b1be8852",
+     "exit": 0,
+     "tests": [
+      [
+       "legacy_public_unique_indexes_and_required_columns_define_write_readiness",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    },
+    {
+     "target": "chatd_store-45e6de253b76be94",
+     "exit": 0,
+     "tests": [
+      [
+       "task_metadata::tests::completed_at_uses_python_fallback_order_only_for_done",
+       "ok"
+      ],
+      [
+       "task_metadata::tests::custom_manage_all_requires_custom_mode_and_delegate_must_be_active",
+       "ok"
+      ],
+      [
+       "task_metadata::tests::department_scopes_and_legacy_fallback_match_python_rules",
+       "ok"
+      ],
+      [
+       "task_metadata::tests::participant_acl_includes_scalar_assignee_and_related_users",
+       "ok"
+      ],
+      [
+       "tests::optional_pg_ping",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    },
+    {
+     "target": "chatd_auth-4f86056c88935ffb",
+     "exit": 0,
+     "tests": [
+      [
+       "tests::access_token_requires_session_id",
+       "ok"
+      ],
+      [
+       "tests::valid_access_token_decodes_with_rotation_key",
+       "ok"
+      ],
+      [
+       "tests::ws_ticket_is_not_accepted_as_access_token",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    },
+    {
+     "target": "chatd_core-d4d867ea14cdd032",
+     "exit": 0,
+     "tests": [
+      [
+       "config::tests::internal_cidrs_use_python_compatible_default_and_override_precedence",
+       "ok"
+      ],
+      [
+       "config::tests::previous_keys_apply_only_in_single_key_mode",
+       "ok"
+      ],
+      [
+       "config::tests::production_rejects_dev_auth_flag",
+       "ok"
+      ],
+      [
+       "config::tests::production_requires_database_url",
+       "ok"
+      ],
+      [
+       "config::tests::production_single_node_write_gate_defaults_disabled_and_write_budget_follows_pool",
+       "ok"
+      ],
+      [
+       "config::tests::python_database_url_is_not_an_ambient_fallback",
+       "ok"
+      ],
+      [
+       "config::tests::python_jwt_key_ring_is_accepted_with_chat_override_precedence",
+       "ok"
+      ],
+      [
+       "config::tests::unknown_environment_fails_closed",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    },
+    {
+     "target": "chatd_realtime-3d88f8f9bef00b33",
+     "exit": 0,
+     "tests": [
+      [
+       "ordered_fanout::tests::cancelled_committed_ticket_releases_following_publication_as_fallback",
+       "ok"
+      ],
+      [
+       "ordered_fanout::tests::dedupe_hit_bypasses_ordering_but_still_completes_critical_enqueue",
+       "ok"
+      ],
+      [
+       "ordered_fanout::tests::first_dedupe_hit_replay_does_not_poison_fresh_sequence_horizon",
+       "ok"
+      ],
+      [
+       "ordered_fanout::tests::non_head_cancellation_is_skipped_when_lane_reaches_it",
+       "ok"
+      ],
+      [
+       "ordered_fanout::tests::panicking_publication_fails_its_completion_without_dropping_following_batch",
+       "ok"
+      ],
+      [
+       "ordered_fanout::tests::publication_slots_are_released_after_ordered_enqueue",
+       "ok"
+      ],
+      [
+       "ordered_fanout::tests::reentrant_ready_offer_waits_for_current_publication_to_finish",
+       "ok"
+      ],
+      [
+       "ordered_fanout::tests::reversed_ready_publications_are_released_in_conversation_seq_order",
+       "ok"
+      ],
+      [
+       "ordered_fanout::tests::strict_preseeded_lane_tolerates_registration_inversion_without_mutex",
+       "ok"
+      ],
+      [
+       "tests::concurrent_register_unregister_keeps_count_consistent",
+       "ok"
+      ],
+      [
+       "tests::durable_byte_budget_marks_slow_consumer_close",
+       "ok"
+      ],
+      [
+       "tests::durable_events_preserve_order_and_dedupe_duplicate",
+       "ok"
+      ],
+      [
+       "tests::durable_fingerprint_is_fixed_size_and_object_key_order_independent",
+       "ok"
+      ],
+      [
+       "tests::durable_full_queue_marks_slow_consumer_close",
+       "ok"
+      ],
+      [
+       "tests::global_connection_limit_is_enforced",
+       "ok"
+      ],
+      [
+       "tests::inbox_metadata_coalesces_latest_per_user_and_conversation",
+       "ok"
+      ],
+      [
+       "tests::inbox_publish_requires_inbox_subscription",
+       "ok"
+      ],
+      [
+       "tests::message_created_fanout_excludes_sender_and_room_duplicates",
+       "ok"
+      ],
+      [
+       "tests::room_publish_uses_subscription_and_unregister_removes_room",
+       "ok"
+      ],
+      [
+       "tests::shared_fingerprint_is_reused_across_event_clones",
+       "ok"
+      ],
+      [
+       "tests::unregister_releases_capacity",
+       "ok"
+      ],
+      [
+       "tests::user_connection_limit_is_enforced",
+       "ok"
+      ],
+      [
+       "tests::volatile_events_coalesce_to_latest_state",
+       "ok"
+      ],
+      [
+       "tests::volatile_full_queue_drops_without_closing",
+       "ok"
+      ],
+      [
+       "tests::ws_command_rate_limiter_uses_user_token_bucket",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    },
+    {
+     "target": "send_core-53751ffdb618e659",
+     "exit": 0,
+     "tests": [
+      [
+       "concurrent_delivery_processors_claim_job_exactly_once_without_duplicate_unread",
+       "ok"
+      ],
+      [
+       "concurrent_same_client_message_id_commits_exactly_one_message_and_outbox",
+       "ok"
+      ],
+      [
+       "concurrent_senders_receive_unique_monotonic_conversation_sequences",
+       "ok"
+      ],
+      [
+       "delayed_sender_job_recomputes_unread_and_mention_counters_from_monotonic_cursor",
+       "ok"
+      ],
+      [
+       "delivery_state_job_applies_sender_seen_recipient_unread_and_is_terminal",
+       "ok"
+      ],
+      [
+       "delivery_state_sender_cursor_is_monotonic_and_mention_all_updates_recipient_badge",
+       "ok"
+      ],
+      [
+       "due_delivery_worker_processes_batch_and_recovers_stale_processing_job",
+       "ok"
+      ],
+      [
+       "fresh_send_commits_message_sequence_and_delivery_outbox_atomically",
+       "ok"
+      ],
+      [
+       "group_restrictions_posting_policy_and_mention_intent_are_enforced",
+       "ok"
+      ],
+      [
+       "membership_removal_while_waiting_for_sequence_lock_rolls_back_send",
+       "ok"
+      ],
+      [
+       "reply_must_reference_same_conversation",
+       "ok"
+      ],
+      [
+       "retrying_same_client_message_id_returns_original_without_second_write",
+       "ok"
+      ],
+      [
+       "slow_mode_limits_plain_members_and_managers_bypass",
+       "ok"
+      ],
+      [
+       "structured_kinds_are_canonicalized_and_invalid_poll_is_rejected",
+       "ok"
+      ]
+     ],
+     "diagnostics": []
+    }
+   ]
+  }
+ },
+ "cluster_stopped": true
+}

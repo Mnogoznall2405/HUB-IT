@@ -3869,6 +3869,26 @@ describe('chatFileUploadsAPI contract', () => {
     } finally { create.mockRestore(); }
   });
 
+  it.each([400, 403, 422, null])('distinguishes a rejected chunk (%s) from a lost ACK', async (status) => {
+    const { chatFileUploadsAPI } = await importChatFileUploadsAPI();
+    const file = new File(['other'], 'doc.txt');
+    const entry = { file_id: 'f', size: file.size, chunk_count: 1 };
+    apiClientMock.post.mockResolvedValueOnce({ data: { session_id: 's', files: [entry] } })
+      .mockResolvedValueOnce({ data: { id: 'complete' } });
+    const error = status ? { response: { status } } : new Error('lost ACK');
+    apiClientMock.put.mockRejectedValueOnce(error);
+    apiClientMock.get.mockResolvedValueOnce({ data: { files: [{ ...entry, received_chunks: [0] }] } });
+
+    const upload = chatFileUploadsAPI.sendFiles('room', [file]);
+    if (status) {
+      await expect(upload).rejects.toBe(error);
+      expect(apiClientMock.post).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(upload).resolves.toEqual({ id: 'complete' });
+      expect(apiClientMock.put).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('retries completion of the same upload session after a lost response', async () => {
     const { chatFileUploadsAPI } = await importChatFileUploadsAPI();
     const { chatUploadSessionsAPI } = await importChatUploadSessionsAPI();

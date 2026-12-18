@@ -1,0 +1,36 @@
+--- a/WEB-itinvent/backend/chat/message_persistence.py
++++ b/WEB-itinvent/backend/chat/message_persistence.py
+@@ -4,6 +4,7 @@
+ from dataclasses import dataclass
+ from datetime import datetime
+ import json
++import os
+ import time
+ from typing import Any, Callable
+ from uuid import uuid4
+@@ -403,6 +404,8 @@
+                     and kind == "text"
+                 ):
+                     delivery_job["payload"]["lab_group_push_preview"] = _truncate_text(body)
++                    if os.environ.get("APP_ENV") == "test" and os.environ.get("CHAT_RUST_LAB_PYTHON_RELAY") == "1":
++                        delivery_job["payload"]["lab_inbox_ref_v1"] = True
+                     push_in_delivery_job = True
+ 
+                 # Drop ORM instances before claim so flush cannot emit stale conversation UPDATEs.
+--- a/WEB-itinvent/backend/api/v1/chat/_common.py
++++ b/WEB-itinvent/backend/api/v1/chat/_common.py
+@@ -1000,7 +1000,13 @@
+                 return
+         if invalidate_user_ids and invalidate_conversation_id:
+             await _invalidate_member_caches()
+-        if inbox_meta_after_send_enabled():
++        ref_owns_metadata = (
++            os.environ.get("APP_ENV") == "test"
++            and os.environ.get("CHAT_RUST_LAB_PYTHON_RELAY") == "1"
++            and isinstance(deferred_notifications, dict)
++            and deferred_notifications.get("push_in_delivery_job") is True
++        )
++        if inbox_meta_after_send_enabled() and not ref_owns_metadata:
+             await _schedule_coalesced_inbox_meta(
+                 conversation_id=str(fast.get("conversation_id") or conversation_id),
+                 message_id=str(fast.get("message_id") or message_id),

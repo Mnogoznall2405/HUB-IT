@@ -447,6 +447,18 @@ public sealed class NativeScreenshots
                     PumpUntil(() => vm.Chat.GlobalSearchResults.Count > 0, TimeSpan.FromSeconds(10));
                     window.UpdateLayout();
                     SavePng(window, Path.Combine(outputDir, filePrefix + "04g-chat-search.png"));
+                    // WEB-10/17: контраст заголовков/фрагментов выдачи на 1024×600.
+                    {
+                        var baseSearchW = window.Width;
+                        var baseSearchH = window.Height;
+                        window.Width = 1024;
+                        window.Height = 600;
+                        window.UpdateLayout();
+                        SavePng(window, Path.Combine(outputDir, filePrefix + "04g-chat-search-1024.png"));
+                        window.Width = baseSearchW;
+                        window.Height = baseSearchH;
+                        window.UpdateLayout();
+                    }
                     vm.Chat.SearchText = "";
                     window.UpdateLayout();
 
@@ -738,7 +750,7 @@ public sealed class NativeScreenshots
                     // Модал «Удалить сообщение?» (tg-delete): красная «Удалить» +
                     // «Отмена». В кадре только подтверждение — DELETE не уходит.
                     var deleteMessage = vm.Chat.Messages
-                        .LastOrDefault(m => m.CanEditOrDelete);
+                        .LastOrDefault(m => m.CanDelete);
                     if (deleteMessage is not null)
                     {
                         Pump(((NativeAsyncCommand)vm.Chat.DeleteMessageCommand)

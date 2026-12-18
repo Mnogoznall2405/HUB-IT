@@ -1,0 +1,631 @@
+--- a/WEB-itinvent/backend/chat/chat_folder_service.py
++++ b/WEB-itinvent/backend/chat/chat_folder_service.py
+@@ -47,29 +47,28 @@
+                     .order_by(ChatFolder.sort_order.asc(), ChatFolder.name.asc(), ChatFolder.created_at.asc())
+                 ).scalars()
+             )
+-            memberships = list(
+-                session.execute(
+-                    select(ChatFolderConversation).where(ChatFolderConversation.user_id == user_id)
+-                ).scalars()
+-            )
+-            conversation_ids = sorted({row.conversation_id for row in memberships})
++            membership_rows = list(
++                session.execute(
++                    select(
++                        ChatFolderConversation.folder_id,
++                        ChatFolderConversation.conversation_id,
++                        ChatConversationUserState.unread_count,
++                    )
++                    .outerjoin(
++                        ChatConversationUserState,
++                        and_(
++                            ChatConversationUserState.conversation_id == ChatFolderConversation.conversation_id,
++                            ChatConversationUserState.user_id == ChatFolderConversation.user_id,
++                        ),
++                    )
++                    .where(ChatFolderConversation.user_id == user_id)
++                )
++            )
++            by_folder: dict[str, list[str]] = {}
+             unread_by_conversation: dict[str, int] = {}
+-            if conversation_ids:
+-                states = list(
+-                    session.execute(
+-                        select(ChatConversationUserState).where(
+-                            ChatConversationUserState.user_id == user_id,
+-                            ChatConversationUserState.conversation_id.in_(conversation_ids),
+-                        )
+-                    ).scalars()
+-                )
+-                unread_by_conversation = {
+-                    row.conversation_id: max(0, int(row.unread_count or 0))
+-                    for row in states
+-                }
+-            by_folder: dict[str, list[str]] = {}
+-            for row in memberships:
+-                by_folder.setdefault(row.folder_id, []).append(row.conversation_id)
++            for folder_id, conversation_id, unread_count in membership_rows:
++                by_folder.setdefault(folder_id, []).append(conversation_id)
++                unread_by_conversation[conversation_id] = max(0, int(unread_count or 0))
+             items = []
+             conversation_ids_by_folder: dict[str, list[str]] = {}
+             for folder in folders:
+--- a/WEB-itinvent/backend/chat/message_persistence.py
++++ b/WEB-itinvent/backend/chat/message_persistence.py
+@@ -12,6 +12,7 @@
+ from sqlalchemy.exc import IntegrityError
+ 
+ from backend.chat.chat_constants import CHAT_GROUP_MANAGER_ROLES
++from backend.chat.chat_formatting import _truncate_text
+ from backend.chat.chat_group_permissions import enforce_files_allowed
+ from backend.chat.chat_group_settings import enforce_group_posting_policy
+ from backend.chat.chat_delivery_state import (
+@@ -270,6 +271,7 @@
+         client_message_id: str | None,
+         reply_to_message_id: str | None,
+         kind: str = "text",
++        durable_group_push: bool = False,
+     ) -> TextMessagePersistenceResult:
+         kind = str(kind or "text").strip().lower()[:20] or "text"
+         stage_metrics: dict[str, float] = {}
+@@ -279,6 +281,8 @@
+         conversation_task_id = ""
+         payload: dict[str, Any] = {}
+         dedup_hit = False
++        push_in_delivery_job = False
++        write_dialect_name = ""
+         normalized_client_message_id = _normalize_text(client_message_id) or None
+         second_db_session_used = 0
+         written_conversation_id = _normalize_text(conversation_id)
+@@ -297,6 +301,7 @@
+                 pass
+             # Pool wait: timestamp set in chat_write_session(); connection() completes checkout.
+             _ = session.connection()
++            write_dialect_name = str(getattr(getattr(session.get_bind(), "dialect", None), "name", "") or "").lower()
+             checkout_finished_at = time.perf_counter()
+             stage_metrics["db_pool_acquired_ms"] = (checkout_finished_at - stage_started_at) * 1000.0
+             stage_metrics["db_checkout_wait_ms"] = stage_metrics["db_pool_acquired_ms"]
+@@ -391,6 +396,14 @@
+                         mention_body=body,
+                         mention_all_allowed=mention_all_allowed,
+                     )
++                if (
++                    durable_group_push
++                    and write_dialect_name == "postgresql"
++                    and conversation_kind == "group"
++                    and kind == "text"
++                ):
++                    delivery_job["payload"]["lab_group_push_preview"] = _truncate_text(body)
++                    push_in_delivery_job = True
+ 
+                 # Drop ORM instances before claim so flush cannot emit stale conversation UPDATEs.
+                 try:
+@@ -519,6 +532,7 @@
+                     if not is_expected_client_message_dedup_violation(exc):
+                         raise
+                     dedup_hit = True
++                    push_in_delivery_job = False
+                     post_commit_serialize = None
+                     claim_finished_at = None
+                     stage_metrics["commit_ms"] = (
+@@ -616,6 +630,9 @@
+             )
+             stage_metrics["ack_payload_prepare_ms"] = (time.perf_counter() - stage_started_at) * 1000.0
+             stage_metrics["second_db_session"] = float(second_db_session_used)
++
++        if not dedup_hit and post_commit_serialize:
++            payload["_push_in_delivery_job"] = bool(push_in_delivery_job)
+ 
+         # Detach payload from any ORM identity (plain JSON-compatible dict).
+         encode_started_at = time.perf_counter()
+--- a/WEB-itinvent/backend/chat/service.py
++++ b/WEB-itinvent/backend/chat/service.py
+@@ -2803,8 +2803,10 @@
+             client_message_id=normalized_client_message_id,
+             reply_to_message_id=reply_to_message_id,
+             kind=normalized_kind,
++            durable_group_push=defer_push_notifications,
+         )
+         payload = persisted.payload
++        push_in_delivery_job = bool(payload.pop("_push_in_delivery_job", False))
+         message_id = persisted.message_id
+         member_user_ids = persisted.member_user_ids
+         dedup_hit = persisted.dedup_hit
+@@ -2870,6 +2872,7 @@
+                     "title": "Новое сообщение в чате",
+                     "body": _truncate_text(normalized_body),
+                     "mentioned_user_ids": list(mentioned_user_ids or []),
++                    "push_in_delivery_job": push_in_delivery_job,
+                 }
+                 notification_stats = {
+                     "member_count": len(member_user_ids),
+--- a/WEB-itinvent/backend/api/v1/chat/_common.py
++++ b/WEB-itinvent/backend/api/v1/chat/_common.py
+@@ -752,29 +752,32 @@
+         "mentioned_user_ids": list(deferred.get("mentioned_user_ids") or []),
+     }
+ 
+-    push_wait_started_at = time.perf_counter()
+-    async with _push_sidefx_sem():
+-        push_sem_wait_ms = (time.perf_counter() - push_wait_started_at) * 1000.0
+-        try:
+-            from backend.chat.send_audit import audit_send_trace
+-
+-            audit_send_trace(
+-                trace_id="notif",
+-                stage="deferred_notifications_start",
+-                elapsed_ms=float(push_sem_wait_ms),
+-                conversation_id=str(deferred.get("conversation_id") or "")[:64],
+-                message_id=str(deferred.get("message_id") or "")[:64],
+-                mentioned_count=len(list(deferred.get("mentioned_user_ids") or [])),
+-                phase="push",
++    push_sem_wait_ms = 0.0
++    push_stats: dict[str, Any] = {}
++    if not bool(deferred.get("push_in_delivery_job")):
++        push_wait_started_at = time.perf_counter()
++        async with _push_sidefx_sem():
++            push_sem_wait_ms = (time.perf_counter() - push_wait_started_at) * 1000.0
++            try:
++                from backend.chat.send_audit import audit_send_trace
++
++                audit_send_trace(
++                    trace_id="notif",
++                    stage="deferred_notifications_start",
++                    elapsed_ms=float(push_sem_wait_ms),
++                    conversation_id=str(deferred.get("conversation_id") or "")[:64],
++                    message_id=str(deferred.get("message_id") or "")[:64],
++                    mentioned_count=len(list(deferred.get("mentioned_user_ids") or [])),
++                    phase="push",
++                )
++            except Exception:
++                pass
++            push_stats = await _run_chat_notification_call(
++                _chat_service()._create_chat_notifications,
++                create_hub_notifications=False,
++                enqueue_push_outbox=True,
++                **common_kwargs,
+             )
+-        except Exception:
+-            pass
+-        push_stats = await _run_chat_notification_call(
+-            _chat_service()._create_chat_notifications,
+-            create_hub_notifications=False,
+-            enqueue_push_outbox=True,
+-            **common_kwargs,
+-        )
+ 
+     hub_wait_started_at = time.perf_counter()
+     async with _notification_sem():
+--- a/WEB-itinvent/backend/chat/event_outbox_service.py
++++ b/WEB-itinvent/backend/chat/event_outbox_service.py
+@@ -9,8 +9,8 @@
+ from datetime import datetime, timedelta, timezone
+ from typing import Any
+ 
+-from sqlalchemy import func, select, update
+-from sqlalchemy.dialects.postgresql import insert as pg_insert
++from sqlalchemy import Integer, bindparam, func, select, text, update
++from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY, insert as pg_insert
+ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+ 
+ from contextlib import contextmanager
+@@ -567,6 +567,90 @@
+             ).scalar_one_or_none()
+             return self._serialize_job(claimed) if claimed is not None else None
+ 
++    def _insert_durable_group_push_rows(
++        self,
++        *,
++        session,
++        conversation_id: str,
++        message_id: str,
++        sender_user_id: int,
++        preview: str,
++        recipient_user_ids: list[int],
++        mentioned_user_ids: list[int],
++    ) -> None:
++        """Enqueue durable group-push rows in the delivery transaction (PostgreSQL only)."""
++        bind = session.get_bind()
++        dialect_name = str(getattr(getattr(bind, "dialect", None), "name", "") or "").lower()
++        recipients = sorted({int(user_id) for user_id in recipient_user_ids if int(user_id) > 0})
++        if dialect_name != "postgresql" or not recipients:
++            return
++        schema = session.connection().schema_for_object(ChatMember.__table__) or "public"
++        if schema not in {"chat", "public"}:
++            raise RuntimeError(f"unsupported chat schema for durable group push: {schema}")
++        statement = text(f"""
++            INSERT INTO {schema}.chat_push_outbox (
++                message_id,conversation_id,recipient_user_id,channel,is_mention,title,body,
++                status,attempt_count,next_attempt_at,last_error,created_at,updated_at
++            )
++            SELECT
++                CAST(:message_id AS varchar),
++                CAST(:conversation_id AS varchar),
++                m.user_id,
++                'chat',
++                m.user_id = ANY(CAST(:mentioned_user_ids AS integer[])),
++                CASE WHEN m.user_id = ANY(CAST(:mentioned_user_ids AS integer[]))
++                    THEN 'Вас упомянули: ' ELSE '' END
++                    || coalesce(nullif(btrim(c.title), ''), 'Групповой чат'),
++                coalesce(nullif(btrim(u.full_name), ''), nullif(btrim(u.username), ''), 'Коллега')
++                    || ': ' || CAST(:preview AS text),
++                'queued',0,now(),NULL,now(),now()
++            FROM {schema}.chat_members m
++            JOIN {schema}.chat_conversations c
++                ON c.id = m.conversation_id AND c.kind = 'group'
++            JOIN {schema}.chat_messages msg
++                ON msg.id = :message_id
++               AND msg.conversation_id = c.id
++               AND msg.sender_user_id = :sender_user_id
++               AND msg.kind = 'text'
++               AND NOT msg.is_deleted
++            JOIN {schema}.chat_members sender
++                ON sender.conversation_id = c.id
++               AND sender.user_id = :sender_user_id
++               AND sender.left_at IS NULL
++            LEFT JOIN app.users u ON u.id = :sender_user_id
++            LEFT JOIN {schema}.chat_conversation_user_state s
++                ON s.conversation_id = c.id AND s.user_id = m.user_id
++            WHERE m.conversation_id = :conversation_id
++              AND m.left_at IS NULL
++              AND m.user_id <> :sender_user_id
++              AND m.user_id = ANY(CAST(:recipient_user_ids AS integer[]))
++              AND (
++                  m.user_id = ANY(CAST(:mentioned_user_ids AS integer[]))
++                  OR (
++                      NOT coalesce(s.is_archived, false)
++                      AND NOT (
++                          coalesce(s.is_muted, false)
++                          AND (s.muted_until IS NULL OR s.muted_until > now())
++                      )
++                  )
++              )
++            ON CONFLICT (message_id,recipient_user_id,channel) DO NOTHING
++        """).bindparams(
++            bindparam("recipient_user_ids", type_=PG_ARRAY(Integer())),
++            bindparam("mentioned_user_ids", type_=PG_ARRAY(Integer())),
++        )
++        session.execute(
++            statement,
++            {
++                "conversation_id": _normalize_text(conversation_id),
++                "message_id": _normalize_text(message_id),
++                "sender_user_id": int(sender_user_id),
++                "preview": str(preview or ""),
++                "recipient_user_ids": recipients,
++                "mentioned_user_ids": sorted({int(user_id) for user_id in mentioned_user_ids if int(user_id) > 0}),
++            },
++        )
++
+     def process_delivery_state_job_sync(self, job: ChatEventOutboxJob) -> None:
+         """Apply unread/sender-seen side effects idempotently (no WS publish)."""
+         from datetime import datetime as _dt
+@@ -599,6 +683,15 @@
+                 conversation_id=job.conversation_id,
+                 mention_all_allowed=bool(payload.get("mention_all_allowed")),
+             ))
++        group_push_preview = payload.get("lab_group_push_preview")
++        group_push_recipient_ids: list[int] = []
++        if isinstance(group_push_preview, str):
++            from backend.services.notification_preferences_service import notification_preferences_service
++
++            group_push_recipient_ids = sorted(notification_preferences_service.enabled_user_ids(
++                user_ids=list(payload.get("member_user_ids") or []),
++                channel="chat_group",
++            ))
+         with _aux_write_session() as session:
+             apply_message_delivery_state_after_commit(
+                 session=session,
+@@ -610,6 +703,16 @@
+                 seen_at=seen_at,
+                 mentioned_user_ids=mentioned_user_ids,
+             )
++            if isinstance(group_push_preview, str):
++                self._insert_durable_group_push_rows(
++                    session=session,
++                    conversation_id=job.conversation_id,
++                    message_id=job.message_id,
++                    sender_user_id=int(payload.get("sender_user_id") or job.target_user_id or 0),
++                    preview=group_push_preview,
++                    recipient_user_ids=group_push_recipient_ids,
++                    mentioned_user_ids=mentioned_user_ids,
++                )
+ 
+     async def process_job(self, job: ChatEventOutboxJob) -> str:
+         started_at = time.perf_counter()
+--- a/WEB-itinvent/backend/chat/chat_thread_read_store.py
++++ b/WEB-itinvent/backend/chat/chat_thread_read_store.py
+@@ -669,15 +669,20 @@
+                 )
+                 return {"items": []}
+ 
+-            members = list(
+-                session.execute(
+-                    select(ChatMember).where(
++            own_ids = [
++                item.id
++                for item in messages
++                if int(item.sender_user_id) == int(current_user_id)
++            ]
++            member_ids = list(
++                session.execute(
++                    select(ChatMember.user_id).where(
+                         ChatMember.conversation_id == conversation.id,
+                         ChatMember.left_at.is_(None),
+                     )
+                 ).scalars()
+-            )
+-            member_ids = [int(item.user_id) for item in members if int(item.user_id) > 0]
++            ) if own_ids else []
++            member_ids = [int(item) for item in member_ids if int(item) > 0]
+             states = list(
+                 session.execute(
+                     select(ChatConversationUserState).where(
+@@ -691,7 +696,7 @@
+                 session.execute(
+                     select(ChatMessageRead).where(
+                         ChatMessageRead.conversation_id == conversation.id,
+-                        ChatMessageRead.message_id.in_([item.id for item in messages]),
++                        ChatMessageRead.message_id.in_(own_ids),
+                         ChatMessageRead.user_id.in_(member_ids),
+                     )
+                 ).scalars()
+@@ -722,23 +727,26 @@
+             )
+             items: list[dict[str, Any]] = []
+             for message in messages:
+-                reader_user_ids = [
+-                    int(user_id)
+-                    for user_id in member_ids
+-                    if int(user_id) > 0 and int(user_id) != int(message.sender_user_id)
+-                ]
+-                read_receipts = self._service._build_message_read_receipts(
+-                    message=message,
+-                    reader_user_ids=reader_user_ids,
+-                    states_by_user_id=states_by_user_id,
+-                    reads_by_user_id={
+-                        int(item.user_id): item
+-                        for item in reads_by_message_id.get(message.id, [])
+-                        if int(item.user_id) != int(message.sender_user_id)
+-                    },
+-                )
++                is_own = int(message.sender_user_id) == int(current_user_id)
++                if is_own:
++                    reader_user_ids = [
++                        int(user_id)
++                        for user_id in member_ids
++                        if int(user_id) > 0 and int(user_id) != int(message.sender_user_id)
++                    ]
++                    read_receipts = self._service._build_message_read_receipts(
++                        message=message,
++                        reader_user_ids=reader_user_ids,
++                        states_by_user_id=states_by_user_id,
++                        reads_by_user_id={
++                            int(item.user_id): item
++                            for item in reads_by_message_id.get(message.id, [])
++                            if int(item.user_id) != int(message.sender_user_id)
++                        },
++                    )
++                else:
++                    read_receipts = []
+                 read_by_count = len(read_receipts)
+-                is_own = int(message.sender_user_id) == int(current_user_id)
+                 items.append(
+                     {
+                         "message_id": message.id,
+--- a/WEB-itinvent/backend/chat/chat_delivery_state.py
++++ b/WEB-itinvent/backend/chat/chat_delivery_state.py
+@@ -4,8 +4,8 @@
+ from datetime import datetime, timezone
+ from typing import Any
+ 
+-from sqlalchemy import and_, case, func, or_, select, update
+-from sqlalchemy.dialects.postgresql import insert as pg_insert
++from sqlalchemy import Integer, and_, bindparam, case, func, or_, select, text, update
++from sqlalchemy.dialects.postgresql import ARRAY as PG_ARRAY, insert as pg_insert
+ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+ 
+ from backend.chat.models import (
+@@ -389,6 +389,140 @@
+     }
+ 
+ 
++def _apply_message_delivery_state_after_commit_postgres(
++    *,
++    session,
++    conversation_id: str,
++    message_id: str,
++    sender_user_id: int,
++    member_user_ids: list[int],
++    conversation_seq: int,
++    seen_at: datetime,
++    mentioned_user_ids=None,
++) -> dict[str, int]:
++    """Serialized one-upsert PostgreSQL delivery apply; cursor advancement never regresses."""
++    normalized_conversation_id = _normalize_text(conversation_id)
++    normalized_message_id = _normalize_text(message_id)
++    locked_tip_seq = session.execute(
++        select(ChatConversation.last_message_seq)
++        .where(ChatConversation.id == normalized_conversation_id)
++        .with_for_update()
++    ).scalar_one_or_none()
++    if locked_tip_seq is None:
++        return {"recipients_updated": 0, "tip_seq": int(conversation_seq or 0)}
++
++    sender = int(sender_user_id)
++    sequence = max(0, int(conversation_seq or 0))
++    tip_seq = int(locked_tip_seq or conversation_seq or 0)
++    user_id_set = {
++        int(user_id)
++        for user_id in list(member_user_ids or [])
++        if int(user_id or 0) > 0
++    }
++    if sender > 0:
++        user_id_set.add(sender)
++    user_ids = sorted(user_id_set)
++    if not user_ids:
++        return {"recipients_updated": 0, "tip_seq": tip_seq}
++    mentioned = sorted({
++        int(user_id)
++        for user_id in list(mentioned_user_ids or [])
++        if int(user_id or 0) > 0
++    } & set(user_ids) - {sender})
++    if mentioned:
++        _insert_message_mentions(
++            session=session,
++            conversation_id=normalized_conversation_id,
++            message_id=normalized_message_id,
++            user_ids=mentioned,
++        )
++
++    schema = session.connection().schema_for_object(ChatConversationUserState.__table__) or "public"
++    if schema not in {"chat", "public"}:
++        raise RuntimeError(f"unsupported chat schema for delivery state: {schema}")
++    statement = text(f"""
++        INSERT INTO {schema}.chat_conversation_user_state AS st (
++            conversation_id,user_id,last_read_message_id,last_read_seq,last_read_at,
++            unread_count,unread_mention_count,is_pinned,is_muted,is_archived,opened_at,updated_at
++        )
++        SELECT
++            CAST(:room AS varchar),
++            u,
++            CASE WHEN u = :sender THEN CAST(:mid AS varchar) END,
++            CASE WHEN u = :sender THEN :seq ELSE 0 END,
++            CASE WHEN u = :sender THEN CAST(:seen AS timestamptz) END,
++            greatest(0, :tip - CASE WHEN u = :sender THEN :seq ELSE 0 END),
++            CASE WHEN u = :sender OR u = ANY(CAST(:mentions AS integer[])) THEN (
++                SELECT count(*) FROM {schema}.chat_message_mentions mm
++                JOIN {schema}.chat_messages m ON m.id = mm.message_id
++                WHERE mm.conversation_id = :room
++                  AND mm.user_id = u
++                  AND NOT m.is_deleted
++                  AND m.conversation_seq > (CASE WHEN u = :sender THEN :seq ELSE 0 END)
++            ) ELSE 0 END,
++            false,
++            false,
++            false,
++            CASE WHEN u = :sender THEN CAST(:seen AS timestamptz) END,
++            :seen
++        FROM unnest(CAST(:uids AS integer[])) AS src(u)
++        ORDER BY u
++        ON CONFLICT(conversation_id,user_id) DO UPDATE SET
++            last_read_seq = greatest(coalesce(st.last_read_seq, 0), EXCLUDED.last_read_seq),
++            last_read_message_id = CASE
++                WHEN st.user_id = :sender AND (
++                    coalesce(st.last_read_seq, 0) < :seq
++                    OR (st.last_read_seq = :seq AND st.last_read_message_id IS NULL)
++                ) THEN :mid
++                ELSE st.last_read_message_id
++            END,
++            last_read_at = CASE
++                WHEN st.user_id = :sender AND (
++                    coalesce(st.last_read_seq, 0) < :seq
++                    OR (st.last_read_seq = :seq AND st.last_read_message_id IS NULL)
++                ) THEN :seen
++                ELSE st.last_read_at
++            END,
++            opened_at = CASE
++                WHEN st.user_id = :sender AND coalesce(st.last_read_seq, 0) < :seq THEN :seen
++                ELSE st.opened_at
++            END,
++            unread_count = greatest(
++                0,
++                :tip - greatest(coalesce(st.last_read_seq, 0), EXCLUDED.last_read_seq)
++            ),
++            unread_mention_count = CASE
++                WHEN st.user_id = :sender OR st.user_id = ANY(CAST(:mentions AS integer[])) THEN (
++                    SELECT count(*) FROM {schema}.chat_message_mentions mm
++                    JOIN {schema}.chat_messages m ON m.id = mm.message_id
++                    WHERE mm.conversation_id = :room
++                      AND mm.user_id = st.user_id
++                      AND NOT m.is_deleted
++                      AND m.conversation_seq > greatest(coalesce(st.last_read_seq, 0), EXCLUDED.last_read_seq)
++                )
++                ELSE st.unread_mention_count
++            END,
++            updated_at = greatest(st.updated_at, :seen)
++    """).bindparams(
++        bindparam("uids", type_=PG_ARRAY(Integer())),
++        bindparam("mentions", type_=PG_ARRAY(Integer())),
++    )
++    session.execute(
++        statement,
++        {
++            "room": normalized_conversation_id,
++            "mid": normalized_message_id,
++            "sender": sender,
++            "seq": sequence,
++            "seen": seen_at,
++            "tip": tip_seq,
++            "uids": user_ids,
++            "mentions": mentioned,
++        },
++    )
++    return {"tip_seq": tip_seq, "recipients_updated": len(user_ids) - 1}
++
++
+ def apply_message_delivery_state_after_commit(
+     *,
+     session,
+@@ -407,6 +541,19 @@
+     """
+     normalized_conversation_id = _normalize_text(conversation_id)
+     normalized_message_id = _normalize_text(message_id)
++    bind = session.get_bind()
++    dialect_name = str(getattr(getattr(bind, "dialect", None), "name", "") or "").lower()
++    if dialect_name == "postgresql":
++        return _apply_message_delivery_state_after_commit_postgres(
++            session=session,
++            conversation_id=normalized_conversation_id,
++            message_id=normalized_message_id,
++            sender_user_id=int(sender_user_id),
++            member_user_ids=member_user_ids,
++            conversation_seq=int(conversation_seq or 0),
++            seen_at=seen_at,
++            mentioned_user_ids=mentioned_user_ids,
++        )
+     # An older outbox job may run after a newer send or an explicit read.
+     postgres = session.get_bind().dialect.name == "postgresql"
+     if postgres:
+--- a/WEB-itinvent/backend/chat/realtime.py
++++ b/WEB-itinvent/backend/chat/realtime.py
+@@ -2023,6 +2023,12 @@
+     ) -> None:
+         if not target_connections:
+             return
++        durable_key = None
++        if durable:
++            try:
++                durable_key = self._durable_event_key(envelope)
++            except Exception:
++                durable_key = None
+         # Serialize once for the whole fan-out; writers send prebuilt text.
+         try:
+             encoded_payload = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"), default=str)
+@@ -2040,6 +2046,7 @@
+                 encoded_payload=encoded_payload,
+                 durable=durable,
+                 volatile_key=per_conn_key,
++                durable_key=durable_key,
+             )
+             if ok is True:
+                 continue
+@@ -2060,6 +2067,7 @@
+         encoded_payload: Optional[str],
+         durable: bool,
+         volatile_key: Optional[str] = None,
++        durable_key: Optional[str] = None,
+     ) -> bool:
+         """Non-blocking enqueue into a per-connection outbound queue (no await / no send).
+ 
+@@ -2071,7 +2079,8 @@
+             body: str | dict = encoded_payload if encoded_payload is not None else dict(envelope)
+             payload_bytes = len(body) if isinstance(body, str) else len(json.dumps(body, default=str))
+             enqueued_at = time.perf_counter()
+-            durable_key = self._durable_event_key(envelope) if durable else None
++            if durable and durable_key is None:
++                durable_key = self._durable_event_key(envelope)
+             if durable_key and durable_key in connection.recent_durable_event_keys:
+                 connection.recent_durable_event_keys.move_to_end(durable_key)
+                 connection.durable_duplicates_suppressed += 1

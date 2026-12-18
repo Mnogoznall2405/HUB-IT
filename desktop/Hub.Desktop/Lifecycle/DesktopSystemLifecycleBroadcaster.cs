@@ -108,13 +108,12 @@ public sealed class DesktopSystemLifecycleBroadcaster
             return false;
         }
 
-        var age = _utcNow() - message.OccurredUtc.ToUniversalTime();
-        if (age > MaxEventAge)
-        {
-            return false;
-        }
-
-        return age >= -MaxFutureSkew;
+        var now = _utcNow();
+        // Bridge v1 sends whole UTC seconds; JS compares that timestamp with Date.now().
+        // Keep the original precision for the independent future-skew guard.
+        var wireTimeMs = message.OccurredUtc.ToUnixTimeSeconds() * 1000L;
+        return now.ToUnixTimeMilliseconds() - wireTimeMs <= MaxEventAge.TotalMilliseconds
+            && message.OccurredUtc - now <= MaxFutureSkew;
     }
 
     private void DropStale()

@@ -2,9 +2,11 @@ using System.Collections.Specialized;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Hub.Desktop.Configuration;
 using Hub.Desktop.Native.ViewModels;
 using DataFormats = System.Windows.DataFormats;
 using DataObject = System.Windows.DataObject;
@@ -19,6 +21,11 @@ using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using ModifierKeys = System.Windows.Input.ModifierKeys;
 using MouseButtonEventArgs = System.Windows.Input.MouseButtonEventArgs;
 using MouseEventArgs = System.Windows.Input.MouseEventArgs;
+using Point = System.Windows.Point;
+using Brush = System.Windows.Media.Brush;
+using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
+using ColorConverter = System.Windows.Media.ColorConverter;
 using UserControl = System.Windows.Controls.UserControl;
 
 namespace Hub.Desktop.Native.Views;
@@ -41,6 +48,22 @@ public partial class ChatView : UserControl
     private DispatcherOperation? _loadOlderOperation;
     private DispatcherOperation? _restoreHistoryAnchorOperation;
     private const double OlderHistoryThreshold = 160;
+
+    /// <summary>
+    /// WEB-11/62/UI-020: лента у верхней границы истории (или без прокрутки
+    /// вовсе — офсет 0). Управляет видимостью sentinel «Загрузить ещё» —
+    /// внизу ленты кнопка не висит над сообщениями, при короткой истории
+    /// остаётся доступной для ручной догрузки.
+    /// </summary>
+    public static readonly DependencyProperty IsFeedNearTopProperty =
+        DependencyProperty.Register(nameof(IsFeedNearTop), typeof(bool), typeof(ChatView),
+            new PropertyMetadata(true));
+
+    public bool IsFeedNearTop
+    {
+        get => (bool)GetValue(IsFeedNearTopProperty);
+        private set => SetValue(IsFeedNearTopProperty, value);
+    }
     private readonly DispatcherTimer _stickerHoverTimer = new();
     private bool _stickerHoverOpening;
     private bool _stickerHoverPreview;
@@ -73,8 +96,161 @@ public partial class ChatView : UserControl
         // UI-002: на узком окне «Информация» уходит в оверлей поверх ленты,
         // иначе колонка 380 оставляет истории ~30px (1024−216−420−5−380).
         // Сплиттер меняет колонку без изменения общей ширины — слушаем оба.
-        ChatAreaGrid.SizeChanged += (_, _) => UpdateInfoOverlayMode();
+        ChatAreaGrid.SizeChanged += (_, _) =>
+        {
+            UpdateInfoOverlayMode();
+            ApplySidebarLayout();
+        };
         SidebarHost.SizeChanged += (_, _) => UpdateInfoOverlayMode();
+        // WEB-02: ширина/режим сайдбара переживают перезапуск (web persistSidebarLayout).
+        Loaded += (_, _) =>
+        {
+            if (DataContext is ChatViewModel vm)
+            {
+                RestoreSidebarLayout(vm);
+            }
+        };
+    }
+
+    // WEB-02: геометрия сайдбара по web chatSidebarSizing —
+    // expanded 260..520 (дефолт 420), compact 176, collapsed — рейл +
+    // аватар-ряды; лента держит минимум CHAT_THREAD_MIN = 360.
+    private const double SidebarWidthMin = 260;
+    private const double SidebarWidthMax = 520;
+    private const double SidebarCollapsedWidth = 72;
+    private const double SidebarCompactWidth = 176;
+    private const double SidebarThreadMin = 360;
+    private const double SidebarDefaultWidth = 420;
+    private double _sidebarExpandedWidth = SidebarDefaultWidth;
+    private bool _sidebarLayoutRestored;
+
+    private void RestoreSidebarLayout(ChatViewModel model)
+    {
+        if (_sidebarLayoutRestored)
+        {
+            return;
+        }
+        _sidebarLayoutRestored = true;
+        try
+        {
+            var settings = new DesktopSettingsStore(DesktopPaths.SettingsFile).Load();
+            if (settings.ChatSidebarWidth >= SidebarWidthMin && settings.ChatSidebarWidth <= SidebarWidthMax)
+            {
+                _sidebarExpandedWidth = settings.ChatSidebarWidth;
+            }
+            if (!string.IsNullOrEmpty(settings.ChatSidebarMode))
+            {
+                model.SetSidebarMode(settings.ChatSidebarMode, persist: false);
+            }
+        }
+        catch (Exception)
+        {
+            // Нечитаемый файл настроек — остаются дефолты expanded/420.
+        }
+        ApplySidebarLayout();
+    }
+
+    private void ApplySidebarLayout()
+    {
+        if (DataContext is not ChatViewModel model)
+        {
+            return;
+        }
+        var container = ChatAreaGrid.ActualWidth;
+        model.UpdateSidebarAutoCollapse(
+            container > 0 && container < ChatViewModel.ChatSidebarAutoCollapseWidth);
+        var column = ChatAreaGrid.ColumnDefinitions[0];
+        double width;
+        if (model.SidebarCollapsed)
+        {
+            width = SidebarCollapsedWidth;
+        }
+        else if (model.SidebarCompact)
+        {
+            width = SidebarCompactWidth;
+        }
+        else
+        {
+            // resolveSidebarWidth: не больше контейнер минус лента и правой панели.
+            var available = container > 0
+                ? Math.Max(SidebarWidthMin, Math.Min(SidebarWidthMax, container - SidebarThreadMin))
+                : SidebarWidthMax;
+            width = Math.Max(SidebarWidthMin, Math.Min(available, _sidebarExpandedWidth));
+        }
+        if (Math.Abs(column.Width.Value - width) > 0.5)
+        {
+            column.Width = new GridLength(width);
+        }
+        // Кнопка «Поиск» временно развернула сайдбар — сразу фокусируем поле.
+        if (model.SidebarSearchExpanded && !ConversationSearchInput.IsFocused)
+        {
+            ConversationSearchInput.Focus();
+        }
+    }
+
+    private void PersistSidebarLayout()
+    {
+        try
+        {
+            var mode = (DataContext as ChatViewModel)?.SidebarMode;
+            var width = _sidebarExpandedWidth;
+            new DesktopSettingsStore(DesktopPaths.SettingsFile).Update(
+                settings => settings with { ChatSidebarWidth = width, ChatSidebarMode = mode });
+        }
+        catch (Exception)
+        {
+            // Сбой записи настроек не должен ломать перетаскивание.
+        }
+    }
+
+    private void OnSidebarSplitterDragDelta(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
+    {
+        if (DataContext is not ChatViewModel model)
+        {
+            return;
+        }
+        var width = ChatAreaGrid.ColumnDefinitions[0].ActualWidth;
+        // web setWidth: ниже CHAT_SIDEBAR_MIN → compact, иначе expanded + width.
+        if (width < SidebarWidthMin)
+        {
+            model.SetSidebarMode(ChatViewModel.ChatSidebarModeCompact, persist: false);
+        }
+        else
+        {
+            _sidebarExpandedWidth = width;
+            model.SetSidebarMode(ChatViewModel.ChatSidebarModeExpanded, persist: false);
+        }
+    }
+
+    private void OnSidebarSplitterDragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        PersistSidebarLayout();
+    }
+
+    private void OnSidebarModePersisted(string mode)
+    {
+        PersistSidebarLayout();
+    }
+
+    private void OnConversationSearchLostFocus(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is ChatViewModel model
+            && model.SidebarSearchExpanded
+            && string.IsNullOrEmpty(ConversationSearchInput.Text))
+        {
+            model.SetSidebarSearchExpanded(false);
+        }
+    }
+
+    private void OnConversationSearchKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape
+            && DataContext is ChatViewModel model
+            && model.SidebarSearchExpanded)
+        {
+            model.SetSidebarSearchExpanded(false);
+            e.Handled = true;
+        }
     }
 
     // Ширина панели «Информация» в колоночном режиме и минимально читаемая
@@ -104,6 +280,8 @@ public partial class ChatView : UserControl
             _focusBeforeMessageSearch = null;
             oldModel.Messages.CollectionChanged -= Messages_CollectionChanged;
             oldModel.PropertyChanged -= ChatModel_PropertyChanged;
+            oldModel.SidebarLayoutChanged -= ApplySidebarLayout;
+            oldModel.SidebarModeChanged -= OnSidebarModePersisted;
             oldModel.RequestComposerCaret = null;
             oldModel.RequestComposerSelection = null;
             oldModel.RequestScrollToMessage = null;
@@ -120,7 +298,10 @@ public partial class ChatView : UserControl
             model.RequestComposerCaret = SetComposerCaret;
             model.RequestComposerSelection = SetComposerSelection;
             model.RequestScrollToMessage = ScrollMessageIntoView;
+            model.SidebarLayoutChanged += ApplySidebarLayout;
+            model.SidebarModeChanged += OnSidebarModePersisted;
             _activeConversationId = model.SelectedConversation?.Id;
+            RestoreSidebarLayout(model);
             ScrollToLastMessage();
         }
     }
@@ -195,6 +376,23 @@ public partial class ChatView : UserControl
                 _focusBeforeDeleteConfirm = null;
             }
         }
+        else if (e.PropertyName == nameof(ChatViewModel.IsPollCreateOpen))
+        {
+            // «Новый опрос»: автофокус на поле вопроса (web autoFocus),
+            // при закрытии — обратно к вызвавшему элементу.
+            if (model.IsPollCreateOpen)
+            {
+                _focusBeforePollCreate = Keyboard.FocusedElement;
+                Dispatcher.BeginInvoke(
+                    System.Windows.Threading.DispatcherPriority.Loaded,
+                    new Action(() => PollQuestionInput.Focus()));
+            }
+            else
+            {
+                RestoreOverlayFocus(_focusBeforePollCreate);
+                _focusBeforePollCreate = null;
+            }
+        }
         else if (e.PropertyName == nameof(ChatViewModel.IsGroupSettingsOpen))
         {
             // Немодальная панель: при открытии фокус не перехватываем, но если
@@ -219,9 +417,20 @@ public partial class ChatView : UserControl
             // null (смена элемента/закрытие) — гасим звук детерминированно.
             ApplyViewerMediaSource(model);
         }
-        else if (e.PropertyName == nameof(ChatViewModel.IsMediaViewerOpen) && !model.IsMediaViewerOpen)
+        else if (e.PropertyName == nameof(ChatViewModel.IsMediaViewerOpen))
         {
-            StopViewerPlayback();
+            if (model.IsMediaViewerOpen)
+            {
+                _focusBeforeMediaViewer = Keyboard.FocusedElement;
+            }
+            else
+            {
+                // Звук гасим вместе со слоем; фокус — обратно на элемент,
+                // открывший просмотрщик (паттерн остальных оверлеев).
+                StopViewerPlayback();
+                RestoreOverlayFocus(_focusBeforeMediaViewer);
+                _focusBeforeMediaViewer = null;
+            }
         }
         else if (e.PropertyName is nameof(ChatViewModel.MediaViewerIsVideo)
             or nameof(ChatViewModel.MediaViewerIsAudio)
@@ -235,6 +444,11 @@ public partial class ChatView : UserControl
         {
             ApplyVoicePreviewState(model);
         }
+        else if (e.PropertyName is nameof(ChatViewModel.BubbleAudioSource)
+            or nameof(ChatViewModel.IsBubbleAudioPlaying))
+        {
+            ApplyBubbleAudioState(model);
+        }
     }
 
     // Фокус, который был до оверлея; элемент мог исчезнуть (контекстное меню,
@@ -242,6 +456,8 @@ public partial class ChatView : UserControl
     private IInputElement? _focusBeforeDeleteConfirm;
     private IInputElement? _focusBeforeGroupSettings;
     private IInputElement? _focusBeforeMessageSearch;
+    private IInputElement? _focusBeforeMediaViewer;
+    private IInputElement? _focusBeforePollCreate;
 
     private void FocusMessageSearchInput(ChatViewModel model)
     {
@@ -258,9 +474,15 @@ public partial class ChatView : UserControl
 
     private void RestoreOverlayFocus(IInputElement? element)
     {
+        // WEB-88: цепочка возврата — вызвавший элемент → лента сообщений →
+        // composer. Удалённая/виртуализованная строка не фокусируется, тогда
+        // лента: фокус не теряется и следующий Enter не отправляет черновик.
         if (element is not UIElement target || !target.Focus())
         {
-            ComposerInput.Focus();
+            if (!MessagesList.Focus())
+            {
+                ComposerInput.Focus();
+            }
         }
     }
 
@@ -311,6 +533,32 @@ public partial class ChatView : UserControl
         }
     }
 
+    /// <summary>
+    /// Кнопка «Уведомл.» в панели диалога (WEB-101): при активном мьюте —
+    /// сразу включает уведомления; иначе открывает меню выбора срока,
+    /// как web-переключатель с duration-меню.
+    /// </summary>
+    private void MuteQuickButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Button button || DataContext is not ChatViewModel model)
+        {
+            return;
+        }
+
+        if (model.SelectedConversation is { IsMuted: true } muted)
+        {
+            muted.ToggleMuteCommand.Execute(null);
+            return;
+        }
+
+        if (button.ContextMenu is { } menu)
+        {
+            menu.PlacementTarget = button;
+            menu.Placement = PlacementMode.Bottom;
+            menu.IsOpen = true;
+        }
+    }
+
     private void StickerPanelButton_Click(object sender, RoutedEventArgs e)
     {
         _stickerHoverTimer.Stop();
@@ -349,12 +597,27 @@ public partial class ChatView : UserControl
         }
 
         _messagesScroller = scroller;
+        // Sentinel у верхней границы: offset 0 и у непрокручиваемой истории.
+        IsFeedNearTop = scroller.VerticalOffset <= OlderHistoryThreshold;
         if (scroller.ScrollableHeight > 0 && _activeConversationId is { } id)
         {
             _scrollFractions[id] = scroller.VerticalOffset / scroller.ScrollableHeight;
         }
 
-        if (e.VerticalChange < 0 && e.ExtentHeightChange == 0 && e.ViewportHeightChange == 0)
+        // Дошли до конца — бейдж «новых под фолдом» на FAB чист.
+        if (scroller.ScrollableHeight - scroller.VerticalOffset <= ChatScrollAssist.NearEndThreshold
+            && DataContext is ChatViewModel endModel)
+        {
+            endModel.ClearPendingNewBelow();
+            // Якорное окно у низа, но хвост отрезан (has_newer) — догружаем
+            // следующую новую страницу (web onApproachBottom → loadNewer).
+            if (endModel.HasNewer && endModel.LoadNewerCommand.CanExecute(null))
+            {
+                endModel.LoadNewerCommand.Execute(null);
+            }
+        }
+
+        if (e.VerticalChange < 0)
         {
             QueueOlderHistory(scroller);
         }
@@ -365,6 +628,60 @@ public partial class ChatView : UserControl
         if (e.Delta > 0 && _messagesScroller is { } scroller)
         {
             QueueOlderHistory(scroller);
+        }
+    }
+
+    // Клавиатурная прокрутка ленты: элементы сообщений нефокусируемы, поэтому
+    // стандартная навигация ListBox по PageUp/PageDown/стрелкам не скроллит.
+    // В вебе фокус на треде прокручивает его клавишами — повторяем то же.
+    private void MessagesList_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        // WEB-87: фокус внутри интерактива пузыря (кнопка опроса/меню, ссылка,
+        // слайдер плеера, поле) — клавиши принадлежат контролу и навигации
+        // фокуса, глобальная прокрутка их не перехватывает.
+        if (Keyboard.FocusedElement is DependencyObject focused
+            && !ReferenceEquals(focused, MessagesList)
+            && focused is not ListBoxItem)
+        {
+            return;
+        }
+
+        if (_messagesScroller is not { } scroller)
+        {
+            return;
+        }
+
+        switch (e.Key)
+        {
+            case Key.Prior:
+                scroller.PageUp();
+                // WEB-62: верх истории без полосы прокрутки — дожимаем до
+                // старших страниц тем же триггером, что и колесо.
+                QueueOlderHistory(scroller);
+                e.Handled = true;
+                break;
+            case Key.Next:
+                scroller.PageDown();
+                e.Handled = true;
+                break;
+            case Key.Up:
+                scroller.LineUp();
+                QueueOlderHistory(scroller);
+                e.Handled = true;
+                break;
+            case Key.Down:
+                scroller.LineDown();
+                e.Handled = true;
+                break;
+            case Key.Home:
+                scroller.ScrollToTop();
+                QueueOlderHistory(scroller);
+                e.Handled = true;
+                break;
+            case Key.End:
+                scroller.ScrollToEnd();
+                e.Handled = true;
+                break;
         }
     }
 
@@ -433,6 +750,16 @@ public partial class ChatView : UserControl
     /// <summary>Диалог выбора файлов для «скрепки» — view-слой, VM не тянет Win32.
     /// «media» фильтрует изображения+видео (пункт «Фото или видео»),
     /// остальное — общий «Документ» (UI-027).</summary>
+    /// WEB-104: 😊 у поля подписи — открывает пикер эмодзи попапом над кнопкой;
+    /// вставка идёт в AttachmentCaption (маршрут в VM по IsCaptionEmojiOpen).
+    private void CaptionEmojiButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is ChatViewModel model)
+        {
+            model.IsCaptionEmojiOpen = !model.IsCaptionEmojiOpen;
+        }
+    }
+
     private IReadOnlyList<string> PickAttachmentFiles(string? kind)
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
@@ -502,10 +829,41 @@ public partial class ChatView : UserControl
         var appendedAtEnd = e.Action == NotifyCollectionChangedAction.Add
             && e.NewItems is not null
             && e.NewStartingIndex >= MessagesList.Items.Count - e.NewItems.Count;
-        if (appendedAtEnd && (DataContext is ChatViewModel { IsLoadingMessages: true }
+        if (appendedAtEnd && DataContext is ChatViewModel { IsLoadingMessages: false } awayModel
+            && ChatScrollAssist.GetIsAwayFromEnd(MessagesList))
+        {
+            // Пришло ниже фолда: позиция держится, счётчик уходит на FAB «вниз».
+            awayModel.NotifyMessagesBelowViewport(e.NewItems!);
+        }
+        else if (appendedAtEnd && (DataContext is ChatViewModel { IsLoadingMessages: true }
             || !ChatScrollAssist.GetIsAwayFromEnd(MessagesList)))
         {
             ScrollToLastMessage();
+        }
+    }
+
+    /// WEB-66: строка над вьюпортом выросла/сжалась (реакция, правка, превью
+    /// ссылки, декод медиа) — компенсируем сдвиг, чтобы читаемая строка не
+    /// прыгала. Рост внутри вьюпорта штатно двигает только строки ниже.
+    private void MessageRow_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var delta = e.NewSize.Height - e.PreviousSize.Height;
+        if (Math.Abs(delta) < 0.5 || e.PreviousSize.Height <= 0
+            || sender is not ListBoxItem row || _messagesScroller is not { } scroller
+            || DataContext is ChatViewModel { IsLoadingOlder: true }
+            || DataContext is ChatViewModel { IsLoadingMessages: true })
+        {
+            return;
+        }
+
+        if (scroller.Template.FindName("PART_ScrollContentPresenter", scroller) is not FrameworkElement viewport)
+        {
+            return;
+        }
+
+        if (row.TranslatePoint(new System.Windows.Point(), viewport).Y < -0.5)
+        {
+            scroller.ScrollToVerticalOffset(Math.Max(0, scroller.VerticalOffset + delta));
         }
     }
 
@@ -748,6 +1106,14 @@ public partial class ChatView : UserControl
     // Handled раньше instance-обработчиков — KeyDown сюда не доходит.
     private void ComposerInput_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        // WEB-90: активная IME-композиция — клавиши принадлежат IME: Enter
+        // подтверждает кандидата (не отправляет), Esc отменяет композицию
+        // (не снимает контекст и не закрывает чат) — как web isComposing.
+        if (e.Key == Key.ImeProcessed)
+        {
+            return;
+        }
+
         if (DataContext is not ChatViewModel model)
         {
             return;
@@ -878,6 +1244,13 @@ public partial class ChatView : UserControl
     /// </summary>
     private void ChatView_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        // WEB-90: активная IME-композиция — Esc/Enter и стрелки принадлежат IME
+        // (кандидат Esc не закрывает чат, Enter подтверждает, не отправляет).
+        if (e.Key == Key.ImeProcessed)
+        {
+            return;
+        }
+
         if (DataContext is not ChatViewModel model)
         {
             return;
@@ -885,7 +1258,9 @@ public partial class ChatView : UserControl
 
         // Навигация по диалогам (tdesktop): Alt+↑/↓ и Ctrl+PgUp/PgDn —
         // перехват на корне, до того как TextBox/список съедят стрелки.
-        var direction = (e.Key, Keyboard.Modifiers) switch
+        // При зажатом Alt WPF отдаёт Key.System, реальная клавиша — в SystemKey.
+        var navKey = e.Key == Key.System ? e.SystemKey : e.Key;
+        var direction = (navKey, Keyboard.Modifiers) switch
         {
             (Key.Up, ModifierKeys.Alt) => -1,
             (Key.Down, ModifierKeys.Alt) => 1,
@@ -918,10 +1293,62 @@ public partial class ChatView : UserControl
         }
 
         ICommand? handled = null;
-        if (model.IsAttachmentConfirmOpen)
+        if (model.IsImageEditorOpen)
+        {
+            // WEB-23: редактор фото — верхний слой (ZIndex 6). Esc = requestClose
+            // (dirty → диалог «Не сохранять изменения?»), Ctrl+Z/Y — undo/redo
+            // (web handleDialogKeyDown).
+            if (e.Key == Key.Escape)
+            {
+                model.ImageEditor?.RequestClose();
+                e.Handled = true;
+                return;
+            }
+            if (Keyboard.Modifiers == ModifierKeys.Control && model.ImageEditor is { } editor)
+            {
+                if (e.Key == Key.Z)
+                {
+                    editor.Undo();
+                    e.Handled = true;
+                    return;
+                }
+                if (e.Key == Key.Y)
+                {
+                    editor.Redo();
+                    e.Handled = true;
+                    return;
+                }
+            }
+        }
+        else if (model.IsInviteJoinConfirmOpen)
+        {
+            // Диалог вступления по ссылке — верхний слой; Esc = «Отмена».
+            handled = e.Key == Key.Escape ? model.CancelInviteJoinCommand : null;
+        }
+        else if (model.IsPollCreateOpen)
+        {
+            // «Новый опрос» — верхний слой (ZIndex 5); Esc = «Отмена»,
+            // во время отправки команда недоступна (web handleClose → sending).
+            handled = e.Key == Key.Escape ? model.CancelPollCreateCommand : null;
+        }
+        else if (model.IsPollCloseConfirmOpen)
+        {
+            handled = e.Key == Key.Escape ? model.CancelPollCloseCommand : null;
+        }
+        else if (model.IsAttachmentConfirmOpen)
         {
             // UI-027: модал подтверждения вложений — верхний слой (ZIndex 4),
             // Esc отменяет очередь, черновик не трогается.
+            // WEB-104: открытый пикер эмодзи подписи — верхнее: Esc сначала
+            // закрывает его и возвращает фокус в поле подписи.
+            if (e.Key == Key.Escape && model.IsCaptionEmojiOpen)
+            {
+                model.IsCaptionEmojiOpen = false;
+                AttachmentCaptionInput?.Focus();
+                e.Handled = true;
+                return;
+            }
+
             handled = e.Key == Key.Escape ? model.CancelAttachmentsCommand : null;
         }
         else if (model.IsDeleteConfirmOpen)
@@ -978,6 +1405,12 @@ public partial class ChatView : UserControl
         {
             handled = e.Key == Key.Escape ? model.CloseStickerPanelCommand : null;
         }
+        else if (model.IsSelectionMode)
+        {
+            // WEB-08: web Esc снимает выделение сообщений до закрытия панелей
+            // и треда (resolveChatEscapeAction: emoji → selection → panels → thread).
+            handled = e.Key == Key.Escape ? model.ExitSelectionCommand : null;
+        }
         else if (model.IsMessageSearchOpen)
         {
             // Esc закрывает панель поиска по чату (tdesktop).
@@ -988,6 +1421,29 @@ public partial class ChatView : UserControl
             // UI-028: Esc обрывает запись/черновик без сети — нижний слой
             // композера, оверлеи выше обрабатывают Esc раньше.
             handled = e.Key == Key.Escape ? model.CancelVoiceRecordingCommand : null;
+        }
+        else if (model.IsPeerCardOpen)
+        {
+            // WEB-08: Esc закрывает карточку собеседника (web: панель «Информация
+            // о чате» закрывается по Esc в overlay и persistent режимах, фокус
+            // возвращается на вызвавшую кнопку). Самый нижний слой: модалы,
+            // поиск и голосовая панель обрабатывают Esc раньше.
+            handled = e.Key == Key.Escape ? model.ClosePeerCardCommand : null;
+        }
+        else if (e.Key == Key.Escape && model.SelectedConversation is not null)
+        {
+            // WEB-08: без открытых слоёв web Esc закрывает тред
+            // (close-desktop-thread) — черновик остаётся в хранилище диалога.
+            // Контекст ответа/правки и попап меншнов гасит сам композер, но
+            // только когда Esc пришёл в него; при фокусе вне поля web закрывает
+            // тред глобальным обработчиком — повторяем здесь.
+            var composerHandlesEscape = ReferenceEquals(Keyboard.FocusedElement, ComposerInput)
+                && (model.HasComposerContext || model.IsMentionPopupOpen);
+            if (!composerHandlesEscape)
+            {
+                model.SelectedConversation = null;
+                e.Handled = true;
+            }
         }
 
         if (handled?.CanExecute(null) == true)
@@ -1015,6 +1471,23 @@ public partial class ChatView : UserControl
         }
     }
 
+    /// <summary>Клик по затемнению поиска = «Закрыть» (web-диалог, UI-013):
+    /// сама карточка — соседний элемент, сюда попадают только клики мимо неё.</summary>
+    private void OnMessageSearchBackdropClick(object sender, MouseButtonEventArgs e)
+    {
+        if (!ReferenceEquals(e.OriginalSource, MessageSearchBackdrop)
+            || DataContext is not ChatViewModel model)
+        {
+            return;
+        }
+
+        if (model.ToggleMessageSearchCommand.CanExecute(null))
+        {
+            model.ToggleMessageSearchCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
     /// <summary>Клик по затемнению подтверждения удаления = «Отмена» (tdesktop);
     /// сам диалог — соседний элемент, сюда попадают только клики мимо него.</summary>
     private void OnDeleteConfirmBackdropClick(object sender, MouseButtonEventArgs e)
@@ -1027,6 +1500,40 @@ public partial class ChatView : UserControl
         }
     }
 
+    /// <summary>Клик по затемнению «Остановить опрос?» = «Отмена».</summary>
+    private void OnPollCloseConfirmBackdropClick(object sender, MouseButtonEventArgs e)
+    {
+        if (DataContext is ChatViewModel model
+            && model.CancelPollCloseCommand.CanExecute(null))
+        {
+            model.CancelPollCloseCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>Клик по затемнению диалога вступления — «Отмена», токен сбрасывается.</summary>
+    private void OnInviteJoinBackdropClick(object sender, MouseButtonEventArgs e)
+    {
+        if (DataContext is ChatViewModel model
+            && model.CancelInviteJoinCommand.CanExecute(null))
+        {
+            model.CancelInviteJoinCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>Клик по затемнению «Новый опрос» = «Отмена» (web handleClose;
+    /// во время отправки команда недоступна — закрытия нет).</summary>
+    private void OnPollCreateBackdropClick(object sender, MouseButtonEventArgs e)
+    {
+        if (DataContext is ChatViewModel model
+            && model.CancelPollCreateCommand.CanExecute(null))
+        {
+            model.CancelPollCreateCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
     /// <summary>Клик по затемнению модала вложений = «Отмена» (UI-027, tg-send-files):
     /// очередь и подпись сбрасываются, черновик composer не затрагивается.</summary>
     private void OnAttachmentConfirmBackdropClick(object sender, MouseButtonEventArgs e)
@@ -1035,6 +1542,208 @@ public partial class ChatView : UserControl
             && model.CancelAttachmentsCommand.CanExecute(null))
         {
             model.CancelAttachmentsCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>Клик по затемнению редактора = requestClose (web onClose):
+    /// при несохранённых правках редактор сам покажет «Не сохранять?».</summary>
+    private void OnImageEditorBackdropClick(object sender, MouseButtonEventArgs e)
+    {
+        if (DataContext is ChatViewModel { ImageEditor: { } editor })
+        {
+            editor.RequestClose();
+            e.Handled = true;
+        }
+    }
+
+    // ---- WEB-23: черновые жесты редактора фото (web draftOperation) ----
+
+    /// <summary>Точка старта жеста в координатах показанного кадра; commit
+    /// переводит её в нормализованные 0..1 (web getCanvasPoint).</summary>
+    private Point? _editorDragStart;
+    private System.Windows.Shapes.Polyline? _editorStrokeDraft;
+
+    private static double ClampUnit(double value) => Math.Max(0, Math.Min(1, value));
+
+    private Point ImageEditorNormalizedPoint(MouseEventArgs e)
+    {
+        var position = e.GetPosition(ImageEditorImage);
+        return new Point(
+            ClampUnit(position.X / Math.Max(1, ImageEditorImage.ActualWidth)),
+            ClampUnit(position.Y / Math.Max(1, ImageEditorImage.ActualHeight)));
+    }
+
+    private Point ImageEditorImagePoint(MouseEventArgs e)
+    {
+        var position = e.GetPosition(ImageEditorImage);
+        return new Point(
+            Math.Clamp(position.X, 0, ImageEditorImage.ActualWidth),
+            Math.Clamp(position.Y, 0, ImageEditorImage.ActualHeight));
+    }
+
+    private Brush EditorDraftBrush(ChatImageEditorViewModel editor)
+    {
+        if (editor.ActiveTool == ChatImageEditorViewModel.ToolBlur)
+        {
+            return new SolidColorBrush(Color.FromArgb(150, 255, 255, 255));
+        }
+        try
+        {
+            return new SolidColorBrush(
+                (Color)ColorConverter.ConvertFromString(editor.BrushColor));
+        }
+        catch (FormatException)
+        {
+            return Brushes.White;
+        }
+    }
+
+    private double EditorDraftStrokePixels(ChatImageEditorViewModel editor)
+        => Math.Max(2, editor.BrushSize / 100.0
+            * Math.Min(ImageEditorImage.ActualWidth, ImageEditorImage.ActualHeight));
+
+    private void OnImageEditorSurfaceDown(object sender, MouseButtonEventArgs e)
+    {
+        if (DataContext is not ChatViewModel { ImageEditor: { } editor })
+        {
+            return;
+        }
+        ImageEditorImage.CaptureMouse();
+        if (editor.IsTextTool)
+        {
+            // web pointerDown при tool=text: текст ставится в точку клика.
+            editor.CommitText(ImageEditorNormalizedPoint(e));
+        }
+        else if (editor.IsCropTool || editor.IsBrushTool)
+        {
+            _editorDragStart = ImageEditorImagePoint(e);
+            if (editor.IsBrushTool)
+            {
+                _editorStrokeDraft = new System.Windows.Shapes.Polyline
+                {
+                    Stroke = EditorDraftBrush(editor),
+                    StrokeThickness = EditorDraftStrokePixels(editor),
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round,
+                    StrokeLineJoin = PenLineJoin.Round,
+                };
+                _editorStrokeDraft.Points.Add(_editorDragStart.Value);
+                ImageEditorOverlay.Children.Add(_editorStrokeDraft);
+            }
+        }
+        e.Handled = true;
+    }
+
+    private void OnImageEditorSurfaceMove(object sender, MouseEventArgs e)
+    {
+        if (_editorDragStart is null
+            || DataContext is not ChatViewModel { ImageEditor: { } editor })
+        {
+            return;
+        }
+        var point = ImageEditorImagePoint(e);
+        if (_editorStrokeDraft is not null)
+        {
+            // web: points режутся до последних 600 — снапшот размера тот же.
+            if (_editorStrokeDraft.Points.Count < 600)
+            {
+                _editorStrokeDraft.Points.Add(point);
+            }
+        }
+        else if (editor.IsCropTool)
+        {
+            DrawImageEditorCropDraft(_editorDragStart.Value, point);
+        }
+        e.Handled = true;
+    }
+
+    private void OnImageEditorSurfaceUp(object sender, MouseButtonEventArgs e)
+    {
+        if (DataContext is not ChatViewModel { ImageEditor: { } editor })
+        {
+            return;
+        }
+        var start = _editorDragStart;
+        _editorDragStart = null;
+        var stroke = _editorStrokeDraft;
+        _editorStrokeDraft = null;
+        ImageEditorOverlay.Children.Clear();
+        ImageEditorImage.ReleaseMouseCapture();
+
+        // web finishPointerOperation: черновая операция коммитится в рецепт.
+        if (editor.IsCropTool && start is { } cropStart)
+        {
+            var rect = new Rect(cropStart, ImageEditorImagePoint(e));
+            if (rect.Width >= 2 && rect.Height >= 2
+                && ImageEditorImage.ActualWidth > 0 && ImageEditorImage.ActualHeight > 0)
+            {
+                editor.CommitCrop(new Rect(
+                    ClampUnit(rect.X / ImageEditorImage.ActualWidth),
+                    ClampUnit(rect.Y / ImageEditorImage.ActualHeight),
+                    ClampUnit(rect.Width / ImageEditorImage.ActualWidth),
+                    ClampUnit(rect.Height / ImageEditorImage.ActualHeight)));
+            }
+        }
+        else if (stroke is { Points.Count: > 0 } draft)
+        {
+            var points = draft.Points.Select(p => new Point(
+                ClampUnit(p.X / Math.Max(1, ImageEditorImage.ActualWidth)),
+                ClampUnit(p.Y / Math.Max(1, ImageEditorImage.ActualHeight)))).ToList();
+            editor.CommitStroke(points, editor.ActiveTool == ChatImageEditorViewModel.ToolBlur);
+        }
+        e.Handled = true;
+    }
+
+    /// <summary>Черновая рамка кадрирования: затемнение вокруг + пунктирная
+    /// рамка, как web-канвас (rgba(0,0,0,0.52) + белый dash 8/6).</summary>
+    private void DrawImageEditorCropDraft(Point start, Point end)
+    {
+        var width = ImageEditorImage.ActualWidth;
+        var height = ImageEditorImage.ActualHeight;
+        var rect = new Rect(start, end);
+        ImageEditorOverlay.Children.Clear();
+        var shade = new SolidColorBrush(Color.FromArgb(133, 0, 0, 0));
+        void AddShade(double x, double y, double w, double h)
+        {
+            if (w <= 0 || h <= 0)
+            {
+                return;
+            }
+            var shadeRect = new System.Windows.Shapes.Rectangle
+            {
+                Fill = shade,
+                Width = w,
+                Height = h,
+            };
+            Canvas.SetLeft(shadeRect, x);
+            Canvas.SetTop(shadeRect, y);
+            ImageEditorOverlay.Children.Add(shadeRect);
+        }
+        AddShade(0, 0, width, rect.Top);
+        AddShade(0, rect.Top, rect.Left, rect.Height);
+        AddShade(rect.Right, rect.Top, Math.Max(0, width - rect.Right), rect.Height);
+        AddShade(0, rect.Bottom, width, Math.Max(0, height - rect.Bottom));
+        var outline = new System.Windows.Shapes.Rectangle
+        {
+            Width = rect.Width,
+            Height = rect.Height,
+            Stroke = Brushes.White,
+            StrokeThickness = Math.Max(2, width / 420),
+            StrokeDashArray = new DoubleCollection { 8, 6 },
+        };
+        Canvas.SetLeft(outline, rect.Left);
+        Canvas.SetTop(outline, rect.Top);
+        ImageEditorOverlay.Children.Add(outline);
+    }
+
+    /// <summary>Enter в поле «Текст на фото» = «По центру» (web onKeyDown).</summary>
+    private void OnImageEditorTextKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter
+            && DataContext is ChatViewModel { ImageEditor: { } editor })
+        {
+            editor.CommitTextCentered();
             e.Handled = true;
         }
     }
@@ -1240,10 +1949,201 @@ public partial class ChatView : UserControl
         (DataContext as ChatViewModel)?.NotifyVoicePreviewEnded();
     }
 
+    // ── Инлайн-плеер аудио-вложений (WEB-28): один MediaElement на ленту,
+    // тик позиции пишется в элемент VM, seek — по отпусканию на слайдере. ──
+    private readonly DispatcherTimer _bubbleAudioTimer = new()
+        { Interval = TimeSpan.FromMilliseconds(250) };
+
+    /// <summary>WEB-79: слайдер в drag — тик не перезаписывает его позицию,
+    /// иначе бегунок дёргается обратно под пальцем/курсором.</summary>
+    private Slider? _bubbleSeekSlider;
+
+    private void ApplyBubbleAudioState(ChatViewModel model)
+    {
+        var path = model.BubbleAudioSource;
+        if (path is null)
+        {
+            StopBubbleAudioPlayback();
+            return;
+        }
+
+        var source = new Uri(path);
+        if (BubbleAudioPlayer.Source != source)
+        {
+            try
+            {
+                BubbleAudioPlayer.Source = source;
+            }
+            catch (Exception)
+            {
+                StopBubbleAudioPlayback();
+                return;
+            }
+        }
+
+        _bubbleAudioTimer.Tick -= OnBubbleAudioTimerTick;
+        _bubbleAudioTimer.Tick += OnBubbleAudioTimerTick;
+
+        if (model.IsBubbleAudioPlaying)
+        {
+            // Повторное нажатие Play после MediaEnded: позиция в конце —
+            // крутим с начала, как повторный play в веб-плеере.
+            if (BubbleAudioPlayer.NaturalDuration.HasTimeSpan
+                && BubbleAudioPlayer.Position >= BubbleAudioPlayer.NaturalDuration.TimeSpan)
+            {
+                BubbleAudioPlayer.Position = TimeSpan.Zero;
+            }
+            BubbleAudioPlayer.Play();
+            _bubbleAudioTimer.Start();
+        }
+        else
+        {
+            BubbleAudioPlayer.Pause();
+            _bubbleAudioTimer.Stop();
+            UpdateBubbleAudioProgress(model);
+        }
+    }
+
+    private void OnBubbleAudioTimerTick(object? sender, EventArgs e)
+    {
+        if (DataContext is ChatViewModel model)
+        {
+            UpdateBubbleAudioProgress(model);
+        }
+    }
+
+    private void UpdateBubbleAudioProgress(ChatViewModel model)
+    {
+        if (_bubbleSeekSlider is not null || model.BubbleAudioItem is not { } item)
+        {
+            return;
+        }
+
+        var duration = BubbleAudioPlayer.NaturalDuration.HasTimeSpan
+            ? BubbleAudioPlayer.NaturalDuration.TimeSpan
+            : TimeSpan.Zero;
+        if (duration > TimeSpan.Zero)
+        {
+            var position = BubbleAudioPlayer.Position;
+            item.AudioProgress = Math.Clamp(position / duration, 0, 1);
+            item.AudioProgressText =
+                $"{(int)position.TotalMinutes}:{position.Seconds:D2}";
+        }
+    }
+
+    private void StopBubbleAudioPlayback()
+    {
+        _bubbleAudioTimer.Stop();
+        _bubbleSeekSlider = null;
+        try
+        {
+            BubbleAudioPlayer.Stop();
+            BubbleAudioPlayer.Source = null;
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void OnBubbleAudioMediaEnded(object sender, RoutedEventArgs e)
+    {
+        _bubbleAudioTimer.Stop();
+        (DataContext as ChatViewModel)?.NotifyBubbleAudioEnded();
+    }
+
+    private void OnBubbleAudioMediaFailed(object sender, ExceptionRoutedEventArgs e)
+    {
+        StopBubbleAudioPlayback();
+        (DataContext as ChatViewModel)?.MarkBubbleAudioFailed();
+    }
+
+    private void OnBubbleAudioSeekDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is Slider slider)
+        {
+            _bubbleSeekSlider = slider;
+        }
+    }
+
+    private void OnBubbleAudioSeek(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is Slider slider)
+        {
+            ApplyBubbleSeek(slider);
+            if (DataContext is ChatViewModel model)
+            {
+                UpdateBubbleAudioProgress(model);
+            }
+        }
+    }
+
+    /// <summary>WEB-79: mouse-capture потерян посреди drag (Alt-Tab, отпускание
+    /// за пределами) — завершаем seek позицией бегунка и отпускаем тик.</summary>
+    private void OnBubbleAudioSeekLostCapture(object sender, MouseEventArgs e)
+    {
+        if (sender is Slider slider && ReferenceEquals(_bubbleSeekSlider, slider))
+        {
+            ApplyBubbleSeek(slider);
+            if (DataContext is ChatViewModel model)
+            {
+                UpdateBubbleAudioProgress(model);
+            }
+        }
+    }
+
+    /// <summary>WEB-79: стрелки/Page на фокусированном слайдере — тот же seek,
+    /// что и по мыши; дельта меньше шага тика игнорирует обратную запись.</summary>
+    private void OnBubbleAudioPositionChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_bubbleSeekSlider is null
+            && ReferenceEquals(Keyboard.FocusedElement, sender)
+            && sender is Slider slider
+            && DataContext is ChatViewModel model
+            && ReferenceEquals(model.BubbleAudioItem, slider.Tag)
+            && BubbleAudioPlayer.NaturalDuration.HasTimeSpan)
+        {
+            var duration = BubbleAudioPlayer.NaturalDuration.TimeSpan;
+            if (Math.Abs(e.NewValue * duration.TotalSeconds
+                         - BubbleAudioPlayer.Position.TotalSeconds) > 0.5)
+            {
+                BubbleAudioPlayer.Position = duration * e.NewValue;
+                UpdateBubbleAudioProgress(model);
+            }
+        }
+    }
+
+    private void ApplyBubbleSeek(Slider slider)
+    {
+        _bubbleSeekSlider = null;
+        if (DataContext is ChatViewModel model
+            && ReferenceEquals(model.BubbleAudioItem, slider.Tag)
+            && BubbleAudioPlayer.NaturalDuration.HasTimeSpan)
+        {
+            BubbleAudioPlayer.Position =
+                BubbleAudioPlayer.NaturalDuration.TimeSpan * slider.Value;
+        }
+    }
+
     private void OnMediaViewerSeekDown(object sender, MouseButtonEventArgs e) =>
         _mediaSeeking = true;
 
-    private void OnMediaViewerSeekUp(object sender, MouseButtonEventArgs e)
+    private void OnMediaViewerSeekUp(object sender, MouseButtonEventArgs e) =>
+        ApplyViewerSeek();
+
+    /// <summary>
+    /// WEB-79: потеря mouse-capture (отпускание вне окна, Alt-Tab посреди drag)
+    /// не оставляет плеер в режиме перемотки — применяем позицию и снимаем
+    /// флаг, тик продолжает обновлять слайдер.
+    /// </summary>
+    private void OnMediaViewerSeekLostCapture(object sender, MouseEventArgs e)
+    {
+        if (_mediaSeeking)
+        {
+            ApplyViewerSeek();
+        }
+    }
+
+    private void ApplyViewerSeek()
     {
         if (_activeViewerPlayer is { } player && player.NaturalDuration.HasTimeSpan)
         {
@@ -1255,6 +2155,27 @@ public partial class ChatView : UserControl
         {
             UpdateMediaViewerTimeText(active);
         }
+    }
+
+    /// <summary>
+    /// WEB-79: клавиатурная перемотка — стрелки/Page на фокусированном слайдере
+    /// меняют Value без MouseUp; применяем позицию сразу, если дельта больше
+    /// шага тика (запись тика реальной позиции seek не инициирует).
+    /// </summary>
+    private void OnMediaViewerPositionChanged(
+        object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_mediaSeeking
+            || !ReferenceEquals(Keyboard.FocusedElement, sender)
+            || _activeViewerPlayer is not { } player
+            || !player.NaturalDuration.HasTimeSpan
+            || Math.Abs(e.NewValue - player.Position.TotalSeconds) <= 0.5)
+        {
+            return;
+        }
+
+        player.Position = TimeSpan.FromSeconds(e.NewValue);
+        UpdateMediaViewerTimeText(player);
     }
 
     private void OnMediaPositionTick(object? sender, EventArgs e)

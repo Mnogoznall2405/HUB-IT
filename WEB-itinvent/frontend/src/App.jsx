@@ -3,7 +3,7 @@
  */
 import { Component, lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { Box } from '@mui/material';
+import { Box, Button } from '@mui/material';
 import './components/construction/useConstructionWorkLeaveGuard';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { CHAT_FEATURE_ENABLED } from './lib/chatFeature';
@@ -162,7 +162,7 @@ const ProtectedRoute = ({ children }) => {
   const location = useLocation();
 
   if (loading) {
-    return <Box sx={{ display: 'flex', justifyContent: 'center', mt: 4 }}>Loading...</Box>;
+    return <SessionFallback />;
   }
 
   if (!isAuthenticated()) {
@@ -194,7 +194,7 @@ const RootRoute = () => {
   const { hasPermission, isAuthenticated, loading, user } = useAuth();
 
   if (loading) {
-    return <PageFallback />;
+    return <SessionFallback />;
   }
 
   if (isAuthenticated()) {
@@ -231,7 +231,7 @@ const LoginRoute = () => {
   const { hasPermission, isAuthenticated, loading, user } = useAuth();
 
   if (loading) {
-    return <PageFallback />;
+    return <SessionFallback />;
   }
 
   if (!isAuthenticated()) {
@@ -304,6 +304,29 @@ const PageFallback = () => (
     <BrandedRouteLoader label="Загружаем раздел..." sublabel="Подготавливаем интерфейс HUB-IT" />
   </Box>
 );
+
+// A cold start can wait through several session retries even when the browser reports being online.
+function SessionFallback() {
+  const [delayed, setDelayed] = useState(() => navigator.onLine === false);
+  useEffect(() => {
+    const showRetry = () => setDelayed(true);
+    const timer = window.setTimeout(showRetry, 4000);
+    window.addEventListener('offline', showRetry);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('offline', showRetry);
+    };
+  }, []);
+  if (!delayed) return <PageFallback />;
+  return (
+    <Box sx={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', px: 3, bgcolor: 'background.default', color:'text.primary' }}>
+      <Box sx={{ textAlign:'center', maxWidth:360 }}>
+        <Box role="status" sx={{ mb:2 }}>Не удаётся связаться с HUB-IT. Проверьте подключение к сети.</Box>
+        <Button variant="contained" sx={{minHeight:44}} onClick={() => window.location.reload()}>Повторить</Button>
+      </Box>
+    </Box>
+  );
+}
 
 export class RouteErrorBoundary extends Component {
   constructor(props) {

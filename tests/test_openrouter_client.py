@@ -585,9 +585,18 @@ def test_act_parser_prefers_vision_for_scan_then_falls_back(monkeypatch):
     assert calls[0]["response_healing"] is True
 
 
+def test_gateway_status_remains_available_without_the_optional_sdk(monkeypatch):
+    from shared.llm import OpenRouterClient, OpenRouterClientError
+
+    monkeypatch.setitem(sys.modules, "openai", None)
+    client = OpenRouterClient()
+    assert isinstance(client.get_status()["configured"], bool)
+    with pytest.raises(OpenRouterClientError, match="openai package is not installed"):
+        client._build_client()
+
+
 def test_sdk_retries_are_disabled_so_gateway_owns_the_retry_policy(monkeypatch):
     """DAI-06: SDK-level retries would multiply with the gateway's own attempts."""
-    import shared.llm.client as llm_client
     from backend.ai_chat.openrouter_client import OpenRouterClient
 
     seen = {}
@@ -596,7 +605,7 @@ def test_sdk_retries_are_disabled_so_gateway_owns_the_retry_policy(monkeypatch):
         def __init__(self, **kwargs):
             seen.update(kwargs)
 
-    monkeypatch.setattr(llm_client, "OpenAI", _CapturingOpenAI)
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=_CapturingOpenAI))
     client = OpenRouterClient()
     monkeypatch.setattr(client, "_resolve_api_key", lambda: "test-key")
     client._build_client(timeout=7.0)

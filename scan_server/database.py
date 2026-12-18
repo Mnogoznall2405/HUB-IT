@@ -2160,6 +2160,44 @@ class ScanStore:
             self._touch_last_mono[normalized_agent_id] = now_m
         return result
 
+    def _computer_target(self, conn, host: str, mac: str, *, lock: bool = False):
+        sql = ("SELECT agent_id, hostname, last_heartbeat_json, version, last_seen_at, status "
+               "FROM scan_agents WHERE lower(hostname)=? OR lower(agent_id)=? LIMIT 2")
+        if lock and self.is_postgres:
+            sql += " FOR UPDATE"
+        rows = conn.execute(sql, (host, host)).fetchall()
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        if (str(row['hostname'] or '').lower() != host or str(row['agent_id']).lower() != host
+                or self._stored_agent_mac(row) != mac):
+            return None
+        heartbeat = _json_loads(row['last_heartbeat_json'], {})
+        metadata = heartbeat.get('metadata') if isinstance(heartbeat, dict) else None
+        seen = int(row['last_seen_at'] or 0)
+        return {'agent_id': row['agent_id'], 'version': str(row['version'] or ''), 'last_seen_at': seen,
+                'online': row['status'] == 'online' and 0 <= _now_ts() - seen <= self.agent_online_timeout_sec,
+                'hub_desktop': metadata.get('hub_desktop') if isinstance(metadata, dict) else None}
+
+    def computer_update_target(self, host: str, mac: str):
+        with self._lock, self._connect() as conn:
+            target = self._computer_target(conn, host, mac)
+            if not target:
+                return None
+            aid = target['agent_id']
+            target['busy'] = bool(conn.execute(
+                "SELECT 1 FROM scan_tasks WHERE agent_id=? AND status IN ('queued','delivered','acknowledged') LIMIT 1", (aid,)
+            ).fetchone() or conn.execute(
+                "SELECT 1 FROM scan_jobs WHERE agent_id=? AND status IN ('queued','processing') LIMIT 1", (aid,)
+            ).fetchone())
+            rows = conn.execute('''
+                SELECT id, command, status, created_at, updated_at, delivered_at, acked_at, completed_at, payload_json, result_json
+                FROM scan_tasks WHERE agent_id=? AND command IN ('self_update','install_package')
+                ORDER BY created_at DESC, id DESC LIMIT 30
+            ''', (aid,)).fetchall()
+            target['operations'] = [self._serialize_task_row(row) for row in rows]
+            return target
+
     def create_task(
         self,
         *,
@@ -2168,6 +2206,7 @@ class ScanStore:
         payload: Optional[Dict[str, Any]] = None,
         ttl_days: int = 7,
         dedupe_key: Optional[str] = None,
+        computer_guard: Optional[tuple[str, str, str] | dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         agent_id = str(agent_id or "").strip()
         command = str(command or "").strip().lower()
@@ -2186,6 +2225,23 @@ class ScanStore:
 
         def _write() -> Dict[str, Any]:
             with self._lock, self._connect() as conn:
+                if computer_guard is not None:
+                    if isinstance(computer_guard, dict):
+                        host = str(computer_guard.get('host') or '')
+                        mac = str(computer_guard.get('mac') or '')
+                        version = str(computer_guard.get('version') or '')
+                    else:
+                        host, mac, version = computer_guard
+                    target = self._computer_target(conn, host, mac, lock=True)
+                    if (not target or not target['online'] or target['agent_id'] != agent_id or target['version'] != version
+                            or conn.execute("SELECT 1 FROM scan_tasks WHERE agent_id=? AND status IN ('queued','delivered','acknowledged') LIMIT 1", (agent_id,)).fetchone()):
+                        return {'blocked': True, 'status': 'blocked'}
+                    if command == 'install_package' and isinstance(computer_guard, dict) and 'desktop_snapshot' in computer_guard:
+                        def desktop_state(sample):
+                            return (sample.get('state'), sample.get('version')) if isinstance(sample, dict) else (None, None)
+                        if desktop_state(computer_guard['desktop_snapshot']) != desktop_state(target.get('hub_desktop')):
+                            return {'blocked': True, 'status': 'blocked'}
+
                 if key:
                     existing = conn.execute(
                         """

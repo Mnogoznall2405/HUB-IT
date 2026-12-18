@@ -1,0 +1,33 @@
+{
+ "mode": "browser",
+ "patches": {
+  "fast-python.patch": "196a5c900b00889ed9dca21df2cab7e640ffc4262dc9b8d566fb098ed15a79b1",
+  "lane-python.patch": "aa536fd80e19457facfdde4590b32e1356111d41551399997b40d2be21e0bdcb",
+  "bridge-python.patch": "7486e2514088f0425657a58c47eb2cd150535ff57c0625a3163b85e5e9f01035",
+  "badge-python.patch": "b682ca3e1e530e3954eb6e51dcd02dacae546aae804e3bb56c8b71e0b336e1a5",
+  "badge-writer-python.patch": "0895fa3ee525940db21158d43c0a4a6ff94e135317efb3b3423272a9d028c5a7",
+  "badge-batch-python.patch": "25e5275f5e0c9c21372cca063a4d96cc7a0ccd7d261323f6bf5651927b8a1829",
+  "route-python.patch": "a3e73333793e3f10409e8b3bdd389096dee4368de14840c08a83b2f3312485e4",
+  "route-order-python.patch": "1fdbbecb2a19a9a89b55e9952f47f8413a6cc2b088a99bee15b9f4c1ac8355c4",
+  "route-fast-python.patch": "18f53a16d85a7bc779ec63f0f06813b0bebec18cf78796816286f69a2fc9a907"
+ },
+ "binary": "28f10c7f6b563c4ef954df60c3bd11f07238a25b9ed8ce0485866744ff9a3863",
+ "harness": "97d3f26717bf1cea5ab4d4fa089356994673c4572eeb0c04702bda1624e15052",
+ "launcher": "71c8c00db94edb4b5067e2da96e5a59afdeb053e12936dc4e1368b7b4d9e16fb",
+ "cases": {},
+ "ok": false,
+ "drivers": {
+  "acceptance.py": "0b96b255e47cbe0d6f7e168c91f180844b1e31e0021b6d7afd6f144f03e1eee1",
+  "badge_matrix.py": "07b1f2af596bf774383d3068554e03143cf4134ecb3a6bcb2b3c351364d2f4f2",
+  "group_ab.py": "90d60baa7b42c47a99f04a0ac436b97178125a06651a56452160a19efc9cc952",
+  "fast_matrix.py": "875d3663b51216677035d647673244738863b85ec1296eee8c83f6d56230b69a",
+  "group_scale.py": "94719585b74e16988dcf11ccd7b106f0d7f283047924bb08a0f9fac7fcccdd68",
+  "group_push_ab.py": "e2ce8dad44fbe5c722b6c571d0f4105d9770bf774ea593ebbc1b28f6d2a35d9c"
+ },
+ "python_sources": {
+  "chat_serialization.py": "f1db8a6951fe1747f2a7c445dac131d4f60faae79dada13a86a6f8f390aa7afc",
+  "chat_conversation_read_store.py": "93e41d5a675a47adc087619dc9f3625a67688b1499dd3b6251d1b6be5ea12afb",
+  "service.py": "0d0d9ba7a26f34fef24b4ff35bcf058488586a392231969dc383a625d9f0dba2"
+ },
+ "cluster_stopped": true
+}

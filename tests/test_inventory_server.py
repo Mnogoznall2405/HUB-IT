@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import secrets
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import Path
 import sys
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
+from starlette.websockets import WebSocketDisconnect
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_ROOT = ROOT / "WEB-itinvent"
@@ -17,8 +23,13 @@ if str(WEB_ROOT) not in sys.path:
     sys.path.insert(0, str(WEB_ROOT))
 
 from backend import inventory_runtime
+from backend.appdb.inventory_control import update_control
 from backend.appdb.inventory_store import AppInventoryStore
+from backend.services import inventory_refresh
+from backend.appdb.db import app_session
+from backend.appdb.models import AppJsonDocument
 from inventory_server import app as app_module
+from inventory_server import refresh_socket
 from inventory_server.config import InventoryServerConfig
 from inventory_server.database import InventoryQueueStore
 from inventory_server.worker import InventoryWorker
@@ -121,6 +132,107 @@ def test_worker_flushes_queue_into_app_db(temp_dir, monkeypatch):
     assert len(changes) == 1
     assert changes[0]["change_types"] == ["monitors"]
     assert store.queue_stats()["queue_depth"] == 0
+
+
+def test_worker_profile_refresh_persists_and_reindexes_heartbeat(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    store = InventoryQueueStore(db_path=Path(temp_dir) / "queue.db")
+    config = _worker_config(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+    monkeypatch.setattr(
+        inventory_runtime,
+        "get_local_store",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("local_store should not be used")),
+    )
+    worker = InventoryWorker(store=store, config=config, stop_event=threading.Event())
+    app_store = AppInventoryStore(database_url=database_url)
+    base = 1_710_100_000
+    mac = "AA-BB-CC-DD-EE-10"
+    mac_key = "AABBCCDDEE10"
+    first = dict(_payload(timestamp=base), user_profile_sizes={
+        "collected_at": base, "profiles": [{"user_name": "oldfixture", "total_size_bytes": 222}],
+    })
+    loading = dict(_payload(timestamp=base + 10), agent_runtime={
+        "profile_refresh_pending": True, "agent_version": "1.4.29",
+    })
+    ready = dict(_payload(timestamp=base + 12), report_type="heartbeat",
+                 agent_runtime={"agent_version": "1.4.29"}, user_profile_sizes={
+                     "collected_at": base + 11,
+                     "profiles": [{"user_name": "newfixture", "total_size_bytes": 333}],
+                 })
+
+    def process(payload):
+        store.enqueue(payload, inventory_runtime.build_inventory_dedupe_key(payload))
+        for item in store.claim_next_batch(limit=10):
+            worker._handle_item(item)
+        assert store.queue_stats()["queue_depth"] == 0
+
+    process(first)
+    process(loading)
+    host = app_store.get_host(mac)
+    assert host["agent_runtime"]["profile_refresh_pending"] is True
+    assert host["user_profile_sizes"]["profiles"][0]["total_size_bytes"] == 222
+    assert mac_key in app_store.search_host_keys("oldfixture", {"profiles"})
+
+    stale_result = dict(ready, timestamp=base + 11, user_profile_sizes={
+        "collected_at": base + 9,
+        "profiles": [{"user_name": "staleprofile", "total_size_bytes": 111}],
+    })
+    process(stale_result)
+    host = app_store.get_host(mac)
+    assert host["timestamp"] == base + 10
+    assert host["agent_runtime"]["profile_refresh_pending"] is True
+    assert mac_key not in app_store.search_host_keys("staleprofile", {"profiles"})
+
+    process(ready)
+    host = app_store.get_host(mac)
+    assert host["user_profile_sizes"]["profiles"][0]["total_size_bytes"] == 333
+    assert mac_key in app_store.search_host_keys("newfixture", {"profiles"})
+    assert mac_key not in app_store.search_host_keys("oldfixture", {"profiles"})
+    assert host["last_full_snapshot_at"] == base + 10
+    assert not host["agent_runtime"].get("profile_refresh_pending")
+    assert app_store.list_change_events() == []
+
+    ordinary = dict(_payload(timestamp=base + 13), report_type="heartbeat",
+                    user_profile_sizes={"collected_at": base + 13, "profiles": [
+                        {"user_name": "wrongfixture", "total_size_bytes": 444},
+                    ]})
+    process(ordinary)
+    process(dict(_payload(timestamp=base + 9), report_type="heartbeat"))
+    host = app_store.get_host(mac)
+    assert host["timestamp"] == base + 12
+    assert host["user_profile_sizes"]["profiles"][0]["total_size_bytes"] == 333
+    assert mac_key in app_store.search_host_keys("newfixture", {"profiles"})
+    assert mac_key not in app_store.search_host_keys("wrongfixture", {"profiles"})
+    assert app_store.list_change_events() == []
+
+    process(dict(loading, timestamp=base + 30))
+    late_stale = dict(stale_result, timestamp=base + 700, user_profile_sizes={
+        "collected_at": base + 29,
+        "profiles": [{"user_name": "staleprofile", "total_size_bytes": 111}],
+    })
+    process(late_stale)
+    host = app_store.get_host(mac)
+    assert host["timestamp"] == base + 700
+    assert host["last_full_snapshot_at"] == base + 30
+    assert host["agent_runtime"]["profile_refresh_pending"] is True
+    assert host["user_profile_sizes"]["profiles"][0]["user_name"] == "newfixture"
+    assert mac_key in app_store.search_host_keys("newfixture", {"profiles"})
+    assert mac_key not in app_store.search_host_keys("staleprofile", {"profiles"})
+
+    late_ready = dict(ready, timestamp=base + 701, user_profile_sizes={
+        "collected_at": base + 35,
+        "profiles": [{"user_name": "lastfixture", "total_size_bytes": 555}],
+    })
+    process(late_ready)
+    host = app_store.get_host(mac)
+    assert host["timestamp"] == base + 701
+    assert not host["agent_runtime"].get("profile_refresh_pending")
+    assert host["user_profile_sizes"]["profiles"][0]["user_name"] == "lastfixture"
+    assert mac_key in app_store.search_host_keys("lastfixture", {"profiles"})
+    assert mac_key not in app_store.search_host_keys("newfixture", {"profiles"})
+    assert app_store.list_change_events() == []
 
 
 def test_worker_ignores_old_full_snapshot_after_current_report(temp_dir, monkeypatch):
@@ -509,3 +621,294 @@ def test_opening_a_second_store_does_not_requeue_rows_a_worker_is_processing(tem
     # After a real restart the owner recovers the interrupted row explicitly.
     restarted = InventoryQueueStore(db_path=db_path, recover_interrupted=True)
     assert [row["id"] for row in restarted.claim_next_batch(limit=10)] == [claimed[0]["id"]]
+
+
+def test_delayed_same_second_retry_does_not_roll_back_newer_report(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+    ts = int(time.time())
+    report_b = _payload(timestamp=ts, monitor_serial="MON-B")
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-A"))
+    inventory_runtime.process_inventory_payload(report_b)
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-C"))
+    retry_result = inventory_runtime.process_inventory_payload(report_b)
+    app_store = AppInventoryStore(database_url=database_url)
+    assert retry_result["stale_ignored"] is True
+    assert app_store.get_host("AA-BB-CC-DD-EE-10")["monitors"][0]["serial_number"] == "MON-C"
+    assert len(app_store.list_change_events()) == 2
+
+
+def test_app_db_merge_builder_receives_persisted_state_read_under_lock(temp_dir):
+    app_store = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    first = _payload(timestamp=1_710_100_000, monitor_serial="MON-LOCKED-BEFORE")
+    assert app_store.upsert_host(first) is True
+    incoming = _payload(timestamp=1_710_100_100, monitor_serial="MON-LOCKED-AFTER")
+    seen_previous = []
+
+    def merge_builder(previous_record):
+        seen_previous.append(dict(previous_record or {}))
+        merged = dict(previous_record or {})
+        merged["timestamp"] = incoming["timestamp"]
+        merged["report_type"] = incoming["report_type"]
+        merged["monitors"] = incoming["monitors"]
+        return merged, []
+
+    assert app_store.upsert_host_merged(incoming, merge_builder) is True
+    assert seen_previous[0]["monitors"][0]["serial_number"] == "MON-LOCKED-BEFORE"
+    assert app_store.get_host("AA-BB-CC-DD-EE-10")["monitors"][0]["serial_number"] == "MON-LOCKED-AFTER"
+
+
+def test_identity_reservation_rolls_back_with_failed_snapshot(temp_dir, monkeypatch):
+    store = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    report = {**_payload(timestamp=int(time.time())), "agent_runtime": {
+        "inventory_agent_id": "0123456789ab4cde8f0123456789abcd",
+    }}
+
+    def fail_indexes(*args, **kwargs):
+        raise RuntimeError("fixture index failure")
+
+    monkeypatch.setattr(store, "_replace_search_indexes", fail_indexes)
+    with pytest.raises(RuntimeError, match="fixture index failure"):
+        store.upsert_host(report)
+    assert store.get_host(report["mac_address"]) is None
+    with app_session(store.database_url) as session:
+        assert session.get(AppJsonDocument, "inventory-identity-0123456789ab4cde8f0123456789abcd.json") is None
+
+
+def test_deferred_claim_checks_staleness_under_lock_before_identity(temp_dir):
+    store = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    ts = int(time.time())
+    report = {**_payload(timestamp=ts), "agent_runtime": {
+        "inventory_agent_id": "0123456789ab4cde8f0123456789abcd",
+    }}
+    assert store.upsert_host(report)
+    stale = {**report, "timestamp": ts - 1, "report_type": "heartbeat",
+             "agent_runtime": {"inventory_agent_id": "11111111111141118111111111111111"}}
+    assert store.touch_host_presence(mac_address=report["mac_address"], last_seen_at=ts + 1,
+                                     report_type="heartbeat", hostname=report["hostname"],
+                                     identity_report=stale) is False
+    assert store.get_host(report["mac_address"])["inventory_identity"]["id"] == report["agent_runtime"]["inventory_agent_id"]
+
+
+def test_mixed_case_heartbeat_cannot_enroll_identity_in_store(temp_dir):
+    store = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    report = {**_payload(timestamp=int(time.time())), "report_type": "HeArTbEaT", "agent_runtime": {
+        "inventory_agent_id": "0123456789ab4cde8f0123456789abcd",
+    }}
+    with pytest.raises(inventory_runtime.IdentityConflict):
+        store.upsert_host(report)
+    assert store.get_host(report["mac_address"]) is None
+
+
+def test_claimed_card_with_missing_owner_map_cannot_recreate_it(temp_dir):
+    store = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    uid = "0123456789ab4cde8f0123456789abcd"
+    report = {**_payload(timestamp=int(time.time())), "agent_runtime": {"inventory_agent_id": uid}}
+    assert store.upsert_host(report)
+    name = f"inventory-identity-{uid}.json"
+    with app_session(store.database_url) as session:
+        session.delete(session.get(AppJsonDocument, name))
+    with pytest.raises(inventory_runtime.IdentityConflict):
+        store.upsert_host({**report, "timestamp": report["timestamp"] + 1})
+    with app_session(store.database_url) as session:
+        assert session.get(AppJsonDocument, name) is None
+    assert store.get_host(report["mac_address"])["inventory_identity"]["id"] == uid
+
+
+def test_legacy_json_precheck_rejects_registered_anchor_without_live_data(monkeypatch):
+    report = _payload(timestamp=int(time.time()))
+    registered = {**report, "inventory_identity": {"id": "0123456789ab4cde8f0123456789abcd"}}
+    monkeypatch.setattr(inventory_runtime, "_get_inventory_app_store", lambda: None)
+    monkeypatch.setattr(inventory_runtime, "_load_inventory_snapshot", lambda: {"AABBCCDDEE10": registered})
+    with pytest.raises(inventory_runtime.IdentityConflict):
+        inventory_runtime.check_inventory_identity(report)
+    assert inventory_runtime.check_inventory_identity({**report, "mac_address": "AA-BB-CC-DD-EE-11"}) is True
+
+
+@pytest.mark.parametrize("value", ["invalid", "not specified", "OEM", "123456789", "0123456789", "To be filled by O.E.M."])
+def test_serial_placeholders_are_not_identity_evidence(value):
+    assert inventory_runtime.inventory_identity.serial(value) is None
+
+
+def test_unrelated_integrity_error_is_not_a_permanent_identity_conflict(temp_dir, monkeypatch):
+    store = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    report = {**_payload(timestamp=int(time.time())), "agent_runtime": {
+        "inventory_agent_id": "0123456789ab4cde8f0123456789abcd",
+    }}
+    calls = []
+
+    def fail_indexes(*args, **kwargs):
+        calls.append(1)
+        raise IntegrityError("fixture constraint", {}, RuntimeError("fixture failure"))
+
+    monkeypatch.setattr(store, "_replace_search_indexes", fail_indexes)
+    with pytest.raises(IntegrityError):
+        store.upsert_host(report)
+    assert len(calls) == 1 and store.get_host(report["mac_address"]) is None
+    with pytest.raises(IntegrityError):
+        store.upsert_host_merged(report, lambda _: (report, []))
+    assert len(calls) == 3 and store.get_host(report["mac_address"]) is None
+
+
+def test_concurrent_distinct_identities_cannot_claim_same_new_mac(temp_dir):
+    store = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    barrier = threading.Barrier(2)
+    ids = ["0123456789ab4cde8f0123456789abcd", "11111111111141118111111111111111"]
+
+    def claim(uid):
+        payload = {**_payload(timestamp=int(time.time())), "agent_runtime": {"inventory_agent_id": uid}}
+
+        def build(previous):
+            if previous is None:
+                barrier.wait(timeout=10)
+            return payload, []
+
+        try:
+            store.upsert_host_merged(payload, build)
+            return "accepted"
+        except inventory_runtime.IdentityConflict:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(claim, ids))
+    assert sorted(outcomes) == ["accepted", "conflict"]
+    host = store.get_host("AA-BB-CC-DD-EE-10")
+    winner = host["inventory_identity"]["id"]
+    with app_session(store.database_url) as session:
+        assert session.get(AppJsonDocument, f"inventory-identity-{winner}.json") is not None
+        assert session.get(AppJsonDocument, f"inventory-identity-{next(uid for uid in ids if uid != winner)}.json") is None
+
+@pytest.fixture
+def pilot_socket(temp_dir, monkeypatch):
+    url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: url)
+    uid = "0123456789ab4cde8f0123456789abcd"
+    key, shared = secrets.token_hex(20), secrets.token_hex(20)
+    monkeypatch.setenv("ITINV_INVENTORY_WS_PILOT_ID", uid)
+    payload = _payload(timestamp=int(time.time()) - 20)
+    payload["agent_runtime"] = {
+        "inventory_agent_id": uid,
+        "inventory_hardware_hash": "a" * 64,
+        "inventory_refresh_supported": True,
+    }
+    assert inventory_runtime.process_inventory_payload(payload)["success"]
+    store = AppInventoryStore(database_url=url)
+    host = store.get_host(payload["mac_address"])
+    monkeypatch.setattr(
+        app_module,
+        "config",
+        dataclasses.replace(
+            app_module.config,
+            api_keys=(shared,),
+            agent_api_keys={payload["hostname"]: key},
+        ),
+    )
+    headers = {
+        "X-API-Key": key,
+        "X-Inventory-Id": uid,
+        "X-Inventory-Hardware": "a" * 64,
+        "X-Inventory-Host": payload["hostname"],
+        "X-Inventory-Mac": payload["mac_address"],
+    }
+    ticks = threading.Event()
+    timeouts = threading.Event()
+
+    @asynccontextmanager
+    async def subscribe(_):
+        async def wait():
+            for _ in range(500):
+                if ticks.is_set():
+                    ticks.clear()
+                    return True
+                if timeouts.is_set():
+                    timeouts.clear()
+                    return False
+                await asyncio.sleep(0.01)
+            raise TimeoutError
+
+        yield wait
+
+    monkeypatch.setattr(refresh_socket, "_subscribe", subscribe)
+    client = TestClient(app_module.app)
+    try:
+        yield client, headers, shared, store, host, ticks, timeouts
+    finally:
+        client.close()
+
+
+def test_refresh_socket_rejects_wrong_scope_and_disabled(pilot_socket, monkeypatch):
+    client, headers, shared, store, host, ticks, timeouts = pilot_socket
+    for change in (
+        {"X-API-Key": shared},
+        {"X-Inventory-Hardware": "b" * 64},
+        {"X-Inventory-Id": "1" * 32},
+        {"X-Inventory-Mac": "AA-BB-CC-AA-AA-AA"},
+        {"X-Inventory-Host": "OTHER"},
+        {"Origin": "https://example.invalid"},
+    ):
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect("/api/v1/inventory", headers={**headers, **change}):
+                pytest.fail("unauthorized")
+    monkeypatch.delenv("ITINV_INVENTORY_WS_PILOT_ID")
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/api/v1/inventory", headers=headers):
+            pytest.fail("disabled")
+
+
+def test_refresh_socket_wakes_then_rechecks_on_reconnect(pilot_socket, monkeypatch):
+    client, headers, shared, store, host, ticks, timeouts = pilot_socket
+    path = "/api/v1/inventory"
+    with client.websocket_connect(path, headers=headers) as ws:
+        timeouts.set()
+        assert ws.receive_text() == "inventory.keepalive"
+        request = inventory_refresh.request_refresh(store, host, 1, int(time.time()))
+        ticks.set()
+        assert ws.receive_text() == "inventory.refresh"
+        assert inventory_refresh.pending_token(store, host) == request["id"]
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(path, headers=headers):
+                pytest.fail("duplicate socket")
+        ticks.set()
+        timeouts.set()
+        assert ws.receive_text() == "inventory.keepalive"
+
+    with client.websocket_connect(path, headers=headers) as ws:
+        assert ws.receive_text() == "inventory.refresh"
+        ticks.set()
+        timeouts.set()
+        assert ws.receive_text() == "inventory.keepalive"
+        monkeypatch.delenv("ITINV_INVENTORY_WS_PILOT_ID")
+        ticks.set()
+        message = ws.receive()
+        assert message["type"] == "websocket.close"
+        assert message.get("code") == 1008
+
+
+def test_refresh_socket_expired_control_receives_keepalive_not_refresh(pilot_socket):
+    client, headers, shared, store, host, ticks, timeouts = pilot_socket
+    inventory_refresh.request_refresh(store, host, 1, int(time.time()))
+    update_control(
+        store.database_url,
+        host["mac_address"],
+        lambda state: state["refresh"].update(expires_at=1),
+    )
+    with client.websocket_connect("/api/v1/inventory", headers=headers) as ws:
+        timeouts.set()
+        assert ws.receive_text() == "inventory.keepalive"
+
+def test_refresh_socket_slow_consumer_releases_slot(pilot_socket, monkeypatch):
+    client, headers, _, store, host, _, _ = pilot_socket
+    inventory_refresh.request_refresh(store, host, 1, int(time.time()))
+
+    async def blocked(*args):
+        await asyncio.sleep(60)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(refresh_socket.WebSocket, "send_text", blocked)
+        with client.websocket_connect("/api/v1/inventory", headers=headers) as ws:
+            assert ws.receive()["code"] == 1011
+    with client.websocket_connect("/api/v1/inventory", headers=headers) as ws:
+        assert ws.receive_text() == "inventory.refresh"
+

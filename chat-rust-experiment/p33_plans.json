@@ -1,0 +1,480 @@
+{
+  "new": {
+    "A": {
+      "nodes": [
+        {
+          "Node Type": "Nested Loop",
+          "Plan Rows": 1,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Rows Removed by Join Filter": 503503,
+          "Shared Hit Blocks": 10374,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Index Scan",
+          "Plan Rows": 1,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_members_conversation_id",
+          "Shared Hit Blocks": 15,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Index Scan",
+          "Plan Rows": 1,
+          "Actual Rows": 503,
+          "Actual Loops": 1003,
+          "Index Name": "ix_chat_conversation_user_state_conversation_id",
+          "Shared Hit Blocks": 10359,
+          "Shared Read Blocks": 0
+        }
+      ],
+      "planning": 2.209,
+      "execution": 122.301,
+      "samples": [
+        108.31,
+        102.901,
+        102.527,
+        102.486,
+        102.096,
+        103.053,
+        103.634,
+        105.284
+      ],
+      "ms": {
+        "p50": 102.9,
+        "p95": 108.31,
+        "p99": 108.31
+      }
+    },
+    "B": {
+      "nodes": [
+        {
+          "Node Type": "Nested Loop",
+          "Plan Rows": 1,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Rows Removed by Join Filter": 503503,
+          "Shared Hit Blocks": 10374,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Index Scan",
+          "Plan Rows": 1,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_members_conversation_id",
+          "Shared Hit Blocks": 15,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Index Scan",
+          "Plan Rows": 1,
+          "Actual Rows": 503,
+          "Actual Loops": 1003,
+          "Index Name": "ix_chat_conversation_user_state_conversation_id",
+          "Shared Hit Blocks": 10359,
+          "Shared Read Blocks": 0
+        }
+      ],
+      "planning": 1.4,
+      "execution": 119.781,
+      "samples": [
+        101.504,
+        102.173,
+        100.532,
+        101.07,
+        100.125,
+        101.286,
+        99.968,
+        99.498
+      ],
+      "ms": {
+        "p50": 100.53,
+        "p95": 102.17,
+        "p99": 102.17
+      }
+    },
+    "C": {
+      "nodes": [
+        {
+          "Node Type": "Nested Loop",
+          "Plan Rows": 1,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 3023,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Index Scan",
+          "Plan Rows": 1,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_members_conversation_id",
+          "Shared Hit Blocks": 15,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Limit",
+          "Plan Rows": 1,
+          "Actual Rows": 1,
+          "Actual Loops": 1003,
+          "Shared Hit Blocks": 3008,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Index Scan",
+          "Plan Rows": 1,
+          "Actual Rows": 1,
+          "Actual Loops": 1003,
+          "Index Name": "uq_chat_conversation_user_state_conversation_user",
+          "Shared Hit Blocks": 3008,
+          "Shared Read Blocks": 0
+        }
+      ],
+      "planning": 1.245,
+      "execution": 2.377,
+      "samples": [
+        6.043,
+        5.654,
+        5.815,
+        5.577,
+        5.598,
+        5.511,
+        5.57,
+        5.366
+      ],
+      "ms": {
+        "p50": 5.58,
+        "p95": 6.04,
+        "p99": 6.04
+      }
+    },
+    "D": {
+      "nodes": [
+        {
+          "Node Type": "Append",
+          "Plan Rows": 2,
+          "Actual Rows": 2006,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 32,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Index Scan",
+          "Plan Rows": 1,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_members_conversation_id",
+          "Shared Hit Blocks": 15,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Index Scan",
+          "Plan Rows": 1,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_conversation_user_state_conversation_id",
+          "Shared Hit Blocks": 17,
+          "Shared Read Blocks": 0
+        }
+      ],
+      "planning": 2.305,
+      "execution": 0.732,
+      "samples": [
+        7.59,
+        7.826,
+        7.302,
+        7.45,
+        7.015,
+        7.306,
+        6.931,
+        7.113
+      ],
+      "ms": {
+        "p50": 7.3,
+        "p95": 7.83,
+        "p99": 7.83
+      }
+    }
+  },
+  "known": {
+    "A": {
+      "nodes": [
+        {
+          "Node Type": "Hash Join",
+          "Plan Rows": 635,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 31,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Heap Scan",
+          "Plan Rows": 1003,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 17,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Index Scan",
+          "Plan Rows": 1003,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_conversation_user_state_conversation_id",
+          "Shared Hit Blocks": 2,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Hash",
+          "Plan Rows": 635,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 14,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Heap Scan",
+          "Plan Rows": 635,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 14,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Index Scan",
+          "Plan Rows": 1004,
+          "Actual Rows": 1005,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_members_conversation_id",
+          "Shared Hit Blocks": 2,
+          "Shared Read Blocks": 0
+        }
+      ],
+      "planning": 2.469,
+      "execution": 0.787,
+      "samples": [
+        17.165,
+        5.697,
+        5.681,
+        5.825,
+        5.608,
+        5.684,
+        5.776,
+        5.651
+      ],
+      "ms": {
+        "p50": 5.68,
+        "p95": 17.16,
+        "p99": 17.16
+      }
+    },
+    "B": {
+      "nodes": [
+        {
+          "Node Type": "Hash Join",
+          "Plan Rows": 635,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 31,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Heap Scan",
+          "Plan Rows": 1003,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 17,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Index Scan",
+          "Plan Rows": 1003,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_conversation_user_state_conversation_id",
+          "Shared Hit Blocks": 2,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Hash",
+          "Plan Rows": 635,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 14,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Heap Scan",
+          "Plan Rows": 635,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 14,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Index Scan",
+          "Plan Rows": 1004,
+          "Actual Rows": 1005,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_members_conversation_id",
+          "Shared Hit Blocks": 2,
+          "Shared Read Blocks": 0
+        }
+      ],
+      "planning": 1.344,
+      "execution": 0.812,
+      "samples": [
+        4.22,
+        4.182,
+        3.949,
+        4.614,
+        3.973,
+        3.929,
+        3.947,
+        3.909
+      ],
+      "ms": {
+        "p50": 3.95,
+        "p95": 4.61,
+        "p99": 4.61
+      }
+    },
+    "C": {
+      "nodes": [
+        {
+          "Node Type": "Nested Loop",
+          "Plan Rows": 635,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 3022,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Heap Scan",
+          "Plan Rows": 635,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 14,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Index Scan",
+          "Plan Rows": 1004,
+          "Actual Rows": 1005,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_members_conversation_id",
+          "Shared Hit Blocks": 2,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Memoize",
+          "Plan Rows": 1,
+          "Actual Rows": 1,
+          "Actual Loops": 1003,
+          "Shared Hit Blocks": 3008,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Limit",
+          "Plan Rows": 1,
+          "Actual Rows": 1,
+          "Actual Loops": 1003,
+          "Shared Hit Blocks": 3008,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Index Scan",
+          "Plan Rows": 1,
+          "Actual Rows": 1,
+          "Actual Loops": 1003,
+          "Index Name": "uq_chat_conversation_user_state_conversation_user",
+          "Shared Hit Blocks": 3008,
+          "Shared Read Blocks": 0
+        }
+      ],
+      "planning": 1.297,
+      "execution": 3.003,
+      "samples": [
+        5.912,
+        6.077,
+        5.901,
+        6.016,
+        5.961,
+        5.873,
+        5.746,
+        5.851
+      ],
+      "ms": {
+        "p50": 5.9,
+        "p95": 6.08,
+        "p99": 6.08
+      }
+    },
+    "D": {
+      "nodes": [
+        {
+          "Node Type": "Append",
+          "Plan Rows": 1270,
+          "Actual Rows": 2006,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 31,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Heap Scan",
+          "Plan Rows": 635,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 14,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Index Scan",
+          "Plan Rows": 1004,
+          "Actual Rows": 1005,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_members_conversation_id",
+          "Shared Hit Blocks": 2,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Heap Scan",
+          "Plan Rows": 635,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Shared Hit Blocks": 17,
+          "Shared Read Blocks": 0
+        },
+        {
+          "Node Type": "Bitmap Index Scan",
+          "Plan Rows": 1003,
+          "Actual Rows": 1003,
+          "Actual Loops": 1,
+          "Index Name": "ix_chat_conversation_user_state_conversation_id",
+          "Shared Hit Blocks": 2,
+          "Shared Read Blocks": 0
+        }
+      ],
+      "planning": 2.37,
+      "execution": 0.676,
+      "samples": [
+        7.149,
+        7.05,
+        7.061,
+        7.25,
+        6.876,
+        7.097,
+        6.845,
+        7.105
+      ],
+      "ms": {
+        "p50": 7.06,
+        "p95": 7.25,
+        "p99": 7.25
+      }
+    }
+  }
+}

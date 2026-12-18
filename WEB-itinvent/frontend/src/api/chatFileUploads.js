@@ -1,6 +1,14 @@
 import axios from 'axios';
 import apiClient from './http';
 import { chatUploadSessionsAPI } from './chatUploadSessions';
+import {
+  chatUploadSessionStamp,
+  clearChatUploadResumeRecord,
+  prepareChatUploadResumeContext,
+  readChatUploadResumeRecord,
+  validateChatUploadResumeSession,
+  writeChatUploadResumeRecord,
+} from './chatUploadResume';
 
 const CHAT_UPLOAD_SESSION_FALLBACK_STATUSES = new Set([404, 405, 500, 501, 502, 503, 504]);
 const CHAT_UPLOAD_SESSION_RETRY_DELAYS_MS = [1000, 3000, 7000];
@@ -167,7 +175,14 @@ export const chatFileUploadsAPI = {
   sendFiles: async (conversationId, files = [], options = {}) => {
     const attempt = options?.uploadAttempt || {};
     if (attempt.completeSessionId) {
-      return chatUploadSessionsAPI.completeUploadSession(attempt.completeSessionId, { signal: options?.signal });
+      const completeSessionId = attempt.completeSessionId;
+      const message = await chatUploadSessionsAPI.completeUploadSession(completeSessionId, { signal: options?.signal });
+      const memory = attempt.resumeSession;
+      if (memory?.key && memory.sessionId === completeSessionId) {
+        clearChatUploadResumeRecord({ key: memory.key }, { sessionId: completeSessionId });
+        delete attempt.resumeSession;
+      }
+      return message;
     }
     const multipart = () => {
       attempt.multipartKey ||= options?.client_message_id || globalThis.crypto?.randomUUID?.()
@@ -195,32 +210,145 @@ export const chatFileUploadsAPI = {
     const signal = options?.signal;
     emitChatUploadProgress(options?.onUploadProgress, 0, totalBytes);
 
-    try {
-      session = await chatUploadSessionsAPI.createUploadSession(
-        conversationId,
-        {
-          body: String(options?.body || '').trim() || undefined,
-          reply_to_message_id: options?.reply_to_message_id || undefined,
-          client_message_id: options?.client_message_id || undefined,
-          files: normalizedFiles.map((file) => buildChatUploadFileMeta(file, {
-            file_name: String(file?.fileName || '').trim() || 'file.bin',
-            mime_type: String(file?.mimeType || '').trim() || undefined,
-            size: Number(file?.size || 0),
-            original_size: Number(file?.originalSize || 0),
-            transfer_encoding: String(file?.transferEncoding || 'identity').trim() || 'identity',
-          })),
-        },
-        { signal },
-      );
-      sessionId = String(session?.session_id || '').trim();
-      if (!sessionId || !Array.isArray(session?.files) || session.files.length !== normalizedFiles.length) {
-        throw new Error('Chat upload session response is invalid');
+    let resumeContext = null;
+    if (normalizedFiles.length === 1 && options?.resumeUserId) {
+      try {
+        resumeContext = await prepareChatUploadResumeContext({
+          conversationId,
+          file: normalizedFiles[0],
+          body: options?.body || '',
+          replyTo: options?.reply_to_message_id || '',
+          userId: options.resumeUserId,
+          signal,
+        });
+      } catch (error) {
+        if (signal?.aborted) throw new axios.CanceledError('Chat upload aborted');
+        if (isAbortError(error)) throw error;
+        resumeContext = null;
       }
-    } catch (error) {
-      if (!signal?.aborted && shouldFallbackChatUploadSession(error)) {
-        return multipart();
+    }
+
+    const clearAttemptResume = (finishedSessionId = '') => {
+      if (!attempt.resumeSession) return;
+      if (!finishedSessionId || attempt.resumeSession.sessionId === finishedSessionId) {
+        delete attempt.resumeSession;
       }
-      throw error;
+    };
+    const rememberResumeSession = ({ sessionId: resumeSessionId, fileId, expiresAt, stamp }) => {
+      writeChatUploadResumeRecord(resumeContext, {
+        sessionId: resumeSessionId,
+        fileId,
+        expiresAt,
+        stamp,
+      });
+      attempt.resumeSession = {
+        key: resumeContext.key,
+        transferFile: resumeContext.transferFile,
+        sessionId: resumeSessionId,
+        fileId,
+        expiresAt,
+        stamp,
+      };
+    };
+
+    if (resumeContext) {
+      const memory = attempt.resumeSession;
+      let record = memory
+        && memory.key === resumeContext.key
+        && memory.transferFile === resumeContext.transferFile
+        ? {
+          sessionId: memory.sessionId,
+          fileId: memory.fileId,
+          expiresAt: memory.expiresAt,
+          stamp: memory.stamp,
+        }
+        : null;
+      if (!record) record = readChatUploadResumeRecord(resumeContext);
+
+      if (record) {
+        let storedSession = null;
+        let storedSessionMissing = false;
+        try {
+          storedSession = await chatUploadSessionsAPI.getUploadSession(record.sessionId, { signal });
+        } catch (error) {
+          const status = Number(error?.response?.status || 0);
+          if (status === 404 || status === 410) {
+            storedSessionMissing = true;
+            clearChatUploadResumeRecord(resumeContext, { sessionId: record.sessionId });
+            clearAttemptResume(record.sessionId);
+          } else {
+            // Auth and network outcomes are uncertain: never duplicate either a
+            // multipart fallback or a fresh session while the old one may exist.
+            throw error;
+          }
+        }
+
+        if (!storedSessionMissing) {
+          if (!storedSession || typeof storedSession !== 'object') {
+            throw new Error('Chat upload session response is invalid');
+          }
+          const reconciled = validateChatUploadResumeSession(storedSession, resumeContext, record);
+          const stamp = reconciled ? await chatUploadSessionStamp(resumeContext.key, storedSession) : '';
+          if (!reconciled || record.stamp !== stamp) {
+            throw new Error('Chat upload resume session conflicts with the selected file');
+          }
+          const status = String(storedSession?.status || '').trim().toLowerCase();
+          if (status === 'completed') {
+            const message = await chatUploadSessionsAPI.completeUploadSession(record.sessionId, { signal });
+            clearChatUploadResumeRecord(resumeContext, { sessionId: record.sessionId });
+            clearAttemptResume(record.sessionId);
+            emitChatUploadProgress(options?.onUploadProgress, totalBytes, totalBytes);
+            return message;
+          }
+          if (status !== 'pending') {
+            throw new Error('Chat upload resume session state is invalid');
+          }
+          session = storedSession;
+          sessionId = record.sessionId;
+          rememberResumeSession({
+            sessionId: record.sessionId,
+            fileId: record.fileId,
+            expiresAt: storedSession?.expires_at || record.expiresAt,
+            stamp,
+          });
+        }
+      }
+    }
+
+    if (!sessionId) {
+      try {
+        session = await chatUploadSessionsAPI.createUploadSession(
+          conversationId,
+          {
+            body: String(options?.body || '').trim() || undefined,
+            reply_to_message_id: options?.reply_to_message_id || undefined,
+            client_message_id: options?.client_message_id || undefined,
+            files: normalizedFiles.map((file) => buildChatUploadFileMeta(file, {
+              file_name: String(file?.fileName || '').trim() || 'file.bin',
+              mime_type: String(file?.mimeType || '').trim() || undefined,
+              size: Number(file?.size || 0),
+              original_size: Number(file?.originalSize || 0),
+              transfer_encoding: String(file?.transferEncoding || 'identity').trim() || 'identity',
+            })),
+          },
+          { signal },
+        );
+        sessionId = String(session?.session_id || '').trim();
+        if (!sessionId || !Array.isArray(session?.files) || session.files.length !== normalizedFiles.length) {
+          throw new Error('Chat upload session response is invalid');
+        }
+        if (resumeContext) {
+          const fileId = String(session.files[0]?.file_id || '').trim();
+          const expiresAt = String(session?.expires_at || '').trim();
+          const stamp = await chatUploadSessionStamp(resumeContext.key, session);
+          rememberResumeSession({ sessionId, fileId, expiresAt, stamp });
+        }
+      } catch (error) {
+        if (!sessionId && !signal?.aborted && shouldFallbackChatUploadSession(error)) {
+          return multipart();
+        }
+        throw error;
+      }
     }
 
     const chunkSizeBytes = Math.max(1, Number(session?.chunk_size_bytes || CHAT_UPLOAD_SESSION_DEFAULT_CHUNK_BYTES));
@@ -280,7 +408,7 @@ export const chatFileUploadsAPI = {
         const chunk = entry.file.slice(offset, nextOffset);
         let uploadSucceeded = false;
 
-        for (let attempt = 0; attempt <= CHAT_UPLOAD_SESSION_RETRY_DELAYS_MS.length; attempt += 1) {
+        for (let attemptNumber = 0; attemptNumber <= CHAT_UPLOAD_SESSION_RETRY_DELAYS_MS.length; attemptNumber += 1) {
           try {
             const chunkResult = await chatUploadSessionsAPI.uploadFileChunk(
               sessionId,
@@ -300,7 +428,10 @@ export const chatFileUploadsAPI = {
             uploadSucceeded = true;
             break;
           } catch (error) {
-            if (isAbortError(error)) {
+            // A progress snapshot identifies a chunk by index, not its bytes.
+            // Only reconcile uncertain outcomes, never an explicit rejection.
+            const status = Number(error?.response?.status || 0);
+            if (isAbortError(error) || (status >= 400 && status < 500 && status !== 408 && status !== 429)) {
               throw error;
             }
             try {
@@ -315,10 +446,10 @@ export const chatFileUploadsAPI = {
                 throw statusError;
               }
             }
-            if (attempt >= CHAT_UPLOAD_SESSION_RETRY_DELAYS_MS.length) {
+            if (attemptNumber >= CHAT_UPLOAD_SESSION_RETRY_DELAYS_MS.length) {
               throw error;
             }
-            await sleepWithSignal(CHAT_UPLOAD_SESSION_RETRY_DELAYS_MS[attempt], signal);
+            await sleepWithSignal(CHAT_UPLOAD_SESSION_RETRY_DELAYS_MS[attemptNumber], signal);
           }
         }
 
@@ -343,14 +474,24 @@ export const chatFileUploadsAPI = {
       attempt.completeSessionId = sessionId;
       const message = await chatUploadSessionsAPI.completeUploadSession(sessionId, { signal });
       completed = true;
+      if (resumeContext) {
+        clearChatUploadResumeRecord(resumeContext, { sessionId });
+        clearAttemptResume(sessionId);
+      }
       emitChatUploadProgress(options?.onUploadProgress, totalBytes, totalBytes);
       return message;
     } catch (error) {
-      if (sessionId && !attempt.completeSessionId && !completed && isAbortError(error)) {
+      const explicitCancel = isAbortError(error) && signal?.reason !== 'chat-unmount';
+      if (sessionId && !attempt.completeSessionId && !completed && explicitCancel) {
         try {
           await chatUploadSessionsAPI.cancelUploadSession(sessionId);
         } catch {
           // Ignore session cleanup failures on the client side.
+        } finally {
+          if (resumeContext) {
+            clearChatUploadResumeRecord(resumeContext, { sessionId });
+            clearAttemptResume(sessionId);
+          }
         }
       }
       throw error;

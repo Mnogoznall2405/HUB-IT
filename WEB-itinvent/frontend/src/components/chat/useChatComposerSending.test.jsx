@@ -95,7 +95,7 @@ function Harness({
 
 describe('useChatComposerSending', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
   });
 
   it('preserves a newer persisted draft when sending fails late', async () => {
@@ -112,6 +112,25 @@ describe('useChatComposerSending', () => {
     rejectSend(new Error('disconnected'));
     await waitFor(() => expect(chatAPI.sendMessage).toHaveBeenCalled());
     expect(window.localStorage.getItem(key)).toBe('newer saved draft');
+  });
+
+  it('M115 keeps a replacement socket when an old send fails after resume', async () => {
+    let rejectSend;
+    chatSocket.socket = {};
+    try {
+      chatSocket.sendMessage.mockImplementationOnce(() => new Promise((_, reject) => { rejectSend = reject; }));
+      chatAPI.sendMessage.mockResolvedValueOnce({ id: 'server-1', body: 'hello', body_format: 'plain' });
+      render(<Harness applyOutgoingThreadMessage={vi.fn()} />);
+      fireEvent.click(document.querySelector('button'));
+      await waitFor(() => expect(chatSocket.sendMessage).toHaveBeenCalledTimes(1));
+      chatSocket.socket = {};
+      rejectSend(new Error('Chat websocket reconnecting'));
+      await waitFor(() => expect(chatAPI.sendMessage).toHaveBeenCalledTimes(1));
+      expect(chatAPI.sendMessage).toHaveBeenCalledWith('conversation-1', 'hello', expect.objectContaining({ client_message_id: 'client-1' }));
+      expect(chatSocket.reconnectNow).not.toHaveBeenCalled();
+    } finally {
+      delete chatSocket.socket;
+    }
   });
 
   it('keeps optimistic message when socket send falls back to HTTP', async () => {
@@ -235,6 +254,9 @@ describe('useChatComposerSending', () => {
       fireEvent.click(document.querySelector('button'));
 
       await waitFor(() => expect(notifyApiError).toHaveBeenCalledTimes(1));
+      fireEvent(window, new Event('online'));
+      await Promise.resolve();
+      expect(chatSocket.sendMessage).toHaveBeenCalledTimes(1);
 
       expect(chatAPI.sendMessage).not.toHaveBeenCalled();
       expect(chatSocket.reconnectNow).not.toHaveBeenCalled();
@@ -246,6 +268,81 @@ describe('useChatComposerSending', () => {
       );
     },
   );
+
+  it('retries a network failure once across online and manual retry with the original key', async () => {
+    const apiRef = { current: null };
+    const apply = vi.fn();
+    let finishRetry;
+    chatSocket.sendMessage.mockRejectedValueOnce(new Error('Chat websocket disconnected'))
+      .mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve; }));
+    chatAPI.sendMessage.mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'ERR_NETWORK' }));
+    render(<Harness apiRef={apiRef} applyOutgoingThreadMessage={apply} />);
+    fireEvent.click(document.querySelector('button'));
+    await waitFor(() => expect(apply.mock.calls.at(-1)?.[1]?.optimisticStatus).toBe('failed'));
+    fireEvent(window, new Event('online'));
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(chatSocket.sendMessage).toHaveBeenCalledTimes(2));
+    expect(await apiRef.current.retryFailedMessage('optimistic-1')).toBe(false);
+    expect(chatSocket.sendMessage).toHaveBeenCalledTimes(2);
+    finishRetry({ message: { id: 'server-6', body: 'hello' } });
+    await waitFor(() => expect(apply.mock.calls.at(-1)?.[1]?.id).toBe('server-6'));
+    expect(chatSocket.sendMessage).toHaveBeenLastCalledWith('conversation-1', 'hello', expect.objectContaining({ client_message_id: 'client-1' }));
+    expect(apply).toHaveBeenLastCalledWith('conversation-1', expect.objectContaining({ id: 'server-6' }), expect.objectContaining({ replaceId: 'optimistic-1' }));
+  });
+
+  it('resumes on the next recovery if loading history failed before the first retry', async () => {
+    const apply = vi.fn();
+    const networkError = Object.assign(new Error('offline'), { code: 'ERR_NETWORK' });
+    const ensure = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(networkError);
+    chatSocket.sendMessage.mockRejectedValueOnce(new Error('Chat websocket disconnected'))
+      .mockResolvedValueOnce({ message: { id: 'confirmed', body: 'hello' } });
+    chatAPI.sendMessage.mockRejectedValueOnce(networkError);
+    render(<Harness ensureLatestThreadWindow={ensure} applyOutgoingThreadMessage={apply} />);
+    fireEvent.click(document.querySelector('button'));
+    await waitFor(() => expect(apply.mock.calls.at(-1)?.[1]?.optimisticStatus).toBe('failed'));
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(ensure).toHaveBeenCalledTimes(2));
+    expect(chatSocket.sendMessage).toHaveBeenCalledTimes(1);
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(apply.mock.calls.at(-1)?.[1]?.id).toBe('confirmed'));
+    expect(chatSocket.sendMessage).toHaveBeenCalledTimes(2);
+    expect(chatSocket.sendMessage.mock.calls[1][2].client_message_id).toBe('client-1');
+  });
+
+  it('does not resume a queued message after the conversation becomes forbidden', async () => {
+    const apply = vi.fn();
+    const notify = vi.fn();
+    const ensure = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce({ response: { status: 403 } });
+    chatSocket.sendMessage.mockRejectedValueOnce(new Error('Chat websocket disconnected'));
+    chatAPI.sendMessage.mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'ERR_NETWORK' }));
+    render(<Harness ensureLatestThreadWindow={ensure} applyOutgoingThreadMessage={apply} notifyApiError={notify} />);
+    fireEvent.click(document.querySelector('button'));
+    await waitFor(() => expect(apply.mock.calls.at(-1)?.[1]?.optimisticStatus).toBe('failed'));
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    fireEvent(window, new Event('online'));
+    expect(ensure).toHaveBeenCalledTimes(2);
+    expect(chatSocket.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not submit queued text after leaving chat during thread hydration', async () => {
+    const apply = vi.fn();
+    let finishLoad;
+    const ensure = vi.fn().mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(() => new Promise(resolve => { finishLoad = resolve; }));
+    chatSocket.sendMessage.mockRejectedValueOnce(new Error('Chat websocket disconnected'));
+    chatAPI.sendMessage.mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'ERR_NETWORK' }));
+    const view = render(<Harness ensureLatestThreadWindow={ensure} applyOutgoingThreadMessage={apply} />);
+    fireEvent.click(document.querySelector('button'));
+    await waitFor(() => expect(apply.mock.calls.at(-1)?.[1]?.optimisticStatus).toBe('failed'));
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(ensure).toHaveBeenCalledTimes(2));
+    view.unmount();
+    finishLoad();
+    await Promise.resolve();
+    expect(chatSocket.sendMessage).toHaveBeenCalledTimes(1);
+    expect(chatAPI.sendMessage).toHaveBeenCalledTimes(1);
+  });
 
   it('no network: marks the bubble failed without an error toast, in send and in retry', async () => {
     const applyOutgoingThreadMessage = vi.fn();

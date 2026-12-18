@@ -117,3 +117,33 @@ def test_evaluate_version_mismatch_after_grace(tmp_path: Path):
     )
     assert failed["status"] == "failed"
     assert failed["terminal"] is True
+
+
+def test_failed_msi_diagnosis_before_tail(tmp_path: Path):
+    log = tmp_path / 'msiexec.log'
+    exit_path = tmp_path / 'msiexec.exitcode'
+    exit_path.write_text('1603', encoding='ascii')
+    marker = {'exit_code_path': str(exit_path), 'log_path': str(log), 'expected_version': '1.4.37'}
+    for encoding in ('utf-16', 'utf-8', 'cp1251'):
+        log.write_text('Property(S): SAMPLE = private-value\n'
+                       'MSI (s) (10:20) [08:30:00:000]: CustomAction CheckMigration returned actual error code 2 (note)\n'
+                       'Action ended 08:30:00: CheckMigration. Return value 3.\n'
+                       + 'Note: 1: 1402 2: private-value\n' * 70, encoding=encoding)
+        result = evaluate_pending_update(marker, current_version='1.4.26', now_ts=1200)
+        assert result['status'] == 'failed' and result['msi_exit_code'] == 1603
+        assert result['msi_diagnostic'] == {'action': 'CheckMigration', 'custom_code': 2}
+        assert 'private-value' not in str(result) and result['log_tail'] == ''
+
+
+def test_msi_unknown_and_localized_action(tmp_path: Path):
+    log = tmp_path / 'msiexec.log'
+    code = tmp_path / 'msiexec.exitcode'
+    code.write_text('1603', encoding='ascii')
+    marker = {'exit_code_path': str(code), 'log_path': str(log)}
+    for data, expected in [('Property(S): PRIVATE = confidential\nNote: 1: 1402 2: abc', {}),
+                           ('Action ended 10:00:12: InstallFiles. Return value 3.', {'action': 'InstallFiles'}),
+                           ('Действие закончено 10:00:12: InstallFinalize. Возвращенное значение 3.', {'action': 'InstallFinalize'}),
+                           ('Action ended 10:00:12: PrivateData. Return value 3.', {})]:
+        log.write_text(data, encoding='cp1251')
+        result = evaluate_pending_update(marker, current_version='1.4.26', now_ts=1200)
+        assert result['msi_diagnostic'] == expected and result['log_tail'] == ''

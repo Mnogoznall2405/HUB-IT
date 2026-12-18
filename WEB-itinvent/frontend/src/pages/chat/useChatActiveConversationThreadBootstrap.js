@@ -32,6 +32,7 @@ export default function useChatActiveConversationThreadBootstrap({
   olderHistoryExhaustedRef,
   queueInitialThreadPositionRef,
   requestedConversationId,
+  taskInbox = null,
   resetMessageSearch,
   resolvePendingInitialAnchorFromPayload,
   setEditingMessage,
@@ -59,6 +60,8 @@ export default function useChatActiveConversationThreadBootstrap({
     const layoutKey = buildActiveConversationThreadLayoutKey(userCacheId, activeConversationId);
     if (lastHandledThreadLayoutKeyRef.current === layoutKey) return;
     lastHandledThreadLayoutKeyRef.current = layoutKey;
+    // A prefetched thread is applied synchronously, before the later lifecycle effect.
+    activeConversationIdRef.current = activeConversationId;
 
     if (!activeConversationId) {
       logChatDebugRef.current?.('effect:activeConversation:clear');
@@ -89,7 +92,7 @@ export default function useChatActiveConversationThreadBootstrap({
       activeConversationId,
     );
 
-    if (isFromNotification) {
+    if (isFromNotification && !taskInbox) {
       invalidateSWRCacheByPrefix('chat', 'thread', userCacheId, activeConversationId);
     }
 
@@ -102,16 +105,21 @@ export default function useChatActiveConversationThreadBootstrap({
 
     const applyCachedThreadPayload = () => {
       if (!cachedThreadEntry?.data) return false;
-      applyLatestThreadPayload(activeConversationId, cachedThreadEntry.data);
-      resolvePendingInitialAnchorFromPayload(activeConversationId, cachedThreadEntry.data);
-      setMessagesLoading(false);
-      // Fresh SWR entries (<=30s) need no revalidation at all; stale ones go
-      // through getOrFetchSWR without force so in-flight dedup still applies.
-      if (!cachedThreadEntry.isFresh) {
-        void loadThreadBootstrap(activeConversationId, {
-          silent: true,
-          reason: 'effect:activeConversation:revalidate',
-        });
+      if (cachedThreadEntry.isFresh && cachedThreadEntry.data.needsThreadHydration) {
+        // The controller applies the lightweight cache hit immediately and fills in receipts and reactions.
+        void loadThreadBootstrap(activeConversationId, { reason: 'effect:activeConversation:prefetched' });
+      } else {
+        applyLatestThreadPayload(activeConversationId, cachedThreadEntry.data);
+        resolvePendingInitialAnchorFromPayload(activeConversationId, cachedThreadEntry.data);
+        setMessagesLoading(false);
+        if (!cachedThreadEntry.isFresh) {
+          // The stale window is already visible. Hydrate only the replacement, not the stale rows.
+          void loadThreadBootstrap(activeConversationId, {
+            silent: true,
+            force: true,
+            reason: 'effect:activeConversation:revalidate',
+          });
+        }
       }
       setReplyMessage(null);
       setEditingMessage(null);
@@ -127,8 +135,9 @@ export default function useChatActiveConversationThreadBootstrap({
       setViewerLastReadMessageId('');
       setViewerLastReadAt('');
       void loadThreadBootstrap(activeConversationId, {
-        reason: isFromNotification ? 'effect:activeConversation:fromNotification' : 'effect:activeConversation',
+        reason: taskInbox ? 'effect:activeConversation:taskDiscussion' : isFromNotification ? 'effect:activeConversation:fromNotification' : 'effect:activeConversation',
         force: isFromNotification,
+        ...(isFromNotification && taskInbox ? { taskInbox } : {}),
       });
       setReplyMessage(null);
       setEditingMessage(null);
@@ -178,6 +187,7 @@ export default function useChatActiveConversationThreadBootstrap({
     };
   }, [
     activeConversationId,
+    activeConversationIdRef,
     applyLatestThreadPayload,
     cancelPendingInitialAnchorRef,
     clearInitialViewportGuard,
@@ -193,6 +203,7 @@ export default function useChatActiveConversationThreadBootstrap({
     olderHistoryExhaustedRef,
     queueInitialThreadPositionRef,
     requestedConversationId,
+    taskInbox,
     resetMessageSearch,
     resolvePendingInitialAnchorFromPayload,
     setEditingMessage,

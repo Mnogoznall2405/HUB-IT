@@ -1,0 +1,11 @@
+{
+  "original_rust_sha256": "9e95da8c63081dfd8c555a2ddc9cee5920002190b88df3bc6587e22c195ee377",
+  "rust_sha256": "072c4e958ceadd2b60a6e0ba2d3a9a0dea05a019136d372ddaa5eb5081572269",
+  "backend_sha256": "73797af5be3dceb996b93b851f31079641643e0740a9f6118a033ec833aeb56c",
+  "backend_files": 656,
+  "peers": 200,
+  "senders": 4,
+  "interval_per_burst_seconds": 0.8,
+  "warmup_bursts": 2,
+  "timed_bursts": 16
+}

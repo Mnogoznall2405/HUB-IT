@@ -1,0 +1,1877 @@
+{
+ "args": {
+  "suite": "profile",
+  "variant": "base",
+  "profile": "rust",
+  "repeat": 1
+ },
+ "python_files_sha": "8b4d6ecd2c9e45392a041b9afa4c1fbe09451c90468a79014add645e32afc835",
+ "patch_sha": null,
+ "rust_sha": "4baf92660c0f59551dc6af1c0edd805aadb93ac8e7122e37995fad1f7de609a1",
+ "cases": {
+  "0": {
+   "ok": false,
+   "samples": 157,
+   "active_backend_samples": {
+    "CPU/running": 322,
+    "LWLock/pg_stat_statements": 30,
+    "IO/DataFileExtend": 1,
+    "Lock/transactionid": 93,
+    "Lock/tuple": 54,
+    "Client/ClientRead": 7,
+    "IO/WALWrite": 4,
+    "IO/WALInitWrite": 1,
+    "IO/WALInitSync": 1,
+    "LWLock/WALWrite": 4,
+    "LWLock/BufferContent": 3
+   },
+   "workload": {
+    "width": 200,
+    "split": false,
+    "ok": false,
+    "ack": 67,
+    "commits": 67,
+    "committed_payloads_match_acks": true,
+    "sequences_contiguous": true,
+    "missing_push": 0,
+    "extra_push": 0,
+    "statuses": {
+     "200": 67,
+     "503": 133
+    },
+    "samples": [
+     {
+      "sender": 0,
+      "status": 200,
+      "id": "12aef1fc-ca7c-4340-a11f-1b9bce4cf4ef",
+      "seq": 4,
+      "start_ms": 0.352,
+      "ack_ms": 529.159,
+      "reason": null
+     },
+     {
+      "sender": 1,
+      "status": 200,
+      "id": "0bff15d7-c64f-4f56-a3ee-d9f5dd1f0780",
+      "seq": 40,
+      "start_ms": 30.162,
+      "ack_ms": 1670.547,
+      "reason": null
+     },
+     {
+      "sender": 2,
+      "status": 200,
+      "id": "1cc7e901-93f0-468c-b690-cbdc68ecf7d3",
+      "seq": 5,
+      "start_ms": 30.571,
+      "ack_ms": 505.755,
+      "reason": null
+     },
+     {
+      "sender": 3,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 30.884,
+      "ack_ms": 3077.234,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 4,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 31.11,
+      "ack_ms": 3084.367,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 5,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 31.315,
+      "ack_ms": 2491.109,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 6,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 31.536,
+      "ack_ms": 3068.831,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 7,
+      "status": 200,
+      "id": "62734c5b-dad7-41fc-8198-0b681f2294a3",
+      "seq": 6,
+      "start_ms": 31.741,
+      "ack_ms": 523.66,
+      "reason": null
+     },
+     {
+      "sender": 8,
+      "status": 200,
+      "id": "4b4dde8f-b678-40af-a1fe-7d37ad794f30",
+      "seq": 2,
+      "start_ms": 31.939,
+      "ack_ms": 482.681,
+      "reason": null
+     },
+     {
+      "sender": 9,
+      "status": 200,
+      "id": "5c29562c-f144-4954-b87f-49d7a1112378",
+      "seq": 1,
+      "start_ms": 32.162,
+      "ack_ms": 456.373,
+      "reason": null
+     },
+     {
+      "sender": 10,
+      "status": 200,
+      "id": "87a3e51c-e7f9-4af9-b90f-6cb7954803c1",
+      "seq": 7,
+      "start_ms": 32.373,
+      "ack_ms": 537.051,
+      "reason": null
+     },
+     {
+      "sender": 11,
+      "status": 200,
+      "id": "064d208c-4b16-46ca-b2a4-ac5c7e1f1f74",
+      "seq": 22,
+      "start_ms": 32.594,
+      "ack_ms": 977.065,
+      "reason": null
+     },
+     {
+      "sender": 12,
+      "status": 200,
+      "id": "5431dcc6-c1fb-4197-b066-2903bac6677a",
+      "seq": 3,
+      "start_ms": 32.811,
+      "ack_ms": 484.294,
+      "reason": null
+     },
+     {
+      "sender": 13,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 33.013,
+      "ack_ms": 2607.715,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 14,
+      "status": 200,
+      "id": "192d3e0d-0d4e-4935-90a6-6726c47ae775",
+      "seq": 9,
+      "start_ms": 33.288,
+      "ack_ms": 738.224,
+      "reason": null
+     },
+     {
+      "sender": 15,
+      "status": 200,
+      "id": "7bcbfa0c-1362-45c2-a280-f08f5791508f",
+      "seq": 17,
+      "start_ms": 33.502,
+      "ack_ms": 911.54,
+      "reason": null
+     },
+     {
+      "sender": 16,
+      "status": 200,
+      "id": "296fca62-4410-4452-9d92-cd17088c673c",
+      "seq": 12,
+      "start_ms": 33.714,
+      "ack_ms": 826.779,
+      "reason": null
+     },
+     {
+      "sender": 17,
+      "status": 200,
+      "id": "f4babd8d-ffef-4f61-b671-7fbede156d45",
+      "seq": 10,
+      "start_ms": 33.915,
+      "ack_ms": 771.126,
+      "reason": null
+     },
+     {
+      "sender": 18,
+      "status": 200,
+      "id": "45ba9b5a-cc73-440e-8d0d-32c0f185975d",
+      "seq": 11,
+      "start_ms": 34.125,
+      "ack_ms": 797.275,
+      "reason": null
+     },
+     {
+      "sender": 19,
+      "status": 200,
+      "id": "98d9700f-b138-4e98-8b79-f0a23bdaa05a",
+      "seq": 14,
+      "start_ms": 34.332,
+      "ack_ms": 883.966,
+      "reason": null
+     },
+     {
+      "sender": 20,
+      "status": 200,
+      "id": "ee08da71-ca25-46d1-9a9f-981f79ef4ea4",
+      "seq": 8,
+      "start_ms": 34.554,
+      "ack_ms": 631.208,
+      "reason": null
+     },
+     {
+      "sender": 21,
+      "status": 200,
+      "id": "cb8b3629-1898-4c8f-839c-745b609c59c7",
+      "seq": 13,
+      "start_ms": 34.772,
+      "ack_ms": 854.436,
+      "reason": null
+     },
+     {
+      "sender": 22,
+      "status": 200,
+      "id": "ef57ebb6-d135-41c2-a596-2131e19410cd",
+      "seq": 19,
+      "start_ms": 34.981,
+      "ack_ms": 917.373,
+      "reason": null
+     },
+     {
+      "sender": 23,
+      "status": 200,
+      "id": "17bc93e7-1e27-486f-883c-7d722fdabfc0",
+      "seq": 18,
+      "start_ms": 35.193,
+      "ack_ms": 913.48,
+      "reason": null
+     },
+     {
+      "sender": 24,
+      "status": 200,
+      "id": "201d96d8-540e-4385-b1a2-29b7a6b76dd5",
+      "seq": 21,
+      "start_ms": 36.172,
+      "ack_ms": 938.281,
+      "reason": null
+     },
+     {
+      "sender": 25,
+      "status": 200,
+      "id": "265dc94a-7f0b-4c88-ba82-39ffa667a0b8",
+      "seq": 16,
+      "start_ms": 36.457,
+      "ack_ms": 888.836,
+      "reason": null
+     },
+     {
+      "sender": 26,
+      "status": 200,
+      "id": "5fc7aca2-f11b-4cc1-8f13-b942947b9dca",
+      "seq": 15,
+      "start_ms": 36.681,
+      "ack_ms": 884.859,
+      "reason": null
+     },
+     {
+      "sender": 27,
+      "status": 200,
+      "id": "88034951-368f-4fd4-b8ed-5f399971defb",
+      "seq": 20,
+      "start_ms": 36.895,
+      "ack_ms": 922.891,
+      "reason": null
+     },
+     {
+      "sender": 28,
+      "status": 200,
+      "id": "eda9b206-a162-427f-b11b-90105df1de0e",
+      "seq": 23,
+      "start_ms": 37.108,
+      "ack_ms": 1045.857,
+      "reason": null
+     },
+     {
+      "sender": 29,
+      "status": 200,
+      "id": "e2212a01-81a0-46c3-9e14-1bee07f90fa5",
+      "seq": 25,
+      "start_ms": 37.328,
+      "ack_ms": 1162.847,
+      "reason": null
+     },
+     {
+      "sender": 30,
+      "status": 200,
+      "id": "289423d4-a885-42b3-99c5-b2be1e21dbc4",
+      "seq": 27,
+      "start_ms": 37.557,
+      "ack_ms": 1266.83,
+      "reason": null
+     },
+     {
+      "sender": 31,
+      "status": 200,
+      "id": "08f7664f-7b43-4e4d-8972-e1c4c42ff8f5",
+      "seq": 26,
+      "start_ms": 37.774,
+      "ack_ms": 1218.592,
+      "reason": null
+     },
+     {
+      "sender": 32,
+      "status": 200,
+      "id": "05422539-f76c-4400-9e25-c64b23c0514f",
+      "seq": 24,
+      "start_ms": 37.989,
+      "ack_ms": 1095.815,
+      "reason": null
+     },
+     {
+      "sender": 33,
+      "status": 200,
+      "id": "02ee269a-fd7c-4b87-9400-101ad38fc2a0",
+      "seq": 28,
+      "start_ms": 38.217,
+      "ack_ms": 1318.034,
+      "reason": null
+     },
+     {
+      "sender": 34,
+      "status": 200,
+      "id": "fe98f8ee-5ebe-405d-929d-8cc4c63451fd",
+      "seq": 29,
+      "start_ms": 38.49,
+      "ack_ms": 1368.074,
+      "reason": null
+     },
+     {
+      "sender": 35,
+      "status": 200,
+      "id": "ed32c0cb-4adf-4559-a68d-ef20b75a4747",
+      "seq": 30,
+      "start_ms": 38.711,
+      "ack_ms": 1421.827,
+      "reason": null
+     },
+     {
+      "sender": 36,
+      "status": 200,
+      "id": "278b4a75-2fee-4122-bb00-a03387d9c7a3",
+      "seq": 33,
+      "start_ms": 38.933,
+      "ack_ms": 1490.64,
+      "reason": null
+     },
+     {
+      "sender": 37,
+      "status": 200,
+      "id": "6d162cc6-a785-4d00-9e94-6ad2669d95b6",
+      "seq": 31,
+      "start_ms": 39.275,
+      "ack_ms": 1438.249,
+      "reason": null
+     },
+     {
+      "sender": 38,
+      "status": 200,
+      "id": "0715688a-8862-4db3-a194-e0672d29502c",
+      "seq": 32,
+      "start_ms": 39.526,
+      "ack_ms": 1462.948,
+      "reason": null
+     },
+     {
+      "sender": 39,
+      "status": 200,
+      "id": "83f4f61f-f811-466e-96ad-5f7f5d2d399e",
+      "seq": 35,
+      "start_ms": 39.841,
+      "ack_ms": 1557.437,
+      "reason": null
+     },
+     {
+      "sender": 40,
+      "status": 200,
+      "id": "093bd8be-6aff-4072-809c-cbedb6e59a9c",
+      "seq": 34,
+      "start_ms": 40.058,
+      "ack_ms": 1520.29,
+      "reason": null
+     },
+     {
+      "sender": 41,
+      "status": 200,
+      "id": "3180c330-e706-45a2-9201-cc7083028cb4",
+      "seq": 37,
+      "start_ms": 40.296,
+      "ack_ms": 1611.164,
+      "reason": null
+     },
+     {
+      "sender": 42,
+      "status": 200,
+      "id": "26f6d6c6-d51d-4fda-b2fe-b7b312e76fd8",
+      "seq": 38,
+      "start_ms": 40.514,
+      "ack_ms": 1627.418,
+      "reason": null
+     },
+     {
+      "sender": 43,
+      "status": 200,
+      "id": "ca2521e2-84bc-4b91-ad5e-5af0c9f905ad",
+      "seq": 36,
+      "start_ms": 40.737,
+      "ack_ms": 1576.972,
+      "reason": null
+     },
+     {
+      "sender": 44,
+      "status": 200,
+      "id": "0ceb8975-0279-4235-a8cf-345cac89f6fe",
+      "seq": 41,
+      "start_ms": 41.03,
+      "ack_ms": 1703.455,
+      "reason": null
+     },
+     {
+      "sender": 45,
+      "status": 200,
+      "id": "d2867548-1e17-4049-8bf0-6185f9b90fd7",
+      "seq": 39,
+      "start_ms": 41.266,
+      "ack_ms": 1642.987,
+      "reason": null
+     },
+     {
+      "sender": 46,
+      "status": 200,
+      "id": "1333dc91-f5b0-41ea-898d-b984f38b9263",
+      "seq": 43,
+      "start_ms": 41.496,
+      "ack_ms": 1751.461,
+      "reason": null
+     },
+     {
+      "sender": 47,
+      "status": 200,
+      "id": "6b89fd9b-77d8-428a-9852-ce1b46bfa15d",
+      "seq": 44,
+      "start_ms": 41.71,
+      "ack_ms": 1777.387,
+      "reason": null
+     },
+     {
+      "sender": 48,
+      "status": 200,
+      "id": "490255c3-5e81-4215-aa6c-0bc690855047",
+      "seq": 48,
+      "start_ms": 41.925,
+      "ack_ms": 1932.851,
+      "reason": null
+     },
+     {
+      "sender": 49,
+      "status": 200,
+      "id": "f0de79a2-f88c-4b33-a71a-9bd208168ad1",
+      "seq": 46,
+      "start_ms": 42.143,
+      "ack_ms": 1882.331,
+      "reason": null
+     },
+     {
+      "sender": 50,
+      "status": 200,
+      "id": "1a75bc1c-a941-49cf-a158-183ba019d75c",
+      "seq": 42,
+      "start_ms": 42.378,
+      "ack_ms": 1719.312,
+      "reason": null
+     },
+     {
+      "sender": 51,
+      "status": 200,
+      "id": "580c9430-4757-4597-b90c-2315782a03af",
+      "seq": 47,
+      "start_ms": 42.608,
+      "ack_ms": 1915.069,
+      "reason": null
+     },
+     {
+      "sender": 52,
+      "status": 200,
+      "id": "3bec17b4-9c38-44a1-9513-bc62298d97a6",
+      "seq": 45,
+      "start_ms": 42.873,
+      "ack_ms": 1847.063,
+      "reason": null
+     },
+     {
+      "sender": 53,
+      "status": 200,
+      "id": "74d7c867-5f50-4b3a-8c11-69abe43f08f7",
+      "seq": 49,
+      "start_ms": 43.096,
+      "ack_ms": 1949.388,
+      "reason": null
+     },
+     {
+      "sender": 54,
+      "status": 200,
+      "id": "1e107a38-3496-4bef-a69d-0695616a37b4",
+      "seq": 50,
+      "start_ms": 43.388,
+      "ack_ms": 1967.798,
+      "reason": null
+     },
+     {
+      "sender": 55,
+      "status": 200,
+      "id": "c5508fb8-0d73-415d-9364-f65b5e4ee388",
+      "seq": 51,
+      "start_ms": 43.668,
+      "ack_ms": 1998.848,
+      "reason": null
+     },
+     {
+      "sender": 56,
+      "status": 200,
+      "id": "6ee1d4a6-2bdb-420b-8b56-5d41cd0e42ac",
+      "seq": 54,
+      "start_ms": 43.942,
+      "ack_ms": 2064.651,
+      "reason": null
+     },
+     {
+      "sender": 57,
+      "status": 200,
+      "id": "87f0048d-8f46-4e80-b5b3-c031f49b82ed",
+      "seq": 53,
+      "start_ms": 44.234,
+      "ack_ms": 2047.393,
+      "reason": null
+     },
+     {
+      "sender": 58,
+      "status": 200,
+      "id": "48f72df3-b2fe-45bd-a4ec-569b2848967b",
+      "seq": 52,
+      "start_ms": 44.488,
+      "ack_ms": 2027.47,
+      "reason": null
+     },
+     {
+      "sender": 59,
+      "status": 200,
+      "id": "a7bc59c0-ab8b-417b-8892-273c21add8e3",
+      "seq": 57,
+      "start_ms": 44.725,
+      "ack_ms": 2136.18,
+      "reason": null
+     },
+     {
+      "sender": 60,
+      "status": 200,
+      "id": "a4a53e58-c127-47b5-9089-9f18aca8f681",
+      "seq": 56,
+      "start_ms": 44.951,
+      "ack_ms": 2104.397,
+      "reason": null
+     },
+     {
+      "sender": 61,
+      "status": 200,
+      "id": "361fb2c3-e7cd-42be-aec2-a9ec9c1047a1",
+      "seq": 55,
+      "start_ms": 45.18,
+      "ack_ms": 2083.158,
+      "reason": null
+     },
+     {
+      "sender": 62,
+      "status": 200,
+      "id": "fe8b8c9d-436d-446b-bf0b-d107ce503b2f",
+      "seq": 59,
+      "start_ms": 45.416,
+      "ack_ms": 2205.001,
+      "reason": null
+     },
+     {
+      "sender": 63,
+      "status": 200,
+      "id": "330a0704-75ff-4f64-b33b-cc2248b46724",
+      "seq": 58,
+      "start_ms": 45.647,
+      "ack_ms": 2168.554,
+      "reason": null
+     },
+     {
+      "sender": 64,
+      "status": 200,
+      "id": "cf6f261c-62dd-4a37-9bc4-d9fd3ec9267b",
+      "seq": 61,
+      "start_ms": 45.948,
+      "ack_ms": 2274.967,
+      "reason": null
+     },
+     {
+      "sender": 65,
+      "status": 200,
+      "id": "a5d0c4ac-1359-468e-856c-d54bd220e8d2",
+      "seq": 62,
+      "start_ms": 46.193,
+      "ack_ms": 2294.103,
+      "reason": null
+     },
+     {
+      "sender": 66,
+      "status": 200,
+      "id": "12478781-c438-478a-9589-249aea33f1a8",
+      "seq": 60,
+      "start_ms": 46.435,
+      "ack_ms": 2239.257,
+      "reason": null
+     },
+     {
+      "sender": 67,
+      "status": 200,
+      "id": "e7d20900-2dd0-4443-ad0b-945ca588009d",
+      "seq": 63,
+      "start_ms": 46.668,
+      "ack_ms": 2329.678,
+      "reason": null
+     },
+     {
+      "sender": 68,
+      "status": 200,
+      "id": "1531a951-3114-4c9f-8d22-e1192865b7ee",
+      "seq": 64,
+      "start_ms": 46.909,
+      "ack_ms": 3107.859,
+      "reason": null
+     },
+     {
+      "sender": 69,
+      "status": 200,
+      "id": "888128b9-d40f-4a16-a6f1-c41a8d5159c1",
+      "seq": 65,
+      "start_ms": 47.152,
+      "ack_ms": 3116.153,
+      "reason": null
+     },
+     {
+      "sender": 70,
+      "status": 200,
+      "id": "172f97a0-827f-46ed-8654-738540284d56",
+      "seq": 66,
+      "start_ms": 47.39,
+      "ack_ms": 3124.215,
+      "reason": null
+     },
+     {
+      "sender": 71,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 47.63,
+      "ack_ms": 2409.196,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 72,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 47.91,
+      "ack_ms": 2384.87,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 73,
+      "status": 200,
+      "id": "1698fd10-7cbd-4f19-bb9d-176a721f882f",
+      "seq": 67,
+      "start_ms": 48.149,
+      "ack_ms": 3131.806,
+      "reason": null
+     },
+     {
+      "sender": 74,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 48.451,
+      "ack_ms": 2392.875,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 75,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 48.722,
+      "ack_ms": 2459.285,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 76,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 48.976,
+      "ack_ms": 2414.371,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 77,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 49.386,
+      "ack_ms": 2469.569,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 78,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 49.687,
+      "ack_ms": 2491.901,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 79,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 49.941,
+      "ack_ms": 2523.77,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 80,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 50.193,
+      "ack_ms": 2480.262,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 81,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 50.439,
+      "ack_ms": 2506.778,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 82,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 50.692,
+      "ack_ms": 2553.152,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 83,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 50.946,
+      "ack_ms": 2535.455,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 84,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 51.257,
+      "ack_ms": 2608.773,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 85,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 51.52,
+      "ack_ms": 2566.105,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 86,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 51.769,
+      "ack_ms": 2363.782,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 87,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 52.016,
+      "ack_ms": 2398.751,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 88,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 52.263,
+      "ack_ms": 2383.329,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 89,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 52.531,
+      "ack_ms": 2417.589,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 90,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 52.788,
+      "ack_ms": 2485.119,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 91,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 53.038,
+      "ack_ms": 2462.25,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 92,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 53.293,
+      "ack_ms": 2516.349,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 93,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 53.547,
+      "ack_ms": 2541.628,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 94,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 53.867,
+      "ack_ms": 2495.565,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 95,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 54.13,
+      "ack_ms": 2528.051,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 96,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 54.389,
+      "ack_ms": 2581.769,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 97,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 54.651,
+      "ack_ms": 2567.352,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 98,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 54.906,
+      "ack_ms": 2600.337,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 99,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 55.229,
+      "ack_ms": 2619.704,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 100,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 55.521,
+      "ack_ms": 2634.455,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 101,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 55.831,
+      "ack_ms": 2693.778,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 102,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 56.091,
+      "ack_ms": 2660.594,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 103,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 56.352,
+      "ack_ms": 2721.632,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 104,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 56.715,
+      "ack_ms": 2698.373,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 105,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 56.996,
+      "ack_ms": 2756.126,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 106,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 57.446,
+      "ack_ms": 2744.197,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 107,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 57.752,
+      "ack_ms": 2798.509,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 108,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 58.022,
+      "ack_ms": 2773.256,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 109,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 58.291,
+      "ack_ms": 2823.753,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 110,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 58.556,
+      "ack_ms": 2816.993,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 111,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 58.915,
+      "ack_ms": 2778.35,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 112,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 59.182,
+      "ack_ms": 2636.087,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 113,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 59.461,
+      "ack_ms": 2651.171,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 114,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 59.735,
+      "ack_ms": 2701.39,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 115,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 60.078,
+      "ack_ms": 2672.911,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 116,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 60.437,
+      "ack_ms": 2848.522,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 117,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 60.718,
+      "ack_ms": 2783.174,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 118,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 60.988,
+      "ack_ms": 2723.049,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 119,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 61.26,
+      "ack_ms": 2746.106,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 120,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 61.523,
+      "ack_ms": 2800.765,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 121,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 61.799,
+      "ack_ms": 2763.603,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 122,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 62.068,
+      "ack_ms": 2860.233,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 123,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 62.341,
+      "ack_ms": 2985.958,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 124,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 62.628,
+      "ack_ms": 2886.447,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 125,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 62.966,
+      "ack_ms": 2913.624,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 126,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 63.242,
+      "ack_ms": 2832.378,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 127,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 63.515,
+      "ack_ms": 2360.914,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 128,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 63.788,
+      "ack_ms": 2374.663,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 129,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 64.063,
+      "ack_ms": 2363.156,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 130,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 64.338,
+      "ack_ms": 2488.953,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 131,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 64.605,
+      "ack_ms": 2395.313,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 132,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 64.88,
+      "ack_ms": 2408.496,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 133,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 65.155,
+      "ack_ms": 2388.618,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 134,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 65.44,
+      "ack_ms": 2468.788,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 135,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 65.794,
+      "ack_ms": 2499.202,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 136,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 66.082,
+      "ack_ms": 2524.829,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 137,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 66.438,
+      "ack_ms": 2560.081,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 138,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 66.733,
+      "ack_ms": 2618.236,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 139,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 67.017,
+      "ack_ms": 2541.21,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 140,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 67.306,
+      "ack_ms": 2578.186,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 141,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 67.586,
+      "ack_ms": 2597.243,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 142,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 67.866,
+      "ack_ms": 2637.589,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 143,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 68.145,
+      "ack_ms": 2653.822,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 144,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 68.441,
+      "ack_ms": 2721.329,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 145,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 69.424,
+      "ack_ms": 2360.567,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 146,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 69.726,
+      "ack_ms": 2669.042,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 147,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 70.006,
+      "ack_ms": 2374.788,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 148,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 70.296,
+      "ack_ms": 2338.391,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 149,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 70.581,
+      "ack_ms": 2696.068,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 150,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 70.875,
+      "ack_ms": 2376.908,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 151,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 71.162,
+      "ack_ms": 2455.693,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 152,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 71.464,
+      "ack_ms": 2395.391,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 153,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 71.804,
+      "ack_ms": 2473.47,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 154,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 72.092,
+      "ack_ms": 2488.99,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 155,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 89.596,
+      "ack_ms": 2422.02,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 156,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 89.998,
+      "ack_ms": 2487.977,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 157,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 90.302,
+      "ack_ms": 2509.12,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 158,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 90.597,
+      "ack_ms": 2522.491,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 159,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 90.89,
+      "ack_ms": 2589.049,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 160,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 91.194,
+      "ack_ms": 2539.854,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 161,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 91.545,
+      "ack_ms": 2558.577,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 162,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 91.852,
+      "ack_ms": 2608.475,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 163,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 92.153,
+      "ack_ms": 2577.526,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 164,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 92.454,
+      "ack_ms": 2634.926,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 165,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 92.833,
+      "ack_ms": 2651.306,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 166,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 93.146,
+      "ack_ms": 2679.192,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 167,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 93.49,
+      "ack_ms": 2317.849,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 168,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 93.798,
+      "ack_ms": 2701.661,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 169,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 94.097,
+      "ack_ms": 2795.019,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 170,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 94.397,
+      "ack_ms": 2724.709,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 171,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 94.705,
+      "ack_ms": 2774.478,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 172,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 95.06,
+      "ack_ms": 2754.982,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 173,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 95.402,
+      "ack_ms": 2860.493,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 174,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 95.75,
+      "ack_ms": 2909.096,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 175,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 96.155,
+      "ack_ms": 2887.213,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 176,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 96.471,
+      "ack_ms": 2929.735,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 177,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 96.79,
+      "ack_ms": 2944.072,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 178,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 97.118,
+      "ack_ms": 2838.72,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 179,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 97.426,
+      "ack_ms": 2831.978,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 180,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 97.734,
+      "ack_ms": 2973.31,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 181,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 98.047,
+      "ack_ms": 2913.733,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 182,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 98.36,
+      "ack_ms": 2864.215,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 183,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 98.691,
+      "ack_ms": 2956.875,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 184,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 99.13,
+      "ack_ms": 2891.122,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 185,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 99.583,
+      "ack_ms": 2978.661,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 186,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 99.911,
+      "ack_ms": 2802.027,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 187,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 100.246,
+      "ack_ms": 2842.067,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 188,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 100.575,
+      "ack_ms": 2815.027,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 189,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 100.887,
+      "ack_ms": 2984.982,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 190,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 101.211,
+      "ack_ms": 2867.934,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 191,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 101.545,
+      "ack_ms": 2917.644,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 192,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 101.868,
+      "ack_ms": 2931.375,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 193,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 102.199,
+      "ack_ms": 2895.64,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 194,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 102.52,
+      "ack_ms": 3028.469,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 195,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 102.925,
+      "ack_ms": 2990.178,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 196,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 103.296,
+      "ack_ms": 2960.498,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 197,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 103.633,
+      "ack_ms": 3035.013,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 198,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 103.963,
+      "ack_ms": 3042.353,
+      "reason": "Chat write admission timed out"
+     },
+     {
+      "sender": 199,
+      "status": 503,
+      "id": null,
+      "seq": null,
+      "start_ms": 104.277,
+      "ack_ms": 3018.602,
+      "reason": "Chat write admission timed out"
+     }
+    ],
+    "sql": {
+     "message_insert": [
+      67,
+      29.94
+     ],
+     "push_insert": [
+      67,
+      715.23
+     ],
+     "sequence_update": [
+      67,
+      1592.65
+     ],
+     "state_insert": [
+      266,
+      28.21
+     ],
+     "state_update": [
+      133,
+      370.07
+     ]
+    },
+    "jobs": {
+     "delivered": 67
+    },
+    "wrong_unread": 0,
+    "cpu_ms": 1765.62,
+    "rss_mib": 18.0,
+    "all_correct": false
+   }
+  }
+ },
+ "cluster_stopped": true
+}

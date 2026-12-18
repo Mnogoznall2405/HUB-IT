@@ -1,0 +1,113 @@
+{
+  "window": {
+    "Width": 1280,
+    "Height": 720,
+    "Dpi": 96
+  },
+  "elements": {
+    "ChatAreaGrid": {
+      "X": 217,
+      "Y": 41,
+      "W": 1062,
+      "H": 678,
+      "Visible": false
+    },
+    "SidebarHost": {
+      "X": 217,
+      "Y": 41,
+      "W": 420,
+      "H": 678,
+      "Visible": false
+    },
+    "ChatDropArea": {
+      "X": 642,
+      "Y": 41,
+      "W": 637,
+      "H": 678,
+      "Visible": false
+    },
+    "MessagesList": {
+      "X": 642,
+      "Y": 95,
+      "W": 637,
+      "H": 577,
+      "Visible": false
+    },
+    "ComposerInput": {
+      "X": 700,
+      "Y": 673,
+      "W": 489,
+      "H": 46,
+      "Visible": false
+    },
+    "MessageSearchPanel": {
+      "X": 642,
+      "Y": 95,
+      "W": 0,
+      "H": 0,
+      "Visible": false
+    },
+    "GroupSettingsPanel": {
+      "X": 642,
+      "Y": 95,
+      "W": 0,
+      "H": 0,
+      "Visible": false
+    },
+    "PeerInfoPanel": {
+      "X": 899,
+      "Y": 41,
+      "W": 0,
+      "H": 0,
+      "Visible": false
+    },
+    "HistoryScrollViewer": {
+      "X": 642,
+      "Y": 95,
+      "W": 637,
+      "H": 577,
+      "Visible": false
+    },
+    "MediaViewerOverlay": {
+      "X": 217,
+      "Y": 41,
+      "W": 0,
+      "H": 0,
+      "Visible": false
+    },
+    "HeaderMessageSearchButton": {
+      "X": 1056,
+      "Y": 50,
+      "W": 40,
+      "H": 36,
+      "Visible": false
+    },
+    "DeleteCancelButton": {
+      "X": 759,
+      "Y": 218,
+      "W": 62,
+      "H": 36,
+      "Visible": false
+    },
+    "MentionList": {
+      "X": 647,
+      "Y": 195,
+      "W": 233,
+      "H": 36,
+      "Visible": false
+    },
+    "StickerPanel": {
+      "X": 539,
+      "Y": 132,
+      "W": 0,
+      "H": 0,
+      "Visible": false
+    }
+  },
+  "vm": {
+    "Title": null,
+    "Messages": 0,
+    "Conversations": 5,
+    "ComposerText": ""
+  }
+}

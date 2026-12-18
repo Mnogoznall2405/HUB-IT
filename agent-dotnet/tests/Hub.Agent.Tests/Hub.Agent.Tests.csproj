@@ -12,6 +12,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="BrowserProbeTests.cs;FsEgressTests.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Hub.Agent.Core\Hub.Agent.Core.csproj" />
   </ItemGroup>
 

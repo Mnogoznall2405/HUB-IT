@@ -369,7 +369,7 @@ public sealed class NativeItRequestsViewModelTests
             Warehouse1cItRequests = Page(Request("req-1")),
             Warehouse1cItRequestDetailException = new HubApiException(
                 HubApiErrorKind.Http,
-                "forbidden",
+                "HTTP 403 Forbidden",
                 HttpStatusCode.Forbidden),
         };
         var model = new ItRequestsViewModel(api);

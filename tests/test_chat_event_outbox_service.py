@@ -1,6 +1,7 @@
 import asyncio
 import importlib
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -141,6 +142,37 @@ def test_chat_event_outbox_dispatcher_publishes_enqueued_message_side_effects(ch
     assert all(str(row.status) == "delivered" for row in rows)
 
 
+def test_metadata_retry_after_read_uses_current_counters(chat_event_env, monkeypatch):
+    service, worker = chat_event_env["service"], chat_event_env["worker"]
+    cid = chat_event_env["conversation"]["id"]
+    message = service.send_message(current_user_id=1, conversation_id=cid, body="read before retry")
+    asyncio.run(worker.poll_once())
+    jobs = asyncio.run(chat_realtime_side_effects_module.build_message_metadata_event_jobs(
+        conversation_id=cid, message_id=message["id"], member_user_ids=[2],
+    ))
+    published = {}
+    available = False
+
+    async def publish(**kwargs):
+        if not available:
+            raise RuntimeError("relay offline")
+        published[kwargs["event_type"]] = kwargs["payload"]
+
+    monkeypatch.setattr(chat_realtime_side_effects_module.chat_realtime, "publish_inbox_event", publish)
+    for job in jobs:
+        worker.enqueue_event(event_type=job.event_type, target_user_id=2, conversation_id=cid,
+                             message_id=message["id"], payload=job.payload, dedupe_key=job.dedupe_key)
+    assert asyncio.run(worker.poll_once())["queued"] == 2
+    service.mark_read(current_user_id=2, conversation_id=cid, message_id=message["id"])
+    with chat_db_module.chat_session() as session:
+        for retry in session.scalars(select(chat_models_module.ChatEventOutbox).filter_by(status="queued")):
+            retry.next_attempt_at = datetime.now(timezone.utc)
+    available = True
+    assert asyncio.run(worker.poll_once())["delivered"] == 2
+    assert published["chat.unread.summary"]["messages_unread_total"] == 0
+    assert published["chat.conversation.updated"]["conversation"]["unread_count"] == 0
+
+
 def test_chat_event_outbox_dispatcher_retries_and_marks_failed_jobs(chat_event_env, monkeypatch):
     conversation = chat_event_env["conversation"]
     worker = chat_event_env["worker"]
@@ -206,7 +238,6 @@ def test_chat_event_outbox_dispatcher_processes_batch_with_bounded_concurrency(c
 
 def test_metadata_failure_does_not_block_message_and_is_retried_durably(chat_event_env, monkeypatch):
     from dataclasses import asdict
-    from datetime import datetime, timezone
     service, worker = chat_event_env["service"], chat_event_env["worker"]
     conversation_id = chat_event_env["conversation"]["id"]
     message = service.send_message(current_user_id=1, conversation_id=conversation_id, body="Ready result", defer_push_notifications=True)

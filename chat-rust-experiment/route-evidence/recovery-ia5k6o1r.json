@@ -1,0 +1,56 @@
+{
+ "mode": "recovery",
+ "patches": {
+  "fast-python.patch": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+  "lane-python.patch": "aa536fd80e19457facfdde4590b32e1356111d41551399997b40d2be21e0bdcb",
+  "bridge-python.patch": "7486e2514088f0425657a58c47eb2cd150535ff57c0625a3163b85e5e9f01035",
+  "badge-python.patch": "7c20b006c289e9246a970a3522113aa31673d2988da4462d74ab5377f0522ee6",
+  "badge-writer-python.patch": "0895fa3ee525940db21158d43c0a4a6ff94e135317efb3b3423272a9d028c5a7",
+  "badge-batch-python.patch": "25e5275f5e0c9c21372cca063a4d96cc7a0ccd7d261323f6bf5651927b8a1829",
+  "route-python.patch": "a3e73333793e3f10409e8b3bdd389096dee4368de14840c08a83b2f3312485e4",
+  "route-order-python.patch": "1fdbbecb2a19a9a89b55e9952f47f8413a6cc2b088a99bee15b9f4c1ac8355c4",
+  "route-fast-python.patch": "18f53a16d85a7bc779ec63f0f06813b0bebec18cf78796816286f69a2fc9a907"
+ },
+ "binary": "253b601a98c8004f39ed430320178d02223f88552cb254b52f6b495bb1bd1b8f",
+ "harness": "c54007029fd5b3b54c938e310ace2b7587e715734882e06833f7bec25c0afc18",
+ "launcher": "516f6c974501525c3854c1152092ca74cb3b2da11f0c2bb8dfdc954edf3c798f",
+ "cases": {
+  "restart_after_ack": {
+   "retries": 4,
+   "push": {
+    "rows": 3,
+    "sha256": "2beb9f8cf54eb2cd251a4b6b38269b2074ef2a3549b36d036169a082b3d5c599"
+   }
+  },
+  "membership": {
+   "read": 403,
+   "write": 403,
+   "removed_texts_after": 0,
+   "cursor_seq": [
+    2,
+    3
+   ],
+   "live_seq": 4,
+   "push": {
+    "rows": 7,
+    "sha256": "628409b26e57da5077e7ce80449fe740dfafd92a7f84e2519e250f525d5d2b1b"
+   }
+  },
+  "negative_control": {
+   "history": 1,
+   "legacy_job_status": "delivered",
+   "expected_push": 3,
+   "actual_push": 0
+  }
+ },
+ "ok": true,
+ "drivers": {
+  "acceptance.py": "0b96b255e47cbe0d6f7e168c91f180844b1e31e0021b6d7afd6f144f03e1eee1",
+  "badge_matrix.py": "0052704c29ae0a94727004a9ee0c27a58cbc32b9d82a8856481cdb85a7bb765f",
+  "group_ab.py": "90d60baa7b42c47a99f04a0ac436b97178125a06651a56452160a19efc9cc952",
+  "fast_matrix.py": "875d3663b51216677035d647673244738863b85ec1296eee8c83f6d56230b69a",
+  "group_scale.py": "94719585b74e16988dcf11ccd7b106f0d7f283047924bb08a0f9fac7fcccdd68",
+  "group_push_ab.py": "e2ce8dad44fbe5c722b6c571d0f4105d9770bf774ea593ebbc1b28f6d2a35d9c"
+ },
+ "cluster_stopped": true
+}

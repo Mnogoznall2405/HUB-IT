@@ -1,0 +1,213 @@
+{
+ "cases": {
+  "commit": {
+   "before": {
+    "queued": 1
+   },
+   "after": {
+    "delivered": 1
+   },
+   "states": [
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ]
+   ],
+   "push": {
+    "rows": 3,
+    "sha256": "27de80a729b9faccca318edbaf2941d91e9795490984f50263f05df365704392"
+   },
+   "recovery_sec": 5.828,
+   "sidebar": [
+    1,
+    1
+   ],
+   "summary": [
+    1,
+    1,
+    1
+   ],
+   "history_seq": [
+    1
+   ],
+   "live_created": 1,
+   "retries": 4
+  },
+  "relay": {
+   "before": {
+    "queued": 1
+   },
+   "after": {
+    "delivered": 1
+   },
+   "states": [
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ]
+   ],
+   "push": {
+    "rows": 3,
+    "sha256": "b47c1dc3ef2d3e10f543160f8a6cf8f19cc868ff4d5f5a9e67ad2dc55ebdc1e6"
+   },
+   "recovery_sec": 5.719,
+   "sidebar": [
+    1,
+    1
+   ],
+   "summary": [
+    2,
+    2,
+    2
+   ],
+   "history_seq": [
+    1
+   ],
+   "live_created": 0,
+   "retries": 0
+  },
+  "inbox": {
+   "before": {
+    "processing": 1
+   },
+   "after": {
+    "delivered": 1
+   },
+   "states": [
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ]
+   ],
+   "push": {
+    "rows": 3,
+    "sha256": "dd5f28e5b729b4e7dc727aa130ed47a898c594665a78bd35a14317adcc4ab871"
+   },
+   "recovery_sec": 10.047,
+   "sidebar": [
+    1,
+    1
+   ],
+   "summary": [
+    3,
+    3,
+    3
+   ],
+   "history_seq": [
+    1
+   ],
+   "live_created": 1,
+   "retries": 0
+  },
+  "scheduled": {
+   "before": {
+    "queued": 1
+   },
+   "after": {
+    "delivered": 5
+   },
+   "states": [
+    [
+     1,
+     0,
+     0
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ],
+    [
+     0,
+     1,
+     1
+    ]
+   ],
+   "push": {
+    "rows": 3,
+    "sha256": "d2648ef8456ab7c66af5938e3f6e49b700af273cd99d862ad6babe4ae9f036e3"
+   },
+   "recovery_sec": 6.61,
+   "sidebar": [
+    1,
+    1
+   ],
+   "summary": [
+    4,
+    4,
+    4
+   ],
+   "history_seq": [
+    1
+   ],
+   "live_created": 1,
+   "retries": 0
+  }
+ },
+ "ok": true,
+ "driver": "318c1a9280f0e2cb11b7f2c53a70a3bf0a0740fb7e125250c0897db5e09d7e8c",
+ "launcher": "9a23846b952b839c565143af19f30723567fbe7f007b9a0ac0a2734f9a6f4682",
+ "sources": {
+  "event_outbox_service.py": "91c2222bb4c4f9f84bcab8ae2659b3c4aadcac702182d33a99b621e4814add0d",
+  "message_persistence.py": "8cf8efb56688fab1f1c8c848745d1abb34180b5f0b095cce6a2f721b839d4efb",
+  "service.py": "82c95692cb1ba2459c03ec6a35c2f36e5b964ec3f0d3321e2a53c02c410460bc",
+  "realtime.py": "919f9a01124cf079aa802f901653dd8ed574c7cc98f086f56ed092f6e6799d7e",
+  "realtime_side_effects.py": "3a7ffc10aa9f8b0c24c5377a8572e1aca51a240b0230074fa8118fed46fb7fb5",
+  "scheduled_messages.py": "4c7693563f3b92f1049d48494fc75cc1cc445e2d1280706ae5658075db8f93cb",
+  "chat_notification_orchestrator.py": "c35f83727a20145719129253727f6c98ea8bb7470206e7ebe70caed3b12c7d2f"
+ },
+ "cluster_stopped": true
+}

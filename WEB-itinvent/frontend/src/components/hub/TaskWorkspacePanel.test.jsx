@@ -6,6 +6,15 @@ import { hubAPI } from '../../api/client';
 import { departmentsAPI } from '../../api/departments';
 import { hubTaskFilesAPI } from '../../api/hubTaskFiles';
 
+const chatFeature = vi.hoisted(() => ({ taskDiscussion: false }));
+
+vi.mock('../../lib/chatFeature', async (importOriginal) => ({
+  ...await importOriginal(),
+  get TASK_DISCUSSION_CHAT_ENABLED() {
+    return chatFeature.taskDiscussion;
+  },
+}));
+
 vi.mock('../../api/client', () => ({
   hubAPI: {
     getTask: vi.fn(),
@@ -90,6 +99,7 @@ const renderPanel = (props = {}) => render(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  chatFeature.taskDiscussion = false;
   hubAPI.getTask.mockResolvedValue(task);
   hubAPI.deleteTask.mockResolvedValue({ ok: true, task_id: task.id });
   hubAPI.updateTask.mockResolvedValue(task);
@@ -154,14 +164,19 @@ describe('TaskWorkspacePanel', () => {
     expect(onOpenInTasks).toHaveBeenCalledTimes(1);
   });
 
-  it('opens the task canvas from the chat workspace', async () => {
+  it.each([
+    [true, '/tasks?task=task-1&task_detail_view=canvas'],
+    [false, '/tasks?task=task-1&task_detail_view=canvas&task_tab=comments'],
+  ])('opens the task canvas from the chat workspace with task discussion enabled: %s', async (enabled, expectedPath) => {
+    chatFeature.taskDiscussion = enabled;
     const onNavigate = vi.fn();
     renderPanel({ onNavigate });
 
     await openMoreMenu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Открыть доску' }));
 
-    expect(onNavigate).toHaveBeenCalledWith('/tasks?task=task-1&task_detail_view=canvas');
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledWith(expectedPath);
   });
 
   it('loads and renders the complete task workspace', async () => {

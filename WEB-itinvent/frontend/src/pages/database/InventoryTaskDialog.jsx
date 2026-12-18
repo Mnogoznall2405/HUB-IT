@@ -35,6 +35,8 @@ export default function InventoryTaskDialog({
   descriptionLoading = false,
   onClose,
   onOpenTasks,
+  initialTitle = '',
+  dialogTitle = 'Задача на инвентаризацию',
 }) {
   const [assigneeOptions, setAssigneeOptions] = useState([]);
   const [projectOptions, setProjectOptions] = useState([]);
@@ -65,7 +67,7 @@ export default function InventoryTaskDialog({
 
   useEffect(() => {
     if (!open) return;
-    setTitle(`Инвентаризация расхождений — ${employeeName || 'сотрудник'}`);
+    setTitle(initialTitle || `Инвентаризация расхождений — ${employeeName || 'сотрудник'}`);
     setDescriptionDraft(String(description || '').trim());
     descriptionDirtyRef.current = false;
     setAssignee(null);
@@ -97,7 +99,7 @@ export default function InventoryTaskDialog({
       })
       .finally(() => { if (!cancelled) setOptionsLoading(false); });
     return () => { cancelled = true; };
-  }, [open, employeeName, loadAssignees]);
+  }, [open, employeeName, initialTitle, loadAssignees]);
 
   // Подсказки подгружаются асинхронно — обновлять черновик, пока пользователь
   // его не трогал.
@@ -141,7 +143,7 @@ export default function InventoryTaskDialog({
   return (
     <Dialog open={open} onClose={saving ? undefined : onClose} fullWidth maxWidth="sm">
       <DialogTitle sx={{ pr: 6 }}>
-        Задача на инвентаризацию
+        {dialogTitle}
         <IconButton
           aria-label="Закрыть"
           onClick={onClose}
@@ -154,7 +156,7 @@ export default function InventoryTaskDialog({
       <DialogContent dividers>
         {createdTaskId ? (
           <Alert severity="success" sx={{ mb: 1 }}>
-            Задача создана. Список расхождений вложен в описание.
+            {initialTitle ? 'Задача создана. Описание добавлено.' : 'Задача создана. Список расхождений вложен в описание.'}
           </Alert>
         ) : (
           <Stack spacing={1.5} sx={{ pt: 0.5 }}>

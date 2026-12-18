@@ -15,6 +15,7 @@ export function toGalleryItem(attachment, message = {}) {
     originalUrl, fileUrl: originalUrl,
     previewUrl: local || normalizeChatAttachmentUrl(attachment.preview_url || attachment.previewUrl || variants.preview || variants.thumb) || originalUrl,
     posterUrl: normalizeChatAttachmentUrl(attachment.poster_url || attachment.posterUrl || variants.poster),
+    playbackUrl: normalizeChatAttachmentUrl(attachment.playback_url || attachment.playbackUrl || variants.playback),
     senderName: message.sender?.full_name || message.sender?.username || attachment.sender_name || '',
     createdAt: message.created_at || attachment.created_at || '',
     isProcessing: message.delivery_status === 'sending',

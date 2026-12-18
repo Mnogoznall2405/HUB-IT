@@ -1,5 +1,5 @@
 import { Fragment } from 'react';
-import { Box, Skeleton, Stack, Typography } from '@mui/material';
+import { Box, Button, Skeleton, Stack, Typography } from '@mui/material';
 import TaskListSectionHeader from '../TaskListSectionHeader';
 import { getOfficeEmptyStateSx } from '../../../theme/officeUiTokens';
 import { buildMobileTaskScrollSx } from '../../../pages/tasks/taskMobileLayout';
@@ -9,15 +9,18 @@ export default function TasksMobileFeedView({
   loading = false,
   taskItems = [],
   taskListSections,
+  listScrollRef,
   completedTasksOpen = false,
   onToggleCompletedTasks,
   renderTaskCard,
+  hasMoreTasks = false,
+  onLoadMore,
 }) {
   const { active, completed } = taskListSections || { active: { items: [] }, completed: { items: [] } };
   const hasAnyTasks = active.items.length > 0 || completed.items.length > 0;
 
   return (
-    <Box data-testid="tasks-mobile-feed-view" sx={buildMobileTaskScrollSx()}>
+    <Box ref={listScrollRef} data-testid="tasks-mobile-feed-view" sx={buildMobileTaskScrollSx()}>
       {loading && taskItems.length === 0 ? (
         <Stack spacing={0.8}>
           {[0, 1, 2, 3].map((item) => (
@@ -67,6 +70,14 @@ export default function TasksMobileFeedView({
             )
           ) : null}
         </Stack>
+      )}
+      {hasMoreTasks && (
+        <Box sx={{ px: 1.5, py: 1 }}>
+          <Button fullWidth variant="outlined" onClick={onLoadMore} disabled={loading}
+            sx={{ minHeight: 44, textTransform: 'none', fontWeight: 800 }}>
+            {loading ? 'Загрузка...' : 'Показать ещё'}
+          </Button>
+        </Box>
       )}
     </Box>
   );

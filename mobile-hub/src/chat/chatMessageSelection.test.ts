@@ -37,12 +37,19 @@ describe('native chat message selection', () => {
     expect(canSelectChatMessage(other)).toBe(true);
   });
 
-  it('allows deleting own messages and foreign messages only in a group', () => {
+  it('allows group delete only to the owner while direct delete remains own-only', () => {
     expect(canDeleteChatMessage(own, { conversationKind: 'direct', currentUserId: 1 })).toBe(true);
     expect(canDeleteChatMessage(other, { conversationKind: 'direct', currentUserId: 1 })).toBe(false);
-    expect(canDeleteChatMessage(other, { conversationKind: 'group', currentUserId: 1 })).toBe(true);
+    expect(canDeleteChatMessage(other, { conversationKind: 'group', viewerMemberRole: 'owner', currentUserId: 1 })).toBe(true);
     expect(canDeleteSelectedMessages([own, other], { conversationKind: 'direct', currentUserId: 1 })).toBe(false);
-    expect(canDeleteSelectedMessages([own, other], { conversationKind: 'group', currentUserId: 1 })).toBe(true);
+    expect(canDeleteSelectedMessages([own, other], { conversationKind: 'group', viewerMemberRole: 'owner', currentUserId: 1 })).toBe(true);
+  });
+
+  it.each(['moderator', 'member', undefined])('denies group delete to %s even for own and mixed selected messages', (viewerMemberRole) => {
+    const options = { conversationKind: 'group', viewerMemberRole, currentUserId: 1 };
+    expect(canDeleteChatMessage(own, options)).toBe(false);
+    expect(canDeleteChatMessage(other, options)).toBe(false);
+    expect(canDeleteSelectedMessages([own, other], options)).toBe(false);
   });
 
   it('replies only to a single selected message and copies visible text', () => {

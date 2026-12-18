@@ -5,13 +5,14 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
+from urllib.parse import urlencode
 from uuid import uuid4
 
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 
 from backend.chat.db import ChatConfigurationError, chat_session, get_chat_database_url, is_chat_enabled
-from backend.chat.models import ChatConversation, ChatConversationUserState, ChatMember
+from backend.chat.models import ChatConversation, ChatConversationUserState, ChatMember, ChatMessage
 from backend.chat.utils import normalize_text as _normalize_text
 from backend.config import config
 from backend.services.hub_service import hub_service
@@ -76,6 +77,32 @@ def _get_task_for_actor(*, task_id: str, actor_user_id: int) -> dict[str, Any]:
 
 def _participant_user_ids(task: dict[str, Any]) -> list[int]:
     return sorted(hub_service._task_discussion_user_ids(task, include_delegates=True))
+
+
+def task_message_link(*, actor_user_id: int, conversation_id: str, message_id: str) -> str:
+    from backend.chat.service import chat_service  # same lazy pattern as existing discussion helpers (cycle)
+    if not is_chat_enabled():
+        raise ChatConfigurationError("Chat disabled")
+    with chat_session() as session:
+        conversation = chat_service._require_membership(
+            session=session,
+            conversation_id=conversation_id,
+            current_user_id=actor_user_id,
+        )
+        if conversation.kind not in {"direct", "group", "task"}:
+            raise PermissionError("Unsupported conversation")
+        source = session.execute(
+            select(ChatMessage.id).where(
+                ChatMessage.id == message_id,
+                ChatMessage.conversation_id == conversation.id,
+                ChatMessage.is_deleted.is_(False),
+                ChatMessage.kind.in_(("text", "file")),
+            )
+        ).scalar_one_or_none()
+        if not source:
+            raise LookupError("Source message unavailable")
+        query = urlencode({"conversation": conversation.id, "message": source})
+        return f"[Исходное сообщение](/chat?{query})"
 
 
 def get_task_discussion(*, task_id: str, actor_user_id: int) -> Optional[dict[str, Any]]:

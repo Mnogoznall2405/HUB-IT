@@ -10,7 +10,7 @@ namespace Hub.Agent.Core.Inventory.Collectors;
 public static partial class SoftwareCollector
 {
     private const int Limit = 2500;
-    public const int FilterVersion = 1;
+    public const int FilterVersion = 2;
 
     private static readonly HashSet<string> SystemReleaseTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -52,7 +52,7 @@ public static partial class SoftwareCollector
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SystemSoftwareName();
 
-    public static Dictionary<string, object?> Collect(bool storeAppsEnabled)
+    public static Dictionary<string, object?> Collect(bool storeAppsEnabled, string portableSoftwareSources)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var items = new List<Dictionary<string, object?>>();
@@ -101,13 +101,16 @@ public static partial class SoftwareCollector
         var collectedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var snapshotHash = HashItems(items);
 
-        return new Dictionary<string, object?>
+        var inventory = new Dictionary<string, object?>
         {
             ["items"] = items,
             ["count"] = items.Count,
             ["snapshot_hash"] = snapshotHash,
             ["collected_at"] = collectedAt,
         };
+        if (!string.IsNullOrWhiteSpace(portableSoftwareSources))
+            inventory["portable"] = PortableSoftwareCollector.Collect(portableSoftwareSources);
+        return inventory;
     }
 
     private static IEnumerable<Dictionary<string, object?>> ReadUninstallRoots(
@@ -287,18 +290,8 @@ public static partial class SoftwareCollector
         return match.Success ? Text.Sanitize(match.Groups[1].Value) : Text.Sanitize(value);
     }
 
-    private static string HashItems(List<Dictionary<string, object?>> items)
-    {
-        var canonical = new List<string>(items.Count);
-        foreach (var item in items)
-        {
-            var ordered = item.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .Select(pair => $"{JsonSerializer.Serialize(pair.Key)}:{JsonSerializer.Serialize(Text.Sanitize(pair.Value))}");
-            canonical.Add("{" + string.Join(",", ordered) + "}");
-        }
-
-        return Text.Sha256Hex("[" + string.Join(",", canonical) + "]");
-    }
+    internal static string HashItems(List<Dictionary<string, object?>> items)
+        => InventorySnapshotHash.Compute(items, Text.Sanitize);
 
     public static long FilterVersionValue => FilterVersion;
 }

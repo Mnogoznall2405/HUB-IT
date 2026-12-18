@@ -913,6 +913,11 @@ public sealed record HubChatUser
     [JsonPropertyName("full_name")] public string? FullName { get; init; }
     [JsonPropertyName("avatar_url")] public string? AvatarUrl { get; init; }
     [JsonPropertyName("department")] public string? Department { get; init; }
+    [JsonPropertyName("job_title")] public string? JobTitle { get; init; }
+    /// <summary>Корпоративная почта (web subject.corporate_email — строка с копированием).</summary>
+    [JsonPropertyName("corporate_email")] public string? CorporateEmail { get; init; }
+    /// <summary>Корпоративный телефон (web subject.corporate_phone).</summary>
+    [JsonPropertyName("corporate_phone")] public string? CorporatePhone { get; init; }
     [JsonPropertyName("presence")] public HubChatPresence? Presence { get; init; }
 }
 
@@ -956,9 +961,28 @@ public record HubChatConversation
     [JsonPropertyName("viewer_last_read_seq")] public int ViewerLastReadSeq { get; init; }
     [JsonPropertyName("last_message_seq")] public int LastMessageSeq { get; init; }
     [JsonPropertyName("viewer_restricted")] public bool? ViewerRestricted { get; init; }
+    [JsonPropertyName("viewer_restricted_until")] public DateTimeOffset? ViewerRestrictedUntil { get; init; }
     [JsonPropertyName("posting_policy")] public string? PostingPolicy { get; init; }
+    /// <summary>Медленный режим группы: шаги 0/10/30/60/300/900/3600 (chat_group_limits).</summary>
+    [JsonPropertyName("slow_mode_seconds")] public int? SlowModeSeconds { get; init; }
+    /// <summary>Обычным участникам можно слать файлы (null — по умолчанию true).</summary>
+    [JsonPropertyName("members_send_files")] public bool? MembersSendFiles { get; init; }
     /// <summary>Роль текущего пользователя в группе: owner|moderator|member (null — не группа).</summary>
     [JsonPropertyName("viewer_member_role")] public string? ViewerMemberRole { get; init; }
+    /// <summary>Статус задачи для kind="task" (chat_serialization task_status).</summary>
+    [JsonPropertyName("task_status")] public string? TaskStatus { get; init; }
+    /// <summary>id связанной задачи — web isTaskConversation ловит и по task_id.</summary>
+    [JsonPropertyName("task_id")] public string? TaskId { get; init; }
+    /// <summary>Связанная задача удалена/недоступна.</summary>
+    [JsonPropertyName("task_missing")] public bool TaskMissing { get; init; }
+    /// <summary>Заголовок задачи без префикса «Задача: » (getConversationDisplayTitle).</summary>
+    [JsonPropertyName("task_title")] public string? TaskTitle { get; init; }
+    /// <summary>ФИО исполнителя — мета-строка task-диалога в списке (web taskMetaLine).</summary>
+    [JsonPropertyName("task_assignee_full_name")] public string? TaskAssigneeFullName { get; init; }
+    /// <summary>Дедлайн задачи ISO; null → «Без срока».</summary>
+    [JsonPropertyName("task_due_at")] public string? TaskDueAt { get; init; }
+    /// <summary>Отметка выполнения задачи ISO.</summary>
+    [JsonPropertyName("task_completed_at")] public string? TaskCompletedAt { get; init; }
 }
 
 /// <summary>ChatMemberResponse — участник группы в detail-ответе.</summary>
@@ -1006,6 +1030,8 @@ public sealed record HubChatMessage
     [JsonPropertyName("poll")] public HubChatPoll? Poll { get; init; }
     [JsonPropertyName("attachments")] public IReadOnlyList<HubChatAttachment>? Attachments { get; init; }
     [JsonPropertyName("reactions")] public IReadOnlyList<HubChatReaction>? Reactions { get; init; }
+    /// <summary>Id упомянутых пользователей — mention пробивает mute (web chatSocketNotificationPlan).</summary>
+    [JsonPropertyName("mentioned_user_ids")] public IReadOnlyList<long>? MentionedUserIds { get; init; }
     /// <summary>Карточка задачи для kind="task_share" (ChatTaskPreview).</summary>
     [JsonPropertyName("task_preview")] public HubChatTaskPreview? TaskPreview { get; init; }
     /// <summary>Карточка действия ассистента (ChatMessageResponse.action_card).</summary>
@@ -1081,6 +1107,24 @@ public sealed record HubChatMessageReportList
 {
     [JsonPropertyName("items")] public IReadOnlyList<HubChatMessageReport>? Items { get; init; }
     [JsonPropertyName("open_count")] public int OpenCount { get; init; }
+}
+
+/// <summary>GET …/activity → {items} — журнал действий owner/moderator (WEB-39).</summary>
+public sealed record HubChatGroupActivityItem
+{
+    [JsonPropertyName("id")] public long Id { get; init; }
+    [JsonPropertyName("action")] public string? Action { get; init; }
+    [JsonPropertyName("actor_user_id")] public int ActorUserId { get; init; }
+    [JsonPropertyName("actor_name")] public string? ActorName { get; init; }
+    [JsonPropertyName("target_user_id")] public int? TargetUserId { get; init; }
+    [JsonPropertyName("target_name")] public string? TargetName { get; init; }
+    [JsonPropertyName("details")] public JsonElement? Details { get; init; }
+    [JsonPropertyName("created_at")] public DateTimeOffset? CreatedAt { get; init; }
+}
+
+public sealed record HubChatGroupActivityList
+{
+    [JsonPropertyName("items")] public IReadOnlyList<HubChatGroupActivityItem>? Items { get; init; }
 }
 
 /// <summary>PUT …/reports/{rid} → {id, status}.</summary>
@@ -1310,6 +1354,20 @@ public sealed record HubChatConversationAttachmentPage
 }
 
 /// <summary>
+/// ChatConversationAssetsSummaryResponse — счётчики общих материалов диалога
+/// для бейджей вкладок панели (как web assetsSummary). Списки recent_* не
+/// используются: плитки грузятся страницами attachments-API.
+/// </summary>
+public sealed record HubChatAssetsSummary
+{
+    [JsonPropertyName("photos_count")] public int PhotosCount { get; init; }
+    [JsonPropertyName("videos_count")] public int VideosCount { get; init; }
+    [JsonPropertyName("files_count")] public int FilesCount { get; init; }
+    [JsonPropertyName("audio_count")] public int AudioCount { get; init; }
+    [JsonPropertyName("shared_tasks_count")] public int SharedTasksCount { get; init; }
+}
+
+/// <summary>
 /// Результат GET …/conversations/{id}/export: тело уже записано в поток,
 /// сюда собираются метаданные из заголовков (имя файла, счётчик, усечение).
 /// </summary>
@@ -1403,6 +1461,18 @@ public sealed record HubChatMessageSearchResult
     [JsonPropertyName("items")] public IReadOnlyList<HubChatMessage>? Items { get; init; }
     [JsonPropertyName("has_more")] public bool HasMore { get; init; }
 }
+
+/// <summary>
+/// Фильтры поиска внутри диалога — query-параметры эндпоинта
+/// /chat/conversations/{id}/messages/search (web ChatSearchFilters:
+/// sender_user_id, created_from/to в ISO, kind, before_message_id).
+/// </summary>
+public sealed record HubChatSearchFilters(
+    int? SenderUserId,
+    string? CreatedFrom,
+    string? CreatedTo,
+    string? Kind,
+    string? BeforeMessageId);
 
 /// <summary>
 /// GET …/thread-bootstrap?focus_message_id= — страница сообщений вокруг якоря;

@@ -1,0 +1,18 @@
+--- a/WEB-itinvent/backend/chat/chat_delivery_state.py
++++ b/WEB-itinvent/backend/chat/chat_delivery_state.py
+@@ -405,8 +405,14 @@
+     normalized_conversation_id = _normalize_text(conversation_id)
+     normalized_message_id = _normalize_text(message_id)
++    # Serialize delivery workers across languages, not message sequence writes
++    # or the foreign-key check performed after mark-read locks a user state.
++    session.execute(
++        text("SELECT pg_advisory_xact_lock(hashtextextended('hubit:delivery:' || CAST(:room AS text),0))"),
++        {"room": normalized_conversation_id},
++    )
+     locked_tip_seq = session.execute(
+         select(ChatConversation.last_message_seq)
+         .where(ChatConversation.id == normalized_conversation_id)
+-        .with_for_update()
++        .with_for_update(read=True, key_share=True)
+     ).scalar_one_or_none()
+     if locked_tip_seq is None:

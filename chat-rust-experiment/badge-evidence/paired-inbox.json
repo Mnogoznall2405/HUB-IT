@@ -1,0 +1,84 @@
+{
+  "order": [
+    "load-pynew-batch-200x8-ifhb_6xo.json",
+    "load-new-batch-200x8-l5szoi9r.json",
+    "load-new-batch-200x8-u1_bgtm6.json",
+    "load-pynew-batch-200x8-w1b2gsr0.json"
+  ],
+  "sha256": [
+    "8a36332d78c2376a840522a34b8c3954effbfa8494095a396aacd688e2c2fdf3",
+    "304bb4d55c8568cd295f9fd1d054f915fce5d71653ffddfe19c72161cd9747c2",
+    "68bfdbc56cc0f38aede23e5285879f60aeebb2f0e093488c1d525b88bc9aa581",
+    "728d16adf7ce142e5e0130bf88d6ecc0911533abfffc453bf557d5dabef898d7"
+  ],
+  "arms": {
+    "pynew": {
+      "requested": 64,
+      "timed_frames": 12800,
+      "latency_ms": {
+        "ack_ms": {
+          "p50": 169.63,
+          "p95": 339.02,
+          "p99": 447.81
+        },
+        "last_ms": {
+          "p50": 236.37,
+          "p95": 436.57,
+          "p99": 532.26
+        },
+        "badge_ms": {
+          "p50": 871.22,
+          "p95": 1176.14,
+          "p99": 1177.07
+        }
+      },
+      "sql_calls": [
+        2138,
+        2134
+      ],
+      "wal_bytes": [
+        16816752,
+        16862176
+      ],
+      "consumed_badge_frames": [
+        5000,
+        5000
+      ],
+      "push_with_warmups": 14616
+    },
+    "new": {
+      "requested": 64,
+      "timed_frames": 12800,
+      "latency_ms": {
+        "ack_ms": {
+          "p50": 18.77,
+          "p95": 30.41,
+          "p99": 42.53
+        },
+        "last_ms": {
+          "p50": 90.81,
+          "p95": 142.41,
+          "p99": 306.56
+        },
+        "badge_ms": {
+          "p50": 262.45,
+          "p95": 421.05,
+          "p99": 422.13
+        }
+      },
+      "sql_calls": [
+        2416,
+        2444
+      ],
+      "wal_bytes": [
+        10244248,
+        10657376
+      ],
+      "consumed_badge_frames": [
+        3000,
+        3200
+      ],
+      "push_with_warmups": 14616
+    }
+  }
+}

@@ -34,7 +34,6 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DownloadIcon from '@mui/icons-material/Download';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import FlagIcon from '@mui/icons-material/Flag';
-import LocalFireDepartmentOutlinedIcon from '@mui/icons-material/LocalFireDepartmentOutlined';
 import ModeCommentOutlinedIcon from '@mui/icons-material/ModeCommentOutlined';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import ThumbUpOffAltIcon from '@mui/icons-material/ThumbUpOffAlt';
@@ -62,10 +61,32 @@ import {
   getTaskViewCount,
   getTaskLikeCount,
   formatMobileDueText,
+  formatTaskAssigneesSummary,
   TaskMobilePersonRow,
   TaskMobileRailButton,
 } from './taskDetailShared';
 import { TaskParentLink } from '../TaskSubtasksSection';
+
+function TaskSummaryLine({ task, ui, mobile = false }) {
+  const name = formatTaskAssigneesSummary(task, { compact: true });
+  const fullDate = formatMobileDueText(task.due_at);
+  const date = task.due_at ? new Date(task.due_at) : null;
+  const shortDate = mobile && date && Number.isFinite(date.getTime())
+    ? date.toLocaleString('ru-RU', {
+        day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+        ...(date.getFullYear() === new Date().getFullYear() ? {} : { year: '2-digit' }),
+      }).replace(',', '')
+    : fullDate;
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0, gap: 0.75, color: ui.mutedText, fontSize: mobile ? '0.78rem' : '0.8125rem', lineHeight: 1.45, ...(mobile && task.is_overdue ? { flexWrap: 'wrap' } : {}) }}>
+      <Typography component="span" noWrap title={name} sx={{ minWidth: 0, font: 'inherit' }}>{name === '-' ? 'Не назначен' : name}</Typography>
+      <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0, gap: 0.35, color: task.is_overdue ? 'error.main' : 'inherit' }}>
+        <CalendarMonthOutlinedIcon sx={{ fontSize: 15 }} />
+        <span title={fullDate}>{task.is_overdue ? `Просрочено: ${shortDate}` : shortDate}</span>
+      </Box>
+    </Box>
+  );
+}
 
 export function TaskDetailHeader({
   task,
@@ -144,13 +165,15 @@ export function TaskDetailHeader({
         />
       )}
       {Number(task?.attachments_count || 0) > 0 && (
-        <Chip size="small" label={`Файлы: ${task.attachments_count}`} sx={{ fontWeight: 700 }} />
+        <Chip size="small" label={`${archiveComments ? 'В задаче' : 'Файлы'}: ${task.attachments_count}`} sx={{ fontWeight: 700 }} />
       )}
     </Stack>
   );
 
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => setExpanded(false), [task?.id]);
+
   if (mobile) {
-    const showMobileHeatIcon = priority?.value !== 'normal' || Boolean(task?.is_overdue);
     return (
       <Box
         data-testid="task-detail-mobile-header"
@@ -158,7 +181,8 @@ export function TaskDetailHeader({
           position: 'sticky',
           top: 0,
           zIndex: 2,
-          px: 1.5,
+          flexShrink: 0,
+          px: 0.75,
           py: 0.55,
           borderBottom: '1px solid',
           borderColor: theme.palette.mode === 'dark' ? alpha('#fff', 0.08) : ui.borderSoft,
@@ -166,58 +190,30 @@ export function TaskDetailHeader({
           backdropFilter: 'blur(10px)',
         }}
       >
-        <Stack direction="row" spacing={0.8} alignItems="center" justifyContent="space-between" sx={{ position: 'relative', minHeight: 52 }}>
-          <IconButton
-            aria-label={backLabel}
-            onClick={onBack}
-            sx={{
-              width: 44,
-              height: 44,
-              color: ui.textPrimary,
-            }}
-          >
-            <ArrowBackIcon sx={{ fontSize: 31 }} />
-          </IconButton>
-          <Typography
-            data-testid="task-detail-mobile-title"
-            sx={{
-              position: 'absolute',
-              left: '50%',
-              top: '50%',
-              transform: 'translate(-50%, -50%)',
-              maxWidth: '52%',
-              color: ui.mutedText,
-              fontWeight: 850,
-              fontSize: '1rem',
-              lineHeight: 1.1,
-              textAlign: 'center',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              pointerEvents: 'none',
-            }}
-          >
-            {mobileTitle}
-          </Typography>
-          <Stack direction="row" spacing={0.35} alignItems="center" justifyContent="flex-end" sx={{ minWidth: 88 }}>
-            {showMobileHeatIcon ? (
-              <LocalFireDepartmentOutlinedIcon
-                data-testid="task-detail-mobile-heat"
-                sx={{ fontSize: 31, color: '#f59e0b' }}
-              />
-            ) : null}
-            {Array.isArray(actionMenuItems) && actionMenuItems.length > 0 ? (
-              <Box data-testid="task-detail-mobile-actions">
-                <OverflowMenu
-                  label="Действия задачи"
-                  size="medium"
-                  items={actionMenuItems}
-                  onSelect={onActionMenuSelect}
-                />
+        <Stack direction="row" alignItems="center" spacing={0.5}>
+          <IconButton aria-label={backLabel} onClick={onBack} sx={{ width: 44, height: 44, color: ui.textPrimary }}><ArrowBackIcon /></IconButton>
+          <Box sx={{ minWidth: 0, flex: 1 }}>
+            {compact && task ? (
+              <Box component="button" type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
+                sx={{ display: 'flex', alignItems: 'center', textAlign: 'left', width: '100%', minHeight: 44, border: 0, p: 0, color: ui.textPrimary, bgcolor: 'transparent', '&:focus-visible': { outline: '2px solid currentColor' } }}>
+                <Typography data-testid="task-detail-mobile-title" component="span" sx={{ fontSize: '0.98rem', fontWeight: 850, lineHeight: 1.2, overflowWrap: 'anywhere', ...(expanded ? { maxHeight: '22dvh', overflowY: 'auto' } : clampTextSx(2)) }}>{task.title}</Typography>
+                <ExpandMoreIcon sx={{ fontSize: 18, transform: expanded ? 'rotate(180deg)' : undefined }} />
               </Box>
-            ) : <Box sx={{ width: 44, height: 44 }} />}
-          </Stack>
+            ) : (
+              <Typography data-testid="task-detail-mobile-title" sx={{ fontSize: '1rem', fontWeight: 850 }}>{mobileTitle}</Typography>
+            )}
+          </Box>
+          {priority && priority.value !== 'normal' && <FlagIcon titleAccess={priority.label} sx={{ color: priority.dotColor, fontSize: 19 }} />}
+          {actionMenuItems.length > 0 && <Box data-testid="task-detail-mobile-actions" sx={{ '& .MuiIconButton-root': { width: 44, height: 44 } }}>
+            <OverflowMenu label="Действия задачи" size="medium" items={actionMenuItems} onSelect={onActionMenuSelect} />
+          </Box>}
         </Stack>
+        {task && mobileTitle !== 'Чек-лист' && (
+          <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap sx={{ px: 0.75, pb: 0.5 }}>
+            <Chip size="small" label={statusMeta.label} sx={{ flexShrink: 0, fontWeight: 800, bgcolor: statusMeta.bg, color: statusMeta.color }} />
+            <TaskSummaryLine task={task} ui={ui} mobile />
+          </Stack>
+        )}
       </Box>
     );
   }
@@ -258,13 +254,16 @@ export function TaskDetailHeader({
           </Button>
 
           <Stack direction="row" spacing={0.75} alignItems="center" sx={{ flex: 1, minWidth: 0 }}>
-            <Typography
-              title={task?.title || 'Карточка задачи'}
-              noWrap
-              sx={{ minWidth: 0, fontWeight: 900, fontSize: '1.05rem', lineHeight: 1.2 }}
-            >
-              {task?.title || 'Карточка задачи'}
-            </Typography>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography
+                title={task?.title || 'Карточка задачи'}
+                noWrap
+                sx={{ minWidth: 0, fontWeight: 900, fontSize: '1.05rem', lineHeight: 1.2 }}
+              >
+                {task?.title || 'Карточка задачи'}
+              </Typography>
+              {task && <TaskSummaryLine task={task} ui={ui} />}
+            </Box>
             <Chip
               size="small"
               label={statusMeta.label}
@@ -424,8 +423,9 @@ export function TaskDetailHeader({
             />
           )}
           {Number(task?.attachments_count || 0) > 0 && (
-            <Chip size="small" label={`Файлы: ${task.attachments_count}`} sx={{ fontWeight: 700 }} />
+            <Chip size="small" label={`${archiveComments ? 'В задаче' : 'Файлы'}: ${task.attachments_count}`} sx={{ fontWeight: 700 }} />
           )}
+          {task && <TaskSummaryLine task={task} ui={ui} />}
         </Stack>
       </Stack>
     </Box>

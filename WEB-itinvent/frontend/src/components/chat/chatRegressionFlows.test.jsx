@@ -13,6 +13,8 @@ import useChatThreadInteractionController from '../../pages/chat/useChatThreadIn
 import useChatComposerInteractionController from '../../pages/chat/useChatComposerInteractionController';
 import useChatConversationDraftRestore from '../../pages/chat/useChatConversationDraftRestore';
 import useChatDraftsAndPinned from '../../pages/chat/useChatDraftsAndPinned';
+import useChatAiPresentation from '../../pages/chat/useChatAiPresentation';
+import { mergeAiStatusPayload } from '../../pages/chat/chatAiModel';
 import { buildChatDraftKey } from './chatHelpers';
 import { buildOptimisticTextMessage } from '../../pages/chat/chatOptimisticMessages';
 import { chatAPI } from '../../api/client';
@@ -106,19 +108,26 @@ it('P1: replying to a selected message must exit previous message editing', asyn
   expect(chatAPI.sendMessage).toHaveBeenCalledWith('A', 'answer to question', expect.objectContaining({ reply_to_message_id: 'other-message' }));
 });
 
-function SocketProbe({ nearBottom = true } = {}) {
-  const [conversation, setConversation] = useState({ id: 'A', unread_count: 2 });
+function SocketProbe({ nearBottom = true, id = 'A', kind = 'direct' } = {}) {
+  const [conversation, setConversation] = useState({ id, unread_count: 2 });
   const [typingUsers, setTypingUsers] = useState([]);
+  const [aiStatusByConversation, setAiStatusByConversation] = useState({});
+  const activeConversationIdRef = useRef(id);
+  activeConversationIdRef.current = id;
+  const { activeAiStatus } = useChatAiPresentation({
+    activeConversationId: id, activeConversationKind: kind, aiBots: [],
+    aiStatusByConversation, setAiStatusByConversation,
+  });
   useChatSocketEvents({
-    activeConversation: { id: 'A', kind: 'direct' }, activeConversationIdRef: useRef('A'),
+    activeConversation: { id, kind }, activeConversationIdRef, activeAiStatus,
     aiRunStartedAtByConversationRef: useRef({}), applyMessageReadDelta: vi.fn(), buildActiveThreadPollLoadOptions: () => ({}),
     conversationsLoadingRef: useRef(false), hasPendingInitialAnchorForConversation: () => false,
     hasPersistedThreadMessageEquivalent: () => false, lastConversationsLoadAtRef: useRef(0),
     latestActiveThreadSocketMessageRef: useRef(null), loadConversations: vi.fn(), loadMessages: vi.fn(), loadMessagesRef: useRef(vi.fn()),
     logChatDebug: vi.fn(), logChatDebugRef: useRef(vi.fn()), markConversationReadLiveRef: useRef(vi.fn()), markSocketActivity: vi.fn(),
-    mergeAiStatusPayload: (current, payload, id) => ({ ...current, [id]: payload }), mergeMessageIntoThread: vi.fn(),
+    mergeAiStatusPayload, mergeMessageIntoThread: vi.fn(),
     messagesHasNewerRef: useRef(false), messagesLoadingRef: useRef(false), messagesRef: useRef([]),
-    promoteConversationToTop: vi.fn(), queueAutoScroll: vi.fn(), setAiStatusByConversation: vi.fn(), setMessages: vi.fn(),
+    promoteConversationToTop: vi.fn(), queueAutoScroll: vi.fn(), setAiStatusByConversation, setMessages: vi.fn(),
     setSocketStatus: vi.fn(), setTypingUsers, setViewerLastReadAt: vi.fn(), setViewerLastReadMessageId: vi.fn(),
     shouldSkipActiveThreadRevalidate: () => true, skippedInitialSnapshotRefreshRef: useRef(true), skippedInitialSocketRefreshRef: useRef(true),
     socketStatusRef: useRef('connected'), syncConversationPreview: vi.fn(), threadNearBottomRef: useRef(nearBottom),
@@ -135,11 +144,20 @@ it('P2: an unfocused open conversation must keep server unread count', () => {
   expect(screen.getByLabelText('unread')).toHaveTextContent('2');
 });
 
+function dispatchAiRun(id, status) {
+  window.dispatchEvent(new CustomEvent(CHAT_SOCKET_AI_RUN_UPDATED_EVENT, { detail: {
+    conversation_id: id,
+    payload: { conversation_id: id, status, run_id: `run-${id}`, bot_title: 'HUB Assistant' },
+  } }));
+}
+
 it('P2: an AI run in B must not show a typing indicator in direct conversation A', () => {
-  render(<SocketProbe />);
-  act(() => window.dispatchEvent(new CustomEvent(CHAT_SOCKET_AI_RUN_UPDATED_EVENT, { detail: { conversation_id: 'B', payload: {
-    conversation_id: 'B', status: 'running', run_id: 'run-B', bot_title: 'HUB Assistant',
-  } } })));
+  const { rerender } = render(<SocketProbe />);
+  act(() => dispatchAiRun('B', 'running'));
+  expect(screen.getByLabelText('typing')).toBeEmptyDOMElement();
+  rerender(<SocketProbe id="B" kind="ai" />);
+  expect(screen.getByLabelText('typing')).toHaveTextContent(/^HUB Assistant$/);
+  rerender(<SocketProbe />);
   expect(screen.getByLabelText('typing')).toBeEmptyDOMElement();
 });
 
@@ -240,15 +258,19 @@ it('leaves the draft retryable when history loading fails before sending', async
 });
 
 it('ignores a background AI completion when the active AI run is still typing', () => {
-  render(<SocketProbe />);
+  const { rerender } = render(<SocketProbe kind="ai" />);
+  expect(screen.getByLabelText('typing')).toBeEmptyDOMElement();
   act(() => {
-    for (const [id, status] of [['A', 'running'], ['B', 'completed']]) {
-      window.dispatchEvent(new CustomEvent(CHAT_SOCKET_AI_RUN_UPDATED_EVENT, { detail: { conversation_id: id, payload: {
-        conversation_id: id, status, run_id: `run-${id}`, bot_title: 'HUB Assistant',
-      } } }));
-    }
+    dispatchAiRun('A', 'running');
+    dispatchAiRun('B', 'completed');
   });
-  expect(screen.getByLabelText('typing')).toHaveTextContent('HUB Assistant');
+  expect(screen.getByLabelText('typing')).toHaveTextContent(/^HUB Assistant$/);
+  rerender(<SocketProbe id="B" kind="ai" />);
+  expect(screen.getByLabelText('typing')).toBeEmptyDOMElement();
+  rerender(<SocketProbe kind="ai" />);
+  expect(screen.getByLabelText('typing')).toHaveTextContent(/^HUB Assistant$/);
+  act(() => dispatchAiRun('A', 'completed'));
+  expect(screen.getByLabelText('typing')).toBeEmptyDOMElement();
 });
 
 it('keeps the original pin until a replacement is confirmed and preserves it on rejection', async () => {

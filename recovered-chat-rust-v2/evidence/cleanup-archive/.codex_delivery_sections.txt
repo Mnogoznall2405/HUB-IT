@@ -1,0 +1,240 @@
+---
+1: use std::collections::HashSet;
+2: 
+3: use chrono::{DateTime, TimeDelta, Utc};
+4: use serde_json::Value;
+5: use sqlx::Row;
+6: 
+7: use crate::{ChatStore, StoreError};
+8: 
+9: const DELIVERY_STATE_EVENT: &str = "chat.message.delivery_state";
+10: const MAX_ATTEMPTS: i32 = 10;
+11: 
+12: #[derive(Debug, Clone, PartialEq, Eq)]
+13: pub struct DeliveryStateApplication {
+14:     pub job_id: i32,
+15:     pub attempt_count: i32,
+16:     pub conversation_id: String,
+17:     pub message_id: String,
+18:     pub member_user_ids: Vec<i64>,
+19: }
+20: 
+21: #[derive(Debug)]
+22: struct DeliveryStateJob {
+23:     id: i32,
+24:     attempt_count: i32,
+25:     target_user_id: i32,
+26:     conversation_id: String,
+27:     message_id: String,
+28:     payload_json: String,
+29: }
+30: 
+31: fn json_i64(value: Option<&Value>) -> i64 {
+32:     value.and_then(Value::as_i64).unwrap_or(0)
+33: }
+34: 
+35: fn json_user_ids(value: Option<&Value>) -> Vec<i64> {
+36:     let mut ids = value
+37:         .and_then(Value::as_array)
+38:         .map(|items| {
+39:             items
+40:                 .iter()
+41:                 .filter_map(Value::as_i64)
+42:                 .filter(|user_id| *user_id > 0)
+43:                 .collect::<Vec<_>>()
+44:         })
+45:         .unwrap_or_default();
+46:     ids.sort_unstable();
+47:     ids.dedup();
+48:     ids
+49: }
+50: 
+51: fn retry_delay_seconds(attempt_count: i32) -> i64 {
+52:     let exponent = (attempt_count - 1).max(0) as u32;
+53:     i64::from(2_i32.saturating_mul(2_i32.saturating_pow(exponent.min(8)))).min(300)
+54: }
+55: 
+56: fn parse_seen_at(value: Option<&Value>) -> DateTime<Utc> {
+57:     value
+58:         .and_then(Value::as_str)
+59:         .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+60:         .map(|value| value.with_timezone(&Utc))
+61:         .unwrap_or_else(Utc::now)
+62: }
+63: 
+64: fn valid_mention_char(ch: char) -> bool {
+65:     ch.is_ascii_alphanumeric()
+66:         || ('À'..='ÿ').contains(&ch)
+67:         || matches!(ch, '¨' | '¸' | '_' | '.' | '-')
+68: }
+69: 
+70: fn extract_mention_handles(body: &str) -> HashSet<String> {
+71:     let mut result = HashSet::new();
+72:     if !body.contains('@') {
+73:         return result;
+74:     }
+75:     let chars = body.chars().collect::<Vec<_>>();
+76:     for index in 0..chars.len() {
+77:         if chars[index] != '@' {
+78:             continue;
+79:         }
+80:         if index > 0
+81:             && (chars[index - 1].is_alphanumeric() || matches!(chars[index - 1], '_' | '@'))
+82:         {
+83:             continue;
+84:         }
+85:         let handle = chars[index + 1..]
+86:             .iter()
+87:             .take(64)
+88:             .take_while(|ch| valid_mention_char(**ch))
+89:             .collect::<String>()
+90:             .trim_start_matches('@')
+---
+170:         mention_all_allowed: bool,
+171:     ) -> Vec<i64> {
+172:         let payload = serde_json::json!({
+173:             "member_user_ids": member_user_ids,
+174:             "mention_body": mention_body,
+175:             "mention_all_allowed": mention_all_allowed,
+176:         });
+177:         resolve_mentioned_user_ids(self, &payload, sender_user_id).await
+178:     }
+179: 
+180:     async fn claim_delivery_state_job_for_message(
+181:         &self,
+182:         message_id: &str,
+183:     ) -> Result<Option<DeliveryStateJob>, StoreError> {
+184:         let outbox = self.schema.qualified_table("chat_event_outbox");
+185:         let mut tx = self.pool.begin().await?;
+186:         let candidate = sqlx::query(sqlx::AssertSqlSafe(format!(
+187:             "SELECT id, attempt_count, target_user_id, conversation_id, message_id, payload_json \
+188:              FROM {outbox} \
+189:              WHERE status = 'queued' AND event_type = $2 AND message_id = $1 \
+190:              ORDER BY id ASC LIMIT 1 FOR UPDATE SKIP LOCKED"
+191:         )))
+192:         .bind(message_id)
+193:         .bind(DELIVERY_STATE_EVENT)
+194:         .fetch_optional(&mut *tx)
+195:         .await?;
+196:         let Some(candidate) = candidate else {
+197:             tx.commit().await?;
+198:             return Ok(None);
+199:         };
+200:         let job_id = candidate.get::<i32, _>("id");
+201:         let attempt_count = candidate.get::<i32, _>("attempt_count");
+202:         let claimed = sqlx::query(sqlx::AssertSqlSafe(format!(
+203:             "UPDATE {outbox} \
+204:              SET status = 'processing', attempt_count = attempt_count + 1, updated_at = $3 \
+205:              WHERE id = $1 AND status = 'queued' AND attempt_count = $2 \
+206:              RETURNING id, attempt_count, target_user_id, conversation_id, message_id, payload_json"
+207:         )))
+208:         .bind(job_id)
+209:         .bind(attempt_count)
+210:         .bind(Utc::now())
+211:         .fetch_optional(&mut *tx)
+212:         .await?;
+213:         tx.commit().await?;
+214:         Ok(claimed.map(|row| DeliveryStateJob {
+215:             id: row.get("id"),
+216:             attempt_count: row.get("attempt_count"),
+217:             target_user_id: row.get("target_user_id"),
+218:             conversation_id: row.get("conversation_id"),
+219:             message_id: row.get("message_id"),
+220:             payload_json: row.get("payload_json"),
+221:         }))
+222:     }
+223: 
+224:     async fn apply_delivery_state(
+225:         &self,
+226:         job: &DeliveryStateJob,
+227:         payload: &Value,
+228:     ) -> Result<(), StoreError> {
+229:         let conversations = self.schema.qualified_table("chat_conversations");
+230:         let states = self.schema.qualified_table("chat_conversation_user_state");
+231:         let mentions = self.schema.qualified_table("chat_message_mentions");
+232:         let messages = self.schema.qualified_table("chat_messages");
+233:         let payload_sender_user_id = json_i64(payload.get("sender_user_id"));
+234:         let sender_user_id = if payload_sender_user_id > 0 {
+235:             payload_sender_user_id
+236:         } else {
+237:             i64::from(job.target_user_id)
+238:         };
+239:         let member_user_ids = json_user_ids(payload.get("member_user_ids"));
+240:         let conversation_seq = json_i64(payload.get("conversation_seq"));
+241:         let seen_at = parse_seen_at(payload.get("seen_at"));
+242:         let mentioned_user_ids = resolve_mentioned_user_ids(self, payload, sender_user_id).await;
+243:         let mut tx = self.pool.begin().await?;
+244:         let tip_seq = sqlx::query(sqlx::AssertSqlSafe(format!(
+245:             "SELECT last_message_seq FROM {conversations} WHERE id = $1 FOR UPDATE"
+---
+460:         let result = sqlx::query(sqlx::AssertSqlSafe(format!(
+461:             "UPDATE {outbox} \
+462:              SET status = 'delivered', updated_at = $3, next_attempt_at = $3, last_error = NULL \
+463:              WHERE id = $1 AND status = 'processing' AND attempt_count = $2"
+464:         )))
+465:         .bind(application.job_id)
+466:         .bind(application.attempt_count)
+467:         .bind(Utc::now())
+468:         .execute(&self.pool)
+469:         .await?;
+470:         Ok(result.rows_affected() > 0)
+471:     }
+472: 
+473:     async fn process_claimed_delivery_state_job(
+474:         &self,
+475:         job: DeliveryStateJob,
+476:     ) -> Result<DeliveryStateApplication, StoreError> {
+477:         let payload = serde_json::from_str::<Value>(&job.payload_json)
+478:             .unwrap_or_else(|_| Value::Object(Default::default()));
+479:         match self.apply_delivery_state(&job, &payload).await {
+480:             Ok(()) => Ok(DeliveryStateApplication {
+481:                 job_id: job.id,
+482:                 attempt_count: job.attempt_count,
+483:                 conversation_id: job.conversation_id.clone(),
+484:                 message_id: job.message_id.clone(),
+485:                 member_user_ids: json_user_ids(payload.get("member_user_ids")),
+486:             }),
+487:             Err(error) => {
+488:                 let now = Utc::now();
+489:                 if job.attempt_count >= MAX_ATTEMPTS {
+490:                     let _ = self
+491:                         .mark_delivery_job(&job, "failed", now, Some(&error.to_string()))
+492:                         .await;
+493:                 } else {
+494:                     let retry_at = now + TimeDelta::seconds(retry_delay_seconds(job.attempt_count));
+495:                     let _ = self
+496:                         .mark_delivery_job(&job, "queued", retry_at, Some(&error.to_string()))
+497:                         .await;
+498:                 }
+499:                 Err(error)
+500:             }
+501:         }
+502:     }
+503: 
+504:     /// Claim and synchronously apply the durable delivery-state intent without marking it terminal.
+505:     /// The caller must publish post-commit effects and then call `complete_delivery_state_application`.
+506:     /// If the caller crashes before completion, stale-processing recovery requeues the idempotent job.
+507:     pub async fn prepare_delivery_state_for_message(
+508:         &self,
+509:         message_id: &str,
+510:     ) -> Result<Option<DeliveryStateApplication>, StoreError> {
+511:         let Some(job) = self
+512:             .claim_delivery_state_job_for_message(message_id)
+513:             .await?
+514:         else {
+515:             return Ok(None);
+516:         };
+517:         self.process_claimed_delivery_state_job(job).await.map(Some)
+518:     }
+519: 
+520:     /// Compatibility helper for store-only consumers: apply and immediately mark terminal.
+521:     pub async fn process_delivery_state_for_message(
+522:         &self,
+523:         message_id: &str,
+524:     ) -> Result<Option<DeliveryStateApplication>, StoreError> {
+525:         let application = self.prepare_delivery_state_for_message(message_id).await?;
+526:         if let Some(application) = application.as_ref() {
+527:             self.complete_delivery_state_application(application)
+528:                 .await?;
+529:         }
+530:         Ok(application)

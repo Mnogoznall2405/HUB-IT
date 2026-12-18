@@ -147,7 +147,26 @@ describe('useChatActiveConversationThreadBootstrap hook', () => {
     expect(args.loadThreadBootstrap).not.toHaveBeenCalled();
   });
 
-  it('revalidates a stale cached thread through SWR without force', () => {
+  it('hydrates a fresh lightweight prefetch once without applying it again', () => {
+    const cachedData = { items: [{ id: 'm-1' }], needsThreadHydration: true };
+    peekSWRCache.mockReturnValue({ data: cachedData, isFresh: true });
+    const args = buildBootstrapHookArgs({ activeConversationIdRef: { current: 'previous' } });
+    const selectedAtLoad = [];
+    args.loadThreadBootstrap.mockImplementation(() => {
+      selectedAtLoad.push(args.activeConversationIdRef.current);
+    });
+
+    renderHook(() => useChatActiveConversationThreadBootstrap(args));
+
+    expect(selectedAtLoad).toEqual(['conv-1']);
+    expect(args.applyLatestThreadPayload).not.toHaveBeenCalled();
+    expect(args.loadThreadBootstrap).toHaveBeenCalledTimes(1);
+    expect(args.loadThreadBootstrap).toHaveBeenCalledWith('conv-1', {
+      reason: 'effect:activeConversation:prefetched',
+    });
+  });
+
+  it('does not rehydrate stale snapshot rows while revalidating the replacement', () => {
     const cachedData = { items: [{ id: 'm-1' }] };
     peekSWRCache.mockReturnValue({ data: cachedData, isFresh: false });
     const args = buildBootstrapHookArgs();
@@ -157,6 +176,7 @@ describe('useChatActiveConversationThreadBootstrap hook', () => {
     expect(args.applyLatestThreadPayload).toHaveBeenCalledWith('conv-1', cachedData);
     expect(args.loadThreadBootstrap).toHaveBeenCalledWith('conv-1', {
       silent: true,
+      force: true,
       reason: 'effect:activeConversation:revalidate',
     });
   });

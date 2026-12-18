@@ -22,6 +22,12 @@ export const normalizeThreadMessageId = (message) => String(message?.id || '').t
 
 export const normalizeThreadMessageClientId = (message) => String(message?.client_message_id || '').trim();
 
+// Only our own server echo can settle a local send. Room events resolve
+// is_own against the active user before reaching the merge functions.
+export const ownThreadClientId = (message) => (
+  message?.is_own === true || message?.isOptimistic ? normalizeThreadMessageClientId(message) : ''
+);
+
 // Key-order-insensitive stringify for server payload objects whose exact
 // render-relevant shape is not fixed (forward_preview, action_card, variants).
 const stableSignatureStringify = (value) => {
@@ -89,7 +95,7 @@ const buildThreadMessageSignature = (message) => {
       anonymous: Boolean(poll.anonymous),
       closed: Boolean(poll.closed),
       total_voters: Number(poll.total_voters) || 0,
-      my_option_index: Number.isInteger(Number(poll.my_option_index))
+      my_option_index: poll.my_option_index != null && Number.isInteger(Number(poll.my_option_index))
         ? Number(poll.my_option_index)
         : null,
     } : null,
@@ -139,13 +145,12 @@ export const hasPersistedThreadMessageEquivalent = (messages, message) => {
   const list = Array.isArray(messages) ? messages : [];
   if (!message || typeof message !== 'object') return false;
   const targetId = normalizeThreadMessageId(message);
-  const targetClientId = normalizeThreadMessageClientId(message);
+  const targetClientId = ownThreadClientId(message);
   return list.some((item) => {
     if (!item || item?.isOptimistic || isOptimisticThreadMessageId(item?.id)) return false;
-    if (areThreadMessagesEquivalent(item, message)) return true;
     if (targetId && normalizeThreadMessageId(item) === targetId) return true;
-    if (targetClientId && normalizeThreadMessageClientId(item) === targetClientId) return true;
-    return false;
+    return Boolean(targetClientId && message.conversation_id
+      && item.conversation_id === message.conversation_id && ownThreadClientId(item) === targetClientId);
   });
 };
 
@@ -256,7 +261,7 @@ export const reconcileThreadMessages = (currentMessages, incomingMessages, {
   const incomingIds = new Set(incoming.map((item) => normalizeThreadMessageId(item)).filter(Boolean));
   const currentOptimisticByClientId = new Map();
   current.forEach((item) => {
-    const clientMessageId = normalizeThreadMessageClientId(item);
+    const clientMessageId = ownThreadClientId(item);
     if (clientMessageId && (
       isSendingOptimisticThreadMessage(item, conversationId)
       || isFailedOptimisticThreadMessage(item, conversationId)
@@ -268,7 +273,7 @@ export const reconcileThreadMessages = (currentMessages, incomingMessages, {
   const serverClientIds = new Set();
   const next = incoming.map((message) => {
     const messageId = normalizeThreadMessageId(message);
-    const clientMessageId = normalizeThreadMessageClientId(message);
+    const clientMessageId = ownThreadClientId(message);
     if (clientMessageId) serverClientIds.add(clientMessageId);
     const existing = currentById.get(messageId)
       || (clientMessageId ? currentOptimisticByClientId.get(clientMessageId) : null)
@@ -311,7 +316,7 @@ export const reconcileThreadMessages = (currentMessages, incomingMessages, {
   // copy of a local bubble: they settle it just like an incoming item.
   next.forEach((message) => {
     if (isOptimisticThreadMessage(message) || message?.optimisticStatus) return;
-    const clientMessageId = normalizeThreadMessageClientId(message);
+    const clientMessageId = ownThreadClientId(message);
     if (clientMessageId) serverClientIds.add(clientMessageId);
   });
 

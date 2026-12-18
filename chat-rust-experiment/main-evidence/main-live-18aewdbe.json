@@ -1,0 +1,187 @@
+{
+ "cluster_stopped": true,
+ "cases": [
+  {
+   "ok": true,
+   "correct": true,
+   "schedule_ok": true,
+   "phase": "timed",
+   "offered": 32,
+   "peers": 200,
+   "text_clients": 200,
+   "final_badges_and_sidebars": 200,
+   "settled_without_resend": true,
+   "retry_no_extra": true,
+   "regressing_badges": 0,
+   "badge_frames": 5800,
+   "sidebar_frames": 5800,
+   "ack_ms": [
+    13.743,
+    50.446,
+    313.315,
+    392.356,
+    12.411,
+    84.082,
+    170.923,
+    469.588,
+    13.949,
+    51.739,
+    150.404,
+    312.34,
+    11.529,
+    75.4,
+    133.997,
+    228.694,
+    12.324,
+    69.969,
+    145.624,
+    400.016,
+    13.21,
+    83.74,
+    126.502,
+    316.124,
+    11.307,
+    70.111,
+    299.554,
+    440.712,
+    11.596,
+    66.146,
+    148.749,
+    231.639
+   ],
+   "last_ms": [
+    50.678,
+    279.909,
+    403.375,
+    546.331,
+    50.027,
+    128.228,
+    226.559,
+    553.898,
+    54.264,
+    120.072,
+    270.274,
+    376.988,
+    44.541,
+    128.062,
+    204.581,
+    336.49,
+    57.035,
+    119.98,
+    230.096,
+    541.824,
+    65.502,
+    114.827,
+    217.477,
+    414.297,
+    45.304,
+    133.28,
+    407.614,
+    509.24,
+    45.721,
+    116.475,
+    228.234,
+    360.36
+   ],
+   "badge_ms": [
+    546.747,
+    641.385,
+    672.021,
+    728.872,
+    619.335,
+    755.491,
+    757.183,
+    803.42,
+    377.442,
+    667.991,
+    694.354,
+    720.594,
+    422.7,
+    495.693,
+    523.195,
+    563.092,
+    542.356,
+    631.824,
+    678.94,
+    704.107,
+    414.857,
+    530.612,
+    530.598,
+    539.945,
+    660.498,
+    660.093,
+    701.893,
+    724.744,
+    419.618,
+    670.14,
+    694.583,
+    716.346
+   ],
+   "schedule_lag_ms": 9.52,
+   "push": {
+    "rows": 7308,
+    "sha256": "81751ed73aafeb83617159b0752d280f520d17ede965f535b912ff4ec7d64e74"
+   },
+   "jobs": {
+    "delivered": 36
+   },
+   "refs": {
+    "inbox": 210,
+    "user": 111
+   },
+   "wal_bytes": 11483632,
+   "sql_calls": 2854,
+   "sql_exec_ms": 829.83,
+   "percentiles": {
+    "ack": {
+     "p50": 84.08,
+     "p95": 440.71,
+     "p99": 469.59
+    },
+    "text": {
+     "p50": 204.58,
+     "p95": 546.33,
+     "p99": 553.9
+    },
+    "badge": {
+     "p50": 660.09,
+     "p95": 757.18,
+     "p99": 803.42
+    }
+   },
+   "transport": "postgres",
+   "local_copies": [
+    36,
+    36
+   ],
+   "pinned_preserved": true,
+   "timing": [
+    {
+     "event_loop_lag_ms_p95": 47.0,
+     "event_loop_lag_ms_max": 156.0,
+     "queue_wait_ms_p95": 25.5,
+     "outbound_queue_p95": 2.0,
+     "slow_consumer_disconnects": 0
+    },
+    {
+     "event_loop_lag_ms_p95": 0.0,
+     "event_loop_lag_ms_max": 15.0,
+     "queue_wait_ms_p95": 16.4,
+     "outbound_queue_p95": 1.0,
+     "slow_consumer_disconnects": 0
+    }
+   ],
+   "publish_errors": 0
+  }
+ ],
+ "driver": "dc7831c1b2e2cc5bd087d27b108834ffdda4f59e55bcb2172dd93c6540b6113c",
+ "sources": {
+  "chat/realtime.py": "1f04a88a39678b448d44537da6203c27f46bd977ebfde76b64b0a1a33020a83c",
+  "chat/event_outbox_service.py": "81d5ce7c6b01383c3b9cb2ff571f88f7f0fdd3ca0373627b0464755e3f0bd882",
+  "chat/service.py": "5b263594a41ef0fef973b4d2a12bca2cce43bd596499485f0f2905c32560d71a",
+  "api/v1/chat/_common.py": "b420b953c475bc4eaf31676026ce6f5422dd364afc787700f70d0aba88da07e9",
+  "chat/realtime_publisher.py": "1fe3029d50484566216e56807b5de9b2603156ba2daaebcec5a3bfc855ffc3a2",
+  "chat/realtime_side_effects.py": "d5c5968cedc20e5172af45bb065235c45c9519a1e042b4de30d11d3c7a8f7a16",
+  "chat/chat_delivery_state.py": "fd17068f7d53a67f5e36d2c7dcb74c24425e49c0370c18af3caa1ede0f0ebbd0"
+ }
+}

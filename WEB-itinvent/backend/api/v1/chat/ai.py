@@ -134,10 +134,13 @@ async def clear_ai_personal_memory(
 async def list_ai_bots(
     current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
 ):
-    from backend.ai_chat.service import ai_chat_service
+    def list_bots(*, current_user_id: int) -> dict[str, Any]:
+        from backend.ai_chat import bot_catalog
+
+        return bot_catalog.list_bots(current_user_id=current_user_id)
 
     return await chat_api()._run_chat_call(
-        ai_chat_service.list_bots,
+        list_bots,
         current_user_id=int(current_user.id),
     )
 

@@ -472,7 +472,7 @@ public sealed class NativeVcsViewModelTests
     {
         var api = ManageApi(role: "admin");
         api.VcsComputerWriteException = new HubApiException(
-            HubApiErrorKind.Http, "forbidden", HttpStatusCode.Forbidden);
+            HubApiErrorKind.Http, "HTTP 403 Forbidden", HttpStatusCode.Forbidden);
         var model = new VcsViewModel(api);
         await model.LoadAsync();
         await ((NativeAsyncCommand)model.OpenCreateCommand).ExecuteAsync(null);

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import shutil
 import threading
@@ -43,16 +44,28 @@ def _positive_int_env(name: str, default: int, *, minimum: int = 1, maximum: int
     return max(minimum, min(maximum, value))
 
 
+def _bounded_positive_int(value: object, maximum: int) -> int | None:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(numeric) or numeric <= 0:
+        return None
+    return max(1, min(int(maximum), int(round(numeric))))
+
+
 def _default_attachments_root() -> Path:
+    from backend.chat.media_storage import media_root
     from backend.services.hub_service import hub_service
 
-    return Path(hub_service.data_dir) / "chat_message_attachments"
+    return media_root(hub_service.data_dir, "attachments")
 
 
 def _default_artifacts_root() -> Path:
+    from backend.chat.media_storage import media_root
     from backend.services.hub_service import hub_service
 
-    return Path(hub_service.data_dir) / "chat_attachment_previews"
+    return media_root(hub_service.data_dir, "previews")
 
 
 @dataclass(frozen=True)
@@ -69,6 +82,7 @@ class ChatAttachmentPreviewJob:
     height: int | None
     attempt_count: int
     lease_owner: str
+    media_kind: str = ''
 
 
 class ChatAttachmentPreviewService:
@@ -355,6 +369,7 @@ class ChatAttachmentPreviewService:
                 height=int(attachment.height) if attachment.height is not None else None,
                 attempt_count=int(row.attempt_count or 0),
                 lease_owner=lease_owner,
+                media_kind=_normalize_text(getattr(attachment, "media_kind", None)).lower(),
             )
 
     def _mark_ready(
@@ -366,6 +381,7 @@ class ChatAttachmentPreviewService:
         source_kind: str = "",
         page_count: int = 0,
         sheets: list | None = None,
+        video_info: dict | None = None,
     ) -> bool:
         now = _utc_now()
         with self._session_factory() as session:
@@ -391,7 +407,22 @@ class ChatAttachmentPreviewService:
                     ready_at=now,
                 )
             )
-            return bool(result.rowcount)
+            if not bool(result.rowcount):
+                return False
+            if isinstance(video_info, dict) and video_info:
+                attachment = session.get(ChatMessageAttachment, job.attachment_id)
+                if attachment is not None and _normalize_text(attachment.storage_name) == job.storage_name:
+                    width = _bounded_positive_int(video_info.get("width"), 65535)
+                    height = _bounded_positive_int(video_info.get("height"), 65535)
+                    duration = _bounded_positive_int(video_info.get("duration_seconds", video_info.get("duration")), 2147483647)
+                    if width is not None and int(attachment.width or 0) <= 0:
+                        attachment.width = width
+                    if height is not None and int(attachment.height or 0) <= 0:
+                        attachment.height = height
+                    if duration is not None and int(getattr(attachment, "duration_seconds", None) or 0) <= 0:
+                        attachment.duration_seconds = duration
+                    session.add(attachment)
+            return True
 
     def _renew_lease(self, job: ChatAttachmentPreviewJob) -> bool:
         now = _utc_now()
@@ -489,6 +520,7 @@ class ChatAttachmentPreviewService:
                     height=job.height,
                 )
                 media = ChatAttachmentMedia(attachments_root=self._attachments_root, logger=logger)
+                video_info = None
                 if job.preview_kind == "image":
                     for variant in ("thumb", "preview"):
                         media.ensure_image_variant(
@@ -503,8 +535,35 @@ class ChatAttachmentPreviewService:
                         attachment=attachment,
                         source_path=source_path,
                     )
+                    try:
+                        from backend.chat.video_compress import probe_video_info
+                        video_info = probe_video_info(source_path) or None
+                    except Exception:
+                        logger.warning("chat video metadata probe failed attachment_id=%s", job.attachment_id)
+                    try:
+                        from backend.chat.media_storage import smb_enabled
+                        from backend.chat.video_compress import PLAYBACK_MIN_BYTES, encode_playback, playback_height
+
+                        height = playback_height()
+                        if (
+                            height is not None
+                            and smb_enabled()
+                            and int(job.file_size or 0) >= PLAYBACK_MIN_BYTES
+                            and job.media_kind not in {"file", "sticker"}
+                        ):
+                            encode_playback(
+                                source_path,
+                                media.resolve_variant_path(
+                                    conversation_id=job.conversation_id,
+                                    attachment_id=job.attachment_id,
+                                    variant=f"play{height}",
+                                ),
+                                height,
+                            )
+                    except Exception:
+                        logger.warning("chat video playback optimization failed attachment_id=%s", job.attachment_id)
                 _stop_heartbeat()
-                if not self._mark_ready(job=job, source_kind=job.preview_kind):
+                if not self._mark_ready(job=job, source_kind=job.preview_kind, video_info=video_info):
                     logger.warning("chat preview lease was lost attachment_id=%s", job.attachment_id)
                     return PREVIEW_STATUS_QUEUED
                 return PREVIEW_STATUS_READY

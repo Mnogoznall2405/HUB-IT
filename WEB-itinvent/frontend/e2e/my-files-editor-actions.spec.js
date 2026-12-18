@@ -209,7 +209,9 @@ test('native rename delegates to HUB with no extra toolbar or success banner and
   const instance = await page.locator('iframe').getAttribute('data-editor-instance');
   const area = await page.locator('main').boundingBox();
   const frame = await page.locator('iframe').boundingBox();
-  expect(Math.abs(frame.height - area.height)).toBeLessThan(2);
+  const statusStrip = await page.getByTestId('my-files-office-status-strip').boundingBox();
+  expect(Math.abs((frame.y - area.y) - statusStrip.height)).toBeLessThan(2);
+  expect(Math.abs(frame.height - (area.height - statusStrip.height))).toBeLessThan(2);
   await frameOf(page).getByLabel('Новое имя в редакторе').fill('Нативное имя');
   await frameOf(page).getByRole('button', { name: 'Применить имя в редакторе' }).click();
   await expect.poll(() => state.calls).toEqual([{ name: 'Нативное имя' }]);

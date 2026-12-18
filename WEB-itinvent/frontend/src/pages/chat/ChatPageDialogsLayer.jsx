@@ -1,15 +1,10 @@
-import { Suspense, lazy } from 'react';
-
+import lazyChatSurface from '../../components/chat/lazyChatSurface';
 import { loadChatDialogsModule } from './useChatDialogsController';
 
-const LazyChatDialogs = lazy(loadChatDialogsModule);
+const LazyChatDialogs = lazyChatSurface(loadChatDialogsModule, { inline: true });
 
 export default function ChatPageDialogsLayer({ open = false, ...dialogProps }) {
   if (!open) return null;
 
-  return (
-    <Suspense fallback={null}>
-      <LazyChatDialogs {...dialogProps} />
-    </Suspense>
-  );
+  return <LazyChatDialogs {...dialogProps} />;
 }

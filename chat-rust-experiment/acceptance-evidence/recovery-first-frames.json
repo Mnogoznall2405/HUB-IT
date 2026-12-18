@@ -1,0 +1,190 @@
+{
+ "suite": "recovery",
+ "reference": false,
+ "rust_sha256": "4baf92660c0f59551dc6af1c0edd805aadb93ac8e7122e37995fad1f7de609a1",
+ "cases": {
+  "python->python": {
+   "writer": "python",
+   "reader": "python",
+   "expected": 32,
+   "connected": 32,
+   "failures": {},
+   "cursor_recovered": 32,
+   "live": 0,
+   "committed": true,
+   "push": 32,
+   "first_history_status": {
+    "200": 16,
+    "503": 16
+   },
+   "history_status": {
+    "200": 32
+   },
+   "live_sequences": {
+    "[2, 3]": 32
+   },
+   "pushes_by_seq": [
+    0,
+    0,
+    32
+   ],
+   "jobs": [
+    [
+     1,
+     "delivered",
+     1
+    ],
+    [
+     2,
+     "delivered",
+     1
+    ],
+    [
+     3,
+     "delivered",
+     1
+    ]
+   ],
+   "missing_push": 64,
+   "extra_push": 0,
+   "ok": false
+  },
+  "rust->rust": {
+   "writer": "rust",
+   "reader": "rust",
+   "expected": 32,
+   "connected": 32,
+   "failures": {},
+   "cursor_recovered": 32,
+   "live": 0,
+   "committed": true,
+   "push": 64,
+   "first_history_status": {
+    "200": 32
+   },
+   "history_status": {
+    "200": 32
+   },
+   "live_sequences": {
+    "[2, 3]": 32
+   },
+   "pushes_by_seq": [
+    0,
+    32,
+    32
+   ],
+   "jobs": [
+    [
+     1,
+     "processing",
+     1
+    ],
+    [
+     2,
+     "delivered",
+     1
+    ],
+    [
+     3,
+     "delivered",
+     1
+    ]
+   ],
+   "missing_push": 32,
+   "extra_push": 0,
+   "ok": false
+  },
+  "rust->python": {
+   "writer": "rust",
+   "reader": "python",
+   "expected": 32,
+   "connected": 32,
+   "failures": {},
+   "cursor_recovered": 32,
+   "live": 0,
+   "committed": true,
+   "push": 32,
+   "first_history_status": {
+    "200": 16,
+    "503": 16
+   },
+   "history_status": {
+    "200": 32
+   },
+   "live_sequences": {
+    "[2, 3]": 32
+   },
+   "pushes_by_seq": [
+    0,
+    0,
+    32
+   ],
+   "jobs": [
+    [
+     1,
+     "processing",
+     1
+    ],
+    [
+     2,
+     "delivered",
+     1
+    ],
+    [
+     3,
+     "delivered",
+     1
+    ]
+   ],
+   "missing_push": 64,
+   "extra_push": 0,
+   "ok": false
+  },
+  "python->rust": {
+   "writer": "python",
+   "reader": "rust",
+   "expected": 32,
+   "connected": 32,
+   "failures": {},
+   "cursor_recovered": 32,
+   "live": 0,
+   "committed": true,
+   "push": 32,
+   "first_history_status": {
+    "200": 32
+   },
+   "history_status": {
+    "200": 32
+   },
+   "live_sequences": {
+    "[2, 3]": 32
+   },
+   "pushes_by_seq": [
+    0,
+    0,
+    32
+   ],
+   "jobs": [
+    [
+     1,
+     "processing",
+     1
+    ],
+    [
+     2,
+     "delivered",
+     1
+    ],
+    [
+     3,
+     "delivered",
+     1
+    ]
+   ],
+   "missing_push": 64,
+   "extra_push": 0,
+   "ok": false
+  }
+ },
+ "cluster_stopped": true
+}

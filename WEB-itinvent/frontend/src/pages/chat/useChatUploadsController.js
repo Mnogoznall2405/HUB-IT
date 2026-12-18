@@ -30,6 +30,7 @@ export default function useChatUploadsController({
   setOptimisticAiQueuedStatus,
   setReplyMessage,
   setThreadMenuAnchor,
+  userId,
 }) {
   const fileUploadAbortRef = useRef(null);
 
@@ -63,7 +64,7 @@ export default function useChatUploadsController({
 
   useEffect(() => () => {
     try {
-      fileUploadAbortRef.current?.abort?.();
+      fileUploadAbortRef.current?.abort?.('chat-unmount');
     } catch {
       // Ignore abort cleanup failures on unmount.
     }
@@ -120,6 +121,7 @@ export default function useChatUploadsController({
     setSelectedUploadItems,
     setSendingFiles,
     setThreadMenuAnchor,
+    userId,
   });
 
   const {

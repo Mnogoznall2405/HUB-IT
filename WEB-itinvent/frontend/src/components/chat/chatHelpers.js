@@ -303,8 +303,7 @@ export const canEditChatMessage = (message) => {
   return Boolean(String(message?.body || '').trim());
 };
 
-// В группе чужие сообщения удаляют только владелец и модераторы; сервер проверяет то же самое.
-// Если роль неизвестна (устаревший ответ), кнопку не прячем: решение останется за сервером.
+// В группе владелец и модератор считаются управляющими ролями.
 export const isChatGroupManagerRole = (role) => {
   const normalized = String(role || '').trim();
   return normalized === 'owner' || normalized === 'moderator';
@@ -313,10 +312,10 @@ export const isChatGroupManagerRole = (role) => {
 export const canDeleteChatMessage = (message, { conversationKind, viewerMemberRole } = {}) => {
   if (!message?.id || message?.is_deleted || message?.isOptimistic) return false;
   if (String(message?.kind || '').trim() === 'system') return false;
-  if (message?.is_own) return true;
-  if (String(conversationKind || '').trim() !== 'group') return false;
-  const role = String(viewerMemberRole || '').trim();
-  return !role || isChatGroupManagerRole(role);
+  if (String(conversationKind || '').trim() === 'group') {
+    return String(viewerMemberRole || '').trim() === 'owner';
+  }
+  return Boolean(message.is_own);
 };
 
 export const getMessagePreview = (message) => {
@@ -555,40 +554,17 @@ export const getSearchResultPreview = (message) => {
   return body || 'Сообщение';
 };
 
-export const resolvePresenceWithActivity = (presence, { activityAt = '', treatAsOnlineWindowMs = 2 * 60_000 } = {}) => {
-  const base = (presence && typeof presence === 'object') ? { ...presence } : {};
-  const activityRaw = String(activityAt || '').trim();
-  if (!activityRaw) return base;
-  const activityDate = new Date(activityRaw);
-  if (Number.isNaN(activityDate.getTime())) return base;
-  const currentRaw = String(base.last_seen_at || '').trim();
-  const currentDate = currentRaw ? new Date(currentRaw) : null;
-  const currentValid = currentDate && !Number.isNaN(currentDate.getTime());
-  if (currentValid && currentDate.getTime() >= activityDate.getTime()) {
-    return base;
-  }
-  const ageMs = Date.now() - activityDate.getTime();
-  const recentlyActive = Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= treatAsOnlineWindowMs;
-  return {
-    ...base,
-    is_online: Boolean(base.is_online) || recentlyActive,
-    last_seen_at: activityRaw,
-    // Force recomputation from last_seen_at / is_online — cached status_text may be stale.
-    status_text: recentlyActive || base.is_online ? 'В сети' : '',
-  };
-};
-
 export const formatPresenceText = (presence) => {
   if (!presence || typeof presence !== 'object') return 'Не в сети';
   if (presence.is_online) return 'В сети';
-  const statusText = normalizeTrimmedChatText(presence.status_text);
   // Prefer fresh last_seen_at over a stale precomputed status_text from list cache.
   const raw = String(presence.last_seen_at || '').trim();
-  if (!raw) return statusText || 'Не в сети';
+  if (!raw) return 'Не в сети';
   const date = new Date(raw);
-  if (Number.isNaN(date.getTime())) return statusText || 'Не в сети';
+  if (Number.isNaN(date.getTime())) return 'Не в сети';
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
+  if (diffMs < -60_000) return 'Не в сети';
   if (diffMs < 60_000) return 'Был(а) только что';
   if (diffMs < 60 * 60 * 1000) return `Был(а) ${Math.max(1, Math.floor(diffMs / 60_000))} мин назад`;
   if (date.toDateString() === now.toDateString()) return `Сегодня в ${formatShortTime(raw)}`;
@@ -703,9 +679,7 @@ export const getConversationHeaderSubtitle = (conversation, aiStatus) => {
     return 'Личные заметки';
   }
   if (conversation.kind === 'direct') {
-    const presence = resolvePresenceWithActivity(conversation?.direct_peer?.presence, {
-      activityAt: conversation?.last_message_is_own ? '' : conversation?.last_message_at,
-    });
+    const presence = conversation?.direct_peer?.presence;
     return formatPresenceText(presence);
   }
   if (isTaskConversation(conversation)) {
@@ -721,9 +695,7 @@ export const getConversationStatusLine = (conversation) => {
     return `Личные заметки • ${preview}`;
   }
   if (conversation.kind === 'direct') {
-    const presence = resolvePresenceWithActivity(conversation?.direct_peer?.presence, {
-      activityAt: conversation?.last_message_is_own ? '' : conversation?.last_message_at,
-    });
+    const presence = conversation?.direct_peer?.presence;
     return `${formatPresenceText(presence)} • ${preview}`;
   }
   if (isTaskConversation(conversation)) {
@@ -887,15 +859,32 @@ export const getUnreadAnchorId = (messages, viewerLastReadMessageId) => {
   return '';
 };
 
-export const buildTimelineItems = (messages, viewerLastReadMessageId, unreadAnchorIdOverride) => {
+export const buildTimelineItems = (messages, viewerLastReadMessageId, unreadAnchorIdOverride, range) => {
+  const list = Array.isArray(messages) ? messages : [];
+  const start = range?.start ?? 0;
+  const end = range?.end ?? list.length;
+  if (start >= end) return [];
   const unreadAnchorId = unreadAnchorIdOverride === undefined
-    ? getUnreadAnchorId(messages, viewerLastReadMessageId)
+    ? getUnreadAnchorId(list, viewerLastReadMessageId)
     : String(unreadAnchorIdOverride || '').trim();
   const timeline = [];
   let lastDateKey = '';
   let unreadInserted = false;
 
-  for (const message of Array.isArray(messages) ? messages : []) {
+  // A legacy row without a timestamp inherits the last valid day above the window.
+  if (start > 0 && new Date(list[start]?.created_at || '').toDateString() === 'Invalid Date') {
+    for (let index = start - 1; index >= 0; index -= 1) {
+      const date = list[index]?.created_at;
+      const key = new Date(date || '').toDateString();
+      if (key === 'Invalid Date') continue;
+      timeline.push({ type: 'date', key: `date:${key}`, label: getDateDividerLabel(date) });
+      lastDateKey = key;
+      break;
+    }
+  }
+
+  for (let index = start; index < end; index += 1) {
+    const message = list[index];
     const currentDateKey = new Date(message?.created_at || '').toDateString();
     if (currentDateKey && currentDateKey !== 'Invalid Date' && currentDateKey !== lastDateKey) {
       timeline.push({

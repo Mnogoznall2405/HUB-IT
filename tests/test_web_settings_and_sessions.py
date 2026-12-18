@@ -92,7 +92,8 @@ def test_idle_expired_session_becomes_invalid_without_logout(isolated_session_se
         user_id=1,
         username="admin",
         role="admin",
-        ip_address="127.0.0.1",
+        # Loopback can be classified as internal and has a different idle policy.
+        ip_address="192.0.2.5",
         user_agent="Mozilla/5.0",
         expires_at=_utc_now_iso(timedelta(hours=8)),
     )

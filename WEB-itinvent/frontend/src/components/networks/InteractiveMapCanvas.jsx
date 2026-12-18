@@ -523,6 +523,8 @@ function InteractiveMapCanvas({
                             active: true,
                             pointId: pointId,
                             pointerId: event.pointerId,
+                            startClientX: event.clientX,
+                            startClientY: event.clientY,
                             moved: false,
                           };
                           event.currentTarget.setPointerCapture(event.pointerId);
@@ -530,6 +532,9 @@ function InteractiveMapCanvas({
                         onPointerMove={(event) => {
                           if (!pointDragRef.current.active || pointDragRef.current.pointerId !== event.pointerId) return;
                           if (!onPointDrop) return;
+                          const deltaX = event.clientX - Number(pointDragRef.current.startClientX || event.clientX);
+                          const deltaY = event.clientY - Number(pointDragRef.current.startClientY || event.clientY);
+                          if (!pointDragRef.current.moved && Math.hypot(deltaX, deltaY) < 4) return;
                           pointDragRef.current.moved = true;
                           const container = containerRef.current;
                           if (!container || !baseSize.width || !baseSize.height) return;
@@ -549,6 +554,7 @@ function InteractiveMapCanvas({
                           if (event.currentTarget.releasePointerCapture) {
                             try { event.currentTarget.releasePointerCapture(event.pointerId); } catch (e) { }
                           }
+                          isPointPointerDownRef.current = false;
 
                           if (pointDragRef.current.moved && draggedPoint && onPointDrop) {
                             onPointDrop(pointId, draggedPoint.xRatio, draggedPoint.yRatio);
@@ -652,6 +658,8 @@ function InteractiveMapCanvas({
                             clusterId: cluster.id,
                             ids: cluster.points.map(p => p.id), // сохраняем все ID кластера
                             pointerId: event.pointerId,
+                            startClientX: event.clientX,
+                            startClientY: event.clientY,
                             moved: false,
                           };
                           event.currentTarget.setPointerCapture(event.pointerId);
@@ -659,6 +667,9 @@ function InteractiveMapCanvas({
                         onPointerMove={(event) => {
                           if (!pointDragRef.current.active || pointDragRef.current.pointerId !== event.pointerId) return;
                           if (!onPointDrop) return;
+                          const deltaX = event.clientX - Number(pointDragRef.current.startClientX || event.clientX);
+                          const deltaY = event.clientY - Number(pointDragRef.current.startClientY || event.clientY);
+                          if (!pointDragRef.current.moved && Math.hypot(deltaX, deltaY) < 4) return;
                           pointDragRef.current.moved = true;
                           const container = containerRef.current;
                           if (!container || !baseSize.width || !baseSize.height) return;
@@ -679,6 +690,7 @@ function InteractiveMapCanvas({
                           if (event.currentTarget.releasePointerCapture) {
                             try { event.currentTarget.releasePointerCapture(event.pointerId); } catch (e) { }
                           }
+                          isPointPointerDownRef.current = false;
 
                           if (pointDragRef.current.moved && draggedPoint && draggedPoint.clusterId === cluster.id && onPointDrop) {
                             onPointDrop(draggedPoint.ids, draggedPoint.xRatio, draggedPoint.yRatio);

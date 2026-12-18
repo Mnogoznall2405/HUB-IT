@@ -4,16 +4,15 @@ using Hub.Agent.Core.Support;
 namespace Hub.Agent.Core.Configuration;
 
 /// <summary>
-/// Runtime configuration. Names, defaults and clamping rules are identical to
-/// the Python agent (agent.py / load_config) so the same .env and MSI
-/// properties keep working without a migration step.
+/// Runtime configuration. Environment names and clamping rules remain compatible
+/// with the Python agent; heartbeat and software collection defaults differ.
 /// </summary>
 public sealed record AgentConfig
 {
     public const string DefaultServerUrl = "https://hubit.zsgp.ru/api/v1/inventory";
     public const int DefaultFullSnapshotInterval = 3600;
-    public const int DefaultHeartbeatInterval = 600;
-    public const int DefaultHeartbeatJitter = 120;
+    public const int DefaultHeartbeatInterval = 150;
+    public const int DefaultHeartbeatJitter = 30;
     public const int DefaultOutlookRefreshSec = 300;
     public const int DefaultRunCommandTimeoutSec = 20;
     public const int DefaultInventoryQueueBatch = 5;
@@ -30,6 +29,8 @@ public sealed record AgentConfig
     public string ApiKey { get; init; } = string.Empty;
     public int FullSnapshotIntervalSec { get; init; } = DefaultFullSnapshotInterval;
     public int HeartbeatIntervalSec { get; init; } = DefaultHeartbeatInterval;
+    public bool RefreshSocketEnabled { get; init; }
+    internal bool AllowPilotWake { get; init; }
     public int HeartbeatJitterSec { get; init; } = DefaultHeartbeatJitter;
     public int OutlookRefreshSec { get; init; } = DefaultOutlookRefreshSec;
     public int RunCommandTimeoutSec { get; init; } = DefaultRunCommandTimeoutSec;
@@ -50,8 +51,9 @@ public sealed record AgentConfig
     public bool UsbInventoryEnabled { get; init; } = true;
     public bool SecurityPostureEnabled { get; init; } = true;
     public bool SoftwareStoreAppsEnabled { get; init; } = true;
+    public string PortableSoftwareSources { get; init; } = @"%SystemDrive%\PortableApps";
     public bool LowPriority { get; init; } = true;
-    public int SoftwareInventoryIntervalHours { get; init; } = 168;
+    public int SoftwareInventoryIntervalHours { get; init; } = 24;
     public bool ForceSoftwareInventory { get; init; }
 
     /// <summary>False for --dry-run: collect everything but never touch runtime state files.</summary>
@@ -59,6 +61,7 @@ public sealed record AgentConfig
 
     /// <summary>Skip the (potentially slow) user profile size scan.</summary>
     public bool SkipProfileSizes { get; init; }
+    public bool SkipOutlook { get; init; }
 
     public static AgentConfig Load(IReadOnlyDictionary<string, string?> env, Action<string>? warn = null)
     {
@@ -105,6 +108,7 @@ public sealed record AgentConfig
         }
 
         var caBundle = Text.Sanitize(Get(env, "ITINV_AGENT_CA_BUNDLE", string.Empty));
+        var caConfigured = caBundle.Length > 0;
         if (caBundle.Length > 0)
         {
             var expanded = Environment.ExpandEnvironmentVariables(caBundle);
@@ -125,6 +129,8 @@ public sealed record AgentConfig
             ApiKey = apiKey,
             FullSnapshotIntervalSec = fullSnapshot,
             HeartbeatIntervalSec = heartbeat,
+            RefreshSocketEnabled = (!caConfigured || caBundle.Length > 0) && Text.Truthy(Get(env, "ITINV_AGENT_REFRESH_WS_ENABLED", "0"), false),
+            AllowPilotWake = !caConfigured && !env.ContainsKey("ITINV_AGENT_REFRESH_WS_ENABLED"),
             HeartbeatJitterSec = jitter,
             OutlookRefreshSec = outlookRefresh,
             RunCommandTimeoutSec = runCommandTimeout,
@@ -146,9 +152,10 @@ public sealed record AgentConfig
             UsbInventoryEnabled = Text.Truthy(Get(env, "ITINV_USB_INVENTORY_ENABLED", "1"), true),
             SecurityPostureEnabled = Text.Truthy(Get(env, "ITINV_SECURITY_POSTURE_ENABLED", "1"), true),
             SoftwareStoreAppsEnabled = Text.Truthy(Get(env, "ITINV_SOFTWARE_STORE_APPS_ENABLED", "1"), true),
+            PortableSoftwareSources = Get(env, "ITINV_PORTABLE_SOFTWARE_PATHS", @"%SystemDrive%\PortableApps") ?? string.Empty,
             LowPriority = Text.Truthy(Get(env, "ITINV_AGENT_LOW_PRIORITY", "1"), true),
-            SoftwareInventoryIntervalHours = Math.Max(1,
-                Text.ToInt(Get(env, "ITINV_SOFTWARE_INVENTORY_INTERVAL_HOURS", null), 168)),
+            SoftwareInventoryIntervalHours = Math.Max(0,
+                Text.ToInt(Get(env, "ITINV_SOFTWARE_INVENTORY_INTERVAL_HOURS", null), 24)),
         };
     }
 

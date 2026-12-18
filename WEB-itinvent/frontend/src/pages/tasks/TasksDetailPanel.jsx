@@ -2,6 +2,7 @@ import {
   getTransferActReminderLabel,
   isTransferActUploadTask,
 } from '../../lib/hubTaskIntegrations';
+import { useAuth } from '../../contexts/AuthContext';
 import TasksDetailWorkspace from '../../components/hub/tasks/TasksDetailWorkspace';
 import { useTasksDetailSlice, useTasksFiltersSlice, useTasksUiSlice } from './TasksPageContext';
 
@@ -9,6 +10,7 @@ export default function TasksDetailPanel() {
   const ui = useTasksUiSlice();
   const detail = useTasksDetailSlice();
   const filters = useTasksFiltersSlice();
+  const { user, hasPermission } = useAuth();
 
   return (
     <TasksDetailWorkspace
@@ -66,6 +68,7 @@ export default function TasksDetailPanel() {
         : undefined}
       onOpenEditTask={detail.openEditTask}
       onDeleteTask={(task) => void detail.handleDeleteTask(task)}
+      discussionFilesViewer={hasPermission('chat.read') ? user?.id : null}
       onOpenTaskDiscussion={detail.handleOpenTaskDiscussion}
       onRetryTaskDiscussion={detail.retryTaskDiscussion}
       onToggleChecklistItem={detail.handleToggleTaskChecklistItem}

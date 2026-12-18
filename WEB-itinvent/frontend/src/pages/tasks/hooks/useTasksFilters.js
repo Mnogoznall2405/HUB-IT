@@ -66,6 +66,7 @@ export default function useTasksFilters({
   const [completedTasksOpen, setCompletedTasksOpen] = useState(false);
 
   const searchInputRef = useRef(null);
+  const lastUrlQuery = useRef(initialFilters.q);
 
   const updateSearch = useCallback((mutate, { replace = true } = {}) => {
     const params = new URLSearchParams(location.search || '');
@@ -75,20 +76,20 @@ export default function useTasksFilters({
     if (nextSearch === currentSearch) return;
     navigate(
       { pathname: location.pathname, search: nextSearch ? `?${nextSearch}` : '' },
-      { replace },
+      { replace, state: location.state },
     );
-  }, [location.pathname, location.search, navigate]);
+  }, [location.pathname, location.search, location.state, navigate]);
+
+  const commitSearch = useCallback(() => {
+    const trimmed = String(q || '').trim();
+    if (trimmed && trimmed.length < TASKS_QUERY_MIN_CHARS) return;
+    setDebouncedQ(trimmed);
+  }, [q]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const trimmed = String(q || '').trim();
-      // Skip searches for stray single characters: they either return nothing or
-      // flood the LIKE '%…%' scan; keep the previous debounced value instead.
-      if (trimmed.length > 0 && trimmed.length < TASKS_QUERY_MIN_CHARS) return;
-      setDebouncedQ(trimmed);
-    }, 250);
+    const timer = window.setTimeout(commitSearch, 250);
     return () => window.clearTimeout(timer);
-  }, [q]);
+  }, [commitSearch]);
   useEffect(() => {
     if (!mobileSearchOpen || !isMobile) return undefined;
     const frameId = window.requestAnimationFrame(() => {
@@ -110,8 +111,11 @@ export default function useTasksFilters({
 
     setPageMode((prev) => (prev === nextPageMode ? prev : nextPageMode));
     setViewMode((prev) => (prev === nextView ? prev : nextView));
-    setQ((prev) => (prev === next.q ? prev : next.q));
-    setDebouncedQ((prev) => (prev === next.q ? prev : next.q));
+    if (next.q !== lastUrlQuery.current) {
+      lastUrlQuery.current = next.q;
+      setQ(next.q);
+      setDebouncedQ(next.q);
+    }
     setStatusFilter((prev) => (prev === next.status ? prev : next.status));
     setDueState((prev) => (prev === next.dueState ? prev : next.dueState));
     setAssigneeFilter((prev) => (prev === next.assigneeFilter ? prev : next.assigneeFilter));
@@ -220,6 +224,7 @@ export default function useTasksFilters({
 
   const resetFilters = useCallback(() => {
     setQ('');
+    setDebouncedQ('');
     setStatusFilter('');
     setDueState('');
     setAssigneeFilter('');
@@ -295,6 +300,7 @@ export default function useTasksFilters({
     q,
     setQ,
     debouncedQ,
+    commitSearch,
     statusFilter,
     setStatusFilter,
     dueState,

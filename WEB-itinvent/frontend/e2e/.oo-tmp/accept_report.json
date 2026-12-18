@@ -1,0 +1,88 @@
+{
+  "timings": [
+    {
+      "stage": "upload+ready",
+      "file": "acc-a.docx",
+      "fileId": "665dfc0b47794310b6c916b46d79fdc7",
+      "name": "acc-a.docx",
+      "tUpload": 36,
+      "readyWaitMs": 2024.7999999523163,
+      "viewMs": 13
+    },
+    {
+      "stage": "upload+ready",
+      "file": "acc-b.xlsx",
+      "fileId": "acf5609449ad47b78cc1d86bfdad09d5",
+      "name": "acc-b.xlsx",
+      "tUpload": 327.10000014305115,
+      "readyWaitMs": 2271.7999999523163,
+      "viewMs": 13.199999809265137
+    },
+    {
+      "stage": "upload+ready",
+      "file": "acc-c.pptx",
+      "fileId": "9926205327c44bb5bf69f6533f56c8d7",
+      "name": "acc-c.pptx",
+      "tUpload": 32.60000014305115,
+      "readyWaitMs": 2026.5,
+      "viewMs": 15.099999904632568
+    },
+    {
+      "stage": "render",
+      "file": "acc-a.docx",
+      "rendered": true,
+      "ms": 2608,
+      "iframeSrc": "http://localhost:5174/onlyoffice/10.0.0-057546c727559c3342980f435c36c3"
+    },
+    {
+      "stage": "render",
+      "file": "acc-b.xlsx",
+      "rendered": true,
+      "ms": 8478,
+      "iframeSrc": "http://localhost:5174/onlyoffice/10.0.0-057546c727559c3342980f435c36c3"
+    },
+    {
+      "stage": "render",
+      "file": "acc-c.pptx",
+      "rendered": false,
+      "ms": 120317,
+      "iframeSrc": ""
+    }
+  ],
+  "checks": {
+    "render_acc-a.docx": true,
+    "render_acc-b.xlsx": true,
+    "render_acc-c.pptx": false,
+    "concurrent": [
+      {
+        "i": 0,
+        "ms": 7360,
+        "ok": true
+      },
+      {
+        "i": 1,
+        "ms": 10469,
+        "ok": true
+      },
+      {
+        "i": 2,
+        "ms": 120200,
+        "ok": false
+      }
+    ],
+    "mail_source": {
+      "ready": true,
+      "err": null,
+      "iframe": false,
+      "ms": 2518
+    }
+  },
+  "startedAt": "2026-11-22T19:18:19.133Z",
+  "summary": {
+    "render_ms_p50": 8478,
+    "render_ms_p95": 120317,
+    "view_ms_p50": 13.199999809265137,
+    "view_ms_p95": 15.099999904632568,
+    "all_render_ok": false
+  }
+}

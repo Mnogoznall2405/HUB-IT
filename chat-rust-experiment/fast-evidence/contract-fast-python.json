@@ -1,0 +1,157 @@
+{
+ "args": {
+  "suite": "contract",
+  "variant": "fast",
+  "profile": "python",
+  "repeat": 1
+ },
+ "python_files_sha": "05ed85689e417d52a3410a5791595f208039e7cef9d0549807c21be7d6b9be26",
+ "patch_sha": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+ "rust_sha": "620b5f0f53239f32911f559e90e2e74008f9f5beeaef05bb54321ca90f2945e9",
+ "cases": {
+  "0": {
+   "ok": true,
+   "routes": {
+    "reply_cursor_hydration": {
+     "pass": true,
+     "evidence": {
+      "replay_and_hydrate": true
+     }
+    },
+    "anonymous_and_nonmember": {
+     "pass": true,
+     "evidence": {
+      "foreign_write_commits": 0
+     }
+    },
+    "invalid_enum_no_commit": {
+     "pass": true,
+     "evidence": {
+      "http": 422,
+      "commits": 0
+     }
+    },
+    "sidebar_and_bootstrap": {
+     "pass": true,
+     "evidence": {
+      "member_visible": true,
+      "outsider_hidden": true
+     }
+    },
+    "reaction_toggle": {
+     "pass": true,
+     "evidence": {
+      "toggle": true
+     }
+    },
+    "search_existing_message": {
+     "pass": true,
+     "evidence": {
+      "found": true
+     }
+    },
+    "mark_read": {
+     "pass": true,
+     "evidence": {
+      "response_keys": [
+       "conversation_id",
+       "message_id",
+       "read_at"
+      ]
+     }
+    },
+    "create_group_and_peer_open": {
+     "pass": true,
+     "evidence": {
+      "members": 2
+     }
+    },
+    "upload_and_resume": {
+     "pass": true,
+     "evidence": {
+      "repeated_chunk": true
+     }
+    },
+    "folder_create_and_assign": {
+     "pass": true,
+     "evidence": {
+      "owned_link": true
+     }
+    },
+    "forward_between_rooms": {
+     "pass": true,
+     "evidence": {
+      "origin_preserved": true
+     }
+    },
+    "schedule_and_list": {
+     "pass": true,
+     "evidence": {
+      "visible_pending": true
+     }
+    },
+    "calls_without_provider": {
+     "pass": true,
+     "evidence": {
+      "disabled_code": "calls_not_configured"
+     }
+    },
+    "assistant_capability_catalog": {
+     "pass": true,
+     "evidence": {
+      "catalog_rows": 26
+     }
+    },
+    "task_picker": {
+     "pass": true,
+     "evidence": {
+      "empty_tasks": true
+     }
+    },
+    "push_client_configuration": {
+     "pass": true,
+     "evidence": {
+      "provider_disabled": true
+     }
+    },
+    "sticker_catalog": {
+     "pass": true,
+     "evidence": {
+      "empty_library": true
+     }
+    },
+    "edit_delete": {
+     "pass": true,
+     "evidence": {
+      "edit_then_delete": true
+     }
+    },
+    "private_folder_detail": {
+     "pass": true,
+     "evidence": {
+      "owner_exact_payload": true,
+      "other": 404
+     }
+    },
+    "unread_counts_from_committed_state": {
+     "pass": true,
+     "evidence": {
+      "messages_unread_total": 11,
+      "conversations_unread": 2,
+      "mentions_unread_total": 2
+     }
+    }
+   }
+  },
+  "media-0": {
+   "pass": true,
+   "evidence": {
+    "ok": true,
+    "bytes": 69632,
+    "sha256": "58b06460ddcf54b1235d12fdb6801d61f30dd49c6178359225e630ff7df88b95"
+   },
+   "ok": true
+  }
+ },
+ "cluster_stopped": true
+}

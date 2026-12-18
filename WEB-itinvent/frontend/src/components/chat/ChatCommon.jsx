@@ -387,11 +387,13 @@ export function ConversationAvatar({
   );
 }
 
-export function TaskShareCard({ task, navigate, ui, theme, isOwn = false }) {
+export function TaskShareCard({ task, sourceMessageId = '', navigate, ui, theme, isOwn = false }) {
   const statusMeta = getStatusMeta(task?.status);
   const priorityMeta = getPriorityMeta(task?.priority);
   const handleOpenTask = () => {
-    navigate(buildTaskDetailPath(task.id));
+    const path = buildTaskDetailPath(task.id);
+    if (sourceMessageId) navigate(path, { state: { taskSourceMessageId: sourceMessageId } });
+    else navigate(path);
   };
 
   const handleTaskKeyDown = (event) => {
@@ -564,7 +566,7 @@ function VoiceMessagePlayer({ fileUrl, openUrl, fileName, fileSize, durationSeco
       <audio
         ref={audioRef}
         src={fileUrl}
-        preload="metadata"
+        preload={Number(durationSeconds) > 0 ? 'none' : 'metadata'}
         onError={() => {
           setPlaying(false);
           setPlaybackError(true);
@@ -572,7 +574,7 @@ function VoiceMessagePlayer({ fileUrl, openUrl, fileName, fileSize, durationSeco
         onLoadedMetadata={(e) => {
           setPlaybackError(false);
           tryResolveDuration(e.currentTarget);
-          probeDuration(e.currentTarget);
+          if (!(Number(durationSeconds) > 0)) probeDuration(e.currentTarget);
         }}
         onDurationChange={(e) => tryResolveDuration(e.currentTarget)}
         onTimeUpdate={(e) => {
@@ -1360,15 +1362,16 @@ export function AttachmentCard({
   const previewUrl = normalizeChatAttachmentUrl(variantUrls.preview);
   const attachmentKind = getAttachmentKind(attachment);
   const stickerPackShortName = attachmentKind === 'sticker' ? getStickerPackShortName(attachment) : '';
+  const smallImage = attachmentKind === 'image' && Number(attachment?.mediaMaxWidth ?? 300) <= 320;
   const fileUrl = isImageAttachment(attachment)
-    ? (directPreviewUrl || previewUrl || thumbUrl || openUrl || originalUrl)
+    ? (directPreviewUrl || (smallImage && thumbUrl) || previewUrl || thumbUrl || openUrl || originalUrl)
     : (attachmentKind === 'video' ? (directPreviewUrl || previewUrl || openUrl || originalUrl) : openUrl);
   const posterUrl = attachmentKind === 'video' || attachmentKind === 'sticker'
     ? (directPosterUrl || normalizeChatAttachmentUrl(variantUrls.poster))
     : '';
   const fallbackFileUrls = useMemo(
-    () => compactUrlList(previewUrl, thumbUrl, openUrl, inlineOriginalUrl, originalUrl, downloadOriginalUrl),
-    [downloadOriginalUrl, inlineOriginalUrl, openUrl, originalUrl, previewUrl, thumbUrl],
+    () => compactUrlList(directPreviewUrl, previewUrl, thumbUrl, openUrl, inlineOriginalUrl, originalUrl, downloadOriginalUrl),
+    [directPreviewUrl, downloadOriginalUrl, inlineOriginalUrl, openUrl, originalUrl, previewUrl, thumbUrl],
   );
   const previewable = isImageAttachment(attachment)
     || resolveAttachmentKind({

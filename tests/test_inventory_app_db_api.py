@@ -121,6 +121,7 @@ def test_inventory_endpoints_support_app_db_backend(temp_dir, monkeypatch):
     card = {
         "inv_no": "101795",
         "mac_address": "AA-BB-CC-DD-EE-01",
+        "type_name": "Системный блок",
         "network_name": "PC-01",
         "domain_name": "",
         "ip_address": "10.10.1.11",
@@ -231,6 +232,25 @@ def test_inventory_delete_computer_removes_host_and_related_rows(temp_dir, monke
         assert False, "expected 404"
     except inventory.HTTPException as exc:
         assert exc.status_code == 404
+
+
+def test_deleting_duplicate_preserves_sibling_events_and_card(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory, "get_app_database_url", lambda: database_url)
+    monkeypatch.setattr(inventory, "ensure_user_permission", lambda *args, **kwargs: None)
+    store = inventory.AppInventoryStore(database_url=database_url)
+    for index, mac in enumerate(("AABBCCDDEE01", "AABBCCDDEE02")):
+        store.upsert_host({"mac_address": mac, "hostname": "PC-01", "timestamp": 1710000000 + index, "report_type": "full_snapshot"})
+        store.upsert_sql_context(mac_address=mac, hostname="pc-01", db_id="DB1", context={"inv_no": "101795"})
+        store.append_change_event({"event_id": f"evt-{index}", "mac_address": mac, "hostname": "PC-01", "detected_at": 1710000010 + index, "change_types": ["ram_gb"]})
+    assert len(store.list_change_events()) == 2
+    assert len(store.list_bound_context_rows()) == 2
+    result = inventory.delete_computer(mac_address="AA-BB-CC-DD-EE-01", current_user=_user())
+    assert result["deleted"] is True
+    assert store.get_host("AABBCCDDEE02") is not None
+    assert [row["mac_address"] for row in store.list_bound_context_rows()] == ["AABBCCDDEE02"]
+    assert [row["event_id"] for row in store.list_change_events()] == ["evt-1"]
 
 
 def test_inventory_heartbeat_deferred_updates_presence_without_full_rewrite(temp_dir, monkeypatch):

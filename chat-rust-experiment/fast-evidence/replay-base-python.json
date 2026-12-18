@@ -1,0 +1,99 @@
+{
+ "args": {
+  "suite": "replay",
+  "variant": "base",
+  "profile": "python",
+  "repeat": 1
+ },
+ "python_files_sha": "8b4d6ecd2c9e45392a041b9afa4c1fbe09451c90468a79014add645e32afc835",
+ "patch_sha": null,
+ "rust_sha": "4baf92660c0f59551dc6af1c0edd805aadb93ac8e7122e37995fad1f7de609a1",
+ "cases": {
+  "replay": {
+   "ok": false,
+   "states": [
+    [
+     930000,
+     1,
+     0,
+     0,
+     false,
+     false,
+     false
+    ],
+    [
+     930001,
+     2,
+     1,
+     0,
+     false,
+     false,
+     false
+    ],
+    [
+     930002,
+     3,
+     0,
+     0,
+     false,
+     false,
+     false
+    ],
+    [
+     930003,
+     0,
+     3,
+     1,
+     false,
+     false,
+     false
+    ]
+   ],
+   "expected": [
+    [
+     930000,
+     3,
+     0,
+     0,
+     false,
+     false,
+     false
+    ],
+    [
+     930001,
+     2,
+     1,
+     1,
+     false,
+     false,
+     false
+    ],
+    [
+     930002,
+     3,
+     0,
+     0,
+     false,
+     false,
+     false
+    ],
+    [
+     930003,
+     0,
+     3,
+     1,
+     false,
+     false,
+     false
+    ]
+   ],
+   "jobs": [
+    [
+     "delivered",
+     3
+    ]
+   ]
+  }
+ },
+ "cluster_stopped": true
+}

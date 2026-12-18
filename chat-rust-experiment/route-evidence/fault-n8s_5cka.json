@@ -1,0 +1,116 @@
+{
+ "mode": "fault",
+ "patches": {
+  "fast-python.patch": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+  "lane-python.patch": "aa536fd80e19457facfdde4590b32e1356111d41551399997b40d2be21e0bdcb",
+  "bridge-python.patch": "7486e2514088f0425657a58c47eb2cd150535ff57c0625a3163b85e5e9f01035",
+  "badge-python.patch": "7c20b006c289e9246a970a3522113aa31673d2988da4462d74ab5377f0522ee6",
+  "badge-writer-python.patch": "0895fa3ee525940db21158d43c0a4a6ff94e135317efb3b3423272a9d028c5a7",
+  "badge-batch-python.patch": "25e5275f5e0c9c21372cca063a4d96cc7a0ccd7d261323f6bf5651927b8a1829",
+  "route-python.patch": "a3e73333793e3f10409e8b3bdd389096dee4368de14840c08a83b2f3312485e4"
+ },
+ "binary": "253b601a98c8004f39ed430320178d02223f88552cb254b52f6b495bb1bd1b8f",
+ "harness": "ef5114266655c3e2bae484e7ed8be2201cadb3e0ad4c1c39840ffafbd660e66b",
+ "launcher": "516f6c974501525c3854c1152092ca74cb3b2da11f0c2bb8dfdc954edf3c798f",
+ "cases": {
+  "cookie_retry_via_rust": true,
+  "access_and_input": [
+   401,
+   403,
+   422
+  ],
+  "lost_ack_1": {
+   "upstream": 200,
+   "public": 503,
+   "seq": 2
+  },
+  "lost_ack_2": {
+   "upstream": 200,
+   "public": 503,
+   "seq": 3
+  },
+  "old_blocked_while_pending": 1,
+  "unreachable": {
+   "status": 503,
+   "commits": 0
+  },
+  "updated_rollback": {
+   "history_ids": [
+    "a7854aad-997a-4b01-af5b-2ed72f94de31",
+    "e92d8a4a-d277-463a-a751-2fb4764095cb",
+    "ef3c0c1b-311a-44b6-8f32-a82e2bca0885",
+    "cc54fe6f-b05a-44e4-bc51-f5cddee89b03"
+   ],
+   "seq": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "writer_refs": [
+    1,
+    1,
+    1,
+    0
+   ],
+   "completed_refs": [
+    1,
+    1,
+    1,
+    1
+   ],
+   "live_frames": 4,
+   "peer_counts": [
+    4,
+    1,
+    2
+   ],
+   "push": {
+    "rows": 12,
+    "sha256": "3de6d599644a4421030fe8c916461fe17a8260820e7b66b9aaa2995ee2c274ad"
+   }
+  },
+  "old_after_drain": {
+   "pending": 0,
+   "history": 4,
+   "new_seq": 5,
+   "push": {
+    "rows": 15,
+    "sha256": "71a297ff95c82672a6edfe2aca54809a818b3a6c9ff4a3555b231ca01c6f6159"
+   }
+  },
+  "python_only": {
+   "group_outside_cohort": 200,
+   "non_group": 200,
+   "markdown": 200,
+   "reply": 200,
+   "no_key": 200,
+   "contact": 200
+  },
+  "public_contract": {
+   "reply_cursor_hydration": true,
+   "anonymous_and_nonmember": true,
+   "invalid_enum_no_commit": true,
+   "sidebar_and_bootstrap": true,
+   "reaction_toggle": true,
+   "search_existing_message": true,
+   "mark_read": true,
+   "create_group_and_peer_open": true,
+   "upload_and_resume": true,
+   "folder_create_and_assign": true,
+   "forward_between_rooms": true,
+   "schedule_and_list": true,
+   "calls_without_provider": true,
+   "assistant_capability_catalog": true,
+   "task_picker": true,
+   "push_client_configuration": true,
+   "sticker_catalog": true,
+   "edit_delete": true,
+   "private_folder_detail": true,
+   "unread_counts_from_committed_state": true
+  },
+  "sixth_group_in_one_minute": 429
+ },
+ "ok": true,
+ "cluster_stopped": true
+}

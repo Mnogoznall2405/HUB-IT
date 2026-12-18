@@ -1,0 +1,36 @@
+# Quadlet unit for ONLYOFFICE Document Server — hardened replacement for
+# /etc/containers/systemd/onlyoffice.container on the DS host (10.103.0.11).
+#
+# Changes vs the incident configuration:
+# 1. Image pinned by digest instead of floating :latest. The digest is the exact
+#    image that ran during the 2026-12-09 incident analysis (ONLYOFFICE Docs 10.0.0
+#    Community). Upgrades become a deliberate, reviewed edit of this file.
+# 2. local-production-linux.json bind-mounted into the config dir. The entrypoint
+#    regenerates local.json from env vars at every boot (it is NOT persistent),
+#    while node-config resolves local-production-linux.json with the highest
+#    priority — so expire overrides here survive recreation and image upgrades.
+#
+# Apply procedure: see documentation/technical/ONLYOFFICE_CACHE_OPERATIONS.md
+# (requires prepare4shutdown drain + user approval before recreation).
+
+[Unit]
+Description=ONLYOFFICE Document Server
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=docker.io/onlyoffice/documentserver@sha256:bff1a9fd46f2b79ada776fd0447c3fccf66cbf44c1996ec9316efa8ac4ee3fd5
+ContainerName=onlyoffice
+PublishPort=10.103.0.11:8080:80
+EnvironmentFile=/etc/onlyoffice/ds.env
+Volume=/srv/onlyoffice/data:/var/www/onlyoffice/Data:Z
+Volume=/srv/onlyoffice/log:/var/log/onlyoffice:Z
+Volume=/srv/onlyoffice/lib:/var/lib/onlyoffice:Z
+Volume=/etc/onlyoffice/local-production-linux.json:/etc/onlyoffice/documentserver/local-production-linux.json:Z
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target

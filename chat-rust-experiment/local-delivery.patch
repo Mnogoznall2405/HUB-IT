@@ -1,0 +1,58 @@
+--- a/WEB-itinvent/backend/chat/realtime.py
++++ b/WEB-itinvent/backend/chat/realtime.py
+@@ -1233,6 +1233,13 @@
+         with self._lock:
+             return {int(user_id) for user_id in self._user_connection_ids.keys()}
+ 
++    def live_delivery_targets(self, user_ids: list[int]) -> list[int]:
++        """Only local transport has a complete view of connected recipients."""
++        if self._realtime_transport != "local":
++            return user_ids
++        with self._lock:
++            return [uid for uid in user_ids if uid in self._user_connection_ids]
++
+     def conversation_room_user_ids(self, *, conversation_id: str) -> set[int]:
+         normalized_conversation_id = str(conversation_id or "").strip()
+         if not normalized_conversation_id:
+--- a/WEB-itinvent/backend/api/v1/chat/_common.py
++++ b/WEB-itinvent/backend/api/v1/chat/_common.py
+@@ -73,6 +73,7 @@
+ # Read concurrency is acquired BEFORE threadpool submit (does not cancel running SQL).
+ from backend.chat.write_path_limits import (  # noqa: E402
++    CHAT_AUX_WRITE_DB_SLOTS,
+     CHAT_READ_ACQUIRE_TIMEOUT_MS,
+     CHAT_READ_CONCURRENCY,
+ )
+ 
+@@ -121,7 +122,9 @@
+ def _after_send_high_sem() -> asyncio.Semaphore:
+     global _CHAT_AFTER_SEND_HIGH_SEM
+     if _CHAT_AFTER_SEND_HIGH_SEM is None:
+-        _CHAT_AFTER_SEND_HIGH_SEM = asyncio.Semaphore(CHAT_AFTER_SEND_HIGH_CONCURRENCY)
++        # Queue before occupying a thread that can only wait for a DB slot.
++        capacity = min(CHAT_AFTER_SEND_HIGH_CONCURRENCY, max(1, CHAT_AUX_WRITE_DB_SLOTS))
++        _CHAT_AFTER_SEND_HIGH_SEM = asyncio.Semaphore(capacity)
+     return _CHAT_AFTER_SEND_HIGH_SEM
+ 
+ 
+@@ -982,6 +985,10 @@
+                 for item in list(realtime.get("member_user_ids") or [])
+                 if int(item) > 0
+             ]
++            live_ids = _chat_realtime().live_delivery_targets(enrich_member_ids)
++            # The sender's enriched view needs receipts from offline members too.
++            if int(realtime.get("sender_user_id") or 0) not in live_ids:
++                enrich_member_ids = live_ids
+             if enrich_conversation_id and enrich_message_id and enrich_member_ids:
+                 _pkg()._schedule_chat_background_task(
+                     _publish_message_updated(
+--- a/WEB-itinvent/backend/chat/realtime_side_effects.py
++++ b/WEB-itinvent/backend/chat/realtime_side_effects.py
+@@ -452,6 +452,7 @@
+         conversation_id=normalized_conversation_id,
+         member_user_ids=member_user_ids,
+     )
++    member_ids = chat_realtime.live_delivery_targets(member_ids)
+     if not normalized_conversation_id or not normalized_message_id or not member_ids:
+         return
+     conversation_updates_by_user, unread_summaries_by_user = await asyncio.gather(

@@ -1,6 +1,7 @@
 """Chat attachment download and preview endpoints."""
 from __future__ import annotations
 
+import io
 import re
 import shutil
 from pathlib import Path
@@ -9,7 +10,8 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse
+from PIL import Image, ImageDraw
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from backend.api.deps import ensure_user_permission, require_permission
 from backend.api.v1.chat._shim import chat_api
@@ -29,6 +31,18 @@ router = APIRouter()
 _IMMUTABLE_STICKER_CACHE_HEADERS = {
     "Cache-Control": "private, max-age=31536000, immutable",
 }
+def _build_pending_poster() -> bytes:
+    image = Image.new("RGB", (160, 90), "#0f172a")
+    draw = ImageDraw.Draw(image)
+    draw.polygon([(70, 30), (70, 60), (98, 45)], fill="#e2e8f0")
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    return output.getvalue()
+
+
+_PENDING_POSTER = _build_pending_poster()
+
+
 _SAFE_INLINE_MIME_TYPES = {
     "application/pdf", "text/plain", "text/csv", "text/tab-separated-values",
     "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp",
@@ -106,15 +120,23 @@ async def download_chat_attachment(
     attachment_id: str,
     inline: bool = Query(False),
     variant: Optional[str] = Query(None),
+    request: Request = None,
     current_user: User = Depends(require_permission(PERM_CHAT_READ)),
 ):
     try:
+        normalized_variant = str(variant or "").strip().lower()
         attachment = await chat_api()._run_chat_call(
             chat_api().chat_service.get_attachment_for_download,
             current_user_id=int(current_user.id),
             message_id=message_id,
             attachment_id=attachment_id,
             variant=variant,
+            inline_variant=bool(
+                inline is True
+                and normalized_variant in {"thumb", "preview", "poster"}
+                and request is not None
+                and "range" not in request.headers
+            ),
         )
     except Exception as exc:
         chat_api()._raise_chat_http_error(exc)
@@ -122,6 +144,19 @@ async def download_chat_attachment(
     if str(attachment.get("media_kind") or "").strip().lower() == "sticker":
         headers.update(_IMMUTABLE_STICKER_CACHE_HEADERS)
     mime_type = str(attachment.get("mime_type") or "application/octet-stream").split(";", 1)[0].strip().lower()
+    if normalized_variant == "poster" and mime_type.startswith("video/"):
+        return Response(
+            content=_PENDING_POSTER,
+            media_type="image/png",
+            headers={**headers, "Cache-Control": "private, no-store"},
+        )
+    if attachment.get("content") is not None and mime_type in {"image/png", "image/jpeg"}:
+        content_disposition = "inline; filename*=utf-8''" + quote(str(attachment.get("file_name") or "attachment.bin"), safe="")
+        return Response(
+            content=attachment["content"],
+            media_type=mime_type,
+            headers={**headers, "Content-Disposition": content_disposition},
+        )
     return FileResponse(
         path=attachment["path"],
         filename=attachment["file_name"],

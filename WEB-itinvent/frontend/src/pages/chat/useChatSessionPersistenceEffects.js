@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 
-import { setSWRCache } from '../../lib/swrCache';
+import { patchSWRCache, setSWRCache } from '../../lib/swrCache';
 import { buildChatThreadCacheKeyParts } from './chatCacheKeys';
 
 export function shouldSyncConversationsCache(conversationsCacheHydratedRef) {
@@ -117,13 +117,14 @@ export default function useChatSessionPersistenceEffects({
   messagesHasNewer,
   mobileView,
   syncSessionState = true,
+  taskDiscussion = false,
   userCacheId,
   viewerLastReadAt,
   viewerLastReadMessageId,
 }) {
   useEffect(() => {
     if (!shouldSyncConversationsCache(conversationsCacheHydratedRef)) return;
-    setSWRCache(conversationsCacheKeyParts, { items: conversations });
+    patchSWRCache(conversationsCacheKeyParts, { items: conversations });
   }, [conversations, conversationsCacheHydratedRef, conversationsCacheKeyParts]);
 
   useEffect(() => {
@@ -134,7 +135,9 @@ export default function useChatSessionPersistenceEffects({
   useEffect(() => {
     if (!shouldSyncActiveThreadCache(activeConversationId, hydratedThreadConversationIdRef)) return;
     const normalizedConversationId = String(activeConversationId || '').trim();
-    setSWRCache(
+    // Reopening must not extend the server read TTL or recreate an invalidated thread.
+    const writeThread = taskDiscussion ? patchSWRCache : setSWRCache;
+    writeThread(
       buildChatThreadCacheKeyParts(userCacheId, normalizedConversationId),
       buildActiveThreadCachePayload({
         messages,
@@ -150,6 +153,7 @@ export default function useChatSessionPersistenceEffects({
     messages,
     messagesHasMore,
     messagesHasNewer,
+    taskDiscussion,
     userCacheId,
     viewerLastReadAt,
     viewerLastReadMessageId,

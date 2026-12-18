@@ -1,0 +1,893 @@
+{
+ "seconds": 900.7,
+ "peers": 200,
+ "sent": 3604,
+ "delivered": 720800,
+ "push": 731612,
+ "retries": 16,
+ "wave_size": 4,
+ "offered_lag_ms": {
+  "p50": 0.62,
+  "p95": 1.77,
+  "p99": 1201.09
+ },
+ "max_lag_ms": 5175.92,
+ "metrics": [
+  {
+   "second": 0,
+   "role": "writer",
+   "cpu_ms": 7312.5,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 0.0,
+   "queue_wait_ms_p95": 8.4,
+   "socket_send_ms_p95": 1.6,
+   "relay_db_dispatch_lag_ms_p95": 7.5,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 0,
+   "role": "reader",
+   "cpu_ms": 10890.6,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 0.0,
+   "queue_wait_ms_p95": 16.8,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 30.8,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 60,
+   "role": "writer",
+   "cpu_ms": 36578.1,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 8.9,
+   "socket_send_ms_p95": 3.1,
+   "relay_db_dispatch_lag_ms_p95": 7.5,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 60,
+   "role": "reader",
+   "cpu_ms": 25406.2,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 15.0,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 30.0,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 120,
+   "role": "writer",
+   "cpu_ms": 65828.1,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 7.6,
+   "socket_send_ms_p95": 3.8,
+   "relay_db_dispatch_lag_ms_p95": 7.5,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 120,
+   "role": "reader",
+   "cpu_ms": 39625.0,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 16.2,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 29.7,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 180,
+   "role": "writer",
+   "cpu_ms": 95687.5,
+   "event_loop_lag_ms_p95": 15.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 8.3,
+   "socket_send_ms_p95": 4.0,
+   "relay_db_dispatch_lag_ms_p95": 7.5,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 180,
+   "role": "reader",
+   "cpu_ms": 54125.0,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 16.3,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 30.2,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 240,
+   "role": "writer",
+   "cpu_ms": 124203.1,
+   "event_loop_lag_ms_p95": 15.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 7.6,
+   "socket_send_ms_p95": 4.4,
+   "relay_db_dispatch_lag_ms_p95": 7.5,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 240,
+   "role": "reader",
+   "cpu_ms": 68750.0,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 17.4,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 33.8,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 300,
+   "role": "writer",
+   "cpu_ms": 153640.6,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 7.9,
+   "socket_send_ms_p95": 3.7,
+   "relay_db_dispatch_lag_ms_p95": 7.5,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 300,
+   "role": "reader",
+   "cpu_ms": 83578.1,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 16.3,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 30.7,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 360,
+   "role": "writer",
+   "cpu_ms": 181828.1,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 8.1,
+   "socket_send_ms_p95": 3.6,
+   "relay_db_dispatch_lag_ms_p95": 7.5,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 360,
+   "role": "reader",
+   "cpu_ms": 98468.8,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 21.6,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 32.0,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 420,
+   "role": "writer",
+   "cpu_ms": 210734.4,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 6.8,
+   "socket_send_ms_p95": 2.9,
+   "relay_db_dispatch_lag_ms_p95": 7.5,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 420,
+   "role": "reader",
+   "cpu_ms": 113046.9,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 15.7,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 28.9,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 480,
+   "role": "writer",
+   "cpu_ms": 240265.6,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 7.6,
+   "socket_send_ms_p95": 3.5,
+   "relay_db_dispatch_lag_ms_p95": 15.1,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 480,
+   "role": "reader",
+   "cpu_ms": 132500.0,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 16.2,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 24.7,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 540,
+   "role": "writer",
+   "cpu_ms": 269234.4,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 7.3,
+   "socket_send_ms_p95": 3.7,
+   "relay_db_dispatch_lag_ms_p95": 15.1,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 540,
+   "role": "reader",
+   "cpu_ms": 146062.5,
+   "event_loop_lag_ms_p95": 15.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 16.9,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 28.4,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 600,
+   "role": "writer",
+   "cpu_ms": 297687.5,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 6.6,
+   "socket_send_ms_p95": 2.5,
+   "relay_db_dispatch_lag_ms_p95": 15.1,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 600,
+   "role": "reader",
+   "cpu_ms": 160156.2,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 10.9,
+   "socket_send_ms_p95": 0.0,
+   "relay_db_dispatch_lag_ms_p95": 69.6,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 660,
+   "role": "writer",
+   "cpu_ms": 326359.4,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 9.0,
+   "socket_send_ms_p95": 4.3,
+   "relay_db_dispatch_lag_ms_p95": 15.1,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 660,
+   "role": "reader",
+   "cpu_ms": 174453.1,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 22.0,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 31.3,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 720,
+   "role": "writer",
+   "cpu_ms": 356015.6,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 8.3,
+   "socket_send_ms_p95": 4.8,
+   "relay_db_dispatch_lag_ms_p95": 15.1,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 720,
+   "role": "reader",
+   "cpu_ms": 188921.9,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 16.6,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 27.1,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 780,
+   "role": "writer",
+   "cpu_ms": 384890.6,
+   "event_loop_lag_ms_p95": 15.0,
+   "event_loop_lag_ms_max": 16.0,
+   "queue_wait_ms_p95": 7.7,
+   "socket_send_ms_p95": 3.3,
+   "relay_db_dispatch_lag_ms_p95": 15.1,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 780,
+   "role": "reader",
+   "cpu_ms": 203781.2,
+   "event_loop_lag_ms_p95": 0.0,
+   "event_loop_lag_ms_max": 15.0,
+   "queue_wait_ms_p95": 13.3,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 27.6,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 840,
+   "role": "writer",
+   "cpu_ms": 413640.6,
+   "event_loop_lag_ms_p95": 15.0,
+   "event_loop_lag_ms_max": 266.0,
+   "queue_wait_ms_p95": 8.9,
+   "socket_send_ms_p95": 3.3,
+   "relay_db_dispatch_lag_ms_p95": 15.1,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 840,
+   "role": "reader",
+   "cpu_ms": 217921.9,
+   "event_loop_lag_ms_p95": 15.0,
+   "event_loop_lag_ms_max": 297.0,
+   "queue_wait_ms_p95": 18.9,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 33.5,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 900,
+   "role": "writer",
+   "cpu_ms": 442953.1,
+   "event_loop_lag_ms_p95": 15.0,
+   "event_loop_lag_ms_max": 266.0,
+   "queue_wait_ms_p95": 7.4,
+   "socket_send_ms_p95": 3.8,
+   "relay_db_dispatch_lag_ms_p95": 15.1,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  },
+  {
+   "second": 900,
+   "role": "reader",
+   "cpu_ms": 232593.8,
+   "event_loop_lag_ms_p95": 15.0,
+   "event_loop_lag_ms_max": 297.0,
+   "queue_wait_ms_p95": 16.5,
+   "socket_send_ms_p95": 0.1,
+   "relay_db_dispatch_lag_ms_p95": 30.1,
+   "queue_full_count": 0,
+   "slow_consumer_disconnects": 0
+  }
+ ],
+ "history": 181,
+ "reconnect_ms": 5174.46,
+ "rss_bytes": [
+  [
+   0,
+   191864832,
+   200175616
+  ],
+  [
+   10,
+   232579072,
+   233590784
+  ],
+  [
+   20,
+   232484864,
+   233394176
+  ],
+  [
+   30,
+   232611840,
+   234815488
+  ],
+  [
+   40,
+   232620032,
+   235061248
+  ],
+  [
+   50,
+   232628224,
+   237559808
+  ],
+  [
+   60,
+   232628224,
+   237817856
+  ],
+  [
+   70,
+   232632320,
+   237846528
+  ],
+  [
+   80,
+   232636416,
+   237666304
+  ],
+  [
+   90,
+   232632320,
+   241680384
+  ],
+  [
+   100,
+   232636416,
+   241680384
+  ],
+  [
+   110,
+   232632320,
+   241676288
+  ],
+  [
+   120,
+   232615936,
+   241926144
+  ],
+  [
+   130,
+   232615936,
+   241987584
+  ],
+  [
+   140,
+   232697856,
+   241770496
+  ],
+  [
+   150,
+   232693760,
+   242008064
+  ],
+  [
+   160,
+   232693760,
+   242008064
+  ],
+  [
+   170,
+   232644608,
+   242003968
+  ],
+  [
+   180,
+   232718336,
+   242397184
+  ],
+  [
+   190,
+   232636416,
+   242442240
+  ],
+  [
+   200,
+   232665088,
+   242114560
+  ],
+  [
+   210,
+   232660992,
+   242159616
+  ],
+  [
+   220,
+   232734720,
+   242167808
+  ],
+  [
+   230,
+   232730624,
+   242270208
+  ],
+  [
+   240,
+   232755200,
+   242896896
+  ],
+  [
+   250,
+   232751104,
+   243023872
+  ],
+  [
+   260,
+   232718336,
+   242384896
+  ],
+  [
+   270,
+   232714240,
+   242384896
+  ],
+  [
+   280,
+   232751104,
+   242802688
+  ],
+  [
+   290,
+   232812544,
+   242851840
+  ],
+  [
+   300,
+   232816640,
+   243429376
+  ],
+  [
+   310,
+   232804352,
+   243433472
+  ],
+  [
+   320,
+   232808448,
+   243257344
+  ],
+  [
+   330,
+   232804352,
+   243257344
+  ],
+  [
+   340,
+   232804352,
+   243253248
+  ],
+  [
+   350,
+   232882176,
+   243257344
+  ],
+  [
+   360,
+   232808448,
+   243851264
+  ],
+  [
+   370,
+   232882176,
+   243851264
+  ],
+  [
+   380,
+   232804352,
+   243249152
+  ],
+  [
+   390,
+   232767488,
+   243253248
+  ],
+  [
+   400,
+   232763392,
+   243212288
+  ],
+  [
+   410,
+   232767488,
+   243212288
+  ],
+  [
+   420,
+   232763392,
+   244039680
+  ],
+  [
+   430,
+   232841216,
+   244043776
+  ],
+  [
+   440,
+   232751104,
+   243216384
+  ],
+  [
+   450,
+   232800256,
+   241451008
+  ],
+  [
+   460,
+   232898560,
+   241844224
+  ],
+  [
+   470,
+   232894464,
+   242126848
+  ],
+  [
+   480,
+   232898560,
+   243212288
+  ],
+  [
+   490,
+   233193472,
+   243216384
+  ],
+  [
+   500,
+   233193472,
+   243986432
+  ],
+  [
+   510,
+   233193472,
+   243990528
+  ],
+  [
+   520,
+   233267200,
+   244187136
+  ],
+  [
+   530,
+   233197568,
+   244035584
+  ],
+  [
+   540,
+   233201664,
+   247324672
+  ],
+  [
+   550,
+   233316352,
+   247345152
+  ],
+  [
+   560,
+   233316352,
+   247345152
+  ],
+  [
+   570,
+   233308160,
+   247345152
+  ],
+  [
+   580,
+   233422848,
+   247853056
+  ],
+  [
+   590,
+   233537536,
+   247595008
+  ],
+  [
+   600,
+   233545728,
+   247590912
+  ],
+  [
+   610,
+   234110976,
+   247595008
+  ],
+  [
+   620,
+   234041344,
+   247668736
+  ],
+  [
+   630,
+   234041344,
+   247676928
+  ],
+  [
+   640,
+   234061824,
+   248315904
+  ],
+  [
+   650,
+   234041344,
+   247943168
+  ],
+  [
+   660,
+   234037248,
+   247910400
+  ],
+  [
+   670,
+   234221568,
+   247910400
+  ],
+  [
+   680,
+   234217472,
+   247910400
+  ],
+  [
+   690,
+   234217472,
+   247906304
+  ],
+  [
+   700,
+   234291200,
+   248365056
+  ],
+  [
+   710,
+   234323968,
+   247910400
+  ],
+  [
+   720,
+   234246144,
+   247898112
+  ],
+  [
+   730,
+   234405888,
+   247898112
+  ],
+  [
+   740,
+   234405888,
+   247898112
+  ],
+  [
+   750,
+   234422272,
+   247898112
+  ],
+  [
+   760,
+   234422272,
+   248344576
+  ],
+  [
+   770,
+   234422272,
+   247906304
+  ],
+  [
+   780,
+   234422272,
+   247906304
+  ],
+  [
+   790,
+   234475520,
+   247906304
+  ],
+  [
+   800,
+   234475520,
+   247906304
+  ],
+  [
+   810,
+   234541056,
+   247906304
+  ],
+  [
+   820,
+   234618880,
+   248348672
+  ],
+  [
+   830,
+   234700800,
+   247914496
+  ],
+  [
+   840,
+   234700800,
+   247914496
+  ],
+  [
+   850,
+   234917888,
+   247922688
+  ],
+  [
+   860,
+   234770432,
+   247918592
+  ],
+  [
+   870,
+   234770432,
+   247922688
+  ],
+  [
+   880,
+   234840064,
+   248823808
+  ],
+  [
+   890,
+   234766336,
+   247939072
+  ],
+  [
+   900,
+   234762240,
+   247939072
+  ]
+ ],
+ "ms": {
+  "ack": {
+   "p50": 91.47,
+   "p95": 261.21,
+   "p99": 363.19
+  },
+  "text": {
+   "p50": 143.06,
+   "p95": 392.44,
+   "p99": 446.99
+  },
+  "badge": {
+   "p50": 423.01,
+   "p95": 619.85,
+   "p99": 668.95
+  },
+  "history": {
+   "p50": 22.54,
+   "p95": 39.0,
+   "p99": 97.26
+  }
+ },
+ "cluster_stopped": true,
+ "sources": {
+  "chat_notification_orchestrator.py": "5a2736dd22633f25d4c6987f429517261c34d423196cc73a69533a2b28328245",
+  "notification_dispatcher.py": "80d71762152a11974de2f9e0cd36154878bb7c4d61c13680c312e8ebdd579177",
+  "chat_delivery_state.py": "81f4be50c60112e047fd1bec21c0448701cf8fee6a6e51fa02378aeaeb52c3c0",
+  "chat_conversation_read_store.py": "765c0c167da713c6cb9a08a001a2a65dd53a25cf01f4e8336c49e639797abbef",
+  "chat_serialization.py": "42f6501250adeccef8afceb3cc811fc2173bfcb3c35bd1c82a3b8022806fae90",
+  "chat_presence_service.py": "5cf5dcc05ca2717bbab4571b5d57375af34bfffc4f2d8f2a8119e444330debf4",
+  "service.py": "38e2eebb91171e9335c8d256d332ba68324a9a3d4ce45f3b39c7ea55f515284a",
+  "realtime.py": "76126c6aaa2a830c9a802cd510649d0cc702244545247371016a56704371ba21"
+ }
+}

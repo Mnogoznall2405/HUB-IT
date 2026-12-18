@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import uuid
 from pathlib import Path
 
@@ -111,6 +110,34 @@ def sha256_file(path: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
+def copy_file_and_hash(source: Path, target: Path, *, ignore_fsync_error: bool = False) -> tuple[str, int]:
+    """Copy once and hash exactly the bytes accepted by the target stream."""
+    digest = hashlib.sha256()
+    size = 0
+    with source.open("rb") as src, target.open("wb") as dst:
+        while True:
+            chunk = src.read(CHUNK_SIZE)
+            if not chunk:
+                break
+            view = memoryview(chunk)
+            while view:
+                written = dst.write(view)
+                if written is None:
+                    written = len(view)
+                if written <= 0:
+                    raise OSError("Blob copy write returned no progress")
+                digest.update(view[:written])
+                size += written
+                view = view[written:]
+        dst.flush()
+        try:
+            os.fsync(dst.fileno())
+        except OSError:
+            if not ignore_fsync_error:
+                raise
+    return digest.hexdigest(), size
+
+
 def _is_unc(path: Path) -> bool:
     text = str(path)
     return text.startswith("\\\\") or text.startswith("//")
@@ -191,11 +218,7 @@ def publish_local_to_blob(
         # copy+verify+replace locally for SHA guarantee
         tmp = destination.with_name(f"{destination.name}.tmp-{uuid.uuid4().hex}")
         try:
-            with source.open("rb") as src, tmp.open("wb") as dst:
-                shutil.copyfileobj(src, dst, CHUNK_SIZE)
-                dst.flush()
-                os.fsync(dst.fileno())
-            digest, size = sha256_file(tmp)
+            digest, size = copy_file_and_hash(source, tmp)
             if expected_size is not None and int(size) != int(expected_size):
                 raise ValueError("Published blob size mismatch")
             if digest.lower() != str(expected_sha256 or "").strip().lower():
@@ -209,15 +232,8 @@ def publish_local_to_blob(
     tmp = destination.with_name(f"{destination.name}.tmp-{uuid.uuid4().hex}")
     try:
         ensure_storage_ready(tmp)
-        with source.open("rb") as src, tmp.open("wb") as dst:
-            shutil.copyfileobj(src, dst, CHUNK_SIZE)
-            dst.flush()
-            try:
-                os.fsync(dst.fileno())
-            except OSError:
-                # Some UNC providers reject fsync; size+sha checks remain mandatory.
-                pass
-        digest, size = sha256_file(tmp)
+        # Some UNC providers reject fsync; size+sha checks remain mandatory.
+        digest, size = copy_file_and_hash(source, tmp, ignore_fsync_error=True)
         if expected_size is not None and int(size) != int(expected_size):
             raise ValueError("Published blob size mismatch")
         if digest.lower() != str(expected_sha256 or "").strip().lower():

@@ -1,0 +1,20 @@
+{
+  "python": {
+    "nonmember_http": 403,
+    "custom_viewer_read_write": true,
+    "messages": 2,
+    "queue": {
+      "rows": 14,
+      "sha256": "d9ebd053c70edd32cf030ea7914fab7af81d5593f0b381b90846f3992cfc3dc1"
+    }
+  },
+  "rust": {
+    "nonmember_http": 403,
+    "custom_viewer_read_write": true,
+    "messages": 2,
+    "queue": {
+      "rows": 14,
+      "sha256": "eb3b978dcaf19bc80fa9b7e3e56f75ca368347eef7e70f48ec225be986fd9e80"
+    }
+  }
+}

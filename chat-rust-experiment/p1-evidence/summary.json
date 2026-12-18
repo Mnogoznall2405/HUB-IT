@@ -1,0 +1,76 @@
+{
+  "sha256": {
+    "main-live-hffscajt.json": "a73d86346d93e5ac6ade4a00b168ee592632a10db29cb78ad1410c0872f3d157",
+    "main-live-5lxejkvx.json": "fd561e45b1df104e65eafb7a7a9ac661890c94f007944f42c319e60d479815a9",
+    "main-live-tc59xs2z.json": "51c2140a45f431d4113f4c91cdbb46983958a00e16768a55105acdf104a01cee",
+    "main-live-ovxjmf3f.json": "84bd8e3c103b828632cb9d230e98c4b0520cf49d928734c6391ae3be98715645",
+    "main-live-rrfchf1t.json": "52ff4721f859191eae7847449da5af6bd757e9a104806a988c03375474f21d3a",
+    "main-live-tqewqa6s.json": "82019800de747e7e8495b17ab6056c4e35600312438af5aadef89d94d51821f4",
+    "main-live-a9okw9of.json": "57406fe03497a160c84511e7f6e412901f39f53558839219e1f7b9ac73caffb0",
+    "main-live-391xxc1n.json": "22a376dfda4134ecad2060af0201dd4929c0d0d4e091f6062821fee34b7c2d09",
+    "main-live-curqc__p.json": "09789cd85e4d301d69d1ec668e0f76d397c979a8ddd8917d937aa5ac318f8b45",
+    "main-live-hom0s5kh.json": "0da3fb92b64cb18ceedc423e398130fa6ec03cfc25f444640e19381319de673b",
+    "main-live-xki7ojmp.json": "61b2a8de613069ebfc70fddefd75c4df0078ce53bc546f64c558dd0a63f4e2bb",
+    "recovery-i_5ypu2_.json": "612ff075b0dab8cdde260d8e9ef45a2e7004826244bb7c7cd8be176be2f0444e",
+    "recovery-41mhp9lz.json": "d35fe022bd7e1241c80b02728b6b1b5c72bdc9f7735a5c4ec3dbbfd18223fcf5",
+    "route-ddt__lff.json": "26b577baf0478e9ccc612e384255df0e0863a793e7d5748c8ca459d7a619f62f",
+    "route-s4y_og6s.json": "714419dbdf944458e453fda10a27e1bfef325369be4767cfd5793bb5b9019cf9",
+    "route-yjm1j3gn.json": "a2463027394cfed69a9bc65f52a8c47de207b0fe941d1f18e0bf56980e6f729e"
+  },
+  "order": [
+    "a9okw9of",
+    "391xxc1n",
+    "curqc__p",
+    "hom0s5kh"
+  ],
+  "final": "xki7ojmp",
+  "failed_setup": [
+    "5lxejkvx"
+  ],
+  "profiles": {
+    "serial": {
+      "ack_ms": {
+        "p50": 67.39,
+        "p95": 365.88,
+        "p99": 411.79
+      },
+      "last_ms": {
+        "p50": 109.82,
+        "p95": 477.96,
+        "p99": 513.57
+      },
+      "badge_ms": {
+        "p50": 680.81,
+        "p95": 760.94,
+        "p99": 792.82
+      },
+      "sql_calls": 7500,
+      "sql_exec_ms": 1132.92,
+      "wal_bytes": 22338760,
+      "measured_deliveries": 12800,
+      "push_with_warmup": 14616
+    },
+    "batch": {
+      "ack_ms": {
+        "p50": 63.51,
+        "p95": 387.58,
+        "p99": 430.82
+      },
+      "last_ms": {
+        "p50": 110.41,
+        "p95": 492.45,
+        "p99": 550.88
+      },
+      "badge_ms": {
+        "p50": 592.9,
+        "p95": 738.01,
+        "p99": 757.47
+      },
+      "sql_calls": 5941,
+      "sql_exec_ms": 1277.86,
+      "wal_bytes": 22555648,
+      "measured_deliveries": 12800,
+      "push_with_warmup": 14616
+    }
+  }
+}

@@ -68,10 +68,10 @@ describe('useChatSidebarSearch', () => {
 
     fireEvent.change(screen.getByLabelText('sidebar search'), { target: { value: 'ops' } });
 
-    await waitFor(() => expect(chatAPI.getUsers).toHaveBeenCalledWith({ q: 'ops', limit: 12 }));
-    expect(chatAPI.getConversations).toHaveBeenCalledWith({ q: 'ops', limit: 20 });
+    await waitFor(() => expect(screen.getByTestId('chats')).toHaveTextContent('Ops'));
+    expect(chatAPI.getUsers).toHaveBeenCalledWith({ q: 'ops', limit: 12 }, expect.any(Object));
+    expect(chatAPI.getConversations).toHaveBeenCalledWith({ q: 'ops', limit: 20 }, expect.any(Object));
     expect(screen.getByTestId('people')).toHaveTextContent('Alpha:,Beta:');
-    expect(screen.getByTestId('chats')).toHaveTextContent('Ops');
 
     fireEvent.click(screen.getByText('patch chat'));
     expect(screen.getByTestId('chats')).toHaveTextContent('Updated');
@@ -102,10 +102,17 @@ describe('useChatSidebarSearch', () => {
     render(<Harness />);
 
     fireEvent.change(screen.getByLabelText('sidebar search'), { target: { value: 'old' } });
-    await waitFor(() => expect(chatAPI.getUsers).toHaveBeenCalledWith({ q: 'old', limit: 12 }));
+    await waitFor(() => expect(chatAPI.getUsers).toHaveBeenCalledTimes(1));
+    const oldUsers = chatAPI.getUsers.mock.calls[0][1].signal;
+    const oldChats = chatAPI.getConversations.mock.calls[0][1].signal;
+    expect(oldUsers.aborted).toBe(false);
+    expect(oldChats.aborted).toBe(false);
 
     fireEvent.change(screen.getByLabelText('sidebar search'), { target: { value: 'new' } });
-    await waitFor(() => expect(chatAPI.getUsers).toHaveBeenCalledWith({ q: 'new', limit: 12 }));
+    expect(oldUsers.aborted).toBe(true);
+    expect(oldChats.aborted).toBe(true);
+    await waitFor(() => expect(chatAPI.getUsers).toHaveBeenCalledTimes(2));
+    expect(chatAPI.getUsers.mock.calls[1][1].signal.aborted).toBe(false);
 
     resolveOldUsers({ items: [{ id: 1, full_name: 'Old User' }] });
     resolveOldConversations({ items: [{ id: 'conv-old', title: 'Old Chat' }] });

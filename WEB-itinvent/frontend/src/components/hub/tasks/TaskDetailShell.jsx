@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { Box, LinearProgress } from '@mui/material';
 import { TaskDetailHeader } from './detail/TaskDetailHeader';
 
@@ -21,10 +22,19 @@ export default function TaskDetailShell({
   onActionMenuSelect,
   onOpenParent,
   loading = false,
+  navigation,
+  section = 'overview',
   children,
 }) {
+  const content = useRef(null);
+  const overview = useRef({ id: null, top: 0 });
+  useLayoutEffect(() => {
+    if (overview.current.id !== task?.id) overview.current = { id: task?.id, top: 0 };
+    content.current.scrollTop = section === 'overview' ? overview.current.top : 0;
+  }, [section, task?.id]);
+
   return (
-    <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+    <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
       <TaskDetailHeader
         task={task}
         statusMeta={statusMeta}
@@ -44,9 +54,12 @@ export default function TaskDetailShell({
         ui={ui}
         theme={theme}
       />
+      {navigation}
       <Box
         data-testid="task-detail-content"
         data-content-mode={contentMode}
+        ref={content}
+        onScroll={event => { if (section === 'overview') overview.current.top = event.currentTarget.scrollTop; }}
         sx={{
           flex: 1,
           minHeight: 0,

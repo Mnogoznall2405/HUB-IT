@@ -1,0 +1,45 @@
+--- a/WEB-itinvent/backend/chat/realtime_side_effects.py
++++ b/WEB-itinvent/backend/chat/realtime_side_effects.py
+@@ -1,6 +1,7 @@
+ from __future__ import annotations
+ 
+ import asyncio
++import json
+ from dataclasses import dataclass
+ from typing import Any
+ 
+@@ -464,12 +465,25 @@
+         ),
+         _get_unread_summaries(member_ids),
+     )
+-    meta_jobs = _inbox_meta_jobs(
+-        conversation_id=normalized_conversation_id,
+-        message_id=normalized_message_id,
+-        member_ids=member_ids,
+-        conversation_updates_by_user=conversation_updates_by_user,
+-        unread_summaries_by_user=unread_summaries_by_user,
+-    )
+-    if meta_jobs:
+-        await asyncio.gather(*(publish_event_job(job) for job in meta_jobs))
++
++    async def publish_views(event_type: str, views: dict[int, dict], room: str | None) -> None:
++        # Group by the full wire representation, never by role or unread count.
++        # Differing personal fields (including mute, pin and read cursor) stay private.
++        groups: dict[str, list[int]] = {}
++        for uid in member_ids:
++            view = views.get(uid)
++            if isinstance(view, dict):
++                key = json.dumps(view, ensure_ascii=False, separators=(",", ":"))
++                groups.setdefault(key, []).append(uid)
++        for users in groups.values():
++            if len(users) == 1:
++                await chat_realtime.publish_inbox_event(
++                    user_id=users[0], event_type=event_type, conversation_id=room, payload=views[users[0]],
++                )
++            else:
++                await chat_realtime.publish_inbox_events(
++                    user_ids=users, event_type=event_type, conversation_id=room, payload=views[users[0]],
++                )
++
++    await publish_views("chat.conversation.updated", conversation_updates_by_user, normalized_conversation_id)
++    await publish_views("chat.unread.summary", unread_summaries_by_user, None)

@@ -23,6 +23,15 @@ from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as Dat
 from sqlalchemy.orm import aliased
 
 from backend.ai_chat.balance import INSUFFICIENT_FUNDS_USER_TEXT, ai_balance_service
+from backend.ai_chat.bot_catalog import (
+    AiBotCatalog,
+    _is_itinvent_tool_id,
+    _json_loads,
+    _normalize_text,
+    bot_tool_ids,
+    serialize_bot_summary,
+    shared_catalog,
+)
 from backend.ai_chat.artifact_generator import GeneratedFileError, build_generated_uploads, normalize_generated_file_specs
 from backend.ai_chat.document_extractors import extract_text_from_path
 from backend.ai_chat.draft_policy import AiDraftPolicy, COMMUNICATION_DRAFTS, draft_followup, draft_retry
@@ -41,6 +50,7 @@ from backend.ai_chat.employee_comparison import (
     EMPLOYEE_TOOL, comparison_snapshot, render_employee_comparison, render_employee_lookup,
 )
 from backend.ai_chat import memory as smart_memory
+from backend.ai_chat import runtime_metrics
 from backend.ai_chat.openrouter_client import OpenRouterClientError, openrouter_client
 from backend.ai_chat.retrieval_interface import ai_kb_retrieval
 from backend.ai_chat.tool_permissions import filter_tools_for_user
@@ -118,8 +128,6 @@ from backend.services.user_service import SYSTEM_BOT_USERNAME_PREFIX, user_servi
 
 
 logger = logging.getLogger(__name__)
-_AI_LAST_RUN_DURATION_MS = 0.0
-_AI_LAST_RUN_COMPLETED_AT: datetime | None = None
 ai_kb_retrieval_service = ai_kb_retrieval
 DEFAULT_BOT_SLUG = "corp-assistant"
 DEFAULT_BOT_MODEL = ""
@@ -631,18 +639,6 @@ def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
     return value.astimezone(timezone.utc)
 
 
-def _normalize_text(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _json_loads(value: object, fallback):
-    try:
-        parsed = json.loads(str(value or ""))
-    except Exception:
-        return fallback
-    return parsed if isinstance(parsed, type(fallback)) else fallback
-
-
 def _json_dumps(value: Any) -> str:
     return json.dumps(value if value is not None else {}, ensure_ascii=False)
 
@@ -668,10 +664,6 @@ def _apply_bot_seed_fields(bot: AppAiBot, fields: dict[str, Any]) -> bool:
             setattr(bot, field, value)
             changed = True
     return changed
-
-
-def _is_itinvent_tool_id(tool_id: object) -> bool:
-    return _normalize_text(tool_id).startswith("itinvent.")
 
 
 def _is_file_tool_id(tool_id: object) -> bool:
@@ -705,10 +697,6 @@ def _default_bot_tool_settings() -> dict[str, Any]:
             "allowed_databases": [],
         }
     )
-
-
-def _is_live_data_enabled(enabled_tools: Any) -> bool:
-    return any(_is_itinvent_tool_id(tool_id) for tool_id in normalize_enabled_tools(enabled_tools))
 
 
 REPORT_FORMAT_CHOICES = {"xlsx", "pdf", "docx", "csv"}
@@ -2672,10 +2660,7 @@ def _log_ai_run_timing(stage: str, started_at: float, **context: Any) -> None:
 
 
 def get_ai_chat_runtime_metrics() -> dict[str, Any]:
-    return {
-        "last_run_duration_ms": round(float(_AI_LAST_RUN_DURATION_MS or 0.0), 1),
-        "last_run_completed_at": _iso(_AI_LAST_RUN_COMPLETED_AT),
-    }
+    return runtime_metrics.get_ai_chat_runtime_metrics()
 
 
 def _format_fallback_tool_answer(results: list[dict[str, Any]]) -> str:
@@ -3021,15 +3006,10 @@ class AiConversationRuntime:
 
 
 class AiChatService:
-    def __init__(self) -> None:
+    def __init__(self, *, catalog: AiBotCatalog | None = None) -> None:
         self._attachment_text_cache: dict[str, str] = {}
         self._attachment_text_cache_limit = 256
-        # GET /ai/bots walked users, bots, per-bot ACL and mappings on every call;
-        # under a DB stall that stacked into 56s responses (plan P1). A short
-        # per-user TTL keeps the list cheap while staying fresh enough for UI.
-        self._bots_list_cache: dict[int, tuple[float, dict[str, Any]]] = {}
-        self._bots_list_cache_ttl_sec = 20.0
-        self._bots_list_cache_lock = threading.Lock()
+        self._bot_catalog = catalog if catalog is not None else AiBotCatalog()
         # AI1: bot bootstrap is a startup/settings-change concern — running it
         # on every list/open/run tick rewrote ai_bots.updated_at and filled the
         # worker error log with hundreds of MB of seed noise.
@@ -3327,81 +3307,14 @@ class AiChatService:
         return openrouter_client.get_status()
 
     def _invalidate_bots_list_cache(self, user_id: int | None = None) -> None:
-        with self._bots_list_cache_lock:
-            if user_id is None:
-                self._bots_list_cache.clear()
-            else:
-                self._bots_list_cache.pop(int(user_id), None)
+        self._bot_catalog.invalidate(user_id)
 
     def list_bots(self, *, current_user_id: int | None = None) -> dict[str, Any]:
-        cache_key = int(current_user_id or 0)
-        now = time.monotonic()
-        with self._bots_list_cache_lock:
-            cached = self._bots_list_cache.get(cache_key)
-            if cached and now - cached[0] < self._bots_list_cache_ttl_sec:
-                return cached[1]
-        def _load_rows() -> tuple[list[AppAiBot], dict[str, list[str]]]:
-            with app_session() as session:
-                apply_postgres_local_timeouts(session, lock_timeout_ms=1500, statement_timeout_ms=5000)
-                user_payload = user_service.get_by_id(int(current_user_id)) if current_user_id else None
-                rows = list(
-                    session.execute(
-                        select(AppAiBot)
-                        .where(
-                            AppAiBot.is_enabled.is_(True),
-                            AppAiBot.placement != "hidden",
-                            AppAiBot.surface != "general",
-                        )
-                        .order_by(AppAiBot.sort_order.asc(), AppAiBot.title.asc())
-                    ).scalars()
-                )
-                if not user_payload:
-                    rows = []
-                if user_payload:
-                    from backend.ai_chat.access import can_use_bot
-                    rows = [
-                        item
-                        for item in rows
-                        if can_use_bot(session, item, int(current_user_id))
-                    ]
-                conversation_ids_by_bot: dict[str, list[str]] = {}
-                if current_user_id and rows:
-                    mappings = list(
-                        session.execute(
-                            select(AppAiBotConversation).where(
-                                AppAiBotConversation.user_id == int(current_user_id),
-                                AppAiBotConversation.bot_id.in_([item.id for item in rows]),
-                            ).order_by(AppAiBotConversation.updated_at.desc())
-                        ).scalars()
-                    )
-                    for mapping in mappings:
-                        mapped_bot_id = _normalize_text(mapping.bot_id)
-                        mapped_conversation_id = _normalize_text(mapping.conversation_id)
-                        if not mapped_bot_id or not mapped_conversation_id:
-                            continue
-                        conversation_ids_by_bot.setdefault(mapped_bot_id, []).append(mapped_conversation_id)
-                return rows, conversation_ids_by_bot
-
-        rows, conversation_ids_by_bot = run_with_transient_lock_retry(_load_rows)
-        status = self.get_openrouter_status()
-        result = {
-            "items": [
-                self._serialize_bot(
-                    item,
-                    configured=status["configured"],
-                    conversation_id=(conversation_ids_by_bot.get(item.id) or [None])[0],
-                    conversation_ids=conversation_ids_by_bot.get(item.id, []),
-                )
-                for item in rows
-            ],
-            "configured": bool(status["configured"]),
-        }
-        with self._bots_list_cache_lock:
-            self._bots_list_cache[cache_key] = (now, result)
-            while len(self._bots_list_cache) > 512:
-                oldest = min(self._bots_list_cache, key=lambda key: self._bots_list_cache[key][0])
-                self._bots_list_cache.pop(oldest, None)
-        return result
+        return self._bot_catalog.list_bots(
+            current_user_id=current_user_id,
+            get_user=user_service.get_by_id,
+            get_status=self.get_openrouter_status,
+        )
 
     def list_admin_bots(self) -> list[dict[str, Any]]:
         status = self.get_openrouter_status()
@@ -5195,7 +5108,6 @@ class AiChatService:
         return None
 
     def _process_single_run(self) -> bool:
-        global _AI_LAST_RUN_COMPLETED_AT, _AI_LAST_RUN_DURATION_MS
         run_started_perf = time.perf_counter()
         started_at = _utc_now()
         with app_session() as session:
@@ -5703,13 +5615,13 @@ class AiChatService:
                     updated_at=_iso(completed_at),
                 )
         finally:
-            _AI_LAST_RUN_DURATION_MS = (time.perf_counter() - run_started_perf) * 1000.0
+            processing_ms = (time.perf_counter() - run_started_perf) * 1000.0
+            runtime_metrics.last_run_duration_ms = processing_ms
             # A5.1: end-of-processing unified profile — the true wall-clock
             # total (queue->claim->execute->deliver->finalize), not a nested sum.
             # A5.1: queue wait and processing are separate numbers; server_total
             # is their sum — server-side only, NOT client TTFT/end-to-end.
             queue_wait_ms = float(run_profile_ctx.get("queue_wait_ms") or 0.0)
-            processing_ms = _AI_LAST_RUN_DURATION_MS
             logger.info(
                 "ai_run_profile_final run_id=%s outcome=%s queue_wait_ms=%.1f processing_ms=%.1f "
                 "server_total_ms=%.1f elapsed_ms=%.1f "
@@ -5730,7 +5642,7 @@ class AiChatService:
                 run_profile_ctx.get("completion_tokens"),
                 run_profile_ctx.get("total_tokens"),
             )
-            _AI_LAST_RUN_COMPLETED_AT = _utc_now()
+            runtime_metrics.last_run_completed_at = _iso(_utc_now())
             self._enqueue_typing_event(
                 conversation_id=run.conversation_id,
                 user_id=int(run.user_id),
@@ -8057,30 +7969,16 @@ class AiChatService:
         admin: bool = False,
         latest_run: AppAiBotRun | None = None,
     ) -> dict[str, Any]:
-        enabled_tools = normalize_enabled_tools(_json_loads(getattr(bot, "enabled_tools_json", "[]"), []))
-        tool_settings = normalize_tool_settings(_json_loads(getattr(bot, "tool_settings_json", "{}"), {}))
-        payload = {
-            "id": bot.id,
-            "slug": _normalize_text(bot.slug),
-            "title": _normalize_text(bot.title),
-            "description": _normalize_text(bot.description),
-            "conversation_id": _normalize_text(conversation_id) or None,
-            "conversation_ids": [
-                normalized_id
-                for item in list(conversation_ids or [])
-                if (normalized_id := _normalize_text(item))
-            ],
-            "surface": _normalize_text(getattr(bot, "surface", None)) or "corporate",
-            "placement": _normalize_text(getattr(bot, "placement", None)) or "pinned",
-            "sort_order": int(getattr(bot, "sort_order", 100) or 0),
-            "allow_file_input": bool(bot.allow_file_input),
-            "allow_generated_artifacts": bool(bot.allow_generated_artifacts),
-            "allow_kb_document_delivery": bool(getattr(bot, "allow_kb_document_delivery", False)),
-            "is_enabled": bool(bot.is_enabled),
-            "configured": bool(self.get_openrouter_status()["configured"] if configured is None else configured),
-            "live_data_enabled": _is_live_data_enabled(enabled_tools),
-        }
+        enabled_tools = bot_tool_ids(bot)
+        payload = serialize_bot_summary(
+            bot,
+            configured=self.get_openrouter_status()["configured"] if configured is None else configured,
+            conversation_id=conversation_id,
+            conversation_ids=conversation_ids,
+            enabled_tools=enabled_tools,
+        )
         if admin:
+            tool_settings = normalize_tool_settings(_json_loads(getattr(bot, "tool_settings_json", "{}"), {}))
             payload.update(
                 {
                     "model": _normalize_text(bot.model),
@@ -8088,7 +7986,7 @@ class AiChatService:
                     "temperature": float(bot.temperature or 0.2),
                     "max_tokens": int(bot.max_tokens or 2000),
                     "allowed_kb_scope": _json_loads(bot.allowed_kb_scope_json, []),
-                    "enabled_tools": enabled_tools,
+                    "enabled_tools": normalize_enabled_tools(enabled_tools),
                     "tool_settings": tool_settings,
                     "required_permission": _normalize_text(getattr(bot, "required_permission", None)) or PERM_CHAT_AI_USE,
                     "use_personal_memory": bool(getattr(bot, "use_personal_memory", True)),
@@ -8549,4 +8447,4 @@ class AiChatService:
         ])
 
 
-ai_chat_service = AiChatService()
+ai_chat_service = AiChatService(catalog=shared_catalog)

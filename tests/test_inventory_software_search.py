@@ -304,3 +304,81 @@ def test_fleet_health_flags_silent_old_and_broken_agents(app_env):
     assert issues["PC-SILENT"] == {"silent"}
     assert result["sidecars"]["dead_letter_total"] == 40
     assert [row["hostname"] for row in result["problems"]][0] == "PC-SILENT"
+
+
+def test_fleet_and_card_separate_scan_process_from_server_ack(app_env, monkeypatch):
+    monkeypatch.setattr(inventory, "_open_network_lookup_connection", lambda: None)
+
+    def sample(at, ok):
+        return {"at": at, "accepted": ok, "last_ok_at": at if ok else at - 10, "version": "1.4.33"}
+
+    scans = [
+        {"alive": True, "heartbeat": sample(T0 - 1800, True)},
+        {"alive": True, "heartbeat": sample(T0 - 1801, True)},
+        {"alive": True, "heartbeat": sample(T0 - 2, False)},
+        {"alive": False},
+        {"alive": None},
+        {"alive": "false", "heartbeat": sample(T0 + 30, True)},
+        {"heartbeat": dict(sample(T0 - 2, True), last_ok_at=None)},
+    ]
+    for i, scan in enumerate(scans, 1):
+        mac = f"AA-BB-CC-DD-EE-{i:02d}"
+        _receive_with_runtime(mac, f"PC-{i}", {"agent_version": "1.4.33", "sidecars": {"scan": scan}}, T0 - 1)
+        _bind(app_env, mac, f"PC-{i}", "Tyumen")
+
+    fleet = inventory.get_fleet_health(current_user=_user(), db_id_selected="DB1", scope="selected", limit=500)
+
+    assert fleet["sidecars"]["scan_reporting"] == 4
+    assert fleet["sidecars"]["scan_alive"] == 3
+    assert fleet["sidecars"]["scan_heartbeat"] == {"acknowledged": 1, "unconfirmed": 1, "stale": 1, "unknown": 4}
+    assert [p["hostname"] for p in fleet["problems"] if "scan_down" in p["issues"]] == ["PC-4"]
+
+    detail = inventory.get_computer_detail(
+        "AA-BB-CC-DD-EE-03", current_user=_user(), db_id_selected="DB1", scope="selected", mobile_safe=False
+    )
+    obs = detail["diagnostics"]["scan_observation"]
+    assert obs["state"] == "unconfirmed" and obs["last_ok_at"] == T0 - 12 and obs["alive"] is True
+
+def test_fleet_heartbeat_transitions_bypass_defer_without_refreshing_full_snapshot(app_env):
+    mac = "AA-BB-CC-DD-EE-37"
+
+    def runtime(at, ok):
+        return {
+            "agent_version": "1.4.33",
+            "sidecars": {
+                "scan": {
+                    "alive": True,
+                    "heartbeat": {
+                        "version": "1.4.33",
+                        "at": at,
+                        "accepted": ok,
+                        "last_ok_at": at if ok else T0 - 250,
+                    },
+                },
+            },
+        }
+
+    def beat(at, ok, ws=None):
+        data = inventory.InventoryPayload(
+            hostname="PC-37",
+            mac_address=mac,
+            system_serial="SYS-PC-37",
+            report_type="heartbeat",
+            timestamp=at,
+            last_seen_at=at,
+            agent_runtime={**runtime(at, ok), "inventory_ws_connected": ws, "inventory_ws_sampled_at": at},
+        )
+        return inventory.receive_inventory(data, x_api_key=AGENT_KEY)
+
+    _receive_with_runtime(mac, "PC-37", runtime(T0 - 300, True), T0 - 300)
+    assert beat(T0 - 250, True)["deferred"] is True
+    assert beat(T0 - 200, False)["deferred"] is False
+    assert inventory._get_inventory_host(mac)["agent_runtime"]["sidecars"]["scan"]["heartbeat"]["accepted"] is False
+    assert beat(T0 - 150, False)["deferred"] is True
+    assert beat(T0 - 100, True)["deferred"] is False
+    assert beat(T0 - 80, True, True)["deferred"] is False
+    assert beat(T0 - 60, True, True)["deferred"] is True
+    assert beat(T0 - 40, True, False)["deferred"] is False
+    host = inventory._get_inventory_host(mac)
+    assert host["agent_runtime"]["sidecars"]["scan"]["heartbeat"]["accepted"] is True
+    assert host["last_full_snapshot_at"] == T0 - 300

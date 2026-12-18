@@ -1,0 +1,87 @@
+{
+ "args": {
+  "mode": "two-readers",
+  "arm": "new",
+  "peers": 50,
+  "bursts": 8,
+  "repeat": 1
+ },
+ "patches": {
+  "fast-python.patch": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+  "lane-python.patch": "aa536fd80e19457facfdde4590b32e1356111d41551399997b40d2be21e0bdcb",
+  "bridge-python.patch": "7486e2514088f0425657a58c47eb2cd150535ff57c0625a3163b85e5e9f01035",
+  "badge-python.patch": "7c20b006c289e9246a970a3522113aa31673d2988da4462d74ab5377f0522ee6"
+ },
+ "binary": "253b601a98c8004f39ed430320178d02223f88552cb254b52f6b495bb1bd1b8f",
+ "harness": "30c962c00380a49280ba97914be00b4e847533ded17c12a20196885d1654e4d6",
+ "source": "79445d2a646acf600b479ee9841eca11c8d83837c6d73cc672a13c805fa9311c",
+ "cases": {
+  "three-processes": {
+   "ok": true,
+   "milestones": {
+    "both_received_first": true,
+    "read_other_node": true,
+    "after_read_and_send": true,
+    "fresh_rest": true,
+    "exact_text": true,
+    "outside_no_room_data": true
+   },
+   "refs": {
+    "conversation_room": 1,
+    "hubit_group_ref_v1": 2,
+    "hubit_inbox_ref_v1": 2,
+    "inbox": 1
+   },
+   "badges": {
+    "left": [
+     [
+      1,
+      1,
+      1
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      1,
+      1,
+      0
+     ]
+    ],
+    "right": [
+     [
+      1,
+      1,
+      1
+     ],
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      1,
+      1,
+      0
+     ]
+    ],
+    "other": [
+     [
+      1,
+      1,
+      0
+     ],
+     [
+      2,
+      1,
+      0
+     ]
+    ],
+    "outside": []
+   }
+  }
+ },
+ "cluster_stopped": true
+}

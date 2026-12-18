@@ -1,0 +1,769 @@
+{
+  "inbox-main-94y5agdu.json": {
+    "sha256": "3dbaa3eb005d0d9a8d76abe5ded98723ae7b36b59d0d30d2f9cb6531fbc67285",
+    "result": {
+      "after_ack": {
+        "ok": true,
+        "before_commit": [],
+        "sidebar": [
+          [
+            1,
+            1
+          ]
+        ],
+        "summary": [
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        "states": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        "text_frames": 1,
+        "api": [
+          1,
+          1
+        ]
+      },
+      "poller": {
+        "ok": true,
+        "before_commit": [],
+        "sidebar": [
+          [
+            1,
+            1
+          ]
+        ],
+        "summary": [
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        "states": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        "text_frames": 1,
+        "api": [
+          1,
+          1
+        ]
+      }
+    }
+  },
+  "inbox-main-c7h9qb8h.json": {
+    "sha256": "2b548b93c96d4636d1069b822ee6ee079fa7f62fdf28e13b470f38de0fe1c99f",
+    "result": {
+      "after_ack": {
+        "ok": true,
+        "before_commit": [],
+        "sidebar": [
+          [
+            1,
+            1
+          ]
+        ],
+        "summary": [
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        "states": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        "text_frames": 1,
+        "api": [
+          1,
+          1
+        ]
+      },
+      "poller": {
+        "ok": true,
+        "before_commit": [],
+        "sidebar": [
+          [
+            1,
+            1
+          ]
+        ],
+        "summary": [
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        "states": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        "text_frames": 1,
+        "api": [
+          1,
+          1
+        ]
+      }
+    }
+  },
+  "inbox-main-ikzvvn6r.json": {
+    "sha256": "4db6525a3cc3eea2b1ee2272738901f4993e54b1b89112fd9efeaaf9426d7858",
+    "result": {
+      "after_ack": {
+        "ok": false,
+        "before_commit": [
+          [
+            0,
+            0
+          ]
+        ],
+        "sidebar": [
+          [
+            0,
+            0
+          ]
+        ],
+        "summary": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        "states": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        "text_frames": 1,
+        "api": [
+          1,
+          1
+        ]
+      },
+      "poller": {
+        "ok": false,
+        "before_commit": [
+          [
+            0,
+            0
+          ]
+        ],
+        "sidebar": [
+          [
+            0,
+            0
+          ]
+        ],
+        "summary": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        "states": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        "text_frames": 1,
+        "api": [
+          1,
+          1
+        ]
+      }
+    }
+  },
+  "inbox-main-nwt3bgqm.json": {
+    "sha256": "f9272ab6c3e2e5ac662047ac5f0701c36497853aad5e2685df843e4c02aecaf0",
+    "result": {
+      "after_ack": {
+        "ok": true,
+        "before_commit": [],
+        "sidebar": [
+          [
+            1,
+            1
+          ]
+        ],
+        "summary": [
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        "states": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        "text_frames": 1,
+        "api": [
+          1,
+          1
+        ]
+      },
+      "poller": {
+        "ok": true,
+        "before_commit": [],
+        "sidebar": [
+          [
+            1,
+            1
+          ]
+        ],
+        "summary": [
+          [
+            1,
+            1,
+            1
+          ]
+        ],
+        "states": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ],
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        "text_frames": 1,
+        "api": [
+          1,
+          1
+        ]
+      }
+    }
+  },
+  "main-live-18aewdbe.json": {
+    "sha256": "844c54a7ce8996801a26dc293ea500a00a3f0f39bdb0fe5197db8545d8076c30",
+    "result": {
+      "postgres": {
+        "accepted": true,
+        "phase": "timed",
+        "http": null,
+        "percentiles": {
+          "ack": {
+            "p50": 84.08,
+            "p95": 440.71,
+            "p99": 469.59
+          },
+          "text": {
+            "p50": 204.58,
+            "p95": 546.33,
+            "p99": 553.9
+          },
+          "badge": {
+            "p50": 660.09,
+            "p95": 757.18,
+            "p99": 803.42
+          }
+        }
+      }
+    }
+  },
+  "main-live-2udzz8zy.json": {
+    "sha256": "f4b9810d2e22668bd19fc34aaf45b00196884d4b0f3cee08d1df7f77a07c9378",
+    "result": {
+      "postgres": {
+        "accepted": true,
+        "phase": "timed",
+        "http": null,
+        "percentiles": {
+          "ack": {
+            "p50": 136.57,
+            "p95": 453.88,
+            "p99": 460.75
+          },
+          "text": {
+            "p50": 211.28,
+            "p95": 549.26,
+            "p99": 600.64
+          },
+          "badge": {
+            "p50": 658.83,
+            "p95": 741.73,
+            "p99": 742.08
+          }
+        }
+      }
+    }
+  },
+  "main-live-9xlax6av.json": {
+    "sha256": "27c4c80e11801c55beb67823df588de3c90ccc9a7abae9cb07d31a679be2ad02",
+    "result": {
+      "postgres": {
+        "accepted": true,
+        "phase": "timed",
+        "http": null,
+        "percentiles": {
+          "ack": {
+            "p50": 252.39,
+            "p95": 646.21,
+            "p99": 655.84
+          },
+          "text": {
+            "p50": 363.01,
+            "p95": 731.74,
+            "p99": 747.87
+          },
+          "badge": {
+            "p50": 2225.31,
+            "p95": 3004.73,
+            "p99": 3056.82
+          }
+        }
+      }
+    }
+  },
+  "main-live-bj3s6qm3.json": {
+    "sha256": "bbd38ef60d14387da3cb7518458a573e3eac7e60422eea4be5e9766a4acf1906",
+    "result": {
+      "postgres": {
+        "accepted": true,
+        "phase": "timed",
+        "http": null,
+        "percentiles": {
+          "ack": {
+            "p50": 290.05,
+            "p95": 598.53,
+            "p99": 599.05
+          },
+          "text": {
+            "p50": 418.35,
+            "p95": 769.46,
+            "p99": 785.35
+          },
+          "badge": {
+            "p50": 2275.27,
+            "p95": 3254.67,
+            "p99": 3254.98
+          }
+        }
+      }
+    }
+  },
+  "main-live-f1r0l_1x.json": {
+    "sha256": "b93d5f497125ec141392ce29e1586968c219ae8a299c65f8ae15c0236b0a7140",
+    "result": {
+      "postgres": {
+        "accepted": false,
+        "phase": "warmup",
+        "http": null,
+        "percentiles": null
+      }
+    }
+  },
+  "main-live-f7bsqyzl.json": {
+    "sha256": "1e74ed52ca5c8c63f3643424d1f029f4b1dcfc496fafa9b8b6515562356063c2",
+    "result": {
+      "postgres": {
+        "accepted": true,
+        "phase": "timed",
+        "http": null,
+        "percentiles": {
+          "ack": {
+            "p50": 128.15,
+            "p95": 408.6,
+            "p99": 415.89
+          },
+          "text": {
+            "p50": 208.13,
+            "p95": 513.23,
+            "p99": 516.95
+          },
+          "badge": {
+            "p50": 571.25,
+            "p95": 729.87,
+            "p99": 742.69
+          }
+        }
+      }
+    }
+  },
+  "main-live-ma7anxt2.json": {
+    "sha256": "da2474c44ff7dc3a81ca7eca0abb4f67d09cacd1fc52602c6a269e628a72f313",
+    "result": {
+      "postgres": {
+        "accepted": true,
+        "phase": "timed",
+        "http": null,
+        "percentiles": {
+          "ack": {
+            "p50": 258.05,
+            "p95": 648.88,
+            "p99": 689.69
+          },
+          "text": {
+            "p50": 337.51,
+            "p95": 794.28,
+            "p99": 808.4
+          },
+          "badge": {
+            "p50": 2412.29,
+            "p95": 3293.41,
+            "p99": 3293.43
+          }
+        }
+      }
+    }
+  },
+  "main-live-mc4j11qh.json": {
+    "sha256": "5d1f7715ddb0533fcccc1a08aa4c51d0a4ce413c4b45e779b5d2a67b5c357fd6",
+    "result": {
+      "postgres": {
+        "accepted": false,
+        "phase": "setup",
+        "http": 401,
+        "percentiles": null
+      }
+    }
+  },
+  "main-live-n5qoulou.json": {
+    "sha256": "aa7d8a8f3233fc4816aacfdf350841c7f77d769976c266bdde4dd57210b59db2",
+    "result": {
+      "local": {
+        "accepted": false,
+        "phase": "timed",
+        "http": null,
+        "percentiles": null
+      },
+      "postgres": {
+        "accepted": false,
+        "phase": "timed",
+        "http": null,
+        "percentiles": null
+      }
+    }
+  },
+  "main-live-oa6yobll.json": {
+    "sha256": "152424cf54b929d51448676570c506f00da54b95c9958db02a7fbd76db60a7ae",
+    "result": {
+      "postgres": {
+        "accepted": true,
+        "phase": "timed",
+        "http": null,
+        "percentiles": {
+          "ack": {
+            "p50": 206.54,
+            "p95": 594.72,
+            "p99": 655.75
+          },
+          "text": {
+            "p50": 337.38,
+            "p95": 743.63,
+            "p99": 777.87
+          },
+          "badge": {
+            "p50": 2213.56,
+            "p95": 3227.56,
+            "p99": 3385.28
+          }
+        }
+      }
+    }
+  },
+  "main-live-ukwfdrq8.json": {
+    "sha256": "3321e7fa207227ef3e720a5b12470fc4e1bd749b241520296c2c2bd98381db6b",
+    "result": {
+      "local": {
+        "accepted": true,
+        "phase": "timed",
+        "http": null,
+        "percentiles": {
+          "ack": {
+            "p50": 654.46,
+            "p95": 1147.96,
+            "p99": 1289.4
+          },
+          "text": {
+            "p50": 670.47,
+            "p95": 1256.29,
+            "p99": 1316.9
+          },
+          "badge": {
+            "p50": 1554.48,
+            "p95": 2334.8,
+            "p99": 2334.8
+          }
+        }
+      },
+      "postgres": {
+        "accepted": false,
+        "phase": "setup",
+        "http": 401,
+        "percentiles": null
+      }
+    }
+  },
+  "main-write-az2121vr.json": {
+    "sha256": "15f5e3ef255b022530218d4d348589c7ee7151bb301bcc4081c3716dc171db2b",
+    "result": {
+      "control": {
+        "slot_timeouts": [
+          3,
+          4
+        ],
+        "hot": {
+          "ack_ms": {
+            "p50": 2694.17,
+            "p95": 3875.87,
+            "p99": 4081.05
+          },
+          "sql_calls": 28444,
+          "sql_ms": 15627.95,
+          "cpu_ms": 55234.37
+        },
+        "separate": {
+          "ack_ms": {
+            "p50": 4187.48,
+            "p95": 6670.34,
+            "p99": 6919.27
+          },
+          "sql_calls": 30481,
+          "sql_ms": 43012.16,
+          "cpu_ms": 63796.87
+        }
+      },
+      "candidate": {
+        "slot_timeouts": [
+          0,
+          0
+        ],
+        "hot": {
+          "ack_ms": {
+            "p50": 2384.21,
+            "p95": 3440.79,
+            "p99": 3513.63
+          },
+          "sql_calls": 19692,
+          "sql_ms": 6162.96,
+          "cpu_ms": 34906.26
+        },
+        "separate": {
+          "ack_ms": {
+            "p50": 2388.06,
+            "p95": 3546.76,
+            "p99": 3644.11
+          },
+          "sql_calls": 21671,
+          "sql_ms": 8656.52,
+          "cpu_ms": 43406.25
+        }
+      }
+    }
+  },
+  "main-write-d9yvk6ws.json": {
+    "sha256": "d04dceb61bca1d5dd77c98967d7be2899954b515e32e04223a68f97a5256da31",
+    "result": {
+      "control": {
+        "slot_timeouts": [
+          null,
+          null
+        ],
+        "hot": {
+          "ack_ms": {
+            "p50": 2982.97,
+            "p95": 4641.97,
+            "p99": 4868.23
+          },
+          "sql_calls": 28442,
+          "sql_ms": 15534.52,
+          "cpu_ms": 52468.76
+        },
+        "separate": {
+          "ack_ms": {
+            "p50": 3766.18,
+            "p95": 6001.14,
+            "p99": 6511.51
+          },
+          "sql_calls": 30126,
+          "sql_ms": 39430.27,
+          "cpu_ms": 60562.5
+        }
+      },
+      "candidate": {
+        "slot_timeouts": [
+          null,
+          null
+        ],
+        "hot": {
+          "ack_ms": {
+            "p50": 3705.03,
+            "p95": 5826.59,
+            "p99": 6296.28
+          },
+          "sql_calls": 28442,
+          "sql_ms": 21826.97,
+          "cpu_ms": 51265.62
+        },
+        "separate": {
+          "ack_ms": {
+            "p50": 3780.51,
+            "p95": 6166.73,
+            "p99": 6537.02
+          },
+          "sql_calls": 31107,
+          "sql_ms": 30250.51,
+          "cpu_ms": 51781.25
+        }
+      }
+    }
+  }
+}

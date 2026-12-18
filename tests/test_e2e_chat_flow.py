@@ -15,7 +15,7 @@ import json
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,6 +33,7 @@ if str(WEB_ROOT) not in sys.path:
 
 from backend.api import deps  # noqa: E402
 from backend.api.v1 import chat  # noqa: E402
+from backend.api.v1.chat import _common as chat_common  # noqa: E402
 from backend.models.auth import User  # noqa: E402
 
 chat_db_module = importlib.import_module("backend.chat.db")
@@ -99,6 +100,9 @@ def chat_env(temp_dir, monkeypatch):
     monkeypatch.setattr(hub_service_module.user_service, "get_by_id", lambda user_id: users_by_id.get(int(user_id)))
     monkeypatch.setattr(chat_service_module.user_service, "list_users", lambda: list(users_by_id.values()))
     monkeypatch.setattr(chat_service_module.user_service, "get_by_id", lambda user_id: users_by_id.get(int(user_id)))
+    # The fixture directory reuses IDs already cached during application startup.
+    monkeypatch.setattr(chat_service_module.user_service, "_identity_cache_by_id", {})
+    monkeypatch.setattr(chat_service_module.user_service, "_identity_cache_by_username", {})
     monkeypatch.setattr(chat_service_module.user_service, "get_users_map_by_ids", lambda user_ids: {
         int(user_id): users_by_id[int(user_id)]
         for user_id in set(user_ids or [])
@@ -119,12 +123,20 @@ def chat_env(temp_dir, monkeypatch):
 
     service = chat_service_module.ChatService()
     monkeypatch.setattr(chat, "chat_service", service)
+    # The delivery worker binds this reference at import. Like the HTTP router,
+    # it must invalidate this fixture's cache, not the process singleton.
+    monkeypatch.setattr(importlib.import_module("backend.chat.realtime_side_effects"), "chat_service", service)
 
     # Post-ACK side effects (outbox enqueue, delivery-state apply, realtime
     # publish) run as fire-and-forget asyncio tasks in prod. TestClient's
     # portal loop does not reliably pump them between requests, so schedule
     # them on a dedicated event-loop thread — same code, real task objects
     # (callers use done()/cancel()/add_done_callback).
+    # Each fixture owns a fresh loop, including the queues that can bind to it under contention.
+    for name in ("_CHAT_AFTER_SEND_SEM", "_CHAT_AFTER_SEND_HIGH_SEM", "_CHAT_AFTER_SEND_META_SEM",
+                 "_CHAT_PUSH_SIDEFX_SEM", "_CHAT_NOTIFICATION_SEM", "_INBOX_META_LOCK"):
+        monkeypatch.setattr(chat_common, name, None)
+    monkeypatch.setattr(chat_common, "_INBOX_META_PENDING", {})
     bg_loop = asyncio.new_event_loop()
     bg_thread = threading.Thread(target=bg_loop.run_forever, daemon=True)
     bg_thread.start()
@@ -148,10 +160,10 @@ def chat_env(temp_dir, monkeypatch):
             for future in pending:
                 try:
                     future.result(timeout=15)
-                except Exception:
-                    # Coalesced meta tasks are cancelled by design (latest wins);
-                    # other failures are logged by the task failure hook.
+                except CancelledError:
+                    # Coalesced inbox updates use latest-wins cancellation.
                     pass
+        assert not scheduled, "post-send tasks did not settle"
 
     app = FastAPI()
     app.include_router(chat.router, prefix="/chat")
@@ -159,16 +171,22 @@ def chat_env(temp_dir, monkeypatch):
     app.dependency_overrides[deps.get_current_active_user] = lambda: current["user"]
     client = TestClient(app)
 
-    yield (
-        client,
-        lambda user_id: current.update({"user": _public_user(raw_users[user_id])}),
-        drain_background,
-    )
-
-    bg_loop.call_soon_threadsafe(bg_loop.stop)
-    bg_thread.join(timeout=5)
-    chat_db_module._engine = None
-    chat_db_module._session_factory = None
+    try:
+        yield (
+            client,
+            lambda user_id: current.update({"user": _public_user(raw_users[user_id])}),
+            drain_background,
+        )
+    finally:
+        try:
+            drain_background()
+        finally:
+            bg_loop.call_soon_threadsafe(bg_loop.stop)
+            bg_thread.join(timeout=5)
+            if not bg_thread.is_alive():
+                bg_loop.close()
+            chat_db_module._engine = None
+            chat_db_module._session_factory = None
 
 
 def test_employee_link_resolves_exact_unique_email_and_reuses_dialog(chat_env, monkeypatch):
@@ -414,6 +432,37 @@ def test_conversation_listing_respects_optional_audit_gate(chat_env, monkeypatch
         assert {"conversations_cache_hit", "conversations_cache_miss"} <= stages
     else:
         assert not log_path.exists()
+
+
+def test_direct_send_and_retry_do_not_wait_for_or_enqueue_ai(chat_env, monkeypatch):
+    client, set_user, drain = chat_env
+    cid = client.post("/chat/conversations/direct", json={"peer_user_id": 2}).json()["id"]
+    started, release = threading.Event(), threading.Event()
+    triggers = []
+
+    def pause_queue(*, trigger_message_id, **kwargs):
+        triggers.append(trigger_message_id)
+        started.set()
+        assert release.wait(8)
+
+    ai = importlib.import_module("backend.ai_chat.service").ai_chat_service
+    monkeypatch.setattr(ai, "queue_run_for_message", pause_queue)
+    chat._schedule_ai_run_for_message(
+        current_user_id=1, conversation_id="local-ai", conversation_kind="ai", message_id="paused"
+    )
+    try:
+        assert started.wait(5)
+        url = f"/chat/conversations/{cid}/messages"
+        payload = {"body": "independent", "client_message_id": "plain-1"}
+        sent = client.post(url, json=payload)
+        assert sent.status_code == 200, sent.text
+        assert client.post(url, json=payload).json()["id"] == sent.json()["id"]
+        set_user(2)
+        assert [row["id"] for row in client.get(url).json()["items"]] == [sent.json()["id"]]
+    finally:
+        release.set()
+        drain()
+    assert triggers == ["paused"]
 
 
 def test_support_chat_is_a_relabelled_direct_dialog_with_the_configured_user(chat_env, monkeypatch):

@@ -194,7 +194,8 @@ describe('ChatSocketClient lifecycle', () => {
     expect(client.getStatus()).toBe('disconnected');
   });
 
-  it('suspends in background and reconnects on resume', async () => {
+  it('spreads reconnect after a suspended resume and ignores repeated active signals', async () => {
+    jest.spyOn(Math, 'random').mockReturnValue(0.5);
     const client = new ChatSocketClient();
     await client.connect();
     MockWebSocket.instances[0].open();
@@ -202,8 +203,70 @@ describe('ChatSocketClient lifecycle', () => {
     expect(client.getStatus()).toBe('suspended');
 
     await client.resume();
+    await client.resume();
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(3_000);
     expect(MockWebSocket.instances).toHaveLength(2);
+    MockWebSocket.instances[1].open();
+    expect(client.getStatus()).toBe('connected');
     client.disconnect();
+  });
+
+  it.each([5_000, 30_000])('probes a silent OPEN after %i ms and restores subscriptions once', async (gap) => {
+    const client = new ChatSocketClient();
+    client.subscribeInbox();
+    client.subscribeConversation('c1');
+    await client.connect();
+    const old = MockWebSocket.instances[0];
+    old.open();
+    await jest.advanceTimersByTimeAsync(gap);
+    old.send.mockClear();
+    await client.resume();
+    await client.resume();
+    expect(old.send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(old.send.mock.calls[0][0]).type).toBe('chat.ping');
+    await jest.advanceTimersByTimeAsync(4_999);
+    expect(old.readyState).toBe(MockWebSocket.OPEN);
+    await jest.advanceTimersByTimeAsync(1_001);
+    expect(old.readyState).toBe(MockWebSocket.CLOSED);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    const fresh = MockWebSocket.instances[1];
+    fresh.open();
+    expect(fresh.send.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([
+      { type: 'chat.subscribe_inbox' },
+      { type: 'chat.subscribe_conversation', conversation_id: 'c1' },
+    ]);
+    client.disconnect();
+  });
+
+  it.each(['chat.pong', 'chat.message.created'])('keeps a live socket on %s even when a heartbeat is overdue', async (type) => {
+    const client = new ChatSocketClient();
+    await client.connect();
+    const socket = MockWebSocket.instances[0];
+    socket.open();
+    await jest.advanceTimersByTimeAsync(74_000);
+    await client.resume();
+    await jest.advanceTimersByTimeAsync(2_000);
+    socket.onmessage?.({ data: JSON.stringify({ type, payload: { id: 'm1' } }) });
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(socket.readyState).toBe(MockWebSocket.OPEN);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(client.getStatus()).toBe('connected');
+    client.disconnect();
+  });
+
+  it('does not reconnect after disconnect during a foreground probe or delayed resume', async () => {
+    const client = new ChatSocketClient();
+    await client.connect();
+    MockWebSocket.instances[0].open();
+    await client.resume();
+    client.suspend();
+    await client.resume();
+    client.disconnect({ clearSubscriptions: true });
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(client.getStatus()).toBe('disconnected');
   });
 
   it('reconnects when an open socket stops answering heartbeats', async () => {
@@ -496,7 +559,7 @@ describe('ChatSocketClient subscription delivery', () => {
     client.disconnect();
   });
 
-  it('drops noncritical typing on a flooded buffer without closing the socket', async () => {
+  it('drops typing and the resume ping on a flooded buffer without closing the socket', async () => {
     const client = new ChatSocketClient();
     await client.connect();
     const first = MockWebSocket.instances[0];
@@ -506,6 +569,8 @@ describe('ChatSocketClient subscription delivery', () => {
     const closeSpy = jest.spyOn(first, 'close');
 
     client.sendTyping('room-1', true);
+    await client.resume();
+    await jest.advanceTimersByTimeAsync(10_000);
 
     expect(first.send).not.toHaveBeenCalled();
     expect(closeSpy).not.toHaveBeenCalled();
@@ -529,11 +594,13 @@ describe('ChatSocketClient resume after a missing token', () => {
       MockWebSocket.instances[0].open();
       client.suspend();
       await client.resume();
+      await jest.advanceTimersByTimeAsync(1_000);
       expect(client.getStatus()).toBe('offline');
 
       tokenSpy.mockResolvedValue('second-access');
       client.suspend();
       await client.resume();
+      await jest.advanceTimersByTimeAsync(6_000);
       expect(client.getStatus()).not.toBe('disconnected');
       const last = MockWebSocket.instances[MockWebSocket.instances.length - 1];
       expect(last.options?.headers?.Authorization).toBe('Bearer second-access');

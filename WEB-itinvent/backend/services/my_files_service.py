@@ -292,6 +292,30 @@ def _sha256_file(path: Path, on_progress=None) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
+class _HashingWriter:
+    """File-like writer that hashes bytes as they are accepted by the target."""
+
+    def __init__(self, target: BinaryIO):
+        self._target = target
+        self._digest = hashlib.sha256()
+        self.size = 0
+
+    def write(self, data):
+        written = self._target.write(data)
+        if written is None:
+            written = len(data)
+        if written:
+            self._digest.update(memoryview(data)[:written])
+            self.size += written
+        return written
+
+    def flush(self) -> None:
+        self._target.flush()
+
+    def hexdigest(self) -> str:
+        return self._digest.hexdigest()
+
+
 def _copy_file(source: Path, target: Path) -> int:
     target.parent.mkdir(parents=True, exist_ok=True)
     with source.open("rb") as src, target.open("wb") as dst:
@@ -3016,11 +3040,17 @@ class MyFilesService:
                     write_content_size=True,
                 )
             with source.open("rb") as src, candidate.open("wb") as dst:
-                compressor.copy_stream(src, dst)
-            if not candidate.exists() or candidate.stat().st_size <= 0 or candidate.stat().st_size >= source_size:
+                hashing_writer = _HashingWriter(dst)
+                compressor.copy_stream(src, hashing_writer)
+            stored_sha256 = hashing_writer.hexdigest()
+            stored_size = hashing_writer.size
+            candidate_size = candidate.stat().st_size if candidate.exists() else 0
+            if candidate_size <= 0 or candidate_size >= source_size:
                 candidate.unlink(missing_ok=True)
                 return None
-            stored_sha256, stored_size = _sha256_file(candidate)
+            if candidate_size != stored_size:
+                candidate.unlink(missing_ok=True)
+                raise OSError("Compressed payload size mismatch after write")
             min_savings_percent = max(0, int(config.my_files_security.zstd_min_savings_percent or 0))
             if (source_size - stored_size) * 100 < min_savings_percent * source_size:
                 candidate.unlink(missing_ok=True)
@@ -3837,12 +3867,41 @@ class MyFilesService:
             row.status = STATUS_SCANNING
             row.updated_at = _utc_now()
 
+        total_started = time.perf_counter()
+        scan_ms = hash_ms = payload_ms = publish_ms = finalize_ms = 0.0
+        storage_mode = ""
+        stored_size_bytes = 0
+        dedup_hit = False
+
+        def _log_process_timings(outcome: str, error_type: str = "") -> None:
+            total_ms = (time.perf_counter() - total_started) * 1000.0
+            logger.info(
+                "my_files.process file_id=%s outcome=%s mode=%s original_bytes=%s stored_bytes=%s "
+                "scan_ms=%.1f hash_ms=%.1f payload_ms=%.1f publish_ms=%.1f finalize_ms=%.1f total_ms=%.1f "
+                "dedup_hit=%s error_type=%s",
+                file_id,
+                outcome,
+                storage_mode,
+                reserved_size,
+                stored_size_bytes,
+                scan_ms,
+                hash_ms,
+                payload_ms,
+                publish_ms,
+                finalize_ms,
+                total_ms,
+                int(dedup_hit),
+                error_type,
+            )
+
         try:
             if not spool_path.exists() or not spool_path.is_file():
                 raise MyFilesValidationError("Upload payload is missing from spool")
             if spool_path.stat().st_size != reserved_size:
                 raise MyFilesValidationError("Uploaded file size does not match reservation")
+            scan_started = time.perf_counter()
             self._scan_spool_payload(file_id, spool_path, original_file_name)
+            scan_ms = (time.perf_counter() - scan_started) * 1000.0
             with app_session(database_url) as session:
                 row = session.get(AppMyFile, _normalize_text(file_id))
                 if row is None or row.deleted_at is not None:
@@ -3864,8 +3923,12 @@ class MyFilesService:
                 except Exception:
                     logger.debug("Processing heartbeat failed for %s", file_id)
 
+            hash_started = time.perf_counter()
             original_sha256, actual_size = _sha256_file(spool_path, on_progress=_processing_heartbeat)
+            hash_ms = (time.perf_counter() - hash_started) * 1000.0
             owner_user_id = 0
+            dedup_response = None
+            dedup_finalize_started = time.perf_counter()
             with app_session(database_url) as session:
                 row = session.get(AppMyFile, _normalize_text(file_id))
                 if row is None or row.deleted_at is not None:
@@ -3882,6 +3945,9 @@ class MyFilesService:
                     except Exception:
                         resolved = None
                     if resolved is not None and resolved.exists():
+                        dedup_hit = True
+                        storage_mode = blob.storage_mode
+                        stored_size_bytes = int(blob.stored_size_bytes or 0)
                         self._add_blob_reference_locked(session, blob)
                         row.status = STATUS_READY
                         row.original_sha256 = original_sha256
@@ -3899,14 +3965,23 @@ class MyFilesService:
                         row.updated_at = _utc_now()
                         self._queue_preview_for_row_locked(session, row)
                         self._delete_spool_payload(spool_path)
-                        return self._response(row, session=session)
+                        dedup_response = self._response(row, session=session)
 
+            if dedup_response is not None:
+                finalize_ms = (time.perf_counter() - dedup_finalize_started) * 1000.0
+                _log_process_timings("ready")
+                return dedup_response
+
+            payload_started = time.perf_counter()
             payload = self._build_stored_payload(spool_path, original_file_name, mime_type, original_sha256, actual_size)
+            payload_ms = (time.perf_counter() - payload_started) * 1000.0
+            publish_started = time.perf_counter()
             final_path, relative_storage_path = self._finalize_blob_path(
                 payload,
                 owner_user_id=owner_user_id,
                 original_sha256=original_sha256,
             )
+            publish_ms = (time.perf_counter() - publish_started) * 1000.0
             final_payload = StoredPayload(
                 path=final_path,
                 mode=payload.mode,
@@ -3916,6 +3991,8 @@ class MyFilesService:
                 output_extension=payload.output_extension,
             )
 
+            finalize_started = time.perf_counter()
+            final_response = None
             with app_session(database_url) as session:
                 row = session.get(AppMyFile, _normalize_text(file_id))
                 if row is None or row.deleted_at is not None:
@@ -3979,9 +4056,18 @@ class MyFilesService:
                 self._queue_preview_for_row_locked(session, row)
                 if payload.path != spool_path:
                     self._delete_spool_payload(spool_path)
-                return self._response(row, session=session)
+                storage_mode = final_payload.mode
+                stored_size_bytes = int(final_payload.stored_size_bytes or 0)
+                final_response = self._response(row, session=session)
+
+            if final_response is not None:
+                finalize_ms = (time.perf_counter() - finalize_started) * 1000.0
+                _log_process_timings("ready")
+                return final_response
+            return None
         except Exception as exc:
             logger.exception("Failed to process my-file upload %s", file_id)
+            _log_process_timings("failed", error_type=type(exc).__name__)
             with app_session(database_url) as session:
                 row = session.get(AppMyFile, _normalize_text(file_id))
                 if row is not None and row.deleted_at is None and row.status != STATUS_READY:

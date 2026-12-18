@@ -23,7 +23,7 @@
         },
         {
           "id": "MuiTypography-root MuiTypography-body2 css-10dgj8s-MuiTypogr",
-          "slack": 47
+          "slack": 55
         },
         {
           "id": "MuiButtonBase-root MuiCheckbox-root MuiCheckbox-colorPrimary",
@@ -35,7 +35,7 @@
         },
         {
           "id": "MuiTypography-root MuiTypography-body2 css-10dgj8s-MuiTypogr",
-          "slack": 65
+          "slack": 73
         },
         {
           "id": "MuiButtonBase-root MuiCheckbox-root MuiCheckbox-colorPrimary",
@@ -101,11 +101,11 @@
         },
         {
           "id": "MuiTypography-root MuiTypography-body2 MuiTypography-noWrap ",
-          "slack": 132
+          "slack": 136
         },
         {
           "id": "MuiTypography-root MuiTypography-body2 MuiTypography-noWrap ",
-          "slack": 177
+          "slack": 181
         }
       ]
     },
@@ -127,11 +127,11 @@
         },
         {
           "id": "MuiTypography-root MuiTypography-body2 MuiTypography-noWrap ",
-          "slack": 132
+          "slack": 136
         },
         {
           "id": "MuiTypography-root MuiTypography-body2 MuiTypography-noWrap ",
-          "slack": 177
+          "slack": 181
         }
       ]
     }

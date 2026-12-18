@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sliceTimelineForRenderWindow } from '../../lib/chat/chatThreadRenderWindow';
 
 import {
   formatFullDate,
@@ -43,7 +44,7 @@ describe('getPersonContextLine', () => {
     expect(getPersonContextLine({
       username: 'm.sokolova',
       presence: { is_online: false, status_text: 'Была недавно' },
-    })).toBe('@m.sokolova • Была недавно');
+    })).toBe('@m.sokolova • Не в сети');
   });
 });
 
@@ -249,25 +250,29 @@ describe('chatHelpers mojibake recovery', () => {
     expect(getConversationStatusLine(conversation)).toBe('В сети • Сервак немного не вывозит');
   });
 
-  it('uses peer last message time when presence last_seen is older', () => {
+  it('trusts presence instead of peer message activity or stale status text', () => {
     vi.setSystemTime(new Date('2026-08-02T18:00:00.000Z'));
     try {
       const conversation = {
         kind: 'direct',
         last_message_is_own: false,
-        last_message_at: '2026-08-02T16:56:00.000Z',
+        last_message_at: '2026-08-02T17:59:45.000Z',
         last_message_preview: 'Привет',
         direct_peer: {
           presence: {
             is_online: false,
-            last_seen_at: '2026-08-02T15:55:00.000Z',
+            last_seen_at: '2026-08-02T17:40:00.000Z',
             status_text: 'Сегодня в 20:55',
           },
         },
       };
 
-      expect(getConversationHeaderSubtitle(conversation)).toMatch(/В сети|только что|мин назад|Сегодня в/);
-      expect(getConversationHeaderSubtitle(conversation)).not.toContain('20:55');
+      expect(getConversationHeaderSubtitle(conversation)).toBe('Был(а) 20 мин назад');
+      expect(getConversationStatusLine(conversation)).toBe('Был(а) 20 мин назад • Привет');
+      expect(getConversationHeaderSubtitle({
+        kind: 'direct',
+        direct_peer: { presence: { is_online: false, status_text: 'В сети' } },
+      })).toBe('Не в сети');
     } finally {
       vi.useRealTimers();
     }
@@ -304,6 +309,22 @@ describe('chatHelpers mojibake recovery', () => {
 });
 
 describe('chatHelpers timeline keys', () => {
+  it('preserves date context and the original unread boundary through every window shift', () => {
+    const messages = ['2025-03-01', '2025-03-01', '', '2025-03-02', '2025-03-02'].map((day, i) => ({
+      id: `m${i}`, renderKey: `key-${i}`, created_at: day && `${day}T12:00:00`, is_own: i === 1,
+    }));
+    for (const anchor of [undefined, '', 'm1', 'm3']) {
+      const timeline = buildTimelineItems(messages, 'm0', anchor);
+      for (let start = 0; start < messages.length; start++) {
+        for (let end = start + 1; end <= messages.length; end++) {
+          const range = { start, end };
+          expect(buildTimelineItems(messages, 'm0', anchor, range))
+            .toEqual(sliceTimelineForRenderWindow(timeline, range));
+        }
+      }
+    }
+  });
+
   it('prefers a stable render key for optimistic message replacements', () => {
     const timeline = buildTimelineItems([
       {

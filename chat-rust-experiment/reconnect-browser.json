@@ -1,0 +1,37 @@
+{
+  "browser": "158.0.8127.37",
+  "sources": {
+    "chatKeyedInFlight.js": "b201af4a8dd15b0e22386eee91d40bd3c7a6ad2a37e191d1a446cb249c64231c",
+    "useChatThreadController.js": "4f9c002c6b2763a9b4e472deb550fb32b8443ffb9591b16823e179b10a228dbe",
+    "useChatActiveThreadPolling.js": "9cdb78eded71df3e6fd8c25a0ba456b99e29bae518318a0033eddf5cfb2d7af8",
+    "useChatSocketEvents.js": "faf696fd1e7cac22d47de90a359d8416fa25b669be54869acc8271e5fd9b25bb",
+    "ChatMessageList.jsx": "a6a702583b3f95d6c4cdb48813f18b71b18f04f4fb3e6ff0eb7f70eafdf00e0f"
+  },
+  "runs": [
+    {
+      "mode": "online",
+      "calls": [
+        "m-5",
+        "m-55"
+      ],
+      "count": 80,
+      "ordered": true,
+      "read": "m-3",
+      "tail": true
+    },
+    {
+      "mode": "focus",
+      "calls": [
+        "m-5",
+        "m-55"
+      ],
+      "count": 80,
+      "ordered": true,
+      "read": "m-3",
+      "tail": true
+    }
+  ],
+  "fixture": "React hooks and ChatMessageList, synthetic history, no API server",
+  "test_sha256": "03a15f58e07ffdf304485bac061daafd4a83fc12f09778db442147fc39be18dd",
+  "driver_sha256": "c13f601afff90768fdf5860addfee81331037fba2104affae622aa9586209301"
+}

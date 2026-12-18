@@ -54,8 +54,7 @@ import SendRoundedIcon from '@mui/icons-material/SendRounded';
 import ShareIcon from '@mui/icons-material/Share';
 import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded';
 
-import ChatContextPanel from './ChatContextPanel';
-import AiConversationContextPanel from './AiConversationContextPanel';
+import lazyChatSurface from './lazyChatSurface';
 import { GENERAL_AI_OPENING_ID } from './chatAiSidebarModel';
 import {
   DialogListSkeleton,
@@ -64,7 +63,6 @@ import {
 import ChatFileUploadDialog from './ChatFileUploadDialog';
 import ChatContactPickDialog from './ChatContactPickDialog';
 import ChatLocationConfirmDialog from './ChatLocationConfirmDialog';
-import ChatMediaPreviewDialog from './ChatMediaPreviewDialog';
 import ChatPollCreateDialog from './ChatPollCreateDialog';
 // Document preview pulls in the mail viewer stack (DOMPurify/pdf/excel ~ +200 kB
 // gzip); keep it out of the main chat graph and load it on first open.
@@ -83,6 +81,11 @@ import {
   getStatusMeta,
   getTaskAssignee,
 } from './chatHelpers';
+
+// Opening a message menu should not fetch either mobile profile or the media viewer.
+const ChatContextPanel = lazyChatSurface(() => import('./ChatContextPanel'), { inline: true });
+const AiConversationContextPanel = lazyChatSurface(() => import('./AiConversationContextPanel'), { inline: true });
+const ChatMediaPreviewDialog = lazyChatSurface(() => import('./ChatMediaPreviewDialog'));
 
 const TELEGRAM_CHAT_FONT_FAMILY = [
   '"SF Pro Text"',
@@ -139,6 +142,7 @@ export default function ChatDialogs({
   messageMenuPinned = false,
   onCopyMessageLink,
   onForwardMessageFromMenu,
+  onCreateMessageTask,
   onReportMessageFromMenu,
   onDeleteMessageFromMenu,
   onEditMessageFromMenu,
@@ -427,6 +431,7 @@ export default function ChatDialogs({
         onTogglePinMessageFromMenu={onTogglePinMessageFromMenu}
         onCopyMessageLink={onCopyMessageLink}
         onForwardMessageFromMenu={onForwardMessageFromMenu}
+        onCreateMessageTask={String(messageMenuMessage?.conversation_id || '') === String(activeConversationId) ? onCreateMessageTask : undefined}
         onReportMessageFromMenu={onReportMessageFromMenu}
         onSelectMessageFromMenu={onSelectMessageFromMenu}
         onEditMessageFromMenu={onEditMessageFromMenu}
@@ -1041,6 +1046,7 @@ export default function ChatDialogs({
       </Dialog>
 
       <ChatMediaPreviewDialog
+        open={Boolean(attachmentPreview)}
         attachmentPreview={attachmentPreview}
         fullScreen={previewFullScreen}
         onClose={onCloseAttachmentPreview}
@@ -1147,10 +1153,13 @@ export default function ChatDialogs({
       <Dialog
         open={infoOpen}
         onClose={onCloseInfo}
+        aria-label={activeConversation?.kind === 'group' ? 'Профиль группы' : undefined}
         fullScreen
         TransitionComponent={MobileInfoTransition}
         transitionDuration={prefersReducedMotion ? 0 : { enter: 220, exit: 180 }}
         PaperProps={{
+          'aria-label': activeConversation?.kind === 'group' ? 'Профиль группы' : undefined,
+          'aria-labelledby': undefined,
           sx: {
             bgcolor: 'transparent',
             backgroundImage: 'none',
@@ -1184,6 +1193,7 @@ export default function ChatDialogs({
             />
           ) : (
           <ChatContextPanel
+            key={activeConversation?.id}
             theme={theme}
             ui={ui}
             activeConversation={activeConversation}

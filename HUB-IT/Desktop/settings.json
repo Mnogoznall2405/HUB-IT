@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "deferred_update_version": null,
+  "deferred_update_until_utc": null,
+  "theme": "system",
+  "diagnostic_export_allowed": false,
+  "startup_page": "home",
+  "last_safe_route": null,
+  "window_placement": {
+    "x": 110,
+    "y": 38,
+    "width": 1700,
+    "height": 1075,
+    "maximized": false
+  },
+  "quiet_until_utc": null,
+  "quiet_indefinitely": false,
+  "hide_notification_content_when_locked": true,
+  "launch_visibility": "hidden",
+  "close_behavior": "always_hide",
+  "global_hotkey_enabled": false,
+  "installed_release_notes_version": null,
+  "installed_release_notes": null,
+  "taskbar_pin_prompt_handled": false,
+  "web_view_zoom": 1,
+  "assistant_document_auto_save_enabled": true
+}

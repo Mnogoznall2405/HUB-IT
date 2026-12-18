@@ -52,7 +52,7 @@ export default function useTasksListQuery({
   const [taskUsersLoadError, setTaskUsersLoadError] = useState('');
   const [departments, setDepartments] = useState([]);
   const [taskEmailDeadlineDefaultHours, setTaskEmailDeadlineDefaultHours] = useState(24);
-  const [listOffset, setListOffset] = useState(0);
+  const [nextOffset, setNextOffset] = useState(0);
 
   const loadTaskUserDirectoriesPromiseRef = useRef(null);
   const taskDepartmentsLoadedRef = useRef(false);
@@ -173,6 +173,7 @@ export default function useTasksListQuery({
         offset,
       });
       if (loadTasksRequestRef.current !== requestId) return;
+      setNextOffset(offset + TASKS_PAGE_SIZE);
       const defaultHours = Number(response?.meta?.email_deadline_soon_hours_default);
       if (Number.isFinite(defaultHours) && defaultHours > 0) {
         setTaskEmailDeadlineDefaultHours(defaultHours);
@@ -189,6 +190,10 @@ export default function useTasksListQuery({
       });
     } catch (err) {
       if (loadTasksRequestRef.current !== requestId) return;
+      if (offset === 0) {
+        setTasksPayload({ items: [], total: 0 });
+        setNextOffset(0);
+      }
       setError(err?.response?.data?.detail || err?.message || 'Ошибка загрузки задач');
     } finally {
       if (loadTasksRequestRef.current === requestId) {
@@ -213,26 +218,8 @@ export default function useTasksListQuery({
   ]);
 
   useEffect(() => {
-    setListOffset(0);
-  }, [
-    assigneeFilter,
-    controllerFilter,
-    dateSortDirection,
-    debouncedQ,
-    departmentFilter,
-    dueState,
-    focusMode,
-    hasAttachments,
-    pageMode,
-    statusFilter,
-    unreadCommentsOnly,
-    viewMode,
-  ]);
-
-  useEffect(() => {
-    const append = listOffset > 0 && listOffset < TASKS_PAGE_SIZE * MAX_APPEND_PAGES;
-    void loadTasks({ offset: listOffset, append });
-  }, [listOffset, loadTasks]);
+    void loadTasks();
+  }, [loadTasks]);
 
   useEffect(() => {
     void loadTaskDepartments();
@@ -403,19 +390,18 @@ export default function useTasksListQuery({
   }), [visibleTaskItems]);
 
   const tasksTotal = Number(tasksPayload?.total || 0);
-  const hasMoreTasks = taskItems.length < tasksTotal;
+  const hasMoreTasks = nextOffset > 0 && nextOffset < tasksTotal;
   const listTruncated = Boolean(tasksPayload?.truncated);
 
   const loadMoreTasks = useCallback(() => {
     if (!hasMoreTasks || loading) return;
-    setListOffset((prev) => prev + TASKS_PAGE_SIZE);
-  }, [hasMoreTasks, loading]);  const reloadTasks = useCallback(async () => {
-    if (listOffset !== 0) {
-      setListOffset(0);
-      return;
-    }
-    await loadTasks({ offset: 0, append: false });
-  }, [listOffset, loadTasks]);
+    const offset = nextOffset;
+    void loadTasks({ offset, append: offset < TASKS_PAGE_SIZE * MAX_APPEND_PAGES });
+  }, [hasMoreTasks, loading, loadTasks, nextOffset]);
+
+  const reloadTasks = useCallback(async () => {
+    await loadTasks();
+  }, [loadTasks]);
 
   const shiftCalendarMonth = useCallback((delta) => {
     setCalendarMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));

@@ -456,6 +456,62 @@ describe('useTaskDetails detailsOpen', () => {
     expect(mockOpenTaskDiscussion).toHaveBeenCalledWith('task-1');
   });
 
+  it('does not navigate back on a late discussion result', async () => {
+    let finish;
+    const setError = vi.fn();
+    const patchTaskItem = vi.fn();
+    mockOpenTaskDiscussion.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => useTaskDetails({
+      user: { id: 3 },
+      canManageAllTasks: false,
+      canReviewTasks: true,
+      taskDiscussionChatEnabled: true,
+      isMobile: false,
+      ui: {},
+      setError,
+      patchTaskItem,
+      loadTasks: vi.fn(),
+      departments: [],
+    }), {
+      wrapper: ({ children }) => (
+        <MemoryRouter initialEntries={['/tasks?task=task-1&task_detail_view=discussion&message=message-9']}>
+          {children}
+        </MemoryRouter>
+      ),
+    });
+
+    await waitFor(() => expect(mockOpenTaskDiscussion).toHaveBeenCalledTimes(1));
+    act(() => result.current.setTaskDetailView('overview'));
+    await act(async () => { finish({ conversation_id: 'conversation-task-1' }); });
+    expect(result.current.selectedTaskView).toBe('overview');
+    act(() => result.current.setTaskDetailView('discussion'));
+    await waitFor(() => expect(result.current.selectedDiscussionConversationId).toBe('conversation-task-1'));
+    expect(mockOpenTaskDiscussion).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a scheduled notification refresh after leaving the task', async () => {
+    let idle;
+    vi.stubGlobal('requestIdleCallback', (callback) => { idle = callback; return 1; });
+    const refresh = vi.fn();
+    window.addEventListener('hub-refresh-notifications', refresh);
+    try {
+      const setError = vi.fn();
+      const patchTaskItem = vi.fn();
+      const { unmount } = renderHook(() => useTaskDetails({
+        user: { id: 3 }, canManageAllTasks: false, canReviewTasks: true, taskDiscussionChatEnabled: true,
+        isMobile: false, ui: {}, setError, patchTaskItem, loadTasks: vi.fn(), departments: [],
+      }), { wrapper: ({ children }) => <MemoryRouter initialEntries={['/tasks?task=task-1']}>{children}</MemoryRouter> });
+      await waitFor(() => expect(idle).toBeTypeOf('function'));
+      unmount();
+      refresh.mockClear();
+      idle();
+      expect(refresh).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('hub-refresh-notifications', refresh);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps a discussion error inside the card and retries without closing it', async () => {
     mockOpenTaskDiscussion
       .mockRejectedValueOnce(new Error('Chat unavailable'))

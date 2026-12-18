@@ -246,6 +246,61 @@ describe('chat state', () => {
     expect(duplicate.items[0].last_message_seq).toBe(2);
   });
 
+  it('keeps the group head and counts each incoming create once across a sequence gap', () => {
+    const created = (seq: number) => ({
+      type: 'chat.message.created',
+      payload: {
+        id: `m${seq}`, conversation_id: 'c1', conversation_seq: seq, sender_user_id: seq,
+        body: `Message ${seq}`, created_at: `2026-01-01T10:00:0${9 - seq}Z`,
+      },
+    });
+    const six = created(6);
+    const five = created(5);
+    const initial = [{ id: 'c1', last_message_id: 'm4', last_message_seq: 4, unread_count: 1 }];
+    const first = applyConversationEnvelope(initial, six, 1);
+    expect(first.items[0]).toMatchObject({ last_message_id: 'm6', unread_count: 2 });
+    const late = applyConversationEnvelope(first.items, five, 1);
+    expect(late.items[0]).toMatchObject({
+      last_message_id: 'm6', last_message_seq: 6, last_message_preview: 'Message 6',
+      last_message_at: six.payload.created_at, unread_count: 3,
+    });
+    const edited = applyConversationEnvelope(late.items, {
+      type: 'chat.message.updated', payload: { ...six.payload, body: 'Edited' },
+    }, 1);
+    const duplicate = applyConversationEnvelope(edited.items, five, 1);
+    const replay = applyConversationEnvelope(duplicate.items, {
+      type: six.type, payload: { message: six.payload, conversation: first.items[0] },
+    }, 1);
+    expect(replay.items[0]).toMatchObject({ last_message_preview: 'Edited', unread_count: 3 });
+    const next = applyConversationEnvelope(replay.items, created(7), 1);
+    expect(next.items[0]).toMatchObject({ last_message_id: 'm7', last_message_preview: 'Message 7', unread_count: 4 });
+
+    const thread = [six, five, five, six, created(7), created(8)].reduce<ChatMessage[]>(
+      (items, event) => mergeMessages(items, messageFromEnvelope(event)!, 1), [],
+    );
+    expect(thread.map((item) => item.id)).toEqual(['m8', 'm7', 'm6', 'm5']);
+  });
+
+  it('keeps a newer preview and badge when a stale conversation snapshot arrives', () => {
+    const current = [{
+      id: 'c1', last_message_seq: 6, last_message_id: 'm6', last_message_preview: 'Six',
+      last_message_at: '2026-01-01T10:00:06Z', unread_count: 2,
+    }];
+    const stale = applyConversationEnvelope(current, {
+      type: 'chat.conversation.updated', payload: { conversation: {
+        id: 'c1', title: 'Group', last_message_seq: 5, last_message_id: 'm5',
+        last_message_preview: 'Five', last_message_at: '2026-01-01T10:00:05Z', unread_count: 1,
+      } },
+    }, 1);
+    expect(stale.items[0]).toMatchObject({ ...current[0], title: 'Group' });
+    const correction = applyConversationEnvelope(stale.items, {
+      type: 'chat.message.updated', payload: {
+        conversation_id: 'c1', message: { id: 'm6', conversation_seq: 6, body: 'Edited' },
+      },
+    }, 1);
+    expect(correction.items[0]).toMatchObject({ last_message_preview: 'Edited', unread_count: 2 });
+  });
+
   it('applies a reaction-only event without reloading the thread', () => {
     const result = applyReactionEnvelope(
       [{ id: 'm1', conversation_id: 'c1', sender_user_id: 2 }],

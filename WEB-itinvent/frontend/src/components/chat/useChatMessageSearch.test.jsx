@@ -68,7 +68,7 @@ describe('useChatMessageSearch', () => {
       q: 'disk',
       limit: 20,
       before_message_id: undefined,
-    }));
+    }, { signal: expect.any(AbortSignal) }));
     expect(screen.getByTestId('count')).toHaveTextContent('1');
 
     fireEvent.click(screen.getByText('more'));
@@ -76,7 +76,7 @@ describe('useChatMessageSearch', () => {
       q: 'disk',
       limit: 20,
       before_message_id: 'msg-1',
-    }));
+    }, { signal: expect.any(AbortSignal) }));
 
     fireEvent.click(screen.getByText('first'));
     await waitFor(() => expect(revealMessage).toHaveBeenCalledWith('msg-1'));

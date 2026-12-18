@@ -1,0 +1,117 @@
+{
+  "contract-pynew-nwrwxq9y.json": {
+    "key": "contract-pynew",
+    "lab": "group-ab-badge-nwrwxq9y",
+    "sha256": "35410ab24ad0f9e70af28b09a6620978f7bd9413b3095e68929e7faed5807196"
+  },
+  "contract-pynew-z32lavuo.json": {
+    "key": "contract-pynew",
+    "lab": "group-ab-badge-z32lavuo",
+    "sha256": "3f0065704d5323d6969909135ceebea7171b40313f1c53072d40a428c7b3afeb"
+  },
+  "load-new-200x8-l1ixbk8i.json": {
+    "key": "load-new-200x8",
+    "lab": "group-ab-badge-l1ixbk8i",
+    "sha256": "c45731c2ce499ef54b822d21cb5b6f8d202e244f88171cc4f6973a46ef47423c"
+  },
+  "load-new-50x375-yy752m6e.json": {
+    "key": "load-new-50x375",
+    "lab": "group-ab-badge-yy752m6e",
+    "sha256": "24c0610bf902c2c1a3c34fd47dbac4164aba878c1c865e17e4c8f98405f383cd"
+  },
+  "load-new-50x8-vps4issm.json": {
+    "key": "load-new-50x8",
+    "lab": "group-ab-badge-vps4issm",
+    "sha256": "1a912d0e56c69754851e186bdb423a847f3f2c9db5c7a51125d1c9c7c7907fd0"
+  },
+  "load-new-batch-200x8-l5szoi9r.json": {
+    "key": "load-new-batch-200x8",
+    "lab": "group-ab-badge-l5szoi9r",
+    "sha256": "304bb4d55c8568cd295f9fd1d054f915fce5d71653ffddfe19c72161cd9747c2"
+  },
+  "load-new-batch-200x8-u1_bgtm6.json": {
+    "key": "load-new-batch-200x8",
+    "lab": "group-ab-badge-u1_bgtm6",
+    "sha256": "68bfdbc56cc0f38aede23e5285879f60aeebb2f0e093488c1d525b88bc9aa581"
+  },
+  "load-old-8x8-dmkovyhl.json": {
+    "key": "load-old-8x8",
+    "lab": "group-ab-badge-dmkovyhl",
+    "sha256": "afb1dfed43d90bcc180ce0cb880a8294aef0025a43e828fb49e582a69fbff322"
+  },
+  "load-pynew-200x8-tq__4ceh.json": {
+    "key": "load-pynew-200x8",
+    "lab": "group-ab-badge-tq__4ceh",
+    "sha256": "98deb8c735bc206dbba58d1f3c0d63d919b5fb4e4509dfaf357bcfccb6ca685c"
+  },
+  "load-pynew-50x8-_n5tev7l.json": {
+    "key": "load-pynew-50x8",
+    "lab": "group-ab-badge-_n5tev7l",
+    "sha256": "dba68c7396277a4bf667314c4761f2b0778c97b60ec0cf3d7610e0fac7bf4490"
+  },
+  "load-pynew-batch-200x8-ifhb_6xo.json": {
+    "key": "load-pynew-batch-200x8",
+    "lab": "group-ab-badge-ifhb_6xo",
+    "sha256": "8a36332d78c2376a840522a34b8c3954effbfa8494095a396aacd688e2c2fdf3"
+  },
+  "load-pynew-batch-200x8-w1b2gsr0.json": {
+    "key": "load-pynew-batch-200x8",
+    "lab": "group-ab-badge-w1b2gsr0",
+    "sha256": "728d16adf7ce142e5e0130bf88d6ecc0911533abfffc453bf557d5dabef898d7"
+  },
+  "load-python-200x8-c5oocaa9.json": {
+    "key": "load-python-200x8",
+    "lab": "group-ab-badge-c5oocaa9",
+    "sha256": "d9fb408573709c44f8b6ab74991fc34610f0eefc8f3ca4a98de72d8bd72dea52"
+  },
+  "load-python-50x8-d6fltdkp.json": {
+    "key": "load-python-50x8",
+    "lab": "group-ab-badge-d6fltdkp",
+    "sha256": "cda8007f60cdfd7f82fc5c82579e7725842a6fc055792a71a5cdd3b1b0c84b99"
+  },
+  "mixed-new-57w4_0_q.json": {
+    "key": "mixed-new",
+    "lab": "group-ab-badge-57w4_0_q",
+    "sha256": "6d5f4ef4185e5bfbee57d2da1b4136ae170bddf2cf06ad343e77c3c9d18d3c13"
+  },
+  "native-new-8jbinz97.json": {
+    "key": "native-new",
+    "lab": "group-ab-badge-8jbinz97",
+    "sha256": "c14ec38e512f1142e627d6fd3794d8d9b9b138cde3dca1d950ceb90eca5dbe7c"
+  },
+  "native-new-8oezx5eb.json": {
+    "key": "native-new",
+    "lab": "group-ab-badge-8oezx5eb",
+    "sha256": "faf0743c99f7981d947ccb57ab926a66ba57a99592f6c24da592ffdc3a5dd962"
+  },
+  "native-new-9gsj3g20.json": {
+    "key": "native-new",
+    "lab": "group-ab-badge-9gsj3g20",
+    "sha256": "c181b9767ad3f95013beb6b2e0b7c75e1e8c562a9ca280b14c23853fbcbbbb23"
+  },
+  "restart-new-batch-lbpocty3.json": {
+    "key": "restart-new-batch",
+    "lab": "group-ab-badge-lbpocty3",
+    "sha256": "b25124889143e884fa21951a2be17bae411eee4481dea29db0ddb5735b627a77"
+  },
+  "restart-new-iqacfvzu.json": {
+    "key": "restart-new",
+    "lab": "group-ab-badge-iqacfvzu",
+    "sha256": "2d916f5e5a4ef4f498f2d0d8843acd9f2f7fb7783d13437d287c2e6c798988f8"
+  },
+  "two-readers-new-batch-k9v0bl48.json": {
+    "key": "two-readers-new-batch",
+    "lab": "group-ab-badge-k9v0bl48",
+    "sha256": "317abd0b2fa1b696da418dc31a062eaef2bb92c03228845d4e2ba57893d50adf"
+  },
+  "two-readers-new-sbfy0viw.json": {
+    "key": "two-readers-new",
+    "lab": "group-ab-badge-sbfy0viw",
+    "sha256": "20135fce43152bc5fd967b5005468db2ec042801e8cab5387becac1a52a92383"
+  },
+  "writes-new-0mmprjp8.json": {
+    "key": "writes-new",
+    "lab": "group-ab-badge-0mmprjp8",
+    "sha256": "5d3e2986dc7e3ef6ed8eddf7155ebc1228cbe034be607aaf211012222b0b040b"
+  }
+}

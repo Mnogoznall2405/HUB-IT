@@ -1,0 +1,93 @@
+{
+ "stopped": true,
+ "cases": [
+  {
+   "peers": 1000,
+   "rate": 20,
+   "sql_ms": {
+    "WITH chat_push_outbox": 548.12,
+    "UPDATE chat_conversation_user_state": 463.31,
+    "SELECT chat_members chat_conversation_user_state": 93.23,
+    "SELECT": 92.37,
+    "SELECT chat_conversation_user_state": 86.33,
+    "SELECT chat_realtime_events": 59.67,
+    "SELECT chat_members": 57.48,
+    "SELECT chat_push_outbox": 46.7,
+    "INSERT": 44.29,
+    "SELECT chat_conversation_user_state chat_members chat_conversations": 43.76,
+    "SELECT sessions": 29.31,
+    "INSERT chat_event_outbox": 24.5
+   },
+   "lock_waits": {
+    "samples": 350
+   },
+   "author_wait_ms": {
+    "p50": 1551.77,
+    "p95": 3296.96,
+    "p99": 3393.89
+   },
+   "wire_ack_ms": {
+    "p50": 149.54,
+    "p95": 451.99,
+    "p99": 492.01
+   },
+   "ok": true,
+   "correct": true,
+   "schedule_ok": true,
+   "phase": "timed",
+   "offered": 20,
+   "text_clients": 1000,
+   "final_badges_and_sidebars": 1000,
+   "settled_without_resend": true,
+   "retry_no_extra": true,
+   "regressing_badges": 0,
+   "jobs": {
+    "delivered": 24
+   },
+   "sql_calls": 1891,
+   "sql_exec_ms": 1129.4,
+   "wal_bytes": 36563520,
+   "schedule_lag_ms": 9.72,
+   "percentiles": {
+    "ack": {
+     "p50": 1877.15,
+     "p95": 3440.99,
+     "p99": 3580.16
+    },
+    "text": {
+     "p50": 2468.06,
+     "p95": 3872.15,
+     "p99": 3975.98
+    },
+    "badge": {
+     "p50": 5349.13,
+     "p95": 5543.84,
+     "p99": 5564.34
+    }
+   },
+   "push": 24072,
+   "writer": {
+    "slow_consumer_disconnects": 0,
+    "queue_full_count": 0,
+    "cpu_ms": 15156.2,
+    "rss_bytes": 249180160,
+    "event_loop_lag_ms_p95": 15.0,
+    "event_loop_lag_ms_max": 78.0,
+    "queue_wait_ms_p95": 178.4,
+    "publish_queue_wait_ms_critical_p95": 47.0,
+    "relay_db_dispatch_lag_ms_p95": 10.9
+   },
+   "reader": {
+    "slow_consumer_disconnects": 0,
+    "queue_full_count": 0,
+    "cpu_ms": 40937.5,
+    "rss_bytes": 324784128,
+    "event_loop_lag_ms_p95": 156.0,
+    "event_loop_lag_ms_max": 250.0,
+    "queue_wait_ms_p95": 102.2,
+    "publish_queue_wait_ms_critical_p95": 0.0,
+    "relay_db_dispatch_lag_ms_p95": 348.8
+   }
+  }
+ ]
+}

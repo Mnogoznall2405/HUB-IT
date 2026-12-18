@@ -12,10 +12,11 @@ import AttachFileRoundedIcon from '@mui/icons-material/AttachFileRounded';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 
 import ChatFileUploadPanel from './ChatFileUploadPanel';
-import ChatImageEditorDialog from './ChatImageEditorDialog';
+import lazyChatSurface from './lazyChatSurface';
 import { isChatMediaFile } from './chatUploadPrep';
 
 const LazyEmojiPicker = lazy(() => import('emoji-picker-react'));
+const ChatImageEditorDialog = lazyChatSurface(() => import('./ChatImageEditorDialog'));
 
 const TELEGRAM_CHAT_FONT_FAMILY = [
   '"SF Pro Text"',

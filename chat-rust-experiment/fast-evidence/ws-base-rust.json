@@ -1,0 +1,92 @@
+{
+ "args": {
+  "suite": "ws",
+  "variant": "base",
+  "profile": "rust",
+  "repeat": 2
+ },
+ "python_files_sha": "8b4d6ecd2c9e45392a041b9afa4c1fbe09451c90468a79014add645e32afc835",
+ "patch_sha": null,
+ "rust_sha": "4baf92660c0f59551dc6af1c0edd805aadb93ac8e7122e37995fad1f7de609a1",
+ "cases": {
+  "0": {
+   "pass": true,
+   "evidence": {
+    "ok": true,
+    "ack_ms": [
+     26.988,
+     6.209,
+     23.608,
+     39.535,
+     12.696,
+     3.94,
+     4.296,
+     10.213,
+     9.937,
+     7.223,
+     13.557,
+     9.29,
+     4.263,
+     4.265,
+     4.727,
+     7.968,
+     4.566,
+     4.403,
+     6.699,
+     4.715
+    ],
+    "pct": {
+     "p50": 6.7,
+     "p95": 26.99,
+     "p99": 39.53
+    },
+    "pushes": {
+     "rows": 48,
+     "sha256": "0fd670c99c19a72df36d02d3f6c1329cd6ed4f9d70f5cc4ca36dcc3fe6a18e70"
+    },
+    "confirmed": 24
+   },
+   "ok": true
+  },
+  "1": {
+   "pass": true,
+   "evidence": {
+    "ok": true,
+    "ack_ms": [
+     7.49,
+     13.459,
+     4.567,
+     13.65,
+     6.512,
+     4.453,
+     5.957,
+     6.745,
+     4.769,
+     4.279,
+     6.163,
+     6.851,
+     5.654,
+     8.584,
+     5.156,
+     7.662,
+     4.308,
+     5.194,
+     4.761,
+     5.982
+    ],
+    "pct": {
+     "p50": 5.96,
+     "p95": 13.46,
+     "p99": 13.65
+    },
+    "pushes": {
+     "rows": 48,
+     "sha256": "ce6baed34a55485a56d78fcbf9eb69cb2ce9f44504b0d9b9b8bbce44db75b9e1"
+    },
+    "confirmed": 24
+   },
+   "ok": true
+  }
+ },
+ "cluster_stopped": true
+}

@@ -90,6 +90,13 @@ export const setSWRCache = (keyParts, data) => {
   return data;
 };
 
+// A local projection is not a new server read. Keep the original expiry
+// and never recreate a snapshot invalidated while the view was mounted.
+export const patchSWRCache = (keyParts, patch) => {
+  const entry = cacheStore.get(toCacheKey(keyParts));
+  if (entry) entry.data = { ...entry.data, ...patch };
+};
+
 const getCacheEntry = (cacheKey) => cacheStore.get(cacheKey) || null;
 
 export const peekSWRCache = (

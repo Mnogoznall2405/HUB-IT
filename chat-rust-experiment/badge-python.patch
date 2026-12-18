@@ -1,0 +1,177 @@
+--- a/WEB-itinvent/backend/chat/event_outbox_service.py
++++ b/WEB-itinvent/backend/chat/event_outbox_service.py
+@@ -651,6 +651,59 @@
+             },
+         )
+ 
++    def _complete_inbox_ref(self, job: ChatEventOutboxJob) -> bool:
++        """Complete delivery and emit the inbox reference in one PostgreSQL transaction."""
++        if os.getenv("APP_ENV") != "test" or os.getenv("CHAT_RUST_LAB_PYTHON_RELAY") != "1":
++            raise RuntimeError("lab inbox reference completion requires the test relay environment")
++        payload = dict(job.payload or {})
++        members = sorted({int(user_id) for user_id in list(payload.get("member_user_ids") or []) if int(user_id) > 0})
++        reference = {
++            "origin_node_id": "rust-lab-delivery",
++            "distribution": "hubit_inbox_ref_v1",
++            "event_type": "chat.message.delivery_state",
++            "conversation_id": job.conversation_id,
++            "target_user_ids": [],
++            "payload": {
++                "members": members,
++                "message_id": job.message_id,
++            },
++        }
++        reference_json = json.dumps(reference, ensure_ascii=False, separators=(",", ":"))
++        with _aux_write_session() as session:
++            bind = session.get_bind()
++            dialect_name = str(getattr(getattr(bind, "dialect", None), "name", "") or "").lower()
++            if dialect_name != "postgresql":
++                raise RuntimeError("lab inbox reference completion requires PostgreSQL")
++            schema = session.connection().schema_for_object(ChatMember.__table__) or "public"
++            if schema not in {"chat", "public"}:
++                raise RuntimeError(f"unsupported chat schema for inbox reference relay: {schema}")
++            now = _utc_now()
++            result = session.execute(
++                update(ChatEventOutbox).where(
++                    ChatEventOutbox.id == int(job.id),
++                    ChatEventOutbox.status == EVENT_OUTBOX_STATUS_PROCESSING,
++                    ChatEventOutbox.attempt_count == int(job.attempt_count),
++                ).values(
++                    status=EVENT_OUTBOX_STATUS_DELIVERED,
++                    updated_at=now,
++                    next_attempt_at=now,
++                    last_error=None,
++                )
++            )
++            if not result.rowcount:
++                return False
++            session.execute(text(f"LOCK TABLE {schema}.chat_realtime_events IN SHARE ROW EXCLUSIVE MODE"))
++            session.execute(
++                text(
++                    f"INSERT INTO {schema}.chat_realtime_events "
++                    "(origin_node_id,payload_json,expires_at) "
++                    "VALUES ('rust-lab-delivery',:payload,now()+interval '1 hour')"
++                ),
++                {"payload": reference_json},
++            )
++            session.execute(text("SELECT pg_notify('itinvent_chat_events','{}')"))
++        return True
++
+     def process_delivery_state_job_sync(self, job: ChatEventOutboxJob) -> None:
+         """Apply unread/sender-seen side effects idempotently (no WS publish)."""
+         from datetime import datetime as _dt
+@@ -743,7 +796,13 @@
+                     }
+                 )
+             # mark_* uses sync SQLAlchemy — never run on the asyncio event loop.
+-            applied = await asyncio.to_thread(self.mark_delivered, job_id=job.id, attempt_count=job.attempt_count)
++            if (
++                job.event_type == CHAT_MESSAGE_DELIVERY_STATE_EVENT
++                and job.payload.get("lab_inbox_ref_v1") is True
++            ):
++                applied = await asyncio.to_thread(self._complete_inbox_ref, job)
++            else:
++                applied = await asyncio.to_thread(self.mark_delivered, job_id=job.id, attempt_count=job.attempt_count)
+             outcome = EVENT_OUTBOX_STATUS_DELIVERED
+             if not applied:
+                 outcome = OUTCOME_SUPERSEDED
+@@ -864,6 +864,8 @@
+             refresh: dict[str, ChatEventOutboxJob] = {}
+             for job, result in zip(jobs, outcomes):
+                 if result == EVENT_OUTBOX_STATUS_DELIVERED and job.event_type == CHAT_MESSAGE_DELIVERY_STATE_EVENT:
++                    if job.payload.get("lab_inbox_ref_v1") is True:
++                        continue
+                     refresh[job.conversation_id] = job
+             for job in refresh.values():
+                 try:
+--- a/WEB-itinvent/backend/chat/realtime.py
++++ b/WEB-itinvent/backend/chat/realtime.py
+@@ -644,6 +644,7 @@
+ class ChatRealtimeManager:
+     def __init__(self) -> None:
+         self._lock = RLock()
++        self._inbox_ref_lock = asyncio.Lock()
+         self._connections: dict[str, ChatRealtimeConnection] = {}
+         self._user_connection_ids: dict[int, set[str]] = {}
+         self._last_seen_by_user_id: dict[int, datetime] = {}
+@@ -1781,6 +1782,64 @@
+             }
+         )
+ 
++    async def _dispatch_inbox_reference(self, event: dict) -> None:
++        """Resolve a delivery completion reference into canonical per-user inbox frames."""
++        # Lazy import: backend.chat.service imports this realtime module.
++        from backend.chat.service import chat_service
++
++        room = str(event["conversation_id"])
++        members = {
++            int(user_id)
++            for user_id in event["payload"]["members"]
++            if int(user_id) > 0
++        }
++        async with self._inbox_ref_lock:
++            await asyncio.to_thread(
++                chat_service._invalidate_conversation_views_for_users,
++                conversation_id=room,
++                user_ids=sorted(members),
++                hard=True,
++            )
++            with self._lock:
++                ids = sorted({
++                    connection.user_id
++                    for connection in self._connections.values()
++                    if connection.inbox_subscribed and connection.user_id in members
++                })
++            if not ids:
++                return
++            try:
++                views = await asyncio.to_thread(
++                    chat_service.get_conversation_summaries_for_users,
++                    conversation_id=room,
++                    user_ids=ids,
++                )
++            except LookupError:
++                return
++            totals = await asyncio.to_thread(
++                chat_service.get_unread_summaries,
++                user_ids=list(views),
++            )
++            for uid in views:
++                await self._handle_distributed_event_once(
++                    {
++                        "distribution": "inbox",
++                        "event_type": "chat.conversation.updated",
++                        "target_user_ids": [uid],
++                        "conversation_id": room,
++                        "payload": {"conversation": views[uid], "reason": "message_created"},
++                    }
++                )
++                await self._handle_distributed_event_once(
++                    {
++                        "distribution": "inbox",
++                        "event_type": "chat.unread.summary",
++                        "target_user_ids": [uid],
++                        "conversation_id": None,
++                        "payload": totals[uid],
++                    }
++                )
++
+     async def _handle_distributed_event_once(self, event: dict) -> None:
+         distribution = _normalize_text(event.get("distribution"))
+         if distribution == "hubit_group_ref_v1":
+@@ -1791,6 +1850,15 @@
+                 and event.get("event_type") == "chat.message.created"
+             ):
+                 await self._dispatch_group_reference(event)
++            return
++        if distribution == "hubit_inbox_ref_v1":
++            if (
++                os.getenv("APP_ENV") == "test"
++                and os.getenv("CHAT_RUST_LAB_PYTHON_RELAY") == "1"
++                and event.get("origin_node_id") == "rust-lab-delivery"
++                and event.get("event_type") == "chat.message.delivery_state"
++            ):
++                await self._dispatch_inbox_reference(event)
+             return
+         event_type = _normalize_text(event.get("event_type"))
+         payload = event.get("payload")

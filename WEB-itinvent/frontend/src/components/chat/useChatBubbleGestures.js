@@ -37,7 +37,6 @@ export default function useChatBubbleGestures({
     mobileInteractionsEnabled,
     compactMobile,
   });
-
   const clearLongPress = () => {
     if (longPressTimerRef.current) {
       window.clearTimeout(longPressTimerRef.current);
@@ -99,9 +98,6 @@ export default function useChatBubbleGestures({
 
   const startLongPress = (event) => {
     if (!mobileMessageInteractionsEnabled) return;
-    if (suppressNativeMessageGesture && event?.cancelable) {
-      event.preventDefault();
-    }
     const touch = event?.touches?.[0] || null;
     if (compactMobile && touch) {
       swipeRef.current = { startX: touch.clientX, startY: touch.clientY, active: true, triggered: false };
@@ -143,9 +139,6 @@ export default function useChatBubbleGestures({
   const startPointerLongPress = (event) => {
     if (!mobileMessageInteractionsEnabled) return;
     if (event?.pointerType && event.pointerType !== 'touch') return;
-    if (suppressNativeMessageGesture && event?.cancelable) {
-      event.preventDefault();
-    }
     scheduleLongPress({
       x: Number(event?.clientX || 0),
       y: Number(event?.clientY || 0),

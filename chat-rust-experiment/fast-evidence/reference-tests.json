@@ -1,0 +1,16 @@
+{
+  "tests": 281,
+  "failed": [
+    "tests.test_chat_address_book_resolve.test_resolve_user_for_address_book_by_email",
+    "tests.test_chat_address_book_resolve.test_resolve_user_for_address_book_by_full_name",
+    "tests.test_chat_address_book_resolve.test_resolve_user_for_address_book_not_found",
+    "tests.test_chat_files_and_notifications_service.test_chat_push_subscription_receives_message_push_payload",
+    "tests.test_chat_files_and_notifications_service.test_send_message_defer_push_notifications_enqueues_outbox_jobs",
+    "tests.test_e2e_chat_groups.test_mention_all_is_limited_to_owner_and_moderators"
+  ],
+  "skipped": 1,
+  "errors": 0,
+  "unchanged_failures": true,
+  "xml_sha256": "998152e288d490b664398195dc5cbb45fb73b1cf5d01974b0db8d2bc238d9715",
+  "scope": "SQLite/isolation reference, fast Python patch before PostgreSQL-only cast correction"
+}

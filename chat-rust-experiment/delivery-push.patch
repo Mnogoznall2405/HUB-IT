@@ -1,0 +1,129 @@
+--- a/WEB-itinvent/backend/chat/chat_notification_orchestrator.py
++++ b/WEB-itinvent/backend/chat/chat_notification_orchestrator.py
+@@ -71,16 +71,23 @@
+             ).one_or_none()
+             if message is None:
+                 return []
+-            members = list(session.execute(
+-                select(ChatMember.user_id, ChatConversationUserState)
++            # The planner only needs mute and archive policy. Keep members who
++            # have no state row yet, without materializing the entire ORM state.
++            members = session.execute(
++                select(
++                    ChatMember.user_id,
++                    ChatConversationUserState.is_muted,
++                    ChatConversationUserState.muted_until,
++                    ChatConversationUserState.is_archived,
++                )
+                 .outerjoin(ChatConversationUserState, and_(
+                     ChatConversationUserState.conversation_id == ChatMember.conversation_id,
+                     ChatConversationUserState.user_id == ChatMember.user_id,
+                 ))
+                 .where(ChatMember.conversation_id == conversation_id, ChatMember.left_at.is_(None),
+                        ChatMember.user_id.in_(member_user_ids))
+-            ))
+-            states = {uid: state for uid, state in members}
++            )
++            states = {row.user_id: row for row in members}
+ 
+         if sender_user_id not in states:
+             return []
+--- a/WEB-itinvent/backend/chat/notification_dispatcher.py
++++ b/WEB-itinvent/backend/chat/notification_dispatcher.py
+@@ -7,7 +7,8 @@
+ import time
+ from typing import Any, Iterator
+ 
+-from sqlalchemy import select
++from sqlalchemy import Boolean, Integer, Text, func, literal, select
++from sqlalchemy.dialects.postgresql import ARRAY, insert as pg_insert
+ 
+ from backend.chat.models import ChatPushOutbox
+ from backend.chat.utils import normalize_text as _normalize_text
+@@ -99,21 +100,45 @@
+         jobs: list[dict[str, Any]],
+         now: datetime,
+     ) -> int:
+-        """Insert many push-outbox rows for one message with a single existence check."""
++        """Queue one push per recipient, preserving the first payload on retries."""
+         normalized_channel = _normalize_text(channel) or "chat"
+         normalized_message_id = _normalize_text(message_id)
+         normalized_conversation_id = _normalize_text(conversation_id)
+         if not normalized_message_id or not jobs:
+             return 0
+-        recipient_ids = sorted(
+-            {
+-                int(job.get("recipient_user_id") or 0)
+-                for job in jobs
+-                if int(job.get("recipient_user_id") or 0) > 0
+-            }
+-        )
++        recipients = {}
++        for job in jobs:
++            user_id = int(job.get("recipient_user_id") or 0)
++            if user_id > 0 and user_id not in recipients:
++                recipients[user_id] = (
++                    bool(job.get("is_mention")),
++                    _normalize_text(job.get("title")) or "Новое сообщение в чате",
++                    _normalize_text(job.get("body")) or "Откройте чат, чтобы посмотреть сообщение.",
++                )
++        recipient_ids = sorted(recipients)
+         if not recipient_ids:
+             return 0
++        if session.get_bind().dialect.name == "postgresql":
++            # Keep shared fields scalar. Send only the per-recipient columns as arrays
++            # in a stable order, including when two workers replay the same intent.
++            mentions, titles, bodies = zip(*(recipients[uid] for uid in recipient_ids))
++            batch = func.unnest(
++                literal(recipient_ids, ARRAY(Integer)),
++                literal(mentions, ARRAY(Boolean)),
++                literal(titles, ARRAY(Text)),
++                literal(bodies, ARRAY(Text)),
++            ).table_valued("uid", "mention", "title", "body").render_derived()
++            statement = pg_insert(ChatPushOutbox.__table__).from_select(
++                ["message_id", "conversation_id", "channel", "recipient_user_id", "is_mention",
++                 "title", "body", "status", "attempt_count", "next_attempt_at", "created_at", "updated_at"],
++                select(literal(normalized_message_id), literal(normalized_conversation_id),
++                       literal(normalized_channel), batch.c.uid, batch.c.mention, batch.c.title, batch.c.body,
++                       literal("queued"), literal(0), literal(now), literal(now), literal(now)),
++            ).on_conflict_do_nothing(index_elements=["message_id", "recipient_user_id", "channel"])
++            # INSERT ... SELECT can report rowcount=-1; count only inserted rows.
++            inserted = statement.returning(literal(1)).cte("inserted")
++            return session.execute(select(func.count()).select_from(inserted)).scalar_one()
++
+         existing_ids = set(
+             session.execute(
+                 select(ChatPushOutbox.recipient_user_id).where(
+@@ -125,9 +150,8 @@
+         )
+         existing_ids = {int(item) for item in existing_ids if int(item) > 0}
+         created = 0
+-        for job in jobs:
+-            recipient_user_id = int(job.get("recipient_user_id") or 0)
+-            if recipient_user_id <= 0 or recipient_user_id in existing_ids:
++        for recipient_user_id, (is_mention, title, body) in recipients.items():
++            if recipient_user_id in existing_ids:
+                 continue
+             session.add(
+                 ChatPushOutbox(
+@@ -135,9 +159,9 @@
+                     conversation_id=normalized_conversation_id,
+                     recipient_user_id=recipient_user_id,
+                     channel=normalized_channel,
+-                    is_mention=bool(job.get("is_mention")),
+-                    title=_normalize_text(job.get("title")) or "Новое сообщение в чате",
+-                    body=_normalize_text(job.get("body")) or "Откройте чат, чтобы посмотреть сообщение.",
++                    is_mention=is_mention,
++                    title=title,
++                    body=body,
+                     status="queued",
+                     attempt_count=0,
+                     next_attempt_at=now,
+@@ -146,7 +170,6 @@
+                     updated_at=now,
+                 )
+             )
+-            existing_ids.add(recipient_user_id)
+             created += 1
+         return created
+ 

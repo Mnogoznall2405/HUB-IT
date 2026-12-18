@@ -28,12 +28,6 @@ from shared.llm.errors import OpenRouterClientError
 from shared.llm.json_stream import extract_json_string_field
 from shared.llm.models import resolve_model
 
-try:
-    from openai import OpenAI
-except Exception:  # pragma: no cover
-    OpenAI = None
-
-
 logger = logging.getLogger(__name__)
 
 JSON_RETRYABLE_ERROR_MARKERS = (
@@ -453,8 +447,11 @@ class OpenRouterClient:
         return float(timeout)
 
     def _build_client(self, *, timeout: float | None = None):
-        if OpenAI is None:
-            raise OpenRouterClientError("openai package is not installed.")
+        # Catalog and status reads need configuration, not the inference SDK.
+        try:
+            from openai import OpenAI
+        except Exception:
+            raise OpenRouterClientError("openai package is not installed.") from None
         api_key = self._resolve_api_key()
         if not api_key:
             raise OpenRouterClientError("ROUTERAI_API_KEY is not configured.")

@@ -1,9 +1,11 @@
 """Notification planning and dispatch orchestration."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Optional
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Integer, and_, any_, func, literal, or_, select, true
+from sqlalchemy.dialects.postgresql import ARRAY
 
 from backend.chat.db import chat_session
 from backend.chat.models import (
@@ -26,7 +28,7 @@ from backend.chat.hub_bell_events import (
     should_create_hub_bell_notification,
 )
 from backend.chat.notification_planner import build_chat_notification_recipient_plans
-from backend.chat.utils import normalize_text as _normalize_text
+from backend.chat.utils import normalize_text as _normalize_text, truncate_text
 from backend.services.notification_preferences_service import (
     chat_notification_channel,
     notification_preferences_service,
@@ -54,6 +56,71 @@ class ChatNotificationOrchestrator:
     def __init__(self, service: "ChatService") -> None:
         self._service = service
 
+    def enqueue_delivery_push(
+        self, *, conversation_id: str, message_id: str, sender_user_id: int,
+        member_user_ids: list[int], mentioned_user_ids: list[int],
+    ) -> list[int]:
+        """Rebuild from current policy, never from a cached or deleted message preview."""
+        with chat_session() as session:
+            message = session.execute(
+                select(ChatMessage.body, ChatConversation.kind, ChatConversation.title)
+                .join(ChatConversation, ChatConversation.id == ChatMessage.conversation_id)
+                .where(
+                    ChatMessage.id == message_id, ChatMessage.conversation_id == conversation_id,
+                    ChatMessage.sender_user_id == sender_user_id, ChatMessage.is_deleted.is_(False),
+                    ChatConversation.is_archived.is_(False),
+                )
+            ).one_or_none()
+            if message is None:
+                return []
+            # The planner only needs mute and archive policy. Keep members who
+            # have no state row yet, without materializing the entire ORM state.
+            state = ChatConversationUserState
+            match = and_(state.conversation_id == ChatMember.conversation_id, state.user_id == ChatMember.user_id)
+            fields = (state.is_muted, state.muted_until, state.is_archived)
+            if session.get_bind().dialect.name == "postgresql":
+                # New rooms can be absent from planner statistics. Probe the unique
+                # (conversation_id, user_id) key instead of rescanning the room per member.
+                policy = select(*fields).where(match).correlate(ChatMember).limit(1).lateral()
+                query = select(ChatMember.user_id, policy).outerjoin(policy, true())
+                audience = ChatMember.user_id == any_(literal(member_user_ids, ARRAY(Integer)))
+            else:
+                query = select(ChatMember.user_id, *fields).outerjoin(state, match)
+                audience = ChatMember.user_id.in_(member_user_ids)
+            members = session.execute(query.where(
+                ChatMember.conversation_id == conversation_id, ChatMember.left_at.is_(None), audience,
+            ))
+            states = {row.user_id: row for row in members}
+
+        if sender_user_id not in states:
+            return []
+        recipients = set(states) - {sender_user_id}
+        if not recipients:
+            return list(states)
+        # A failed lookup must retry the intent, not silently opt the recipient in.
+        enabled = notification_preferences_service.enabled_user_ids(
+            user_ids=recipients, channel=chat_notification_channel(message.kind),
+        )
+        sender = user_service.get_users_map_by_ids([sender_user_id]).get(sender_user_id) or {}
+        title = "Новое сообщение в чате"
+        plans = build_chat_notification_recipient_plans(
+            sender_user_id=sender_user_id, conversation_kind=message.kind, conversation_title=message.title,
+            member_ids=sorted(recipients.intersection(enabled)), states_by_user_id=states,
+            sender_name=_normalize_text(sender.get("full_name")) or _normalize_text(sender.get("username")) or "Коллега",
+            event_type="chat.message_received", title=title, body=truncate_text(message.body),
+            mentioned_user_ids=mentioned_user_ids, default_title=title, default_group_title="Групповой чат",
+            mention_prefix="Вас упомянули",
+        )
+        if plans:
+            with chat_session() as session:
+                self._service._notification_dispatcher.upsert_push_outbox_jobs_batch(
+                    session=session, conversation_id=conversation_id, message_id=message_id, channel="chat",
+                    jobs=[dict(recipient_user_id=p.recipient_user_id, title=p.title, body=p.body,
+                               is_mention=p.is_mentioned) for p in plans],
+                    now=_utc_now(),
+                )
+        return list(states)
+
     def _upsert_chat_push_outbox_job(
         self,
         *,
@@ -78,6 +145,24 @@ class ChatNotificationOrchestrator:
             is_mention=bool(is_mention),
             now=now,
         )
+
+    def _notification_recipients(self, session, conversation_id: str, sender_user_id: int):
+        conversation = self._service._require_membership(
+            session=session, conversation_id=conversation_id, current_user_id=sender_user_id,
+        )
+        member_ids = self._service._conversation_member_ids(session, conversation_id)
+        states = session.execute(
+            select(
+                ChatConversationUserState.user_id,
+                ChatConversationUserState.is_muted,
+                ChatConversationUserState.muted_until,
+                ChatConversationUserState.is_archived,
+            ).where(
+                ChatConversationUserState.conversation_id == conversation.id,
+                ChatConversationUserState.user_id.in_(member_ids),
+            )
+        ).all() if member_ids else []
+        return conversation, member_ids, {int(row.user_id): row for row in states}
 
     def _create_chat_notifications(
         self,
@@ -118,23 +203,19 @@ class ChatNotificationOrchestrator:
             return stats
         member_ids: list[int] = []
         try:
-            with chat_session() as session:
+            # Push jobs keep their original transaction. Hub-only work releases
+            # the chat connection before preferences, directory and Hub I/O.
+            with (chat_session() if enqueue_push else nullcontext()) as session:
                 stage_started_at = time.perf_counter()
-                conversation = self._service._require_membership(
-                    session=session,
-                    conversation_id=normalized_conversation_id,
-                    current_user_id=int(sender_user_id),
-                )
-                member_ids = self._service._conversation_member_ids(session, normalized_conversation_id)
-                states = list(
-                    session.execute(
-                        select(ChatConversationUserState).where(
-                            ChatConversationUserState.conversation_id == conversation.id,
-                            ChatConversationUserState.user_id.in_(member_ids),
+                if enqueue_push:
+                    conversation, member_ids, states_by_user_id = self._notification_recipients(
+                        session, normalized_conversation_id, int(sender_user_id),
+                    )
+                else:
+                    with chat_session() as read_session:
+                        conversation, member_ids, states_by_user_id = self._notification_recipients(
+                            read_session, normalized_conversation_id, int(sender_user_id),
                         )
-                    ).scalars()
-                ) if member_ids else []
-                states_by_user_id = {int(item.user_id): item for item in states}
                 preference_channel = chat_notification_channel(conversation.kind)
                 candidate_recipient_ids = {
                     int(member_id)

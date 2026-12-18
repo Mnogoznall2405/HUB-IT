@@ -1,4 +1,6 @@
-import ChatFolderDialogs from '../../components/chat/ChatFolderDialogs';
+import lazyChatSurface from '../../components/chat/lazyChatSurface';
+
+const ChatFolderDialogs = lazyChatSurface(() => import('../../components/chat/ChatFolderDialogs'));
 
 export default function ChatPageFolderDialogsSection({
   open = false,

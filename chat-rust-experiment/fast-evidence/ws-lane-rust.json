@@ -1,0 +1,54 @@
+{
+ "args": {
+  "suite": "ws",
+  "variant": "lane",
+  "profile": "rust",
+  "repeat": 1,
+  "pool": 8
+ },
+ "python_files_sha": "05ed85689e417d52a3410a5791595f208039e7cef9d0549807c21be7d6b9be26",
+ "patch_sha": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+ "rust_sha": "525afa631ef2f6ee2dbdcd00f821316d13be3d4d92bb61aa87267e3aa2c9814c",
+ "cases": {
+  "0": {
+   "pass": true,
+   "evidence": {
+    "ok": true,
+    "ack_ms": [
+     4.505,
+     12.075,
+     6.254,
+     3.868,
+     4.454,
+     22.219,
+     9.374,
+     22.589,
+     57.913,
+     29.983,
+     14.899,
+     4.028,
+     3.999,
+     4.409,
+     6.217,
+     6.049,
+     4.619,
+     6.165,
+     3.818,
+     4.181
+    ],
+    "pct": {
+     "p50": 6.05,
+     "p95": 29.98,
+     "p99": 57.91
+    },
+    "pushes": {
+     "rows": 48,
+     "sha256": "1d9b50166765f9390e60a5f4feb297876408f6dcaf9fb0883b51bcae8ba7cfde"
+    },
+    "confirmed": 24
+   },
+   "ok": true
+  }
+ },
+ "cluster_stopped": true
+}

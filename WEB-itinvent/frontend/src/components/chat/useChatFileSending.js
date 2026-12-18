@@ -98,6 +98,7 @@ export default function useChatFileSending({
   setSelectedUploadItems,
   setSendingFiles,
   setThreadMenuAnchor,
+  userId,
 }) {
   const failedUploadsRef = useRef(new Map());
   const restoredAttemptRef = useRef(null);
@@ -507,6 +508,7 @@ export default function useChatFileSending({
             body: chunkIndex === 0 ? snapshotCaption : '',
             reply_to_message_id: chunkIndex === 0 ? (draftReplyMessage?.id || undefined) : undefined,
             signal: abortController?.signal,
+            resumeUserId: !isAlbumSend && chunkItems.length === 1 ? userId : undefined,
             onUploadProgress: (progressEvent) => {
               const loaded = Number(progressEvent?.loaded || 0);
               const total = Number(progressEvent?.total || totalBytes || 0);
@@ -629,6 +631,7 @@ export default function useChatFileSending({
     setSendMediaAsFiles,
     setSelectedUploadItems,
     setSendingFiles,
+    userId,
   ]);
 
   const sendVoiceFile = useCallback(async ({ file, duration, mimeType }) => {

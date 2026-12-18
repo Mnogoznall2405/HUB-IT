@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { chatAPI } from '../../api/client';
 import { chatStickersAPI } from '../../api/chatStickers';
@@ -34,6 +34,7 @@ export default function useChatComposerSending({
   setMessageText,
   setOptimisticAiQueuedStatus,
   setReplyMessage,
+  socketStatus,
   socketStatusRef,
   userId,
 }) {
@@ -43,6 +44,11 @@ export default function useChatComposerSending({
   // records back after every thread payload.
   const internalFailedMessagesRef = useRef(new Map());
   const failedMessagesRef = failedThreadMessagesRef || internalFailedMessagesRef;
+  const ownerRef = useRef(userId);
+  useLayoutEffect(() => {
+    ownerRef.current = userId;
+    return () => { ownerRef.current = null; };
+  }, [userId]);
   const preparingSendsRef = useRef(new Set());
   const composerGenerationRef = useRef(0);
   const latestComposerModeRef = useRef(null);
@@ -73,6 +79,7 @@ export default function useChatComposerSending({
     byConversation.set(messageId, {
       conversationId: normalizedConversationId,
       clientMessageId: String(optimisticMessage?.client_message_id || '').trim(),
+      retryOwner: extras.retryOwner,
       body: String(optimisticMessage?.body || ''),
       bodyFormat: String(optimisticMessage?.body_format || 'plain').trim() || 'plain',
       replyToMessageId: String(replyToMessageId || optimisticMessage?.reply_preview?.id || '').trim(),
@@ -114,6 +121,7 @@ export default function useChatComposerSending({
       && chatSocket.isOpen()
       && socketStatusRef.current === 'connected';
     if (canSendViaSocket) {
+      const sendingSocket = chatSocket.socket;
       try {
         const response = await chatSocket.sendMessage(conversationId, body, {
           client_message_id: optimisticMessage?.client_message_id || undefined,
@@ -135,13 +143,14 @@ export default function useChatComposerSending({
           chatErrorCode: chatErrorCode || undefined,
           error: String(socketError?.message || socketError),
         });
-        if (!chatErrorCode) {
-          // Dead transport: reconnect so following sends go over WS again.
+        if (!chatErrorCode && chatSocket.socket === sendingSocket) {
+          // A late failure must not discard the replacement or override an existing retry.
           chatSocket.reconnectNow();
         }
       }
     }
     if (!serverMessage) {
+      if (ownerRef.current !== userId) return null;
       const httpMessage = await chatAPI.sendMessage(conversationId, body, {
         client_message_id: optimisticMessage?.client_message_id || undefined,
         reply_to_message_id: replyToMessageId || undefined,
@@ -153,7 +162,7 @@ export default function useChatComposerSending({
       );
     }
     return serverMessage;
-  }, [logChatDebug, readSelectedDatabaseId, socketStatusRef]);
+  }, [logChatDebug, readSelectedDatabaseId, socketStatusRef, userId]);
 
   // Транзитный сбой (нет сети, таймаут, 502/503/504, мёртвый WS) уже виден
   // пользователю: пузырь с ⚠ и индикатор соединения в шапке, а сообщение уйдёт
@@ -232,6 +241,7 @@ export default function useChatComposerSending({
       // Load the tail before inserting the outgoing bubble, and consume this
       // draft only if the same composer still owns it when the request finishes.
       await ensureLatestThreadWindow?.();
+      if (ownerRef.current !== userId) return false;
       optimisticMessage = createOptimisticTextMessage({
         conversationId,
         body,
@@ -305,7 +315,11 @@ export default function useChatComposerSending({
       return true;
     } catch (error) {
       if (optimisticMessage?.id) {
-        markOptimisticMessageFailed(conversationId, optimisticMessage, draftReplyMessage?.id);
+        // A network transition must never turn a server rejection into a resend.
+        const transient = isTransientChatSendError(error, { online: true });
+        markOptimisticMessageFailed(conversationId, optimisticMessage, draftReplyMessage?.id, {
+          retryOwner: transient && optimisticMessage.client_message_id ? userId : undefined,
+        });
       }
       notifySendFailure(error, conversationId);
       return false;
@@ -353,8 +367,26 @@ export default function useChatComposerSending({
     // R20: same no-gap rule as fresh sends — close the newer window before the
     // re-sent bubble lands at the real end of history.
     if (entry.conversationId === String(activeConversationIdRef.current || '').trim()) {
-      await ensureLatestThreadWindow?.();
+      try {
+        await ensureLatestThreadWindow?.({ requireSuccess: true });
+      } catch (error) {
+        if (ownerRef.current !== userId
+          || failedMessagesRef.current.get(entry.conversationId)?.get(normalizedMessageId) !== entry) return false;
+        // Nothing was sent. Wait for another recovery event, never spin on
+        // the current connection or retry a definitive server rejection.
+        if (!entry.fileResend && !entry.stickerResend && entry.clientMessageId
+          && isTransientChatSendError(error, { online: true })) {
+          entry.retryOwner = userId;
+        } else {
+          entry.retryOwner = undefined;
+          notifyApiError(error, 'Не удалось загрузить сообщения перед повторной отправкой.');
+        }
+        return false;
+      }
     }
+    // History hydration may have confirmed the message or the user discarded it.
+    if (failedMessagesRef.current.get(entry.conversationId)?.get(normalizedMessageId) !== entry) return false;
+    if (ownerRef.current !== userId) return false;
     const retryMessage = { ...entry.message, optimisticStatus: 'sending' };
     applyOutgoingThreadMessage(entry.conversationId, retryMessage, {
       scroll: false,
@@ -415,8 +447,10 @@ export default function useChatComposerSending({
     deliverOptimisticMessage,
     ensureLatestThreadWindow,
     markOptimisticMessageFailed,
+    notifyApiError,
     notifySendFailure,
     setOptimisticAiQueuedStatus,
+    userId,
   ]);
 
   // Д2-3: идентичность колбэка не меняется между рендерами — он уходит в каждый
@@ -424,10 +458,49 @@ export default function useChatComposerSending({
   // обновлении состояния прокрутки/догрузки.
   const retryFailedMessageRef = useRef(retryFailedMessageImpl);
   retryFailedMessageRef.current = retryFailedMessageImpl;
-  const retryFailedMessage = useCallback(
-    (messageId) => retryFailedMessageRef.current(messageId),
-    [],
-  );
+  const retryingRef = useRef(new Set());
+  const retryFailedMessage = useCallback(async (messageId) => {
+    const id = String(messageId || '').trim();
+    if (!id || retryingRef.current.has(id)) return false;
+    retryingRef.current.add(id);
+    try {
+      return await retryFailedMessageRef.current(id);
+    } finally {
+      retryingRef.current.delete(id);
+    }
+  }, []);
+
+  const drainingRef = useRef(false);
+  const resumeFailedTexts = useCallback(async () => {
+    if (drainingRef.current || !userId || ownerRef.current !== userId || window.navigator.onLine === false) return;
+    drainingRef.current = true;
+    try {
+      for (const entries of failedMessagesRef.current.values()) {
+        for (const [id, entry] of entries) {
+          if (ownerRef.current !== userId || window.navigator.onLine === false) return;
+          if (entry.retryOwner !== userId || !entry.clientMessageId || entry.fileResend || entry.stickerResend) continue;
+          // Consume eligibility before awaiting: online and socket recovery often arrive together.
+          entry.retryOwner = undefined;
+          try {
+            await retryFailedMessage(id);
+          } catch {
+            // Loading the latest thread can fail before a retry starts. Keep the failed bubble.
+          }
+        }
+      }
+    } finally {
+      drainingRef.current = false;
+    }
+  }, [failedMessagesRef, retryFailedMessage, userId]);
+
+  useEffect(() => {
+    window.addEventListener('online', resumeFailedTexts);
+    return () => window.removeEventListener('online', resumeFailedTexts);
+  }, [resumeFailedTexts]);
+
+  useEffect(() => {
+    if (socketStatus === 'connected') void resumeFailedTexts();
+  }, [resumeFailedTexts, socketStatus]);
 
   const handleComposerSend = useCallback(async () => sendMessage(), [sendMessage]);
 

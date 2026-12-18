@@ -43,12 +43,15 @@ describe('chat async state ownership', () => {
     act(() => { result.current.openSearchDialog(); result.current.setMessageSearch('disk'); });
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
     expect(chatAPI.searchMessages).toHaveBeenCalledTimes(1);
+    const signal = chatAPI.searchMessages.mock.calls[0][2].signal;
+    expect(signal.aborted).toBe(false);
     act(() => {
       if (action === 'clear') result.current.setMessageSearch('');
       if (action === 'reset') result.current.resetMessageSearch();
       if (action === 'close') result.current.closeSearchDialog();
       if (action === 'switch') { activeConversationIdRef.current = 'B'; rerender({ id: 'B' }); }
     });
+    expect(signal.aborted).toBe(true);
     await act(async () => { finish({ items: [{ id: 'a1' }], has_more: true }); });
     expect(result.current.messageSearchResults).toEqual([]);
     expect(result.current.messageSearchHasMore).toBe(false);

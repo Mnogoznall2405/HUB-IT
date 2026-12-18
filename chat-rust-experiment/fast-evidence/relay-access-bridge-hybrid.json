@@ -1,0 +1,27 @@
+{
+ "args": {
+  "suite": "relay-access",
+  "variant": "bridge",
+  "profile": "hybrid",
+  "repeat": 1,
+  "pool": 8
+ },
+ "python_files_sha": "395ce33680ca57d3cc623269bd148b93c1fa45f3dd5ff43c68d0dba84f94a0e1",
+ "patch_sha": "c767ecd5401f5f70e2cd9ead572eafed64510722f60f9aa7e1a3ca7eab930a7a",
+ "lane_patch_sha": "aa536fd80e19457facfdde4590b32e1356111d41551399997b40d2be21e0bdcb",
+ "bridge_patch_sha": "7486e2514088f0425657a58c47eb2cd150535ff57c0625a3163b85e5e9f01035",
+ "rust_sha": "e42799d5a77348c51ee0560a843a4544f81b5c5edecbc88f9fc0ea35a11d5f89",
+ "cases": {
+  "visibility": {
+   "ok": true,
+   "per_user_frames": {
+    "0": 0,
+    "1": 1,
+    "2": 0,
+    "7": 0
+   },
+   "relay_rows": 1
+  }
+ },
+ "cluster_stopped": true
+}

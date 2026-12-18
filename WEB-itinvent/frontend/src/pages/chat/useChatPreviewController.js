@@ -212,11 +212,13 @@ export default function useChatPreviewController({
         id: attachmentId,
         file_name: String(attachment?.file_name || '').trim() || 'Изображение',
         file_size: Number(attachment?.file_size || 0),
+        playbackUrl: normalizeChatAttachmentUrl(attachment?.playback_url || attachment?.playbackUrl || variantUrls.playback),
       },
       fileUrl: originalUrl,
       previewUrl,
       originalUrl,
       posterUrl: normalizeChatAttachmentUrl(attachment?.poster_url || attachment?.posterUrl || variantUrls.poster),
+      playbackUrl: normalizeChatAttachmentUrl(attachment?.playback_url || attachment?.playbackUrl || variantUrls.playback),
       senderName,
       createdAt: String(sourceMessage?.created_at || '').trim(),
       activeIndex: 0,
@@ -267,6 +269,7 @@ export default function useChatPreviewController({
         previewUrl,
         originalUrl,
         posterUrl: normalizeChatAttachmentUrl(item?.poster_url || item?.posterUrl || variantUrls.poster),
+        playbackUrl: normalizeChatAttachmentUrl(item?.playback_url || item?.playbackUrl || variantUrls.playback),
       };
     };
 
@@ -339,6 +342,7 @@ export default function useChatPreviewController({
       previewUrl: activeAttachment.previewUrl || activeAttachment.fileUrl,
       originalUrl: activeAttachment.originalUrl || activeAttachment.fileUrl,
       posterUrl: activeAttachment.posterUrl || '',
+      playbackUrl: normalizeChatAttachmentUrl(activeAttachment.playbackUrl || ''),
       items: previewItems,
       conversationId,
       galleryHasMore: true,

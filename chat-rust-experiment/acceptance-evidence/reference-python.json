@@ -1,0 +1,1126 @@
+[
+ {
+  "name": "tests.test_chat_assets_summary_service.test_conversation_assets_summary_and_browser",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_async_api.test_send_chat_message_route_uses_async_boundary_and_background_publish",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_async_api.test_send_chat_files_route_passes_client_message_id_for_idempotent_retry",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_async_api.test_ai_run_is_scheduled_only_for_ai_conversations",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_async_api.test_forward_chat_message_route_passes_body_format",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_async_api.test_realtime_broadcast_does_not_wait_for_slow_socket",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_async_api.test_slow_consumer_disconnect_closes_socket_and_unregisters",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_async_api.test_complete_upload_session_reads_service_meta_inside_threadpool",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_async_api.test_get_chat_messages_logs_request_meta_from_threadpool",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_async_api.test_get_chat_conversation_route_uses_async_boundary",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_async_api.test_publish_presence_updated_uses_presence_watch_distribution",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_async_api.test_upload_session_chunk_route_refuses_body_over_chunk_limit",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_event_outbox_service.test_chat_event_outbox_dispatcher_publishes_enqueued_message_side_effects",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_event_outbox_service.test_chat_event_outbox_dispatcher_retries_and_marks_failed_jobs",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_event_outbox_service.test_chat_event_outbox_dispatcher_processes_batch_with_bounded_concurrency",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_event_outbox_service.test_metadata_failure_does_not_block_message_and_is_retried_durably",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_files_persists_attachment_and_creates_chat_notification",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_voice_file_preserves_audio_metadata",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_video_as_file_skips_legacy_upload_compression",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_sticker_download_preserves_media_kind_for_private_cache_policy",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_files_without_caption_keeps_file_name_preview",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_mark_read_clears_chat_notifications_and_updates_unread_summary",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_files_validates_limits",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_create_upload_session_validates_limits",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_session_complete_requires_all_chunks",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_session_complete_rejects_corrupt_received_chunk_range",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_session_chunk_rejects_unexpected_offset",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_session_duplicate_chunk_rejects_wrong_offset",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_session_duplicate_chunk_is_idempotent_and_complete_returns_same_message",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_session_voice_file_preserves_audio_metadata",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_session_supports_mixed_photo_and_document",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_cleanup_expired_upload_sessions_deletes_pending_session_dir",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_session_get_reports_received_progress",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_session_complete_propagates_client_message_id",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_session_new_session_with_same_client_message_id_dedups",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_chat_push_subscription_receives_message_push_payload",
+  "outcome": "failure"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_message_defer_push_notifications_enqueues_outbox_jobs",
+  "outcome": "failure"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_message_notifications_use_targeted_sender_lookup",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_message_mention_notifies_muted_group_member",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_message_ack_defers_targeted_message_presence_lookup",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_get_messages_for_users_reuses_sender_and_recipient_views",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_message_client_message_id_is_idempotent_for_same_sender",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_files_client_message_id_reconciles_without_duplicate_attachment",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_message_persistence_advances_sequence_and_read_counters",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_send_files_persistence_advances_sequence_and_read_counters",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_forward_file_persistence_copies_attachment_and_advances_read_counters",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_system_message_persistence_advances_sequence_and_read_counters",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_group_avatar_file_path_requires_group_membership",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_ordinary_message_creates_no_hub_rows_when_ordinary_disabled",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_mention_still_creates_hub_row_when_ordinary_disabled",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_deleted_file_is_hidden_from_download_assets_and_search",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_canonicalizes_document_mime",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_ownership_rechecks_actor_after_conversation_lock",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_upload_completion_database_failure_preserves_chunks_for_retry",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_forward_retry_reuses_committed_message_and_attachment",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_forward_rechecks_membership_after_lock",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_forward_rejects_deleted_source[text]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_forward_rejects_deleted_source[file]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_forward_cleans_partial_materialization[1]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_forward_cleans_partial_materialization[2]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_message_write_rechecks_membership_after_lock[edit]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_message_write_rechecks_membership_after_lock[delete]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_voice_file_replay_returns_original_message",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_forward_preview_uses_shared_snapshot[text]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_forward_preview_uses_shared_snapshot[file]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_reaction_rejects_deleted_message",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_sticker_send_retry_reuses_message_and_drops_duplicate_file",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_files_and_notifications_service.test_failure_after_commit_keeps_attachment_bytes_and_retry_returns_same_message",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_health_runtime.test_chat_service_health_includes_realtime_mode_and_outbox_age",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_health_runtime.test_main_health_ready_includes_chat_snapshot_when_enabled",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notification_dispatcher.test_dispatcher_suppresses_push_outbox_when_hub_notification_fails",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notification_dispatcher.test_dispatcher_enqueues_deferred_push_outbox_once",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notification_dispatcher.test_dispatcher_does_not_duplicate_existing_outbox_job",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notification_dispatcher.test_dispatcher_sends_direct_push_after_hub_notification",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notification_planner.test_notification_planner_skips_muted_member_without_mention",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notification_planner.test_notification_planner_mentions_bypass_muted_state",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notification_planner.test_notification_planner_direct_custom_title_moves_to_body_prefix",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notification_planner.test_ai_reply_notification_says_who_answered_and_shows_plain_beginning",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notification_planner.test_ai_reply_notification_respects_muted_and_archived_chat",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_session_completion.test_completion_materializer_decodes_parts_and_keeps_files_on_success",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_session_completion.test_completion_materializer_preserves_voice_metadata",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_session_completion.test_completion_materializer_keeps_original_video_when_sent_as_file",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_session_completion.test_completion_materializer_keeps_video_compression_for_media",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_session_completion.test_completion_materializer_removes_materialized_files_when_caller_fails",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_session_completion.test_completion_materializer_removes_partial_final_file_when_decode_fails",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_session_transfer.test_upload_chunk_plan_accepts_sequential_chunk_and_reports_completion",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_session_transfer.test_upload_chunk_plan_rejects_duplicate_with_wrong_offset",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_session_transfer.test_upload_chunk_plan_rejects_out_of_order_chunk",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_session_transfer.test_complete_validation_requires_exact_chunk_range",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_sessions_store.test_upload_session_store_keeps_session_paths_inside_root",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_sessions_store.test_upload_session_store_keeps_part_paths_inside_session_dir",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_sessions_store.test_upload_session_store_manifest_roundtrip_and_serialization_hides_internal_fields",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_sessions_store.test_upload_session_store_cleanup_deletes_expired_pending_and_keeps_completed",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_sessions_store.test_upload_session_store_loads_malformed_manifest_as_not_found",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_presence_is_included_for_users_and_conversations",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_list_available_users_uses_targeted_presence_lookup",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_conversation_summary_paths_do_not_require_full_members_payload",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_direct_read_receipts_change_from_sent_to_read",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_group_read_receipts_return_reader_list_for_sender_only",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_unread_summaries_and_batched_conversation_summaries_use_new_counters",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_departed_group_member_does_not_keep_phantom_unread[removed]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_departed_group_member_does_not_keep_phantom_unread[left]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_muted_conversation_is_excluded_from_unread_summary",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_latest_pagination_is_stable_when_messages_share_created_at",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_after_cursor_missing_does_not_fall_back_to_old_history",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_presence_and_receipts_service.test_before_cursor_missing_does_not_fall_back_to_old_history",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_outbox_service.test_chat_push_outbox_worker_marks_job_sent_after_success",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_outbox_service.test_chat_push_outbox_worker_delivers_deferred_mention_when_thread_muted_and_archived",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_outbox_service.test_chat_push_outbox_worker_suppresses_ai_chat_when_chat_ai_disabled",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_outbox_service.test_chat_push_outbox_worker_marks_job_no_subscriptions_without_retry",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_outbox_service.test_chat_push_outbox_worker_marks_desktop_active_skip_as_suppressed",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_outbox_service.test_chat_push_outbox_worker_retries_transient_failures_and_then_marks_terminal_failed",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_outbox_service.test_chat_push_outbox_wait_propagates_worker_failure",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_outbox_service.test_chat_service_start_starts_push_outbox_worker",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_resolve_vapid_private_key_accepts_base64url_scalar_key",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_resolve_vapid_private_key_converts_inline_pem_to_base64url_scalar",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_notification_builds_generic_payload_without_type_error",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_notification_omits_app_badge_count_for_task_channels_by_default",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_notification_omits_app_badge_count_for_chat_channel",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_notification_respects_explicit_app_badge_count_override",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_compute_app_badge_count_sums_hub_and_mail_unread",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_notification_skips_mail_when_channel_disabled",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_chat_message_notification_uses_android_friendly_ttl_and_high_urgency",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_chat_message_notification_routes_task_chat_to_task_discussion",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_chat_message_notification_respects_specific_chat_preference",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_chat_message_notification_skips_duplicate_delivery_within_idempotency_window",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_chat_message_notification_uses_all_distinct_subscriptions",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_chat_message_notification_fans_out_to_web_and_native_subscriptions",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_chat_message_notification_routes_ai_to_native_ai_channel",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_chat_message_notification_keeps_default_native_channel_for_human_chat",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_chat_message_notification_respects_chat_ai_preference",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_notification_skips_non_system_push_during_quiet_hours",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_non_https",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_invalid_urls_without_dns[https://user:pass@push.example/]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_invalid_urls_without_dns[https://push.example:444/send]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_invalid_urls_without_dns[https://push.example:badport/]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_invalid_urls_without_dns[https:///missing-host]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_invalid_urls_without_dns[not-a-url]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_non_global_ips[127.0.0.1]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_non_global_ips[10.0.0.8]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_non_global_ips[192.168.1.10]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_non_global_ips[169.254.169.254]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_non_global_ips[::1]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_non_global_ips[::ffff:127.0.0.1]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_rejects_mixed_resolution",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_unresolvable_is_422",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_push_endpoint_accepts_global_https",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_upsert_rejects_private_endpoint_before_storage",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_upsert_accepts_public_endpoint",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_deactivates_stored_private_endpoint_without_webpush",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_keeps_subscription_on_transient_dns_failure",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_push_service.test_send_uses_redirect_free_requests_session",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_realtime_inbox_notifications.test_mark_read_publish_fanout_is_bounded",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_realtime_inbox_notifications.test_publish_deleted_conversation_notifies_every_former_member",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_realtime_inbox_notifications.test_publish_message_created_notifies_inbox_only_for_message_created",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_realtime_inbox_notifications.test_publish_message_updated_notifies_without_conversation_updated_fanout",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_realtime_inbox_notifications.test_publish_message_deleted_notifies_without_conversation_updated_fanout",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_realtime_inbox_notifications.test_publish_message_read_uses_room_delta_and_reader_sidebar_updates",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_reply_preview_is_returned_and_message_search_finds_matches",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_forward_message_preserves_markdown_body_format",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_forward_message_repeat_keeps_original_attribution",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_forward_message_persistence_advances_sequence_and_read_counters",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_message_reference_preview_payloads_share_body_rules",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_conversation_settings_update_flags_and_muted_chat_skips_notifications",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_muted_until_expires_and_future_deadline_mutes",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_delete_direct_conversation_removes_history_for_all_members",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_only_group_owner_can_delete_group_conversation",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_ai_conversation_summary_exposes_ai_bot_id",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_task_and_ai_conversations_cannot_be_deleted_directly",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_list_chat_folders_includes_system_unread_counts",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_search_messages_global_finds_matches_across_memberships",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_search_reply_and_settings_service.test_set_pinned_message_is_shared_on_conversation",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_task_share_service.test_task_share_lists_and_persists_snapshot",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_task_share_service.test_task_share_persistence_advances_sequence_and_read_counters",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_task_share_service.test_task_share_dedupes_retried_client_message_id",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_task_share_service.test_task_share_is_blocked_when_other_chat_member_has_no_task_access",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_websocket_rate_limiter.test_chat_ws_rate_limiter_allows_burst_then_limits",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_websocket_rate_limiter.test_chat_ws_rate_limiter_refills_over_time",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_websocket_rate_limiter.test_chat_ws_rate_limiter_is_shared_per_user",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_websocket_rate_limiter.test_chat_ws_rate_limiter_resets_violations_after_quiet_window",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_websocket_rate_limiter.test_rate_limited_command_echoes_request_id_and_closes_with_4429",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_websocket_rate_limiter.test_chat_ws_rate_limiter_cleared_when_last_connection_disconnects",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_message_edit_delete_service.test_edit_and_delete_own_text_message_in_direct_chat",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_message_edit_delete_service.test_edit_message_denies_foreign_sender",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_folders.test_chat_folder_crud_and_membership",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_folders.test_chat_folder_rejects_foreign_folder",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notes_conversation_service.test_get_or_create_notes_conversation_is_idempotent",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notes_conversation_service.test_notes_message_does_not_increment_unread_for_author",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_notes_conversation_service.test_notes_conversation_rejects_group_member_operations",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_address_book_resolve.test_resolve_user_for_address_book_by_email",
+  "outcome": "failure"
+ },
+ {
+  "name": "tests.test_chat_address_book_resolve.test_resolve_user_for_address_book_by_full_name",
+  "outcome": "failure"
+ },
+ {
+  "name": "tests.test_chat_address_book_resolve.test_resolve_user_for_address_book_not_found",
+  "outcome": "failure"
+ },
+ {
+  "name": "tests.test_chat_upload_streaming.test_upload_session_chunk_writes_part_file",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_chat_upload_streaming.test_upload_session_chunk_is_idempotent_for_duplicate_chunk",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_conversation_read_store.test_get_unread_summaries_returns_empty_for_no_users",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_conversation_read_store.test_get_conversation_summary_requires_conversation_id",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_conversation_read_store.test_get_unread_summary_uses_cache",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_conversation_read_store.test_get_unread_summaries_aggregates_rows",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_conversation_read_store.test_list_conversations_returns_cached_payload",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_serialization.test_build_conversation_message_preview_uses_deleted_body",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_serialization.test_serialize_upload_session_delegates_to_store",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_serialization.test_serialize_conversation_notes_uses_constant_title",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_serialization.test_serialize_conversation_task_uses_hub_service",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_serialization.test_serialize_message_uses_preloaded_action_card",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_serialization.test_serialize_conversation_task_missing_when_hub_has_no_task",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_serialization.test_serialize_conversation_direct_own_last_message_read_status",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_serialization.test_serialize_conversation_direct_own_last_message_sent_status",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_serialization.test_serialize_conversation_summary_includes_last_message_id",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_serialization.test_serialize_conversation_summary_last_message_id_empty_when_absent",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_serialization.test_serialize_conversation_incoming_last_message_has_no_delivery_status",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_service_contract.test_chat_service_public_surface_contract",
+  "outcome": "pass"
+ },
+ {
+  "name": "WEB-itinvent.backend.tests.test_chat_request_metrics.test_route_metrics_include_cache_hit_rate",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_employee_link_resolves_exact_unique_email_and_reuses_dialog",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_chat_send_read_and_access_denial_flow",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_new_conversation_is_immediately_visible_in_warmed_lists[direct-/chat/conversations/direct-payload0-members0]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_new_conversation_is_immediately_visible_in_warmed_lists[group-/chat/conversations/group-payload1-members1]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_new_conversation_is_immediately_visible_in_warmed_lists[notes-/chat/conversations/notes-None-members2]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_group_avatar_owner_upload_member_read_and_remove",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_group_avatar_rejects_unreadable_and_oversized_payloads",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_conversation_listing_respects_optional_audit_gate[disabled]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_conversation_listing_respects_optional_audit_gate[broken]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_conversation_listing_respects_optional_audit_gate[enabled]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_support_chat_is_a_relabelled_direct_dialog_with_the_configured_user",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_existing_dialog_with_the_support_user_is_relabelled_and_stays_writable",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_file_preview_queue_is_batched_and_retries_preserve_message_order[files]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_file_preview_queue_is_batched_and_retries_preserve_message_order[forward]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_preview_queue_failure_rolls_back_message_attachments_and_sequence[files]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_preview_queue_failure_rolls_back_message_attachments_and_sequence[forward]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_forward_response_failure_keeps_committed_files_and_retry_reuses_them",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_slow_file_replay_response_does_not_block_another_send[files]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_slow_file_replay_response_does_not_block_another_send[forward]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_failed_file_replay_response_discards_only_unused_retry_files[files]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_flow.test_failed_file_replay_response_discards_only_unused_retry_files[forward]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_group_pinning_is_limited_to_owner_and_moderators",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_several_pinned_messages_keep_order_limit_and_legacy_pin",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_pins_table_missing_keeps_a_single_pin",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_history_export_is_for_managers_skips_deleted_and_is_audited",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_message_reports_reach_managers_and_close_together",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_reports_table_missing_answers_with_a_reason",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_owner_can_remove_a_deactivated_member",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_group_posting_policy_and_description",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_closed_group_blocks_everyone_until_reopened",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_conversation_list_carries_the_posting_rule_for_members",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_group_settings_table_missing_keeps_groups_working",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_slow_mode_limits_plain_members_only",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_slow_mode_table_missing_keeps_groups_working",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_restricted_member_reads_but_cannot_write_until_lifted",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_restriction_rights_follow_the_member_hierarchy",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_restriction_table_missing_keeps_groups_working",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_forbidden_files_stop_plain_members_only",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_message_search_filters_by_person_period_and_type",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_permissions_table_missing_keeps_groups_working",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_owner_leaves_only_with_a_successor",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_portal_admin_rescues_a_group_without_reading_it",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_portal_admin_lists_groups_whose_owner_is_deactivated",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_portal_admin_action_is_refused_without_audit_table",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_invite_link_lifecycle",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_invite_link_with_approval_leaves_a_request_managers_decide",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_join_approval_table_missing_keeps_the_link_open",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_invite_link_is_refused_without_table",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_group_creation_is_rate_limited_and_capped",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_mention_all_is_limited_to_owner_and_moderators",
+  "outcome": "failure"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_auto_owner_hands_an_abandoned_group_to_an_active_member_once",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_group_managers_see_a_journal_of_owner_and_moderator_actions",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_deleting_a_group_removes_its_settings_invites_and_journal",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_scheduled_message_is_refused_in_a_closed_group",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_groups.test_repeated_group_creation_returns_the_same_group",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_delivery_recovery.test_acknowledged_send_recovers_after_worker_outage[text-hello @bob-mentions0]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_delivery_recovery.test_acknowledged_send_recovers_after_worker_outage[contact-{\"name\":\"Offline contact\"}-mentions1]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_delivery_recovery.test_delivery_intent_failure_rolls_back_message_and_sequence",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_delivery_recovery.test_recovered_everyone_mention_uses_send_time_permission[member]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_delivery_recovery.test_recovered_everyone_mention_uses_send_time_permission[moderator]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_delivery_recovery.test_parallel_sends_commit_one_intent_per_message[False]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_delivery_recovery.test_parallel_sends_commit_one_intent_per_message[True]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_delivery_recovery.test_committed_enqueue_wakes_idle_dispatcher_and_reports_actual_inserts[True]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_delivery_recovery.test_committed_enqueue_wakes_idle_dispatcher_and_reports_actual_inserts[False]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_delivery_recovery.test_failed_enqueue_batch_neither_commits_nor_wakes_dispatcher",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_reader_compatibility.test_stage1_deferred_writer_retries_enqueue_and_new_reader",
+  "outcome": "skipped"
+ },
+ {
+  "name": "tests.test_e2e_chat_reader_compatibility.test_reader_consumes_persisted_legacy_and_snapshot_jobs[legacy_ids-expected_mentions0]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_reader_compatibility.test_reader_consumes_persisted_legacy_and_snapshot_jobs[snapshot_allowed-expected_mentions1]",
+  "outcome": "pass"
+ },
+ {
+  "name": "tests.test_e2e_chat_reader_compatibility.test_reader_consumes_persisted_legacy_and_snapshot_jobs[snapshot_denied-expected_mentions2]",
+  "outcome": "pass"
+ }
+]

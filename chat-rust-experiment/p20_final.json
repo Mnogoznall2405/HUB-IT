@@ -1,0 +1,465 @@
+[
+  {
+    "fixture": "oog52n36",
+    "build": "base",
+    "chromium": "153.0.8010.12",
+    "spa": [
+      96,
+      119
+    ],
+    "secondary": [
+      [
+        "health",
+        746,
+        3203
+      ],
+      [
+        "thread-bootstrap",
+        747,
+        3099
+      ],
+      [
+        "conversations",
+        747,
+        3364
+      ],
+      [
+        "bots",
+        747,
+        3169
+      ]
+    ],
+    "sendToPeer": 136,
+    "switch": [
+      83,
+      79,
+      65,
+      78,
+      62,
+      79,
+      79,
+      63
+    ],
+    "cold": [
+      {
+        "ms": 3444,
+        "editor": 3408,
+        "frame": 3423,
+        "typed": 3520,
+        "scripts": 74
+      },
+      {
+        "ms": 3443,
+        "editor": 3407,
+        "frame": 3419,
+        "typed": 3515,
+        "scripts": 74
+      }
+    ],
+    "reload": [
+      {
+        "ms": 321,
+        "editor": 290,
+        "frame": 310,
+        "typed": 419,
+        "hits": 74,
+        "scripts": 74
+      },
+      {
+        "ms": 300,
+        "editor": 288,
+        "frame": 298,
+        "typed": 375,
+        "hits": 74,
+        "scripts": 74
+      }
+    ]
+  },
+  {
+    "fixture": "00qo0z9z",
+    "build": "p20final",
+    "chromium": "153.0.8010.12",
+    "spa": [
+      106,
+      103
+    ],
+    "secondary": [
+      [
+        "thread-bootstrap",
+        800,
+        2122
+      ],
+      [
+        "conversations",
+        800,
+        1418
+      ],
+      [
+        "health",
+        1482,
+        3741
+      ],
+      [
+        "bots",
+        3793,
+        3822
+      ]
+    ],
+    "sendToPeer": 433,
+    "switch": [
+      79,
+      79,
+      63,
+      79,
+      79,
+      79,
+      81,
+      78
+    ],
+    "cold": [
+      {
+        "ms": 1927,
+        "editor": 1466,
+        "frame": 1479,
+        "typed": 1989,
+        "scripts": 74
+      },
+      {
+        "ms": 1502,
+        "editor": 1465,
+        "frame": 1479,
+        "typed": 1575,
+        "scripts": 74
+      }
+    ],
+    "reload": [
+      {
+        "ms": 394,
+        "editor": 318,
+        "frame": 330,
+        "typed": 475,
+        "hits": 74,
+        "scripts": 74
+      },
+      {
+        "ms": 339,
+        "editor": 312,
+        "frame": 325,
+        "typed": 452,
+        "hits": 74,
+        "scripts": 74
+      }
+    ]
+  },
+  {
+    "fixture": "_8nf234h",
+    "build": "p20final",
+    "chromium": "153.0.8010.12",
+    "spa": [
+      118,
+      114
+    ],
+    "secondary": [
+      [
+        "thread-bootstrap",
+        714,
+        2322
+      ],
+      [
+        "conversations",
+        715,
+        1354
+      ],
+      [
+        "health",
+        1417,
+        3452
+      ],
+      [
+        "bots",
+        3465,
+        3499
+      ]
+    ],
+    "sendToPeer": 176,
+    "switch": [
+      78,
+      77,
+      62,
+      79,
+      63,
+      79,
+      78,
+      80
+    ],
+    "cold": [
+      {
+        "ms": 1443,
+        "editor": 1402,
+        "frame": 1414,
+        "typed": 1522,
+        "scripts": 74
+      },
+      {
+        "ms": 1442,
+        "editor": 1400,
+        "frame": 1413,
+        "typed": 1520,
+        "scripts": 74
+      }
+    ],
+    "reload": [
+      {
+        "ms": 345,
+        "editor": 331,
+        "frame": 342,
+        "typed": 470,
+        "hits": 74,
+        "scripts": 74
+      },
+      {
+        "ms": 411,
+        "editor": 327,
+        "frame": 337,
+        "typed": 493,
+        "hits": 74,
+        "scripts": 74
+      }
+    ]
+  },
+  {
+    "fixture": "jf1hd7i0",
+    "build": "base",
+    "chromium": "153.0.8010.12",
+    "spa": [
+      106,
+      108
+    ],
+    "secondary": [
+      [
+        "health",
+        777,
+        3415
+      ],
+      [
+        "thread-bootstrap",
+        778,
+        3383
+      ],
+      [
+        "conversations",
+        778,
+        3375
+      ],
+      [
+        "bots",
+        778,
+        3410
+      ]
+    ],
+    "sendToPeer": 161,
+    "switch": [
+      94,
+      78,
+      79,
+      78,
+      77,
+      77,
+      78,
+      62
+    ],
+    "cold": [
+      {
+        "ms": 3476,
+        "editor": 3430,
+        "frame": 3459,
+        "typed": 3562,
+        "scripts": 74
+      },
+      {
+        "ms": 3485,
+        "editor": 3445,
+        "frame": 3464,
+        "typed": 3611,
+        "scripts": 74
+      }
+    ],
+    "reload": [
+      {
+        "ms": 396,
+        "editor": 329,
+        "frame": 340,
+        "typed": 456,
+        "hits": 74,
+        "scripts": 74
+      },
+      {
+        "ms": 347,
+        "editor": 334,
+        "frame": 344,
+        "typed": 443,
+        "hits": 74,
+        "scripts": 74
+      }
+    ]
+  },
+  {
+    "fixture": "ptjq6avx",
+    "build": "p20final",
+    "chromium": "153.0.8010.12",
+    "secondary": [
+      [
+        "thread-bootstrap",
+        716,
+        2822
+      ],
+      [
+        "conversations",
+        716,
+        1122
+      ],
+      [
+        "health",
+        1192,
+        4182
+      ],
+      [
+        "thread-bootstrap",
+        3147,
+        3180
+      ],
+      [
+        "health",
+        3159,
+        4181
+      ],
+      [
+        "bots",
+        4194,
+        4228
+      ]
+    ],
+    "sendToPeer": 373,
+    "cold": [
+      {
+        "ms": 1437,
+        "editor": 1176,
+        "frame": 1190,
+        "typed": 1542,
+        "scripts": 74
+      },
+      {
+        "ms": 1449,
+        "editor": 1175,
+        "frame": 1189,
+        "typed": 1541,
+        "scripts": 74
+      }
+    ]
+  },
+  {
+    "fixture": "qvsa_xvo",
+    "build": "p20final",
+    "chromium": "153.0.8010.12",
+    "secondary": [
+      [
+        "thread-bootstrap",
+        737,
+        2692
+      ],
+      [
+        "conversations",
+        737,
+        1094
+      ],
+      [
+        "health",
+        1154,
+        3913
+      ],
+      [
+        "thread-bootstrap",
+        3034,
+        3072
+      ],
+      [
+        "health",
+        3049,
+        3912
+      ],
+      [
+        "bots",
+        3931,
+        3964
+      ]
+    ],
+    "sendToPeer": 305,
+    "cold": [
+      {
+        "ms": 1430,
+        "editor": 1139,
+        "frame": 1152,
+        "typed": 1522,
+        "scripts": 74
+      },
+      {
+        "ms": 1484,
+        "editor": 1138,
+        "frame": 1151,
+        "typed": 1547,
+        "scripts": 74
+      }
+    ]
+  },
+  {
+    "fixture": "j98q56_t",
+    "build": "p20",
+    "chromium": "153.0.8010.12",
+    "secondary": [
+      [
+        "thread-bootstrap",
+        302,
+        334
+      ],
+      [
+        "conversations",
+        302,
+        358
+      ],
+      [
+        "health",
+        403,
+        412
+      ],
+      [
+        "bots",
+        446,
+        451
+      ]
+    ],
+    "poll": {
+      "calls": [
+        0,
+        0,
+        "close"
+      ],
+      "persisted": true
+    },
+    "cold": [
+      {
+        "ms": 1609,
+        "editor": 1483,
+        "frame": 1498,
+        "typed": 1743,
+        "scripts": 74
+      },
+      {
+        "ms": 1607,
+        "editor": 1479,
+        "frame": 1503,
+        "typed": 1715,
+        "scripts": 74
+      }
+    ]
+  }
+]

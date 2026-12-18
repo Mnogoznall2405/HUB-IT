@@ -263,6 +263,9 @@ tmp_*.py
 desktop/screenshots/
 
 models/
+!WEB-itinvent/backend/models/
+WEB-itinvent/backend/models/*
+!WEB-itinvent/backend/models/hub_message_task.py
 .artifacts-devcheck/
 
 # Scan/index scratch dumps (hundreds of MB, not for VCS)

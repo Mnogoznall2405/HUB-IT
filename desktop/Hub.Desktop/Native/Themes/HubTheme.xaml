@@ -1359,6 +1359,10 @@
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
         <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
         <Setter Property="ItemContainerStyle" Value="{StaticResource HubTaskCardStyle}" />
+        <!-- WEB-10/17: без явного Foreground строки наследуют дефолтный
+             ControlText стиля ListBox — чёрный текст на тёмных панелях чата
+             (имена файлов в подтверждении ~1.29:1). Семантический цвет темы. -->
+        <Setter Property="Foreground" Value="{DynamicResource HubTextBrush}" />
     </Style>
 
     <!-- ═══ Строки почтового шелла (страница «Почта»): плоская строка дерева папок

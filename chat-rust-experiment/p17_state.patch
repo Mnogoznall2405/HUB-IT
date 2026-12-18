@@ -1,0 +1,104 @@
+diff --git a/WEB-itinvent/backend/chat/chat_delivery_state.py b/WEB-itinvent/backend/chat/chat_delivery_state.py
+--- a/WEB-itinvent/backend/chat/chat_delivery_state.py
++++ b/WEB-itinvent/backend/chat/chat_delivery_state.py
+@@ -4,8 +4,8 @@ from __future__ import annotations
+ from datetime import datetime, timezone
+ from typing import Any
+ 
+-from sqlalchemy import and_, case, func, or_, select, update
+-from sqlalchemy.dialects.postgresql import insert as pg_insert
++from sqlalchemy import Integer, and_, any_, case, func, literal, or_, select, update
++from sqlalchemy.dialects.postgresql import ARRAY, insert as pg_insert
+ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+ 
+ from backend.chat.models import (
+@@ -452,32 +452,27 @@ def apply_message_delivery_state_after_commit(
+             user_ids=mentioned_user_id_set,
+         )
+ 
+-    existing_user_ids = set(
+-        session.execute(
+-            select(ChatConversationUserState.user_id).where(
+-                ChatConversationUserState.conversation_id == normalized_conversation_id,
+-                ChatConversationUserState.user_id.in_(recipient_user_ids),
+-            )
+-        ).scalars()
++    # Identify missing state rows from the write itself, not a second read
++    # of every recipient. Older SQLite versions lack UPDATE RETURNING.
++    state = ChatConversationUserState
++    match_user = (
++        state.user_id == any_(literal(recipient_user_ids, ARRAY(Integer)))
++        if postgres else state.user_id.in_(recipient_user_ids)
+     )
+-    existing_user_ids = {int(item) for item in existing_user_ids if int(item) > 0}
+-
+-    # One statement for all existing rows — short lock window vs per-row ORM dirtying.
+-    # Use CASE (not GREATEST) for SQLite test dialect compatibility.
+-    updated = 0
+-    if existing_user_ids:
+-        unread_expr = int(tip_seq) - func.coalesce(ChatConversationUserState.last_read_seq, 0)
+-        result = session.execute(
+-            update(ChatConversationUserState)
+-            .where(
+-                ChatConversationUserState.conversation_id == normalized_conversation_id,
+-                ChatConversationUserState.user_id.in_(sorted(existing_user_ids)),
+-            )
+-            .values(
+-                unread_count=case((unread_expr > 0, unread_expr), else_=0),
+-                updated_at=seen_at,
+-            )
++    recipients = (state.conversation_id == normalized_conversation_id, match_user)
++    unread_expr = tip_seq - func.coalesce(state.last_read_seq, 0)
++    statement = update(state).where(*recipients).values(
++        unread_count=case((unread_expr > 0, unread_expr), else_=0),
++        updated_at=seen_at,
++    )
++    if session.get_bind().dialect.update_returning:
++        existing_user_ids = set(session.execute(statement.returning(state.user_id)).scalars())
++        updated = len(existing_user_ids)
++    else:
++        existing_user_ids = set(
++            session.execute(select(state.user_id).where(*recipients)).scalars()
+         )
++        result = session.execute(statement)
+         updated = int(getattr(result, "rowcount", 0) or 0)
+ 
+     # Absolute recount for mentioned members only — unread_mention_count does
+diff --git a/WEB-itinvent/backend/chat/chat_serialization.py b/WEB-itinvent/backend/chat/chat_serialization.py
+--- a/WEB-itinvent/backend/chat/chat_serialization.py
++++ b/WEB-itinvent/backend/chat/chat_serialization.py
+@@ -278,7 +278,15 @@ class ChatSerialization:
+         overview = member_overview or summarize_members(members, users_by_id)
+         member_count = overview.count
+         online_member_count = overview.online
+-        member_preview = [dict(item) for item in overview.preview] if member_overview else overview.preview
++        member_preview = overview.preview
++        if member_overview:
++            member_preview = []
++            for item in overview.preview:
++                # The public user contains scalar fields and a nested presence dictionary.
++                user = item["user"].copy()
++                if isinstance(user.get("presence"), dict):
++                    user["presence"] = user["presence"].copy()
++                member_preview.append({**item, "user": user})
+         viewer_member_role = overview.roles.get(int(current_user_id))
+         direct_peer = None
+         if conversation.kind == "direct":
+@@ -661,10 +669,13 @@ class ChatSerialization:
+                 message=last_message,
+             )
+         elif message_kind == "file" and not preview:
+-            resolved_attachments = list(attachments or self._service._list_attachments_by_message(
+-                session=session,
+-                message_ids=[getattr(last_message, "id", "")],
+-            ).get(getattr(last_message, "id", ""), []))
++            # A supplied empty list is already a lookup result, not a cache miss.
++            resolved_attachments = attachments
++            if resolved_attachments is None:
++                resolved_attachments = self._service._list_attachments_by_message(
++                    session=session,
++                    message_ids=[getattr(last_message, "id", "")],
++                ).get(getattr(last_message, "id", ""), [])
+             if len(resolved_attachments) == 1:
+                 attachment = resolved_attachments[0]
+                 if _normalize_text(getattr(attachment, "media_kind", None)).lower() == "sticker":

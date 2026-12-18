@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -462,6 +463,50 @@ def test_authenticated_upload_streams_raw_body_directly_to_spool(monkeypatch, tm
         "retention_days": 30,
         "folder_id": None,
     }
+
+
+async def test_stream_request_to_spool_writes_off_event_loop():
+    main_thread = threading.get_ident()
+    write_threads = []
+
+    class FakeTarget:
+        def write(self, data):
+            write_threads.append(threading.get_ident())
+            return len(data)
+
+        def flush(self):
+            return None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    class FakeParent:
+        def mkdir(self, parents=True, exist_ok=True):
+            return None
+
+    class FakeSpool:
+        parent = FakeParent()
+
+        def open(self, mode):
+            assert mode == "wb"
+            return FakeTarget()
+
+        def unlink(self, missing_ok=True):
+            raise AssertionError("successful upload must not unlink spool")
+
+    class FakeRequest:
+        async def stream(self):
+            yield b"abc"
+            yield b"def"
+
+    size = await my_files_api._stream_request_to_spool(FakeRequest(), FakeSpool(), expected_size=6)
+
+    assert size == 6
+    assert write_threads
+    assert set(write_threads) != {main_thread}
 
 
 def test_authenticated_upload_accepts_declared_size_above_former_one_gib_limit(monkeypatch, tmp_path):

@@ -1,0 +1,20 @@
+[package]
+name = "chatd-server"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+chatd-core = { path = "../chatd-core" }
+chatd-store = { path = "../chatd-store" }
+chatd-transport = { path = "../chatd-transport" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+chatd-realtime = { path = "../chatd-realtime" }
+serde_json.workspace = true
+sqlx.workspace = true

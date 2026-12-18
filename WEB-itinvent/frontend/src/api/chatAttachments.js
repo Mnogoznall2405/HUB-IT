@@ -1,15 +1,18 @@
 import apiClient from './http';
 
 export const chatAttachmentsAPI = {
-  getConversationAssetsSummary: async (conversationId) => {
-    const response = await apiClient.get(`/chat/conversations/${encodeURIComponent(conversationId)}/assets-summary`);
+  getConversationAssetsSummary: async (conversationId, options = {}) => {
+    const response = await apiClient.get(
+      `/chat/conversations/${encodeURIComponent(conversationId)}/assets-summary`,
+      ...(options?.signal ? [{ signal: options.signal }] : []),
+    );
     return response.data;
   },
 
-  getConversationAttachments: async (conversationId, params = {}) => {
+  getConversationAttachments: async (conversationId, params = {}, options = {}) => {
     const response = await apiClient.get(
       `/chat/conversations/${encodeURIComponent(conversationId)}/attachments`,
-      { params },
+      { params, ...(options?.signal ? { signal: options.signal } : {}) },
     );
     return response.data;
   },

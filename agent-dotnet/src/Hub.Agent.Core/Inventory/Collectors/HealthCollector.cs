@@ -10,9 +10,9 @@ public static class HealthCollector
     private const double LowDiskFreeGb = 5.0;
     public const string AgentTaskName = "HUB-IT Agent";
 
-    public sealed record Sample(long UptimeSeconds, double CpuLoadPercent, double RamUsedPercent, ulong TotalRamBytes, long BootTime)
+    public sealed record Sample(long UptimeSeconds, double? CpuLoadPercent, double? RamUsedPercent, ulong? TotalRamBytes, long BootTime)
     {
-        public double TotalRamGb => Text.Round(TotalRamBytes / (1024.0 * 1024 * 1024), 2);
+        public double? TotalRamGb => TotalRamBytes is > 0 ? Text.Round(TotalRamBytes.Value / (1024.0 * 1024 * 1024), 2) : null;
     }
 
     public static Sample Take(int sampleMs = 200)

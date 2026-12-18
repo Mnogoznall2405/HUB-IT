@@ -1,0 +1,63 @@
+{
+ "cluster_stopped": true,
+ "cases": [
+  {
+   "ok": false,
+   "phase": "warmup",
+   "peers": 200,
+   "message_clients": 199,
+   "badges": 200,
+   "sidebars": 200,
+   "example": {
+    "summary": [
+     [
+      4,
+      1,
+      4,
+      2836804.1276472
+     ]
+    ],
+    "sidebar": [
+     [
+      4,
+      4,
+      "859f2ec5-889b-475a-bba9-1619fc9c1589",
+      2836804.127558
+     ]
+    ]
+   },
+   "transport": "postgres",
+   "local_copies": [
+    4,
+    4
+   ],
+   "timing": [
+    {
+     "event_loop_lag_ms_p95": 0.0,
+     "event_loop_lag_ms_max": 0.0,
+     "queue_wait_ms_p95": 36.0,
+     "outbound_queue_p95": 3.1,
+     "slow_consumer_disconnects": 0
+    },
+    {
+     "event_loop_lag_ms_p95": 0.0,
+     "event_loop_lag_ms_max": 15.0,
+     "queue_wait_ms_p95": 5.1,
+     "outbound_queue_p95": 2.0,
+     "slow_consumer_disconnects": 0
+    }
+   ],
+   "publish_errors": 0
+  }
+ ],
+ "driver": "e1ebf6123b7a06d7d50345139d6623185bc7372b6d5d92f87cf706cc63ff396d",
+ "sources": {
+  "chat/realtime.py": "a7d8a5d5a9daa912173039db24a53f365fe5a8c9ae72178d0aa438fa3a5619cd",
+  "chat/event_outbox_service.py": "81d5ce7c6b01383c3b9cb2ff571f88f7f0fdd3ca0373627b0464755e3f0bd882",
+  "chat/service.py": "5b263594a41ef0fef973b4d2a12bca2cce43bd596499485f0f2905c32560d71a",
+  "api/v1/chat/_common.py": "ed61c34aea0277580bc9c176bf3af5e10e74a68170e2bc94d027f3de4fda80a9",
+  "chat/realtime_publisher.py": "65b08c83a741a270e18e6395592ce01f15e16334bf1d46ae50eb827c57d1368f",
+  "chat/realtime_side_effects.py": "3b121f1ab9afe364aceb51b70a9a22de5e46a754836cbdb2d72ed6a213223616",
+  "chat/chat_delivery_state.py": "fd17068f7d53a67f5e36d2c7dcb74c24425e49c0370c18af3caa1ede0f0ebbd0"
+ }
+}

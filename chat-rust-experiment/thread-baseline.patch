@@ -1,0 +1,239 @@
+--- a/components/chat/ChatSidebarRows.jsx
++++ b/components/chat/ChatSidebarRows.jsx
+@@ -1,6 +1,6 @@
+ import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+ import { useChatSidebarSizing } from './ChatSidebarSizingContext';
+-import { memo, useEffect, useRef } from 'react';
++import { memo, useRef } from 'react';
+ import { Checkbox, CircularProgress, Menu, MenuItem, Skeleton, Tooltip } from '@mui/material';
+ import AddRoundedIcon from '@mui/icons-material/AddRounded';
+ import DoneAllRoundedIcon from '@mui/icons-material/DoneAllRounded';
+@@ -298,28 +298,6 @@
+   );
+ }
+ 
+-function useRowPrefetch(conversationId, prefetch) {
+-  const timer = useRef(null);
+-  const cancel = () => {
+-    if (timer.current !== null) window.clearTimeout(timer.current);
+-    timer.current = null;
+-  };
+-  useEffect(() => () => {
+-    if (timer.current !== null) window.clearTimeout(timer.current);
+-  }, [conversationId, prefetch]);
+-  const start = () => {
+-    cancel();
+-    if (conversationId) prefetch?.(conversationId);
+-  };
+-  const enter = (event) => {
+-    if (event.pointerType === 'touch' || !conversationId || !prefetch) return;
+-    cancel();
+-    // Only postpone speculative work. SWR may share a started request with the open thread.
+-    timer.current = window.setTimeout(start, 80);
+-  };
+-  return { start, enter, cancel };
+-}
+-
+ const ConversationRow = memo(function ConversationRow({
+   item,
+   theme,
+@@ -337,7 +315,6 @@
+   const density = getDensity(ui);
+   const { collapsed, compact } = useChatSidebarSizing();
+   const longPressTimerRef = useRef(null);
+-  const prefetch = useRowPrefetch(item.id, onPrefetchConversation);
+   const unreadCount = Number(item?.unread_count || 0);
+   const unread = unreadCount > 0;
+   const highlightUnread = unread && !active;
+@@ -413,13 +390,13 @@
+         type="button"
+         onClick={() => onOpenConversation(item.id)}
+         onContextMenu={handleOpenFolderMenu}
+-        onPointerEnter={prefetch.enter}
+-        onPointerLeave={prefetch.cancel}
+-        onPointerCancel={prefetch.cancel}
+-        onFocus={prefetch.start}
+-        onPointerDown={prefetch.start}
++        onPointerEnter={(event) => {
++          if (event.pointerType !== 'touch') onPrefetchConversation?.(item.id);
++        }}
++        onFocus={() => onPrefetchConversation?.(item.id)}
++        onPointerDown={() => onPrefetchConversation?.(item.id)}
+         onTouchStart={(event) => {
+-          prefetch.start();
++          onPrefetchConversation?.(item.id);
+           clearLongPress();
+           const touch = event.touches?.[0];
+           const menuPoint = {
+@@ -769,7 +746,6 @@
+   const density = getDensity(ui);
+   const { collapsed, compact } = useChatSidebarSizing();
+   const conversationId = String(bot?.conversation_id || '').trim();
+-  const prefetch = useRowPrefetch(conversationId, onPrefetchConversation);
+   // AI8: conversation rows track "opening" by conversation id; the bot id is
+   // only a fallback for rows without a conversation. Blank keys never match.
+   const openingKey = String(openingAiBotId || '').trim();
+@@ -795,11 +771,17 @@
+           }
+           void onOpenAiBot?.(bot);
+         }}
+-        onPointerDown={prefetch.start}
+-        onPointerEnter={prefetch.enter}
+-        onPointerLeave={prefetch.cancel}
+-        onPointerCancel={prefetch.cancel}
+-        onFocus={prefetch.start}
++        onPointerDown={() => {
++          if (conversationId) onPrefetchConversation?.(conversationId);
++        }}
++        onPointerEnter={(event) => {
++          if (conversationId && event.pointerType !== 'touch') {
++            onPrefetchConversation?.(conversationId);
++          }
++        }}
++        onFocus={() => {
++          if (conversationId) onPrefetchConversation?.(conversationId);
++        }}
+         onContextMenu={(event) => {
+           if (!conversationId) return;
+           event.preventDefault();
+@@ -811,7 +793,9 @@
+             title: bot?.title || 'AI',
+           }, event);
+         }}
+-        onTouchStart={prefetch.start}
++        onTouchStart={() => {
++          if (conversationId) onPrefetchConversation?.(conversationId);
++        }}
+         disabled={opening}
+         aria-current={active ? 'page' : undefined}
+         aria-label={collapsed ? `${bot?.title || 'ИИ'}${unreadCount ? `, непрочитанных: ${unreadCount}` : ''}${draftPreview ? ', есть черновик' : ''}` : undefined}
+--- a/components/chat/ChatMessageList.jsx
++++ b/components/chat/ChatMessageList.jsx
+@@ -26,6 +26,7 @@
+ import {
+   buildTimelineItems,
+ } from './chatHelpers';
++import { sliceTimelineForRenderWindow } from '../../lib/chat/chatThreadRenderWindow';
+ import useChatThreadRenderWindow from './useChatThreadRenderWindow';
+ 
+ const GROUP_WINDOW_MS = 10 * 60 * 1000;
+@@ -713,6 +714,12 @@
+   onStopAiRun,
+ }) {
+   const normalizedMessages = Array.isArray(messages) ? messages : [];
++  const timelineItems = useMemo(
++    // R21: `unreadAnchorId` is the divider position frozen when the thread
++    // opened — it must not move when messages get marked as read.
++    () => buildTimelineItems(normalizedMessages, effectiveLastReadMessageId, unreadAnchorId),
++    [effectiveLastReadMessageId, normalizedMessages, unreadAnchorId],
++  );
+   // Окно рендера: в DOM только срез ленты (≤ CHAT_RENDER_WINDOW_MAX сообщений),
+   // загруженная история остаётся в state целиком.
+   const renderWindow = useChatThreadRenderWindow({
+@@ -724,11 +731,11 @@
+     onLoadOlder,
+   });
+   const renderRange = renderWindow.range;
+-  const visibleTimelineItems = useMemo(
+-    // Resolve the unread boundary against the full history, but format only the mounted rows.
+-    () => buildTimelineItems(normalizedMessages, effectiveLastReadMessageId, unreadAnchorId, renderRange),
+-    [effectiveLastReadMessageId, normalizedMessages, unreadAnchorId, renderRange],
+-  );
++  const visibleTimelineItems = useMemo(() => (
++    renderRange.start <= 0 && renderRange.end >= normalizedMessages.length
++      ? timelineItems
++      : sliceTimelineForRenderWindow(timelineItems, renderRange)
++  ), [normalizedMessages.length, renderRange, timelineItems]);
+   const hiddenOlderCount = renderWindow.hiddenOlderCount;
+   const servicePillBg = ui.servicePillBg || alpha(ui.composerDockBg || ui.panelBg || theme.palette.background.paper, 0.78);
+   const servicePillText = ui.servicePillText || ui.textSecondary;
+--- a/pages/chat/chatThreadMessageMerge.js
++++ b/pages/chat/chatThreadMessageMerge.js
+@@ -1,6 +1,5 @@
+ import {
+   areThreadMessagesEquivalent,
+-  normalizeThreadMessageId,
+   ownThreadClientId,
+   sortThreadMessages,
+ } from './chatThreadMessages';
+@@ -49,30 +48,6 @@
+   return current.filter((item) => String(item?.id || '').trim() !== normalizedMessageId);
+ }
+ 
+-// A contiguous order is not required: missing pages are handled by the controller.
+-// Only skip reconciliation for strictly increasing persisted rows with distinct ids.
+-function canAppendThreadPage(base, page) {
+-  const ids = new Set();
+-  let lastSeq = 0;
+-  for (const message of page) {
+-    const id = normalizeThreadMessageId(message);
+-    const seq = Number(message.conversation_seq);
+-    if (!id || ids.has(id) || !Number.isFinite(seq) || seq <= lastSeq || isLocalOptimisticThreadMessage(message)) {
+-      return false;
+-    }
+-    ids.add(id);
+-    lastSeq = seq;
+-  }
+-  lastSeq = 0;
+-  for (const item of base) {
+-    const seq = Number(item?.conversation_seq);
+-    if (!Number.isFinite(seq) || seq <= lastSeq || isLocalOptimisticThreadMessage(item)
+-      || ids.has(normalizeThreadMessageId(item))) return false;
+-    lastSeq = seq;
+-  }
+-  return lastSeq < Number(page[0].conversation_seq);
+-}
+-
+ export function upsertThreadMessagesInList(
+   current,
+   incomingMessages,
+@@ -92,11 +67,6 @@
+ 
+   const replacementMap = replaceByMessageId instanceof Map ? replaceByMessageId : new Map();
+   const base = Array.isArray(current) ? current : [];
+-  if (sourceMessages.length > 1 && !replacementMap.size && canAppendThreadPage(base, sourceMessages)) {
+-    return base.concat(sourceMessages.map(message => withStableMessageRenderKey(
+-      liveAppear ? { ...message, animateAppear: true } : message,
+-    )));
+-  }
+   let next = [...base];
+   let changed = false;
+ 
+--- a/components/chat/chatHelpers.js
++++ b/components/chat/chatHelpers.js
+@@ -887,32 +887,15 @@
+   return '';
+ };
+ 
+-export const buildTimelineItems = (messages, viewerLastReadMessageId, unreadAnchorIdOverride, range) => {
+-  const list = Array.isArray(messages) ? messages : [];
+-  const start = range?.start ?? 0;
+-  const end = range?.end ?? list.length;
+-  if (start >= end) return [];
++export const buildTimelineItems = (messages, viewerLastReadMessageId, unreadAnchorIdOverride) => {
+   const unreadAnchorId = unreadAnchorIdOverride === undefined
+-    ? getUnreadAnchorId(list, viewerLastReadMessageId)
++    ? getUnreadAnchorId(messages, viewerLastReadMessageId)
+     : String(unreadAnchorIdOverride || '').trim();
+   const timeline = [];
+   let lastDateKey = '';
+   let unreadInserted = false;
+ 
+-  // A legacy row without a timestamp inherits the last valid day above the window.
+-  if (start > 0 && new Date(list[start]?.created_at || '').toDateString() === 'Invalid Date') {
+-    for (let index = start - 1; index >= 0; index -= 1) {
+-      const date = list[index]?.created_at;
+-      const key = new Date(date || '').toDateString();
+-      if (key === 'Invalid Date') continue;
+-      timeline.push({ type: 'date', key: `date:${key}`, label: getDateDividerLabel(date) });
+-      lastDateKey = key;
+-      break;
+-    }
+-  }
+-
+-  for (let index = start; index < end; index += 1) {
+-    const message = list[index];
++  for (const message of Array.isArray(messages) ? messages : []) {
+     const currentDateKey = new Date(message?.created_at || '').toDateString();
+     if (currentDateKey && currentDateKey !== 'Invalid Date' && currentDateKey !== lastDateKey) {
+       timeline.push({

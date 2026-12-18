@@ -214,17 +214,34 @@ export const buildFolderUnreadCounts = (conversations, customFolders = [], conve
   return counts;
 };
 
+// Index only membership, not unread/mute state: those can change between snapshots.
+export const buildFolderIdsByConversation = (conversationIdsByFolder) => {
+  const result = new Map();
+  for (const [folderId, ids] of Object.entries(conversationIdsByFolder || {})) {
+    if (!Array.isArray(ids)) continue;
+    for (const id of new Set(ids)) {
+      const keys = result.get(id);
+      if (keys) keys.push(folderId);
+      else result.set(id, [folderId]);
+    }
+  }
+  return result;
+};
+
 /** Folder keys a conversation contributes unread to (mirrors backend folder_unread rules). */
-export const resolveConversationFolderKeys = (item, conversationIdsByFolder = {}) => {
-  if (!item) return [];
+export const resolveConversationFolderKeys = (item, conversationIdsByFolder = {}, folderIdsByConversation) => {
+  if (!item || isConversationEffectivelyMuted(item)) return [];
+  if (isAiConversation(item)) return item.is_archived ? [] : ['ai'];
   if (item?.is_archived) return ['archived'];
   const keys = [];
-  if (isAiConversation(item)) keys.push('ai');
   if (isPersonalConversation(item)) keys.push('personal');
   if (isGroupConversation(item)) keys.push('groups');
   if (isTaskConversation(item)) keys.push('tasks');
   const conversationId = String(item?.id || '').trim();
-  if (conversationId) {
+  if (conversationId && folderIdsByConversation) {
+    const customKeys = folderIdsByConversation.get(conversationId);
+    if (customKeys) keys.push(...customKeys);
+  } else if (conversationId) {
     Object.entries(conversationIdsByFolder || {}).forEach(([folderId, ids]) => {
       if (Array.isArray(ids) && ids.includes(conversationId)) keys.push(folderId);
     });
@@ -244,6 +261,7 @@ export const mergeServerFolderUnreadCounts = ({
   conversations = [],
   baselineUnreadById,
   conversationIdsByFolder = {},
+  folderIdsByConversation,
 } = {}) => {
   const merged = { ...localCounts };
   const server = serverCounts && typeof serverCounts === 'object' ? serverCounts : null;
@@ -253,12 +271,16 @@ export const mergeServerFolderUnreadCounts = ({
     (Array.isArray(conversations) ? conversations : []).forEach((item) => {
       const conversationId = String(item?.id || '').trim();
       if (!conversationId || !baselineUnreadById.has(conversationId)) return;
-      const delta = Number(item?.unread_count || 0)
-        - Math.max(0, Number(baselineUnreadById.get(conversationId) || 0));
-      if (!delta) return;
-      resolveConversationFolderKeys(item, conversationIdsByFolder).forEach((key) => {
-        deltas[key] = (deltas[key] || 0) + delta;
-      });
+      // A mute or an archive changes the contributing tabs even if the
+      // message count itself stays the same.
+      const before = baselineUnreadById.get(conversationId);
+      const count = Math.max(0, Number(item.unread_count || 0));
+      for (const key of before.keys) deltas[key] = (deltas[key] || 0) - before.count;
+      if (count) {
+        for (const key of resolveConversationFolderKeys(item, conversationIdsByFolder, folderIdsByConversation)) {
+          deltas[key] = (deltas[key] || 0) + count;
+        }
+      }
     });
   }
   Object.entries(server).forEach(([key, value]) => {

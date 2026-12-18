@@ -4,10 +4,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import and_, select, update
 from sqlalchemy.orm import Session
 
-from backend.chat.models import ChatConversationUserState, ChatFolder
+from backend.chat.models import ChatConversation, ChatFolder, ChatMember
 from backend.chat.utils import normalize_text as _normalize_text
 
 
@@ -33,33 +33,49 @@ def normalize_folder_conversation_ids(conversation_ids: list[str]) -> list[str]:
     return normalized
 
 
-def require_owned_chat_folder(session: Session, *, user_id: int, folder_id: str) -> ChatFolder:
+def require_owned_chat_folder(
+    session: Session, *, user_id: int, folder_id: str, for_write: bool = False,
+) -> ChatFolder:
     normalized_folder_id = _normalize_text(folder_id)
     if not normalized_folder_id:
         raise ValueError("folder_id is required")
-    folder = session.get(ChatFolder, normalized_folder_id)
-    if folder is None or int(folder.user_id) != int(user_id):
+    owned = (ChatFolder.id == normalized_folder_id, ChatFolder.user_id == user_id)
+    query = select(ChatFolder).where(*owned)
+    if for_write:
+        # Serialize the read/modify/write of the entire selection, even when empty.
+        if session.get_bind().dialect.name == "sqlite":
+            session.execute(update(ChatFolder).where(*owned).values(updated_at=ChatFolder.updated_at))
+        else:
+            query = query.with_for_update()
+    folder = session.execute(query).scalar_one_or_none()
+    if folder is None:
         raise LookupError("Folder not found")
     return folder
 
 
-def sum_unread_for_conversations(
+def require_folder_memberships(
     session: Session,
     *,
     user_id: int,
     conversation_ids: list[str],
-) -> int:
+) -> None:
     if not conversation_ids:
-        return 0
-    states = list(
-        session.execute(
-            select(ChatConversationUserState).where(
-                ChatConversationUserState.user_id == int(user_id),
-                ChatConversationUserState.conversation_id.in_(conversation_ids),
-            )
-        ).scalars()
-    )
-    return sum(max(0, int(row.unread_count or 0)) for row in states)
+        return
+    # Same checks and first-error order as _require_membership, in one round trip.
+    members = dict(session.execute(
+        select(ChatConversation.id, ChatMember.user_id)
+        .outerjoin(ChatMember, and_(
+            ChatMember.conversation_id == ChatConversation.id,
+            ChatMember.user_id == user_id,
+            ChatMember.left_at.is_(None),
+        ))
+        .where(ChatConversation.id.in_(conversation_ids), ChatConversation.is_archived.is_(False))
+    ).all())
+    for conversation_id in conversation_ids:
+        if conversation_id not in members:
+            raise LookupError("Conversation not found")
+        if members[conversation_id] is None:
+            raise PermissionError("Conversation access denied")
 
 
 def serialize_chat_folder(

@@ -456,6 +456,7 @@ class ChatGroupService:
         self._service._invalidate_conversation_views_for_users(
             conversation_id=_normalize_text(conversation_id),
             user_ids=sorted(affected_user_ids),
+            hard=True,
         )
         return payload
 
@@ -533,7 +534,7 @@ class ChatGroupService:
         self._service._invalidate_conversation_views_for_users(
             conversation_id=_normalize_text(conversation_id),
             user_ids=sorted(affected_user_ids),
-            hard_drop_unread=True,
+            hard=True,
         )
         return payload
 
@@ -890,7 +891,7 @@ class ChatGroupService:
         self._service._invalidate_conversation_views_for_users(
             conversation_id=_normalize_text(conversation_id),
             user_ids=sorted(affected_user_ids),
-            hard_drop_unread=True,
+            hard=True,
         )
         return {"conversation_id": _normalize_text(conversation_id), "left": True}
 

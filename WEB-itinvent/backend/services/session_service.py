@@ -906,18 +906,24 @@ class SessionService:
                 return False
             if cached_owner is not None:
                 return cached_owner == expected_owner
-        # cached active with unknown owner: load and cache the verified owner
-        active = self._active_flight.do(
-            (normalized_id, self._flight_generation),
-            lambda: self._is_session_active_uncached(normalized_id),
-        )
-        if not active:
-            return False
-        cached = self._cache_get_active_owner(normalized_id)
-        if cached is None:
-            return False
-        is_active, cached_owner = cached
-        return bool(is_active) and cached_owner == expected_owner
+        # Presence maintenance can evict a normalized row between lookup and
+        # owner verification. Re-read once in the new generation; logout also
+        # evicts, so the old lookup alone must never authorize the request.
+        for _ in range(2):
+            generation = self._flight_generation
+            active = self._active_flight.do(
+                (normalized_id, generation),
+                lambda: self._is_session_active_uncached(normalized_id),
+            )
+            if not active:
+                return False
+            cached = self._cache_get_active_owner(normalized_id)
+            if cached is not None:
+                is_active, cached_owner = cached
+                return bool(is_active) and cached_owner == expected_owner
+            if generation == self._flight_generation:
+                break
+        return False
 
     def _trusted_device_still_valid(self, item: dict) -> bool:
         """False when the session is bound to a revoked/expired trusted device.

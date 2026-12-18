@@ -361,6 +361,7 @@ export function NativeChatThreadScreen({
   const selection = useThreadSelection({
     conversationId,
     conversationKind: conversation?.kind,
+    viewerMemberRole: conversation?.viewer_member_role,
     userId: user?.id,
     mountedRef,
     messages,
@@ -462,6 +463,14 @@ export function NativeChatThreadScreen({
     }).catch(() => undefined);
     return () => { active = false; };
   }, [conversationId, user?.id]);
+
+  const peerPresence = conversation?.direct_peer?.presence;
+  const [, setPresenceMinute] = useState(0);
+  useFocusEffect(useCallback(() => {
+    if (!peerPresence?.last_seen_at || peerPresence.is_online) return undefined;
+    const timer = setInterval(() => setPresenceMinute(value => value + 1), 30_000);
+    return () => clearInterval(timer);
+  }, [peerPresence?.last_seen_at, peerPresence?.is_online]));
 
   // Group members need explicit watches: the backend fans presence out only
   // to connections that registered the user via chat.watch_presence. Presence
@@ -622,6 +631,7 @@ export function NativeChatThreadScreen({
 
   const { status, typingParticipants, aiRunStatus } = useThreadRealtime({
     conversationId,
+    acknowledge: outbox.acknowledge,
     userId: user?.id,
     offlineMode,
     hasNewer,
@@ -1054,6 +1064,7 @@ export function NativeChatThreadScreen({
             canReply={canReplyToSelectedMessages(selectedMessages)}
             canDelete={canDeleteSelectedMessages(selectedMessages, {
               conversationKind: conversation?.kind,
+              viewerMemberRole: conversation?.viewer_member_role,
               currentUserId: user?.id,
             })}
             onClose={clearSelection}

@@ -1,0 +1,1279 @@
+{
+  "series": [
+    {
+      "fixture": "pgkq1iog",
+      "version": "A",
+      "history": true,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1449,
+          "editor": 1381,
+          "frame": 1395,
+          "typed": 1537,
+          "historyResponse": 2204,
+          "historyVisible": 2311
+        },
+        {
+          "ms": 1447,
+          "editor": 1377,
+          "frame": 1391,
+          "typed": 1536,
+          "historyResponse": 2203,
+          "historyVisible": 2284
+        }
+      ],
+      "reload": [
+        {
+          "ms": 508,
+          "editor": 391,
+          "frame": 454,
+          "typed": 593
+        },
+        {
+          "ms": 521,
+          "editor": 392,
+          "frame": 455,
+          "typed": 607
+        }
+      ],
+      "spa": [
+        171,
+        173
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          717,
+          2204
+        ],
+        [
+          "conversations",
+          718,
+          1333
+        ],
+        [
+          "health",
+          1397,
+          3686
+        ],
+        [
+          "bots",
+          3696,
+          3735
+        ]
+      ]
+    },
+    {
+      "fixture": "uzw7lv2h",
+      "version": "B",
+      "history": true,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1458,
+          "editor": 1308,
+          "frame": 1331,
+          "typed": 1552,
+          "historyResponse": 1082,
+          "historyVisible": 1581
+        },
+        {
+          "ms": 1474,
+          "editor": 1276,
+          "frame": 1295,
+          "typed": 1547,
+          "historyResponse": 1081,
+          "historyVisible": 1559
+        }
+      ],
+      "reload": [
+        {
+          "ms": 529,
+          "editor": 426,
+          "frame": 489,
+          "typed": 637
+        },
+        {
+          "ms": 529,
+          "editor": 420,
+          "frame": 489,
+          "typed": 640
+        }
+      ],
+      "spa": [
+        176,
+        159
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          709,
+          1082
+        ],
+        [
+          "conversations",
+          709,
+          1192
+        ],
+        [
+          "health",
+          1338,
+          3661
+        ],
+        [
+          "bots",
+          3672,
+          3710
+        ]
+      ]
+    },
+    {
+      "fixture": "q_bhxr6q",
+      "version": "B",
+      "history": true,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1563,
+          "editor": 1517,
+          "frame": 1542,
+          "typed": 1669,
+          "historyResponse": 1210,
+          "historyVisible": 1722
+        },
+        {
+          "ms": 1530,
+          "editor": 1487,
+          "frame": 1507,
+          "typed": 1631,
+          "historyResponse": 1209,
+          "historyVisible": 1653
+        }
+      ],
+      "reload": [
+        {
+          "ms": 539,
+          "editor": 421,
+          "frame": 485,
+          "typed": 631
+        },
+        {
+          "ms": 543,
+          "editor": 411,
+          "frame": 480,
+          "typed": 631
+        }
+      ],
+      "spa": [
+        155,
+        157
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          798,
+          1210
+        ],
+        [
+          "conversations",
+          798,
+          1398
+        ],
+        [
+          "health",
+          1550,
+          4069
+        ],
+        [
+          "bots",
+          4081,
+          4117
+        ]
+      ]
+    },
+    {
+      "fixture": "_bd9tf75",
+      "version": "A",
+      "history": true,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1983,
+          "editor": 1538,
+          "frame": 1551,
+          "typed": 2054,
+          "historyResponse": 2137,
+          "historyVisible": 2235
+        },
+        {
+          "ms": 1974,
+          "editor": 1534,
+          "frame": 1548,
+          "typed": 2044,
+          "historyResponse": 2138,
+          "historyVisible": 2217
+        }
+      ],
+      "reload": [
+        {
+          "ms": 515,
+          "editor": 391,
+          "frame": 455,
+          "typed": 604
+        },
+        {
+          "ms": 535,
+          "editor": 387,
+          "frame": 457,
+          "typed": 631
+        }
+      ],
+      "spa": [
+        175,
+        218
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          811,
+          2137
+        ],
+        [
+          "conversations",
+          811,
+          1492
+        ],
+        [
+          "health",
+          1553,
+          3641
+        ],
+        [
+          "bots",
+          3654,
+          3693
+        ]
+      ]
+    },
+    {
+      "fixture": "jmo9y86s",
+      "version": "B",
+      "history": true,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1510,
+          "editor": 1398,
+          "frame": 1473,
+          "typed": 1613,
+          "historyResponse": 1150,
+          "historyVisible": 1621,
+          "historyFrame": 1473
+        },
+        {
+          "ms": 1449,
+          "editor": 1356,
+          "frame": 1401,
+          "typed": 1576,
+          "historyResponse": 1166,
+          "historyVisible": 1583,
+          "historyFrame": 1401
+        }
+      ],
+      "reload": [
+        {
+          "ms": 526,
+          "editor": 412,
+          "frame": 475,
+          "typed": 619
+        },
+        {
+          "ms": 531,
+          "editor": 422,
+          "frame": 495,
+          "typed": 632
+        }
+      ],
+      "spa": [
+        173,
+        168
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          770,
+          1150
+        ],
+        [
+          "conversations",
+          770,
+          1274
+        ],
+        [
+          "health",
+          1485,
+          3866
+        ],
+        [
+          "bots",
+          3883,
+          3917
+        ]
+      ]
+    },
+    {
+      "fixture": "3_xxf1c3",
+      "version": "A",
+      "history": true,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1480,
+          "editor": 1442,
+          "frame": 1459,
+          "typed": 1556,
+          "historyResponse": 2217,
+          "historyVisible": 2316,
+          "historyFrame": 2314
+        },
+        {
+          "ms": 1451,
+          "editor": 1431,
+          "frame": 1447,
+          "typed": 1547,
+          "historyResponse": 2215,
+          "historyVisible": 2292,
+          "historyFrame": 2278
+        }
+      ],
+      "reload": [
+        {
+          "ms": 528,
+          "editor": 428,
+          "frame": 489,
+          "typed": 666
+        },
+        {
+          "ms": 570,
+          "editor": 425,
+          "frame": 500,
+          "typed": 666
+        }
+      ],
+      "spa": [
+        169,
+        173
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          796,
+          2217
+        ],
+        [
+          "conversations",
+          796,
+          1390
+        ],
+        [
+          "health",
+          1462,
+          3623
+        ],
+        [
+          "bots",
+          3635,
+          3672
+        ]
+      ]
+    },
+    {
+      "fixture": "idtqd2yx",
+      "version": "A",
+      "history": true,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1506,
+          "editor": 1466,
+          "frame": 1483,
+          "typed": 1582,
+          "historyResponse": 1863,
+          "historyVisible": 1988,
+          "historyFrame": 1969
+        },
+        {
+          "ms": 1496,
+          "editor": 1460,
+          "frame": 1476,
+          "typed": 1576,
+          "historyResponse": 1862,
+          "historyVisible": 1939,
+          "historyFrame": 1924
+        }
+      ],
+      "reload": [
+        {
+          "ms": 489,
+          "editor": 375,
+          "frame": 438,
+          "typed": 605
+        },
+        {
+          "ms": 428,
+          "editor": 325,
+          "frame": 404,
+          "typed": 620
+        }
+      ],
+      "spa": [
+        197,
+        169
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          748,
+          1863
+        ],
+        [
+          "conversations",
+          748,
+          1419
+        ],
+        [
+          "health",
+          1486,
+          3459
+        ],
+        [
+          "bots",
+          3470,
+          3510
+        ]
+      ]
+    },
+    {
+      "fixture": "g5n1pxdq",
+      "version": "B",
+      "history": true,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1953,
+          "editor": 1640,
+          "frame": 1663,
+          "typed": 2033,
+          "historyResponse": 1174,
+          "historyVisible": 2051,
+          "historyFrame": 1663
+        },
+        {
+          "ms": 1935,
+          "editor": 1613,
+          "frame": 1631,
+          "typed": 2014,
+          "historyResponse": 1172,
+          "historyVisible": 2024,
+          "historyFrame": 1631
+        }
+      ],
+      "reload": [
+        {
+          "ms": 535,
+          "editor": 427,
+          "frame": 497,
+          "typed": 658
+        },
+        {
+          "ms": 562,
+          "editor": 418,
+          "frame": 496,
+          "typed": 669
+        }
+      ],
+      "spa": [
+        178,
+        175
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          787,
+          1174
+        ],
+        [
+          "conversations",
+          787,
+          1514
+        ],
+        [
+          "health",
+          1670,
+          4089
+        ],
+        [
+          "bots",
+          4102,
+          4147
+        ]
+      ]
+    },
+    {
+      "fixture": "nvnq8z4p",
+      "version": "B",
+      "history": false,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1441,
+          "editor": 1203,
+          "frame": 1217,
+          "typed": 1513,
+          "historyResponse": 972
+        },
+        {
+          "ms": 1441,
+          "editor": 1201,
+          "frame": 1216,
+          "typed": 1512,
+          "historyResponse": 970
+        }
+      ],
+      "reload": [
+        {
+          "ms": 407,
+          "editor": 323,
+          "frame": 333,
+          "typed": 484
+        },
+        {
+          "ms": 337,
+          "editor": 322,
+          "frame": 334,
+          "typed": 426
+        }
+      ],
+      "spa": [
+        112,
+        96
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          744,
+          972
+        ],
+        [
+          "conversations",
+          744,
+          1157
+        ],
+        [
+          "health",
+          1218,
+          3596
+        ],
+        [
+          "bots",
+          3607,
+          3645
+        ]
+      ]
+    },
+    {
+      "fixture": "v81qml5r",
+      "version": "A",
+      "history": false,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 2138,
+          "editor": 1677,
+          "frame": 1690,
+          "typed": 2317,
+          "historyResponse": 2833
+        },
+        {
+          "ms": 2136,
+          "editor": 1556,
+          "frame": 1569,
+          "typed": 2321,
+          "historyResponse": 2832
+        }
+      ],
+      "reload": [
+        {
+          "ms": 344,
+          "editor": 327,
+          "frame": 338,
+          "typed": 423
+        },
+        {
+          "ms": 391,
+          "editor": 325,
+          "frame": 336,
+          "typed": 481
+        }
+      ],
+      "spa": [
+        124,
+        98
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          771,
+          2833
+        ],
+        [
+          "conversations",
+          772,
+          1501
+        ],
+        [
+          "health",
+          1692,
+          4082
+        ],
+        [
+          "bots",
+          4092,
+          4128
+        ]
+      ]
+    },
+    {
+      "fixture": "ee__zpxm",
+      "version": "A",
+      "history": false,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1445,
+          "editor": 1337,
+          "frame": 1351,
+          "typed": 1541,
+          "historyResponse": 2157
+        },
+        {
+          "ms": 1443,
+          "editor": 1336,
+          "frame": 1350,
+          "typed": 1520,
+          "historyResponse": 2156
+        }
+      ],
+      "reload": [
+        {
+          "ms": 300,
+          "editor": 282,
+          "frame": 294,
+          "typed": 444
+        },
+        {
+          "ms": 328,
+          "editor": 284,
+          "frame": 296,
+          "typed": 440
+        }
+      ],
+      "spa": [
+        113,
+        108
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          750,
+          2157
+        ],
+        [
+          "conversations",
+          751,
+          1290
+        ],
+        [
+          "health",
+          1353,
+          3456
+        ],
+        [
+          "bots",
+          3466,
+          3502
+        ]
+      ]
+    },
+    {
+      "fixture": "fjkzgtnm",
+      "version": "B",
+      "history": false,
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1428,
+          "editor": 1161,
+          "frame": 1173,
+          "typed": 1496,
+          "historyResponse": 935
+        },
+        {
+          "ms": 1427,
+          "editor": 1160,
+          "frame": 1172,
+          "typed": 1495,
+          "historyResponse": 934
+        }
+      ],
+      "reload": [
+        {
+          "ms": 401,
+          "editor": 318,
+          "frame": 328,
+          "typed": 482
+        },
+        {
+          "ms": 331,
+          "editor": 317,
+          "frame": 328,
+          "typed": 415
+        }
+      ],
+      "spa": [
+        101,
+        102
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          739,
+          935
+        ],
+        [
+          "conversations",
+          739,
+          1115
+        ],
+        [
+          "health",
+          1175,
+          3498
+        ],
+        [
+          "bots",
+          3508,
+          3544
+        ]
+      ]
+    },
+    {
+      "fixture": "q4nt3sp5",
+      "version": "B",
+      "history": false,
+      "kind": "late",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1460,
+          "editor": 1252,
+          "frame": 1267,
+          "typed": 1562
+        },
+        {
+          "ms": 1461,
+          "editor": 1251,
+          "frame": 1266,
+          "typed": 1560
+        }
+      ],
+      "reload": [],
+      "sendToPeer": 479,
+      "secondary": [
+        [
+          "thread-bootstrap",
+          772,
+          2368
+        ],
+        [
+          "conversations",
+          772,
+          1198
+        ],
+        [
+          "health",
+          1270,
+          4105
+        ],
+        [
+          "thread-bootstrap",
+          2765,
+          2866
+        ],
+        [
+          "health",
+          2776,
+          4106
+        ],
+        [
+          "bots",
+          4120,
+          4157
+        ]
+      ]
+    },
+    {
+      "fixture": "etvwangk",
+      "version": "B",
+      "history": false,
+      "kind": "switch",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1435,
+          "editor": 1247,
+          "frame": 1263,
+          "typed": 1558
+        },
+        {
+          "ms": 1436,
+          "editor": 1246,
+          "frame": 1260,
+          "typed": 1556
+        }
+      ],
+      "reload": [
+        {
+          "ms": 408,
+          "editor": 335,
+          "frame": 345,
+          "typed": 497
+        },
+        {
+          "ms": 363,
+          "editor": 346,
+          "frame": 360,
+          "typed": 484
+        }
+      ],
+      "spa": [
+        105,
+        110
+      ],
+      "sendToPeer": 291,
+      "switch": [
+        96,
+        77,
+        79,
+        81,
+        94,
+        79,
+        79,
+        79
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          760,
+          955
+        ],
+        [
+          "conversations",
+          760,
+          1200
+        ],
+        [
+          "health",
+          1265,
+          3845
+        ],
+        [
+          "bots",
+          3859,
+          3896
+        ]
+      ]
+    },
+    {
+      "fixture": "exrhkaa2",
+      "version": "B",
+      "history": false,
+      "kind": "trace",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1471,
+          "editor": 1261,
+          "frame": 1275,
+          "typed": 1546,
+          "historyResponse": 1104
+        },
+        {
+          "ms": 1461,
+          "editor": 1261,
+          "frame": 1275,
+          "typed": 1544,
+          "historyResponse": 1102
+        }
+      ],
+      "reload": [
+        {
+          "ms": 401,
+          "editor": 321,
+          "frame": 331,
+          "typed": 476
+        },
+        {
+          "ms": 333,
+          "editor": 320,
+          "frame": 330,
+          "typed": 414
+        }
+      ],
+      "spa": [
+        137,
+        101
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          857,
+          1104
+        ],
+        [
+          "conversations",
+          857,
+          1216
+        ],
+        [
+          "health",
+          1277,
+          3661
+        ],
+        [
+          "bots",
+          3671,
+          3708
+        ]
+      ],
+      "lookups": [
+        "2388 lookup _batch_action_cards_for_messages 0 0 0",
+        "2389 lookup _batch_action_cards_for_messages 0 0 0",
+        "2410 lookup _get_users_map 204 204 81",
+        "2448 lookup _get_users_map 204 204 46",
+        "2813 lookup _get_users_map 1 1 0",
+        "2820 lookup _get_users_map 1 1 0",
+        "5728 lookup _batch_action_cards_for_messages 0 0 0",
+        "5745 lookup _batch_action_cards_for_messages 0 0 0"
+      ]
+    },
+    {
+      "fixture": "v2hkdjlu",
+      "version": "B",
+      "history": true,
+      "kind": "trace",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1573,
+          "editor": 1452,
+          "frame": 1535,
+          "typed": 1682,
+          "historyResponse": 1201,
+          "historyVisible": 1702,
+          "historyFrame": 1535
+        },
+        {
+          "ms": 1476,
+          "editor": 1434,
+          "frame": 1451,
+          "typed": 1591,
+          "historyResponse": 1200,
+          "historyVisible": 1616,
+          "historyFrame": 1451
+        }
+      ],
+      "reload": [
+        {
+          "ms": 550,
+          "editor": 434,
+          "frame": 497,
+          "typed": 652
+        },
+        {
+          "ms": 530,
+          "editor": 417,
+          "frame": 487,
+          "typed": 650
+        }
+      ],
+      "spa": [
+        184,
+        182
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          810,
+          1201
+        ],
+        [
+          "conversations",
+          810,
+          1340
+        ],
+        [
+          "health",
+          1547,
+          4002
+        ],
+        [
+          "bots",
+          4013,
+          4051
+        ]
+      ],
+      "lookups": [
+        "2666 lookup _batch_action_cards_for_messages 24 0 26",
+        "2697 lookup _get_users_map 2 2 88",
+        "2765 lookup _batch_action_cards_for_messages 12 0 21",
+        "2759 lookup _get_users_map 204 204 29",
+        "2762 lookup _get_users_map 204 204 31",
+        "2793 lookup _get_users_map 2 2 1",
+        "2991 lookup _batch_action_cards_for_messages 12 0 3",
+        "3012 lookup _batch_action_cards_for_messages 24 0 8"
+      ]
+    },
+    {
+      "fixture": "rrsvejry",
+      "version": "A",
+      "history": false,
+      "kind": "trace",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1485,
+          "editor": 1444,
+          "frame": 1459,
+          "typed": 1576,
+          "historyResponse": 2009
+        },
+        {
+          "ms": 1483,
+          "editor": 1443,
+          "frame": 1456,
+          "typed": 1574,
+          "historyResponse": 2008
+        }
+      ],
+      "reload": [
+        {
+          "ms": 404,
+          "editor": 320,
+          "frame": 331,
+          "typed": 485
+        },
+        {
+          "ms": 403,
+          "editor": 319,
+          "frame": 332,
+          "typed": 480
+        }
+      ],
+      "spa": [
+        102,
+        109
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          783,
+          2009
+        ],
+        [
+          "conversations",
+          783,
+          1396
+        ],
+        [
+          "health",
+          1461,
+          3601
+        ],
+        [
+          "bots",
+          3612,
+          3648
+        ]
+      ],
+      "lookups": [
+        "2570 lookup _get_users_map 204 204 96",
+        "2573 lookup _get_users_map 204 204 95",
+        "3241 lookup _get_users_map 1 1 0",
+        "3247 lookup _get_users_map 1 1 0",
+        "2541 lookup _batch_action_cards_for_messages 0 0 1029",
+        "3570 lookup _get_users_map 0 204 3",
+        "2543 lookup _batch_action_cards_for_messages 0 0 1032",
+        "3576 lookup _get_users_map 0 204 3"
+      ]
+    },
+    {
+      "fixture": "cppkgeu7",
+      "version": "A",
+      "history": true,
+      "kind": "trace",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1932,
+          "editor": 1475,
+          "frame": 1491,
+          "typed": 2002,
+          "historyResponse": 2171,
+          "historyVisible": 2266
+        },
+        {
+          "ms": 1931,
+          "editor": 1471,
+          "frame": 1487,
+          "typed": 2001,
+          "historyResponse": 2174,
+          "historyVisible": 2249
+        }
+      ],
+      "reload": [
+        {
+          "ms": 477,
+          "editor": 423,
+          "frame": 445,
+          "typed": 568
+        },
+        {
+          "ms": 534,
+          "editor": 424,
+          "frame": 493,
+          "typed": 640
+        }
+      ],
+      "spa": [
+        174,
+        162
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          744,
+          2171
+        ],
+        [
+          "conversations",
+          745,
+          1427
+        ],
+        [
+          "health",
+          1493,
+          3595
+        ],
+        [
+          "bots",
+          3605,
+          3644
+        ]
+      ],
+      "lookups": [
+        "2582 lookup _get_users_map 204 204 50",
+        "2573 lookup _get_users_map 204 204 60",
+        "3129 lookup _get_users_map 1 1 0",
+        "3136 lookup _get_users_map 1 1 0",
+        "2466 lookup _batch_action_cards_for_messages 24 0 1147",
+        "3616 lookup _get_users_map 2 2 0",
+        "2512 lookup _batch_action_cards_for_messages 12 0 1128",
+        "3644 lookup _get_users_map 2 2 0"
+      ]
+    }
+  ],
+  "integration": {
+    "fixture": "d63myjqf",
+    "ok": true,
+    "composer": [
+      {
+        "ms": 1426,
+        "scripts": 74,
+        "dialogs": 0
+      },
+      {
+        "ms": 1441,
+        "scripts": 74,
+        "dialogs": 0
+      }
+    ]
+  },
+  "sender": [
+    {
+      "A": {
+        "record": {
+          "p50": 1.16,
+          "p95": 1.27,
+          "p99": 1.38
+        },
+        "broadcast": {
+          "p50": 2.19,
+          "p95": 2.85,
+          "p99": 6.29
+        }
+      },
+      "B": {
+        "record": {
+          "p50": 0.71,
+          "p95": 0.78,
+          "p99": 0.87
+        },
+        "broadcast": {
+          "p50": 1.95,
+          "p95": 2.65,
+          "p99": 6.72
+        }
+      }
+    },
+    {
+      "A": {
+        "record": {
+          "p50": 1.16,
+          "p95": 1.31,
+          "p99": 2.06
+        },
+        "broadcast": {
+          "p50": 2.41,
+          "p95": 3.0,
+          "p99": 5.65
+        }
+      },
+      "B": {
+        "record": {
+          "p50": 0.71,
+          "p95": 0.76,
+          "p99": 0.84
+        },
+        "broadcast": {
+          "p50": 2.09,
+          "p95": 2.61,
+          "p99": 5.96
+        }
+      }
+    }
+  ]
+}

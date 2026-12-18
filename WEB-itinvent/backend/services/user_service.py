@@ -1148,6 +1148,21 @@ class UserService:
         self._invalidate_users_cache()
         return updated
 
+    def get_user_names_by_ids(self, user_ids: list[int]) -> dict[int, tuple[str, str | None]]:
+        """Resolve names without building full public profiles for cached identities."""
+        names: dict[int, tuple[str, str | None]] = {}
+        missing = []
+        for uid in user_ids:
+            user = self._get_cached_identity_by_id(uid) if self._use_app_database else None
+            if user is None:
+                missing.append(uid)
+            else:
+                names[uid] = (str(user["username"]), user.get("full_name"))
+        if missing:
+            for uid, user in self.get_users_map_by_ids(missing).items():
+                names[uid] = (str(user.get("username") or ""), user.get("full_name"))
+        return names
+
     def get_users_map_by_ids(self, user_ids: list[int] | set[int] | tuple[int, ...]) -> dict[int, dict]:
         normalized_user_ids = {
             int(item)

@@ -1936,7 +1936,8 @@ public interface IHubApiClient
         string body,
         string? clientMessageId,
         string? replyToMessageId,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? kind = null);
 
     /// <summary>PATCH /chat/conversations/{id}/messages/{mid} — правка своего сообщения.</summary>
     Task<HubChatMessage> EditChatMessageAsync(
@@ -1981,6 +1982,14 @@ public interface IHubApiClient
         string conversationId,
         string query,
         int limit,
+        CancellationToken cancellationToken);
+
+    /// <summary>Тот же поиск с фильтрами (автор/даты/тип/курсор) — web ChatSearchFilters.</summary>
+    Task<HubChatMessageSearchResult> SearchChatMessagesAsync(
+        string conversationId,
+        string query,
+        int limit,
+        HubChatSearchFilters? filters,
         CancellationToken cancellationToken);
 
     /// <summary>GET …/thread-bootstrap?focus_message_id= — лента вокруг якорного сообщения.</summary>
@@ -2084,6 +2093,14 @@ public interface IHubApiClient
         string kind,
         int limit,
         string? beforeAttachmentId,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// GET …/conversations/{id}/assets-summary — счётчики медиа/файлов/голосовых/
+    /// задач для бейджей вкладок панели материалов (web getConversationAssetsSummary).
+    /// </summary>
+    Task<HubChatAssetsSummary> GetChatConversationAssetsSummaryAsync(
+        string conversationId,
         CancellationToken cancellationToken);
 
     /// <summary>
@@ -2243,6 +2260,14 @@ public interface IHubApiClient
     /// открытые жалобы на сообщения (owner/moderator).
     /// </summary>
     Task<HubChatMessageReportList> GetChatMessageReportsAsync(
+        string conversationId,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// GET /chat/conversations/{id}/activity → {items} — журнал
+    /// действий группы (owner/moderator; web ChatGroupActivityDialog).
+    /// </summary>
+    Task<HubChatGroupActivityList> GetChatGroupActivityAsync(
         string conversationId,
         CancellationToken cancellationToken);
 

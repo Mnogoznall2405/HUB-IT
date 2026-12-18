@@ -1,0 +1,226 @@
+[
+  {
+    "build": "build-p17",
+    "ui": {
+      "composer_ready": [
+        {
+          "ms": 4132,
+          "scripts": 74,
+          "dialogs": 0
+        },
+        {
+          "ms": 4129,
+          "scripts": 74,
+          "dialogs": 0
+        }
+      ],
+      "frame_sample_ms": {
+        "click_to_frame": 47.90000009536743,
+        "event_to_frame": 23.5
+      },
+      "chromium": "153.0.8010.12",
+      "search": {
+        "started": 3,
+        "aborted": 3
+      }
+    },
+    "push": 18,
+    "ok": true
+  },
+  {
+    "build": "build-p18",
+    "ui": {
+      "composer_ready": [
+        {
+          "ms": 3941,
+          "scripts": 74,
+          "dialogs": 0
+        },
+        {
+          "ms": 3945,
+          "scripts": 74,
+          "dialogs": 0
+        }
+      ],
+      "frame_sample_ms": {
+        "click_to_frame": 29.399999618530273,
+        "event_to_frame": 48.200000286102295
+      },
+      "chromium": "153.0.8010.12",
+      "search": {
+        "started": 3,
+        "aborted": 3
+      }
+    },
+    "push": 18,
+    "ok": true
+  },
+  {
+    "build": "build-p18",
+    "ui": {
+      "composer_ready": [
+        {
+          "ms": 3973,
+          "scripts": 74,
+          "dialogs": 0
+        },
+        {
+          "ms": 3954,
+          "scripts": 74,
+          "dialogs": 0
+        }
+      ],
+      "frame_sample_ms": {
+        "click_to_frame": 26.600000381469727,
+        "event_to_frame": 29.399999618530273
+      },
+      "chromium": "153.0.8010.12",
+      "search": {
+        "started": 3,
+        "aborted": 3
+      }
+    },
+    "push": 18,
+    "ok": true
+  },
+  {
+    "build": "build-p17",
+    "ui": {
+      "composer_ready": [
+        {
+          "ms": 3954,
+          "scripts": 74,
+          "dialogs": 0
+        },
+        {
+          "ms": 3944,
+          "scripts": 74,
+          "dialogs": 0
+        }
+      ],
+      "frame_sample_ms": {
+        "click_to_frame": 46.60000038146973,
+        "event_to_frame": 29.799999713897705
+      },
+      "chromium": "153.0.8010.12",
+      "search": {
+        "started": 3,
+        "aborted": 3
+      }
+    },
+    "push": 18,
+    "ok": true
+  },
+  {
+    "build": "build-p18",
+    "ui": {
+      "composer_ready": [
+        {
+          "ms": 3516,
+          "scripts": 74,
+          "dialogs": 0
+        },
+        {
+          "ms": 3435,
+          "scripts": 74,
+          "dialogs": 0
+        }
+      ],
+      "frame_sample_ms": {
+        "click_to_frame": 28.5,
+        "event_to_frame": 21.700000286102295
+      },
+      "chromium": "153.0.8010.12",
+      "search": {
+        "started": 3,
+        "aborted": 3
+      }
+    },
+    "push": 18,
+    "ok": true
+  },
+  {
+    "build": "build-p17",
+    "ui": {
+      "composer_ready": [
+        {
+          "ms": 3475,
+          "scripts": 74,
+          "dialogs": 0
+        },
+        {
+          "ms": 3451,
+          "scripts": 74,
+          "dialogs": 0
+        }
+      ],
+      "frame_sample_ms": {
+        "click_to_frame": 32.09999990463257,
+        "event_to_frame": 42.19999980926514
+      },
+      "chromium": "153.0.8010.12",
+      "search": {
+        "started": 3,
+        "aborted": 3
+      }
+    },
+    "push": 18,
+    "ok": true
+  },
+  {
+    "build": "build-p17",
+    "ui": {
+      "composer_ready": [
+        {
+          "ms": 3938,
+          "scripts": 74,
+          "dialogs": 0
+        },
+        {
+          "ms": 3936,
+          "scripts": 74,
+          "dialogs": 0
+        }
+      ],
+      "frame_sample_ms": {
+        "click_to_frame": 41.89999961853027,
+        "event_to_frame": 36.69999980926514
+      },
+      "chromium": "153.0.8010.12",
+      "search": {
+        "started": 3,
+        "aborted": 3
+      }
+    },
+    "push": 18,
+    "ok": true
+  },
+  {
+    "build": "build-p18",
+    "ui": {
+      "composer_ready": [
+        {
+          "ms": 3946,
+          "scripts": 74,
+          "dialogs": 0
+        },
+        {
+          "ms": 3937,
+          "scripts": 74,
+          "dialogs": 0
+        }
+      ],
+      "frame_sample_ms": {
+        "click_to_frame": 29.399999618530273,
+        "event_to_frame": 50.90000009536743
+      },
+      "chromium": "153.0.8010.12",
+      "search": {
+        "started": 3,
+        "aborted": 3
+      }
+    },
+    "push": 18,
+    "ok": true
+  }
+]

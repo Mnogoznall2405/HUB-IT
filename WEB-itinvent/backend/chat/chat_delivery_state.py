@@ -4,8 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import Integer, and_, any_, case, func, literal, or_, select, update
+from sqlalchemy.dialects.postgresql import ARRAY, insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from backend.chat.models import (
@@ -407,17 +407,35 @@ def apply_message_delivery_state_after_commit(
     """
     normalized_conversation_id = _normalize_text(conversation_id)
     normalized_message_id = _normalize_text(message_id)
-    # Sender seen first (single row) — keep mark_read path free of long multi-row ORM loops.
-    mark_sender_message_seen(
+    # An older outbox job may run after a newer send or an explicit read.
+    postgres = session.get_bind().dialect.name == "postgresql"
+    if postgres:
+        # Match the delivery worker's room lock without blocking sequence allocation.
+        session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(
+            "hubit:delivery:" + normalized_conversation_id, 0,
+        ))))
+    # A queued delivery may outlive its room. KEY SHARE protects the FK until commit
+    # without conflicting with ordinary last_message_seq updates.
+    conversation = session.get(ChatConversation, normalized_conversation_id,
+                               with_for_update={"read": True, "key_share": True} if postgres else None)
+    if conversation is None:
+        return {"recipients_updated": 0, "tip_seq": 0, "room_gone": 1}
+    insert_fn = pg_insert if postgres else sqlite_insert
+    session.execute(
+        insert_fn(ChatConversationUserState).values(
+            conversation_id=normalized_conversation_id, user_id=int(sender_user_id), updated_at=seen_at,
+        ).on_conflict_do_nothing(index_elements=["conversation_id", "user_id"])
+    )
+    advance_conversation_read_state(
         session=session,
         conversation_id=normalized_conversation_id,
         current_user_id=int(sender_user_id),
         message_id=normalized_message_id,
-        conversation_seq=int(conversation_seq),
-        seen_at=seen_at,
+        target_seq=int(conversation_seq),
+        read_at=seen_at,
+        opened_at=seen_at,
     )
-    conversation = session.get(ChatConversation, normalized_conversation_id)
-    tip_seq = int(getattr(conversation, "last_message_seq", 0) or conversation_seq or 0) if conversation else int(conversation_seq)
+    tip_seq = int(getattr(conversation, "last_message_seq", 0) or conversation_seq or 0)
     recipient_user_ids = sorted({
         int(member_user_id)
         for member_user_id in list(member_user_ids or [])
@@ -439,32 +457,28 @@ def apply_message_delivery_state_after_commit(
             user_ids=mentioned_user_id_set,
         )
 
-    existing_user_ids = set(
-        session.execute(
-            select(ChatConversationUserState.user_id).where(
-                ChatConversationUserState.conversation_id == normalized_conversation_id,
-                ChatConversationUserState.user_id.in_(recipient_user_ids),
-            )
-        ).scalars()
+    state = ChatConversationUserState
+    match_user = (
+        state.user_id == any_(literal(recipient_user_ids, ARRAY(Integer)))
+        if postgres else state.user_id.in_(recipient_user_ids)
     )
-    existing_user_ids = {int(item) for item in existing_user_ids if int(item) > 0}
-
-    # One statement for all existing rows — short lock window vs per-row ORM dirtying.
-    # Use CASE (not GREATEST) for SQLite test dialect compatibility.
-    updated = 0
-    if existing_user_ids:
-        unread_expr = int(tip_seq) - func.coalesce(ChatConversationUserState.last_read_seq, 0)
-        result = session.execute(
-            update(ChatConversationUserState)
-            .where(
-                ChatConversationUserState.conversation_id == normalized_conversation_id,
-                ChatConversationUserState.user_id.in_(sorted(existing_user_ids)),
-            )
-            .values(
-                unread_count=case((unread_expr > 0, unread_expr), else_=0),
-                updated_at=seen_at,
-            )
+    recipients = (state.conversation_id == normalized_conversation_id, match_user)
+    unread_expr = tip_seq - func.coalesce(state.last_read_seq, 0)
+    unread = case((unread_expr > 0, unread_expr), else_=0)
+    statement = update(state).where(*recipients).values(unread_count=unread, updated_at=seen_at)
+    if session.get_bind().dialect.update_returning:
+        # Several jobs can observe the same tip. Avoid rewriting every unchanged
+        # recipient; only probe for missing rows when RETURNING is incomplete.
+        changed = statement.where(state.unread_count != unread).returning(state.user_id)
+        existing_user_ids = set(session.execute(changed).scalars())
+        if len(existing_user_ids) < len(recipient_user_ids):
+            existing_user_ids.update(session.execute(select(state.user_id).where(*recipients)).scalars())
+        updated = len(existing_user_ids)
+    else:
+        existing_user_ids = set(
+            session.execute(select(state.user_id).where(*recipients)).scalars()
         )
+        result = session.execute(statement)
         updated = int(getattr(result, "rowcount", 0) or 0)
 
     # Absolute recount for mentioned members only — unread_mention_count does

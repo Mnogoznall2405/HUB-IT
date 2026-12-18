@@ -63,6 +63,7 @@ export default function useTaskDetails({
   const loadedActivityRef = useRef({ taskId: '', comments: false, history: false });
   const discussionConversationRef = useRef({ taskId: '', conversationId: '' });
   const discussionProvisioningTaskRef = useRef('');
+  const discussionProvisionSeqRef = useRef(0);
   const discussionAttemptedTaskRef = useRef('');
 
   const selectedTaskId = useMemo(() => {
@@ -234,6 +235,7 @@ export default function useTaskDetails({
       taskDetailHistorySeededRef.current = false;
       mobileChecklistHistoryPushedRef.current = false;
       setDetailsTask(null);
+      setDetailsLoading(false);
       setDetailsComments([]);
       setDetailsStatusLog([]);
       setDetailsActivityLoading(false);
@@ -241,9 +243,10 @@ export default function useTaskDetails({
       setDiscussionError('');
       setSelectedDiscussionConversationId('');
       discussionAttemptedTaskRef.current = '';
-      return;
+      return undefined;
     }
     void loadTaskDetails(selectedTaskId);
+    return () => { loadTaskDetailsRequestRef.current += 1; };
   }, [loadTaskDetails, selectedTaskId]);
 
   useLayoutEffect(() => {
@@ -300,6 +303,10 @@ export default function useTaskDetails({
     setSelectedDiscussionConversationId('');
     discussionAttemptedTaskRef.current = '';
     mobileChecklistHistoryPushedRef.current = false;
+    if (taskReturnTo && location.state?.taskReturnViaHistory && window.history.length > 1) {
+      navigate(-1);
+      return;
+    }
     if (taskReturnTo) {
       navigate(taskReturnTo, {
         replace: true,
@@ -374,7 +381,7 @@ export default function useTaskDetails({
     const nextTab = normalizeTaskDetailTab(tab, taskDiscussionChatEnabled);
     updateSearch((params) => {
       if (selectedTaskId) params.set('task_tab', nextTab);
-    }, { replace: false });
+    }, { replace: true });
   }, [selectedTaskId, taskDiscussionChatEnabled, updateSearch]);
 
   const setTaskDetailView = useCallback((view) => {
@@ -400,7 +407,7 @@ export default function useTaskDetails({
         params.delete('message');
       }
       params.delete('conversation');
-    }, { replace: false });
+    }, { replace: true });
   }, [selectedTaskId, selectedTaskView, updateSearch]);
 
   const downloadBlob = useCallback((response, fileName) => {
@@ -472,29 +479,40 @@ export default function useTaskDetails({
     }
   }, [detailsCommentBody, detailsTask?.comments_count, detailsTask?.id, patchTaskItem, setError]);
 
-  const ensureTaskDiscussion = useCallback(async (taskId, { replace = true } = {}) => {
+  // A request may finish after browser Back, task replacement or revoked access.
+  const discussionAllowed = taskDiscussionChatEnabled && detailsTask?.capabilities?.can_open_discussion !== false;
+  useLayoutEffect(() => {
+    discussionProvisioningTaskRef.current = '';
+    discussionAttemptedTaskRef.current = '';
+    setDiscussionOpening(false);
+    setDiscussionError('');
+    setSelectedDiscussionConversationId('');
+    if (!discussionAllowed) discussionConversationRef.current = { taskId: '', conversationId: '' };
+    return () => {
+      discussionProvisionSeqRef.current += 1;
+    };
+  }, [selectedTaskId, discussionAllowed]);
+
+  const ensureTaskDiscussion = useCallback(async (taskId) => {
     const normalizedTaskId = String(taskId || '').trim();
     if (!normalizedTaskId || !taskDiscussionChatEnabled) return '';
     if (discussionProvisioningTaskRef.current === normalizedTaskId) return '';
     discussionProvisioningTaskRef.current = normalizedTaskId;
+    const provisionSeq = ++discussionProvisionSeqRef.current;
     setDiscussionOpening(true);
     setDiscussionError('');
     try {
       const response = await hubTaskDiscussionAPI.openTaskDiscussion(normalizedTaskId);
       const conversationId = String(response?.conversation_id || '').trim();
       if (!conversationId) throw new Error('Не удалось открыть обсуждение задачи');
+      if (provisionSeq !== discussionProvisionSeqRef.current) return '';
       discussionConversationRef.current = { taskId: normalizedTaskId, conversationId };
       setSelectedDiscussionConversationId(conversationId);
       invalidateSWRCacheByPrefix('chat', 'conversations', String(user?.id || 'guest'));
-      updateSearch((params) => {
-        params.set('task', normalizedTaskId);
-        params.set('task_detail_view', 'discussion');
-        params.delete('conversation');
-        params.delete('task_mobile_view');
-      }, { replace });
       window.dispatchEvent(new CustomEvent('chat-unread-needs-refresh'));
       return conversationId;
     } catch (err) {
+      if (provisionSeq !== discussionProvisionSeqRef.current) return '';
       setDiscussionError(
         err?.response?.data?.detail
         || err?.message
@@ -502,16 +520,24 @@ export default function useTaskDetails({
       );
       return '';
     } finally {
-      if (discussionProvisioningTaskRef.current === normalizedTaskId) {
+      if (provisionSeq === discussionProvisionSeqRef.current) {
         discussionProvisioningTaskRef.current = '';
+        setDiscussionOpening(false);
       }
-      setDiscussionOpening(false);
     }
-  }, [taskDiscussionChatEnabled, updateSearch, user?.id]);
+  }, [taskDiscussionChatEnabled, user?.id]);
 
   useEffect(() => {
     if (selectedTaskView !== 'discussion' || !selectedTaskId) return;
     if (!detailsTask || String(detailsTask.id || '').trim() !== selectedTaskId) return;
+    const routeParams = new URLSearchParams(location.search || '');
+    if (routeParams.has('conversation') || routeParams.has('task_mobile_view')) {
+      updateSearch((params) => {
+        params.delete('conversation');
+        params.delete('task_mobile_view');
+      }, { replace: true });
+      return;
+    }
     if (!taskDiscussionChatEnabled || detailsTask?.capabilities?.can_open_discussion === false) {
       setError('Обсуждение этой задачи недоступно.');
       updateSearch((params) => {
@@ -540,6 +566,7 @@ export default function useTaskDetails({
     discussionRetryNonce,
     ensureTaskDiscussion,
     selectedDiscussionConversationId,
+    location.search,
     selectedTaskId,
     selectedTaskView,
     setError,
@@ -787,7 +814,7 @@ export default function useTaskDetails({
     uploadingAttachment,
     discussionOpening,
     discussionError,
-    selectedDiscussionConversationId,
+    selectedDiscussionConversationId: discussionAllowed && discussionConversationRef.current.taskId === selectedTaskId ? selectedDiscussionConversationId : '',
     selectedDiscussionMessageId,
     selectedTaskId,
     selectedTaskTab,

@@ -19,6 +19,7 @@ import { hapticSelection } from '../../native/haptics';
 export function useThreadSelection({
   conversationId,
   conversationKind,
+  viewerMemberRole,
   userId,
   mountedRef,
   messages,
@@ -27,6 +28,7 @@ export function useThreadSelection({
 }: {
   conversationId: string;
   conversationKind?: string;
+  viewerMemberRole?: string | null;
   userId?: number;
   mountedRef: MutableRefObject<boolean>;
   messages: ChatMessage[];
@@ -90,6 +92,7 @@ export function useThreadSelection({
     const deletable = selectedMessages.filter((message) => canSelectChatMessage(message));
     if (!canDeleteSelectedMessages(deletable, {
       conversationKind,
+      viewerMemberRole,
       currentUserId: userId,
     })) {
       showNativeToast('Нельзя удалить', 'Среди выбранных есть сообщения, которые нельзя удалить.');
@@ -124,7 +127,7 @@ export function useThreadSelection({
           }
         });
     });
-  }, [clearSelection, conversationId, conversationKind, mountedRef, selectedMessages, setMessages, userId]);
+  }, [clearSelection, conversationId, conversationKind, viewerMemberRole, mountedRef, selectedMessages, setMessages, userId]);
 
   return {
     selectedMessageIds,

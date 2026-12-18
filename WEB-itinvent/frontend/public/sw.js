@@ -28,7 +28,7 @@ const APP_SHELL_URLS = [
 function extractBuildAssetUrls(html) {
   const text = String(html || '');
   const urls = new Set();
-  const assetPattern = /\b(?:src|href)=["']([^"']+\/assets\/[^"']+\.(?:js|css))["']/gi;
+  const assetPattern = /\b(?:src|href)=["']([^"']*\/assets\/[^"']+\.(?:js|css)(?:\?[^"']*)?)["']/gi;
   let match = assetPattern.exec(text);
   while (match) {
     try {
@@ -481,6 +481,7 @@ function buildOfflineShellResponse() {
         font: 16px/1.5 "Segoe UI", Arial, sans-serif;
       }
       .card {
+        box-sizing: border-box;
         width: min(92vw, 520px);
         padding: 28px 24px;
         border-radius: 24px;
@@ -495,7 +496,8 @@ function buildOfflineShellResponse() {
   <body>
     <div class="card">
       <h1>HUB-IT</h1>
-      <p>Нет сети. Оболочка приложения доступна, а данные загрузятся после восстановления подключения.</p>
+      <p>Нет сети. Проверьте подключение и попробуйте ещё раз.</p>
+      <a href="" style="display:inline-flex;align-items:center;min-height:44px;color:inherit">Повторить</a>
     </div>
   </body>
 </html>`,
@@ -578,13 +580,36 @@ async function cacheBuildAssetsFromShell(response) {
   const assetCache = await caches.open(APP_ASSET_CACHE);
   await Promise.allSettled(
     assetUrls.map(async (assetUrl) => {
-      const request = new Request(assetUrl, { cache: 'reload' });
+      const request = new Request(new URL(assetUrl, self.location.origin), { cache: 'reload' });
+      const cachedAsset = await assetCache.match(request);
+      if (isBuildAssetResponse(cachedAsset, assetUrl)) return;
       const assetResponse = await fetch(request);
-      if (assetResponse?.ok) {
+      if (isBuildAssetResponse(assetResponse, assetUrl)) {
         await assetCache.put(request, assetResponse.clone());
       }
     }),
   );
+}
+
+async function shellIsReady(response) {
+  if (!response?.ok) return false;
+  try {
+    const urls = extractBuildAssetUrls(await response.clone().text());
+    if (!urls.some((url) => new URL(url, self.location.origin).pathname.endsWith('.js'))) return false;
+    const assets = await caches.open(APP_ASSET_CACHE);
+    const matches = await Promise.all(urls.map((url) => assets.match(url)));
+    return matches.every((item, index) => isBuildAssetResponse(item, urls[index]));
+  } catch {
+    return false;
+  }
+}
+
+function isBuildAssetResponse(response, url) {
+  if (!response?.ok) return false;
+  const type = response.headers.get('content-type') || '';
+  return new URL(url, self.location.origin).pathname.endsWith('.css')
+    ? /^text\/css\b/i.test(type)
+    : /^(?:application|text)\/(?:java|ecma)script\b/i.test(type);
 }
 
 async function handleNavigationRequest(request, event) {
@@ -595,19 +620,24 @@ async function handleNavigationRequest(request, event) {
     || await cache.match('/', { ignoreSearch: true })
   );
   const networkResponse = await fetch(new Request(request, { cache: 'reload' }))
-    .then(async (response) => {
-      await cacheShellResponse(response.clone());
+    .then((response) => {
+      if (response.ok) event.waitUntil?.(cacheShellResponse(response.clone()).catch(() => {}));
       return response;
     })
     .catch(() => null);
 
   if (networkResponse && ![502, 503, 504].includes(networkResponse.status)) return networkResponse;
-  return await cachedResponse() || networkResponse || buildOfflineShellResponse();
+  const saved = await cachedResponse();
+  return await shellIsReady(saved) ? saved : buildOfflineShellResponse();
 }
 
 async function handleStaticAssetRequest(request) {
   const cache = await caches.open(APP_ASSET_CACHE);
-  const cachedResponse = await cache.match(request, { ignoreSearch: true });
+  let cachedResponse = await cache.match(request, { ignoreSearch: true });
+  if (!cachedResponse && APP_SHELL_URLS.includes(new URL(request.url).pathname)) {
+    const shell = await caches.open(APP_SHELL_CACHE);
+    cachedResponse = await shell.match(request, { ignoreSearch: true });
+  }
   const networkPromise = fetch(request)
     .then(async (response) => {
       if (response?.ok) {
@@ -955,7 +985,7 @@ async function renewPushSubscription(event) {
 
 async function broadcastRuntimeState(reason = 'snapshot') {
   const shellCache = await caches.open(APP_SHELL_CACHE);
-  const shellReady = Boolean(
+  const shellReady = await shellIsReady(
     await shellCache.match(SHELL_ENTRY_URL, { ignoreSearch: true })
     || await shellCache.match('/', { ignoreSearch: true }),
   );
@@ -963,6 +993,7 @@ async function broadcastRuntimeState(reason = 'snapshot') {
     version: SW_VERSION,
     reason: String(reason || 'snapshot').trim() || 'snapshot',
     offline_ready: shellReady,
+    shell_assets_checked: true,
   });
 }
 

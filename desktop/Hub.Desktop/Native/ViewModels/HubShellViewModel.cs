@@ -134,6 +134,18 @@ public sealed class HubShellViewModel : ObservableObject
                 Tasks.SetLoadError(TasksViewModel.DescribeError(exception));
             }
         };
+        // WEB-46: карточка задачи в чате → страница задачи (web buildTaskDetailPath).
+        Chat.TaskOpenRequested += async (_, taskId) =>
+        {
+            try
+            {
+                await NavigateToTaskAsync(taskId);
+            }
+            catch (Exception exception)
+            {
+                Tasks.SetLoadError(TasksViewModel.DescribeError(exception));
+            }
+        };
         Dashboard.NewsOpenRequested += async (_, newsId) =>
         {
             try

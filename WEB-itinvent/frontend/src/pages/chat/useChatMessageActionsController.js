@@ -85,7 +85,7 @@ export default function useChatMessageActionsController({
     return () => window.removeEventListener(CHAT_SOCKET_AI_SANDBOX_UPDATED_EVENT, handleSandboxPermissionUpdate);
   }, [activeConversationId, patchThreadMessage]);
 
-  const confirmingAiActionIdsRef = useRef(new Set());
+  const pendingAiActionIdsRef = useRef(new Set());
   const reconcileMailConfirmationError = useCallback(async (card, message, error) => {
     if (!String(card?.action_type || '').startsWith('office.mail.')
       || classifyMailSendError(error) !== MAIL_SEND_OUTCOME.MAYBE_SENT) return false;
@@ -114,8 +114,8 @@ export default function useChatMessageActionsController({
   const confirmAiAction = useCallback(async (actionCard, message, payloadOverrides = undefined) => {
     const actionId = String(actionCard?.id || '').trim();
     // A repeated call for the same card (double click, re-render race) must not send twice.
-    if (!actionId || confirmingAiActionIdsRef.current.has(actionId)) return;
-    confirmingAiActionIdsRef.current.add(actionId);
+    if (!actionId || pendingAiActionIdsRef.current.has(actionId)) return;
+    pendingAiActionIdsRef.current.add(actionId);
     try {
       const updated = await chatAPI.confirmAiAction(actionId, payloadOverrides);
       patchAiActionCard(message?.id, updated);
@@ -128,7 +128,7 @@ export default function useChatMessageActionsController({
       if (await reconcileMailConfirmationError(actionCard, message, error)) return;
       notifyApiError(error, 'Не удалось подтвердить действие ITinvent.');
     } finally {
-      confirmingAiActionIdsRef.current.delete(actionId);
+      pendingAiActionIdsRef.current.delete(actionId);
     }
   }, [notifyApiError, patchAiActionCard, reconcileMailConfirmationError]);
 
@@ -152,8 +152,8 @@ export default function useChatMessageActionsController({
     const actionCard = mailActionEditor?.actionCard;
     const message = mailActionEditor?.message;
     const actionId = String(actionCard?.id || '').trim();
-    if (!actionId || confirmingAiActionIdsRef.current.has(actionId)) return;
-    confirmingAiActionIdsRef.current.add(actionId);
+    if (!actionId || pendingAiActionIdsRef.current.has(actionId)) return;
+    pendingAiActionIdsRef.current.add(actionId);
     let confirmationReceived = false;
     try {
       const updated = await chatAPI.confirmAiAction(actionId, payloadOverrides);
@@ -172,18 +172,21 @@ export default function useChatMessageActionsController({
       if (!confirmationReceived && await reconcileMailConfirmationError(actionCard, message, error)) return;
       throw error;
     } finally {
-      confirmingAiActionIdsRef.current.delete(actionId);
+      pendingAiActionIdsRef.current.delete(actionId);
     }
   }, [mailActionEditor, patchAiActionCard, notifyApiError, reconcileMailConfirmationError]);
 
   const cancelAiAction = useCallback(async (actionCard, message) => {
     const actionId = String(actionCard?.id || '').trim();
-    if (!actionId) return;
+    if (!actionId || pendingAiActionIdsRef.current.has(actionId)) return;
+    pendingAiActionIdsRef.current.add(actionId);
     try {
       const updated = await chatAPI.cancelAiAction(actionId);
       patchAiActionCard(message?.id, updated);
     } catch (error) {
       notifyApiError(error, 'Не удалось отменить действие ITinvent.');
+    } finally {
+      pendingAiActionIdsRef.current.delete(actionId);
     }
   }, [notifyApiError, patchAiActionCard]);
 

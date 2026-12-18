@@ -107,6 +107,9 @@
     <SolidColorBrush x:Key="HubChatOutTextBrush" Color="#FFFFFF" />
     <SolidColorBrush x:Key="HubChatOutTextMutedBrush" Color="#B4CFE0" />
     <SolidColorBrush x:Key="HubChatSecondaryBrush" Color="#708499" />
+    <!-- Приглушённые мета-строки результатов поиска (отправитель/дата):
+         web secondaryText #aaaaaa — ~6,9:1 на панели, базовый #708499 даёт 4,17:1. -->
+    <SolidColorBrush x:Key="HubChatSearchMutedBrush" Color="#AAAAAA" />
     <SolidColorBrush x:Key="HubChatHoverBrush" Color="#202B36" />
     <!-- Hover строки сообщения — едва заметный белый тинт ~5% (tdesktop historyMsgHover). -->
     <SolidColorBrush x:Key="HubChatRowHoverBrush" Color="#0DFFFFFF" />
@@ -120,6 +123,10 @@
     <SolidColorBrush x:Key="HubChatAccentPressedBrush" Color="#46719E" />
     <SolidColorBrush x:Key="HubChatOnAccentBrush" Color="#FFFFFF" />
     <SolidColorBrush x:Key="HubChatMutedBadgeBrush" Color="#3E454A" />
+    <!-- «Заметки»: янтарный круг аватара + иконка закладки
+         (web dark: #fbbf24 18% / #fcd34d). -->
+    <SolidColorBrush x:Key="HubChatNotesAvatarBrush" Color="#2EFBBF24" />
+    <SolidColorBrush x:Key="HubChatNotesIconBrush" Color="#FCD34D" />
     <SolidColorBrush x:Key="HubChatLinkBrush" Color="#4D9ECB" />
     <!-- Ссылка в исходящем пузыре #2B5278 — светло-синяя (tdesktop own-link),
          обычный #4D9ECB на нём едва читается (~1.7:1). -->

@@ -20,6 +20,9 @@ public sealed class FakeNativeVoiceRecorder : INativeVoiceRecorder
     /// <summary>Ошибка старта — например NativeVoiceStartException(NoDevice).</summary>
     public Exception? StartException { get; set; }
 
+    /// <summary>Гейт старта (WEB-77): запрос к микрофону «в полёте», пока тест не отпустит.</summary>
+    public TaskCompletionSource<object?>? StartGate { get; set; }
+
     /// <summary>Байты записанного «файла» — чанки режутся по ним.</summary>
     public byte[] RecordingBytes { get; set; } = [9, 8, 7, 6, 5];
 
@@ -31,16 +34,20 @@ public sealed class FakeNativeVoiceRecorder : INativeVoiceRecorder
 
     public TimeSpan Elapsed => _elapsed;
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
         if (StartException is not null)
         {
-            return Task.FromException(StartException);
+            throw StartException;
+        }
+
+        if (StartGate is not null)
+        {
+            await StartGate.Task;
         }
 
         Started = true;
         _elapsed = TimeSpan.FromSeconds(3);
-        return Task.CompletedTask;
     }
 
     public Task<NativeVoiceRecording> StopAsync(CancellationToken cancellationToken)

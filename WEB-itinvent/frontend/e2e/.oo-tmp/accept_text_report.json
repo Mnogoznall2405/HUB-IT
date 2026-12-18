@@ -1,0 +1,94 @@
+{
+  "files": [
+    {
+      "file": "text-a.txt",
+      "fileId": "3a5740cccaa04a398c28e6ddd341a7f7",
+      "name": "text-a.txt",
+      "viewStatus": 200,
+      "docType": "word",
+      "fileType": "txt",
+      "render": {
+        "rendered": true,
+        "ms": 2580,
+        "iframeSrc": "http://localhost:5174/onlyoffice/10.0.0-057546c727559c3342980f435c36c37c/web-app"
+      },
+      "source": {
+        "before": {
+          "error": 410
+        },
+        "after": {
+          "error": 410
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "file": "text-b.md",
+      "fileId": "ebb58aff0e224ae8a37b31703b490d0c",
+      "name": "text-b.md",
+      "viewStatus": 200,
+      "docType": "word",
+      "fileType": "md",
+      "render": {
+        "rendered": true,
+        "ms": 2580,
+        "iframeSrc": "http://localhost:5174/onlyoffice/10.0.0-057546c727559c3342980f435c36c37c/web-app"
+      },
+      "source": {
+        "before": {
+          "error": 410
+        },
+        "after": {
+          "error": 410
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "file": "text-c.csv",
+      "fileId": "10e0667a438b43a39b2dec4196911511",
+      "name": "text-c.csv",
+      "viewStatus": 200,
+      "docType": "cell",
+      "fileType": "csv",
+      "render": {
+        "rendered": true,
+        "ms": 2587,
+        "iframeSrc": "http://localhost:5174/onlyoffice/10.0.0-057546c727559c3342980f435c36c37c/web-app"
+      },
+      "source": {
+        "before": {
+          "error": 410
+        },
+        "after": {
+          "error": 410
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "file": "text-d.log",
+      "fileId": "3397f4e183ee4ee2b251c6a295eacd6e",
+      "name": "text-d.log",
+      "viewStatus": 200,
+      "docType": "word",
+      "fileType": "log",
+      "render": {
+        "rendered": false,
+        "ms": 120259,
+        "iframeSrc": ""
+      },
+      "source": {
+        "before": {
+          "error": 410
+        },
+        "after": {
+          "error": 410
+        },
+        "unchanged": true
+      }
+    }
+  ],
+  "checks": {},
+  "startedAt": "2026-11-22T20:03:42.978Z"
+}

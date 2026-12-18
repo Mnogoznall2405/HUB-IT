@@ -20,6 +20,7 @@ export const HUB_REALTIME_RELAX_POLLING_ENABLED = ['1', 'true', 'on', 'yes'].inc
 );
 
 const HEARTBEAT_MS = 25_000;
+const CONNECT_TIMEOUT_MS = 10_000;
 const MAX_MISSED_PONGS = 3;
 const MAX_BUFFERED_BYTES = 256 * 1024;
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
@@ -93,6 +94,7 @@ export class HubRealtimeSocketClient {
     this.authRecoveryPromise = null;
     this.reconnectAttempt = 0;
     this.reconnectTimer = null;
+    this.connectTimeoutTimer = null;
     this.heartbeatTimer = null;
     this.stableConnectionTimer = null;
     this.missedPongs = 0;
@@ -168,10 +170,15 @@ export class HubRealtimeSocketClient {
     if (!url) return;
     const socket = new browserWindow.WebSocket(url);
     this.socket = socket;
+    this.clearConnectTimeout();
+    this.connectTimeoutTimer = browserWindow.setTimeout(() => {
+      if (this.socket === socket && socket.readyState !== browserWindow.WebSocket.OPEN) this.recoverTransport();
+    }, CONNECT_TIMEOUT_MS);
     this.setStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
 
     socket.onopen = () => {
       if (this.socket !== socket) return;
+      this.clearConnectTimeout();
       this.missedPongs = 0;
       this.startHeartbeat();
     };
@@ -184,6 +191,7 @@ export class HubRealtimeSocketClient {
     };
     socket.onclose = (event) => {
       if (this.socket !== socket) return;
+      this.clearConnectTimeout();
       const closeCode = Number(event?.code || 0);
       this.socket = null;
       this.stopHeartbeat();
@@ -351,14 +359,26 @@ export class HubRealtimeSocketClient {
     }, delay);
   }
 
+  clearConnectTimeout() {
+    if (this.connectTimeoutTimer) browserWindow.clearTimeout(this.connectTimeoutTimer);
+    this.connectTimeoutTimer = null;
+  }
+
+  recoverTransport(closeCode = 1000, closeReason = 'hub realtime closed') {
+    // Don't rely on a failed transport delivering onclose. Keep the normal retry spread.
+    if (this.manualClose || this.authBlocked || !this.retainCount) return;
+    this.close(false, closeCode, closeReason);
+    this.scheduleReconnect();
+  }
+
   startHeartbeat() {
     this.stopHeartbeat();
     this.heartbeatTimer = browserWindow.setInterval(() => {
       const socket = this.socket;
+      if (socket?.readyState === browserWindow.WebSocket.CLOSING) return this.recoverTransport();
       if (!socket || socket.readyState !== browserWindow.WebSocket.OPEN) return;
       if (this.missedPongs >= MAX_MISSED_PONGS) {
-        // A client may only close with 1000 or 3000-4999; 1011 throws and leaves a dead socket "open".
-        socket.close(4408, 'hub realtime heartbeat timeout');
+        this.recoverTransport(4408, 'hub realtime heartbeat timeout');
         return;
       }
       this.missedPongs += 1;
@@ -387,8 +407,9 @@ export class HubRealtimeSocketClient {
     }
   }
 
-  close(manual = false) {
+  close(manual = false, closeCode = 1000, closeReason = 'hub realtime closed') {
     this.manualClose = Boolean(manual);
+    this.clearConnectTimeout();
     if (manual) this.authBlocked = false;
     if (this.reconnectTimer) browserWindow?.clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
@@ -402,7 +423,7 @@ export class HubRealtimeSocketClient {
       socket.onerror = null;
       socket.onclose = null;
       try {
-        socket.close(1000, 'hub realtime closed');
+        socket.close(closeCode, closeReason);
       } catch {
         // Transport already closed.
       }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Popover } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
+import AddTaskRoundedIcon from '@mui/icons-material/AddTaskRounded';
 import CheckCircleOutlineRoundedIcon from '@mui/icons-material/CheckCircleOutlineRounded';
 import ContentCopyOutlinedIcon from '@mui/icons-material/ContentCopyOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
@@ -89,7 +90,7 @@ function MessageMenuAction({
         alignItems: 'center',
         gap: 1.25,
         width: '100%',
-        minHeight: compact ? 40 : 36,
+        minHeight: compact ? 44 : 36,
         px: 1.5,
         py: 0,
         border: 'none',
@@ -136,6 +137,7 @@ export default function ChatMessageContextMenu({
   onCopyMessage,
   onTogglePinMessageFromMenu,
   onForwardMessageFromMenu,
+  onCreateMessageTask,
   onSelectMessageFromMenu,
   onEditMessageFromMenu,
   onDeleteMessageFromMenu,
@@ -267,9 +269,13 @@ export default function ChatMessageContextMenu({
             mt: usesPointerAnchor ? 0 : 0.75,
             bgcolor: 'transparent',
             boxShadow: 'none',
-            overflow: 'visible',
+            overflowX: 'hidden',
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            scrollbarWidth: 'none',
             backgroundImage: 'none',
             maxWidth: 'none',
+            maxHeight: 'calc(100dvh - 32px)',
           },
         },
       }}
@@ -472,6 +478,17 @@ export default function ChatMessageContextMenu({
             activeBg={popupActiveBg}
             compact={isMobile}
           />
+          {onCreateMessageTask && message?.id && !message.is_deleted && !message.isOptimistic && ['direct', 'group', 'task'].includes(activeConversationKind) && ['text', 'file'].includes(message.kind) ? (
+            <MessageMenuAction
+              icon={AddTaskRoundedIcon}
+              label="Создать задачу"
+              onClick={() => { onCreateMessageTask(message); handleClose(); }}
+              textColor={popupTextColor}
+              hoverBg={popupHoverBg}
+              activeBg={popupActiveBg}
+              compact={isMobile}
+            />
+          ) : null}
           <MessageMenuAction
             icon={CheckCircleOutlineRoundedIcon}
             label="Выделить"

@@ -1,0 +1,1279 @@
+{
+  "series": [
+    {
+      "fixture": "z5l5iosc",
+      "build": "p20final",
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1431,
+          "editor": 1301,
+          "frame": 1378,
+          "typed": 1580,
+          "historyResponse": 1129,
+          "historyFrame": 1379,
+          "scripts": 74
+        },
+        {
+          "ms": 1447,
+          "editor": 1284,
+          "frame": 1336,
+          "typed": 1579,
+          "historyResponse": 1128,
+          "historyFrame": 1336,
+          "scripts": 74
+        }
+      ],
+      "reload": [
+        {
+          "ms": 538,
+          "editor": 426,
+          "frame": 491,
+          "typed": 637,
+          "scripts": 74,
+          "hits": 74
+        },
+        {
+          "ms": 538,
+          "editor": 426,
+          "frame": 493,
+          "typed": 653,
+          "scripts": 74,
+          "hits": 74
+        }
+      ],
+      "spa": [
+        164,
+        160
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          742,
+          1129
+        ],
+        [
+          "conversations",
+          743,
+          1183
+        ],
+        [
+          "health",
+          1388,
+          4025
+        ],
+        [
+          "bots",
+          4040,
+          4075
+        ]
+      ]
+    },
+    {
+      "fixture": "kaenl_67",
+      "build": "p23early",
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 936,
+          "editor": 885,
+          "frame": 899,
+          "typed": 1042,
+          "historyResponse": 1267,
+          "historyFrame": 1371,
+          "scripts": 75
+        },
+        {
+          "ms": 960,
+          "editor": 885,
+          "frame": 898,
+          "typed": 1041,
+          "historyResponse": 1312,
+          "historyFrame": 1394,
+          "scripts": 75
+        }
+      ],
+      "reload": [
+        {
+          "ms": 491,
+          "editor": 392,
+          "frame": 458,
+          "typed": 602,
+          "scripts": 75,
+          "hits": 75
+        },
+        {
+          "ms": 301,
+          "editor": 233,
+          "frame": 247,
+          "typed": 558,
+          "scripts": 75,
+          "hits": 75
+        }
+      ],
+      "spa": [
+        174,
+        168
+      ],
+      "secondary": [
+        [
+          "conversations",
+          255,
+          788
+        ],
+        [
+          "thread-bootstrap",
+          890,
+          1267
+        ],
+        [
+          "health",
+          911,
+          3324
+        ],
+        [
+          "bots",
+          3334,
+          3371
+        ]
+      ]
+    },
+    {
+      "fixture": "mxo1nb09",
+      "build": "p23early",
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 970,
+          "editor": 937,
+          "frame": 954,
+          "typed": 1041,
+          "historyResponse": 1304,
+          "historyFrame": 1408,
+          "scripts": 75
+        },
+        {
+          "ms": 976,
+          "editor": 939,
+          "frame": 957,
+          "typed": 1038,
+          "historyResponse": 1388,
+          "historyFrame": 1463,
+          "scripts": 75
+        }
+      ],
+      "reload": [
+        {
+          "ms": 472,
+          "editor": 233,
+          "frame": 248,
+          "typed": 566,
+          "scripts": 75,
+          "hits": 75
+        },
+        {
+          "ms": 505,
+          "editor": 257,
+          "frame": 282,
+          "typed": 591,
+          "scripts": 75,
+          "hits": 75
+        }
+      ],
+      "spa": [
+        193,
+        163
+      ],
+      "secondary": [
+        [
+          "conversations",
+          272,
+          869
+        ],
+        [
+          "thread-bootstrap",
+          890,
+          1304
+        ],
+        [
+          "health",
+          959,
+          3474
+        ],
+        [
+          "bots",
+          3486,
+          3524
+        ]
+      ]
+    },
+    {
+      "fixture": "5kjm2ltz",
+      "build": "p20final",
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1474,
+          "editor": 1430,
+          "frame": 1455,
+          "typed": 1590,
+          "historyResponse": 1118,
+          "historyFrame": 1455,
+          "scripts": 74
+        },
+        {
+          "ms": 1449,
+          "editor": 1401,
+          "frame": 1421,
+          "typed": 1543,
+          "historyResponse": 1116,
+          "historyFrame": 1421,
+          "scripts": 74
+        }
+      ],
+      "reload": [
+        {
+          "ms": 530,
+          "editor": 423,
+          "frame": 487,
+          "typed": 634,
+          "scripts": 74,
+          "hits": 74
+        },
+        {
+          "ms": 548,
+          "editor": 414,
+          "frame": 486,
+          "typed": 640,
+          "scripts": 74,
+          "hits": 74
+        }
+      ],
+      "spa": [
+        169,
+        163
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          756,
+          1118
+        ],
+        [
+          "conversations",
+          757,
+          1316
+        ],
+        [
+          "health",
+          1462,
+          3910
+        ],
+        [
+          "bots",
+          3921,
+          3957
+        ]
+      ]
+    },
+    {
+      "fixture": "rlm05w61",
+      "build": "p23early",
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1538,
+          "editor": 1030,
+          "frame": 1045,
+          "typed": 1680,
+          "historyResponse": 1411,
+          "historyFrame": 1521,
+          "scripts": 75
+        },
+        {
+          "ms": 1467,
+          "editor": 1029,
+          "frame": 1044,
+          "typed": 1623,
+          "historyResponse": 1509,
+          "historyFrame": 1589,
+          "scripts": 75
+        }
+      ],
+      "reload": [
+        {
+          "ms": 469,
+          "editor": 244,
+          "frame": 258,
+          "typed": 561,
+          "scripts": 75,
+          "hits": 75
+        },
+        {
+          "ms": 311,
+          "editor": 244,
+          "frame": 264,
+          "typed": 584,
+          "scripts": 75,
+          "hits": 75
+        }
+      ],
+      "spa": [
+        163,
+        161
+      ],
+      "secondary": [
+        [
+          "conversations",
+          336,
+          946
+        ],
+        [
+          "thread-bootstrap",
+          1035,
+          1411
+        ],
+        [
+          "health",
+          1055,
+          3611
+        ],
+        [
+          "bots",
+          3622,
+          3659
+        ]
+      ]
+    },
+    {
+      "fixture": "s63bbkes",
+      "build": "p20final",
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1516,
+          "editor": 1472,
+          "frame": 1496,
+          "typed": 1639,
+          "historyResponse": 1063,
+          "historyFrame": 1496,
+          "scripts": 74
+        },
+        {
+          "ms": 1482,
+          "editor": 1445,
+          "frame": 1464,
+          "typed": 1582,
+          "historyResponse": 1061,
+          "historyFrame": 1464,
+          "scripts": 74
+        }
+      ],
+      "reload": [
+        {
+          "ms": 458,
+          "editor": 399,
+          "frame": 420,
+          "typed": 545,
+          "scripts": 74,
+          "hits": 74
+        },
+        {
+          "ms": 514,
+          "editor": 388,
+          "frame": 454,
+          "typed": 599,
+          "scripts": 74,
+          "hits": 74
+        }
+      ],
+      "spa": [
+        164,
+        165
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          721,
+          1063
+        ],
+        [
+          "conversations",
+          721,
+          1357
+        ],
+        [
+          "health",
+          1504,
+          3711
+        ],
+        [
+          "bots",
+          3720,
+          3759
+        ]
+      ]
+    },
+    {
+      "fixture": "39wc2550",
+      "build": "p20final",
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1486,
+          "editor": 1423,
+          "frame": 1445,
+          "typed": 1603,
+          "historyResponse": 1182,
+          "historyFrame": 1445,
+          "scripts": 74
+        },
+        {
+          "ms": 1477,
+          "editor": 1402,
+          "frame": 1420,
+          "typed": 1598,
+          "historyResponse": 1164,
+          "historyFrame": 1420,
+          "scripts": 74
+        }
+      ],
+      "reload": [
+        {
+          "ms": 509,
+          "editor": 391,
+          "frame": 459,
+          "typed": 596,
+          "scripts": 74,
+          "hits": 74
+        },
+        {
+          "ms": 509,
+          "editor": 389,
+          "frame": 455,
+          "typed": 605,
+          "scripts": 74,
+          "hits": 74
+        }
+      ],
+      "spa": [
+        162,
+        157
+      ],
+      "secondary": [
+        [
+          "thread-bootstrap",
+          779,
+          1182
+        ],
+        [
+          "conversations",
+          779,
+          1308
+        ],
+        [
+          "health",
+          1451,
+          3728
+        ],
+        [
+          "bots",
+          3737,
+          3774
+        ]
+      ]
+    },
+    {
+      "fixture": "ck4i35i3",
+      "build": "p23early",
+      "kind": "series",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1457,
+          "editor": 1098,
+          "frame": 1114,
+          "typed": 1607,
+          "historyResponse": 1121,
+          "historyFrame": 1222,
+          "scripts": 75
+        },
+        {
+          "ms": 1456,
+          "editor": 1105,
+          "frame": 1123,
+          "typed": 1598,
+          "historyResponse": 1322,
+          "historyFrame": 1399,
+          "scripts": 75
+        }
+      ],
+      "reload": [
+        {
+          "ms": 415,
+          "editor": 272,
+          "frame": 289,
+          "typed": 583,
+          "scripts": 75,
+          "hits": 75
+        },
+        {
+          "ms": 424,
+          "editor": 272,
+          "frame": 288,
+          "typed": 582,
+          "scripts": 75,
+          "hits": 75
+        }
+      ],
+      "spa": [
+        154,
+        145
+      ],
+      "secondary": [
+        [
+          "conversations",
+          306,
+          1052
+        ],
+        [
+          "thread-bootstrap",
+          923,
+          1121
+        ],
+        [
+          "health",
+          1125,
+          3593
+        ],
+        [
+          "bots",
+          3602,
+          3642
+        ]
+      ]
+    },
+    {
+      "fixture": "z3vjj8v9",
+      "build": "p23early",
+      "kind": "hold_inbox",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1479,
+          "editor": 1424,
+          "frame": 1446,
+          "typed": 1597,
+          "historyResponse": 1010,
+          "historyFrame": 1446,
+          "scripts": 75
+        },
+        {
+          "ms": 1463,
+          "editor": 1393,
+          "frame": 1411,
+          "typed": 1542,
+          "historyResponse": 1025,
+          "historyFrame": 1411,
+          "scripts": 75
+        }
+      ],
+      "reload": [],
+      "secondary": [
+        [
+          "conversations",
+          324,
+          1307
+        ],
+        [
+          "thread-bootstrap",
+          800,
+          1010
+        ],
+        [
+          "health",
+          1453,
+          3830
+        ],
+        [
+          "bots",
+          3881,
+          3893
+        ]
+      ],
+      "inboxReads": [
+        1,
+        1
+      ]
+    },
+    {
+      "fixture": "v0zqdcm9",
+      "build": "p23early",
+      "kind": "mobile",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1445,
+          "editor": 1181,
+          "frame": 1222,
+          "typed": 1507,
+          "historyResponse": 1041,
+          "historyFrame": 1222,
+          "scripts": 75
+        },
+        {
+          "ms": 1430,
+          "editor": 1147,
+          "frame": 1194,
+          "typed": 1546,
+          "historyResponse": 1129,
+          "historyFrame": 1197,
+          "scripts": 75
+        }
+      ],
+      "reload": [],
+      "secondary": [
+        [
+          "conversations",
+          291,
+          1110
+        ],
+        [
+          "thread-bootstrap",
+          849,
+          1041
+        ],
+        [
+          "health",
+          1226,
+          3517
+        ],
+        [
+          "bots",
+          3526,
+          3565
+        ]
+      ]
+    },
+    {
+      "fixture": "_u5r0ymx",
+      "build": "p23early",
+      "kind": "late",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 945,
+          "editor": 886,
+          "frame": 902,
+          "typed": 1036,
+          "scripts": 75
+        },
+        {
+          "ms": 942,
+          "editor": 875,
+          "frame": 891,
+          "typed": 1049,
+          "scripts": 75
+        }
+      ],
+      "reload": [],
+      "sendToPeer": 424,
+      "secondary": [
+        [
+          "conversations",
+          304,
+          733
+        ],
+        [
+          "thread-bootstrap",
+          890,
+          1791
+        ],
+        [
+          "health",
+          907,
+          3423
+        ],
+        [
+          "thread-bootstrap",
+          2167,
+          2265
+        ],
+        [
+          "health",
+          2175,
+          3423
+        ],
+        [
+          "bots",
+          3436,
+          3471
+        ]
+      ]
+    },
+    {
+      "fixture": "h3u2y7kh",
+      "build": "p23early",
+      "kind": "switch",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 1199,
+          "editor": 1024,
+          "frame": 1107,
+          "typed": 1442,
+          "scripts": 75
+        },
+        {
+          "ms": 1190,
+          "editor": 1082,
+          "frame": 1101,
+          "typed": 1440,
+          "scripts": 75
+        }
+      ],
+      "reload": [
+        {
+          "ms": 301,
+          "editor": 264,
+          "frame": 279,
+          "typed": 474,
+          "scripts": 75,
+          "hits": 75
+        },
+        {
+          "ms": 333,
+          "editor": 255,
+          "frame": 272,
+          "typed": 433,
+          "scripts": 75,
+          "hits": 75
+        }
+      ],
+      "spa": [
+        109,
+        121
+      ],
+      "sendToPeer": 564,
+      "switch": [
+        94,
+        77,
+        79,
+        79,
+        78,
+        79,
+        81,
+        63
+      ],
+      "secondary": [
+        [
+          "conversations",
+          289,
+          822
+        ],
+        [
+          "thread-bootstrap",
+          1110,
+          1768
+        ],
+        [
+          "health",
+          1122,
+          4421
+        ],
+        [
+          "bots",
+          4433,
+          4469
+        ]
+      ]
+    },
+    {
+      "fixture": "ds56z06_",
+      "build": "p23early",
+      "kind": "poll",
+      "chromium": "153.0.8010.12",
+      "cold": [
+        {
+          "ms": 968,
+          "editor": 860,
+          "frame": 876,
+          "typed": 1050,
+          "scripts": 75
+        },
+        {
+          "ms": 967,
+          "editor": 884,
+          "frame": 901,
+          "typed": 1109,
+          "scripts": 75
+        }
+      ],
+      "reload": [],
+      "secondary": [
+        [
+          "conversations",
+          107,
+          212
+        ],
+        [
+          "thread-bootstrap",
+          395,
+          450
+        ],
+        [
+          "health",
+          403,
+          1104
+        ],
+        [
+          "bots",
+          1114,
+          1148
+        ]
+      ],
+      "poll": {
+        "calls": [
+          0,
+          0,
+          "close"
+        ],
+        "persisted": true
+      }
+    },
+    {
+      "fixture": "_hoknnie",
+      "build": "p23early",
+      "kind": "latePopulated",
+      "cold": [
+        {
+          "editor": 1198
+        },
+        {
+          "editor": 1196
+        }
+      ],
+      "reload": [],
+      "sendToPeer": 289
+    },
+    {
+      "fixture": "7wcgpa6b",
+      "build": "p20final",
+      "kind": "typeEarly",
+      "cold": [
+        {
+          "editor": 1546,
+          "firstKey": 1706,
+          "historyResponse": 1141,
+          "historyFrame": 1627
+        },
+        {
+          "editor": 1519,
+          "firstKey": 1633,
+          "historyResponse": 1158,
+          "historyFrame": 1565
+        }
+      ],
+      "reload": [
+        {
+          "editor": 401,
+          "firstKey": 600
+        },
+        {
+          "editor": 402,
+          "firstKey": 577
+        }
+      ]
+    },
+    {
+      "fixture": "w26ts4jz",
+      "build": "p23early",
+      "kind": "typeEarly",
+      "cold": [
+        {
+          "editor": 979,
+          "firstKey": 1041,
+          "historyResponse": 1383,
+          "historyFrame": 1477
+        },
+        {
+          "editor": 978,
+          "firstKey": 1040,
+          "historyResponse": 1455,
+          "historyFrame": 1519
+        }
+      ],
+      "reload": [
+        {
+          "editor": 273,
+          "firstKey": 502
+        },
+        {
+          "editor": 237,
+          "firstKey": 489
+        }
+      ]
+    },
+    {
+      "fixture": "_k2sti95",
+      "build": "p23early",
+      "kind": "typeEarly",
+      "cold": [
+        {
+          "editor": 1176,
+          "firstKey": 1251,
+          "historyResponse": 1683,
+          "historyFrame": 1787
+        },
+        {
+          "editor": 1172,
+          "firstKey": 1262,
+          "historyResponse": 1706,
+          "historyFrame": 1774
+        }
+      ],
+      "reload": [
+        {
+          "editor": 268,
+          "firstKey": 536
+        },
+        {
+          "editor": 268,
+          "firstKey": 621
+        }
+      ]
+    },
+    {
+      "fixture": "v_4br9n1",
+      "build": "p20final",
+      "kind": "typeEarly",
+      "cold": [
+        {
+          "editor": 1349,
+          "firstKey": 1512,
+          "historyResponse": 1095,
+          "historyFrame": 1436
+        },
+        {
+          "editor": 1320,
+          "firstKey": 1433,
+          "historyResponse": 1093,
+          "historyFrame": 1367
+        }
+      ],
+      "reload": [
+        {
+          "editor": 386,
+          "firstKey": 543
+        },
+        {
+          "editor": 387,
+          "firstKey": 576
+        }
+      ]
+    },
+    {
+      "fixture": "7g30xi5h",
+      "build": "p23early",
+      "kind": "diagnostic",
+      "deferHealth": false,
+      "secondary": [
+        [
+          "conversations",
+          269,
+          829
+        ],
+        [
+          "thread-bootstrap",
+          904,
+          1273
+        ],
+        [
+          "health",
+          921,
+          3487
+        ],
+        [
+          "bots",
+          3499,
+          3538
+        ]
+      ],
+      "cold": [
+        {
+          "editor": 900,
+          "historyResponse": 1273,
+          "historyFrame": 1374
+        },
+        {
+          "editor": 900,
+          "historyResponse": 1316,
+          "historyFrame": 1382
+        }
+      ]
+    },
+    {
+      "fixture": "y7smozvf",
+      "build": "p23early",
+      "kind": "diagnostic",
+      "deferHealth": true,
+      "secondary": [
+        [
+          "conversations",
+          328,
+          932
+        ],
+        [
+          "thread-bootstrap",
+          915,
+          1159
+        ],
+        [
+          "health",
+          1021,
+          4049
+        ],
+        [
+          "bots",
+          4059,
+          4097
+        ]
+      ],
+      "cold": [
+        {
+          "editor": 985,
+          "historyResponse": 1159,
+          "historyFrame": 1266
+        },
+        {
+          "editor": 979,
+          "historyResponse": 1203,
+          "historyFrame": 1281
+        }
+      ]
+    },
+    {
+      "fixture": "3z0wg8t1",
+      "build": "p23early",
+      "kind": "diagnostic",
+      "deferHealth": true,
+      "secondary": [
+        [
+          "conversations",
+          320,
+          1040
+        ],
+        [
+          "thread-bootstrap",
+          1025,
+          1331
+        ],
+        [
+          "health",
+          1114,
+          4165
+        ],
+        [
+          "bots",
+          4176,
+          4215
+        ]
+      ],
+      "cold": [
+        {
+          "editor": 1086,
+          "historyResponse": 1331,
+          "historyFrame": 1434
+        },
+        {
+          "editor": 1081,
+          "historyResponse": 1306,
+          "historyFrame": 1385
+        }
+      ]
+    },
+    {
+      "fixture": "3ru0prxh",
+      "build": "p23early",
+      "kind": "diagnostic",
+      "deferHealth": false,
+      "secondary": [
+        [
+          "conversations",
+          280,
+          765
+        ],
+        [
+          "thread-bootstrap",
+          941,
+          1338
+        ],
+        [
+          "health",
+          960,
+          3426
+        ],
+        [
+          "bots",
+          3436,
+          3474
+        ]
+      ],
+      "cold": [
+        {
+          "editor": 937,
+          "historyResponse": 1338,
+          "historyFrame": 1435
+        },
+        {
+          "editor": 937,
+          "historyResponse": 1370,
+          "historyFrame": 1432
+        }
+      ]
+    }
+  ],
+  "integration": {
+    "fixture": "m2ruiy4x",
+    "ok": true,
+    "composer": [
+      {
+        "ms": 972,
+        "scripts": 75,
+        "dialogs": 0
+      },
+      {
+        "ms": 968,
+        "scripts": 75,
+        "dialogs": 0
+      }
+    ]
+  },
+  "capacity": {
+    "peers": 1000,
+    "rate": 20,
+    "sql_ms": {
+      "WITH chat_push_outbox": 576.15,
+      "UPDATE chat_conversation_user_state": 479.11,
+      "SELECT chat_conversation_user_state chat_members chat_conversations": 208.95,
+      "SELECT chat_conversation_user_state": 91.66,
+      "SELECT": 88.1,
+      "SELECT chat_members chat_conversation_user_state": 84.62,
+      "SELECT chat_realtime_events": 60.13,
+      "SELECT chat_members": 57.71,
+      "SELECT chat_push_outbox": 47.18,
+      "INSERT": 45.78,
+      "INSERT chat_event_outbox": 28.94,
+      "INSERT chat_conversation_user_state": 21.56
+    },
+    "lock_waits": {
+      "samples": 331
+    },
+    "author_wait_ms": {
+      "p50": 1291.78,
+      "p95": 2978.94,
+      "p99": 3104.5
+    },
+    "wire_ack_ms": {
+      "p50": 140.93,
+      "p95": 372.58,
+      "p99": 402.84
+    },
+    "ok": true,
+    "correct": true,
+    "schedule_ok": true,
+    "phase": "timed",
+    "offered": 20,
+    "text_clients": 1000,
+    "final_badges_and_sidebars": 1000,
+    "settled_without_resend": true,
+    "retry_no_extra": true,
+    "regressing_badges": 0,
+    "jobs": {
+      "delivered": 24
+    },
+    "sql_calls": 1892,
+    "sql_exec_ms": 1175.2,
+    "wal_bytes": 37031832,
+    "schedule_lag_ms": 14.34,
+    "percentiles": {
+      "ack": {
+        "p50": 1599.49,
+        "p95": 3147.85,
+        "p99": 3224.03
+      },
+      "text": {
+        "p50": 2083.95,
+        "p95": 3883.64,
+        "p99": 4022.34
+      },
+      "badge": {
+        "p50": 4803.81,
+        "p95": 5151.15,
+        "p99": 5194.57
+      }
+    },
+    "push": 24072,
+    "writer": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 14703.1,
+      "rss_bytes": 223178752,
+      "event_loop_lag_ms_p95": 63.0,
+      "event_loop_lag_ms_max": 156.0,
+      "queue_wait_ms_p95": 17.7,
+      "publish_queue_wait_ms_critical_p95": 64.1,
+      "relay_db_dispatch_lag_ms_p95": 11.0,
+      "socket_send_ms_p95": 7.7,
+      "outbound_queue_p95": 1.0,
+      "_broadcast_local": {
+        "n": 1949,
+        "total_ms": 10.47,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.11
+      },
+      "handle_distributed_event": {
+        "n": 1729,
+        "total_ms": 47.8,
+        "p50": 0.02,
+        "p95": 0.05,
+        "p99": 0.06
+      }
+    },
+    "reader": {
+      "slow_consumer_disconnects": 0,
+      "queue_full_count": 0,
+      "cpu_ms": 40796.9,
+      "rss_bytes": 323215360,
+      "event_loop_lag_ms_p95": 94.0,
+      "event_loop_lag_ms_max": 172.0,
+      "queue_wait_ms_p95": 100.1,
+      "publish_queue_wait_ms_critical_p95": 0.0,
+      "relay_db_dispatch_lag_ms_p95": 291.0,
+      "socket_send_ms_p95": 0.1,
+      "outbound_queue_p95": 0.0,
+      "_broadcast_local": {
+        "n": 1943,
+        "total_ms": 298.98,
+        "p50": 0.0,
+        "p95": 0.01,
+        "p99": 5.24
+      },
+      "handle_distributed_event": {
+        "n": 195,
+        "total_ms": 371.11,
+        "p50": 0.04,
+        "p95": 6.85,
+        "p99": 8.64
+      }
+    }
+  }
+}
