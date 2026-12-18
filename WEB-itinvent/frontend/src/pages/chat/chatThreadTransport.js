@@ -39,6 +39,8 @@ export const shouldPollActiveThreadIncrementally = ({
 export const shouldSkipActiveThreadRevalidate = ({
   activeConversationId,
   conversationId,
+  lastMessageId = '',
+  lastMessageSeq = 0,
   reason = '',
   messages = [],
   latestSocketMessage = null,
@@ -65,10 +67,19 @@ export const shouldSkipActiveThreadRevalidate = ({
   if (!Number.isFinite(socketAt) || socketAt <= 0) return false;
   if ((Number(now || Date.now()) - socketAt) > Number(dedupeMs || 0)) return false;
 
-  return (Array.isArray(messages) ? messages : []).some((message) => (
-    !message?.isOptimistic
-    && String(message?.id || '').trim() === socketMessageId
-  ));
+  // A recently rendered event only covers its own revision, not a newer sidebar tip.
+  const tipId = String(lastMessageId || '').trim();
+  if (tipId && tipId !== socketMessageId) return false;
+  const items = Array.isArray(messages) ? messages : [];
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item?.isOptimistic) continue;
+    const id = String(item?.id || '').trim();
+    if (id === socketMessageId) {
+      return !(lastMessageSeq > 0) || Number(item?.conversation_seq || 0) >= lastMessageSeq;
+    }
+  }
+  return false;
 };
 
 export const buildCursorInvalidThreadReloadOptions = (reason = 'thread') => ({

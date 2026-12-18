@@ -106,6 +106,7 @@ export default function useChatPageRealtimeEffects({
 
   useChatSocketControllerEvents({
     activeConversation,
+    activeAiStatus,
     activeConversationIdRef,
     aiRunStartedAtByConversationRef,
     applyMessageReadDelta,

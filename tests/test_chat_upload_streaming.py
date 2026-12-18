@@ -97,6 +97,9 @@ def test_upload_session_chunk_is_idempotent_for_duplicate_chunk(
         ],
     }
     service._load_upload_session_manifest.return_value = manifest
+    part = tmp_path / "sess-1" / "file-1.part"
+    part.parent.mkdir()
+    part.write_bytes(payload)
 
     result = orchestrator.upload_session_chunk(
         current_user_id=1,

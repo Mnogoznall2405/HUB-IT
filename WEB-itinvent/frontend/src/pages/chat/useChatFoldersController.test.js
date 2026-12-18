@@ -20,6 +20,38 @@ describe('useChatFoldersController', () => {
     vi.clearAllMocks();
   });
 
+  it('does not restore deleted folders when a previous refresh finishes last', async () => {
+    let finish;
+    chatFoldersAPI.listFolders
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce({ items: [], folder_unread_counts: { groups: 2 } });
+    const setCustomFolders = vi.fn();
+    const setFolderUnreadCounts = vi.fn();
+    const { result } = renderHook(() => useChatFoldersController({
+      notifyApiError: vi.fn(), setCustomFolders, setFolderUnreadCounts,
+      setConversationIdsByFolder: vi.fn(), setFoldersLoading: vi.fn(),
+    }));
+    const stale = result.current.loadChatFolders();
+    await result.current.loadChatFolders({ silent: true });
+    finish({ items: [{ id: 'gone' }], folder_unread_counts: { groups: 9 } });
+    await stale;
+    expect(setCustomFolders).toHaveBeenLastCalledWith([]);
+    expect(setFolderUnreadCounts).toHaveBeenLastCalledWith({ groups: 2 });
+  });
+
+  it('keeps custom totals when only part of the sidebar has loaded', async () => {
+    chatFoldersAPI.listFolders.mockResolvedValueOnce({
+      items: [{ id: 'work', unread_count: 15 }], folder_unread_counts: { groups: 16 },
+    });
+    const setFolderUnreadCounts = vi.fn();
+    const { result } = renderHook(() => useChatFoldersController({
+      notifyApiError: vi.fn(), setCustomFolders: vi.fn(), setFolderUnreadCounts,
+      setConversationIdsByFolder: vi.fn(), setFoldersLoading: vi.fn(),
+    }));
+    await result.current.loadChatFolders({ silent: true });
+    expect(setFolderUnreadCounts).toHaveBeenCalledWith({ groups: 16, work: 15 });
+  });
+
   it('loadChatFolders applies payload to state setters', async () => {
     chatFoldersAPI.listFolders.mockResolvedValue({
       items: [{ id: 'f1', name: 'Work' }],

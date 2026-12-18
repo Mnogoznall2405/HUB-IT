@@ -3,6 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { buildAiSidebarRows, buildAiStatusDisplayModel, mergeAiStatusPayload } from './chatAiModel';
 
 describe('AI run event ordering', () => {
+  it('preserves the current retry when creation times differ by less than a millisecond', () => {
+    const state = { c: { run_id: 'second', status: 'running', run_created_at: '2026-05-01T10:00:10.123900Z' } };
+    const late = { run_id: 'first', status: 'cancelled', run_created_at: '2026-05-01T10:00:10.123400Z' };
+    expect(mergeAiStatusPayload(state, late, 'c').c.run_id).toBe('second');
+  });
+
   it('does not describe a saved result as still generating in the thread header', () => {
     const model = buildAiStatusDisplayModel({ status: 'running', stage: 'generating_answer',
       status_text: 'Формирую ответ.', result_message_id: 'saved-answer' });

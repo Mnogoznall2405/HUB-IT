@@ -1,6 +1,6 @@
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import { useChatSidebarSizing } from './ChatSidebarSizingContext';
-import { memo, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { Checkbox, CircularProgress, Menu, MenuItem, Skeleton, Tooltip } from '@mui/material';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import DoneAllRoundedIcon from '@mui/icons-material/DoneAllRounded';
@@ -298,6 +298,28 @@ function ConversationRowMeta({
   );
 }
 
+function useRowPrefetch(conversationId, prefetch) {
+  const timer = useRef(null);
+  const cancel = () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+  };
+  useEffect(() => () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+  }, [conversationId, prefetch]);
+  const start = () => {
+    cancel();
+    if (conversationId) prefetch?.(conversationId);
+  };
+  const enter = (event) => {
+    if (event.pointerType === 'touch' || !conversationId || !prefetch) return;
+    cancel();
+    // Only postpone speculative work. SWR may share a started request with the open thread.
+    timer.current = window.setTimeout(start, 80);
+  };
+  return { start, enter, cancel };
+}
+
 const ConversationRow = memo(function ConversationRow({
   item,
   theme,
@@ -315,6 +337,7 @@ const ConversationRow = memo(function ConversationRow({
   const density = getDensity(ui);
   const { collapsed, compact } = useChatSidebarSizing();
   const longPressTimerRef = useRef(null);
+  const prefetch = useRowPrefetch(item.id, onPrefetchConversation);
   const unreadCount = Number(item?.unread_count || 0);
   const unread = unreadCount > 0;
   const highlightUnread = unread && !active;
@@ -390,13 +413,13 @@ const ConversationRow = memo(function ConversationRow({
         type="button"
         onClick={() => onOpenConversation(item.id)}
         onContextMenu={handleOpenFolderMenu}
-        onPointerEnter={(event) => {
-          if (event.pointerType !== 'touch') onPrefetchConversation?.(item.id);
-        }}
-        onFocus={() => onPrefetchConversation?.(item.id)}
-        onPointerDown={() => onPrefetchConversation?.(item.id)}
+        onPointerEnter={prefetch.enter}
+        onPointerLeave={prefetch.cancel}
+        onPointerCancel={prefetch.cancel}
+        onFocus={prefetch.start}
+        onPointerDown={prefetch.start}
         onTouchStart={(event) => {
-          onPrefetchConversation?.(item.id);
+          prefetch.start();
           clearLongPress();
           const touch = event.touches?.[0];
           const menuPoint = {
@@ -746,6 +769,7 @@ const AiConversationRow = memo(function AiConversationRow({
   const density = getDensity(ui);
   const { collapsed, compact } = useChatSidebarSizing();
   const conversationId = String(bot?.conversation_id || '').trim();
+  const prefetch = useRowPrefetch(conversationId, onPrefetchConversation);
   // AI8: conversation rows track "opening" by conversation id; the bot id is
   // only a fallback for rows without a conversation. Blank keys never match.
   const openingKey = String(openingAiBotId || '').trim();
@@ -771,17 +795,11 @@ const AiConversationRow = memo(function AiConversationRow({
           }
           void onOpenAiBot?.(bot);
         }}
-        onPointerDown={() => {
-          if (conversationId) onPrefetchConversation?.(conversationId);
-        }}
-        onPointerEnter={(event) => {
-          if (conversationId && event.pointerType !== 'touch') {
-            onPrefetchConversation?.(conversationId);
-          }
-        }}
-        onFocus={() => {
-          if (conversationId) onPrefetchConversation?.(conversationId);
-        }}
+        onPointerDown={prefetch.start}
+        onPointerEnter={prefetch.enter}
+        onPointerLeave={prefetch.cancel}
+        onPointerCancel={prefetch.cancel}
+        onFocus={prefetch.start}
         onContextMenu={(event) => {
           if (!conversationId) return;
           event.preventDefault();
@@ -793,9 +811,7 @@ const AiConversationRow = memo(function AiConversationRow({
             title: bot?.title || 'AI',
           }, event);
         }}
-        onTouchStart={() => {
-          if (conversationId) onPrefetchConversation?.(conversationId);
-        }}
+        onTouchStart={prefetch.start}
         disabled={opening}
         aria-current={active ? 'page' : undefined}
         aria-label={collapsed ? `${bot?.title || 'ИИ'}${unreadCount ? `, непрочитанных: ${unreadCount}` : ''}${draftPreview ? ', есть черновик' : ''}` : undefined}

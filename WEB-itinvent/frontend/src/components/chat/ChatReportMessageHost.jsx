@@ -15,7 +15,6 @@ import {
 } from '@mui/material';
 
 import chatConversationDetailsAPI from '../../api/chatConversationDetails';
-import { clearMessageReportRequest, useMessageReportRequest } from './chatReportRequest';
 
 const REASONS = [
   ['spam', 'Спам или реклама'],
@@ -25,8 +24,7 @@ const REASONS = [
 ];
 
 // "Пожаловаться" from the message menu: in a group the report goes to its owner and moderators.
-export default function ChatReportMessageHost({ conversation }) {
-  const request = useMessageReportRequest();
+export default function ChatReportDialog({ conversation, request, onClose }) {
   const [reason, setReason] = useState('spam');
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
@@ -61,7 +59,7 @@ export default function ChatReportMessageHost({ conversation }) {
   };
 
   return (
-    <Dialog open onClose={clearMessageReportRequest} fullWidth maxWidth="xs" data-testid="chat-report-dialog">
+    <Dialog open onClose={onClose} fullWidth maxWidth="xs" data-testid="chat-report-dialog">
       <DialogTitle>Пожаловаться на сообщение</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={1.5}>
@@ -97,7 +95,7 @@ export default function ChatReportMessageHost({ conversation }) {
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={clearMessageReportRequest}>{sent || !isGroup ? 'Закрыть' : 'Отмена'}</Button>
+        <Button onClick={onClose}>{sent || !isGroup ? 'Закрыть' : 'Отмена'}</Button>
         {isGroup && !sent ? (
           <Button variant="contained" onClick={handleSend} disabled={busy} data-testid="chat-report-submit">
             Отправить

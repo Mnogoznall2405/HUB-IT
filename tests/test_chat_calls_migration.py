@@ -127,7 +127,8 @@ def test_downgrade_drops_only_the_call_tables(tmp_path):
 def test_database_without_chat_tables_is_left_alone(tmp_path):
     engine, cfg = _sqlite(tmp_path, with_conversations=False, scope="app")
     command.stamp(cfg, PARENT)
-    command.upgrade(cfg, "head")
+    # Stamping the empty fixture does not create the app tables required by later revisions.
+    command.upgrade(cfg, REVISION)
     assert not any(sa.inspect(engine).has_table(table) for table in TABLES)
 
 

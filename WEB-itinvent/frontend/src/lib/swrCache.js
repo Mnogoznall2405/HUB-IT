@@ -180,3 +180,8 @@ export const getOrFetchSWR = async (
   const data = await runDedupedFetch(cacheKey, fetcher, { force });
   return { data, fromCache: false, isFresh: true };
 };
+
+export const patchSWRCache = (keyParts, patch) => {
+  const entry = cacheStore.get(toCacheKey(keyParts));
+  if (entry) entry.data = { ...entry.data, ...patch };
+};

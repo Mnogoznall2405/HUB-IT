@@ -5,10 +5,15 @@ import { useAuth } from '../../contexts/AuthContext';
 import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
 import { emitAgentDebugLog } from '../../lib/debugClientLog';
 import {
+  CHAT_SOCKET_CONVERSATION_REMOVED_EVENT,
+  CHAT_SOCKET_MESSAGE_CREATED_EVENT,
+  CHAT_SOCKET_MESSAGE_DELETED_EVENT,
+  CHAT_SOCKET_MESSAGE_UPDATED_EVENT,
   CHAT_SOCKET_SESSION_EXPIRED_EVENT,
   chatSocket,
 } from '../../lib/chatSocket';
 import { startChatDesktopClientStateReporting } from '../../lib/chatDesktopClientState';
+import { invalidateSWRCacheByPrefix } from '../../lib/swrCache';
 import { DESKTOP_LIFECYCLE_RECOVERY_EVENT } from '../../lib/desktopLifecycle';
 
 export const AUTH_TOKEN_REFRESHED_EVENT = 'auth-token-refreshed';
@@ -21,9 +26,23 @@ const isDefinitiveSessionRejection = (error) => {
 export default function ChatSocketBootstrap() {
   const { user, hasPermission } = useAuth();
   const hasChatPermission = CHAT_FEATURE_ENABLED && Boolean(user) && hasPermission('chat.read');
+  const userId = user?.id;
   const recoveryInFlightRef = useRef(null);
   const lastRecoveryAtRef = useRef(0);
   const pendingForceResumeRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasChatPermission || !CHAT_WS_ENABLED || !userId) return undefined;
+    // The inbox outlives the chat page. Detach prefetches that started before the event as well.
+    const invalidate = (event) => {
+      const envelope = event.detail;
+      const id = String(envelope?.conversation_id || envelope?.payload?.conversation_id || '').trim();
+      if (id) invalidateSWRCacheByPrefix('chat', 'thread', String(userId), id);
+    };
+    const events = [CHAT_SOCKET_MESSAGE_CREATED_EVENT, CHAT_SOCKET_MESSAGE_UPDATED_EVENT, CHAT_SOCKET_MESSAGE_DELETED_EVENT, CHAT_SOCKET_CONVERSATION_REMOVED_EVENT];
+    events.forEach((name) => window.addEventListener(name, invalidate));
+    return () => events.forEach((name) => window.removeEventListener(name, invalidate));
+  }, [hasChatPermission, userId]);
 
   useEffect(() => {
     if (!hasChatPermission || !CHAT_WS_ENABLED) return undefined;

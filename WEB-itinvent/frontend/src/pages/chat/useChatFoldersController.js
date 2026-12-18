@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 
 import chatFoldersAPI from '../../api/chatFolders';
 import {
@@ -17,6 +17,8 @@ export default function useChatFoldersController({
   setFoldersLoading,
   setConversationFilter,
 }) {
+  const requestSeq = useRef(0);
+  const visibleRequest = useRef(0);
   const applyFoldersPayload = useCallback((payload) => {
     const items = Array.isArray(payload?.items) ? payload.items : [];
     const idsByFolder = buildConversationIdsByFolder(items, payload?.conversation_ids_by_folder || {});
@@ -24,8 +26,11 @@ export default function useChatFoldersController({
     setConversationIdsByFolder(idsByFolder);
     const serverCounts = payload?.folder_unread_counts;
     if (serverCounts && typeof serverCounts === 'object') {
+      const customCounts = items
+        .filter((item) => item?.id && Number.isFinite(item.unread_count))
+        .map((item) => [item.id, item.unread_count]);
       setFolderUnreadCounts(Object.fromEntries(
-        Object.entries(serverCounts)
+        [...Object.entries(serverCounts), ...customCounts]
           .map(([key, value]) => [key, Math.max(0, Math.trunc(Number(value) || 0))]),
       ));
     }
@@ -34,15 +39,20 @@ export default function useChatFoldersController({
 
   const loadChatFolders = useCallback(async ({ silent = false } = {}) => {
     if (!CHAT_FEATURE_ENABLED) return [];
-    if (!silent) setFoldersLoading(true);
+    const seq = ++requestSeq.current;
+    if (!silent) {
+      visibleRequest.current = seq;
+      setFoldersLoading(true);
+    }
     try {
       const payload = await chatFoldersAPI.listFolders();
+      if (seq !== requestSeq.current) return [];
       return applyFoldersPayload(payload);
     } catch (error) {
-      if (!silent) notifyApiError(error, 'Не удалось загрузить папки чатов.');
+      if (!silent && seq === requestSeq.current) notifyApiError(error, 'Не удалось загрузить папки чатов.');
       return [];
     } finally {
-      if (!silent) setFoldersLoading(false);
+      if (seq === visibleRequest.current) setFoldersLoading(false);
     }
   }, [applyFoldersPayload, notifyApiError, setFoldersLoading]);
 

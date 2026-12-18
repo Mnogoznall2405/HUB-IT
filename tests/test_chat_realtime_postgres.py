@@ -1023,6 +1023,38 @@ def test_socket_deduplicates_same_durable_event_from_room_and_inbox(monkeypatch)
     assert metrics["durable_duplicates_by_type"] == {"chat.message.created": 1}
 
 
+def test_room_replay_after_second_tab_connects_preserves_per_socket_order(monkeypatch):
+    monkeypatch.setenv("CHAT_REALTIME_TRANSPORT", "local")
+    manager = realtime_module.ChatRealtimeManager()
+    old, new = [
+        realtime_module.ChatRealtimeConnection(id=name, user_id=7, websocket=object())
+        for name in ("old", "new")
+    ]
+
+    async def broadcast(connections, mid, body):
+        await manager._broadcast_local(
+            target_connections=connections,
+            envelope=manager.build_envelope(
+                event_type="chat.message.created", conversation_id="room", payload={"id": mid, "body": body},
+            ),
+            durable=True,
+            volatile_key=None,
+        )
+
+    async def scenario():
+        await broadcast([old], "m1", "first")
+        await broadcast([old, new], "m1", "first")
+        await broadcast([old, new], "m2", "second")
+        await broadcast([old, new], "m1", "first")
+
+    asyncio.run(scenario())
+    for connection, duplicates in ((old, 2), (new, 1)):
+        assert connection.outbound_queue.qsize() == 2
+        events = [json.loads(connection.outbound_queue.get_nowait()[0]) for _ in range(2)]
+        assert [event["payload"]["id"] for event in events] == ["m1", "m2"]
+        assert connection.durable_duplicates_suppressed == duplicates
+
+
 def test_chat_ping_replies_every_pong_without_request_id(monkeypatch):
     """Pong is a control frame: identical pings must not be deduplicated."""
     monkeypatch.setenv("CHAT_REALTIME_TRANSPORT", "local")
@@ -1470,6 +1502,31 @@ def test_postgres_presence_is_used_for_connect_touch_disconnect_and_snapshot(mon
     assert record_calls[0] == (7, connection_id)
     assert clear_calls == [(7, connection_id)]
     assert 99 in manager.get_presence_snapshot({99})
+
+
+def test_reconnected_listener_waits_only_after_draining_the_existing_backlog(monkeypatch):
+    manager = _Manager()
+    bus = _bus(manager)
+    bus._batch_size = 2
+    bus._stop_event = asyncio.Event()
+    waits = []
+    rows = [(i, "node-b", json.dumps({"conversation_id": "room", "seq": i})) for i in range(1, 24)]
+
+    async def reconnect():
+        bus._listener_conn = type("Listener", (), {"closed": False, "close": lambda self: None})()
+        await bus._drain_relay()
+
+    async def idle():
+        waits.append(bus.relay_cursor)
+        bus._stop_event.set()
+
+    monkeypatch.setattr(bus, "_connect_listener", reconnect)
+    monkeypatch.setattr(bus, "_wait_for_notification", idle)
+    monkeypatch.setattr(bus, "_refresh_presence_if_due", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(bus, "_fetch_relay_rows_sync", lambda conn, cursor: rows[cursor:cursor + bus._batch_size])
+    asyncio.run(asyncio.wait_for(bus._run_listener(), timeout=2))
+    assert waits == [23]
+    assert [event["seq"] for event in manager.events] == list(range(1, 24))
 
 
 def test_listener_reconnects_after_failure(monkeypatch):

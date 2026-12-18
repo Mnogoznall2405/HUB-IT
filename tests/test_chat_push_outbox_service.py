@@ -58,6 +58,9 @@ def chat_outbox_env(temp_dir, monkeypatch):
     monkeypatch.setattr(hub_service_module.user_service, "get_by_id", lambda user_id: users_by_id.get(int(user_id)))
     monkeypatch.setattr(chat_service_module.user_service, "list_users", lambda: list(users))
     monkeypatch.setattr(chat_service_module.user_service, "get_by_id", lambda user_id: users_by_id.get(int(user_id)))
+    # The fixture directory reuses IDs already cached during application startup.
+    monkeypatch.setattr(chat_service_module.user_service, "_identity_cache_by_id", {})
+    monkeypatch.setattr(chat_service_module.user_service, "_identity_cache_by_username", {})
     monkeypatch.setattr(
         chat_service_module.user_service,
         "get_users_map_by_ids",
@@ -118,6 +121,66 @@ def _get_outbox_job(message_id: str):
     if job.updated_at is not None and job.updated_at.tzinfo is None:
         job.updated_at = job.updated_at.replace(tzinfo=timezone.utc)
     return job
+
+
+def test_reclaimed_push_waiting_for_a_worker_slot_must_not_dispatch(chat_outbox_env, monkeypatch):
+    worker = chat_outbox_env["worker"]
+    service = chat_outbox_env["service"]
+    message = service.send_message(
+        current_user_id=1, conversation_id=chat_outbox_env["conversation"]["id"],
+        body="delayed", defer_push_notifications=True,
+    )
+    _flush_deferred_chat_notifications(service, message)
+    calls = []
+
+    def deliver(**kwargs):
+        calls.append(kwargs["message_id"])
+        return SimpleNamespace(sent=1, failed=0, disabled=0)
+
+    monkeypatch.setattr(chat_push_service_module.chat_push_service, "send_chat_message_notification", deliver)
+    monkeypatch.setattr(chat_push_outbox_service_module.notification_preferences_service, "is_enabled", lambda **kw: True)
+    old, = worker.claim_jobs()
+    with chat_db_module.chat_session() as session:
+        session.get(chat_models_module.ChatPushOutbox, old.id).updated_at = (
+            datetime.now(timezone.utc) - timedelta(seconds=worker.processing_timeout_sec + 1)
+        )
+    assert worker.recover_stale_jobs() == 1
+    current, = worker.claim_jobs()
+    assert current.id == old.id and current.attempt_count == old.attempt_count + 1
+    assert worker.process_job(old) == "superseded"
+    assert calls == []
+    assert worker.process_job(current) == "sent"
+    assert calls == [message["id"]]
+    assert _get_outbox_job(message["id"]).status == "sent"
+
+
+@pytest.mark.parametrize("change", ["deleted", "left", "policy_error"])
+def test_queued_push_rechecks_access_before_delivery(chat_outbox_env, monkeypatch, change):
+    worker = chat_outbox_env["worker"]
+    room = chat_outbox_env["conversation"]["id"]
+    created = chat_outbox_env["service"].send_message(
+        current_user_id=1, conversation_id=room, body="queued", defer_push_notifications=True,
+    )
+    _flush_deferred_chat_notifications(chat_outbox_env["service"], created)
+    with chat_db_module.chat_session() as session:
+        if change == "deleted":
+            session.get(chat_models_module.ChatMessage, created["id"]).is_deleted = True
+        if change == "left":
+            member = session.scalar(select(chat_models_module.ChatMember).filter_by(conversation_id=room, user_id=2))
+            member.left_at = datetime.now(timezone.utc)
+    if change == "policy_error":
+        def unavailable(**kwargs):
+            raise RuntimeError("preferences temporarily unavailable")
+
+        monkeypatch.setattr(chat_push_outbox_service_module.notification_preferences_service, "is_enabled", unavailable)
+    monkeypatch.setattr(type(chat_push_service_module.chat_push_service), "enabled", property(lambda self: True))
+    monkeypatch.setattr(chat_push_service_module.chat_push_service, "send_chat_message_notification",
+                        lambda **kwargs: pytest.fail("push attempted after eligibility changed"))
+    result = asyncio.run(worker.poll_once())
+    job = _get_outbox_job(created["id"])
+    assert job.status == ("queued" if change == "policy_error" else "suppressed")
+    assert result["requeued"] == int(job.status == "queued")
+    assert result["suppressed"] == int(job.status == "suppressed")
 
 
 def test_chat_push_outbox_worker_marks_job_sent_after_success(chat_outbox_env, monkeypatch):
@@ -305,11 +368,13 @@ def test_chat_push_outbox_worker_marks_desktop_active_skip_as_suppressed(chat_ou
     )
     _flush_deferred_chat_notifications(service, created)
 
-    asyncio.run(worker.poll_once())
+    result = asyncio.run(worker.poll_once())
     job = _get_outbox_job(created["id"])
 
     assert job.status == "suppressed"
     assert job.last_error == "suppressed: desktop_active"
+    assert result["suppressed"] == 1
+    assert result["requeued"] == 0
 
 
 def test_chat_push_outbox_worker_retries_transient_failures_and_then_marks_terminal_failed(chat_outbox_env, monkeypatch):
@@ -339,6 +404,7 @@ def test_chat_push_outbox_worker_retries_transient_failures_and_then_marks_termi
 
     assert first_result["claimed"] == 1
     assert first_result["requeued"] == 1
+    assert first_result["suppressed"] == 0
     assert first_job.status == "queued"
     assert int(first_job.attempt_count or 0) == 1
     assert first_job.next_attempt_at > datetime.now(timezone.utc)

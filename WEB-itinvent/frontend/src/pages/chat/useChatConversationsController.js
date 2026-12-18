@@ -4,7 +4,7 @@ import { chatAPI } from '../../api/client';
 import { sortSidebarConversations } from '../../components/chat/chatHelpers';
 import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
 import { mergeInboxPreviewsIntoConversations } from '../../lib/chatSocket';
-import { getOrFetchSWR, peekSWRCache } from '../../lib/swrCache';
+import { getOrFetchSWR, patchSWRCache, peekSWRCache } from '../../lib/swrCache';
 import { buildChatConversationsCacheKeyParts } from './chatCacheKeys';
 import {
   buildConversationsInFlightKey,
@@ -14,6 +14,9 @@ import { isChatReadConcurrencyFullError } from './chatThreadTransport';
 import { emitAgentDebugLog } from '../../lib/debugClientLog';
 
 const SIDEBAR_LOAD_MORE_THRESHOLD_PX = 240;
+
+const hasPagination = (page) => page?.has_more === false
+  || (page?.has_more === true && Boolean(String(page.next_cursor || '').trim()));
 
 export default function useChatConversationsController({
   userCacheId,
@@ -33,7 +36,7 @@ export default function useChatConversationsController({
 }) {
   const conversationsHasMoreRef = useRef(false);
   const conversationsNextCursorRef = useRef('');
-  const conversationsLoadingMoreRef = useRef(false);
+  const conversationsLoadingMoreRef = useRef(null);
   const conversationsAbortRef = useRef(null);
   const conversationsInFlightRef = useRef(null);
   if (!conversationsInFlightRef.current) {
@@ -45,19 +48,23 @@ export default function useChatConversationsController({
     append = false,
     markAsFresh = true,
   } = {}) => {
+    if (!append) {
+      conversationsLoadingMoreRef.current?.abort();
+      conversationsLoadingMoreRef.current = null;
+    }
     conversationsHasMoreRef.current = Boolean(payload?.has_more);
     conversationsNextCursorRef.current = String(payload?.next_cursor || '').trim();
     const incomingItems = sortSidebarConversations(Array.isArray(payload?.items) ? payload.items : []);
     const mergedIncoming = mergeInboxPreviewsIntoConversations(incomingItems);
-    const items = append
-      ? sortSidebarConversations(mergeInboxPreviewsIntoConversations([
-        ...(Array.isArray(conversationsRef.current) ? conversationsRef.current : []),
-        ...mergedIncoming.filter((item) => !(
-          Array.isArray(conversationsRef.current)
-          && conversationsRef.current.some((existing) => String(existing?.id || '') === String(item?.id || ''))
-        )),
-      ]))
-      : sortSidebarConversations(mergedIncoming);
+    let items = mergedIncoming;
+    if (append) {
+      const current = conversationsRef.current || [];
+      const ids = new Set(current.map(item => item.id));
+      items = mergeInboxPreviewsIntoConversations([
+        ...current, ...mergedIncoming.filter(item => !ids.has(item.id)),
+      ]);
+    }
+    items = sortSidebarConversations(items);
     // #region agent log
     emitAgentDebugLog({
       runId: 'chat-preview',
@@ -123,7 +130,7 @@ export default function useChatConversationsController({
           ? peekSWRCache(cacheKeyParts, { staleTimeMs })
           : null;
 
-        if (cachedEntry?.data) {
+        if (cachedEntry?.data && hasPagination(cachedEntry.data)) {
           if (requestSeq !== conversationsRequestSeqRef.current) return [];
           const cachedItems = applyConversationsPayload(cachedEntry.data, {
             preserveSidebarScrollTop: sidebarScrollTop,
@@ -144,7 +151,7 @@ export default function useChatConversationsController({
           () => chatAPI.getConversations({ q: '', limit: 50, signal: abortController?.signal }),
           {
             staleTimeMs,
-            force: effectiveForce,
+            force: effectiveForce || Boolean(cachedEntry?.data),
             revalidateStale: false,
           },
         );
@@ -153,7 +160,7 @@ export default function useChatConversationsController({
           preserveSidebarScrollTop: sidebarScrollTop,
           markAsFresh: Boolean(!result.fromCache || result.isFresh),
         });
-        if (result.fromCache && (revalidateOnCacheHit || !result.isFresh) && !effectiveForce) {
+        if (result.fromCache && (revalidateOnCacheHit || !result.isFresh || !hasPagination(result.data)) && !effectiveForce) {
           conversationsInFlightRef.current.markDirty(inFlightKey);
         }
         return items;
@@ -198,21 +205,36 @@ export default function useChatConversationsController({
     if (conversationsLoadingMoreRef.current) return conversationsRef.current || [];
     const nextCursor = String(conversationsNextCursorRef.current || '').trim();
     if (!conversationsHasMoreRef.current || !nextCursor) return conversationsRef.current || [];
-    conversationsLoadingMoreRef.current = true;
+    // A refreshed head can issue the same cursor. Only its own page request
+    // may advance that cursor, even when a previous response arrives late.
+    const request = new AbortController();
+    conversationsLoadingMoreRef.current = request;
     const sidebarScrollTop = sidebarScrollRef.current?.scrollTop ?? null;
     try {
-      const payload = await chatAPI.getConversations({ q: '', limit: 50, cursor: nextCursor });
-      return applyConversationsPayload(payload, {
+      const payload = await chatAPI.getConversations({ q: '', limit: 50, cursor: nextCursor, signal: request.signal });
+      if (conversationsLoadingMoreRef.current !== request) return conversationsRef.current || [];
+      const items = applyConversationsPayload(payload, {
         preserveSidebarScrollTop: sidebarScrollTop,
         append: true,
+        markAsFresh: false,
       });
+      patchSWRCache(conversationsCacheKeyParts || buildChatConversationsCacheKeyParts(userCacheId), {
+        items, has_more: payload.has_more, next_cursor: payload.next_cursor,
+      });
+      return items;
     } catch (error) {
+      if (conversationsLoadingMoreRef.current !== request) return conversationsRef.current || [];
       notifyApiError(error, 'Не удалось загрузить ещё чаты.');
       return conversationsRef.current || [];
     } finally {
-      conversationsLoadingMoreRef.current = false;
+      if (conversationsLoadingMoreRef.current === request) conversationsLoadingMoreRef.current = null;
     }
-  }, [applyConversationsPayload, conversationsRef, notifyApiError, sidebarScrollRef]);
+  }, [applyConversationsPayload, conversationsCacheKeyParts, conversationsRef, notifyApiError, sidebarScrollRef, userCacheId]);
+
+  useEffect(() => () => {
+    conversationsLoadingMoreRef.current?.abort();
+    conversationsLoadingMoreRef.current = null;
+  }, [userCacheId]);
 
   const handleSidebarScroll = useCallback((event) => {
     const node = event?.currentTarget;

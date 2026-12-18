@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import shutil
 import sys
 from contextlib import contextmanager
@@ -13,6 +14,7 @@ WEB_ROOT = PROJECT_ROOT / "WEB-itinvent"
 if str(WEB_ROOT) not in sys.path:
     sys.path.insert(0, str(WEB_ROOT))
 
+from backend.chat.media_storage import ChatMediaUnavailable
 from backend.chat.upload_session_completion import UploadSessionCompletionMaterializer
 
 
@@ -242,3 +244,114 @@ def test_completion_materializer_removes_partial_final_file_when_decode_fails():
 
         assert not final_path.exists()
         assert part_path.exists()
+
+
+def _add_chunk_integrity(manifest: dict, payload: bytes, chunk_size: int) -> None:
+    chunks = [payload[index:index + chunk_size] for index in range(0, len(payload), chunk_size)]
+    file_payload = manifest["files"][0]
+    file_payload["chunk_count"] = len(chunks)
+    file_payload["received_chunks"] = list(range(len(chunks)))
+    file_payload["chunk_sha256"] = [hashlib.sha256(chunk).hexdigest() for chunk in chunks]
+    manifest["chunk_size_bytes"] = chunk_size
+
+
+def test_completion_checksum_mismatch_cleans_staging_and_retry_succeeds():
+    with _workspace_tempdir() as root:
+        payload = b"abcdef"
+        part_path = root / "sessions" / "session-1" / "file-1.part"
+        part_path.parent.mkdir(parents=True)
+        part_path.write_bytes(b"abcXef")
+        manifest = _manifest(payload_size=len(payload), original_size=len(payload))
+        _add_chunk_integrity(manifest, payload, 3)
+        final_path = root / "attachments" / "conversation-1" / "attachment-1_photo.png"
+
+        with pytest.raises(ValueError, match="chunk checksum mismatch"):
+            with _materializer(root).materialize(manifest):
+                pass
+
+        assert not final_path.exists()
+        assert part_path.read_bytes() == b"abcXef"
+        assert not list((root / "attachments" / "conversation-1").glob(".u*.part"))
+
+        part_path.write_bytes(payload)
+        with _materializer(root).materialize(manifest) as prepared:
+            assert prepared[0]["path"].read_bytes() == payload
+        assert not part_path.exists()
+
+
+def test_completion_checksum_verifies_gzip_across_split_reads():
+    with _workspace_tempdir() as root:
+        payload = b"gzip payload across chunks" * 8
+        compressed = gzip.compress(payload)
+        part_path = root / "sessions" / "session-1" / "file-1.part"
+        part_path.parent.mkdir(parents=True)
+        part_path.write_bytes(compressed)
+        manifest = _manifest(
+            payload_size=len(compressed),
+            original_size=len(payload),
+            transfer_encoding="gzip",
+        )
+        _add_chunk_integrity(manifest, compressed, 7)
+
+        def split_decode(*, source_stream, target_path: Path, transfer_encoding: str, expected_original_size: int | None, total_size: int):
+            reader = gzip.GzipFile(fileobj=source_stream, mode="rb") if transfer_encoding == "gzip" else source_stream
+            decoded = bytearray()
+            while True:
+                piece = reader.read(2)
+                if not piece:
+                    break
+                decoded.extend(piece)
+            if transfer_encoding == "gzip":
+                reader.close()
+            if expected_original_size is not None and len(decoded) != expected_original_size:
+                raise ValueError("decoded size mismatch")
+            target_path.write_bytes(bytes(decoded))
+            return len(decoded), bytes(decoded[:32]), total_size + len(decoded)
+
+        with _materializer(root, decode_payload=split_decode).materialize(manifest) as prepared:
+            assert prepared[0]["path"].read_bytes() == payload
+
+
+def test_completion_smb_capacity_error_happens_before_materializing(monkeypatch):
+    monkeypatch.setenv("CHAT_MEDIA_STORAGE", "smb")
+    calls = []
+
+    def failing_capacity(root, required_bytes):
+        calls.append((root, required_bytes))
+        raise ChatMediaUnavailable()
+
+    monkeypatch.setattr("backend.chat.upload_session_completion.ensure_media_space", failing_capacity)
+    with _workspace_tempdir() as root:
+        payload = b"capacity payload"
+        part_path = root / "sessions" / "session-1" / "file-1.part"
+        part_path.parent.mkdir(parents=True)
+        part_path.write_bytes(payload)
+        manifest = _manifest(payload_size=len(payload), original_size=len(payload))
+        final_path = root / "attachments" / "conversation-1" / "attachment-1_photo.png"
+
+        with pytest.raises(ChatMediaUnavailable):
+            with _materializer(root).materialize(manifest):
+                pass
+
+        assert calls == [(root / "attachments", len(payload))]
+        assert not (root / "attachments" / "conversation-1").exists()
+        assert part_path.read_bytes() == payload
+        assert not final_path.exists()
+        assert not list((root / "attachments" / "conversation-1").glob(".u*.part"))
+
+def test_upload_session_completion_rejects_non_list_checksum_manifest():
+    with _workspace_tempdir() as root:
+        payload = b"hello"
+        part_path = root / "sessions" / "session-1" / "file-1.part"
+        part_path.parent.mkdir(parents=True)
+        part_path.write_bytes(payload)
+        manifest = _manifest(payload_size=len(payload), original_size=len(payload))
+        manifest["files"][0]["chunk_sha256"] = "not-a-list"
+
+        with pytest.raises(ValueError, match="Invalid upload session checksums"):
+            with _materializer(root).materialize(manifest):
+                pass
+
+        target = root / "attachments" / "conversation-1" / "attachment-1_photo.png"
+        assert not target.exists()
+        assert list((root / "attachments").glob("**/*.u*.part")) == []

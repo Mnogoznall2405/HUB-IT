@@ -55,11 +55,14 @@ function NavigateRegistrar({ navigateRef }) {
   return null;
 }
 
+// Calls are temporarily paused in web/desktop.
+const CHAT_CALLS_VISIBLE = false;
+
 export default function ChatCallsProvider({ children, bare = false, onContextValue = null }) {
   const { user, hasPermission } = useAuth();
   const inRouter = useInRouterContext();
   const selfUserId = user?.id != null ? String(user.id) : '';
-  const featureAvailable = CHAT_FEATURE_ENABLED
+  const featureAvailable = CHAT_CALLS_VISIBLE && CHAT_FEATURE_ENABLED
     && CHAT_WS_ENABLED
     && Boolean(selfUserId)
     && hasPermission('chat.read');
@@ -392,7 +395,9 @@ export default function ChatCallsProvider({ children, bare = false, onContextVal
         if (info.kind === 'gone') {
           // Apply the ended call from the body (if any) so every view of it closes.
           if (info.call?.status === 'ended') dispatch({ type: 'updated', call: info.call, selfUserId });
-          dispatch({ type: 'callSeen', conversationId, call: null });
+          if (!info.call && stateRef.current.knownCalls[conversationId]?.id === joinCallId) {
+            dispatch({ type: 'callSeen', conversationId, call: null, expected: stateRef.current.knownCalls[conversationId] });
+          }
           if (joinCallId) dispatch({ type: 'incomingDismiss', callId: joinCallId });
         }
         dispatch({
@@ -409,10 +414,9 @@ export default function ChatCallsProvider({ children, bare = false, onContextVal
       status: call?.status,
       media,
     });
-    if (call?.status === 'ended') {
+    if (call?.status === 'ended' || stateRef.current.endedIds.includes(call?.id)) {
       dispatch({ type: 'sessionEnd' });
-      dispatch({ type: 'updated', call, selfUserId });
-      dispatch({ type: 'callSeen', conversationId, call: null });
+      if (call.status === 'ended') dispatch({ type: 'updated', call, selfUserId });
       if (joinCallId) dispatch({ type: 'incomingDismiss', callId: joinCallId });
       dispatch({ type: 'notice', notice: { severity: 'info', text: 'Звонок уже завершён.' } });
       return false;
@@ -533,9 +537,10 @@ export default function ChatCallsProvider({ children, bare = false, onContextVal
   const refreshActiveCall = useCallback((conversationId) => {
     const id = String(conversationId || '').trim();
     if (!callsEnabled || !id) return;
+    const expected = stateRef.current.knownCalls[id] || null;
     chatCallsAPI.getActiveCall(id)
       .then((data) => {
-        dispatch({ type: 'callSeen', conversationId: id, call: normalizeCall(data?.call) });
+        dispatch({ type: 'callSeen', conversationId: id, call: normalizeCall(data?.call), expected });
       })
       .catch(() => {});
   }, [callsEnabled]);

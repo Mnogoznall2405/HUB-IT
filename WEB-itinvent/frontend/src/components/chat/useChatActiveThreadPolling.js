@@ -86,11 +86,11 @@ export default function useChatActiveThreadPolling({
         void Promise.resolve(loadConversations({ silent: true, force: true })).catch(() => {});
       }
       if (activeConversationIdRef.current && !messagesLoadingRef.current) {
-        void loadMessagesRef.current?.(activeConversationIdRef.current, {
-          silent: true,
+        void Promise.resolve(loadMessagesRef.current?.(activeConversationIdRef.current, {
+          ...buildActiveThreadPollLoadOptions(messagesRef.current),
           reason: 'window:foreground',
-          force: true,
-        });
+          recovery: 'passive',
+        })).catch(() => {});
       }
     };
 
@@ -109,12 +109,14 @@ export default function useChatActiveThreadPolling({
     };
   }, [
     activeConversationIdRef,
+    buildActiveThreadPollLoadOptions,
     conversationBootstrapComplete,
     lastConversationsLoadAtRef,
     lastForegroundRefreshAtRef,
     loadConversations,
     loadMessagesRef,
     messagesLoadingRef,
+    messagesRef,
     sidebarSearchActive,
     socketStatus,
   ]);
@@ -200,7 +202,7 @@ export default function useChatActiveThreadPolling({
       });
       const request = loadMessagesRef.current?.(
         currentConversationId,
-        buildActiveThreadPollLoadOptions(messagesRef.current),
+        { ...buildActiveThreadPollLoadOptions(messagesRef.current), recovery: 'passive' },
       );
       Promise.resolve(request)
         .then(() => {

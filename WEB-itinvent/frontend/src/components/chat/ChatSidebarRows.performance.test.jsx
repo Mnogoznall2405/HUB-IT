@@ -29,7 +29,7 @@ vi.mock('./ChatCommon', () => ({
 import { ConversationRow } from './ChatSidebarRows';
 
 describe('ConversationRow render isolation', () => {
-  it('prefetches a desktop thread before click on pointer hover', () => {
+  it('prefetches on deliberate hover, skips flyovers and prioritizes focus and pointer down', () => {
     const theme = createTheme();
     const onPrefetchConversation = vi.fn();
 
@@ -52,9 +52,27 @@ describe('ConversationRow render isolation', () => {
       </ThemeProvider>,
     );
 
-    fireEvent.pointerEnter(screen.getByText('Dialog'));
-
-    expect(onPrefetchConversation).toHaveBeenCalledWith('conv-1');
+    const button = screen.getByText('Dialog');
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerEnter(button);
+      fireEvent.pointerLeave(button);
+      vi.advanceTimersByTime(250);
+      expect(onPrefetchConversation).not.toHaveBeenCalled();
+      fireEvent.pointerEnter(button);
+      vi.advanceTimersByTime(250);
+      expect(onPrefetchConversation).toHaveBeenCalledWith('conv-1');
+      fireEvent.pointerLeave(button);
+      fireEvent.pointerEnter(button);
+      fireEvent.pointerDown(button);
+      expect(onPrefetchConversation).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(250);
+      expect(onPrefetchConversation).toHaveBeenCalledTimes(2);
+      fireEvent.focus(button);
+      expect(onPrefetchConversation).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not rerender an unchanged row when its parent rerenders', () => {

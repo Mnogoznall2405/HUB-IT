@@ -98,6 +98,62 @@ const buildProps = (overrides = {}) => ({
 });
 
 describe('ChatSidebar', () => {
+  it('updates a promoted chat without rerendering a shifted neighbour in the virtual window', () => {
+    let previewReads = 0;
+    const conversations = Array.from({ length: 150 }, (_, i) => ({
+      ...baseConversation, id: `room-${i}`, title: `Комната ${i}`,
+    }));
+    conversations[1] = {
+      ...conversations[1],
+      title: 'Сосед',
+      get last_message_preview() {
+        previewReads += 1;
+        return 'Без изменений';
+      },
+    };
+    const props = buildProps({ conversations });
+    const { rerender } = renderWithTheme(props);
+    const list = props.sidebarScrollRef.current;
+    const neighbour = within(list).getByTitle('Сосед');
+    act(() => neighbour.focus());
+    const reads = previewReads;
+    expect(reads).toBeGreaterThan(0);
+
+    const promoted = { ...conversations.at(-1), last_message_preview: 'Новое сообщение' };
+    rerender(
+      <ThemeProvider theme={theme}>
+        <ChatSidebar {...props} conversations={[promoted, ...conversations.slice(0, -1)]} />
+      </ThemeProvider>,
+    );
+    expect(within(list).getByTitle('Комната 149')).toHaveTextContent('Новое сообщение');
+    expect(neighbour.closest('[role="listitem"]')).toHaveAttribute('aria-posinset', '3');
+    expect(neighbour).toHaveFocus();
+    expect(previewReads).toBe(reads);
+  });
+
+  it('keeps the focused chat operable when pagination crosses the window threshold and messages reorder it', () => {
+    const conversations = Array.from({ length: 250 }, (_, i) => ({
+      ...baseConversation, id: `room-${i}`, title: `Комната ${i}`,
+    }));
+    const props = buildProps({ conversations: conversations.slice(0, 50), disableMotion: true });
+    const { rerender } = renderWithTheme(props);
+    const list = props.sidebarScrollRef.current;
+    expect(within(list).getAllByRole('button')).toHaveLength(50);
+    const button = within(list).getByTitle('Комната 32');
+    act(() => button.focus());
+    rerender(<ThemeProvider theme={theme}><ChatSidebar {...props} conversations={conversations} /></ThemeProvider>);
+    expect(button).toHaveFocus();
+    expect(within(list).queryByTitle('Комната 150')).not.toBeInTheDocument();
+    rerender(
+      <ThemeProvider theme={theme}>
+        <ChatSidebar {...props} conversations={[...conversations].reverse()} />
+      </ThemeProvider>,
+    );
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(props.onOpenConversation).toHaveBeenCalledWith('room-32');
+  });
+
   it('restores the controlled AI workspace after the sidebar remounts', () => {
     renderWithTheme(buildProps({
       activeConversationId: '',

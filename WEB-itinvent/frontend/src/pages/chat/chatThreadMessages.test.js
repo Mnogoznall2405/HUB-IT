@@ -332,6 +332,7 @@ describe('chatThreadMessages', () => {
         baseMessage({
           id: 'msg-9',
           client_message_id: 'client-1',
+          is_own: true,
           body: 'sent text',
           created_at: '2026-06-27T10:01:05',
         }),
@@ -388,8 +389,8 @@ describe('chatThreadMessages', () => {
       });
       const current = [
         baseMessage({ id: 'msg-1', created_at: '2026-06-27T10:00:00' }),
-        baseMessage({ id: 'msg-2', client_message_id: 'client-failed', created_at: '2026-06-27T10:04:00' }),
-        baseMessage({ id: 'msg-3', client_message_id: 'client-sending', created_at: '2026-06-27T10:05:00' }),
+        baseMessage({ id: 'msg-2', is_own: true, client_message_id: 'client-failed', created_at: '2026-06-27T10:04:00' }),
+        baseMessage({ id: 'msg-3', is_own: true, client_message_id: 'client-sending', created_at: '2026-06-27T10:05:00' }),
         local('failed'),
         local('sending'),
       ];
@@ -408,7 +409,7 @@ describe('chatThreadMessages', () => {
   describe('hasPersistedThreadMessageEquivalent', () => {
     it('matches persisted messages by id or client_message_id', () => {
       const messages = [
-        baseMessage({ id: 'msg-1', client_message_id: 'client-1' }),
+        baseMessage({ id: 'msg-1', is_own: true, client_message_id: 'client-1' }),
       ];
       expect(hasPersistedThreadMessageEquivalent(
         messages,
@@ -416,6 +417,8 @@ describe('chatThreadMessages', () => {
       )).toBe(true);
       expect(hasPersistedThreadMessageEquivalent(messages, {
         id: 'msg-new',
+        conversation_id: 'conv-1',
+        is_own: true,
         client_message_id: 'client-1',
       })).toBe(true);
       expect(hasPersistedThreadMessageEquivalent(messages, baseMessage({ id: 'msg-2' }))).toBe(false);

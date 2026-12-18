@@ -7,7 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.engine import Engine
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WEB_ROOT = PROJECT_ROOT / "WEB-itinvent"
@@ -348,6 +349,14 @@ def test_unread_summaries_and_batched_conversation_summaries_use_new_counters(ch
     assert summaries[1]["unread_count"] == 0
     assert summaries[2]["unread_count"] == 1
     assert summaries[1]["last_message_preview"]
+    assert summaries[1]["viewer_member_role"] == "owner"
+    assert summaries[2]["viewer_member_role"] == "member"
+    assert summaries[1]["last_message_is_own"] is True
+    assert summaries[2]["last_message_is_own"] is False
+    assert summaries[1]["last_message_preview"] != summaries[2]["last_message_preview"]
+    assert summaries[1]["member_preview"] == summaries[2]["member_preview"]
+    assert summaries[1]["member_count"] == summaries[2]["member_count"] == 3
+    assert summaries[1]["online_member_count"] == summaries[2]["online_member_count"]
 
     read_delta_before = service.get_message_read_delta(
         conversation_id=conversation["id"],
@@ -543,6 +552,30 @@ def test_after_cursor_missing_does_not_fall_back_to_old_history(chat_env):
     assert payload["has_newer"] is False
     assert payload["viewer_last_read_message_id"] == created["id"]
     assert payload["viewer_last_read_at"]
+
+
+def test_empty_group_tail_keeps_read_cursor_without_listing_members(chat_env):
+    service = chat_env["service"]
+    cid = chat_env["group"]["id"]
+    created = service.send_message(current_user_id=1, conversation_id=cid, body="Last message")
+    _enqueue_and_apply_delivery_state(service, created)
+    member_queries = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if "chat_members" in statement.lower():
+            member_queries.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", capture)
+    try:
+        page = service.get_messages(current_user_id=1, conversation_id=cid, after_message_id=created["id"], limit=50)
+    finally:
+        event.remove(Engine, "before_cursor_execute", capture)
+    assert page["items"] == [] and page["has_older"] and not page["has_newer"]
+    assert page["cursor_invalid"] is False
+    assert page["viewer_last_read_message_id"] == created["id"] and page["viewer_last_read_at"]
+    assert len(member_queries) == 1  # Only the caller's membership check.
+    with pytest.raises(PermissionError):
+        service.get_messages(current_user_id=999, conversation_id=cid, after_message_id=created["id"], limit=50)
 
 
 def test_before_cursor_missing_does_not_fall_back_to_old_history(chat_env):

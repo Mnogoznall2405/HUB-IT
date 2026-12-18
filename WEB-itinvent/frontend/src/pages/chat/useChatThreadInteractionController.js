@@ -55,7 +55,7 @@ export default function useChatThreadInteractionController({
   // is the Telegram strategy — one request instead of walking pages, and the
   // response itself carries the fresh cursor/has_newer, so no identical
   // re-requests are possible.
-  const loadLatestThreadWindow = useCallback(async (reason = 'latestWindow') => {
+  const loadLatestThreadWindow = useCallback(async (reason = 'latestWindow', requireSuccess = false) => {
     if (!messagesHasNewerRef.current) return false;
     const conversationId = String(activeConversationIdRef.current || '').trim();
     if (!conversationId) return false;
@@ -63,6 +63,7 @@ export default function useChatThreadInteractionController({
       silent: true,
       force: true,
       reason: `${reason}:bootstrap`,
+      requireSuccess,
     });
     return true;
   }, [activeConversationIdRef, loadMessages, messagesHasNewerRef]);
@@ -70,7 +71,7 @@ export default function useChatThreadInteractionController({
   // R20/R26: an own send while a partial window is loaded (has_newer) must
   // first load the latest window — then the viewport is scrolled to the very
   // bottom like jumpToLatest, so the outgoing bubble is visible.
-  const ensureLatestThreadWindow = useCallback(async () => {
+  const ensureLatestThreadWindow = useCallback(async ({ requireSuccess = false } = {}) => {
     if (!messagesHasNewerRef.current) return;
     const conversationId = String(activeConversationIdRef.current || '').trim();
     if (!conversationId) return;
@@ -80,7 +81,7 @@ export default function useChatThreadInteractionController({
     showJumpToLatestRef.current = false;
     setShowJumpToLatest(false);
     queueAutoScroll('bottom', 'ensureLatestThreadWindow');
-    await loadLatestThreadWindow('outgoingSend');
+    await loadLatestThreadWindow('outgoingSend', requireSuccess);
     if (activeConversationIdRef.current !== conversationId) return;
     scrollThreadBottomIntoView({ source: 'ensureLatestThreadWindow:bottom', behavior: 'instant' });
   }, [

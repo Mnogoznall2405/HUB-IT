@@ -32,17 +32,13 @@ export default function useChatThreadPrefetch({
     try {
       const result = await getOrFetchSWR(
         cacheKeyParts,
-        () => (typeof chatAPI.getThreadBootstrap === 'function'
-          ? chatAPI.getThreadBootstrap(
-              id,
-              { limit: CHAT_THREAD_BOOTSTRAP_LIMIT, lightweight: 1 },
-              { signal: controller?.signal },
-            )
-          : chatAPI.getMessages(
-              id,
-              { limit: CHAT_THREAD_BOOTSTRAP_LIMIT },
-              { signal: controller?.signal },
-            )),
+        async () => {
+          if (typeof chatAPI.getThreadBootstrap !== 'function') {
+            return chatAPI.getMessages(id, { limit: CHAT_THREAD_BOOTSTRAP_LIMIT }, { signal: controller?.signal });
+          }
+          const data = await chatAPI.getThreadBootstrap(id, { limit: CHAT_THREAD_BOOTSTRAP_LIMIT, lightweight: 1 }, { signal: controller?.signal });
+          return data ? { ...data, needsThreadHydration: true } : data;
+        },
         {
           staleTimeMs,
           force,

@@ -1,6 +1,8 @@
 // Pure model of chat calls: state machine of the single per-tab call session,
 // idempotent handling of WS events and RU texts for errors. No React, no I/O.
 
+import { chatRevision } from '../../../lib/chat/chatRevision';
+
 export const CALL_DIAL_TIMEOUT_MS = 45_000;
 export const CALL_INCOMING_LOCAL_TIMEOUT_MS = 50_000;
 
@@ -12,6 +14,7 @@ export const INITIAL_CALLS_STATE = Object.freeze({
   session: null,
   knownCalls: {},
   handledIds: [],
+  endedIds: [],
   notice: null,
 });
 
@@ -51,6 +54,7 @@ export function normalizeCall(raw) {
     status: String(raw.status || '').trim(),
     initiator_user_id: raw.initiator_user_id == null ? '' : String(raw.initiator_user_id),
     started_at: raw.started_at || null,
+    updated_at: raw.updated_at || null,
     answered_at: raw.answered_at || null,
     ended_at: raw.ended_at || null,
     end_reason: raw.end_reason || null,
@@ -76,6 +80,16 @@ export const getSelfParticipantState = (call, selfUserId) => {
 const rememberHandled = (handledIds, callId) => {
   if (!callId || handledIds.includes(callId)) return handledIds;
   return [...handledIds, callId].slice(-MAX_HANDLED_CALL_IDS);
+};
+
+// Dismissing an invitation silences it, but does not end a group call.
+const staleCall = (state, call) => {
+  if (state.endedIds.includes(call.id)) return true;
+  const known = state.knownCalls[call.conversation_id];
+  if (!known) return false;
+  if (known.id !== call.id) return chatRevision(call.started_at) < chatRevision(known.started_at);
+  return (known.status === 'active' && call.status === 'ringing')
+    || chatRevision(call.updated_at) < chatRevision(known.updated_at);
 };
 
 export const callMediaLabel = (media) => (media === 'video' ? 'видеозвонок' : 'аудиозвонок');
@@ -104,7 +118,7 @@ export function callsReducer(state, action) {
       const call = action.call;
       if (!call?.id) return state;
       const selfUserId = String(action.selfUserId ?? '').trim();
-      if (state.handledIds.includes(call.id)) return state;
+      if (state.handledIds.includes(call.id) || staleCall(state, call)) return state;
       if (call.status !== 'ringing') return state;
       if (selfUserId && call.initiator_user_id === selfUserId) return state;
       const selfState = getSelfParticipantState(call, selfUserId);
@@ -130,7 +144,8 @@ export function callsReducer(state, action) {
       if (!call?.id) return state;
       const selfUserId = String(action.selfUserId ?? '').trim();
       const ended = call.status === 'ended';
-      let { handledIds, incoming, session, notice } = state;
+      if (!ended && staleCall(state, call)) return state;
+      let { handledIds, endedIds, incoming, session, notice } = state;
       const knownCalls = { ...state.knownCalls };
       if (call.conversation_id) {
         if (ended) {
@@ -139,10 +154,11 @@ export function callsReducer(state, action) {
           knownCalls[call.conversation_id] = call;
         }
       }
-      if (ended) handledIds = rememberHandled(handledIds, call.id);
+      if (ended) endedIds = rememberHandled(endedIds, call.id);
+      const selfState = getSelfParticipantState(call, selfUserId);
+      if (selfState && selfState !== 'invited') handledIds = rememberHandled(handledIds, call.id);
 
       if (incoming?.call.id === call.id) {
-        const selfState = getSelfParticipantState(call, selfUserId);
         if (ended) {
           incoming = null;
           if (call.end_reason === 'missed' || call.end_reason === 'cancelled') {
@@ -170,7 +186,7 @@ export function callsReducer(state, action) {
           session = { ...session, call };
         }
       }
-      return { ...state, knownCalls, handledIds, incoming, session, notice };
+      return { ...state, knownCalls, handledIds, endedIds, incoming, session, notice };
     }
 
     case 'incomingDismiss': {
@@ -200,15 +216,18 @@ export function callsReducer(state, action) {
     case 'sessionAttached': {
       if (!state.session || !action.call?.id) return state;
       const conversationId = action.call.conversation_id;
+      const known = state.knownCalls[conversationId];
+      const call = staleCall(state, action.call) ? known : action.call;
+      if (call?.id !== action.call.id) return { ...state, session: null };
       return {
         ...state,
         incoming: state.incoming?.call.id === action.call.id ? null : state.incoming,
         knownCalls: conversationId
-          ? { ...state.knownCalls, [conversationId]: action.call }
+          ? { ...state.knownCalls, [conversationId]: call }
           : state.knownCalls,
         session: {
           ...state.session,
-          call: action.call,
+          call,
           conversationId: conversationId || state.session.conversationId,
           phase: 'connecting',
           // Local start of dialing: the 45 s caller timeout counts from here.
@@ -238,10 +257,14 @@ export function callsReducer(state, action) {
 
     case 'sessionEnd': {
       const callId = state.session?.call?.id;
+      const knownCalls = { ...state.knownCalls };
+      const conversationId = state.session?.conversationId;
+      if (action.ended && knownCalls[conversationId]?.id === callId) delete knownCalls[conversationId];
       return {
         ...state,
+        knownCalls,
         session: null,
-        handledIds: action.ended ? rememberHandled(state.handledIds, callId) : state.handledIds,
+        endedIds: action.ended ? rememberHandled(state.endedIds, callId) : state.endedIds,
         notice: action.notice ? makeNotice(action.notice) : state.notice,
       };
     }
@@ -251,13 +274,15 @@ export function callsReducer(state, action) {
       if (!conversationId) return state;
       const call = action.call;
       const current = state.knownCalls[conversationId];
-      if (!call || call.status === 'ended' || state.handledIds.includes(call.id)) {
+      if (action.expected !== undefined && (current || null) !== action.expected) return state;
+      if (call && staleCall(state, call)) return state;
+      if (!call || call.status === 'ended') {
+        if (call && current?.id !== call.id) return state;
         if (!current) return state;
         const knownCalls = { ...state.knownCalls };
         delete knownCalls[conversationId];
         return { ...state, knownCalls };
       }
-      if (current?.id === call.id && current.status === call.status) return state;
       return { ...state, knownCalls: { ...state.knownCalls, [conversationId]: call } };
     }
 

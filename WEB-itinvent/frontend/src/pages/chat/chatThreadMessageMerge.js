@@ -1,6 +1,7 @@
 import {
   areThreadMessagesEquivalent,
-  normalizeThreadMessageClientId,
+  normalizeThreadMessageId,
+  ownThreadClientId,
   sortThreadMessages,
 } from './chatThreadMessages';
 
@@ -11,11 +12,12 @@ function isLocalOptimisticThreadMessage(message) {
 }
 
 // Client ids of rows the server has confirmed (persisted copies).
-export function collectPersistedThreadClientIds(messages) {
+export function collectPersistedThreadClientIds(messages, conversationId = '') {
   const ids = new Set();
   (Array.isArray(messages) ? messages : []).forEach((item) => {
     if (!item || isLocalOptimisticThreadMessage(item)) return;
-    const clientId = normalizeThreadMessageClientId(item);
+    if (conversationId && item.conversation_id !== conversationId) return;
+    const clientId = ownThreadClientId(item);
     if (clientId) ids.add(clientId);
   });
   return ids;
@@ -47,6 +49,30 @@ export function removeThreadMessageFromList(messages, messageId) {
   return current.filter((item) => String(item?.id || '').trim() !== normalizedMessageId);
 }
 
+// A contiguous order is not required: missing pages are handled by the controller.
+// Only skip reconciliation for strictly increasing persisted rows with distinct ids.
+function canAppendThreadPage(base, page) {
+  const ids = new Set();
+  let lastSeq = 0;
+  for (const message of page) {
+    const id = normalizeThreadMessageId(message);
+    const seq = Number(message.conversation_seq);
+    if (!id || ids.has(id) || !Number.isFinite(seq) || seq <= lastSeq || isLocalOptimisticThreadMessage(message)) {
+      return false;
+    }
+    ids.add(id);
+    lastSeq = seq;
+  }
+  lastSeq = 0;
+  for (const item of base) {
+    const seq = Number(item?.conversation_seq);
+    if (!Number.isFinite(seq) || seq <= lastSeq || isLocalOptimisticThreadMessage(item)
+      || ids.has(normalizeThreadMessageId(item))) return false;
+    lastSeq = seq;
+  }
+  return lastSeq < Number(page[0].conversation_seq);
+}
+
 export function upsertThreadMessagesInList(
   current,
   incomingMessages,
@@ -66,6 +92,11 @@ export function upsertThreadMessagesInList(
 
   const replacementMap = replaceByMessageId instanceof Map ? replaceByMessageId : new Map();
   const base = Array.isArray(current) ? current : [];
+  if (sourceMessages.length > 1 && !replacementMap.size && canAppendThreadPage(base, sourceMessages)) {
+    return base.concat(sourceMessages.map(message => withStableMessageRenderKey(
+      liveAppear ? { ...message, animateAppear: true } : message,
+    )));
+  }
   let next = [...base];
   let changed = false;
 
@@ -74,14 +105,15 @@ export function upsertThreadMessagesInList(
     const normalizedReplaceId = String(replacementMap.get(messageId) || '').trim();
     if (!messageId) return;
 
-    const incomingClientId = normalizeThreadMessageClientId(message);
+    const incomingClientId = ownThreadClientId(message);
     const incomingIsLocalOptimistic = isLocalOptimisticThreadMessage(message);
     // A local optimistic status update (sending → failed, retry) must never
     // resurrect a bubble the server copy already replaced: the persisted row
     // with the same client_message_id wins regardless of event order.
     if (incomingIsLocalOptimistic && incomingClientId && next.some((item) => (
       !isLocalOptimisticThreadMessage(item)
-      && normalizeThreadMessageClientId(item) === incomingClientId
+      && item?.conversation_id === activeConversationId
+      && ownThreadClientId(item) === incomingClientId
     ))) {
       return;
     }
@@ -92,7 +124,7 @@ export function upsertThreadMessagesInList(
     // so 'failed' bubbles would duplicate without the last rule.
     const isSameClientOptimisticRow = (item) => {
       if (!incomingClientId || !item?.isOptimistic) return false;
-      return normalizeThreadMessageClientId(item) === incomingClientId;
+      return item.conversation_id === activeConversationId && ownThreadClientId(item) === incomingClientId;
     };
     let existingIndex = next.findIndex((item) => String(item?.id || '').trim() === messageId);
     if (existingIndex < 0 && normalizedReplaceId) {
@@ -112,7 +144,7 @@ export function upsertThreadMessagesInList(
       if (String(existing?.id || '').trim() !== messageId) {
         changed = true;
       }
-      // Invariant: one row per message id / client_message_id. Drop the
+      // Invariant: one row per message id / own client_message_id. Drop the
       // replace target and, for a server copy, every other local bubble of
       // the same send (and stray rows with the same id) — whatever order the
       // ACK, message.created, HTTP answer and history pages arrived in.
