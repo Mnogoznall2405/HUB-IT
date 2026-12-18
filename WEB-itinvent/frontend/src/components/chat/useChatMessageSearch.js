@@ -43,6 +43,7 @@ export default function useChatMessageSearch({
   setThreadMenuAnchor,
 }) {
   const requestSeqRef = useRef(0);
+  const requestRef = useRef(null);
   const messageSearchBeforeIdRef = useRef('');
   const notifyApiErrorRef = useRef(notifyApiError);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -54,11 +55,17 @@ export default function useChatMessageSearch({
   const [messageSearchHasMore, setMessageSearchHasMore] = useState(false);
   notifyApiErrorRef.current = notifyApiError;
 
-  const invalidateSearch = useCallback(() => {
+  const cancelRequest = useCallback(() => {
     requestSeqRef.current += 1;
+    requestRef.current?.abort();
+    requestRef.current = null;
+  }, []);
+
+  const invalidateSearch = useCallback(() => {
+    cancelRequest();
     setMessageSearchLoading(false);
     setMessageSearchTotal(null);
-  }, []);
+  }, [cancelRequest]);
 
   const setMessageSearch = useCallback((value) => {
     invalidateSearch();
@@ -81,8 +88,8 @@ export default function useChatMessageSearch({
     setMessageSearchResults([]);
     setMessageSearchHasMore(false);
     messageSearchBeforeIdRef.current = '';
-    return () => { requestSeqRef.current += 1; };
-  }, [activeConversationId, invalidateSearch]);
+    return cancelRequest;
+  }, [activeConversationId, cancelRequest, invalidateSearch]);
 
   const resetMessageSearch = useCallback(() => {
     invalidateSearch();
@@ -105,6 +112,9 @@ export default function useChatMessageSearch({
     }
 
     const reqSeq = ++requestSeqRef.current;
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
     setMessageSearchLoading(true);
     try {
       const beforeMessageId = reset ? '' : String(messageSearchBeforeIdRef.current || '').trim();
@@ -113,7 +123,7 @@ export default function useChatMessageSearch({
         filters: messageSearchFilters,
         limit: 20,
         beforeMessageId,
-      }));
+      }), { signal: controller.signal });
       if (reqSeq !== requestSeqRef.current) return;
 
       const items = Array.isArray(data?.items) ? data.items : [];
@@ -132,6 +142,7 @@ export default function useChatMessageSearch({
       }
     } finally {
       if (reqSeq === requestSeqRef.current) {
+        requestRef.current = null;
         setMessageSearchLoading(false);
       }
     }

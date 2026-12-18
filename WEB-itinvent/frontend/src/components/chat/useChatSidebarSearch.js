@@ -48,7 +48,7 @@ export default function useChatSidebarSearch({
     )));
   }, []);
 
-  const runSidebarSearch = useCallback(async (query, searchVersion) => {
+  const runSidebarSearch = useCallback(async (query, searchVersion, signal) => {
     const normalizedQuery = String(query || '').trim();
     if (!normalizedQuery) {
       if (searchVersionRef.current !== searchVersion) return;
@@ -60,8 +60,8 @@ export default function useChatSidebarSearch({
     setSearchingSidebar(true);
     try {
       const [usersResponse, conversationsResponse] = await Promise.all([
-        chatAPI.getUsers({ q: normalizedQuery, limit: 12 }),
-        chatAPI.getConversations({ q: normalizedQuery, limit: 20 }),
+        chatAPI.getUsers({ q: normalizedQuery, limit: 12 }, { signal }),
+        chatAPI.getConversations({ q: normalizedQuery, limit: 20 }, { signal }),
       ]);
       if (searchVersionRef.current !== searchVersion) return;
       setSearchPeople(sortByName(visibleChatPeople(usersResponse?.items)));
@@ -82,10 +82,15 @@ export default function useChatSidebarSearch({
   useEffect(() => {
     searchVersionRef.current += 1;
     const searchVersion = searchVersionRef.current;
+    const controller = new AbortController();
     const timeoutId = window.setTimeout(() => {
-      void runSidebarSearch(sidebarQuery, searchVersion);
+      void runSidebarSearch(sidebarQuery, searchVersion, controller.signal);
     }, searchDebounceMs);
-    return () => window.clearTimeout(timeoutId);
+    return () => {
+      searchVersionRef.current += 1;
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
   }, [runSidebarSearch, searchDebounceMs, sidebarQuery]);
 
   const sidebarSearchActive = Boolean(String(sidebarQuery || '').trim());

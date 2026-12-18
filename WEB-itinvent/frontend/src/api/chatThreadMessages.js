@@ -57,10 +57,10 @@ export const chatThreadMessagesAPI = {
     return response.data;
   },
 
-  searchMessages: async (conversationId, params = {}) => {
+  searchMessages: async (conversationId, params = {}, options = {}) => {
     const response = await apiClient.get(
       `/chat/conversations/${encodeURIComponent(conversationId)}/messages/search`,
-      { params },
+      { params, signal: options?.signal },
     );
     return response.data;
   },

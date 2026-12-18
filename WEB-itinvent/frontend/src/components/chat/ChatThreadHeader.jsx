@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useContext, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Box,
   IconButton,
@@ -19,6 +20,7 @@ import ConversationCallButtons from './calls/ConversationCallButtons';
 import { ConversationAvatar } from './ChatCommon';
 import { getConversationDisplayTitle } from './chatHelpers';
 import { CHAT_DEFAULT_FONT_SIZES, CHAT_FONT_FAMILY } from './chatUiTokens';
+import { TaskDiscussionToolbarContext } from './TaskDiscussionToolbarContext';
 
 export const CHAT_CONNECTION_INDICATOR_DELAY_MS = 2_000;
 
@@ -161,6 +163,7 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
   const taskId = String(activeConversation?.task_id || '').trim();
   const isAi = activeConversation?.kind === 'ai';
   const headerTitle = isAi ? 'HUB Ассистент' : getConversationDisplayTitle(activeConversation);
+  const taskToolbar = useContext(TaskDiscussionToolbarContext);
   const connectionLabel = useChatConnectionLabel(socketStatus);
   const resolvedSubtitle = connectionLabel || typingLine || headerSubtitle;
   const openHeaderPrimary = () => {
@@ -389,6 +392,25 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
           {chatActions}
         </Stack>
       </Box>
+    );
+  }
+
+  if (taskToolbar !== undefined) {
+    if (!taskToolbar) return null;
+    const notice = connectionLabel || typingLine;
+    return (
+      <>
+        {createPortal(<>
+          {!compactMobile && activeConversation?.member_count > 0 && <Typography variant="caption" noWrap sx={{ maxWidth: '20vw', color: ui.textSecondary, mr: 1 }}>Участники: {activeConversation.member_count}</Typography>}
+          <HeaderAction title="Поиск по сообщениям" onClick={onOpenSearch} compactMobile={compactMobile} hidden={compactMobile} density={density}>
+            <SearchRoundedIcon fontSize="small" />
+          </HeaderAction>
+          <HeaderAction title="Действия чата" onClick={onOpenMenu} compactMobile={compactMobile} density={density}>
+            <MoreVertRoundedIcon fontSize="small" />
+          </HeaderAction>
+        </>, taskToolbar)}
+        {notice && <Typography role="status" noWrap variant="caption" sx={{ px: 1.5, bgcolor: ui.threadTopbarBg, color: ui.textSecondary, flexShrink: 0 }}>{notice}</Typography>}
+      </>
     );
   }
 

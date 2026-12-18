@@ -160,4 +160,22 @@ describe('useChatActiveConversationThreadBootstrap hook', () => {
       reason: 'effect:activeConversation:revalidate',
     });
   });
+  it('hydrates a fresh lightweight prefetch once without applying it again', () => {
+    const cachedData = { items: [{ id: 'm-1' }], needsThreadHydration: true };
+    peekSWRCache.mockReturnValue({ data: cachedData, isFresh: true });
+    const args = buildBootstrapHookArgs({ activeConversationIdRef: { current: 'previous' } });
+    const selectedAtLoad = [];
+    args.loadThreadBootstrap.mockImplementation(() => {
+      selectedAtLoad.push(args.activeConversationIdRef.current);
+    });
+
+    renderHook(() => useChatActiveConversationThreadBootstrap(args));
+
+    expect(selectedAtLoad).toEqual(['conv-1']);
+    expect(args.applyLatestThreadPayload).not.toHaveBeenCalled();
+    expect(args.loadThreadBootstrap).toHaveBeenCalledTimes(1);
+    expect(args.loadThreadBootstrap).toHaveBeenCalledWith('conv-1', {
+      reason: 'effect:activeConversation:prefetched',
+    });
+  });
 });

@@ -133,3 +133,65 @@ describe('ChatThreadHeader actions', () => {
     expect(onOpenMenu).toHaveBeenCalledOnce();
   });
 });
+
+describe('ChatThreadHeader task discussion toolbar portal', () => {
+  it('portals search and menu actions into the task toolbar instead of rendering the header shell', async () => {
+    const { TaskDiscussionToolbarContext } = await import('./TaskDiscussionToolbarContext');
+    const toolbar = document.createElement('div');
+    document.body.appendChild(toolbar);
+    try {
+      render(
+        <ThemeProvider theme={theme}>
+          <TaskDiscussionToolbarContext.Provider value={toolbar}>
+            <ChatThreadHeader
+              theme={theme}
+              ui={ui}
+              isMobile={false}
+              compactMobile={false}
+              activeConversation={{ id: 'conversation-1', kind: 'group', title: 'Task thread', member_count: 5 }}
+              socketStatus="connected"
+              onOpenDrawer={vi.fn()}
+              onOpenInfo={vi.fn()}
+              onOpenSearch={vi.fn()}
+              onOpenMenu={vi.fn()}
+            />
+          </TaskDiscussionToolbarContext.Provider>
+        </ThemeProvider>,
+      );
+      // Actions land inside the toolbar element, not in a header shell.
+      expect(toolbar.querySelector('[aria-label]')).not.toBeNull();
+      expect(toolbar.textContent).toContain('5');
+      expect(document.querySelector('.chat-safe-top')).toBeNull();
+    } finally {
+      toolbar.remove();
+    }
+  });
+
+  it('renders nothing while the task toolbar target is not ready', async () => {
+    const { TaskDiscussionToolbarContext } = await import('./TaskDiscussionToolbarContext');
+    const { container } = render(
+      <ThemeProvider theme={theme}>
+        <TaskDiscussionToolbarContext.Provider value={null}>
+          <ChatThreadHeader
+            theme={theme}
+            ui={ui}
+            isMobile={false}
+            compactMobile={false}
+            activeConversation={{ id: 'conversation-1', kind: 'group', title: 'Task thread' }}
+            socketStatus="connected"
+            onOpenDrawer={vi.fn()}
+            onOpenInfo={vi.fn()}
+            onOpenSearch={vi.fn()}
+            onOpenMenu={vi.fn()}
+          />
+        </TaskDiscussionToolbarContext.Provider>
+      </ThemeProvider>,
+    );
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('renders the normal header outside a task discussion context', () => {
+    render(renderHeader('connected'));
+    expect(document.querySelector('.chat-safe-top')).not.toBeNull();
+  });
+});

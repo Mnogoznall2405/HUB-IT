@@ -17,8 +17,8 @@ export const chatDirectoryAPI = {
     return chatConfigInFlight;
   },
 
-  getUsers: async (params = {}) => {
-    const response = await apiClient.get('/chat/users', { params });
+  getUsers: async (params = {}, options = {}) => {
+    const response = await apiClient.get('/chat/users', { params, signal: options?.signal });
     return response.data;
   },
 
