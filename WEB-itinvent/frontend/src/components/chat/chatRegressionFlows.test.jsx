@@ -2,7 +2,7 @@
 // The transport delay is controlled; message/edit/read/pin state belongs to the app.
 import React, { useRef, useState } from 'react';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import useChatComposerSending from './useChatComposerSending';
 import useChatSelectedMessageActions from './useChatSelectedMessageActions';
 import useChatMessageMenuActions from './useChatMessageMenuActions';

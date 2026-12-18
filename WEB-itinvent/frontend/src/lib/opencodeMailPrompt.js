@@ -216,15 +216,23 @@ export const mailSourceRequest = (input) => {
 
 // Only an offer to clarify an indirect request. Never reinterpret a failed
 // addressed header or source selection as indirect, or use a mailbox from free-form content.
+// Leading fillers of a naturally phrased request: greetings, acknowledgements
+// and politeness words before the command verb. Fillers only decide whether this
+// turn is watched at all; they carry no meaning for validation or consent.
+const MAIL_FILLER_LEAD = String.raw`(?:(?:привет(?:ствую)?|здравствуй(?:те)?|добрый\s+(?:день|вечер|утро)|да|слушай|прошу|пожалуйста)[\s,;.!]+)*`;
+const MAIL_ASK_COMMAND = new RegExp(`^${MAIL_FILLER_LEAD}(?:отправь(?:те)?|отправляй(?:те)?|напиши(?:те)?|подготовь(?:те)?|составь(?:те)?|перешли|пришли|скинь|отошли(?:те)?|send|draft|write)(?:\\s|$)`, "i");
+
 export const canAskMailRecipient = (text) => (
-  /^(?:пожалуйста[, ]+)?(?:отправь(?:те)?|напиши(?:те)?|подготовь(?:те)?|составь(?:те)?|перешли|пришли|скинь|отошли|send|draft|write)\s/i.test(text.trim())
+  MAIL_ASK_COMMAND.test(text.trim())
   && !sourceKind(commandHeader(text))
   && !text.split(/[:\n]/, 1)[0].includes('@')
 );
 
 // A stock question is a suggestion, never consent. Only observe the owned /api/event
 // stream for this plain input. No search through history or reuse of a previous answer.
-export const wantsMailSend = (text) => /^(?:пожалуйста[, ]+)?(?:отправь(?:те)?|отошли|скинь|send)\s/i.test(text.trim())
+const MAIL_SEND_COMMAND = new RegExp(`^${MAIL_FILLER_LEAD}(?:отправь(?:те)?|отправляй(?:те)?|отошли(?:те)?|скинь|send)(?:\\s|$)`, "i");
+
+export const wantsMailSend = (text) => MAIL_SEND_COMMAND.test(text.trim())
   && !/(?:черновик|не отправ|не посылай|вложени|прикреп|во влож|с файлом|в копи|без отправ|draft)/i.test(text);
 
 // Only a single surname in the addressed part of a send request. Never search
@@ -232,7 +240,14 @@ export const wantsMailSend = (text) => /^(?:пожалуйста[, ]+)?(?:отп
 export const namedMailRecipient = (text) => {
   if (!wantsMailSend(text)) return null;
   const header = text.trim().split(/[:\n]/, 1)[0].trim();
-  const match = /^(?:пожалуйста[, ]+)?(?:отправь(?:те)?|отошли|скинь) (?:это письмо|письмо|это|мою технику|список оборудования) ([а-яё-]{3,64})[.!]?$/i.exec(header);
+  const contentLead = "(?:что|об|о|про|сообщи(?:те)?|передай(?:те)?|напиши(?:те)?|скажи(?:те)?|поздравь(?:те)?|напомни(?:те)?|спроси(?:те)?|предупреди(?:те)?|с текстом)(?![а-яё-])";
+  // The surname either ends the command header or is followed by an explicit content
+  // marker. A bare continuation (another "и Петрову" recipient, free-form names)
+  // never resolves silently - ambiguity stays unresolved instead of guessing.
+  const match = new RegExp(
+    `^${MAIL_FILLER_LEAD}(?:отправь(?:те)?|отправляй(?:те)?|отошли(?:те)?|скинь) (?:это письмо|письмо|это|мою технику|список оборудования) ([а-яё-]{3,64})(?![а-яё-])(?:[.!]?$|(?=\\s+${contentLead}))`,
+    "i",
+  ).exec(header);
   if (!match || /^(ему|ей|мне|нам|всем|сюда|туда|сейчас|потом|сегодня|завтра|снова)$/i.test(match[1])) return null;
   return documentSurname(match[1]) ?? match[1].toLowerCase().replace(/([оеё]в|[иы]н)у$/, '$1');
 };
@@ -286,6 +301,7 @@ export const watchMailQuestion = (input, onFinish, addressedRecipient = null, na
   let preliminary = null;
   let recipient = addressedRecipient;
   let preview = null;
+  let brokenPreview = false;
   let remainder = '';
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const handle = ({ type, data }) => {
@@ -301,6 +317,10 @@ export const watchMailQuestion = (input, onFinish, addressedRecipient = null, na
       const proposed = recipient || mailboxAddress(/^Кому: ([^\s]+)\n/.exec(data.text)?.[1]);
       preview = proposed && previewFromReply(data.text, proposed);
       if (!recipient && preview) preview = Object.freeze({ ...preview, proposed });
+      // A visible contract attempt that failed strict parsing must surface as a
+      // user-facing failure notice, never as silence. The notice is presentation
+      // only - it carries no authority and changes no validation outcome.
+      brokenPreview = !preview && /^Кому:\s*\S/m.test(typeof data.text === "string" ? data.text : "");
     } else if (type === 'form.created') {
       preview = null;
       const { fields, id, metadata } = data.form;
@@ -330,7 +350,7 @@ export const watchMailQuestion = (input, onFinish, addressedRecipient = null, na
       if (!preliminary && preview && conflictsWithRequest(input.text, preview)) {
         return onFinish(null, null, 'content-conflict');
       }
-      return onFinish(preliminary ? null : recipient, preview);
+      return onFinish(preliminary ? null : recipient, preview, brokenPreview && !preview ? 'preview-invalid' : undefined);
     } else if (['form.cancelled', 'session.deleted', 'session.inbox.cancelled',
       'session.execution.interrupted', 'session.execution.failed'].includes(type)) {
       return onFinish(null);
