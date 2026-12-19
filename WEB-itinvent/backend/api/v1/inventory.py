@@ -4257,12 +4257,51 @@ def _software_visibility_plan(
     # last_seen_at (then preferring a real MAC) among non-hidden rows with the same
     # database + inventory number + hostname. Identity rows carry exactly that
     # metadata, so the keeper choice is reproduced here without payload decode.
+    # The legacy merge contract refuses to collapse rows whose hardware identities
+    # conflict: distinct serials, identity ids or hardware hashes mean an inventory
+    # anomaly (flagged identity_conflict), not a second NIC. Identity rows do not
+    # carry that metadata, and because the merge decision shifts ordering/total
+    # fleet-wide it cannot be re-checked per page. Decode exactly the merge-candidate
+    # payloads (few rows in practice) and replicate the guard; an undecodable row
+    # falls back to exact enrichment.
+    decode_keys = sorted({
+        key
+        for keys in merge_groups.values()
+        if len(keys) > 1
+        for key in keys
+    })
+    # Targeted fetch, not list_hosts: no ORM inflation, no full-fleet projection;
+    # the software-search lightweight contract stays intact.
+    merge_payloads: Dict[str, Dict[str, Any]] = app_store.list_host_payloads(decode_keys) if decode_keys else {}
+
     host_by_key = {host["host_key"]: host for host in hosts}
     for duplicate_keys in merge_groups.values():
         if len(duplicate_keys) < 2:
             continue
         if any(int((host_by_key.get(key) or {}).get("last_seen_at") or 0) <= 0 for key in duplicate_keys):
             return None  # legacy row without reliable metadata: exact enriched fallback
+        member_payloads = [merge_payloads.get(key) for key in duplicate_keys]
+        if any(not isinstance(item, dict) for item in member_payloads):
+            return None  # payload unavailable: exact enriched fallback
+        serials = {
+            value
+            for item in member_payloads
+            if (value := inventory_identity.serial(item.get("system_serial")))
+        }
+        identities = {
+            identity.get("id")
+            for item in member_payloads
+            if isinstance((identity := item.get("inventory_identity")), dict) and identity.get("id")
+        }
+        hardware = {
+            value
+            for item in member_payloads
+            if isinstance((identity := item.get("inventory_identity")), dict)
+            and isinstance((value := identity.get("hardware_hash")), str)
+            and re.fullmatch(r"[0-9a-f]{64}", value)
+        }
+        if len(serials) > 1 or len(identities) > 1 or len(hardware) > 1:
+            continue  # identity conflict: legacy keeps the rows separate and flags them
         keeper_key = max(
             duplicate_keys,
             key=lambda key: (
