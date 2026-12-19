@@ -3138,9 +3138,12 @@ async def assistant_mail_intent_post(
     call it, once per exact approved prompt. Every failure shape is generic —
     no input text, handle or header value is echoed in responses or logs.
     """
+    # Authenticate before the feature check: an anonymous caller must not probe
+    # pilot state from the 401/404 split (route-auth sweep contract). Authenticated
+    # employees still get the plain 404 while the feature is disabled.
+    claims, user = await run_in_threadpool(_authenticate_grant_user, authorization)
     if not mail_intent_enabled():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
-    claims, user = await run_in_threadpool(_authenticate_grant_user, authorization)
     await run_in_threadpool(_ensure_mcp_admin_ip_allowed, user, request)
     if claims.is_shared:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions")
