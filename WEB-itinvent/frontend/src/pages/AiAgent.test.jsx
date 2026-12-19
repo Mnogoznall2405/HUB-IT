@@ -1448,6 +1448,42 @@ describe('HUB Assistant mail draft prompt', () => {
     localStorage.removeItem('user');
   });
 
+  it('auto-dismisses the sent notice after a few seconds', async () => {
+    assistantApi.post.mockResolvedValue({ data: { ...assistantGrant, mail_draft_intent: true, mail_send_preview: true } });
+    localStorage.setItem('user', JSON.stringify({ id: 7 }));
+    const { fromFrame, native, instanceId } = await setupReadySession();
+    const requestId = `req_${'e'.repeat(32)}`;
+    fromFrame({
+      version: 1, type: 'opencode.request', token: instanceId, requestId, method: 'GET',
+      path: '/api/event', url: 'https://hub-opencode.local/api/event', headers: {}, bodyBase64: null,
+    });
+    native({ version: 1, type: 'opencode.responseStart', requestId, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' } });
+    submitMailPrompt(fromFrame, instanceId, undefined, 'Отправь письмо на ivanov@example.org: перенеси встречу на 14:00');
+    const event = (type, data) => `data: ${JSON.stringify({ type, data: { sessionID: MAIL_SESSION, ...data } })}\n\n`;
+    const events = event('session.inbox.delivered', { inboxID: `msg_${'x'.repeat(26)}` })
+      + event('session.text.ended', { text: 'Кому: ivanov@example.org\nТема: Встреча\n\nПереносим на 14:00.' })
+      + event('session.execution.succeeded', {});
+    const reply = () => native({ version: 1, type: 'opencode.responseData', requestId, dataBase64: utf8b64(events) });
+    reply();
+    const panel = await screen.findByRole('region', { name: 'Отправить письмо?' });
+    const send = within(panel).getByRole('button', { name: 'Отправить' });
+    vi.useFakeTimers();
+    try {
+      assistantApi.post.mockResolvedValueOnce({ data: { ok: true } });
+      trustedClick(send);
+      reply();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.queryByText(/Письмо отправлено:/)).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(4499);
+      expect(screen.queryByText(/Письмо отправлено:/)).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(screen.queryByText(/Письмо отправлено:/)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    localStorage.removeItem('user');
+  });
+
   it('holds the prompt, shows recipient and text, and requires a trusted click to approve once', async () => {
     const { host, fromFrame, instanceId } = await setupReadySession();
 
