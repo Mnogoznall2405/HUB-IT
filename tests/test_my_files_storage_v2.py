@@ -206,6 +206,20 @@ def test_publish_sha_mismatch_does_not_leave_final(tmp_path: Path):
 
 def test_purge_keeps_blob_file_on_rollback_and_removes_it_after_commit(tmp_path: Path, monkeypatch):
     service = _new_service(tmp_path)
+
+    class _InlineExecutor:
+        # Physical deletes are deliberately deferred off the request path in
+        # production. Run them inline so the post-commit assertions are deterministic.
+        def submit(self, fn):
+            fn()
+
+            class _Done:
+                def result(self):
+                    return None
+
+            return _Done()
+
+    monkeypatch.setattr(service, "_PURGE_IO_EXECUTOR", _InlineExecutor())
     database_url = _sqlite_url(tmp_path / "app.db")
     uploaded = _upload(service, _user(7), "gone.bin", b"only-copy")
     with app_session(database_url) as session:

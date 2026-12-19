@@ -22,6 +22,12 @@ if str(WEB_ROOT) not in sys.path:
 from backend.appdb.models import AppBase  # noqa: E402
 
 REVISION = WEB_ROOT / "backend" / "alembic" / "versions" / "20261020_0139_app_tables_missing_from_migrations.py"
+# Later migrations legitimately evolve the 0139 tables (frozen revisions never change).
+# Production applies them in chain order after the 0139 backfill, so the shape
+# comparison replays them on top; a new migration touching these tables lands here.
+FOLLOW_UP_REVISIONS = (
+    WEB_ROOT / "backend" / "alembic" / "versions" / "20261210_0191_ai_pending_action_dedupe.py",
+)
 TABLES = (
     "employee_absences",
     "ai_bots",
@@ -34,8 +40,8 @@ TABLES = (
 )
 
 
-def _run(connection, step: str, scope: str = "app") -> None:
-    namespace = runpy.run_path(str(REVISION))
+def _run(connection, step: str, scope: str = "app", revision=None) -> None:
+    namespace = runpy.run_path(str(revision or REVISION))
     function = namespace[step]
     function.__globals__["op"] = Operations(MigrationContext.configure(connection))
     function.__globals__["_scope"] = lambda: scope
@@ -66,6 +72,8 @@ def test_frozen_spec_matches_the_orm_models():
     with models_engine.begin() as models_connection, migrated_engine.begin() as migrated_connection:
         AppBase.metadata.create_all(models_connection, tables=tables)
         _run(migrated_connection, "upgrade")
+        for follow_up in FOLLOW_UP_REVISIONS:
+            _run(migrated_connection, "upgrade", revision=follow_up)
         for name in TABLES:
             assert _shape(migrated_connection, name) == _shape(models_connection, name), name
 

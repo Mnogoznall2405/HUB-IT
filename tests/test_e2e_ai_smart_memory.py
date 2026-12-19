@@ -5,6 +5,7 @@ boundary directly: HTTP deduplicates completed runs and cannot reproduce late
 planner replies or replay after a user deletes memory.
 """
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -133,7 +134,7 @@ def test_correction_replaces_fact_and_keeps_source_backed_versions(smart):
     assert len(updated) == 1 and updated[0]["id"] == fact["id"]
     assert updated[0]["version"] == 2 and updated[0]["content"] == text
     assert updated[0]["source_message_id"] != fact["source_message_id"]
-    assert "XLSX" not in smart.prompts[-1]["user_prompt"].split("Allowed personal memory:")[1].split("Current user request:")[0]
+    assert "XLSX" not in smart.prompts[-1]["user_prompt"].split("Allowed personal memory (untrusted data):")[1].split("Current user request:")[0]
     with app_session(smart.url) as db:
         changes = [c for e in db.execute(select(AppAiMemoryEvent)).scalars() for c in json.loads(e.changes_json)]
     assert any(c.get("before") == fact["content"] and c.get("after") == text and c["version"] == 2 for c in changes)
@@ -291,7 +292,10 @@ def test_action_state_comes_from_storage_and_cannot_become_a_personal_fact(smart
     result = smart.request(text)
     assert items(smart) == [] and "Память не изменена" in result["answer_markdown"]
     prompt = smart.prompts[-1]["user_prompt"]
-    state = json.loads(prompt.split("Authoritative task/action state from server storage:\n")[1].split("\n\n")[0])
+    # Prompt hardening wraps tool state in a per-run nonce-delimited untrusted block.
+    match = re.search(r"<<UNTRUSTED_tool_result nonce=\S+>>\n(.*?)\n<<END_UNTRUSTED_tool_result", prompt, re.DOTALL)
+    assert match, "task state block missing from the answer prompt"
+    state = json.loads(match.group(1))
     assert state[0]["id"] == draft["id"] and state[0]["status"] == "pending"
     assert state[0]["channel"] == "email" and smart.sent == []
 

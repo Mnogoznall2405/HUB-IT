@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,6 +51,16 @@ def test_browser_probe_list_filters_hosts_days_and_total(app_db_url: str, monkey
     app.dependency_overrides[deps.get_current_admin_user] = lambda: SimpleNamespace(id=1)
     app.include_router(fs_egress.router)
 
+    today = datetime.now(timezone.utc).date()
+    recent_day = today - timedelta(days=1)
+    older_day = today - timedelta(days=2)
+    v1_ts = f"{older_day.isoformat()}T10:00:00+00:00"
+    v2_ts = f"{recent_day.isoformat()}T09:00:00+00:00"
+    v3_ts = f"{recent_day.isoformat()}T11:00:00+00:00"
+    focus_end = datetime(
+        recent_day.year, recent_day.month, recent_day.day, 12, 0, tzinfo=timezone.utc
+    ).timestamp()
+
     with TestClient(app) as client:
         post = client.post(
             "/browser-probe",
@@ -61,20 +72,20 @@ def test_browser_probe_list_filters_hosts_days_and_total(app_db_url: str, monkey
                     {
                         "browser": "chrome", "profile": "Default", "visit_id": "v1",
                         "url": "https://jira.example.com/board", "title": "Jira board",
-                        "category": "work", "visited_at": "2026-11-09T10:00:00+00:00",
+                        "category": "work", "visited_at": v1_ts,
                     },
                     {
                         "browser": "chrome", "profile": "Default", "visit_id": "v2",
                         "url": "https://youtube.com/x", "title": "Video x",
                         "category": "entertainment",
-                        "visited_at": "2026-11-10T09:00:00+00:00",
+                        "visited_at": v2_ts,
                         "screenshot_file": "gone.png",
                     },
                     {
                         "browser": "edge", "profile": "Default", "visit_id": "v3",
                         "url": "https://youtube.com/y", "title": "Video y",
                         "category": "entertainment",
-                        "visited_at": "2026-11-10T11:00:00+00:00",
+                        "visited_at": v3_ts,
                         "screenshot_file": "live.png",
                     },
                 ],
@@ -82,7 +93,7 @@ def test_browser_probe_list_filters_hosts_days_and_total(app_db_url: str, monkey
                     {
                         "event_id": "f1", "browser": "chrome",
                         "url": "https://jira.example.com/board", "title": "Jira board",
-                        "ended_at": 1794312000.0, "dwell_sec": 30,
+                        "ended_at": focus_end, "dwell_sec": 30,
                     },
                 ],
                 "media": [
@@ -102,7 +113,7 @@ def test_browser_probe_list_filters_hosts_days_and_total(app_db_url: str, monkey
 
         day = client.get(
             "/browser-probe",
-            params={"computer_name": "PC-LIST", "source": "history", "day": "2026-11-10"},
+            params={"computer_name": "PC-LIST", "source": "history", "day": recent_day.isoformat()},
         ).json()
         assert day["total"] == 2
         assert {row["visit_id"] for row in day["items"]} == {"v2", "v3"}
@@ -135,7 +146,7 @@ def test_browser_probe_list_filters_hosts_days_and_total(app_db_url: str, monkey
             "/browser-probe/days",
             params={"computer_name": "PC-LIST", "source": "history"},
         ).json()["days"]
-        assert [d["day"] for d in days] == ["2026-11-10", "2026-11-09"]
+        assert [d["day"] for d in days] == [recent_day.isoformat(), older_day.isoformat()]
         assert days[0]["visits"] == 2
         assert days[0]["entertainment"] == 2
         assert days[1]["work"] == 1

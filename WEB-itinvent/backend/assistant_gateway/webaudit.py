@@ -7,7 +7,7 @@ import logging
 import re
 from typing import Literal
 
-from fastapi import APIRouter, Header, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator
 
@@ -84,7 +84,7 @@ class WebfetchAuditEvent(BaseModel):
         return validate_public_host(value)
 
 
-async def _enforce_webfetch_allowed(authorization: str | None):
+async def _enforce_webfetch_allowed(authorization: str | None = Header(default=None)):
     grant, user = await run_in_threadpool(authenticate_grant_with_user, authorization)
     settings = await run_in_threadpool(assistant_web_settings)
     if not bool(settings.get("enabled")) or not bool(settings.get("webfetch_enabled")):
@@ -97,9 +97,9 @@ async def _enforce_webfetch_allowed(authorization: str | None):
 @router.post("/webfetch/policy", include_in_schema=False)
 async def assistant_webfetch_policy(
     event: WebfetchPolicyRequest,
-    authorization: str | None = Header(default=None),
+    enforcement=Depends(_enforce_webfetch_allowed),
 ):
-    grant, settings = await _enforce_webfetch_allowed(authorization)
+    grant, settings = enforcement
     configured_suffixes = [str(item).strip().lower().strip(".") for item in settings.get("blocked_host_suffixes") or []]
     if any(event.host == suffix or event.host.endswith(f".{suffix}") for suffix in configured_suffixes if suffix):
         raise HTTPException(status_code=403, detail="Webfetch host is blocked by assistant web policy")
@@ -132,14 +132,18 @@ async def assistant_webfetch_policy(
     return {"operation_id": operation.operation_id, "expires_in_seconds": 180, "replayed": operation.replayed}
 
 
+async def _authenticate_terminal_delivery_grant(authorization: str | None = Header(default=None)):
+    # Terminal delivery closes an operation that was authorized earlier. It must not
+    # depend on the feature flag or permission still being enabled after revocation.
+    return await run_in_threadpool(authenticate_grant_with_user, authorization)
+
+
 @router.post("/webfetch/audit", include_in_schema=False)
 async def assistant_webfetch_audit(
     event: WebfetchAuditEvent,
-    authorization: str | None = Header(default=None),
+    grant_user=Depends(_authenticate_terminal_delivery_grant),
 ):
-    # Terminal delivery closes an operation that was authorized earlier. It must not
-    # depend on the feature flag or permission still being enabled after revocation.
-    grant, _user = await run_in_threadpool(authenticate_grant_with_user, authorization)
+    grant, _user = grant_user
     try:
         settings = await run_in_threadpool(assistant_web_settings)
     except HTTPException:

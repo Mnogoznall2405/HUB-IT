@@ -46,6 +46,17 @@ if not _PYTEST_USE_LIVE_APP_DB:
     # asserting against a local temp dir. Tests are always local-storage; SMB behavior
     # is covered by test_chat_media_storage.py which monkeypatches per-test.
     os.environ["CHAT_MEDIA_STORAGE"] = "local"
+    # 2FA internal-zone CIDRs (from the root .env otherwise): the production host adds
+    # loopback because IIS reverse-proxies on the same machine, which flips zone
+    # classification tests. Tests always run against the shipped default; custom-CIDR
+    # behavior is covered by tests that monkeypatch per-test.
+    os.environ["AUTH_2FA_INTERNAL_CIDRS"] = "10.0.0.0/8"
+    # ONLYOFFICE monitor token (from the root .env otherwise): armed ingest correctly
+    # rejects anonymous callers, but the route-auth sweep classifies the endpoint as
+    # reviewed-public for the unconfigured default. Tests that exercise the armed
+    # monitor monkeypatch the token per-test. Empty string (not pop) because
+    # load_dotenv re-reads missing keys from the root .env at backend import.
+    os.environ["ONLYOFFICE_MONITOR_TOKEN"] = ""
     # inventory_server.app creates its queue store while tests are collected.
     # Never let that import open the live runtime database used by PM2.
     _pytest_inventory_runtime = _pytest_runtime / f"inventory_server_{os.getpid()}"

@@ -222,7 +222,11 @@ def test_registry_signatures_preserve_nested_required():
     def required_names(node, out):
         if isinstance(node, dict):
             out.extend(node.get('required') or [])
-            for v in node.values():
+            for k, v in node.items():
+                # 'not' inverts semantics: a required list inside it encodes a
+                # prohibition (the mutual-exclusion pairs), not a mandatory argument.
+                if k == 'not':
+                    continue
                 required_names(v, out)
         elif isinstance(node, list):
             for v in node:
