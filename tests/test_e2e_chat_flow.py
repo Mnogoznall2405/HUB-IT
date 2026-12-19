@@ -126,6 +126,13 @@ def chat_env(temp_dir, monkeypatch, request):
 
     service = chat_service_module.ChatService()
     monkeypatch.setattr(chat, "chat_service", service)
+    # Production has exactly one service instance; the delivery worker reaches it
+    # through the module-level singleton. Point every consumer at this test's
+    # instance, or cache invalidation lands in a cache the API never reads.
+    monkeypatch.setattr(chat_service_module, "chat_service", service)
+    monkeypatch.setattr(
+        importlib.import_module("backend.chat.realtime_side_effects"), "chat_service", service,
+    )
 
     # Post-ACK side effects (outbox enqueue, delivery-state apply, realtime
     # publish) run as fire-and-forget asyncio tasks in prod. TestClient's
