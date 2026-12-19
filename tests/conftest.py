@@ -57,6 +57,20 @@ if not _PYTEST_USE_LIVE_APP_DB:
     # monitor monkeypatch the token per-test. Empty string (not pop) because
     # load_dotenv re-reads missing keys from the root .env at backend import.
     os.environ["ONLYOFFICE_MONITOR_TOKEN"] = ""
+    # MCP act-draft operator allowlist (from the root .env otherwise): the production
+    # host pilots a reduced draft surface (office tasks + helpdesk only), which drops
+    # every itinvent.action.* draft from the exposable set and flips the gateway into
+    # its T-08 act-unavailable refusal before RBAC/contract behavior is even reached.
+    # Tests exercise the curated default set; operator-override behavior is covered by
+    # tests that monkeypatch MCP_ACT_DRAFT_TOOL_IDS per-test. Empty string (not pop)
+    # because load_dotenv re-reads missing keys from the root .env at backend import.
+    os.environ["MCP_ACT_DRAFT_TOOL_IDS"] = ""
+    # Same leak class for the two feature flags: the production pilot enables the
+    # act-draft surface and mail intents, but both ship default-off and the base
+    # read-only MCP contract tests rely on the shipped default. Tests exercising the
+    # enabled behavior monkeypatch the flags per-test/per-fixture.
+    os.environ["MCP_ACT_DRAFT_ENABLED"] = ""
+    os.environ["MCP_ACT_MAIL_INTENT_ENABLED"] = ""
     # inventory_server.app creates its queue store while tests are collected.
     # Never let that import open the live runtime database used by PM2.
     _pytest_inventory_runtime = _pytest_runtime / f"inventory_server_{os.getpid()}"

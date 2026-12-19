@@ -574,9 +574,14 @@ def test_completion_focuses_only_standalone_lookups(assistant_runtime, monkeypat
         }]},
         {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
     ]
+    focused = [name for name in names if not expected or name in expected]
+    # Own-equipment lookups deliberately stay focused even after earlier turns
+    # (tool_selection focuses them whenever the latest user message is the bare
+    # lookup); every other pattern still requires a single-turn conversation.
+    stays_focused = expected == {"hub_hub_me_equipment", "question"}
     for messages, offered, choice, wanted in [
-        ([request], tools, "auto", [name for name in names if not expected or name in expected]),
-        (previous + [request], tools, "auto", names),
+        ([request], tools, "auto", focused),
+        (previous + [request], tools, "auto", focused if stays_focused else names),
         ([request, *other_tool], tools, "auto", names),
         ([request], tools, {"type": "function", "function": {"name": "docs_create_docx"}}, names),
         ([request], tools, "required", names),
