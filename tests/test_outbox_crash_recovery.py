@@ -110,7 +110,7 @@ def test_stale_worker_cannot_finalize_a_new_attempt(recovery_env, monkeypatch, o
     module = importlib.import_module(type(worker).__module__)
     original_claim_jobs = worker.claim_jobs
     if model.__name__ == "ChatEventOutbox":
-        async def publish(payload):
+        async def publish(payload, **kwargs):
             await asyncio.to_thread(deliver)
         monkeypatch.setattr(module, "publish_event_job", publish)
         profile = importlib.import_module("backend.chat.latency_profile")

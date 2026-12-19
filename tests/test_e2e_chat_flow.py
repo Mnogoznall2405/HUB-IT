@@ -107,6 +107,11 @@ def chat_env(temp_dir, monkeypatch, request):
         if int(user_id) in users_by_id
     })
     monkeypatch.setattr(chat_service_module.user_service, "to_public_user", lambda raw: dict(raw))
+    monkeypatch.setattr(chat_service_module.user_service, "get_user_names_by_ids", lambda user_ids: {
+        int(user_id): (str(users_by_id[int(user_id)]["username"]), users_by_id[int(user_id)].get("full_name"))
+        for user_id in set(user_ids or [])
+        if int(user_id) in users_by_id
+    })
 
     chat_db_module._engine = None
     chat_db_module._session_factory = None
