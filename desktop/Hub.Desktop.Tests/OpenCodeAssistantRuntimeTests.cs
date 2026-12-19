@@ -330,4 +330,38 @@ public sealed class OpenCodeAssistantVisionRuntimeTests
             [new KeyValuePair<string, string>("content-type", "application/json")]));
         Assert.Equal(256 * 1024, mcpDecision.Permit!.MaxRequestBodyBytes);
     }
+
+    [Fact]
+    public void ServerDeliveredInstructionsReplaceTheCompiledFallback()
+    {
+        var serverDocument = "# Server instructions\n\nUse only the structured tool.\n";
+        var profile = OpenCodeAssistantWebProfile.Disabled with
+        {
+            MailDraftIntent = true,
+            InstructionsMarkdown = serverDocument,
+        };
+
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence("hubag1.test.test", "2099-01-01T00:00:00Z", "auto", ["auto"]),
+            profile);
+
+        Assert.Equal(serverDocument, runtime.InstructionsMarkdown);
+        // The compiled mail block must not append on top of the server document:
+        // the server composes the mail section conditionally itself.
+        Assert.DoesNotContain("## Новое письмо через HUB", runtime.InstructionsMarkdown);
+    }
+
+    [Fact]
+    public void CompiledFallbackInstructionsKeepTheMailBlockWithoutServerDocument()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence("hubag1.test.test", "2099-01-01T00:00:00Z", "auto", ["auto"]),
+            OpenCodeAssistantWebProfile.Disabled with { MailDraftIntent = true });
+
+        Assert.Contains("## Новое письмо через HUB", runtime.InstructionsMarkdown);
+        Assert.Contains("hub_office_action_mail_send_draft", runtime.InstructionsMarkdown);
+        Assert.DoesNotContain("не вызывай инструмент черновика", runtime.InstructionsMarkdown);
+    }
 }

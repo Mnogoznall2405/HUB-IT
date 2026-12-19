@@ -24,6 +24,7 @@ import backend.api.deps as deps  # noqa: E402
 import backend.assistant_gateway.webaudit as assistant_webaudit  # noqa: E402
 from backend.appdb.db import initialize_app_schema  # noqa: E402
 from backend.assistant_gateway.weboperations import usage_statistics  # noqa: E402
+from backend.assistant_gateway.corporate_instructions import build_corporate_instructions, corporate_instructions_version
 from backend.config import config  # noqa: E402
 import backend.assistant_gateway.webconfig as assistant_webconfig  # noqa: E402
 import backend.assistant_gateway.websearch as assistant_websearch  # noqa: E402
@@ -622,3 +623,25 @@ def test_webfetch_audit_rejects_internal_host(runtime):
     )
 
     assert response.status_code == 422
+
+
+def test_grant_profile_serves_server_instructions_with_consistent_version(runtime):
+    response = runtime.client.get("/api/v1/assistant/grant/profile", headers=_headers(runtime))
+
+    assert response.status_code == 200
+    instructions = response.json()["instructions"]
+    markdown = instructions["markdown"]
+    assert markdown.startswith("# HUB corporate assistant instructions")
+    assert instructions["version"] == corporate_instructions_version(markdown)
+
+
+def test_corporate_instructions_composition_structured_mail_only():
+    with_mail = build_corporate_instructions(mail_enabled=True)
+    without_mail = build_corporate_instructions(mail_enabled=False)
+
+    assert "Новое письмо через HUB" in with_mail
+    assert "Новое письмо через HUB" not in without_mail
+    # The structured tool is the only taught path; the legacy text contract is gone.
+    assert "hub_office_action_mail_send_draft" in with_mail
+    assert "не вызывай инструмент черновика" not in with_mail
+    assert "предварительный просмотр без Markdown" not in with_mail

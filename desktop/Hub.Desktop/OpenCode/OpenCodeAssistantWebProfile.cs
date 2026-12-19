@@ -19,6 +19,11 @@ public sealed record OpenCodeAssistantWebProfile(
     /// <summary>Server-advertised host-only one-input mail intent capability; absent/off by default.</summary>
     public bool MailDraftIntent { get; init; }
 
+    /// <summary>Server-delivered corporate instructions document; when present it replaces the
+    /// compiled fallback so behavioral iteration is a backend deploy. Bounded at parse time;
+    /// absent/null for old servers or transport failures.</summary>
+    public string? InstructionsMarkdown { get; init; }
+
     public static OpenCodeAssistantWebProfile Disabled { get; } = new(
         false,
         false,
@@ -41,7 +46,7 @@ internal static class OpenCodeAssistantProfileClient
     })
     {
         Timeout = TimeSpan.FromSeconds(5),
-        MaxResponseContentBufferSize = 16 * 1024,
+        MaxResponseContentBufferSize = 64 * 1024,
     };
 
     internal static async Task<OpenCodeAssistantWebProfile> GetWebProfileAsync(
@@ -75,12 +80,36 @@ internal static class OpenCodeAssistantProfileClient
             {
                 MailDraftIntent = document.RootElement.TryGetProperty("mail_draft_intent", out var mailDraftIntent)
                     && mailDraftIntent.ValueKind == JsonValueKind.True,
+                InstructionsMarkdown = TryParseInstructions(document.RootElement),
             };
         }
         catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException or FormatException)
         {
             return OpenCodeAssistantWebProfile.Disabled;
         }
+    }
+
+    private const int MaxInstructionsChars = 48 * 1024;
+
+    private static string? TryParseInstructions(JsonElement root)
+    {
+        if (!root.TryGetProperty("instructions", out var instructions) || instructions.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        if (!instructions.TryGetProperty("markdown", out var markdown) || markdown.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        var text = markdown.GetString();
+        if (string.IsNullOrWhiteSpace(text) || text.Length > MaxInstructionsChars)
+        {
+            return null;
+        }
+
+        return text;
     }
 
     private static OpenCodeAssistantWebProfile Parse(JsonElement web)

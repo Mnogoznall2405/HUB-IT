@@ -50,6 +50,7 @@ from shared.llm.openai_gateway import (
 from backend.ai_chat.memory_notes import build_memory_injection
 from backend.ai_chat.untrusted_context import UNTRUSTED_MEMORY, UntrustedContextSerializer
 
+from .corporate_instructions import build_corporate_instructions, corporate_instructions_version
 from .input_observations import InputObservationRequest, record_input_observation
 from .mail_intent import mail_intent_enabled
 from . import shared_runtime
@@ -508,9 +509,20 @@ async def get_assistant_grant_profile(
         web["websearch_enabled"] = False
         web["webfetch_enabled"] = False
         payload["web"] = web
+        instructions = build_corporate_instructions(mail_enabled=False)
+        payload["instructions"] = {
+            "version": corporate_instructions_version(instructions),
+            "markdown": instructions,
+        }
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
     payload["web"] = web
-    payload.update(_mail_draft_intent_profile_entry(user))
+    mail_entry = _mail_draft_intent_profile_entry(user)
+    payload.update(mail_entry)
+    instructions = build_corporate_instructions(mail_enabled=bool(mail_entry))
+    payload["instructions"] = {
+        "version": corporate_instructions_version(instructions),
+        "markdown": instructions,
+    }
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
