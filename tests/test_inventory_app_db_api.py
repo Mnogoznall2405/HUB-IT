@@ -248,6 +248,7 @@ def test_inventory_endpoints_support_app_db_backend(temp_dir, monkeypatch):
         "branch_name": "РўСЋРјРµРЅСЊ",
         "location_name": "РљР°Р±РёРЅРµС‚ 12",
         "employee_name": "РџРµС‚СЂРѕРІ Рђ.Рђ.",
+        "type_name": "системный блок",
     }
     binding_stats = inventory_binding.run_binding_cycle(
         inventory.AppInventoryStore(database_url=database_url),
@@ -742,6 +743,7 @@ def test_inventory_partial_sql_context_cache_keeps_unassigned_hosts_visible(temp
         current_user=_user(),
         db_id_selected="DB1",
         scope="selected",
+        section="full",
     )
     assert detail["hostname"] == "PC-82"
     assert detail["is_unassigned"] is True

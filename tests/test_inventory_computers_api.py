@@ -364,6 +364,7 @@ def test_get_computers_enriches_contract_and_keeps_heartbeat_safe(monkeypatch):
         current_user=_user(),
         db_id_selected="DB1",
         scope="selected",
+        section="full",
     )
     assert len(detail["recent_changes"]) == 1
     assert detail["network"]["summary"] == {
@@ -588,6 +589,7 @@ def test_search_list_items_are_trimmed_and_detail_endpoint_is_full(monkeypatch):
         current_user=_user(),
         db_id_selected="DB1",
         scope="all",
+        section="full",
     )
     assert detail["hostname"] == list_item["hostname"]
     assert isinstance(detail.get("recent_changes"), list)
@@ -629,6 +631,7 @@ def test_mobile_computers_contract_is_allowlisted_and_path_free(monkeypatch):
         db_id_selected="DB1",
         scope="all",
         mobile_safe=True,
+        section="full",
     )
     assert set(detail) <= set(inventory._MOBILE_COMPUTER_DETAIL_FIELDS) | {"logical_disks", "storage", "network"}
     assert "user_profile_sizes" not in detail

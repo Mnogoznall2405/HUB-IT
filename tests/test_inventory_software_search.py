@@ -56,7 +56,8 @@ def _user():
     return inventory.User(id=1, username="tester", role="admin", permissions=["computers.read", "computers.read_all"])
 
 
-def _receive(mac: str, hostname: str, programs: list[tuple[str, str]]):
+def _receive(mac: str, hostname: str, programs: list[tuple[str, str]], *,
+             timestamp: int = T0 - 60, collected_at: int = T0 - 30):
     payload = inventory.InventoryPayload(
         hostname=hostname,
         system_serial=f"SYS-{hostname}",
@@ -71,9 +72,9 @@ def _receive(mac: str, hostname: str, programs: list[tuple[str, str]]):
         logical_disks=[{"mountpoint": "C:\\", "total_gb": 100, "free_gb": 40, "percent": 60}],
         storage=[{"name": "SSD", "health_status": "Healthy", "size_gb": 256}],
         report_type="full_snapshot",
-        timestamp=T0 - 60,
+        timestamp=timestamp,
         software_inventory={
-            "collected_at": T0 - 30,
+            "collected_at": collected_at,
             "items": [
                 {"display_name": name, "display_version": version, "publisher": "Vendor", "install_date": "20260301"}
                 for name, version in programs
@@ -320,7 +321,7 @@ def test_software_projection_is_replaced_when_a_new_snapshot_arrives(app_env):
     _bind(app_env, mac, "PC-01", "Tyumen")
     assert _search()["total"] == 1
 
-    _receive(mac, "PC-01", [("Notepad++", "8.6")])
+    _receive(mac, "PC-01", [("Notepad++", "8.6")], timestamp=T0 - 20, collected_at=T0 - 10)
     assert _search()["total"] == 0
     assert _search(q="notepad")["total"] == 1
 
@@ -334,7 +335,7 @@ def test_unchanged_software_snapshot_does_not_rewrite_projection_rows(app_env):
             text("SELECT id, updated_at FROM inventory_software_items ORDER BY id")
         ).all()
 
-    _receive(mac, "PC-01", [("Adobe Reader", "23.8.1"), ("7-Zip", "23.01")])
+    _receive(mac, "PC-01", [("Adobe Reader", "23.8.1"), ("7-Zip", "23.01")], timestamp=T0 - 20, collected_at=T0 - 10)
 
     with app_session(app_env["url"]) as session:
         after = session.execute(
@@ -400,6 +401,7 @@ def test_computer_detail_carries_software_list_for_the_card(app_env):
         db_id_selected="DB1",
         scope="selected",
         mobile_safe=False,
+        section="full",
     )
     software = detail["software_inventory"]
     assert {(row["display_name"], row["display_version"]) for row in software["items"]} == {
@@ -623,24 +625,33 @@ def test_fleet_health_flags_silent_old_and_broken_agents(app_env):
     assert result["sidecars"]["dead_letter_total"] == 40
     assert [row["hostname"] for row in result["problems"]][0] == "PC-SILENT"
 
-def test_heartbeat_software_payload_refreshes_projection_without_rewrite_when_unchanged(app_env):
+def test_heartbeat_preserves_the_software_projection_without_rewrite(app_env):
+    # Agents ship software collections only inside full snapshots; heartbeats
+    # never carry them. A heartbeat must therefore leave the projection exactly
+    # as the last full snapshot built it: same rows, no rewrite, still searchable.
     mac = "AA-BB-CC-DD-EE-01"
     _receive(mac, "PC-01", [("Adobe Reader", "23.8.1")])
     _bind(app_env, mac, "PC-01", "Tyumen")
+    with app_session(app_env["url"]) as session:
+        before = session.execute(
+            text("SELECT id, updated_at FROM inventory_software_items ORDER BY id")
+        ).all()
+
     store = AppInventoryStore(database_url=app_env["url"])
     heartbeat_payload = {
         "mac_address": mac,
         "hostname": "PC-01",
         "report_type": "heartbeat",
         "timestamp": T0,
-        "software_inventory": {
-            "collected_at": T0,
-            "items": [{"display_name": "Notepad++", "display_version": "8.6"}],
-        },
     }
     assert store.upsert_host(heartbeat_payload) is True
-    assert _search()["total"] == 0
-    assert _search(q="notepad")["total"] == 1
+
+    with app_session(app_env["url"]) as session:
+        after = session.execute(
+            text("SELECT id, updated_at FROM inventory_software_items ORDER BY id")
+        ).all()
+    assert after == before
+    assert _search()["total"] == 1
 
 
 def test_presence_counts_unversioned_install_and_empty_inventory_is_known(app_env):

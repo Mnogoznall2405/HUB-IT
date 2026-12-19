@@ -256,7 +256,7 @@ def test_detail_change_summary_matches_list_for_mac_formats(app_env):
     assert listed["PC-02"]["changes_count_30d"] == 1
 
     for mac, hostname in (("AA-BB-CC-DD-EE-01", "PC-01"), ("AA-BB-CC-DD-EE-02", "PC-02")):
-        detail = inventory.get_computer_detail(mac, current_user=_user(), db_id_selected="DB1", scope="selected", mobile_safe=False)
+        detail = inventory.get_computer_detail(mac, current_user=_user(), db_id_selected="DB1", scope="selected", mobile_safe=False, section="full")
         assert detail["hostname"] == hostname
         assert detail["changes_count_30d"] == listed[hostname]["changes_count_30d"]
         assert detail["has_hardware_changes"] == listed[hostname]["has_hardware_changes"]
