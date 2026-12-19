@@ -51,10 +51,10 @@ def app_env(temp_dir, monkeypatch):
     return {"url": database_url}
 
 
-def _receive(mac: str, hostname: str, *, timestamp: int = T0 - 60):
+def _receive(mac: str, hostname: str, *, timestamp: int = T0 - 60, system_serial: str | None = None):
     payload = inventory.InventoryPayload(
         hostname=hostname,
-        system_serial=f"SYS-{mac}",
+        system_serial=system_serial or f"SYS-{mac}",
         mac_address=mac,
         current_user="CORP\\user",
         user_login="CORP\\user",
@@ -122,7 +122,7 @@ def test_cold_default_page_matches_legacy_and_decodes_only_page_plus_merge_alias
         hostname = f"PC-{index:02d}"
         _receive(mac, hostname)
         _bind(app_env, mac, hostname, f"INV-{index:02d}")
-    _receive("AA-BB-CC-DD-EE-F0", "PC-00")
+    _receive("AA-BB-CC-DD-EE-F0", "PC-00", system_serial="SYS-AA-BB-CC-DD-EE-00")
     _bind(app_env, "AA-BB-CC-DD-EE-F0", "PC-00", "INV-00")
     _receive("AA-BB-CC-DD-EE-F1", "PC-010-unassigned")  # no SQL binding: unresolved visibility fallback must survive
 
@@ -157,7 +157,9 @@ def test_cold_default_page_matches_legacy_and_decodes_only_page_plus_merge_alias
 
     assert fast == legacy
     assert legacy_rows >= 60
-    assert 0 < fast_rows <= 12  # ten page cards plus the one merge alias that intersects them at most
+    # ten page cards plus the one merge alias that intersects them at most, plus
+    # the two merge-candidate payloads the identity-conflict guard must decode
+    assert 0 < fast_rows <= 13
     assert fast_rows < legacy_rows // 3
     assert len(scheduled) == 1, "cold fast response must still warm the full base cache asynchronously"
 

@@ -370,6 +370,34 @@ class AppInventoryStore:
             hidden_reason=getattr(row, "hidden_reason", None),
         )
 
+    def list_host_payloads(self, host_keys: set[str] | list[str]) -> dict[str, dict[str, Any]]:
+        """Targeted payload fetch for a few known hosts (merge-candidate checks).
+
+        Unlike ``list_hosts`` this inflates no ORM rows and selects only the two
+        columns needed, so callers that must inspect a handful of payloads do not
+        pay the full projection cost. Keys are canonical inventory host keys.
+        """
+        keys = [str(key or "").strip() for key in host_keys if str(key or "").strip()]
+        if not keys:
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        with app_session(self._database_url) as session:
+            for key_chunk in _chunks(keys):
+                rows = session.execute(
+                    select(AppInventoryHost.mac_address, AppInventoryHost.payload_json).where(
+                        AppInventoryHost.mac_address.in_(key_chunk)
+                    )
+                ).all()
+                for mac_address, payload_json in rows:
+                    try:
+                        payload = json.loads(payload_json or "{}")
+                    except Exception:
+                        payload = {}
+                    if isinstance(payload, dict):
+                        payload.setdefault("mac_address", str(mac_address or "").strip())
+                        out[str(mac_address or "").strip()] = payload
+        return out
+
     def get_host(self, mac_address: str) -> Optional[dict[str, Any]]:
         host_key = _normalize_mac(mac_address)
         if not host_key:
