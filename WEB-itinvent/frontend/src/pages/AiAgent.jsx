@@ -721,6 +721,18 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       if (active === document.body && !pendingId) iframeRef.current?.focus();
     }
   }, [mailPrompt, pendingId]);
+  useEffect(() => {
+    if (!mailNotice || mailNotice.sticky) return undefined;
+    // Transient feedback follows the global notification contract (auto-dismiss in a few
+    // seconds); warnings carry error detail and stay twice as long. The in-progress notice
+    // is sticky because the send result always replaces it.
+    const durationMs = mailNotice.severity === 'warning' || mailNotice.severity === 'error' ? 9000 : 4500;
+    const timer = setTimeout(() => {
+      // Identity comparison: a newer notice that replaced this one must survive.
+      setHeldMailNotice((current) => (current === mailNotice ? null : current));
+    }, durationMs);
+    return () => clearTimeout(timer);
+  }, [mailNotice]);
 
   const approveMailPrompt = async (event) => {
     // Only a genuine user activation may mint authority. Synthetic clicks, script-triggered
@@ -739,7 +751,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
     }
     if (!controller?.decideMailPrompt(mailPrompt, true)) return;
     sendingRef.current = true;
-    setHeldMailNotice({ sessionId: mailPrompt.sessionId, severity: 'info', text: 'Отправляем письмо…' });
+    setHeldMailNotice({ sessionId: mailPrompt.sessionId, severity: 'info', text: 'Отправляем письмо…', sticky: true });
     let notice;
     try {
       const { data } = await apiClient.post('/mail/messages/assistant-confirm', {
