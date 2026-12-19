@@ -135,7 +135,7 @@ def test_new_pc_is_bound_by_mac_in_other_database_and_visible_in_selected_scope(
     assert rows[0]["inventory_inv_no"] == "500001"
     assert rows[0]["is_unassigned"] is False
 
-    detail = inventory.get_computer_detail(MAC_1, current_user=_user(), db_id_selected="DB1", scope="selected")
+    detail = inventory.get_computer_detail(MAC_1, current_user=_user(), db_id_selected="DB1", scope="selected", section="full")
     assert detail["database_id"] == "DB2"
     assert detail["is_unassigned"] is False
 
