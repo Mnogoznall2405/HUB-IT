@@ -755,7 +755,9 @@ class WorkdaySummaryTool(AiTool):
 class MailSendDraftTool(AiTool):
     tool_id = OFFICE_TOOL_ACTION_MAIL_SEND_DRAFT
     description = (
-        "Create a confirmation-card draft for sending a new email. Does not send mail before user confirmation. "
+        "Use this tool for EVERY request to send a new email. Never write the letter as plain text in your reply: "
+        "this tool is the only way a letter can be sent, and the user confirms it on the card this tool creates. "
+        "Does not send mail before user confirmation. "
         "For a correction pass replace_action_id from the active draft context. "
         "Args: to (list of e-mail addresses, at least one), cc and bcc (lists of e-mail addresses, omit or [] if none), "
         "subject, body. Put every addressee in to; people the user asks to copy go in cc. Use e-mail addresses only: "
