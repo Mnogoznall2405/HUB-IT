@@ -1050,7 +1050,9 @@ def test_an_it_owner_reaches_photos_and_acts_of_his_branches_only(client, servic
     assert "d.BRANCH_NO IN (?, ?)" in sql and "iscope.BRANCH_NO IN (?, ?)" in sql and params == (12, 14, 12, 14)
     search_db = Db()
     search_equipment_acts("55", limit=5, branch_nos=[12], get_db_fn=lambda _: search_db)
-    assert search_db.calls[0][1][2:] == (55, 12, 12)
+    # int doc-no match, DOC_NUMBER filename-match, two branch-scope placeholders,
+    # exact-match-first ordering key — bound in placeholder order.
+    assert search_db.calls[0][1][2:] == (55, "55", 12, 12, "55")
     unscoped = Db()
     list_latest_equipment_acts(limit=5, get_db_fn=lambda _: unscoped)
     assert "iscope" not in unscoped.calls[0][0] and unscoped.calls[0][1] == ()

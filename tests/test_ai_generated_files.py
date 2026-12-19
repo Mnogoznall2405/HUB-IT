@@ -432,6 +432,10 @@ def test_runtime_file_specs_use_full_equipment_tool_result_when_llm_file_is_part
         "tool_id": "itinvent.employee.list_equipment",
         "ok": True,
         "data": {
+            # Production tools emit pagination metadata; the repair path only
+            # substitutes a verified complete page, never a partial one.
+            "returned_count": 2,
+            "total": 2,
             "items": [
                 {
                     "inv_no": "100665.0",

@@ -305,6 +305,7 @@ def test_settings_and_db_selection_work_with_app_db_backend(temp_dir):
     assert settings_service.get_user_settings(15)["dashboard_sections"] == [
         "attention",
         "tasks",
+        "absences",
         "communication",
         "news",
     ]
@@ -380,6 +381,7 @@ def test_settings_mobile_bottom_nav_items_work_with_json_fallback(temp_dir, monk
     assert service.get_user_settings(22)["dashboard_sections"] == [
         "attention",
         "tasks",
+        "absences",
         "communication",
         "news",
     ]

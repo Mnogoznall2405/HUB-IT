@@ -735,4 +735,8 @@ def test_sticker_favorites_revision_is_the_single_head_descendant():
     cfg = _alembic_config("sqlite:///unused.db")
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["20261127_0185"], heads
+    assert len(heads) == 1, heads
+    # The sticker-favorites revision must stay on the single-chain path to the
+    # current head; pinning the head itself goes stale with every new migration.
+    descendants = {rev.revision for rev in script.walk_revisions()}
+    assert "20261127_0185" in descendants

@@ -97,9 +97,14 @@ def test_chat_service_health_includes_realtime_mode_and_outbox_age(monkeypatch):
             "get_metrics": staticmethod(lambda: {"index_age_sec": 21.5}),
         })(),
     })())
-    monkeypatch.setitem(sys.modules, "backend.ai_chat.service", None)
-    ai_metrics = importlib.import_module("backend.ai_chat.runtime_metrics")
-    monkeypatch.setattr(ai_metrics, "last_run_duration_ms", 3456.74)
+    # The AI runtime metrics accessor lives inside backend.ai_chat.service; the
+    # health endpoint consumes whatever it returns. Patch the seam where it is.
+    ai_service_module = importlib.import_module("backend.ai_chat.service")
+    monkeypatch.setattr(
+        ai_service_module,
+        "get_ai_chat_runtime_metrics",
+        lambda: {"last_run_duration_ms": 3456.7, "last_run_completed_at": None},
+    )
     monkeypatch.setattr(chat_service_module.chat_service, "_health_cache", None)
     monkeypatch.setenv("AI_CHAT_WORKER_CONCURRENCY", "3")
 
