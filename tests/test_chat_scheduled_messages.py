@@ -1,6 +1,7 @@
 """Scheduled ("Send later") messages: service, dispatcher, idempotency, routes (sqlite only)."""
 from __future__ import annotations
 
+import asyncio
 import importlib
 import os
 import sys
@@ -112,6 +113,23 @@ def _make_due(env, scheduled_id):
         row.scheduled_for = datetime.now(timezone.utc) - timedelta(seconds=1)
 
 
+def _drain_event_outbox(env, monkeypatch):
+    """Run the delivery worker once, the way production does after the commit."""
+    outbox_mod = importlib.import_module("backend.chat.event_outbox_service")
+    later = datetime.now(timezone.utc) + timedelta(minutes=10)
+    monkeypatch.setattr(outbox_mod, "_utc_now", lambda: later)
+    result = asyncio.run(outbox_mod.ChatEventOutboxService().poll_once())
+    assert result["failed"] == 0
+    return result
+
+
+def _outbox_rows(env, event_type):
+    with env.chat_db.chat_session(env.url) as db:
+        return list(db.execute(select(env.models.ChatEventOutbox).where(
+            env.models.ChatEventOutbox.event_type == event_type
+        )).scalars())
+
+
 def test_disabled_flag_blocks_everything(env, monkeypatch):
     monkeypatch.setenv("CHAT_SCHEDULED_MESSAGES_ENABLED", "0")
     with pytest.raises(env.sched.ScheduledMessageDisabled):
@@ -180,7 +198,7 @@ def test_update_and_cancel_are_owner_only_and_only_before_sending(env):
         env.service.cancel(current_user_id=alice, scheduled_id=row["id"])
 
 
-def test_due_message_is_sent_once_as_an_ordinary_message_of_the_sender(env):
+def test_due_message_is_sent_once_as_an_ordinary_message_of_the_sender(env, monkeypatch):
     alice, cid = int(env.alice["id"]), env.conv["id"]
     row = env.service.create(current_user_id=alice, conversation_id=cid, body="Привет из будущего", scheduled_for=_soon())
 
@@ -192,7 +210,13 @@ def test_due_message_is_sent_once_as_an_ordinary_message_of_the_sender(env):
     assert env.service.dispatch_due() == 0  # already sent, nothing to repeat
     messages = _messages(env, cid)
     assert messages == [(alice, "Привет из будущего", f"scheduled:{row['id']}")]
-    assert any(job["event_type"] == "chat.message.created" for job in env.outbox_jobs)
+    # The send commits a durable delivery-state intent; the outbox worker emits
+    # the ordinary message.created events from it (same pipeline as a live send).
+    assert len(_outbox_rows(env, "chat.message.delivery_state")) == 1
+    _drain_event_outbox(env, monkeypatch)
+    created_rows = _outbox_rows(env, "chat.message.created")
+    assert created_rows, "worker must emit ordinary message.created events for a scheduled send"
+    assert {row.conversation_id for row in created_rows} == {cid}
 
     with env.chat_db.chat_session(env.url) as db:
         stored = db.get(env.models.ChatScheduledMessage, row["id"])
@@ -293,7 +317,8 @@ def test_side_effects_failure_after_send_still_marks_the_message_sent(env, monke
     assert env.service.list_for_conversation(current_user_id=alice, conversation_id=cid) == []
 
 
-def test_failed_mark_sent_keeps_the_row_recoverable_without_duplicates(env, monkeypatch):
+def test_failed_mark_sent_rolls_back_the_whole_send_and_retries_cleanly(env, monkeypatch):
+    """The mark is written inside the send transaction: its failure leaves no partial delivery."""
     alice, cid = int(env.alice["id"]), env.conv["id"]
     row = env.service.create(current_user_id=alice, conversation_id=cid, body="once more", scheduled_for=_soon())
     _make_due(env, row["id"])
@@ -302,13 +327,15 @@ def test_failed_mark_sent_keeps_the_row_recoverable_without_duplicates(env, monk
         raise RuntimeError("write failed")
 
     monkeypatch.setattr(env.service, "_mark_sent", boom)
-    assert env.service.dispatch_due() == 1  # the message is delivered even though the mark failed
+    assert env.service.dispatch_due() == 0  # nothing committed: the send rolls back with the mark
+    assert _messages(env, cid) == []  # no partial delivery
     with env.chat_db.chat_session(env.url) as db:
-        db.get(env.models.ChatScheduledMessage, row["id"]).updated_at = datetime.now(timezone.utc) - timedelta(hours=1)
+        stored = db.get(env.models.ChatScheduledMessage, row["id"])
+        assert stored.status == "scheduled" and stored.attempt_count == 1
     monkeypatch.delattr(env.service, "_mark_sent")  # back to the class method only
-    assert env.service.recover_stuck() == 1
+    _make_due(env, row["id"])  # the failure rescheduled the row into the future
     assert env.service.dispatch_due() == 1
-    assert len(_messages(env, cid)) == 1  # same client_message_id -> deduplicated
+    assert len(_messages(env, cid)) == 1
     with env.chat_db.chat_session(env.url) as db:
         assert db.get(env.models.ChatScheduledMessage, row["id"]).status == "sent"
 
@@ -420,7 +447,7 @@ def test_0125_creates_the_table_when_0124_was_recorded_without_it(tmp_path):
     engine, cfg = _alembic_sqlite(tmp_path)
     command.stamp(cfg, "20261002_0124")  # version recorded, DDL never ran
     assert not sa.inspect(engine).has_table("chat_scheduled_messages")
-    command.upgrade(cfg, "head")  # same app scope that produced the broken state
+    command.upgrade(cfg, "20261002_0125")  # same app scope that produced the broken state
     inspector = sa.inspect(engine)
     assert inspector.has_table("chat_scheduled_messages")
     assert {index["name"] for index in inspector.get_indexes("chat_scheduled_messages")} == {
@@ -439,7 +466,7 @@ def test_0125_is_idempotent_when_0124_created_the_table(tmp_path):
     command.stamp(cfg, "20260925_0123")
     command.upgrade(cfg, "20261002_0124")
     assert sa.inspect(engine).has_table("chat_scheduled_messages")
-    command.upgrade(cfg, "head")  # must not fail on "table already exists"
+    command.upgrade(cfg, "20261002_0125")  # must not fail on "table already exists"
     assert sa.inspect(engine).has_table("chat_scheduled_messages")
     command.downgrade(cfg, "20261002_0124")  # 0125 downgrade leaves the table of 0124
     assert sa.inspect(engine).has_table("chat_scheduled_messages")
@@ -451,7 +478,7 @@ def test_0125_skips_a_database_without_chat_tables(tmp_path):
 
     engine, cfg = _alembic_sqlite(tmp_path, with_conversations=False)
     command.stamp(cfg, "20261002_0124")
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "20261002_0125")
     assert not sa.inspect(engine).has_table("chat_scheduled_messages")
 
 
