@@ -101,6 +101,7 @@ it('does not rerender 1C DO task cards for a draft keystroke or refresh spinner'
   await waitFor(() => expect(view.getByText('Document task 00')).toBeTruthy());
   mockTaskCardRender.mockClear();
 
+  await fireEvent.press(view.getByTestId('native-docflow-search-toggle'));
   await fireEvent.changeText(view.getByTestId('native-docflow-search'), 'd');
   const draftTypingRenders = mockTaskCardRender.mock.calls.length;
   mockTaskCardRender.mockClear();

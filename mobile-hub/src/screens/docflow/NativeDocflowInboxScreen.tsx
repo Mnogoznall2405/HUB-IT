@@ -7,6 +7,7 @@ import {
   Alert,
   AppState,
   FlatList,
+  Keyboard,
   type ListRenderItemInfo,
   Pressable,
   StyleSheet,
@@ -33,7 +34,7 @@ import {
 import { FadeInRow, SkeletonCards } from '../../components/ui/LoadingSkeleton';
 import { NativeDocflowTaskCard } from '../../components/docflow/NativeDocflowTaskCard';
 import { HubTextField } from '../../components/ui/HubTextField';
-import { NativeSegmentedControl } from '../../components/ui/NativeFilterControls';
+import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
 import { resolveNativeDocflowError } from '../../docflow/docflowError';
 import {
   DOCFLOW_SCOPE_OPTIONS,
@@ -90,6 +91,7 @@ export function NativeDocflowInboxScreen() {
   const [scope, setScope] = useState<DocflowScope>(() => initialScope(first(params.scope)));
   const [queryDraft, setQueryDraft] = useState(() => first(params.q).slice(0, 200));
   const [query, setQuery] = useState(() => first(params.q).slice(0, 200));
+  const [searchVisible, setSearchVisible] = useState(Boolean(query));
   const [tasks, setTasks] = useState<DocflowTaskSummary[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [asOf, setAsOf] = useState('');
@@ -392,7 +394,49 @@ export function NativeDocflowInboxScreen() {
   return (
     <AccountScreenScaffold
       title="1С ДО"
-      rightAction={canCreate && profile?.configured ? <Pressable testID="native-docflow-create-assignment" accessibilityRole="button" accessibilityLabel="Создать поручение" onPress={() => router.push('/(shell)/docflow/create' as never)} style={styles.searchAction}><MaterialCommunityIcons name="plus" size={24} color={tokens.primary} /></Pressable> : undefined}
+      rightAction={profile?.configured ? (
+        <View style={styles.headerActions}>
+          <Pressable
+            testID="native-docflow-search-toggle"
+            accessibilityRole="button"
+            accessibilityLabel={searchVisible ? 'Закрыть и очистить поиск' : 'Поиск по заданиям'}
+            accessibilityState={{ expanded: searchVisible }}
+            onPress={() => {
+              if (searchVisible) {
+                setQueryDraft('');
+                setQuery('');
+              }
+              setSearchVisible(!searchVisible);
+            }}
+            style={styles.headerAction}
+          >
+            <MaterialCommunityIcons name={searchVisible ? 'close' : 'magnify'} size={23} color={tokens.iconMuted} />
+          </Pressable>
+          {canCreate ? (
+            <Pressable
+              testID="native-docflow-create-assignment"
+              accessibilityRole="button"
+              accessibilityLabel="Создать поручение"
+              onPress={() => router.push('/(shell)/docflow/create' as never)}
+              style={styles.headerAction}
+            >
+              <MaterialCommunityIcons name="plus" size={24} color={tokens.primary} />
+            </Pressable>
+          ) : null}
+          <Pressable
+            testID="native-docflow-credentials-open"
+            accessibilityRole="button"
+            accessibilityLabel="Настроить подключение 1С"
+            accessibilityHint={[status, profile.login].filter(Boolean).join('. ')}
+            onPress={openCredentials}
+            disabled={offlineMode}
+            accessibilityState={{ disabled: offlineMode }}
+            style={styles.headerAction}
+          >
+            <MaterialCommunityIcons name="account-cog-outline" size={23} color={offlineMode ? tokens.textTertiary : tokens.iconMuted} />
+          </Pressable>
+        </View>
+      ) : undefined}
       tokens={tokens}
       scroll={false}
       contentUnderNav
@@ -404,61 +448,84 @@ export function NativeDocflowInboxScreen() {
         </View>
       ) : null}
 
-      {profile?.configured ? <Pressable testID="native-docflow-credentials-open" accessibilityRole="button" accessibilityLabel="Настроить подключение 1С" onPress={openCredentials} disabled={offlineMode} style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 }}><MaterialCommunityIcons name="account-check-outline" size={20} color={tokens.primary} /><Text numberOfLines={1} style={{ flex: 1, color: tokens.textSecondary }}>{status} · {profile.login}</Text><MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} /></Pressable> : <>
-      <View style={[styles.connection, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-        <View style={[styles.connectionIcon, { backgroundColor: profile?.configured ? tokens.accentSoft : tokens.actionBg }]}>
-          <MaterialCommunityIcons name="account-key-outline" size={22} color={profile?.configured ? tokens.primary : tokens.iconMuted} />
+      {!profile?.configured ? (
+        <View style={[styles.connection, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
+          <View style={[styles.connectionIcon, { backgroundColor: tokens.actionBg }]}>
+            <MaterialCommunityIcons name="account-key-outline" size={22} color={tokens.iconMuted} />
+          </View>
+          <View style={styles.connectionBody}>
+            <Text style={[styles.connectionTitle, { color: tokens.textPrimary }]}>{loadingProfile ? 'Проверяем подключение…' : status}</Text>
+            <Text style={[styles.connectionMeta, { color: tokens.textSecondary }]}>Личная учётная запись 1С</Text>
+          </View>
+          <Pressable testID="native-docflow-credentials-open" onPress={openCredentials} disabled={offlineMode} accessibilityRole="button" accessibilityState={{ disabled: offlineMode }} style={[styles.connectionAction, { borderColor: tokens.border, opacity: offlineMode ? 0.5 : 1 }]}>
+            <Text style={[styles.connectionActionText, { color: tokens.primary }]}>Подключить</Text>
+          </Pressable>
         </View>
-        <View style={styles.connectionBody}>
-          <Text style={[styles.connectionTitle, { color: tokens.textPrimary }]}>{loadingProfile ? 'Проверяем подключение…' : status}</Text>
-          <Text numberOfLines={1} style={[styles.connectionMeta, { color: tokens.textSecondary }]}>{profile?.configured ? profile.login || 'Пользователь 1С' : 'Личная учётная запись 1С'}</Text>
-        </View>
-        <Pressable testID="native-docflow-credentials-open" onPress={openCredentials} disabled={offlineMode} accessibilityRole="button" accessibilityState={{ disabled: offlineMode }} style={[styles.connectionAction, { borderColor: tokens.border, opacity: offlineMode ? 0.5 : 1 }]}>
-          <Text style={[styles.connectionActionText, { color: tokens.primary }]}>{profile?.configured ? 'Настроить' : 'Подключить'}</Text>
-        </Pressable>
-      </View>
-
-      </>}
+      ) : null}
       {profile?.configured ? (
         <>
-          <NativeSegmentedControl
-            options={DOCFLOW_SCOPE_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
-            selected={scope}
-            onSelect={(value) => { if (!loadingTasks) setScope(value as typeof scope); }}
-            tokens={tokens}
-            testIDPrefix="native-docflow-scope"
-          />
-          <View style={[styles.search, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-            <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
-            <TextInput
-              testID="native-docflow-search"
-              value={queryDraft}
-              onChangeText={(value) => setQueryDraft(value.slice(0, 200))}
-              onSubmitEditing={() => setQuery(queryDraft.trim())}
-              placeholder="Поиск по заданиям"
-              placeholderTextColor={tokens.textTertiary}
-              accessibilityLabel="Поиск по моим заданиям 1С"
-              returnKeyType="search"
-              style={[styles.searchInput, { color: tokens.textPrimary }]}
-            />
-            {queryDraft ? (
-              <Pressable onPress={() => { setQueryDraft(''); setQuery(''); }} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.searchAction}>
-                <MaterialCommunityIcons name="close" size={19} color={tokens.iconMuted} />
+          {profile.status === 'invalid' || profile.status === 'unavailable' ? (
+            <Text accessibilityRole="alert" style={[styles.warning, { color: tokens.error }]}>{status}</Text>
+          ) : null}
+          {searchVisible ? (
+            <View style={[styles.search, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
+              <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
+              <TextInput
+                autoFocus={!query}
+                testID="native-docflow-search"
+                value={queryDraft}
+                maxLength={200}
+                onChangeText={setQueryDraft}
+                onSubmitEditing={() => setQuery(queryDraft.trim())}
+                placeholder="Поиск по заданиям"
+                placeholderTextColor={tokens.textTertiary}
+                accessibilityLabel="Поиск по моим заданиям 1С"
+                returnKeyType="search"
+                style={[styles.searchInput, { color: tokens.textPrimary }]}
+              />
+              {queryDraft || query ? (
+                <Pressable onPress={() => { setQueryDraft(''); setQuery(''); }} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.searchAction}>
+                  <MaterialCommunityIcons name="close" size={19} color={tokens.iconMuted} />
+                </Pressable>
+              ) : null}
+              <Pressable
+                testID="native-docflow-search-submit"
+                onPress={() => { Keyboard.dismiss(); setQuery(queryDraft.trim()); }}
+                disabled={loadingTasks}
+                accessibilityRole="button"
+                accessibilityLabel="Найти задания"
+                style={[styles.searchAction, { backgroundColor: tokens.primary }]}
+              >
+                <MaterialCommunityIcons name="arrow-right" size={19} color="#fff" />
               </Pressable>
-            ) : null}
-            <Pressable testID="native-docflow-search-submit" onPress={() => setQuery(queryDraft.trim())} disabled={loadingTasks} accessibilityRole="button" accessibilityLabel="Найти задания" style={[styles.searchAction, { backgroundColor: tokens.primary }]}>
-              <MaterialCommunityIcons name="arrow-right" size={19} color="#fff" />
-            </Pressable>
-          </View>
+            </View>
+          ) : null}
           <View style={styles.listMeta}>
-            <Text style={[styles.metaText, { color: tokens.textSecondary }]}>Найдено: {tasks.length}{truncated ? '+' : ''}</Text>
-            {asOf ? <Text style={[styles.metaText, { color: tokens.textSecondary }]}>Обновлено: {formatDocflowDate(asOf)}</Text> : null}
+            <NativeTabPicker
+              title="Задания 1С"
+              options={[...DOCFLOW_SCOPE_OPTIONS]}
+              selected={scope}
+              onSelect={setScope}
+              tokens={tokens}
+              testIDPrefix="native-docflow-scope"
+              style={styles.scope}
+            />
+            <View style={styles.summary}>
+              <Text style={[styles.count, { color: tokens.textPrimary }]}>Найдено: {tasks.length}{truncated ? '+' : ''}</Text>
+              {asOf ? (
+                <Text accessibilityLabel={`Обновлено: ${formatDocflowDate(asOf)}`} style={[styles.metaText, { color: tokens.textSecondary }]}>
+                  {formatDocflowDate(asOf)}
+                </Text>
+              ) : null}
+            </View>
           </View>
           <FlatList
             initialNumToRender={12}
             maxToRenderPerBatch={10}
             windowSize={7}
             testID="native-docflow-list"
+            keyboardDismissMode="on-drag"
+            keyboardShouldPersistTaps="handled"
             style={styles.taskList}
             data={tasks}
             keyExtractor={(item) => item.ref}
@@ -500,6 +567,9 @@ export function NativeDocflowInboxScreen() {
             title={profile?.configured ? 'Обновить подключение' : 'Подключить документооборот'}
             description="Логин и пароль передаются только backend HUB-IT и хранятся в защищённом виде. Пароль после закрытия формы очищается."
           >
+            {profile?.configured ? (
+              <Text style={[styles.warning, { color: tokens.textSecondary }]}>{[status, profile.login].filter(Boolean).join(' · ')}</Text>
+            ) : null}
             <HubTextField
               testID="native-docflow-credential-login"
               label="Логин 1С"
@@ -556,6 +626,7 @@ export function NativeDocflowInboxScreen() {
 }
 
 const styles = StyleSheet.create({
+  headerActions: { flexDirection: 'row', alignItems: 'center' },
   headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   warning: { marginBottom: 7, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   errorBox: { borderWidth: 1, borderRadius: 12, padding: 10, marginBottom: 8 },
@@ -569,11 +640,14 @@ const styles = StyleSheet.create({
   connectionAction: { minHeight: 44, borderRadius: 12, borderWidth: 1, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' },
   connectionActionText: { fontSize: 11, fontWeight: '800' },
 
-  search: { minHeight: 48, borderRadius: 14, borderWidth: 1, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 7 },
+  search: { marginBottom: 8, minHeight: 48, borderRadius: 14, borderWidth: 1, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 7 },
   searchInput: { flex: 1, minWidth: 0, fontSize: 14, paddingVertical: 8 },
   searchAction: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  listMeta: { minHeight: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  metaText: { fontSize: 10 },
+  listMeta: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 10 },
+  scope: { flex: 1.15, minWidth: 0, paddingHorizontal: 10 },
+  summary: { flex: 1, minWidth: 0, gap: 2 },
+  count: { fontSize: 13, fontWeight: '700', textAlign: 'right' },
+  metaText: { fontSize: 11, textAlign: 'right' },
   taskList: { flex: 1 },
   list: { paddingBottom: 12 },
   emptyList: { flexGrow: 1 },

@@ -19,6 +19,9 @@ export const NativeDocflowTaskCard = memo(function NativeDocflowTaskCard({
   onPress: (taskRef: string) => void;
 }) {
   const overdue = isDocflowTaskOverdue(task);
+  const status = docflowTaskStatus(task);
+  const statusColor = task.completed ? tokens.success : tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const dateLabel = task.completed ? 'Завершено' : overdue ? 'Просрочено' : task.due_at ? 'Срок' : 'Создано';
   const date = task.completed
     ? formatDocflowDate(task.completed_at)
     : formatDocflowDate(task.due_at || task.created_at);
@@ -27,7 +30,7 @@ export const NativeDocflowTaskCard = memo(function NativeDocflowTaskCard({
       testID={`native-docflow-task-${task.ref}`}
       onPress={() => onPress(task.ref)}
       accessibilityRole="button"
-      accessibilityLabel={`${task.title}, ${docflowTaskStatus(task)}`}
+      accessibilityLabel={[task.title, status, task.task_type_label, task.author, date && `${dateLabel}: ${date}`].filter(Boolean).join('. ')}
       style={({ pressed }) => [
         styles.card,
         {
@@ -38,28 +41,25 @@ export const NativeDocflowTaskCard = memo(function NativeDocflowTaskCard({
       ]}
     >
       <View style={styles.heading}>
-        <View style={[styles.icon, { backgroundColor: task.completed ? tokens.selected : tokens.accentSoft }]}>
-          <MaterialCommunityIcons
-            name={task.completed ? 'check-circle-outline' : 'file-document-outline'}
-            size={22}
-            color={task.completed ? tokens.success : tokens.primary}
-          />
+        <View style={styles.labels}>
+          <Text style={[styles.status, { color: statusColor, backgroundColor: tokens.accentSoft }]}>{status}</Text>
+          {task.task_type_label ? (
+            <Text numberOfLines={2} style={[styles.type, { color: tokens.textSecondary }]}>{task.task_type_label}</Text>
+          ) : null}
         </View>
-        <View style={styles.body}>
-          <Text numberOfLines={3} style={[styles.title, { color: tokens.textPrimary }]}>{task.title}</Text>
-          <View style={styles.metaRow}>
-            <Text style={[styles.status, { color: task.completed ? tokens.success : tokens.primary }]}>{docflowTaskStatus(task)}</Text>
-            {task.task_type_label ? (
-              <Text numberOfLines={1} style={[styles.meta, { color: tokens.textSecondary }]}>{task.task_type_label}</Text>
-            ) : null}
-          </View>
-        </View>
-        <MaterialCommunityIcons name="chevron-right" size={21} color={tokens.iconMuted} />
+        <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} />
       </View>
-      {task.author || date ? (
-        <View style={styles.footer}>
-          {task.author ? <Text numberOfLines={1} style={[styles.footerText, { color: tokens.textSecondary }]}>{task.author}</Text> : <View />}
-          {date ? <Text style={[styles.date, { color: overdue ? tokens.error : tokens.textSecondary }]}>{overdue ? 'Просрочено · ' : ''}{date}</Text> : null}
+      <Text numberOfLines={3} style={[styles.title, { color: tokens.textPrimary }]}>{task.title}</Text>
+      {task.author ? (
+        <View style={styles.line}>
+          <MaterialCommunityIcons name="account-outline" size={16} color={tokens.iconMuted} />
+          <Text numberOfLines={2} style={[styles.author, { color: tokens.textSecondary }]}>{task.author}</Text>
+        </View>
+      ) : null}
+      {date ? (
+        <View style={styles.line}>
+          <MaterialCommunityIcons name={overdue ? 'clock-alert-outline' : 'calendar-blank-outline'} size={16} color={overdue ? tokens.error : tokens.iconMuted} />
+          <Text style={[styles.date, { color: overdue ? tokens.error : tokens.textSecondary }]}>{dateLabel}: {date}</Text>
         </View>
       ) : null}
     </Pressable>
@@ -67,15 +67,13 @@ export const NativeDocflowTaskCard = memo(function NativeDocflowTaskCard({
 });
 
 const styles = StyleSheet.create({
-  card: { minHeight: 92, borderRadius: 16, borderWidth: 1, padding: 12, marginBottom: 9 },
-  heading: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  icon: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  body: { flex: 1, minWidth: 0 },
-  title: { fontSize: 14, lineHeight: 19, fontWeight: '800' },
-  metaRow: { marginTop: 6, flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  status: { fontSize: 11, lineHeight: 15, fontWeight: '800' },
-  meta: { flexShrink: 1, fontSize: 11, lineHeight: 15 },
-  footer: { marginTop: 9, paddingLeft: 52, flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
-  footerText: { flex: 1, minWidth: 0, fontSize: 11 },
-  date: { fontSize: 10, fontWeight: '700' },
+  card: { borderRadius: 15, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 10, marginBottom: 10, gap: 5 },
+  heading: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  labels: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 9, rowGap: 4 },
+  status: { maxWidth: '100%', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 7, fontSize: 11, fontWeight: '700' },
+  type: { maxWidth: '100%', fontSize: 12 },
+  title: { fontSize: 15, lineHeight: 20, fontWeight: '700', marginBottom: 2 },
+  line: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
+  author: { flex: 1, minWidth: 0, fontSize: 12 },
+  date: { flex: 1, minWidth: 0, fontSize: 12, fontWeight: '600' },
 });

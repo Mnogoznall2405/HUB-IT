@@ -209,6 +209,7 @@ it("does not refetch the profile when submitting another online search", async (
   const v = await render(<NativeDocflowInboxScreen />);
   await waitFor(() => expect(docflowApi.listDocflowTasks).toHaveBeenCalledTimes(1));
   expect(docflowApi.getDocflowProfile).toHaveBeenCalledTimes(1);
+  await fireEvent.press(v.getByTestId("native-docflow-search-toggle"));
   await fireEvent.changeText(v.getByTestId("native-docflow-search"), "different-query");
   await fireEvent.press(v.getByTestId("native-docflow-search-submit"));
   await waitFor(() => expect(docflowApi.listDocflowTasks).toHaveBeenCalledTimes(2));
