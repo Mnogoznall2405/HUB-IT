@@ -2,6 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
+import filePreview from '../../modules/hubit-file-preview';
 import type { ChatAttachment } from '../api/types';
 import { getSessionGeneration, getSessionUserId } from '../auth/tokenStore';
 import { isNativeOfflineReadOnly } from '../offline/nativeOfflinePolicy';
@@ -449,7 +450,13 @@ export async function downloadTrustedChatMedia(
 }
 
 export async function openNativeFile(file: File, mimeType?: string | null): Promise<void> {
-  if (Platform.OS === 'ios') return shareNativeFile(file, file.name, mimeType);
+  if (Platform.OS === 'ios') {
+    if (await filePreview?.previewAsync(file.uri)) return;
+    if (mimeType === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+      throw new Error('Предпросмотр PDF недоступен в этой сборке HUB-IT.');
+    }
+    return shareNativeFile(file, file.name, mimeType);
+  }
   if (Platform.OS !== 'android') throw new Error('Открытие файла доступно только в приложении');
   await IntentLauncher.startActivityAsync(ANDROID_VIEW_ACTION, {
     data: file.contentUri,
