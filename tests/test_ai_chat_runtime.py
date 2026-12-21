@@ -1225,6 +1225,8 @@ def test_default_bot_backfill_seeds_live_tools_only_once(tmp_path, monkeypatch):
         "ai.files.create",
         "ai.files.report",
         "ai.files.convert_document",
+        "office.mail.contacts.resolve",
+        "office.action.mail_send_draft",
     ]
     assert backfilled["live_data_enabled"] is True
 

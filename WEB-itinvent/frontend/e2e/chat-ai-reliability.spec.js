@@ -405,7 +405,7 @@ async function componentPicker(page, { ocrAvailable = true } = {}) {
       },
     } });
   }, ocrAvailable);
-  await page.goto('/ai-agent');
+  await page.goto('/ai-agent?mode=local');
 }
 
 test('Desktop can cancel installation and open chat with OCR unavailable', async ({ page }) => {
@@ -467,12 +467,13 @@ test('Desktop downloads only the selected component and can run without OCR', as
   expect(await page.evaluate(() => window.componentRequests)).toEqual(['agent', 'ocr']);
 });
 
-async function openDesktopCard(page, conversationId) {
+async function openDesktopCard(page, conversationId, shared = false) {
   await login(page);
   // Stand in for the WebView2 bridge, not the review UI or the business API.
   await page.addInitScript(() => {
     if (window !== window.top) return;
     const events = new EventTarget();
+    window.emitSaved = (data) => events.dispatchEvent(new MessageEvent('message', { data }));
     window.templateTransfer = { chunks: [], prompts: [] };
     Object.defineProperty(window.chrome, 'webview', { value: {
       addEventListener: (...args) => events.addEventListener(...args),
@@ -509,7 +510,7 @@ async function openDesktopCard(page, conversationId) {
     const items = (await result.json()).items.filter((item) => item.conversation_id === conversationId);
     await route.fulfill({ json: { items, next_cursor: null } });
   });
-  await page.goto('/ai-agent');
+  await page.goto(shared ? '/ai-agent' : '/ai-agent?mode=local');
   return page.getByRole('region', { name: 'Действия в чате' });
 }
 
@@ -1467,3 +1468,172 @@ for (const edited of [false, true]) {
     expect(requests).toBe(1);
   });
 }
+
+test('shared assistant history: Desktop to web and back', async ({ page, browser }, testInfo) => {
+  test.skip(process.env.E2E_AI_HISTORY !== '1' || process.env.E2E_FILES_WORKER !== '1',
+    'requires the shared-history fixture and the local My Files worker');
+  const shareRequests = [];
+  const grantRequests = [];
+  const uploadPosts = [];
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname;
+    if (path.endsWith('/documents/share')) shareRequests.push(path);
+    if (path.includes('/assistant/grant')) grantRequests.push(path);
+    if (req.method() === 'POST' && path.endsWith('/my-files/upload-sessions')) uploadPosts.push(path);
+  });
+  await openDesktopCard(page, null, true);
+
+  // The shared surface is the corporate conversation itself: the seeded waiting card
+  // and the composer, never an OpenCode frame or a grant roundtrip.
+  const subject = 'HUB-HISTORY';
+  const cardText = page.getByTestId('chat-ai-action-card');
+  await expect(cardText.filter({ hasText: subject })).toBeVisible();
+  await expect(cardText.filter({ hasText: subject })).toContainText('Выберите документ из общего чата');
+  await expect(page.locator('iframe[title="HUB Assistant"]')).toHaveCount(0);
+  await expect(page.getByTestId('chat-composer-textarea')).toBeVisible();
+  await expect(page.getByTestId('chat-composer-textarea')).toHaveAttribute('aria-placeholder', /Спросите ассистента/);
+  expect(grantRequests).toEqual([]);
+
+  // Explicit local mode via keyboard only.
+  await page.getByRole('button', { name: 'Локальные инструменты', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  const frame = page.locator('iframe[title="HUB Assistant"]');
+  await frame.waitFor({ state: 'visible', timeout: 45000 });
+  const token = new URL(await frame.getAttribute('src')).searchParams.get('hubBridgeToken');
+  expect(token).toBeTruthy();
+
+  // Two equally sized revisions of one document arrive as native save receipts; the
+  // legacy picker flow supplies the bytes because the fake host has no receipt files.
+  const revisions = await Promise.all([1, 2].map((v) => readFile(join(state, `revision-${v}.docx`))));
+  expect(revisions[0].length).toBe(revisions[1].length);
+  const digests = revisions.map((bytes) => digest(bytes));
+  expect(digests[0]).not.toBe(digests[1]);
+  const sessionId = `ses_${'m'.repeat(26)}`;
+  for (const [index, bytes] of revisions.entries()) {
+    await page.evaluate(([data]) => window.emitSaved(data), [{
+      version: 1, type: 'opencode.documentSaved', instanceId: token, sessionId,
+      messageId: `msg_rev${index + 1}`, toolId: 'docs', fileName: 'report.docx',
+      size: bytes.length, sha256: digests[index],
+    }]);
+  }
+  const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const rows = digests.map((hex) => page.getByRole('group', { name: new RegExp(`SHA-256: ${hex.slice(0, 12)}`) }));
+  await expect(rows[0]).toBeVisible();
+  await expect(rows[1]).toBeVisible();
+
+  // Wrong bytes for the second revision are a mismatch, never an upload.
+  await rows[1].locator('input[type="file"]').setInputFiles({ name: 'report.docx', mimeType: docxMime, buffer: revisions[0] });
+  const uploadsBefore = uploadPosts.length;
+  await rows[1].getByRole('button', { name: /Сохранить в Мои файлы/ }).click();
+  await expect(rows[1]).toContainText('не совпадает');
+  expect(uploadPosts).toHaveLength(uploadsBefore);
+  await rows[1].locator('input[type="file"]').setInputFiles({ name: 'report.docx', mimeType: docxMime, buffer: revisions[1] });
+
+  // Both correct copies go to My Files through the real upload API.
+  await rows[0].locator('input[type="file"]').setInputFiles({ name: 'report.docx', mimeType: docxMime, buffer: revisions[0] });
+  await rows[0].getByRole('button', { name: /Сохранить в Мои файлы/ }).click();
+  await rows[1].getByRole('button', { name: /Сохранить в Мои файлы/ }).click();
+  await expect.poll(async () => {
+    const listing = await (await page.request.get('/api/v1/my-files')).json();
+    return (listing.items || []).filter((item) => item.original_file_name === 'report.docx' && item.status === 'ready').length;
+  }, { timeout: 30000 }).toBe(2);
+
+  // Publishing is never implicit: a synthetic click is ignored and no share request
+  // exists before the deliberate trusted click on each row.
+  for (const row of rows) {
+    const share = row.getByRole('button', { name: /Добавить в общий чат/ });
+    await share.waitFor({ state: 'visible' });
+    await share.evaluate((element) => element.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  }
+  await page.waitForTimeout(500);
+  expect(shareRequests).toEqual([]);
+  for (const row of rows) {
+    await row.getByRole('button', { name: /Добавить в общий чат/ }).click();
+    await expect(row).toContainText('Документ добавлен в общий чат.');
+  }
+  expect(shareRequests).toHaveLength(2);
+  const mailLog = async () => JSON.parse(await readFile(join(state, 'mail-sends.json'), 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') return '[]';
+    throw error;
+  }));
+  expect((await mailLog()).filter((item) => item.subject === subject)).toEqual([]);
+
+  // The same waiting card in an independent narrow web session: no local mode here.
+  const web = await browser.newContext({ viewport: { width: 320, height: 800 } });
+  try {
+    const other = await web.newPage();
+    await login(other);
+    await other.goto('/ai-agent');
+    await expect(other.getByRole('button', { name: 'Локальные инструменты', exact: true })).toHaveCount(0);
+    const waiting = other.getByTestId('chat-ai-action-card').filter({ hasText: subject });
+    await expect(waiting).toBeVisible();
+
+    // The picker opens with nothing selected and a disabled submit.
+    await waiting.getByRole('button', { name: 'Выбрать из истории' }).click();
+    const dialog = other.getByRole('dialog');
+    await expect(dialog).toContainText('Документы общего чата');
+    const attach = dialog.getByRole('button', { name: 'Прикрепить' });
+    await expect(attach).toBeDisabled();
+    expect(await dialog.getByRole('checkbox', { checked: true }).count()).toBe(0);
+    await expect(dialog).toContainText('актуальная версия');
+    await expect(dialog).toContainText('предыдущая версия');
+
+    // Attaching the previous revision produces a new card pinned to exactly its digest.
+    await dialog.getByText(/предыдущая версия/).locator('xpath=ancestor::label[1]').locator('input').click();
+    await expect(attach).toBeEnabled();
+    await attach.click();
+    const pinnedOld = other.getByTestId('chat-ai-action-card')
+      .filter({ hasText: subject }).filter({ hasText: digests[0].slice(0, 12) });
+    await expect(pinnedOld).toBeVisible();
+    await expect(pinnedOld).not.toContainText(digests[1].slice(0, 12));
+
+    // Replacing with the latest revision supersedes it again with the new digest.
+    await pinnedOld.getByRole('button', { name: 'Заменить вложения' }).click();
+    const replace = other.getByRole('dialog');
+    await replace.getByText(/актуальная версия/).locator('xpath=ancestor::label[1]').locator('input').click();
+    await replace.getByRole('button', { name: 'Прикрепить' }).click();
+    const pinnedNew = other.getByTestId('chat-ai-action-card')
+      .filter({ hasText: subject }).filter({ hasText: digests[1].slice(0, 12) });
+    await expect(pinnedNew).toBeVisible();
+
+    // The pinned download is byte-identical, the card fits the narrow viewport and the
+    // editor keeps the digest visible without offering attachment changes.
+    const [download] = await Promise.all([
+      other.waitForEvent('download'),
+      pinnedNew.getByRole('button', { name: /Скачать/ }).click(),
+    ]);
+    const downloaded = join(testInfo.outputPath('downloaded-report.docx'));
+    await download.saveAs(downloaded);
+    expect((await readFile(downloaded)).equals(revisions[1])).toBe(true);
+    const box = await pinnedNew.boundingBox();
+    expect(box.width).toBeLessThanOrEqual(320);
+    await pinnedNew.getByRole('button', { name: 'Изменить' }).click();
+    const editor = other.getByRole('dialog');
+    await expect(editor).toContainText(digests[1].slice(0, 12));
+    await expect(editor.getByRole('checkbox')).toHaveCount(0);
+    await editor.getByRole('button', { name: 'Отмена' }).click();
+
+    // Nothing left the outbox so far, and the Desktop shared surface agrees.
+    expect((await mailLog()).filter((item) => item.subject === subject)).toEqual([]);
+    await page.getByRole('button', { name: 'Общий чат', exact: true }).click();
+    const desktopCard = page.getByTestId('chat-ai-action-card')
+      .filter({ hasText: subject }).filter({ hasText: digests[1].slice(0, 12) });
+    await expect(desktopCard).toBeVisible();
+
+    // Confirmation happens in the web session only; exactly one delivery with the
+    // latest bytes reaches the fake sink.
+    await pinnedNew.getByRole('button', { name: 'Подтвердить и отправить' }).click();
+    await expect(pinnedNew).toContainText('Письмо отправлено');
+    const sent = (await mailLog()).map((item, i) => ({ ...item, index: i + 1 })).filter((item) => item.subject === subject);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ to: ['history@example.test'], attachment: 'report.docx' });
+    expect((await readFile(join(state, `attachment-${sent[0].index}.bin`))).equals(revisions[1])).toBe(true);
+    // Realtime, not reload: the open Desktop session reflects the confirmation live.
+    await expect(desktopCard).toContainText('Письмо отправлено', { timeout: 15000 });
+    await page.reload();
+    await expect(page.getByTestId('chat-ai-action-card').filter({ hasText: subject }).filter({ hasText: digests[1].slice(0, 12) })).toContainText('Письмо отправлено');
+    await page.screenshot({ path: testInfo.outputPath('shared-history-confirmed.png') });
+  } finally {
+    await web.close();
+  }
+});

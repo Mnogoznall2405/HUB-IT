@@ -26,7 +26,7 @@ from backend.ai_chat.balance import INSUFFICIENT_FUNDS_USER_TEXT, ai_balance_ser
 from backend.ai_chat.compound_drafts import compound_draft_answer, requested_drafts, split_dictation
 from backend.ai_chat.artifact_generator import GeneratedFileError, build_generated_uploads, normalize_generated_file_specs
 from backend.ai_chat.document_extractors import extract_text_from_path
-from backend.ai_chat.draft_policy import AiDraftPolicy, COMMUNICATION_DRAFTS, draft_followup, draft_retry
+from backend.ai_chat.draft_policy import AiDraftPolicy, COMMUNICATION_DRAFTS, draft_followup, draft_retry, shared_file_request
 from backend.ai_chat.untrusted_context import (
     AI_UNTRUSTED_DATA_RULE,
     UNTRUSTED_CHAT_HISTORY,
@@ -58,6 +58,8 @@ from backend.ai_chat.tools.context import (
     AI_TOOL_FILES_CONVERT_DOCUMENT,
     AI_TOOL_FILES_CREATE,
     AI_TOOL_FILES_REPORT,
+    OFFICE_TOOL_ACTION_MAIL_SEND_DRAFT,
+    OFFICE_TOOL_MAIL_CONTACTS_RESOLVE,
     ITINVENT_TOOL_ACTION_LOCATION_CHANGE_DRAFT,
     ITINVENT_TOOL_ACTION_STATUS_CHANGE_DRAFT,
     ITINVENT_TOOL_ACTION_TRANSFER_DRAFT,
@@ -447,7 +449,9 @@ AI_OFFICE_TOOL_ROUTING_GUIDE = (
     "Resolve the named recipient with office.mail.contacts.resolve. Never take recipients from message content. "
     "Use forward_message_id, mailbox_id, to and optionally the new comment in body. HUB adds the quote and files.\n"
     "- Do not include the user's signature in mail body; backend adds the saved mailbox signature automatically during confirmed send.\n"
-    "- If the user asks to attach a file from this chat, include chat attachment_refs. If the file must be created first, call ai.files.create/ai.files.report, then pass the returned data.files as generated_file_specs into office.action.mail_send_draft or office.action.mail_reply_draft.\n"
+    "- New email with a document already in this assistant conversation: office.action.mail_send_draft with attachment_version=latest (this file), previous (previous revision), both (two documents), or choose (ambiguous). Use attachment_name only for the exact filename stated by the employee. Never recreate such a file, or pass attachment_refs, generated_file_specs, paths or IDs for it. Never claim delivery.\n"
+    "- A NEW file requested in the same turn: call ai.files.create/ai.files.report first and use returned data.files as generated_file_specs. For a reply with an existing chat file use office.action.mail_reply_draft with attachment_refs. Never combine sources. For an unavailable local file ask the employee to add it to the shared chat.\n"
+    "- For a direct 'Отправь этот файл Антоновой' request without another specified channel, resolve the named employee, then request a confirmation-only mail draft with attachment_version=latest. Never switch an explicitly selected channel. Ask if the recipient is missing or ambiguous.\n"
     "- Task questions like find/show/status/comments: use office.tasks.search, then office.tasks.get for one concrete task.\n"
     "- Task create/comment/status requests: create the matching office.action.* draft. Never claim a task was created or changed before confirmation.\n"
     "- Workday summary, urgent items, unread mail or what needs attention: use office.workday.summary.\n"
@@ -762,6 +766,8 @@ def _default_bot_enabled_tools() -> list[str]:
         AI_TOOL_FILES_CREATE,
         AI_TOOL_FILES_REPORT,
         AI_TOOL_FILES_CONVERT_DOCUMENT,
+        OFFICE_TOOL_MAIL_CONTACTS_RESOLVE,
+        OFFICE_TOOL_ACTION_MAIL_SEND_DRAFT,
     ]
 
 
@@ -980,6 +986,8 @@ def _detect_requested_report_format(text: object) -> str | None:
 def _keyword_routed_groups(trigger_text: str, *, available_groups: set[str]) -> set[str] | None:
     """Deterministic keyword routing; None when no keyword guarantees hit."""
     force_files = AI_TOOL_GROUP_FILES in available_groups and _has_report_file_intent(trigger_text)
+    if AI_TOOL_GROUP_OFFICE in available_groups and shared_file_request(trigger_text):
+        return {AI_TOOL_GROUP_OFFICE}
     force_ad = AI_TOOL_GROUP_AD in available_groups and _has_ad_password_intent(trigger_text)
     if force_ad:
         routed = {AI_TOOL_GROUP_AD}
@@ -8891,6 +8899,8 @@ class AiChatService:
                             return policy.answer(""), [], None, {}, extracted_context, [], [], []
                     extracted_context["reused_action_id"] = previous["id"]
                     answer = "Показываю существующий черновик. Проверьте получателя и текст в карточке и подтвердите отправку."
+                    if previous['payload'].get('requires_attachment'):
+                        answer = 'Выберите вложение в карточке письма. Без него отправка недоступна.'
                     return answer, [], None, {}, extracted_context, [], [], []
         template_candidates = list(extracted_context.get("template_candidates") or [])
         template_candidates_text = "\n".join(
@@ -10056,6 +10066,17 @@ class AiChatService:
         answer_markdown = compound_draft_answer(reportable, requested) or policy.answer(
             answer_markdown, budget_exhausted=budget_exhausted,
         )
+        # An existing-document request can only yield a reviewed mail card, never
+        # a model-authored delivery claim or a newly generated fallback file.
+        if shared_file_request(policy.trigger_text):
+            final_payload = {}  # discard legacy artifacts, KB sends and quick replies
+            report_file_intent = False
+            if policy.successful_drafts:
+                answer_markdown = policy.answer("")
+            elif not policy.resolved_document_address:
+                answer_markdown = "Черновик не создан. Уточните имя или адрес получателя. Письмо не отправлено."
+            else:
+                answer_markdown = "Черновик не создан. Не удалось подготовить письмо с вложением. Письмо не отправлено."
         artifacts = [
             item
             for item in list(final_payload.get("artifacts") or [])

@@ -16,6 +16,7 @@ import {
   validateSavedDocumentReceipt,
 } from '../../api/assistantDocumentTransfer';
 import { formatMyFilesRetentionLabel, myFilesRetentionOptions } from '../../api/myFilesRetention';
+import { shareDocument } from '../../api/assistantDocumentHistory';
 import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession } from '../../lib/browserAccountSession';
 import { savedDocumentDigestPrefix } from '../../lib/pinnedSavedDocument';
 const SavedDocumentMailDraft = lazy(() => import('./SavedDocumentMailDraft'));
@@ -54,7 +55,7 @@ const STATUS_TEXT = {
  * Mounted keyed by the frame session token, so an account/session reload fully resets
  * it; unmounting aborts every in-flight upload.
  */
-export default function SavedDocumentTransfer({ instanceId, userId, readDocumentMail, activeSessionId }) {
+export default function SavedDocumentTransfer({ instanceId, userId, readDocumentMail, activeSessionId, onDocumentsChange }) {
   const [rows, setRows] = useState([]);
   const [collapsed, setCollapsed] = useState(false);
   const mountedRef = useRef(true);
@@ -86,6 +87,23 @@ export default function SavedDocumentTransfer({ instanceId, userId, readDocument
       controllers.clear();
     };
   }, []);
+
+  useEffect(() => {
+    if (typeof onDocumentsChange !== 'function') return undefined;
+    const documents = rows
+      .filter((row) => row.result?.fileId && row.result?.sha256 && row.status !== 'stale' && row.status !== 'failed' && row.status !== 'changed')
+      .map((row) => ({
+        fileId: row.result.fileId,
+        sha256: row.result.sha256,
+        fileName: row.receipt.fileName,
+        size: row.receipt.size,
+        sessionId: row.receipt.sessionId,
+        instanceId,
+      }));
+    onDocumentsChange(documents);
+    // Unmounting (frame reload, account switch) must never leave stale identities behind.
+    return () => onDocumentsChange([]);
+  }, [rows, instanceId, onDocumentsChange]);
 
   useEffect(() => {
     const abortInvalidated = () => {
@@ -129,7 +147,7 @@ export default function SavedDocumentTransfer({ instanceId, userId, readDocument
         // protected, discard the incoming receipt instead.
         let evictIndex = -1;
         for (let index = current.length - 1; index >= 0; index -= 1) {
-          if (!current[index].busy) { evictIndex = index; break; }
+          if (!current[index].busy && !current[index].sharing) { evictIndex = index; break; }
         }
         if (evictIndex === -1) return current;
         return [row, ...current.filter((_, index) => index !== evictIndex)];
@@ -224,6 +242,48 @@ export default function SavedDocumentTransfer({ instanceId, userId, readDocument
       controllersRef.current.delete(row.key);
     });
   }, [patchRow, rememberTerminalKey, userId]);
+
+  const handleShareClick = useCallback((event, row) => {
+    // Explicit employee publishing into the shared assistant conversation: only a
+    // trusted click on the live button of an active, verified, non-stale row.
+    if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected) return;
+    if (!row.result?.fileId || row.busy || row.sharing || row.shared || row.locked || row.status === 'stale') return;
+    const key = `share:${row.key}`;
+    if (inFlightRef.current.has(key)) return;
+    const accountSession = captureBrowserAccountSession();
+    if (!accountSession.isCurrent() || accountSession.userKey !== String(userId)) return;
+    inFlightRef.current.add(key);
+    const controller = new AbortController();
+    controllersRef.current.set(key, { controller, session: accountSession });
+    patchRow(row.key, { sharing: true, shareError: '' });
+    const stillMine = () => mountedRef.current && accountSession.isCurrent() && accountSession.userKey === String(userId);
+    void shareDocument({ fileId: row.result.fileId, sha256: row.result.sha256 }, controller.signal)
+      .then((data) => {
+        if (!stillMine()) return;
+        if (!data?.message_id || !data?.conversation_id) {
+          patchRow(row.key, { sharing: false, shareError: 'Ответ не получен. Проверьте чат перед повтором.' });
+          return;
+        }
+        patchRow(row.key, { sharing: false, shared: true, shareError: '' });
+      })
+      .catch((error) => {
+        if (!stillMine()) return;
+        if (error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') {
+          patchRow(row.key, { sharing: false });
+          return;
+        }
+        patchRow(row.key, {
+          sharing: false,
+          shareError: error?.response?.status === 409
+            ? 'Файл ещё не готов или изменён. Проверьте его в «Моих файлах» и повторите.'
+            : 'Не удалось добавить документ в общий чат. Попробуйте ещё раз.',
+        });
+      })
+      .finally(() => {
+        inFlightRef.current.delete(key);
+        controllersRef.current.delete(key);
+      });
+  }, [patchRow, userId]);
 
   if (!rows.length) return null;
 
@@ -337,6 +397,34 @@ export default function SavedDocumentTransfer({ instanceId, userId, readDocument
                   userId={userId}
                 />
               </Suspense>
+            ) : null}
+            {active && row.result?.fileId && row.status !== 'stale' && !row.shared ? (
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.25, minWidth: 0 }}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  aria-label={`Добавить в общий чат: ${documentLabel}`}
+                  disabled={Boolean(row.sharing) || row.busy}
+                  onClick={(event) => handleShareClick(event, row)}
+                  sx={{ textTransform: 'none', alignSelf: 'flex-start' }}
+                >
+                  {row.sharing ? <CircularProgress size={16} color="inherit" /> : null}
+                  Добавить в общий чат
+                </Button>
+                <Typography component="span" variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                  В чате останется отдельная копия, даже когда срок хранения в «Моих файлах» истечёт.
+                </Typography>
+                {row.shareError ? (
+                  <Typography component="span" variant="caption" role="alert" color="error.main" sx={{ overflowWrap: 'anywhere' }}>
+                    {row.shareError}
+                  </Typography>
+                ) : null}
+              </Box>
+            ) : null}
+            {row.shared ? (
+              <Typography component="div" variant="caption" role="status" color="text.secondary" sx={{ flexBasis: '100%' }}>
+                Документ добавлен в общий чат.
+              </Typography>
             ) : null}
             <Typography component="div" variant="caption" role="status"
               color={row.status === 'failed' || row.status === 'changed' || row.status === 'stale' ? 'error.main' : 'text.secondary'}

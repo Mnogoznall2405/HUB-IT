@@ -129,6 +129,118 @@ def actions(agent):
                 for row in db.execute(select(AppAiPendingAction).order_by(AppAiPendingAction.created_at)).scalars()]
 
 
+def _seed_shared_report_revisions(agent, tmp_path, monkeypatch):
+    """Two real generated report.txt revisions delivered as chat attachments."""
+    monkeypatch.setattr(chat_module, 'chat_service', agent.chat)
+    monkeypatch.setattr(chat_module.hub_service, 'data_dir', tmp_path, raising=False)
+    agent.chat._attachments_root = tmp_path / 'chat_message_attachments'
+    agent.chat._upload_sessions_root = tmp_path / 'chat_upload_sessions'
+    for path in (agent.chat._attachments_root, agent.chat._upload_sessions_root):
+        path.mkdir(exist_ok=True)
+    with app_session(agent.url) as db:
+        bot = db.get(AppAiBot, 'agent')
+        bot.enabled_tools_json = json.dumps([*TOOLS, 'ai.files.create'])
+        bot.allow_generated_artifacts = True
+    for value in ('version-one', 'version-two'):
+        agent.steps[:] = [
+            {'tool_calls': [call('ai.files.create', files=[{'format': 'txt', 'file_name': 'report.txt', 'content': value}])]},
+            {'answer_markdown': 'Готово, файл приложен к чату.'},
+        ]
+        result = agent.request(f'Создай файл report.txt с текстом {value}')
+        assert result['generated_files_count'] == 1, result
+    url = '/api/v1/chat/ai/conversations/agent-conv/documents'
+    listing = agent.client.get(url)
+    assert listing.status_code == 200, listing.text
+    rows = listing.json()['items'][::-1]
+    assert [r['file_name'] for r in rows] == ['report.txt', 'report.txt']
+    return rows
+
+
+@pytest.mark.parametrize(('command', 'version', 'index'), [
+    ('Отправь этот файл Антоновой', 'latest', 1),
+    ('Отлично, теперь отправь предыдущую версию Антоновой по почте', 'previous', 0),
+])
+def test_shared_worker_generated_versions(agent, tmp_path, monkeypatch, command, version, index):
+    rows = _seed_shared_report_revisions(agent, tmp_path, monkeypatch)
+    agent.steps[:] = [
+        {'tool_calls': [call('office.mail.contacts.resolve', q='Антонова')]},
+        {'tool_calls': [call('office.action.mail_send_draft', to=['antonova.op@example.test'], subject='Документ',
+                             body='Направляю документ.', attachment_version=version)]},
+        {'answer_markdown': 'Готово'},
+    ]
+    result = agent.request(command)
+    assert 'подтвердите' in result['answer_markdown'].lower(), result
+    assert 'ai.files.create' not in result['used_tools']
+    assert agent.sent == []
+    card, = actions(agent)
+    pin, = card['payload']['history_documents']
+    assert pin['attachment_id'] == rows[index]['attachment_id']
+    for _ in range(2):
+        response = agent.client.post(f"/api/v1/chat/ai/actions/{card['id']}/confirm")
+        assert response.status_code == 200, response.text
+        assert response.json()['status'] == 'confirmed'
+    sent, = agent.sent
+    (name, content), = sent['attachments']
+    assert name == 'report.txt' and content.decode('utf-8-sig').strip() == ('version-one', 'version-two')[index]
+
+
+@pytest.mark.parametrize(('command', 'draft_args'), [
+    # Recipient named in the request does not match the single resolved contact.
+    ('Отправь этот файл Борисовой',
+     {'to': ['antonova.op@example.test'], 'subject': 'Документ', 'body': 'Направляю документ.', 'attachment_version': 'latest'}),
+    # Wrong selector for a single-file request.
+    ('Отправь этот файл Антоновой',
+     {'to': ['antonova.op@example.test'], 'subject': 'Документ', 'body': 'Направляю документ.', 'attachment_version': 'both'}),
+    # Extra recipients are never allowed on this route.
+    ('Отправь этот файл Антоновой',
+     {'to': ['antonova.op@example.test'], 'cc': ['extra@example.test'], 'subject': 'Документ', 'body': 'Направляю документ.', 'attachment_version': 'latest'}),
+    # Explicit «по почте» without the structured selector must not create a bare send.
+    ('Отправь этот файл Антоновой по почте',
+     {'to': ['antonova.op@example.test'], 'subject': 'Документ', 'body': 'Направляю документ.'}),
+    # Explicit chat channel with a mail tool call stays rejected.
+    ('Отправь этот файл Антоновой в чат',
+     {'to': ['antonova.op@example.test'], 'subject': 'Документ', 'body': 'Направляю документ.', 'attachment_version': 'latest'}),
+], ids=['mismatched_name', 'wrong_selector_both', 'extra_cc', 'missing_selector_mail', 'explicit_chat_mail'])
+def test_shared_worker_rejects_unsafe_document_mail(agent, tmp_path, monkeypatch, command, draft_args):
+    _seed_shared_report_revisions(agent, tmp_path, monkeypatch)
+    agent.steps[:] = [
+        {'tool_calls': [call('office.mail.contacts.resolve', q='Антонова')]},
+        {'tool_calls': [call('office.action.mail_send_draft', **draft_args)]},
+        {'answer_markdown': 'Готово, письмо отправлено.'},
+    ]
+    result = agent.request(command)
+    assert actions(agent) == [], result
+    assert agent.sent == []
+    assert 'письмо отправлено' not in result['answer_markdown'].lower()
+
+
+@pytest.mark.parametrize('tool_id', ['ai.files.create', 'ai.files.report', 'ai.files.convert_document'])
+def test_shared_worker_blocks_file_regeneration(agent, tmp_path, monkeypatch, tool_id):
+    _seed_shared_report_revisions(agent, tmp_path, monkeypatch)
+    agent.steps[:] = [
+        {'tool_calls': [call(tool_id, files=[{'format': 'txt', 'file_name': 'report.txt', 'content': 'fake'}])]},
+        {'answer_markdown': 'Готово, письмо отправлено.'},
+    ]
+    result = agent.request('Отправь этот файл Антоновой')
+    assert actions(agent) == [], result
+    assert agent.sent == []
+    assert result.get('generated_files_count') == 0, result
+    assert 'Письмо не отправлено.' in result['answer_markdown']
+    url = '/api/v1/chat/ai/conversations/agent-conv/documents'
+    rows = agent.client.get(url).json()['items']
+    assert len(rows) == 2, rows  # exactly the two seeded revisions — nothing regenerated
+
+
+def test_shared_worker_ignores_delivery_prose_and_legacy_artifacts(agent, tmp_path, monkeypatch):
+    _seed_shared_report_revisions(agent, tmp_path, monkeypatch)
+    agent.steps[:] = [{'answer_markdown': 'Готово, письмо отправлено.', 'artifacts': [{'file_name': 'report.txt', 'format': 'txt', 'content': 'impostor'}], 'quick_replies': ['Подтвердить отправку', 'Отмена']}]
+    result = agent.request('Отправь этот файл Антоновой')
+    assert 'Письмо не отправлено.' in result['answer_markdown']
+    assert actions(agent) == [] and not agent.sent
+    assert result['generated_files_count'] == 0
+    assert len(agent.client.get('/api/v1/chat/ai/conversations/agent-conv/documents').json()['items']) == 2
+
+
 PENDING_URL = "/api/v1/chat/ai/actions/pending"
 
 

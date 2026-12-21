@@ -206,7 +206,7 @@ OpenAPI в dev: `http://localhost:8001/docs`
 | Тесты | `desktop/Hub.Desktop.Tests/` |
 | Запуск и ограничения | `desktop/README.md` |
 
-Desktop использует WebView2 для web-портала и содержит нативные экраны по [ADR-0010](../../docs/adr/0010-desktop-native-screens.md). Серверная авторизация и бизнес-логика остаются в общем backend. Политику навигации и ограничения на развитие нативного чата см. в [AGENTS.md](../../AGENTS.md).
+Desktop использует WebView2 для web-портала и содержит нативные экраны по [ADR-0010](../../docs/adr/0010-desktop-native-screens.md). Серверная авторизация и бизнес-логика остаются в общем backend. Политику навигации и ограничения на развитие нативного чата см. в [AGENTS.md](../../AGENTS.md). Общий чат ассистента: `/ai-agent` → `pages/AiAgent.jsx` → `chat/ChatPageContent.jsx`; версии и карточки: `backend/ai_chat/document_history.py` и `action_cards.py`. Изолированные инструменты Desktop: `/ai-agent?mode=local`.
 
 ### Windows-агенты
 

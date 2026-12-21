@@ -518,7 +518,13 @@ async def get_assistant_grant_profile(
     payload["web"] = web
     mail_entry = _mail_draft_intent_profile_entry(user)
     payload.update(mail_entry)
-    instructions = build_corporate_instructions(mail_enabled=bool(mail_entry))
+    from .mcp import _act_mail_send_draft_enabled
+
+    # The mail instructions advertise only the structured card flow: while its
+    # migration switch is dark the document must not describe a mail channel at
+    # all (the legacy text-preview path is retired). The unsigned legacy profile
+    # bits above stay exactly as they were.
+    instructions = build_corporate_instructions(mail_enabled=bool(mail_entry) and _act_mail_send_draft_enabled())
     payload["instructions"] = {
         "version": corporate_instructions_version(instructions),
         "markdown": instructions,

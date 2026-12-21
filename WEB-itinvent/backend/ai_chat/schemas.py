@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
@@ -235,6 +235,18 @@ class SavedDocumentPinRequest(BaseModel):
     sha256: str = Field(..., pattern=r"^[0-9A-Fa-f]{64}$")
 
 
+class DesktopMailAttachmentRequest(SavedDocumentPinRequest):
+    """Portal-only employee attach for a waiting structured mail draft.
+
+    Carries the session binding so the server can verify the card belongs to the
+    exact OpenCode tab scope it was created in; the file identity is the same
+    minimal pin as the other saved-document flows.
+    """
+
+    binding_id: str = Field(min_length=1, max_length=64)
+    opencode_session_id: str = Field(pattern=OPENCODE_SESSION)
+
+
 class SavedDocumentMailDraftRequest(SavedDocumentPinRequest):
     """Portal-only draft of a mail carrying a verified saved-document copy."""
 
@@ -250,6 +262,21 @@ class SavedDocumentMailDraftRequest(SavedDocumentPinRequest):
         if isinstance(value, str) and ("<" in value or ">" in value):
             raise ValueError("expected a plain email address without a display name")
         return value
+
+
+class ActionDocumentsRequest(BaseModel):
+    """Portal-only employee pick of shared-conversation documents for a waiting history draft.
+
+    Nonempty ids attach or replace the pinned selection; an explicit empty list
+    removes it and returns the card to waiting — it never makes an empty send
+    possible. The binding fields matter only for scoped Desktop (MCP) cards.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    attachment_ids: list[Annotated[str, Field(min_length=1, max_length=64, pattern=r"^\S+$")]] = Field(max_length=5)
+    binding_id: str | None = Field(None, min_length=1, max_length=256)
+    opencode_session_id: str | None = Field(None, pattern=OPENCODE_SESSION)
 
 
 class SavedDocumentChatDraftRequest(SavedDocumentPinRequest):

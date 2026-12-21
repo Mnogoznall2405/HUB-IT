@@ -2137,6 +2137,9 @@ def test_portal_mail_confirmation_is_bound_and_plain_text_only(mail_intent_runti
     app.dependency_overrides[get_current_session_id] = lambda: "hub-session-mi"
     monkeypatch.setattr(mail, "session_service", SimpleNamespace(is_session_active_for_user=lambda *a, **kw: True))
     monkeypatch.setattr(mail.mail_service, "send_message", lambda **kw: runtime.saved.sends.append(kw) or {"ok": True})
+    # Legacy checks run against the pre-migration configuration; the structured
+    # migration switch is pinned explicitly because the runtime fixture enables it.
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "0")
     payload = dict(binding_id=_mi_claims(runtime).binding_id, session_id=MI_OC_SESSION, input_id=MI_INPUT,
                    recipient="ivanov@corp.local", subject="Техника", body="Монитор\nПочта: petrov@corp.local")
     url = "/mail/messages/assistant-confirm"
@@ -2147,7 +2150,13 @@ def test_portal_mail_confirmation_is_bound_and_plain_text_only(mail_intent_runti
     assert client.post(url, json=payload).status_code == 403
     monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
     monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    # Under the structured flag even a perfectly valid legacy immediate-send request
+    # is a conflict: the card flow owns assistant mail and nothing is sent here.
+    blocked = client.post(url, json=payload)
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["detail"] == "Подтвердите отправку в карточке ассистента."
     assert not runtime.saved.sends
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "0")
     assert client.post(url, json=payload).json() == {"ok": True}
     [sent] = runtime.saved.sends
     assert sent["to"] == [payload["recipient"]] and sent["body"] == payload["body"]
@@ -2908,3 +2917,877 @@ def test_mcp_chat_reads_respect_membership_and_do_not_ack(saved_chat_runtime, ma
             client, mail_intent_runtime, {"conversation_id": rt.direct_id, "limit": 1}, tool="hub_chat_messages_list"
         ).json()["result"]
         assert denied["isError"] and "topic second" not in str(denied)
+
+
+# --- Structured send with a required employee-attached document ---------------
+
+ATTACH_PORTAL_SESSION = "hub-session-mi"
+
+
+def _attach_client(user, session_id=ATTACH_PORTAL_SESSION):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.api.deps import get_current_active_user, get_current_session_id
+    from backend.api.v1.chat.ai import router as ai_router
+
+    app = FastAPI()
+    app.include_router(ai_router, prefix="/api/v1/chat")
+    if user is not None:
+        app.dependency_overrides[get_current_active_user] = lambda: user
+    app.dependency_overrides[get_current_session_id] = lambda: session_id
+    return TestClient(app)
+
+
+def _attach_body(file_id, sha, *, action_session=MI_OC_SESSION, session_id=ATTACH_PORTAL_SESSION):
+    return {
+        "file_id": file_id,
+        "sha256": sha,
+        "binding_id": assistant_binding_id(99, assistant_session_generation(session_id)),
+        "opencode_session_id": action_session,
+    }
+
+
+def _send_with_attachment(runtime, meta):
+    client = _mi_client()
+    return _mi_call(client, runtime, {**MI_ARGS, "requires_attachment": True}, meta=meta)
+
+
+def test_structured_send_requires_attachment_schema_and_refusals(mail_intent_runtime):
+    """The structured schema cannot carry files; unscoped or mixed calls are refused."""
+    import re as _re
+
+    runtime = mail_intent_runtime
+    client = _mi_client()
+    listing = _mi_tools_list(client, runtime)
+    entry = [tool for tool in listing.json()["result"]["tools"] if tool["name"] == MI_TOOL][0]
+    properties = entry["inputSchema"]["properties"]
+    assert "requires_attachment" in properties
+    assert "attachment_refs" not in properties
+    assert "generated_file_specs" not in properties
+
+    # No tab scope: the unscoped run can never carry a required attachment — refusal, no downgrade.
+    unscoped = _send_with_attachment(runtime, meta=None)
+    body = unscoped.json()
+    assert "error" in body or body["result"].get("isError") is True, unscoped.text
+    assert _mi_rows(runtime) == []
+
+    # Mixed sources: hostile attachment arguments are rejected before any execution.
+    hostile = _mi_call(
+        client, runtime,
+        {**MI_ARGS, "requires_attachment": True, "attachment_refs": [{"message_id": "m", "attachment_id": "a"}]},
+        meta=_mi_meta(input_id="msg_hostile1"),
+    )
+    body = hostile.json()
+    assert "error" in body or body["result"].get("isError") is True, hostile.text
+    assert _mi_rows(runtime) == []
+
+    # A scoped well-formed call succeeds and is pinned to the tab scope.
+    created = _send_with_attachment(runtime, meta=_mi_meta(input_id="msg_scoped1"))
+    _mi_assert_success(created)
+    [row] = _mi_rows(runtime)
+    payload = json.loads(row.payload_json)
+    assert payload["requires_attachment"] is True
+    assert _re.fullmatch(r"mcpact-\d+-t[0-9a-f]{16}-", payload["attachment_scope"])
+    assert row.run_id.startswith(payload["attachment_scope"])
+    assert len(row.run_id) == len(payload["attachment_scope"]) + 16
+
+
+def test_structured_send_requires_attachment_lifecycle(mail_intent_runtime, monkeypatch):
+    runtime = mail_intent_runtime
+    created = _send_with_attachment(runtime, meta=_mi_meta())
+    _mi_assert_success(created)
+    [waiting] = _mi_rows(runtime)
+    payload = json.loads(waiting.payload_json)
+    preview = json.loads(waiting.preview_json)
+    assert payload["requires_attachment"] is True
+    assert payload["pin_delivery"] is True
+    assert preview["mail"]["requires_attachment"] is True
+    assert preview["mail"]["saved_document"] is None
+    # No input observation in this test: the review degrades to the no_input anchor.
+    assert preview["review"]["recipient_anchor"] == "no_input"
+    assert runtime.saved.sends == []
+
+    portal = _attach_client(_portal_user(perms=MI_PERMS))
+    # The waiting card can never be confirmed — empty, ordinary and forged-pin
+    # overrides alike; it stays pending and nothing is sent.
+    for attempt in ({}, {"subject": "Исправлено"}, {"saved_document": {"file_id": "x", "sha256": "0" * 64}}):
+        refused = portal.post(f"/api/v1/chat/ai/actions/{waiting.id}/confirm", json=attempt)
+        assert 400 <= refused.status_code < 500, (attempt, refused.status_code, refused.text)
+        with app_session(runtime.saved.act.url) as db:
+            assert db.get(AppAiPendingAction, waiting.id).status == "pending"
+    assert runtime.saved.sends == []
+
+    content = b"attach-exact-bytes-" + bytes(range(32))
+    sha = hashlib.sha256(content).hexdigest()
+    file_id = _stage_saved_file(runtime.saved.files, "отчёт.docx", content)
+    url = f"/api/v1/chat/ai/actions/desktop/{waiting.id}/attach-document"
+
+    # Missing, forged or changed file: conflict, no state change, no send.
+    assert portal.post(url, json=_attach_body("no-such-file", sha)).status_code == 409
+    assert portal.post(url, json=_attach_body(file_id, hashlib.sha256(b"other").hexdigest())).status_code == 409
+    # Wrong binding and wrong OpenCode tab are conflicts before any file IO.
+    assert portal.post(url, json={**_attach_body(file_id, sha), "binding_id": "wrong"}).status_code == 409
+    assert portal.post(url, json=_attach_body(file_id, sha, action_session="ses_" + "b2" * 13)).status_code == 409
+    # Insufficient rights are a generic denial. Custom grants are additive over the
+    # viewer baseline, so the strip below removes only the fallback: the full-permission
+    # portal user keeps working through explicit grants.
+    _strip_viewer_baseline(monkeypatch, "my_files.read")
+    _strip_viewer_baseline(monkeypatch, "mail.access")
+    without_files = _attach_client(_portal_user(perms=[perm for perm in MI_PERMS if perm != "my_files.read"]))
+    assert without_files.post(url, json=_attach_body(file_id, sha)).status_code == 403
+    without_mail = _attach_client(_attach_user_without_mail())
+    assert without_mail.post(url, json=_attach_body(file_id, sha)).status_code == 403
+    assert runtime.saved.sends == []
+    with app_session(runtime.saved.act.url) as db:
+        assert db.get(AppAiPendingAction, waiting.id).status == "pending"
+
+    # The real attach supersedes the waiting card with a NEW immutable pinned card.
+    attached = portal.post(url, json=_attach_body(file_id, sha))
+    assert attached.status_code == 200, attached.text
+    new_card = attached.json()
+    assert new_card["id"] != waiting.id
+    assert new_card["action_type"] == "office.mail.send"
+    assert new_card["message_id"]
+    with app_session(runtime.saved.act.url) as db:
+        old_row = db.get(AppAiPendingAction, waiting.id)
+        assert old_row.status == "cancelled"
+        assert json.loads(old_row.result_json)["superseded_by"] == new_card["id"]
+        new_row = db.get(AppAiPendingAction, new_card["id"])
+        new_payload = json.loads(new_row.payload_json)
+        new_preview = json.loads(new_row.preview_json)
+    pin = new_payload["saved_document"]
+    assert pin["file_id"] == file_id and pin["sha256"] == sha and pin["blob_id"]
+    assert pin["file_name"] == "отчёт.docx" and pin["size"] == len(content)
+    assert new_payload["attachment_parent_id"] == waiting.id
+    for key in ("to", "cc", "bcc", "subject", "body", "mailbox_id", "is_html"):
+        assert new_payload[key] == payload[key], key
+    assert new_payload["pin_delivery"] is True
+    assert "requires_attachment" not in new_payload
+    assert "attachment_scope" not in new_payload
+    assert new_preview["mail"].get("requires_attachment") is None
+    assert new_preview["mail"]["saved_document"]["sha256"] == sha
+    assert new_preview["mail"]["saved_document"]["file_name"] == "отчёт.docx"
+    # The review annotations of the original ride the new card exactly once.
+    assert new_preview["review"]["recipient_anchor"] == "no_input"
+    assert len(new_preview["warnings"]) == len(set(new_preview["warnings"]))
+    assert new_row.run_id.startswith("desktopmail-")
+    assert runtime.saved.sends == []
+
+    # Duplicate attach attempts — same file or another — are conflicts, never a second card.
+    other = b"other-bytes"
+    other_id = _stage_saved_file(runtime.saved.files, "other.docx", other)
+    assert portal.post(url, json=_attach_body(other_id, hashlib.sha256(other).hexdigest())).status_code == 409
+    assert portal.post(url, json=_attach_body(file_id, sha)).status_code == 409
+    rows = _mi_rows(runtime)
+    assert len(rows) == 2
+
+    # Exactly one exact-byte send on the explicit confirmation of the new card;
+    # a replayed confirmation is never a second send.
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{new_card['id']}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert len(runtime.saved.sends) == 1
+    send = runtime.saved.sends[0]
+    assert send["attachments"] == [("отчёт.docx", content)]
+    assert send["to"] == payload["to"] and send["subject"] == payload["subject"]
+    assert send["body"] == payload["body"]
+    assert send["idempotency_key"] == f"ai-action:{new_card['id']}"
+    assert send["require_idempotency"] is True
+    replay = portal.post(f"/api/v1/chat/ai/actions/{new_card['id']}/confirm")
+    assert replay.status_code == 200, replay.text
+    assert len(runtime.saved.sends) == 1
+
+
+def _attach_user_without_mail():
+    return _portal_user(perms=[perm for perm in MI_PERMS if perm != "mail.access"])
+
+
+def test_attach_document_concurrent_attempts_single_winner(mail_intent_runtime, monkeypatch):
+    """The replacement CAS is the atomic single-winner mechanism: two simultaneous
+    attach attempts produce exactly one new card and one conflict."""
+    import threading
+
+    runtime = mail_intent_runtime
+    created = _send_with_attachment(runtime, meta=_mi_meta())
+    _mi_assert_success(created)
+    [waiting] = _mi_rows(runtime)
+    content = b"race-bytes"
+    sha = hashlib.sha256(content).hexdigest()
+    file_id = _stage_saved_file(runtime.saved.files, "race.docx", content)
+
+    # Force both requests through verification before either reaches the CAS: the
+    # barrier in the checked-document loader guarantees the overlap the test asserts.
+    # act_surface imports the loader function-locally from action_cards, so the
+    # source module attribute is the only effective patch point.
+    from backend.ai_chat import action_cards as cards_module
+    real_loader = cards_module._load_checked_saved_document
+    barrier = threading.Barrier(2, timeout=30)
+    calls = []
+
+    def barrier_loader(**kwargs):
+        result = real_loader(**kwargs)
+        calls.append(1)
+        barrier.wait()
+        return result
+
+    monkeypatch.setattr(cards_module, "_load_checked_saved_document", barrier_loader)
+
+    url = f"/api/v1/chat/ai/actions/desktop/{waiting.id}/attach-document"
+    outcomes = []
+
+    def attempt():
+        portal = _attach_client(_portal_user(perms=MI_PERMS))
+        response = portal.post(url, json=_attach_body(file_id, sha))
+        outcomes.append(response.status_code)
+
+    threads = [threading.Thread(target=attempt) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert len(calls) == 2  # both really overlapped past verification
+    assert sorted(outcomes) == [200, 409], outcomes
+    rows = _mi_rows(runtime)
+    assert len(rows) == 2
+    winners = [row for row in rows if row.id != waiting.id]
+    assert len(winners) == 1
+    assert json.loads(winners[0].payload_json)["saved_document"]["sha256"] == sha
+    assert runtime.saved.sends == []
+
+
+def test_model_replace_cannot_drop_waiting_or_bound_attachment(mail_intent_runtime):
+    runtime = mail_intent_runtime
+    client = _mi_client()
+    created = _send_with_attachment(runtime, meta=_mi_meta())
+    _mi_assert_success(created)
+    [waiting] = _mi_rows(runtime)
+
+    # A correction pass against the waiting card — with or without the flag — is
+    # refused: the model can never supply the employee-attached file, so replacing
+    # would silently drop the requirement.
+    for attempt_args in (
+        {**MI_ARGS, "subject": "Замена", "replace_action_id": waiting.id},
+        {**MI_ARGS, "requires_attachment": True, "subject": "Замена", "replace_action_id": waiting.id},
+    ):
+        refused = _mi_call(client, runtime, attempt_args, meta=_mi_meta(input_id="msg_repl" + uuid.uuid4().hex[:6]))
+        refused_body = refused.json()
+        assert "error" in refused_body or refused_body["result"].get("isError") is True, refused.text
+        with app_session(runtime.saved.act.url) as db:
+            assert db.get(AppAiPendingAction, waiting.id).status == "pending"
+    assert len(_mi_rows(runtime)) == 1
+
+    # Bind the file through the portal flow, then a replace attempt against the
+    # bound card is refused as well — the bound file is never dropped either.
+    portal = _attach_client(_portal_user(perms=MI_PERMS))
+    content = b"bound-bytes"
+    sha = hashlib.sha256(content).hexdigest()
+    file_id = _stage_saved_file(runtime.saved.files, "bound.docx", content)
+    attached = portal.post(
+        f"/api/v1/chat/ai/actions/desktop/{waiting.id}/attach-document",
+        json=_attach_body(file_id, sha),
+    )
+    assert attached.status_code == 200, attached.text
+    bound_id = attached.json()["id"]
+    hostile = _mi_call(
+        client, runtime, {**MI_ARGS, "subject": "Замена", "replace_action_id": bound_id},
+        meta=_mi_meta(input_id="msg_replbound"),
+    )
+    hostile_body = hostile.json()
+    assert "error" in hostile_body or hostile_body["result"].get("isError") is True, hostile.text
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppAiPendingAction, bound_id)
+        assert row.status == "pending"
+        assert json.loads(row.payload_json)["saved_document"]["sha256"] == sha
+    assert runtime.saved.sends == []
+
+    # Ordinary drafts (no attachment requirement) keep the supported replace flow.
+    first = _mi_call(client, runtime, {**MI_ARGS, "subject": "Обычный"}, meta=_mi_meta(input_id="msg_ord1"))
+    _mi_assert_success(first)
+    ordinary = [row for row in _mi_rows(runtime) if row.id not in {waiting.id, bound_id}]
+    assert len(ordinary) == 1
+    second = _mi_call(
+        client, runtime, {**MI_ARGS, "subject": "Обычный исправленный", "replace_action_id": ordinary[0].id},
+        meta=_mi_meta(input_id="msg_ord2"),
+    )
+    _mi_assert_success(second)
+    with app_session(runtime.saved.act.url) as db:
+        assert db.get(AppAiPendingAction, ordinary[0].id).status == "cancelled"
+
+
+def test_structured_send_hostile_attachment_arguments_refused(mail_intent_runtime):
+    """Structured MCP can never carry files through legacy keys: non-empty
+    attachment_refs/generated_file_specs are rejected even without the flag (or with
+    it false), and raw file_id/path keys cannot pass the schema at all — no card."""
+    runtime = mail_intent_runtime
+    client = _mi_client()
+    variants = [
+        {**MI_ARGS, "attachment_refs": [{"message_id": "m", "attachment_id": "a"}]},
+        {**MI_ARGS, "generated_file_specs": [{"path": "out.docx", "content_type": "x"}]},
+        {**MI_ARGS, "requires_attachment": False, "attachment_refs": [{"message_id": "m", "attachment_id": "a"}]},
+        {**MI_ARGS, "requires_attachment": False, "generated_file_specs": [{"path": "out.docx", "content_type": "x"}]},
+        {**MI_ARGS, "file_id": "abcdef"},
+        {**MI_ARGS, "path": "C:/evil/report.docx"},
+    ]
+    for index, arguments in enumerate(variants):
+        response = _mi_call(client, runtime, arguments, meta=_mi_meta(input_id=f"msg_hostile_extra{index}"))
+        body = response.json()
+        assert "error" in body or body["result"].get("isError") is True, (index, response.text)
+    assert _mi_rows(runtime) == []
+
+
+def test_bound_attachment_confirm_rechecks_structured_flag(mail_intent_runtime, monkeypatch):
+    """A bound card born of the attach flow is not a backdoor around a rollback:
+    with the structured flag off its confirmation is denied, nothing is sent and the
+    card stays pending; after the flag is restored the same confirmation delivers."""
+    runtime = mail_intent_runtime
+    created = _send_with_attachment(runtime, meta=_mi_meta())
+    _mi_assert_success(created)
+    [waiting] = _mi_rows(runtime)
+    content = b"flag-recheck-bytes"
+    sha = hashlib.sha256(content).hexdigest()
+    file_id = _stage_saved_file(runtime.saved.files, "flag.docx", content)
+    portal = _attach_client(_portal_user(perms=MI_PERMS))
+    attached = portal.post(
+        f"/api/v1/chat/ai/actions/desktop/{waiting.id}/attach-document",
+        json=_attach_body(file_id, sha),
+    )
+    assert attached.status_code == 200, attached.text
+    bound_id = attached.json()["id"]
+
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "0")
+    refused = portal.post(f"/api/v1/chat/ai/actions/{bound_id}/confirm")
+    assert refused.status_code == 403, refused.text
+    assert runtime.saved.sends == []
+    with app_session(runtime.saved.act.url) as db:
+        assert db.get(AppAiPendingAction, bound_id).status == "pending"
+
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{bound_id}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert len(runtime.saved.sends) == 1
+    assert runtime.saved.sends[0]["attachments"] == [("flag.docx", content)]
+########################################
+
+# --- Shared assistant-conversation document history ---------------------------
+
+HIST_PERMS = ["chat.ai.use", "chat.read", "chat.write", "mail.access", "my_files.read"]
+HIST_SHARE_URL = "/api/v1/chat/ai/documents/share"
+HIST_DOCS_URL = "/api/v1/chat/ai/conversations/agent-conv/documents"
+HIST_WEB_ARGS = {"to": ["ivanov@corp.local"], "subject": "Документ", "body": "Направляю документ."}
+
+
+def _hist_share(portal, runtime, file_name: str, content: bytes):
+    sha = hashlib.sha256(content).hexdigest()
+    file_id = _stage_saved_file(runtime.saved.files, file_name, content)
+    response = portal.post(HIST_SHARE_URL, json={"file_id": file_id, "sha256": sha})
+    assert response.status_code == 200, response.text
+    return {"file_id": file_id, "sha256": sha, **response.json()}
+
+
+def _hist_trigger(runtime, text="отправь этот файл", marker=""):
+    chat = runtime.saved.act.chat
+    return chat.send_message(
+        current_user_id=99,
+        conversation_id="agent-conv",
+        body=text,
+        client_message_id=f"hist-trigger-{marker or uuid.uuid4().hex[:12]}",
+    )
+
+
+def _hist_web_context(runtime, trigger_message_id: str, perms=None):
+    from backend.ai_chat.tools.context import AiToolExecutionContext
+
+    granted = list(perms if perms is not None else HIST_PERMS)
+    user = SimpleNamespace(
+        id=99, username="actor", full_name="Actor", email=None, role="viewer",
+        permissions=granted, use_custom_permissions=True, custom_permissions=granted,
+        telegram_id=None, assigned_database=None, mailbox_email=None, mailbox_login=None, is_active=True,
+    )
+    return AiToolExecutionContext(
+        bot_id="corp-assistant-web",
+        bot_title="HUB",
+        conversation_id="agent-conv",
+        run_id=f"web-run-{uuid.uuid4().hex[:12]}",
+        user_id=99,
+        user_payload=_user_payload(user),
+        effective_database_id=None,
+        enabled_tools=["office.action.mail_send_draft"],
+        tool_settings={},
+        trigger_message_id=trigger_message_id,
+    )
+
+
+def _hist_web_draft(runtime, trigger_id: str, arguments: dict):
+    from backend.ai_chat.tools.registry import ai_tool_registry
+
+    result, _audit = ai_tool_registry.execute(
+        tool_id="office.action.mail_send_draft",
+        raw_args={**HIST_WEB_ARGS, **arguments},
+        context=_hist_web_context(runtime, trigger_id),
+    )
+    assert result.ok, result
+    return result.data["action_card"]
+
+
+def _hist_row(runtime, card_id: str):
+    with app_session(runtime.saved.act.url) as db:
+        return db.get(AppAiPendingAction, card_id)
+
+
+def _hist_payload(runtime, card_id: str) -> dict:
+    row = _hist_row(runtime, card_id)
+    assert row is not None
+    return json.loads(row.payload_json)
+
+
+def _hist_materialize(runtime, card_id: str) -> None:
+    from backend.ai_chat.act_surface import materialize_draft_card_message
+
+    materialize_draft_card_message(
+        bot_user_id=int(runtime.saved.act.bot_user_id),
+        conversation_id="agent-conv",
+        action_id=card_id,
+        body="Проверьте черновик письма.",
+    )
+
+
+def _hist_attachments(runtime, conversation_id="agent-conv"):
+    return _target_attachments(conversation_id)
+
+
+def test_shared_document_share_idempotent_and_listed_on_other_session(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    v1 = b"version-one-bytes-00000001"
+    first = _hist_share(portal, runtime, "report.docx", v1)
+    assert first["conversation_id"] == "agent-conv" and first["message_id"]
+
+    repeat = portal.post(HIST_SHARE_URL, json={"file_id": first["file_id"], "sha256": first["sha256"]})
+    assert repeat.status_code == 200, repeat.text
+    assert repeat.json()["message_id"] == first["message_id"]
+    assert len(_hist_attachments(runtime)) == 1
+
+    v2 = b"version-two-bytes-00000002"
+    assert len(v1) == len(v2)
+    second = _hist_share(portal, runtime, "report.docx", v2)
+    assert second["message_id"] != first["message_id"]
+    assert len(_hist_attachments(runtime)) == 2
+
+    # Another live portal session of the owner sees the same server-owned history.
+    other = _attach_client(_portal_user(perms=HIST_PERMS), session_id="hub-session-other")
+    listing = other.get(HIST_DOCS_URL)
+    assert listing.status_code == 200, listing.text
+    assert listing.headers.get("cache-control") == "private, no-store"
+    items = listing.json()["items"]
+    assert len(items) == 2
+    assert {item["file_name"] for item in items} == {"report.docx"}
+    assert all(item["eligible"] for item in items)
+    assert items[0]["sequence"] > items[1]["sequence"]
+    assert items[0]["size"] == len(v2)
+    # Rows never carry file bytes or storage paths.
+    for item in items:
+        assert set(item) == {"attachment_id", "message_id", "file_name", "size", "created_at", "sequence", "eligible"}
+    assert listing.json()["has_more"] is False
+
+
+def test_shared_history_web_latest_and_previous_exact_bytes(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    v1 = b"version-one-bytes-00000001"
+    v2 = b"version-two-bytes-00000002"
+    _hist_share(portal, runtime, "report.docx", v1)
+    _hist_share(portal, runtime, "report.docx", v2)
+    trigger = _hist_trigger(runtime)
+
+    latest_card = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "latest"})
+    latest_payload = _hist_payload(runtime, latest_card["id"])
+    assert [pin["sha256"] for pin in latest_payload["history_documents"]] == [hashlib.sha256(v2).hexdigest()]
+    assert latest_payload["requires_attachment"] is False
+    assert latest_payload["attachment_scope"] == "shared"
+    assert latest_payload["pin_delivery"] is True
+
+    previous_card = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "previous"})
+    previous_payload = _hist_payload(runtime, previous_card["id"])
+    assert [pin["sha256"] for pin in previous_payload["history_documents"]] == [hashlib.sha256(v1).hexdigest()]
+
+    # No sandbox permission anywhere in this flow: the web shared path never requires it.
+    assert "chat.ai.sandbox" not in HIST_PERMS
+    _hist_materialize(runtime, latest_card["id"])
+    _hist_materialize(runtime, previous_card["id"])
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{latest_card['id']}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert len(runtime.saved.sends) == 1
+    assert runtime.saved.sends[0]["attachments"] == [("report.docx", v2)]
+    replay = portal.post(f"/api/v1/chat/ai/actions/{latest_card['id']}/confirm")
+    assert replay.status_code == 200, replay.text
+    assert len(runtime.saved.sends) == 1
+
+    # The previous revision is the exact older byte sequence at the sink as well.
+    confirm_previous = portal.post(f"/api/v1/chat/ai/actions/{previous_card['id']}/confirm")
+    assert confirm_previous.status_code == 200, confirm_previous.text
+    assert len(runtime.saved.sends) == 2
+    assert runtime.saved.sends[1]["attachments"] == [("report.docx", v1)]
+
+
+def test_shared_history_ambiguous_names_become_waiting_never_guessed(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    _hist_share(portal, runtime, "report.docx", b"report-bytes-00000001")
+    _hist_share(portal, runtime, "table.xlsx", b"tablex-bytes-00000001")
+    trigger = _hist_trigger(runtime)
+
+    # Two distinct names in scope: a nameless selector is ambiguous by construction.
+    card = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "latest", "subject": "Без имени"})
+    payload = _hist_payload(runtime, card["id"])
+    assert payload["history_documents"] == []
+    assert payload["requires_attachment"] is True
+    assert runtime.saved.sends == []
+
+    # The waiting card can never be confirmed directly; it stays pending.
+    refused = portal.post(f"/api/v1/chat/ai/actions/{card['id']}/confirm")
+    assert 400 <= refused.status_code < 500, refused.text
+    assert _hist_row(runtime, card["id"]).status == "pending"
+    assert runtime.saved.sends == []
+
+    # Explicit choose is the same waiting state; a missing previous revision never guesses.
+    choose_card = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "choose", "subject": "Выбор"})
+    assert _hist_payload(runtime, choose_card["id"])["history_documents"] == []
+    previous_missing = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "previous", "attachment_name": "table.xlsx", "subject": "Нет прошлой"})
+    assert _hist_payload(runtime, previous_missing["id"])["history_documents"] == []
+    assert runtime.saved.sends == []
+
+
+def test_shared_history_multi_replacement_exactly_two_bytes_once(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    report = b"report-bytes-00000001"
+    table = b"tablex-bytes-00000001"
+    _hist_share(portal, runtime, "report.docx", report)
+    _hist_share(portal, runtime, "table.xlsx", table)
+    trigger = _hist_trigger(runtime)
+
+    waiting = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "choose"})
+    _hist_materialize(runtime, waiting["id"])
+    attachments = _hist_attachments(runtime)
+    ids = [row.id for row in attachments]
+    url = f"/api/v1/chat/ai/actions/{waiting['id']}/documents"
+
+    bound = portal.post(url, json={"attachment_ids": ids})
+    assert bound.status_code == 200, bound.text
+    new_card = bound.json()
+    assert new_card["id"] != waiting["id"]
+    assert new_card["action_type"] == "office.mail.send"
+    with app_session(runtime.saved.act.url) as db:
+        old_row = db.get(AppAiPendingAction, waiting["id"])
+        assert old_row.status == "cancelled"
+        assert json.loads(old_row.result_json)["superseded_by"] == new_card["id"]
+    payload = _hist_payload(runtime, new_card["id"])
+    assert len(payload["history_documents"]) == 2
+    assert payload["requires_attachment"] is False
+    assert payload["history_parent_id"] == waiting["id"]
+    preview = json.loads(_hist_row(runtime, new_card["id"]).preview_json)
+    assert len(preview["mail"]["history_documents"]) == 2
+    assert preview["mail"]["history_scope"] == "shared"
+    assert preview["mail"]["attachment_count"] == 2
+    assert runtime.saved.sends == []
+
+    # A second attach attempt on the superseded card is a conflict, never a second path.
+    assert portal.post(url, json={"attachment_ids": ids}).status_code == 409
+
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{new_card['id']}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert len(runtime.saved.sends) == 1
+    send = runtime.saved.sends[0]
+    assert sorted(send["attachments"]) == sorted([("report.docx", report), ("table.xlsx", table)])
+    replay = portal.post(f"/api/v1/chat/ai/actions/{new_card['id']}/confirm")
+    assert replay.status_code == 200, replay.text
+    assert len(runtime.saved.sends) == 1
+
+
+def test_shared_history_removal_returns_to_waiting_never_empty_send(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    report = b"report-bytes-00000001"
+    table = b"tablex-bytes-00000001"
+    _hist_share(portal, runtime, "report.docx", report)
+    _hist_share(portal, runtime, "table.xlsx", table)
+    trigger = _hist_trigger(runtime)
+
+    both = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "both"})
+    payload = _hist_payload(runtime, both["id"])
+    assert len(payload["history_documents"]) == 2
+    _hist_materialize(runtime, both["id"])
+    attachments = _hist_attachments(runtime)
+
+    removed = portal.post(f"/api/v1/chat/ai/actions/{both['id']}/documents", json={"attachment_ids": []})
+    assert removed.status_code == 200, removed.text
+    waiting = removed.json()
+    waiting_payload = _hist_payload(runtime, waiting["id"])
+    assert waiting_payload["history_documents"] == []
+    assert waiting_payload["requires_attachment"] is True
+    refused = portal.post(f"/api/v1/chat/ai/actions/{waiting['id']}/confirm")
+    assert 400 <= refused.status_code < 500, refused.text
+    assert runtime.saved.sends == []
+    assert _hist_row(runtime, both["id"]).status == "cancelled"
+
+
+def test_shared_history_changed_bytes_never_send(mail_intent_runtime, saved_chat_runtime, tmp_path):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    v1 = b"version-one-bytes-00000001"
+    _hist_share(portal, runtime, "report.docx", v1)
+    trigger = _hist_trigger(runtime)
+
+    card = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "latest"})
+    assert len(_hist_payload(runtime, card["id"])["history_documents"]) == 1
+    _hist_materialize(runtime, card["id"])
+
+    # Substitute the stored bytes after pinning: same length, different content.
+    root = tmp_path / "chat-attachments"
+    stored = [path for path in root.rglob("*") if path.is_file()]
+    assert stored
+    for path in stored:
+        original = path.read_bytes()
+        path.write_bytes(bytes((byte + 1) % 256 for byte in original))
+
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{card['id']}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert runtime.saved.sends == []
+    assert _hist_row(runtime, card["id"]).status == "failed"
+
+
+def test_shared_history_access_scope_and_forged_arguments_rejected(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    _hist_share(portal, runtime, "report.docx", b"report-bytes-00000001")
+    trigger = _hist_trigger(runtime)
+    waiting = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "choose"})
+    _hist_materialize(runtime, waiting["id"])
+    attachments = _hist_attachments(runtime)
+    ids = [row.id for row in attachments]
+    url = f"/api/v1/chat/ai/actions/{waiting['id']}/documents"
+
+    # Wrong owner cannot read the history or touch the card.
+    outsider = _attach_client(_portal_user(user_id=5, perms=HIST_PERMS))
+    assert outsider.get(HIST_DOCS_URL).status_code in {403, 404}
+    assert outsider.post(url, json={"attachment_ids": ids}).status_code == 403
+
+    # Forged or malformed wire shapes die at schema validation.
+    assert portal.post(url, json={"attachment_ids": ids, "history_documents": []}).status_code == 422
+    assert portal.post(url, json={"attachment_ids": ["x"] * 6}).status_code == 422
+    assert portal.post(HIST_SHARE_URL, json={"file_id": "f", "sha256": "0" * 64, "file_name": "evil.docx"}).status_code == 422
+
+    # Attachments foreign to this conversation are a deterministic conflict.
+    assert portal.post(url, json={"attachment_ids": ["no-such-attachment"]}).status_code == 409
+
+    # Model-side forged pins or hostile combos are impossible through the schema.
+    from backend.ai_chat.tools.office import MailSendDraftArgs
+    with pytest.raises(Exception):
+        MailSendDraftArgs.model_validate({**HIST_WEB_ARGS, "attachment_version": "latest", "history_documents": []})
+    with pytest.raises(Exception):
+        MailSendDraftArgs.model_validate({**HIST_WEB_ARGS, "attachment_version": "latest", "attachment_refs": [{"message_id": "m", "attachment_id": "a"}]})
+    with pytest.raises(Exception):
+        MailSendDraftArgs.model_validate({**HIST_WEB_ARGS, "attachment_version": "latest", "attachment_name": "../secret.docx"})
+    with pytest.raises(Exception):
+        MailSendDraftArgs.model_validate({**HIST_WEB_ARGS, "attachment_name": "report.docx"})
+
+    with app_session(runtime.saved.act.url) as db:
+        assert db.get(AppAiPendingAction, waiting["id"]).status == "pending"
+    assert runtime.saved.sends == []
+
+
+def test_shared_history_mcp_scoped_lifecycle_and_scope_enforcement(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=MI_PERMS + ["chat.read", "chat.write"]))
+    content = b"mcp-shared-bytes-0000001"
+    _hist_share(portal, runtime, "report.docx", content)
+
+    client = _mi_client()
+    # Unscoped runs can never resolve shared history — refusal, no card.
+    unscoped = _mi_call(client, runtime, {**MI_ARGS, "attachment_version": "latest"}, meta=None)
+    body = unscoped.json()
+    assert "error" in body or body["result"].get("isError") is True, unscoped.text
+    assert _mi_rows(runtime) == []
+
+    created = _mi_call(client, runtime, {**MI_ARGS, "attachment_version": "latest"}, meta=_mi_meta(input_id="msg_histmcp1"))
+    _mi_assert_success(created)
+    [row] = _mi_rows(runtime)
+    payload = json.loads(row.payload_json)
+    assert [pin["sha256"] for pin in payload["history_documents"]] == [hashlib.sha256(content).hexdigest()]
+    assert payload["attachment_scope"].startswith("mcpact-")
+    preview = json.loads(row.preview_json)
+    assert preview["mail"]["history_scope"] == "desktop"
+
+    # A scoped card refuses document changes without the session binding.
+    no_binding = _attach_client(_portal_user(perms=MI_PERMS + ["chat.read", "chat.write"]))
+    foreign = _target_attachments("agent-conv")
+    change_url = f"/api/v1/chat/ai/actions/{row.id}/documents"
+    assert no_binding.post(change_url, json={"attachment_ids": [foreign[0].id]}).status_code == 403
+
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{row.id}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert len(runtime.saved.sends) == 1
+    assert runtime.saved.sends[0]["attachments"] == [("report.docx", content)]
+def test_shared_history_confirm_requires_materialized_message(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    v1 = b"version-one-bytes-00000001"
+    _hist_share(portal, runtime, "report.docx", v1)
+    trigger = _hist_trigger(runtime)
+
+    card = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "latest"})
+    assert len(_hist_payload(runtime, card["id"])["history_documents"]) == 1
+
+    # Before the portal echo materializes there is nothing the employee could have
+    # seen: the confirm is refused and nothing is sent.
+    early = portal.post(f"/api/v1/chat/ai/actions/{card['id']}/confirm")
+    assert 400 <= early.status_code < 500, early.text
+    assert runtime.saved.sends == []
+    assert _hist_row(runtime, card["id"]).status == "pending"
+
+    _hist_materialize(runtime, card["id"])
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{card['id']}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert len(runtime.saved.sends) == 1
+    assert runtime.saved.sends[0]["attachments"] == [("report.docx", v1)]
+
+
+def test_shared_history_deleted_message_never_send(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    v1 = b"version-one-bytes-00000001"
+    shared = _hist_share(portal, runtime, "report.docx", v1)
+    trigger = _hist_trigger(runtime)
+
+    card = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "latest"})
+    assert len(_hist_payload(runtime, card["id"])["history_documents"]) == 1
+    _hist_materialize(runtime, card["id"])
+
+    # Deleting the carrying message after pinning must be a deterministic non-send.
+    from backend.chat.models import ChatMessage
+
+    with chat_session() as db:
+        row = db.get(ChatMessage, shared["message_id"])
+        assert row is not None
+        row.is_deleted = True
+        db.commit()
+
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{card['id']}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert runtime.saved.sends == []
+    assert _hist_row(runtime, card["id"]).status == "failed"
+
+
+def test_shared_history_context_reset_after_pin_never_send(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    v1 = b"version-one-bytes-00000001"
+    _hist_share(portal, runtime, "report.docx", v1)
+    trigger = _hist_trigger(runtime)
+
+    card = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "latest"})
+    assert len(_hist_payload(runtime, card["id"])["history_documents"]) == 1
+    _hist_materialize(runtime, card["id"])
+
+    # A context reset after pinning moves the watermark past the pinned rows: the
+    # conversation history no longer contains them, so nothing may be sent.
+    from backend.appdb.models import AppAiBotConversation
+
+    with app_session(runtime.saved.act.url) as db:
+        mapping = db.execute(
+            select(AppAiBotConversation).where(AppAiBotConversation.conversation_id == "agent-conv")
+        ).scalar_one()
+        mapping.context_reset_seq = 10 ** 9
+        db.commit()
+
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{card['id']}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert runtime.saved.sends == []
+    assert _hist_row(runtime, card["id"]).status == "failed"
+
+
+def test_shared_history_new_upload_after_trigger_keeps_pinned_version(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    v1 = b"version-one-bytes-00000001"
+    v2 = b"version-two-bytes-00000002"
+    assert len(v1) == len(v2)
+    _hist_share(portal, runtime, "report.docx", v1)
+    _hist_share(portal, runtime, "report.docx", v2)
+    trigger = _hist_trigger(runtime)
+
+    card = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "latest"})
+    assert [pin["sha256"] for pin in _hist_payload(runtime, card["id"])["history_documents"]] == [hashlib.sha256(v2).hexdigest()]
+    _hist_materialize(runtime, card["id"])
+
+    # A newer revision shared after the draft must never shift the pinned selection:
+    # the confirm delivers exactly the bytes the employee saw on the card.
+    v3 = b"version-three-bytes-000003"
+    assert len(v3) == len(v2)
+    _hist_share(portal, runtime, "report.docx", v3)
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{card['id']}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert len(runtime.saved.sends) == 1
+    assert runtime.saved.sends[0]["attachments"] == [("report.docx", v2)]
+
+
+def test_shared_history_web_dead_or_foreign_trigger_refused_no_card(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    _hist_share(portal, runtime, "report.docx", b"report-bytes-00000001")
+    trigger = _hist_trigger(runtime)
+
+    from backend.ai_chat.tools.registry import ai_tool_registry
+    from backend.ai_chat.tools.office import AiToolValidationError
+
+    for dead in ("no-such-trigger",):
+        with pytest.raises(AiToolValidationError):
+            ai_tool_registry.execute(
+                tool_id="office.action.mail_send_draft",
+                raw_args={**HIST_WEB_ARGS, "attachment_version": "latest"},
+                context=_hist_web_context(runtime, dead),
+            )
+        with pytest.raises(AiToolValidationError):
+            ai_tool_registry.execute(
+                tool_id="office.action.mail_send_draft",
+                raw_args={**HIST_WEB_ARGS, "attachment_version": "choose"},
+                context=_hist_web_context(runtime, dead),
+            )
+
+    # A foreign trigger (a message not sent by this employee) is an authorization
+    # failure too — non-members cannot post here, so the sender is flipped in the
+    # store to simulate another member's message.
+    from backend.chat.models import ChatMessage
+
+    foreign = _hist_trigger(runtime, text="foreign anchor", marker="foreign")
+    with chat_session() as db:
+        row = db.get(ChatMessage, foreign["id"])
+        assert row is not None
+        row.sender_user_id = 5
+        db.commit()
+    with pytest.raises(AiToolValidationError):
+        ai_tool_registry.execute(
+            tool_id="office.action.mail_send_draft",
+            raw_args={**HIST_WEB_ARGS, "attachment_version": "latest"},
+            context=_hist_web_context(runtime, foreign["id"]),
+        )
+    with app_session(runtime.saved.act.url) as db:
+        assert db.execute(select(AppAiPendingAction)).scalars().all() == []
+    assert runtime.saved.sends == []
+
+
+def test_shared_documents_blank_ids_rejected(mail_intent_runtime, saved_chat_runtime):
+    runtime = mail_intent_runtime
+    portal = _attach_client(_portal_user(perms=HIST_PERMS))
+    _hist_share(portal, runtime, "report.docx", b"report-bytes-00000001")
+    trigger = _hist_trigger(runtime)
+    waiting = _hist_web_draft(runtime, trigger["id"], {"attachment_version": "choose"})
+    attachments = _hist_attachments(runtime)
+    valid_id = attachments[0].id
+    url = f"/api/v1/chat/ai/actions/{waiting['id']}/documents"
+
+    assert portal.post(url, json={"attachment_ids": [valid_id, ""]}).status_code == 422
+    assert portal.post(url, json={"attachment_ids": [" "]}).status_code == 422
+    assert portal.post(url, json={"attachment_ids": [valid_id], "binding_id": ""}).status_code == 422
+    with app_session(runtime.saved.act.url) as db:
+        assert db.get(AppAiPendingAction, waiting["id"]).status == "pending"
+    assert runtime.saved.sends == []

@@ -20,6 +20,8 @@ export const chatAiActionsAPI = {
     return response.data;
   },
 
+  attachDesktopMailDocument: async (actionId, payload, signal) => (await apiClient.post(`/chat/ai/actions/desktop/${encodeURIComponent(actionId)}/attach-document`, payload, { signal })).data,
+
   listDesktopActions: async (bindingId, signal, preferredId, activeSessionId) => {
     const params = { binding_id: bindingId, ...(preferredId ? { preferred_id: preferredId } : {}) };
     if (activeSessionId !== undefined) params.opencode_session_id = activeSessionId;

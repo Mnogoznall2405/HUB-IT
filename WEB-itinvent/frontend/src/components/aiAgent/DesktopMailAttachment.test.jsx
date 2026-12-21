@@ -1,0 +1,284 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { Simulate } from 'react-dom/test-utils';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { webcrypto } from 'node:crypto';
+
+import DesktopMailAttachment from './DesktopMailAttachment';
+
+// jsdom lacks WebCrypto and Blob.arrayBuffer; the portal only ever runs where both
+// exist natively, so the tests pin the Node implementations to exercise real digests.
+if (!globalThis.crypto?.subtle) {
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto });
+}
+if (typeof Blob !== 'undefined' && typeof Blob.prototype.arrayBuffer !== 'function') {
+  Blob.prototype.arrayBuffer = function arrayBuffer() {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsArrayBuffer(this);
+    });
+  };
+}
+
+const assistantApi = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn(), put: vi.fn(), delete: vi.fn() }));
+vi.mock('../../api/http', () => ({ apiClient: assistantApi, default: assistantApi }));
+
+const USER_ID = 7;
+const BINDING = 'u7:g42';
+const OC_SESSION = `ses_${'a'.repeat(26)}`;
+const ACTION_ID = 'act-waiting-1';
+const CONTENT = new Uint8Array([5, 4, 3, 2, 1, 0, 9, 8]);
+const SESSIONS = '/my-files/upload-sessions';
+const ATTACH_URL = `/chat/ai/actions/desktop/${ACTION_ID}/attach-document`;
+
+const hexDigest = async (bytes) => {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes.slice().buffer);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+};
+let contentSha = '';
+
+const trustedClick = (element) => {
+  act(() => {
+    Simulate.click(element, { nativeEvent: { isTrusted: true } });
+  });
+};
+
+// FileReader-backed arrayBuffer completes on a macrotask; real timer iterations cover it.
+const flush = async () => {
+  await act(async () => {
+    for (let index = 0; index < 6; index += 1) {
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+    }
+  });
+};
+
+const savedDocument = {
+  fileId: 'file-saved-1',
+  sha256: 'ab'.repeat(32),
+  fileName: 'приказ.docx',
+  size: 2048,
+  sessionId: OC_SESSION,
+  instanceId: 'instance-1',
+};
+
+const attachReply = {
+  data: {
+    id: 'act-bound-2',
+    status: 'pending',
+    conversation_id: 'agent-conv',
+    message_id: 'msg-1',
+    action_type: 'office.mail.send',
+  },
+};
+
+const conflictError = () => Object.assign(new Error('conflict'), { response: { status: 409, data: { detail: 'Файл ещё не готов.' } } });
+
+const renderPanel = (onAttached = vi.fn(), documents = [savedDocument]) => {
+  const view = render(
+    <DesktopMailAttachment
+      actionId={ACTION_ID}
+      bindingId={BINDING}
+      opencodeSessionId={OC_SESSION}
+      userId={USER_ID}
+      documents={documents}
+      onAttached={onAttached}
+    />,
+  );
+  return { ...view, onAttached };
+};
+
+const pickFile = (bytes, name = 'приказ.docx') => {
+  const input = screen.getByTestId('desktop-mail-attachment-input');
+  fireEvent.change(input, { target: { files: [new File([bytes], name)] } });
+};
+
+const uploadButton = () => screen.getByRole('button', { name: /Сохранить в «Мои файлы» на 7 дней и прикрепить|Повторить прикрепление/ });
+
+// Upload-session mock honoring the exact size/name of each individual request.
+const installUploadFlow = () => {
+  const reserved = new Map();
+  assistantApi.post.mockImplementation(async (url, body) => {
+    if (url === SESSIONS) {
+      reserved.set('file-1', body);
+      return {
+        data: {
+          file_id: 'file-1', exclusive: true, file_size_bytes: body.file_size, chunk_size_bytes: 1024,
+          uploaded_bytes: 0, ranges: [], complete: false, retention_days: 7,
+        },
+      };
+    }
+    if (url === `${SESSIONS}/file-1/complete`) {
+      const body0 = reserved.get('file-1') || {};
+      return {
+        data: {
+          id: 'file-1',
+          original_file_name: body0.file_name,
+          original_size_bytes: body0.file_size,
+          retention_days: 7,
+        },
+      };
+    }
+    if (url === ATTACH_URL) return attachReply;
+    throw new Error(`unexpected POST ${url}`);
+  });
+  assistantApi.put.mockImplementation(async () => ({
+    data: { file_id: 'file-1', ranges: [[0, 1024 * 1024]], uploaded_bytes: 1024 * 1024 },
+  }));
+};
+
+const uploadPosts = () => assistantApi.post.mock.calls.filter(([url]) => url === SESSIONS || url.endsWith('/complete'));
+const attachPosts = () => assistantApi.post.mock.calls.filter(([url]) => url === ATTACH_URL);
+
+beforeAll(async () => {
+  contentSha = await hexDigest(CONTENT);
+});
+
+beforeEach(() => {
+  assistantApi.post.mockReset();
+  assistantApi.get.mockReset();
+  assistantApi.put.mockReset();
+  assistantApi.delete.mockReset().mockResolvedValue({ data: null });
+  installUploadFlow();
+  localStorage.setItem('user', JSON.stringify({ id: USER_ID }));
+});
+
+describe('DesktopMailAttachment', () => {
+  it('never sends on a synthetic click; a trusted click attaches a saved document once with the exact tab scope', async () => {
+    const { onAttached } = renderPanel();
+    const button = screen.getByRole('button', { name: 'Прикрепить приказ.docx' });
+
+    fireEvent.click(button);
+    await flush();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+
+    trustedClick(button);
+    // Re-entrancy: a second click in the same flight is a no-op.
+    trustedClick(button);
+    await flush();
+
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1]).toEqual({
+      file_id: savedDocument.fileId,
+      sha256: savedDocument.sha256,
+      binding_id: BINDING,
+      opencode_session_id: OC_SESSION,
+    });
+    expect(onAttached).toHaveBeenCalledTimes(1);
+    expect(onAttached).toHaveBeenCalledWith('act-bound-2');
+    // Attaching never confirms anything: no confirm endpoint is ever involved.
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+    // A saved-document attach uploads nothing.
+    expect(uploadPosts()).toHaveLength(0);
+  });
+
+  it('sends nothing on file selection alone and rejects disallowed files before any request', async () => {
+    renderPanel();
+    pickFile(CONTENT);
+    await flush();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+
+    pickFile(CONTENT, 'evil.exe');
+    await flush();
+    expect(screen.getByText(/Выберите файл docx/)).toBeTruthy();
+    expect(uploadButton().disabled).toBe(true);
+    expect(assistantApi.post).not.toHaveBeenCalled();
+  });
+
+  it('uploads the exact digested snapshot once and attaches it without confirming', async () => {
+    const { onAttached } = renderPanel();
+    pickFile(CONTENT);
+    trustedClick(uploadButton());
+    await flush();
+
+    const sessionPosts = assistantApi.post.mock.calls.filter(([url]) => url === SESSIONS);
+    expect(sessionPosts).toHaveLength(1);
+    expect(sessionPosts[0][1]).toMatchObject({
+      file_name: 'приказ.docx',
+      file_size: CONTENT.length,
+      retention_days: 7,
+      exclusive: true,
+    });
+    expect(assistantApi.put).toHaveBeenCalledTimes(1);
+    const [, chunk] = assistantApi.put.mock.calls[0];
+    expect([...new Uint8Array(await chunk.arrayBuffer())]).toEqual([...CONTENT]);
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1]).toMatchObject({
+      file_id: 'file-1',
+      sha256: contentSha,
+      binding_id: BINDING,
+      opencode_session_id: OC_SESSION,
+    });
+    expect(onAttached).toHaveBeenCalledWith('act-bound-2');
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it('keeps the uploaded identity on a definite 409 so an explicit retry never re-uploads', async () => {
+    let attachAttempts = 0;
+    const base = assistantApi.post.getMockImplementation();
+    assistantApi.post.mockImplementation(async (url, body) => {
+      if (url === ATTACH_URL) {
+        attachAttempts += 1;
+        if (attachAttempts === 1) throw conflictError();
+        return attachReply;
+      }
+      return base(url, body);
+    });
+    const { onAttached } = renderPanel();
+    pickFile(CONTENT);
+    trustedClick(uploadButton());
+    await flush();
+
+    expect(attachPosts()).toHaveLength(1);
+    expect(screen.getByText(/Файл ещё не готов/)).toBeTruthy();
+    expect(uploadPosts()).toHaveLength(2); // reservation + complete, exactly once
+
+    trustedClick(screen.getByRole('button', { name: 'Повторить прикрепление' }));
+    await flush();
+
+    expect(attachPosts()).toHaveLength(2);
+    // The retry is an attach call only: the bytes are never uploaded twice.
+    expect(uploadPosts()).toHaveLength(2);
+    expect(assistantApi.put).toHaveBeenCalledTimes(1);
+    expect(onAttached).toHaveBeenCalledWith('act-bound-2');
+  });
+
+  it('carries exactly the given tab scope, so a wrong tab can never be attached through this panel', async () => {
+    const otherSession = `ses_${'b'.repeat(26)}`;
+    render(
+      <DesktopMailAttachment
+        actionId={ACTION_ID}
+        bindingId={BINDING}
+        opencodeSessionId={otherSession}
+        userId={USER_ID}
+        documents={[savedDocument]}
+        onAttached={vi.fn()}
+      />,
+    );
+    trustedClick(screen.getByRole('button', { name: 'Прикрепить приказ.docx' }));
+    await flush();
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1].opencode_session_id).toBe(otherSession);
+    expect(attachPosts()[0][1].opencode_session_id).not.toBe(OC_SESSION);
+    expect(attachPosts()[0][1].binding_id).toBe(BINDING);
+  });
+
+  it('locks after an unknown outcome instead of retrying blindly', async () => {
+    const base = assistantApi.post.getMockImplementation();
+    assistantApi.post.mockImplementation(async (url, body) => {
+      if (url === ATTACH_URL) throw new Error('network down');
+      return base(url, body);
+    });
+    const { onAttached } = renderPanel();
+    trustedClick(screen.getByRole('button', { name: 'Прикрепить приказ.docx' }));
+    await flush();
+
+    expect(screen.getByText(/Не удалось подтвердить прикрепление/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Прикрепить приказ.docx' }).disabled).toBe(true);
+    expect(onAttached).not.toHaveBeenCalled();
+    // Locked: further trusted clicks fire no new requests.
+    trustedClick(screen.getByRole('button', { name: 'Прикрепить приказ.docx' }));
+    await flush();
+    expect(attachPosts()).toHaveLength(1);
+  });
+});

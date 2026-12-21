@@ -1,12 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Alert, Box, LinearProgress, Stack, Typography } from '@mui/material';
-import MailOutlineRounded from '@mui/icons-material/MailOutlineRounded';
+import { Box, LinearProgress, Stack, Typography } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../api/http';
 import { chatDirectoryAPI } from '../api/chatDirectory';
-import { mailComposeAPI } from '../api/mailCompose';
 import {
   createOpencodeFrameBridgeController,
   createOpencodeUserBinding,
@@ -27,7 +25,6 @@ import { captureBrowserAccountSession } from '../lib/browserAccountSession';
 import { invalidateSWRCacheByPrefix, setSWRCache } from '../lib/swrCache';
 import { buildChatAiBotsCacheKeyParts } from './chat/chatCacheKeys';
 import { canUseWebAssistant } from '../lib/assistantAccess';
-import { getMailSendErrorMessage, withMailSendTimeout } from '../components/mail/mailSendOutcome';
 
 const OPENCODE_GUI_CANONICAL_URL = 'https://hub-opencode.local/opencode-gui/';
 const DesktopActions = lazy(() => import('../components/aiAgent/DesktopActions'));
@@ -276,16 +273,11 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   const approvalTargetRef = useRef(null);
   const approvalOwnedFocus = useRef(false);
   const approvalId = useId();
-  const [heldMailPrompt, setHeldMailPrompt] = useState(null);
   const [inlineFrame, setInlineFrame] = useState(null);
   const [sourceRequest, setSourceRequest] = useState(null);
   const [templateRequest, setTemplateRequest] = useState(null);
   const [preparedMail, setPreparedMail] = useState(null);
-  const [heldMailNotice, setHeldMailNotice] = useState(null);
-  const sendingRef = useRef(false);
-  const mailPanelRef = useRef(null);
-  const mailOwnedFocus = useRef(false);
-  const mailTitleId = useId();
+  const [transferDocuments, setTransferDocuments] = useState([]);
   const frameLoadCountsRef = useRef(new Map());
   const hostAvailable = useMemo(() => isWebView2OpenCodeHostAvailable(), []);
   // The portal palette mode is already the resolved one: a `system` preference follows the OS
@@ -303,8 +295,6 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   // Display hint only: undefined is a legacy GUI, null is a draft with no active session.
   const { activeSessionId } = startup;
   const visibleInTab = (item) => activeSessionId === undefined || (activeSessionId !== null && item?.sessionId === activeSessionId);
-  const mailPrompt = visibleInTab(heldMailPrompt) ? heldMailPrompt : null;
-  const mailNotice = visibleInTab(heldMailNotice) ? heldMailNotice : null;
   const preparedMailId = visibleInTab(preparedMail) ? preparedMail?.id ?? null : null;
   const [cancelled, setCancelled] = useState(false);
   const [orphanDraft, setOrphanDraft] = useState('');
@@ -427,18 +417,6 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
         if (grantRequest.signal.aborted) return;
         setSourceRequest(sourceEnabled && request ? request : null);
       },
-      searchMailContacts: (name) => mailComposeAPI.searchContacts(name),
-      onMailPromptChange: (info) => {
-        setHeldMailPrompt(info);
-        if (info && !sendingRef.current) setHeldMailNotice(null);
-      },
-      onMailRequestFailed: (issue, sessionId) => setHeldMailNotice({
-        sessionId,
-        severity: 'warning',
-        text: issue === 'content-conflict'
-          ? 'Письмо не отправлено. В ответе есть расхождения с поручением. Повторите запрос с точным текстом письма.'
-          : 'Не удалось подготовить письмо. Проверьте адрес и текст в чате.',
-      }),
       onPromptObserved: ({ sessionId, text }) => {
         // Fire-and-forget mirror for the server-side send review (recipient anchor /
         // content-conflict annotations on confirmation cards). In-memory and short-TTL
@@ -555,12 +533,9 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       // this revoke idempotent, including React StrictMode cleanup/setup pairs.
       controller.dispose();
       if (controllerRef.current === controller) controllerRef.current = null;
-      setHeldMailPrompt(null);
       setSourceRequest(null);
       setTemplateRequest(null);
       setPreparedMail(null);
-      setHeldMailNotice(null);
-      sendingRef.current = false;
     };
   }, [frameSession.token, frameSession.installPackage, cancelled, userBinding, bindingId, onBindingInvalidated, handleFrameStartup, handlePackageProgress, reloadFrame]);
 
@@ -709,72 +684,6 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       if (active === document.body) iframeRef.current?.focus();
     }
   }, [pendingId, pendingSessionId]);
-  useEffect(() => {
-    const active = document.activeElement;
-    // Focus moves into the panel only when it would otherwise strand in the frame or on the
-    // body; it never steals focus from the web permission panel or in-progress editing.
-    if (mailPrompt && (active === document.body || active === iframeRef.current || mailPanelRef.current?.contains(active))) {
-      mailOwnedFocus.current = true;
-      mailPanelRef.current?.focus();
-    } else if (!mailPrompt && mailOwnedFocus.current) {
-      mailOwnedFocus.current = false;
-      if (active === document.body && !pendingId) iframeRef.current?.focus();
-    }
-  }, [mailPrompt, pendingId]);
-  useEffect(() => {
-    if (!mailNotice || mailNotice.sticky) return undefined;
-    // Transient feedback follows the global notification contract (auto-dismiss in a few
-    // seconds); warnings carry error detail and stay twice as long. The in-progress notice
-    // is sticky because the send result always replaces it.
-    const durationMs = mailNotice.severity === 'warning' || mailNotice.severity === 'error' ? 9000 : 4500;
-    const timer = setTimeout(() => {
-      // Identity comparison: a newer notice that replaced this one must survive.
-      setHeldMailNotice((current) => (current === mailNotice ? null : current));
-    }, durationMs);
-    return () => clearTimeout(timer);
-  }, [mailNotice]);
-
-  const approveMailPrompt = async (event) => {
-    // Only a genuine user activation may mint authority. Synthetic clicks, script-triggered
-    // activation inside the untrusted frame and stale closures all fail this check.
-    if (!event.nativeEvent.isTrusted || !mailPrompt || sendingRef.current) return;
-    const controller = controllerRef.current;
-    if (!mailPrompt.preview) {
-      controller?.decideMailPrompt(mailPrompt, true);
-      return;
-    }
-    const account = captureBrowserAccountSession();
-    if (account.userKey !== String(userId) || !account.isCurrent()) {
-      controller?.decideMailPrompt(mailPrompt, false);
-      onBindingInvalidated();
-      return;
-    }
-    if (!controller?.decideMailPrompt(mailPrompt, true)) return;
-    sendingRef.current = true;
-    setHeldMailNotice({ sessionId: mailPrompt.sessionId, severity: 'info', text: 'Отправляем письмо…', sticky: true });
-    let notice;
-    try {
-      const { data } = await apiClient.post('/mail/messages/assistant-confirm', {
-        binding_id: bindingId, session_id: mailPrompt.sessionId, input_id: mailPrompt.inputId,
-        recipient: mailPrompt.recipient, subject: mailPrompt.preview.subject, body: mailPrompt.preview.body,
-      }, withMailSendTimeout());
-      notice = data?.ok === true
-        ? { severity: 'success', text: `Письмо отправлено: ${mailPrompt.recipient}` }
-        : { severity: 'warning', text: 'Отправка не подтверждена. Проверьте папку «Отправленные».' };
-    } catch (error) {
-      notice = { severity: 'warning', text: getMailSendErrorMessage(error) };
-    }
-    if (controllerRef.current === controller && account.isCurrent()) {
-      sendingRef.current = false;
-      setHeldMailNotice({ ...notice, sessionId: mailPrompt.sessionId });
-    }
-  };
-
-  const cancelMailPromptDecision = () => {
-    if (!mailPrompt) return;
-    controllerRef.current?.decideMailPrompt(mailPrompt, false);
-  };
-
   const response = pending && permissionState.reply && sameWebPermission(pending, permissionState.reply) ? permissionState.reply : null;
   // A hidden reply still owns the single native reply slot and its timeout.
   const inFlightReply = permissionState.reply && !permissionState.reply.failed;
@@ -825,47 +734,6 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       ) : null}
     </AssistantPanel>
   ) : null;
-  const mailPanel = mailPrompt && mailPrompt.instanceId === frameSession.token
-    && effectiveBridgeStatus === 'ready' && !covering ? (
-      <AssistantPanel ref={mailPanelRef} component="section" aria-labelledby={mailTitleId} elevation={0} tabIndex={-1}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.stopPropagation();
-            cancelMailPromptDecision();
-          }
-        }}>
-        <Stack direction="row" spacing={1} alignItems="center">
-          <MailOutlineRounded sx={{ fontSize: 18 }} />
-          <Typography id={mailTitleId} variant="subtitle2">
-            {mailPrompt.preview ? 'Отправить письмо?' : 'Подготовить черновик письма?'}
-          </Typography>
-        </Stack>
-        <Box sx={{ bgcolor: 'action.hover', borderRadius: '9px', mt: 1, p: 1.25 }}>
-          <Typography variant="body2">
-            <Box component="span" sx={{ color: 'text.secondary' }}>Кому: </Box>
-            {mailPrompt.contactName && <><bdi>{mailPrompt.contactName}</bdi>{' · '}</>}
-            <Box component="bdi" dir="ltr">{mailPrompt.recipient}</Box>
-          </Typography>
-          {mailPrompt.preview && <Typography variant="subtitle2" sx={{ mt: 0.5 }}>{mailPrompt.preview.subject}</Typography>}
-          <Box component="pre" tabIndex={0} aria-label={mailPrompt.preview ? 'Текст письма' : 'Текст поручения'} sx={{
-            m: 0, mt: 0.5, fontFamily: 'inherit', fontSize: 13, lineHeight: 1.5, whiteSpace: 'pre-wrap',
-            overflowWrap: 'anywhere', maxHeight: '18vh', overflow: 'auto',
-          }}>{mailPrompt.preview?.body ?? mailPrompt.text.replace(/^[^\n:]+@[^\s:]+(?::\s+|\n)(?=\S)/, '')}</Box>
-        </Box>
-        <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" justifyContent="flex-end" sx={{ mt: 1 }}>
-          <Typography variant="caption" color="text.secondary" sx={{ flex: '1 1 auto' }}>
-            {mailPrompt.preview ? 'Без копий и вложений' : 'Письмо отправится только после подтверждения карточки в HUB.'}
-          </Typography>
-          <Stack direction="row" spacing={1} sx={{ ml: 'auto', maxWidth: '100%' }}>
-            <Button type="button" onClick={cancelMailPromptDecision}>Отмена</Button>
-            <Button type="button" variant="contained" disabled={sendingRef.current} onClick={approveMailPrompt}>
-              {mailPrompt.preview ? 'Отправить' : 'Создать черновик'}
-            </Button>
-          </Stack>
-        </Stack>
-      </AssistantPanel>
-    ) : null;
-
   const permissionNotice = visibleInTab({ sessionId: permissionState.noticeSessionId }) ? permissionState.notice : '';
   const overflowNotice = permissionState.overflow && visibleInTab({ sessionId: permissionState.overflowSessionId })
     ? 'Показаны не все запросы. Список обновится автоматически; если задача зависла, прервите её.' : '';
@@ -955,14 +823,8 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       permission={(
         <>
           {permission}
-          {mailPanel}
-          {mailNotice && (
-            <Alert severity={mailNotice.severity} onClose={sendingRef.current ? undefined : () => setHeldMailNotice(null)}>
-              {mailNotice.text}
-            </Alert>
-          )}
           {effectiveBridgeStatus === 'ready' && frameSession.token ? (
-            <Box sx={{ display: mailPanel || permission ? 'none' : 'contents' }}>
+            <Box sx={{ display: permission ? 'none' : 'contents' }}>
               {!covering && visibleInTab(templateRequest) && templateRequest?.instanceId === frameSession.token && controllerRef.current && (
                 <Suspense fallback={null}>
                   <DesktopTemplateSource key={templateRequest.requestId} request={templateRequest}
@@ -972,8 +834,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
               {!covering && inlineFrame === frameSession.token && activeSessionId !== null && (
                 <Suspense fallback={null}>
                   <DesktopActions key={JSON.stringify([frameSession.token, activeSessionId])} userId={userId} bindingId={bindingId}
-                    activeSessionId={activeSessionId} preferredId={preparedMailId} />
-                  {sourceRequest && visibleInTab(sourceRequest) && !mailPanel && !permission && (
+                    activeSessionId={activeSessionId} preferredId={preparedMailId}
+                    availableDocuments={transferDocuments.filter((document) => document.instanceId === frameSession.token
+                      && document.sessionId === activeSessionId)} />
+                  {sourceRequest && visibleInTab(sourceRequest) && !permission && (
                     <DesktopMailSource key={`${sourceRequest.sessionId}:${sourceRequest.inputId}`}
                       request={sourceRequest} userId={userId} bindingId={bindingId} activeSessionId={activeSessionId}
                       onClose={() => setSourceRequest(null)}
@@ -985,7 +849,8 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
                 </Suspense>
               )}
               <SavedDocumentTransfer key={frameSession.token} instanceId={frameSession.token} userId={userId}
-                activeSessionId={activeSessionId} readDocumentMail={controllerRef.current?.readDocumentMail} />
+                activeSessionId={activeSessionId} readDocumentMail={controllerRef.current?.readDocumentMail}
+                onDocumentsChange={setTransferDocuments} />
             </Box>
           ) : null}
           <Typography component="div" role="status" variant="caption"
@@ -1204,8 +1069,12 @@ function AiAgentBoundSession({ userId, onBindingInvalidated }) {
 }
 
 function AiAgentCheckingSession({ userId = null }) {
-  // Inside HUB Desktop the startup surface paints with the route; a plain browser keeps the short message.
-  if (isWebView2OpenCodeHostAvailable()) {
+  // Inside HUB Desktop the startup surface paints with the route; a plain browser keeps
+  // the short message. The shared conversation is the default even in the desktop host,
+  // so only an explicit local mode may already advertise the OpenCode startup here.
+  const { search } = useLocation();
+  const explicitLocal = new URLSearchParams(search).get('mode') === 'local';
+  if (isWebView2OpenCodeHostAvailable() && explicitLocal) {
     return (
       <AiAgentStartupStage
         userId={userId}
@@ -1336,6 +1205,8 @@ function WebAssistant({ userId, allowed }) {
 
 export default function AiAgent() {
   const { user, loading, hasPermission } = useAuth();
+  const { search } = useLocation();
+  const navigate = useNavigate();
   const userKey = userIdentityKey(user);
   const userId = Number(user?.id);
   const [authEpoch, setAuthEpoch] = useState(0);
@@ -1349,7 +1220,13 @@ export default function AiAgent() {
     if (!loading && !userKey) resetAssistantStartupDraft();
   }, [loading, userKey]);
 
-  if (loading) return <AiAgentCheckingSession />;
+  // The shared route must not advertise the OpenCode startup surface before the
+  // employee explicitly chose local mode.
+  if (loading) {
+    return new URLSearchParams(search).get('mode') === 'local'
+      ? <AiAgentCheckingSession />
+      : <LinearProgress aria-label="Проверяем сессию" />;
+  }
 
   if (!userKey) {
     return (
@@ -1377,22 +1254,56 @@ export default function AiAgent() {
     );
   }
 
-  if (!isWebView2OpenCodeHostAvailable() || !hasPermission('chat.ai.sandbox')) {
-    const allowed = canUseWebAssistant(hasPermission);
-    return (
-      <WebAssistant
-        key={`${userId}:${authEpoch}:${allowed}`}
-        userId={userId}
-        allowed={allowed}
-      />
-    );
-  }
-
+  const allowed = canUseWebAssistant(hasPermission);
+  const desktop = isWebView2OpenCodeHostAvailable() && hasPermission('chat.ai.sandbox');
+  const params = new URLSearchParams(search);
+  const local = desktop && (!allowed || (params.get('mode') === 'local' && !params.has('replyConversation') && !params.has('replyMessage')));
+  const surface = local
+    ? <AiAgentBoundSession key={`${userId}:${authEpoch}`} userId={userId} onBindingInvalidated={invalidateBinding} />
+    : <WebAssistant key={`${userId}:${authEpoch}:${allowed}`} userId={userId} allowed={allowed} />;
+  if (!desktop || !allowed) return surface;
   return (
-    <AiAgentBoundSession
-      key={`${userId}:${authEpoch}`}
-      userId={userId}
-      onBindingInvalidated={invalidateBinding}
-    />
+    <Stack sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+      <Stack
+        component="nav"
+        aria-label="Режим ассистента"
+        direction="row"
+        sx={{
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: 0.5,
+          px: 1,
+          py: 0.5,
+          bgcolor: 'background.paper',
+          borderBottom: 1,
+          borderColor: 'divider',
+        }}
+      >
+        <Button
+          aria-pressed={!local}
+          variant={!local ? 'contained' : 'text'}
+          onClick={() => navigate('/ai-agent')}
+          sx={{ '&.Mui-focusVisible': { outline: '2px solid', outlineOffset: 1 } }}
+        >
+          Общий чат
+        </Button>
+        <Button
+          aria-pressed={local}
+          variant={local ? 'contained' : 'text'}
+          onClick={() => navigate('/ai-agent?mode=local')}
+          sx={{ '&.Mui-focusVisible': { outline: '2px solid', outlineOffset: 1 } }}
+        >
+          Локальные инструменты
+        </Button>
+        {local && (
+          <Typography variant="caption" color="text.secondary">
+            Локальный диалог не синхронизируется. Добавьте нужные документы в общий чат перед выходом.
+          </Typography>
+        )}
+      </Stack>
+      <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
+        {surface}
+      </Box>
+    </Stack>
   );
 }

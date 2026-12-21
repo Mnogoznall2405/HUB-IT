@@ -176,6 +176,15 @@ export default function AiMailActionEditDialog({
               <Typography variant="body2">Кому: {draft.to}</Typography>
               {draft.cc && <Typography variant="body2">Копия: {draft.cc}</Typography>}
               {draft.bcc && <Typography variant="body2">Скрытая копия: {draft.bcc}</Typography>}
+              {Array.isArray(mail.history_documents) && mail.history_documents.length > 0 ? (
+                <Stack spacing={0.25} aria-label="Документы из общего чата">
+                  {mail.history_documents.map((pin) => (
+                    <Typography key={pin.attachment_id} variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+                      {`Вложение из общего чата: ${formatPinnedSavedDocument(pin)} · Сообщение №${pin.sequence}`}
+                    </Typography>
+                  ))}
+                </Stack>
+              ) : null}
               <Typography variant="caption" color="text.secondary">
                 {isForward ? 'Можно изменить только тему и комментарий. Комментарий необязателен.' : 'Можно изменить только тему и текст письма.'}
               </Typography>

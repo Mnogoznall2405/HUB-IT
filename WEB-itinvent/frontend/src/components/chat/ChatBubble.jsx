@@ -48,6 +48,7 @@ import {
 // Markdown (~53 kB gzip with unified/micromark) is only needed when a chat page is
 // open; the plain-text fallback shows raw text for the first paint until it loads.
 const MarkdownRenderer = lazy(() => import('../hub/MarkdownRenderer'));
+const HistoryDocuments = lazy(() => import('./HistoryDocuments'));
 import {
   detectChatBodyFormat,
   formatFullDate,
@@ -571,8 +572,10 @@ export const ForwardedMailSource = memo(function ForwardedMailSource({ source })
   );
 });
 
-export function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirmAction, onCancelAction, onEditAction, embedded = false }) {
+export function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirmAction, onCancelAction, onEditAction, embedded = false, historyScope }) {
   const [busy, setBusy] = useState('');
+  const [historyBusyId, setHistoryBusyId] = useState('');
+  const [historyReplacedId, setHistoryReplacedId] = useState('');
   const [menuAnchorEl, setMenuAnchorEl] = useState(null);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -615,6 +618,24 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
   const isForward = actionType === 'office.mail.forward';
   const mailBody = isForward ? mail?.body : mail?.body || mail?.body_preview;
   const mailOutcomeUnknown = isOfficeMail && card.result?.send_outcome === 'unknown';
+  // A waiting structured send can never be confirmed or edited: the employee must
+  // attach the verified document in the assistant surface first. Cancel stays live.
+  const mailWaitingAttachment = isOfficeMail && status === 'pending'
+    && mail?.requires_attachment === true
+    && !(mail.saved_document && typeof mail.saved_document === 'object' && mail.saved_document.file_name);
+  const historyPins = isOfficeMail && Array.isArray(mail?.history_documents) ? mail.history_documents : null;
+  const historyCard = historyPins !== null;
+  const historyWaiting = historyCard && mailWaitingAttachment;
+  const historyBusy = historyBusyId === card.id;
+  const historyReplaced = historyReplacedId === card.id;
+  // A desktop-scoped card without the live binding is changed only in its source
+  // Desktop window: the guidance there replaces the generic pick prompt.
+  const historyDesktopUnbound = historyWaiting && mail?.history_scope === 'desktop'
+    && !(historyScope?.binding_id && historyScope?.opencode_session_id);
+  // While a pick/replace/remove mutation is in flight — or after it succeeded and
+  // this card was superseded — none of its controls may fire again, independent
+  // of how fast the authoritative socket refresh arrives.
+  const historyControlsBlocked = historyBusy || historyReplaced;
   const isChatMessage = actionType === 'chat.message.send';
   const isStatusChange = actionType === 'itinvent.status_change' || actionType === 'itinvent.action.status_change_draft';
   const isLocationChange = actionType === 'itinvent.location_change' || actionType === 'itinvent.action.location_change_draft';
@@ -696,7 +717,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
     .map((format) => String(format || '').trim().toLowerCase())
     .filter((format) => supportedDocumentFormats.includes(format));
   const statusLabel = mailOutcomeUnknown ? 'Результат отправки неизвестен' : {
-    pending: 'Ожидает подтверждения',
+    pending: mailWaitingAttachment ? 'Нужно вложение' : 'Ожидает подтверждения',
     executing: 'Выполняется',
     confirmed: isOfficeMail ? 'Письмо отправлено' : 'Выполнено',
     cancelled: 'Отменено',
@@ -797,7 +818,11 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
         </Stack>
         {isOfficeMail ? (
           <Typography role="status" sx={{ fontSize: 13, fontWeight: 700, color: ui.textSecondary }}>
-            {isPending ? 'Черновик готов. Письмо не отправлено — проверьте его и подтвердите отправку.'
+            {historyReplaced ? 'Создана новая карточка. Проверьте вложения перед отправкой.'
+              : historyWaiting && !historyDesktopUnbound ? 'Выберите документ из общего чата. Без вложения письмо не отправится.'
+              : mailWaitingAttachment && !historyCard ? 'Прикрепите документ в ассистенте перед отправкой.'
+              : historyDesktopUnbound ? 'Без вложения отправка недоступна.'
+              : isPending ? 'Черновик готов. Письмо не отправлено — проверьте его и подтвердите отправку.'
               : status === 'executing' ? 'Отправляю письмо. Повторное подтверждение не требуется.'
                 : status === 'expired' ? 'Срок подтверждения истёк. Для отправки нужен новый черновик.'
                   : mailOutcomeUnknown ? 'Проверьте папку «Отправленные». Не отправляйте письмо повторно.'
@@ -1027,6 +1052,29 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
                 {`Вложение из Моих файлов: ${formatPinnedSavedDocument(mail.saved_document)}`}
               </Typography>
             ) : null}
+            {historyPins && historyPins.length > 0 ? (
+              <Stack spacing={0.25} aria-label="Документы из общего чата">
+                {historyPins.map((pin) => (
+                  <Typography key={pin.attachment_id} sx={{ fontSize: 12.5, color: ui.textSecondary, overflowWrap: 'anywhere' }}>
+                    {`Вложение из общего чата: ${formatPinnedSavedDocument(pin)} · Сообщение №${pin.sequence}`}
+                  </Typography>
+                ))}
+              </Stack>
+            ) : null}
+            {historyCard ? (
+              <Suspense fallback={null}>
+                <HistoryDocuments
+                  key={card.id}
+                  card={card}
+                  pins={historyPins}
+                  pending={isPending && !historyReplaced}
+                  busy={Boolean(busy) || historyBusy}
+                  historyScope={historyScope}
+                  onBusyChange={(value) => setHistoryBusyId(value ? card.id : '')}
+                  onReplaced={() => setHistoryReplacedId(card.id)}
+                />
+              </Suspense>
+            ) : null}
           </Stack>
         ) : null}
         {isChatMessage && target?.label ? (
@@ -1129,13 +1177,13 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
                   size="small"
                   variant="contained"
                   onClick={() => runAction('confirm')}
-                  disabled={Boolean(busy)}
+                  disabled={Boolean(busy) || mailWaitingAttachment || historyControlsBlocked}
                   sx={{ borderRadius: 1.2, textTransform: 'none', fontWeight: 800 }}
                 >
                   {busy === 'confirm' ? 'Выполняю...' : confirmLabel}
                 </Button>
                 {isOfficeMail && typeof onEditAction === 'function' ? (
-                  <Button size="small" variant="outlined" disabled={Boolean(busy)}
+                  <Button size="small" variant="outlined" disabled={Boolean(busy) || mailWaitingAttachment || historyControlsBlocked}
                     onClick={() => onEditAction(card, message)}
                     sx={{ borderRadius: 1.2, textTransform: 'none', fontWeight: 800 }}>
                     Изменить
@@ -1145,7 +1193,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
                   size="small"
                   variant="text"
                   onClick={() => runAction('cancel')}
-                  disabled={Boolean(busy)}
+                  disabled={Boolean(busy) || historyControlsBlocked}
                   sx={{ borderRadius: 1.2, textTransform: 'none', fontWeight: 800, color: ui.textSecondary }}
                 >
                   {busy === 'cancel' ? 'Отмена...' : 'Отменить'}

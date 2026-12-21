@@ -76,7 +76,7 @@ vi.mock('../contexts/AuthContext', () => ({
   }),
 }));
 
-function renderPage(entry = '/ai-agent') {
+function renderPage(entry = '/ai-agent?mode=local') {
   return render(
     <MemoryRouter initialEntries={[entry]}>
       <AiAgent />
@@ -84,7 +84,7 @@ function renderPage(entry = '/ai-agent') {
   );
 }
 
-function themedPage(mode, entry = '/ai-agent') {
+function themedPage(mode, entry = '/ai-agent?mode=local') {
   return (
     <MemoryRouter initialEntries={[entry]}>
       <ThemeProvider theme={createTheme({ palette: { mode } })}>
@@ -94,7 +94,7 @@ function themedPage(mode, entry = '/ai-agent') {
   );
 }
 
-async function renderSettledPage(entry = '/ai-agent') {
+async function renderSettledPage(entry = '/ai-agent?mode=local') {
   const view = renderPage(entry);
   await flushAssistantGrant();
   return view;
@@ -301,7 +301,7 @@ describe('HUB Assistant host', () => {
     let resolve;
     assistantApi.listAiBots.mockRejectedValueOnce(new Error('offline'))
       .mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    await renderSettledPage();
+    await renderSettledPage('/ai-agent');
     fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }));
     localStorage.setItem('user', JSON.stringify({ id: 8 }));
     await act(async () => resolve({ items: [{ id: 'one', slug: 'corp-assistant' }] }));
@@ -312,7 +312,7 @@ describe('HUB Assistant host', () => {
   it('never picks the first available legacy bot when the corporate assistant is absent', async () => {
     localStorage.setItem('user', JSON.stringify(authState.user));
     assistantApi.listAiBots.mockResolvedValue({ items: [{ id: 'legacy', slug: 'it-helper' }] });
-    await renderSettledPage();
+    await renderSettledPage('/ai-agent');
     expect(screen.getByRole('alert')).toHaveTextContent('недоступен в каталоге');
     assistantApi.listAiBots.mockRejectedValueOnce({ response: { status: 403 } });
     fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
@@ -325,7 +325,7 @@ describe('HUB Assistant host', () => {
 
   it('ignores the removed hubTransport=mock query parameter completely', async () => {
     installWebViewHost();
-    await renderSettledPage('/ai-agent?hubTransport=mock');
+    await renderSettledPage('/ai-agent?hubTransport=mock&mode=local');
 
     const frame = screen.getByTitle('HUB Assistant');
     const url = frameUrl(frame);
@@ -540,7 +540,7 @@ describe('HUB Assistant host', () => {
     expect(screen.queryByText(second.target)).not.toBeInTheDocument();
     expect(frame).toHaveFocus();
     authState.user = { id: 8, username: 'another-employee' };
-    view.rerender(<MemoryRouter initialEntries={['/ai-agent']}><AiAgent /></MemoryRouter>);
+    view.rerender(<MemoryRouter initialEntries={['/ai-agent?mode=local']}><AiAgent /></MemoryRouter>);
     native(second);
     expect(screen.queryByText(second.target)).not.toBeInTheDocument();
     await flushAssistantGrant();
@@ -621,7 +621,7 @@ describe('HUB Assistant host', () => {
     native(second);
     expect(screen.getByText(second.target)).toBeInTheDocument();
     authState.user = { id: 8, username: 'another-employee' };
-    view.rerender(<MemoryRouter initialEntries={['/ai-agent']}><AiAgent /></MemoryRouter>);
+    view.rerender(<MemoryRouter initialEntries={['/ai-agent?mode=local']}><AiAgent /></MemoryRouter>);
     await flushAssistantGrant();
     native(second);
     expect(screen.queryByText(second.target)).not.toBeInTheDocument();
@@ -1342,10 +1342,9 @@ describe('HUB Assistant host', () => {
   });
 });
 
-describe('HUB Assistant mail draft prompt', () => {
-  // The trusted-click seam is unit-tested here because a real browser cannot synthesize an
-  // untrusted nativeEvent.isTrusted flip, and the approval races (held request lifecycle)
-  // never surface in a normal E2E drive.
+describe('HUB Assistant mail requests', () => {
+  // The frame/host seam is unit-tested here because a fake WebView2 host with synthetic SSE
+  // streams cannot be exercised with an ordinary browser E2E drive.
   const MAIL_SESSION = `ses_${'m'.repeat(26)}`;
   const MAIL_PATH = `/api/session/${MAIL_SESSION}/prompt`;
   const MAIL_TEXT = 'Подготовь письмо на ivanov@example.org:\nСообщите Иванову о переносе сроков.';
@@ -1401,178 +1400,38 @@ describe('HUB Assistant mail draft prompt', () => {
     .filter((message) => message.type === 'opencode.apiRequest');
 
   it.each([
-    ['Переносим на 14:00.', true],
-    ['Переносим на 15:00.', false],
-    ['Переносим на 14:00. Отправку подтвердите, пожалуйста, в чате HUB.', false],
-  ])('sends only the reviewed plain message once, never on model output, synthetic click or replay: %s', async (body, valid) => {
+    ['direct-address', MAIL_TEXT],
+    ['named', 'Отправь письмо Иванову: встреча перенесена на 14:00'],
+  ])('forwards the %s request once with no approval panel or sending, even for matching SSE text', async (label, text) => {
     assistantApi.post.mockResolvedValue({ data: { ...assistantGrant, mail_draft_intent: true, mail_send_preview: true } });
     localStorage.setItem('user', JSON.stringify({ id: 7 }));
     const { host, fromFrame, native, instanceId } = await setupReadySession();
-    const requestId = `req_${'e'.repeat(32)}`;
+    const stream = `req_${'e'.repeat(32)}`;
     fromFrame({
-      version: 1, type: 'opencode.request', token: instanceId, requestId, method: 'GET',
+      version: 1, type: 'opencode.request', token: instanceId, requestId: stream, method: 'GET',
       path: '/api/event', url: 'https://hub-opencode.local/api/event', headers: {}, bodyBase64: null,
     });
-    native({ version: 1, type: 'opencode.responseStart', requestId, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' } });
-    submitMailPrompt(fromFrame, instanceId, undefined, 'Отправь письмо на ivanov@example.org: перенеси встречу на 14:00');
+    native({ version: 1, type: 'opencode.responseStart', requestId: stream, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' } });
+    submitMailPrompt(fromFrame, instanceId, undefined, text);
+
+    // No approval panel and no held request: the submission crosses the bridge exactly once, unmarked.
+    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Отправить письмо?' })).toBeNull();
+    const sent = apiRequests(host).filter((message) => message.method === 'POST');
+    expect(sent, label).toHaveLength(1);
+    expect(sent[0].path, label).toBe(MAIL_PATH);
+    expect(sent[0].mailDraftOnce, label).toBeUndefined();
+
+    // Even a perfectly matching preview-shaped model reply mints no approval and no sending.
     const event = (type, data) => `data: ${JSON.stringify({ type, data: { sessionID: MAIL_SESSION, ...data } })}\n\n`;
     const events = event('session.inbox.delivered', { inboxID: `msg_${'x'.repeat(26)}` })
-      + event('session.text.ended', { text: `Кому: ivanov@example.org\nТема: Встреча\n\n${body}` })
+      + event('session.text.ended', { text: 'Кому: ivanov@example.org\nТема: Перенос\n\nВстреча в 14:00.' })
       + event('session.execution.succeeded', {});
-    const reply = () => native({ version: 1, type: 'opencode.responseData', requestId, dataBase64: utf8b64(events) });
-    reply();
-    const sends = () => assistantApi.post.mock.calls.filter(([path]) => path === '/mail/messages/assistant-confirm');
-    if (!valid) {
-      await screen.findByText(/Письмо не отправлено.*расхождения/);
-      expect(screen.queryByRole('region', { name: 'Отправить письмо?' })).toBeNull();
-      expect(sends()).toHaveLength(0);
-      localStorage.removeItem('user');
-      return;
-    }
-    const panel = await screen.findByRole('region', { name: 'Отправить письмо?' });
-    expect(within(panel).getByLabelText('Текст письма')).toHaveTextContent('Переносим на 14:00.');
-    const send = within(panel).getByRole('button', { name: 'Отправить' });
-    fireEvent.click(send);
-    expect(sends()).toHaveLength(0);
-    assistantApi.post.mockResolvedValueOnce({ data: { ok: true } });
-    trustedClick(send);
-    reply();
-    await screen.findByText(/Письмо отправлено:/);
-    expect(sends()).toHaveLength(1);
-    expect(sends()[0][1]).toEqual({
-      binding_id: 'u7:g4', session_id: MAIL_SESSION, input_id: `msg_${'x'.repeat(26)}`,
-      recipient: 'ivanov@example.org', subject: 'Встреча', body: 'Переносим на 14:00.',
-    });
-    expect(apiRequests(host).some((item) => item.mailDraftOnce)).toBe(false);
-    expect(screen.queryByRole('button', { name: 'Отправить' })).toBeNull();
+    native({ version: 1, type: 'opencode.responseData', requestId: stream, dataBase64: utf8b64(events) });
+    expect(assistantApi.post.mock.calls.filter(([path]) => path === '/mail/messages/assistant-confirm'), label).toHaveLength(0);
+    expect(apiRequests(host).filter((message) => message.method === 'POST'), label).toHaveLength(1);
+    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' }), label).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Отправить письмо?' }), label).toBeNull();
     localStorage.removeItem('user');
-  });
-
-  it('auto-dismisses the sent notice after a few seconds', async () => {
-    assistantApi.post.mockResolvedValue({ data: { ...assistantGrant, mail_draft_intent: true, mail_send_preview: true } });
-    localStorage.setItem('user', JSON.stringify({ id: 7 }));
-    const { fromFrame, native, instanceId } = await setupReadySession();
-    const requestId = `req_${'e'.repeat(32)}`;
-    fromFrame({
-      version: 1, type: 'opencode.request', token: instanceId, requestId, method: 'GET',
-      path: '/api/event', url: 'https://hub-opencode.local/api/event', headers: {}, bodyBase64: null,
-    });
-    native({ version: 1, type: 'opencode.responseStart', requestId, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' } });
-    submitMailPrompt(fromFrame, instanceId, undefined, 'Отправь письмо на ivanov@example.org: перенеси встречу на 14:00');
-    const event = (type, data) => `data: ${JSON.stringify({ type, data: { sessionID: MAIL_SESSION, ...data } })}\n\n`;
-    const events = event('session.inbox.delivered', { inboxID: `msg_${'x'.repeat(26)}` })
-      + event('session.text.ended', { text: 'Кому: ivanov@example.org\nТема: Встреча\n\nПереносим на 14:00.' })
-      + event('session.execution.succeeded', {});
-    const reply = () => native({ version: 1, type: 'opencode.responseData', requestId, dataBase64: utf8b64(events) });
-    reply();
-    const panel = await screen.findByRole('region', { name: 'Отправить письмо?' });
-    const send = within(panel).getByRole('button', { name: 'Отправить' });
-    vi.useFakeTimers();
-    try {
-      assistantApi.post.mockResolvedValueOnce({ data: { ok: true } });
-      trustedClick(send);
-      reply();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(screen.queryByText(/Письмо отправлено:/)).not.toBeNull();
-      await vi.advanceTimersByTimeAsync(4499);
-      expect(screen.queryByText(/Письмо отправлено:/)).not.toBeNull();
-      await vi.advanceTimersByTimeAsync(2);
-      expect(screen.queryByText(/Письмо отправлено:/)).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-    localStorage.removeItem('user');
-  });
-
-  it('holds the prompt, shows recipient and text, and requires a trusted click to approve once', async () => {
-    const { host, fromFrame, instanceId } = await setupReadySession();
-
-    submitMailPrompt(fromFrame, instanceId);
-
-    const panel = await screen.findByRole('region', { name: 'Подготовить черновик письма?' });
-    expect(within(panel).getByText('ivanov@example.org')).toBeInTheDocument();
-    expect(within(panel).getByLabelText('Текст поручения')).toHaveTextContent('Сообщите Иванову о переносе сроков.');
-    expect(within(panel).getByText('Письмо отправится только после подтверждения карточки в HUB.')).toBeInTheDocument();
-    // Held, not relayed: the native side must not see the submission before approval.
-    expect(apiRequests(host)).toHaveLength(0);
-
-    // A synthetic click can never mint authority.
-    fireEvent.click(within(panel).getByRole('button', { name: 'Создать черновик' }));
-    expect(apiRequests(host)).toHaveLength(0);
-    expect(screen.getByRole('region', { name: 'Подготовить черновик письма?' })).toBeInTheDocument();
-
-    trustedClick(within(panel).getByRole('button', { name: 'Создать черновик' }));
-
-    const sent = apiRequests(host);
-    expect(sent).toHaveLength(1);
-    expect(sent[0].mailDraftOnce).toBe(true);
-    expect(sent[0].path).toBe(MAIL_PATH);
-    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
-  });
-
-  it('restores the held direct mail prompt only in its original tab before a single trusted approval', async () => {
-    const { host, fromFrame, instanceId } = await setupReadySession();
-    fromFrame(activeSession(instanceId, MAIL_SESSION));
-    submitMailPrompt(fromFrame, instanceId);
-    const panel = await screen.findByRole('region', { name: 'Подготовить черновик письма?' });
-    expect(panel).toHaveFocus();
-    fromFrame(activeSession(instanceId, sessionB));
-    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
-    expect(apiRequests(host)).toHaveLength(0);
-    fromFrame(activeSession(instanceId, MAIL_SESSION));
-    const restored = screen.getByRole('region', { name: 'Подготовить черновик письма?' });
-    expect(restored).toHaveFocus();
-    expect(within(restored).getByText('ivanov@example.org')).toBeVisible();
-    trustedClick(within(restored).getByRole('button', { name: 'Создать черновик' }));
-    fromFrame(activeSession(instanceId, sessionB));
-    fromFrame(activeSession(instanceId, MAIL_SESSION));
-    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
-    expect(apiRequests(host)).toEqual([expect.objectContaining({ path: MAIL_PATH, mailDraftOnce: true })]);
-  });
-
-  it('cancel drops the held request without relaying it', async () => {
-    const { host, fromFrame, instanceId } = await setupReadySession();
-
-    submitMailPrompt(fromFrame, instanceId);
-    const panel = await screen.findByRole('region', { name: 'Подготовить черновик письма?' });
-    fireEvent.click(within(panel).getByRole('button', { name: 'Отмена' }));
-
-    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
-    expect(apiRequests(host)).toHaveLength(0);
-  });
-
-  it('Escape while the panel is focused cancels the held request', async () => {
-    const { host, fromFrame, instanceId } = await setupReadySession();
-
-    submitMailPrompt(fromFrame, instanceId);
-    const panel = await screen.findByRole('region', { name: 'Подготовить черновик письма?' });
-    fireEvent.keyDown(panel, { key: 'Escape' });
-
-    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
-    expect(apiRequests(host)).toHaveLength(0);
-  });
-
-  it('moves focus into the panel on open and returns it to the frame after approval', async () => {
-    const { host, frame, fromFrame, instanceId } = await setupReadySession();
-
-    submitMailPrompt(fromFrame, instanceId);
-    const panel = await screen.findByRole('region', { name: 'Подготовить черновик письма?' });
-    expect(panel).toHaveFocus();
-
-    trustedClick(within(panel).getByRole('button', { name: 'Создать черновик' }));
-    expect(apiRequests(host)).toHaveLength(1);
-    expect(frame).toHaveFocus();
-  });
-
-  it('never holds a prompt when the grant profile lacks the mail draft flag', async () => {
-    assistantApi.post.mockResolvedValue({ data: assistantGrant });
-    const { host, fromFrame, instanceId } = await setupReadySession();
-
-    submitMailPrompt(fromFrame, instanceId);
-
-    expect(screen.queryByRole('region', { name: 'Подготовить черновик письма?' })).not.toBeInTheDocument();
-    const sent = apiRequests(host);
-    expect(sent).toHaveLength(1);
-    expect(sent[0].mailDraftOnce).toBeUndefined();
   });
 });

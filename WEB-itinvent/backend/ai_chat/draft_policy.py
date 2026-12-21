@@ -108,6 +108,24 @@ _MAIL_CHANNEL = re.compile(
 )
 _CHAT_CHANNEL = re.compile(r"\bчат\w*|сообщени\w*|мессендж\w*|\bhub\b|\bchat\b|\bmessage\b", re.IGNORECASE)
 
+_SHARED_FILE_REQUEST = re.compile(
+    r'(?:(?:отлично|хорошо|пожалуйста)[,!]?[ ]+)?(?:теперь )?отправь(?:те)? '
+    r'(?P<document>этот файл|этот документ|эту таблицу|последнюю версию|предыдущую версию|оба файла|оба документа) '
+    r'(?P<name>[а-яё-]{2,40}(?: [а-яё-]{2,40}){0,2}?)(?: по почте| на почту)?[.!]?', re.IGNORECASE,
+)
+
+
+def shared_file_request(text: str):
+    """Recognize only the exact «отправь этот файл <имя>» employee request shape.
+
+    A policy hint, never a draft parser: it neither derives attachments nor builds
+    any draft from prose — it only tells the structured-tool checks which server
+    resolution the request requires.
+    """
+    if _CHAT_CHANNEL.search(text):
+        return None
+    return _SHARED_FILE_REQUEST.fullmatch(text.strip())
+
 
 def draft_retry(text: str) -> bool:
     return bool(_RETRY.fullmatch(text.strip().rstrip(".!?")))
@@ -152,6 +170,7 @@ class AiDraftPolicy:
     opened_forwards: dict[str, dict[str, Any] | None] = field(default_factory=dict)
     forward_search_partial: bool = False
     resolved_forward_address: str = ""
+    resolved_document_address: str = ""
     mail_search_hits: dict[str, tuple[str, float]] = field(default_factory=dict)
     dictated_only: set[str] = field(default_factory=set)
     observed_peer_user_ids: set[int] = field(default_factory=set)
@@ -214,6 +233,8 @@ class AiDraftPolicy:
             # This existing LDAP lookup includes the safe 'mail' attribute.
             tool_id = "ad.user.password_status"
             args = {"query": args.get("query") or args.get("q"), "limit": args.get("limit", 5)}
+        if tool_id in ('ai.files.create', 'ai.files.report', 'ai.files.convert_document') and shared_file_request(self.trigger_text):
+            raise AiToolValidationError('Не создавайте файл повторно. Используйте документ из общего чата.')
         if tool_id not in COMMUNICATION_DRAFTS:
             return tool_id, args
         if re.search(r"\bкак\s+(?:мне\s+)?(?:лучше\s+)?ответить\b", self.trigger_text.partition(":")[0], re.I):
@@ -229,6 +250,18 @@ class AiDraftPolicy:
             selected_channel = selected_channel or previous_channel
             # A change of channel replaces the same pending intent too.
             args["replace_action_id"] = self.previous_action["id"]
+        request = shared_file_request(self.trigger_text)
+        if request:
+            document = request['document'].casefold()
+            expected = 'both' if document.startswith('оба ') else 'previous' if document.startswith('предыдущ') else 'latest'
+            if (tool_id != MAIL_DRAFT or args.get('attachment_version') not in (expected, 'choose')
+                    or args.get('attachment_name') or args.get('replace_action_id')):
+                raise AiToolValidationError('Для существующего документа используйте office.action.mail_send_draft с attachment_version=' + expected + ' или choose. Не создавайте письмо без вложения.')
+            from backend.ai_chat.tools.office import coerce_mail_recipients
+            recipients = [email.lower() for email in coerce_mail_recipients(args.get('to'))]
+            if (not self.resolved_document_address or recipients != [self.resolved_document_address]
+                    or coerce_mail_recipients(args.get('cc')) or coerce_mail_recipients(args.get('bcc'))):
+                raise AiToolValidationError('Сначала найдите одного указанного получателя через office.mail.contacts.resolve или уточните адрес.')
         mail_drafts = {MAIL_DRAFT, MAIL_REPLY_DRAFT, MAIL_FORWARD_DRAFT}
         if forward_topic(self.trigger_text) and tool_id != MAIL_FORWARD_DRAFT:
             raise AiToolValidationError("Для пересылки нужно исходное письмо, а не новый черновик или ответ.")
@@ -480,6 +513,8 @@ class AiDraftPolicy:
             )
             raise AiToolValidationError(self.rejection)
         else:
+            if tool_id == MAIL_DRAFT and args.get('attachment_version') and self.resolved_document_address and shared_file_request(text):
+                return
             if _MAIL_CHANNEL.search(text) or _EMAIL.search(text):
                 return
             self.rejection = (
@@ -522,6 +557,7 @@ class AiDraftPolicy:
             self.opened_forwards[_norm((args or {}).get("message_id"))] = None
         if tool_id == "office.mail.contacts.resolve":
             self.resolved_forward_address = ""
+            self.resolved_document_address = ""
         if not result.get("ok"):
             return
         if not isinstance(data, dict):
@@ -531,6 +567,12 @@ class AiDraftPolicy:
         contacts: list[dict[str, Any]] = []
         if tool_id == "office.mail.contacts.resolve":
             contacts = data.get("items") or []
+            request = shared_file_request(self.trigger_text)
+            if request and len(contacts) == 1 and not data.get('truncated') and data.get('total', 1) == 1:
+                contact = contacts[0]
+                display = _norm(contact.get('display_name') or contact.get('name'))
+                if forward_name_matches(request['name'], display):
+                    self.resolved_document_address = _norm(contact.get('email')).lower()
             name = forward_name(self.trigger_text)
             if name and len(contacts) == 1 and not data.get("truncated") and data.get("total", 1) == 1:
                 contact = contacts[0]
@@ -595,6 +637,8 @@ class AiDraftPolicy:
             self.successful_drafts.append(data["action_card"])
 
     def answer(self, model_answer: str, *, budget_exhausted: bool = False) -> str:
+        if any((card.get('preview', {}).get('mail') or {}).get('requires_attachment') for card in self.successful_drafts):
+            return 'Выберите вложение в карточке письма. Без него отправка недоступна.'
         if self.successful_drafts:
             channels = {card.get("action_type") for card in self.successful_drafts}
             noun = {
