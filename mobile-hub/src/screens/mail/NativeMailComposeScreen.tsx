@@ -3,6 +3,7 @@ import type { MailRichSnapshot } from '../../mail/mailRichSnapshotRequest';
 import { NativeMailHtmlBody } from '../../components/mail/NativeMailHtmlBody';
 import { createMailComposeDraftSession, listLocalMailComposeDrafts, type MailComposeLocalDraft } from '../../mail/nativeMailComposeDrafts';
 import { NativeMailRecipientInput as RecipientInput, recipientInputValue } from '../../components/mail/NativeMailRecipientInput';
+import { NativeMailImageViewer } from '../../components/mail/NativeMailImageViewer';
 import { acknowledgeMailComposeTransfer, takeMailComposeTransfer } from '../../mail/nativeMailComposeTransfer';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import axios from 'axios';
@@ -14,6 +15,7 @@ import {
   Alert,
   AppState,
   Image,
+  Keyboard,
   Pressable,
   StyleSheet,
   Text,
@@ -1290,6 +1292,12 @@ function AttachmentList({ rows, disabled, tokens }: {
   tokens: FluentTokens;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [previewKey, setPreviewKey] = useState('');
+  const images = rows.flatMap(({ key, name, file }) => {
+    if (!file) return [];
+    const uri = getNativeMailAttachmentImageSource({ name, content_type: file.mimeType, native_preview_uri: file.uri });
+    return uri ? [{ key, name, uri }] : [];
+  });
   const totalSize = rows.reduce((sum, row) => sum + row.size, 0);
   const visibleRows = expanded ? rows : rows.slice(0, 2);
   return (
@@ -1298,8 +1306,23 @@ function AttachmentList({ rows, disabled, tokens }: {
         Вложения · {rows.length} · {mailByteLabel(totalSize)}
       </Text>
       {visibleRows.map(({ key, ...row }) => (
-        <AttachmentRow key={key} {...row} disabled={disabled} tokens={tokens} />
+        <AttachmentRow
+          key={key}
+          {...row}
+          disabled={disabled}
+          tokens={tokens}
+          preview={images.find((image) => image.key === key)?.uri}
+          onPreview={() => { Keyboard.dismiss(); setPreviewKey(key); }}
+        />
       ))}
+      {previewKey ? (
+        <NativeMailImageViewer
+          items={images}
+          currentKey={previewKey}
+          onChange={setPreviewKey}
+          onClose={() => setPreviewKey('')}
+        />
+      ) : null}
       {rows.length > 2 ? (
         <Pressable
           accessibilityRole="button"
@@ -1321,25 +1344,35 @@ function AttachmentList({ rows, disabled, tokens }: {
   );
 }
 
-function AttachmentRow({ disabled, name, size, file, saved, note, tokens, onRemove }: Omit<ComposeAttachment, 'key'> & {
+function AttachmentRow({ disabled, name, size, file, saved, note, tokens, onRemove, preview, onPreview }: Omit<ComposeAttachment, 'key'> & {
   disabled: boolean;
   tokens: FluentTokens;
+  preview?: string;
+  onPreview: () => void;
 }) {
   const meta = [mailByteLabel(size), note || (saved ? 'сохранено' : '')].filter(Boolean).join(' · ');
   const attachment = { name, content_type: file?.mimeType, native_preview_uri: file?.uri };
   const visual = getNativeMailAttachmentVisual(attachment);
-  const preview = file && getNativeMailAttachmentImageSource(attachment);
   return (
     <View style={[styles.attachmentRow, { backgroundColor: tokens.panelInset }]}>
-      {preview ? (
-        <Image accessible={false} source={{ uri: preview }} style={styles.thumbnail} resizeMode="cover" />
-      ) : (
-        <MaterialCommunityIcons name={saved ? 'cloud-check-outline' : visual.icon} size={26} color={tokens.iconMuted} />
-      )}
-      <View style={styles.attachmentText}>
-        <Text selectable numberOfLines={file ? 2 : undefined} ellipsizeMode="middle" style={[styles.attachmentName, { color: tokens.textPrimary }]}>{name}</Text>
-        <Text style={[styles.attachmentSize, { color: tokens.textSecondary }]}>{meta}</Text>
-      </View>
+      <Pressable
+        accessible={Boolean(preview)}
+        accessibilityRole={preview ? 'button' : undefined}
+        accessibilityLabel={preview ? `Посмотреть изображение ${name}` : undefined}
+        disabled={!preview}
+        onPress={onPreview}
+        style={styles.attachmentContent}
+      >
+        {preview ? (
+          <Image accessible={false} source={{ uri: preview }} style={styles.thumbnail} resizeMode="contain" />
+        ) : (
+          <MaterialCommunityIcons name={saved ? 'cloud-check-outline' : visual.icon} size={26} color={tokens.iconMuted} />
+        )}
+        <View style={styles.attachmentText}>
+          <Text selectable={!preview} numberOfLines={file ? 2 : undefined} ellipsizeMode="middle" style={[styles.attachmentName, { color: tokens.textPrimary }]}>{name}</Text>
+          <Text style={[styles.attachmentSize, { color: tokens.textSecondary }]}>{meta}</Text>
+        </View>
+      </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel={`Удалить вложение ${name}`} disabled={disabled} accessibilityState={{ disabled }} onPress={onRemove} style={styles.removeAttachment}>
         <MaterialCommunityIcons name="close" size={21} color={tokens.iconMuted} />
       </Pressable>
@@ -1389,6 +1422,7 @@ const styles = StyleSheet.create({
   localFiles: { gap: 6 },
   toggleFiles: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   thumbnail: { width: 40, height: 40, borderRadius: 8 },
+  attachmentContent: { flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
   attachmentRow: { borderRadius: 12, paddingLeft: 10, paddingVertical: 3, flexDirection: 'row', alignItems: 'center', gap: 8 },
   attachmentText: { flex: 1, minWidth: 0 },
   attachmentName: { fontSize: 14, lineHeight: 20, fontWeight: '700' },

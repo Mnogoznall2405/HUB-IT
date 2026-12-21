@@ -452,9 +452,7 @@ export async function downloadTrustedChatMedia(
 export async function openNativeFile(file: File, mimeType?: string | null): Promise<void> {
   if (Platform.OS === 'ios') {
     if (await filePreview?.previewAsync(file.uri)) return;
-    if (mimeType === 'application/pdf' || /\.pdf$/i.test(file.name)) {
-      throw new Error('Предпросмотр PDF недоступен в этой сборке HUB-IT.');
-    }
+    // Expo Go has no local Quick Look module. Keep the system file handoff available.
     return shareNativeFile(file, file.name, mimeType);
   }
   if (Platform.OS !== 'android') throw new Error('Открытие файла доступно только в приложении');
