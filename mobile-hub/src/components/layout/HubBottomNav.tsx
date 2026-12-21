@@ -183,9 +183,15 @@ const NavAction = memo(function NavAction({
       accessibilityLabel={`${item.label}${showUpdateBadge ? '. Доступно обновление приложения' : ''}`}
       testID={`hub-bottom-nav-${item.path.replace(/^\//, '')}`}
     >
-      <View style={[styles.iconShell, active && {
-        backgroundColor: tokens.scheme === 'dark' ? 'rgba(15, 108, 189, 0.24)' : 'rgba(15, 108, 189, 0.13)',
-      }]}>
+      <View style={styles.iconShell}>
+        {active ? (
+          <View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFill, styles.activePill, {
+              backgroundColor: tokens.scheme === 'dark' ? 'rgba(15, 108, 189, 0.24)' : 'rgba(15, 108, 189, 0.13)',
+            }]}
+          />
+        ) : null}
         <MaterialCommunityIcons
           name={item.icon}
           size={24}
@@ -260,9 +266,11 @@ const styles = StyleSheet.create({
   iconShell: {
     width: 58,
     height: 34,
-    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  activePill: {
+    borderRadius: 17,
   },
   label: {
     marginTop: 2,
