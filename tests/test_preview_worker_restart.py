@@ -2,9 +2,11 @@
 """Isolated tests for scripts/pm2/restart-preview-worker.ps1.
 
 Every run executes real Windows PowerShell against a copied script inside a
-tmp_path fake scripts/pm2 layout. All PM2/process/database touchpoints are
-fakes defined in the fake runtime-operations.ps1; nothing reaches a live
-PM2, WMI, or database.
+tmp_path fake scripts/pm2 layout. The real runtime-operations.ps1 is copied
+verbatim and test stubs are appended after it, so the mocks override the
+originals while the real Test-HubitProcessDescendant and
+Get-HubitPythonExecutionProcesses implementations are exercised. Nothing
+reaches a live PM2, WMI, or database.
 """
 import os
 import subprocess
@@ -15,15 +17,23 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SOURCE_SCRIPT = REPO / "scripts" / "pm2" / "restart-preview-worker.ps1"
+SOURCE_RUNTIME = REPO / "scripts" / "pm2" / "runtime-operations.ps1"
 PS = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
 pytestmark = pytest.mark.skipif(not PS.exists(), reason='Windows PowerShell operational harness')
 
 FAKE_RUNTIME = r"""
+
+# --- test stubs appended after the real runtime; these override the originals ---
 function Initialize-HubitRuntime { param([string]$ProjectRoot) }
 
 function Start-Sleep { param([int]$Seconds) }
 
-function Get-FakeSnapshot {
+function Invoke-HubitPm2 {
+    param([string]$Pm2Command, [string[]]$Arguments, [int]$TimeoutSeconds)
+    if (@($Arguments) -ne 'jlist' -or $TimeoutSeconds -ne 30) { throw 'Unexpected PM2 invocation.' }
+    if ($env:FAKE_IDLE -eq 'timeout') {
+        return [pscustomobject]@{ ExitCode = 124; TimedOut = $true; Output = '' }
+    }
     $wpidFile = Join-Path $env:FAKE_DIR 'pid.txt'
     $wpid = [int](Get-Content $wpidFile)
     if ($env:FAKE_PIDDRIFT -eq '1') {
@@ -31,8 +41,7 @@ function Get-FakeSnapshot {
         Set-Content -Path $wpidFile -Value $wpid
     }
     $row = @{ name = 'itinvent-preview-worker'; pid = $wpid; pm2_env = @{ status = 'online'; pm_cwd = (Join-Path $env:FAKE_DIR 'WEB-itinvent'); args = @('start_preview_worker.py') } }
-    ConvertTo-Json -Compress -Depth 4 -InputObject @($row)
-    cmd /c exit 0 | Out-Null
+    return [pscustomobject]@{ ExitCode = 0; TimedOut = $false; Output = ('notice' + (ConvertTo-Json -Compress -Depth 4 -InputObject @($row))) }
 }
 
 function Get-CimInstance {
@@ -40,7 +49,15 @@ function Get-CimInstance {
     $wpid = [int](Get-Content (Join-Path $env:FAKE_DIR 'pid.txt'))
     $cmd = 'python start_preview_worker.py'
     if ($env:FAKE_FOREIGN -eq '1') { $cmd = 'python totally_other_script.py' }
-    return @([pscustomobject]@{ Name = 'python.exe'; ProcessId = $wpid; CommandLine = $cmd })
+    if ($env:FAKE_VENV -eq 'venv' -or $env:FAKE_VENV -eq 'unrelated') {
+        $parentId = $wpid
+        if ($env:FAKE_VENV -eq 'unrelated') { $parentId = 99 }
+        return @(
+            [pscustomobject]@{ Name = 'python.exe'; ProcessId = $wpid; ParentProcessId = 1; CreationDate = [datetime]'2026-01-01'; ExecutablePath = 'X:\isolated\.venv\Scripts\python.exe'; CommandLine = $cmd },
+            [pscustomobject]@{ Name = 'python.exe'; ProcessId = ($wpid + 1); ParentProcessId = $parentId; CreationDate = [datetime]'2026-01-02'; ExecutablePath = 'X:\bin\python.exe'; CommandLine = $cmd }
+        )
+    }
+    return @([pscustomobject]@{ Name = 'python.exe'; ProcessId = $wpid; ParentProcessId = 1; CreationDate = [datetime]'2026-01-01'; ExecutablePath = 'X:\bin\python.exe'; CommandLine = $cmd })
 }
 
 function Restart-HubitWorker {
@@ -66,18 +83,16 @@ function python {
 """
 
 
-def make_lab(tmp_path: Path, mode: str, foreign: bool = False, drift: bool = False):
+def make_lab(tmp_path: Path, mode: str, foreign: bool = False, drift: bool = False, venv: str = ""):
     fake = tmp_path / "scripts" / "pm2"
     fake.mkdir(parents=True)
     script = SOURCE_SCRIPT.read_text(encoding="utf-8")
     mutex = "Global\\HUB-IT-PM2-Operations"
     assert mutex in script
     script = script.replace(mutex, "Local\\HUB-IT-PM2-Test-" + uuid.uuid4().hex)
-    call = "& $pm2Cmd jlist 2>$null"
-    assert call in script
-    script = script.replace(call, "Get-FakeSnapshot")
     (fake / "restart-preview-worker.ps1").write_text(script, encoding="ascii")
-    (fake / "runtime-operations.ps1").write_text(FAKE_RUNTIME, encoding="ascii")
+    runtime = SOURCE_RUNTIME.read_text(encoding="utf-8-sig")
+    (fake / "runtime-operations.ps1").write_text(runtime + FAKE_RUNTIME, encoding="ascii")
     (fake / "preview_worker_idle.py").write_text("# fake probe placeholder\n", encoding="ascii")
     (tmp_path / "pid.txt").write_text("4242", encoding="ascii")
     marker = tmp_path / "marker.txt"
@@ -92,6 +107,7 @@ def make_lab(tmp_path: Path, mode: str, foreign: bool = False, drift: bool = Fal
             "FAKE_IDLE": mode,
             "FAKE_FOREIGN": "1" if foreign else "0",
             "FAKE_PIDDRIFT": "1" if drift else "0",
+            "FAKE_VENV": venv,
         }
     )
     return fake / "restart-preview-worker.ps1", marker, env
@@ -118,6 +134,29 @@ def test_idle_worker_is_restarted_exactly_once(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert marker.read_text(encoding="ascii").split() == ["itinvent-preview-worker"]
     assert "stable PID=4342 previous=4242" in proc.stdout
+
+
+def test_verified_venv_launcher_pair_is_accepted(tmp_path):
+    script, marker, env = make_lab(tmp_path, "idle", venv="venv")
+    proc = run_script(script, env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert marker.read_text(encoding="ascii").split() == ["itinvent-preview-worker"]
+
+
+def test_unrelated_second_python_is_rejected(tmp_path):
+    script, marker, env = make_lab(tmp_path, "idle", venv="unrelated")
+    proc = run_script(script, env)
+    assert proc.returncode != 0
+    assert "Unverified preview worker PID." in proc.stderr
+    assert not marker.exists()
+
+
+def test_pm2_timeout_blocks_the_restart(tmp_path):
+    script, marker, env = make_lab(tmp_path, "timeout")
+    proc = run_script(script, env)
+    assert proc.returncode != 0
+    assert "Cannot inspect PM2." in proc.stderr
+    assert not marker.exists()
 
 
 def test_busy_second_sample_blocks_the_restart(tmp_path):
