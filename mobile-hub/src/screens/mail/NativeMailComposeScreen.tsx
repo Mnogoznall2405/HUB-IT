@@ -37,8 +37,8 @@ import { listMailboxes, type MailMailbox } from '../../api/mailMailboxesApi';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
 import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
-import { pickMailAttachments } from '../../mail/nativeMailFiles';
-import { getNativeMailAttachmentImageSource, getNativeMailAttachmentVisual } from '../../mail/nativeMailAttachmentVisual';
+import { downloadMailAttachment, pickMailAttachments } from '../../mail/nativeMailFiles';
+import { getNativeMailAttachmentImageSource, getNativeMailAttachmentKind, getNativeMailAttachmentVisual } from '../../mail/nativeMailAttachmentVisual';
 import type { NativeMailComposeMode } from '../../mail/nativeMailFeature';
 import { useMailContactSuggestions } from '../../mail/useMailContactSuggestions';
 import {
@@ -1031,7 +1031,7 @@ function MailEditor() {
       key: `saved:${attachment.download_token || attachment.id || index}`,
       name: attachment.name,
       size: Number(attachment.size || 0),
-      saved: true,
+      saved: attachment,
       onRemove: () => setRetainedAttachments((current) => current.filter((item) => item !== attachment)),
     })),
     ...forwardedAttachments.map((attachment, index) => ({
@@ -1206,7 +1206,15 @@ function MailEditor() {
           ) : null}
           <ComposeField disabled={textLocked || loading} label="Тема" value={subject} tokens={tokens} testID="native-mail-subject" onChangeText={setSubject} />
           {attachmentRows.length > 0 ? (
-            <AttachmentList rows={attachmentRows} disabled={sending || saving} tokens={tokens} />
+            <AttachmentList
+              key={JSON.stringify([user?.id, mailboxId])}
+              rows={attachmentRows}
+              draftId={draftId}
+              mailboxId={mailboxId}
+              offlineMode={offlineMode}
+              disabled={sending || saving}
+              tokens={tokens}
+            />
           ) : null}
           {richEditing ? (
             <NativeMailRichEditor
@@ -1281,23 +1289,46 @@ type ComposeAttachment = {
   name: string;
   size: number;
   file?: MailUploadFile;
-  saved?: boolean;
+  saved?: MailAttachment;
   note?: string;
   onRemove: () => void;
 };
 
-function AttachmentList({ rows, disabled, tokens }: {
+function AttachmentList({ rows, draftId, mailboxId, offlineMode, disabled, tokens }: {
   rows: ComposeAttachment[];
+  draftId: string;
+  mailboxId: string;
+  offlineMode: boolean;
   disabled: boolean;
   tokens: FluentTokens;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [previewKey, setPreviewKey] = useState('');
-  const images = rows.flatMap(({ key, name, file }) => {
-    if (!file) return [];
-    const uri = getNativeMailAttachmentImageSource({ name, content_type: file.mimeType, native_preview_uri: file.uri });
-    return uri ? [{ key, name, uri }] : [];
+  const [preview, setPreview] = useState<{ key: string; attachment?: MailAttachment; uri?: string }>({ key: '' });
+  // A local URI changes twice (durable copy, then server acknowledgement).
+  // Existing attachments precede new uploads in the saved draft.
+  const occurrences = new Map<string, number>();
+  const images = [...rows.filter(row => row.saved), ...rows.filter(row => row.file)].flatMap(({ key, name, file, saved }) => {
+    const attachment = saved ?? { name, content_type: file?.mimeType, native_preview_uri: file?.uri };
+    if (saved?.downloadable === false || getNativeMailAttachmentKind(attachment) !== 'image') return [];
+    const ordinal = occurrences.get(name) ?? 0;
+    occurrences.set(name, ordinal + 1);
+    const uri = saved ? (preview.attachment === saved ? preview.uri : '') : getNativeMailAttachmentImageSource(attachment);
+    return [{ rowKey: key, key: JSON.stringify([name, ordinal]), name, uri: uri || '', saved }];
   });
+  const selected = images.find(item => item.key === preview.key)?.saved;
+  const loading = Boolean(selected && selected !== preview.attachment);
+  useEffect(() => {
+    if (!selected || !loading) return;
+    const controller = new AbortController();
+    const finish = (uri: string) => {
+      if (!controller.signal.aborted) setPreview({ key: preview.key, attachment: selected, uri });
+    };
+    void downloadMailAttachment(draftId, mailboxId, selected, {
+      signal: controller.signal,
+      cacheOnly: offlineMode,
+    }).then(file => finish(file.uri), () => finish(''));
+    return () => controller.abort();
+  }, [draftId, loading, mailboxId, offlineMode, preview.key, selected]);
   const totalSize = rows.reduce((sum, row) => sum + row.size, 0);
   const visibleRows = expanded ? rows : rows.slice(0, 2);
   return (
@@ -1305,22 +1336,27 @@ function AttachmentList({ rows, disabled, tokens }: {
       <Text style={[styles.attachmentTitle, { color: tokens.textSecondary }]}>
         Вложения · {rows.length} · {mailByteLabel(totalSize)}
       </Text>
-      {visibleRows.map(({ key, ...row }) => (
-        <AttachmentRow
-          key={key}
-          {...row}
-          disabled={disabled}
-          tokens={tokens}
-          preview={images.find((image) => image.key === key)?.uri}
-          onPreview={() => { Keyboard.dismiss(); setPreviewKey(key); }}
-        />
-      ))}
-      {previewKey ? (
+      {visibleRows.map(({ key, ...row }) => {
+        const image = images.find(item => item.rowKey === key);
+        return (
+          <AttachmentRow
+            key={key}
+            {...row}
+            disabled={disabled}
+            tokens={tokens}
+            preview={image?.uri}
+            onPreview={image ? () => { Keyboard.dismiss(); setPreview({ key: image.key }); } : undefined}
+          />
+        );
+      })}
+      {preview.key ? (
         <NativeMailImageViewer
           items={images}
-          currentKey={previewKey}
-          onChange={setPreviewKey}
-          onClose={() => setPreviewKey('')}
+          currentKey={preview.key}
+          loading={loading}
+          offline={offlineMode}
+          onChange={key => setPreview({ key })}
+          onClose={() => setPreview({ key: '' })}
         />
       ) : null}
       {rows.length > 2 ? (
@@ -1348,7 +1384,7 @@ function AttachmentRow({ disabled, name, size, file, saved, note, tokens, onRemo
   disabled: boolean;
   tokens: FluentTokens;
   preview?: string;
-  onPreview: () => void;
+  onPreview?: () => void;
 }) {
   const meta = [mailByteLabel(size), note || (saved ? 'сохранено' : '')].filter(Boolean).join(' · ');
   const attachment = { name, content_type: file?.mimeType, native_preview_uri: file?.uri };
@@ -1356,20 +1392,20 @@ function AttachmentRow({ disabled, name, size, file, saved, note, tokens, onRemo
   return (
     <View style={[styles.attachmentRow, { backgroundColor: tokens.panelInset }]}>
       <Pressable
-        accessible={Boolean(preview)}
-        accessibilityRole={preview ? 'button' : undefined}
-        accessibilityLabel={preview ? `Посмотреть изображение ${name}` : undefined}
-        disabled={!preview}
+        accessible={Boolean(onPreview)}
+        accessibilityRole={onPreview ? 'button' : undefined}
+        accessibilityLabel={onPreview ? `Посмотреть изображение ${name}` : undefined}
+        disabled={!onPreview}
         onPress={onPreview}
         style={styles.attachmentContent}
       >
         {preview ? (
           <Image accessible={false} source={{ uri: preview }} style={styles.thumbnail} resizeMode="contain" />
         ) : (
-          <MaterialCommunityIcons name={saved ? 'cloud-check-outline' : visual.icon} size={26} color={tokens.iconMuted} />
+          <MaterialCommunityIcons name={saved && !onPreview ? 'cloud-check-outline' : visual.icon} size={26} color={tokens.iconMuted} />
         )}
         <View style={styles.attachmentText}>
-          <Text selectable={!preview} numberOfLines={file ? 2 : undefined} ellipsizeMode="middle" style={[styles.attachmentName, { color: tokens.textPrimary }]}>{name}</Text>
+          <Text selectable={!onPreview} numberOfLines={file ? 2 : undefined} ellipsizeMode="middle" style={[styles.attachmentName, { color: tokens.textPrimary }]}>{name}</Text>
           <Text style={[styles.attachmentSize, { color: tokens.textSecondary }]}>{meta}</Text>
         </View>
       </Pressable>

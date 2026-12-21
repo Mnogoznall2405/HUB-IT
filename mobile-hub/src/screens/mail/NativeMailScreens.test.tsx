@@ -511,6 +511,38 @@ it('autosaves text and attachments once without uploading the file again on the 
   }
 });
 
+it('keeps the image open across an autosave acknowledgement and reopens the saved copy', async () => {
+  jest.useFakeTimers();
+  try {
+    mockedParams.mockReturnValue({ mailboxId: 'box-1' });
+    const saved = { id: 'server-image', name: 'Фото.png', size: 10, content_type: 'image/png' };
+    const pending = deferred<{ draft_id: string; attachments: typeof saved[] }>();
+    (mailApi.saveMailDraft as jest.Mock).mockReturnValueOnce(pending.promise);
+    (pickMailAttachments as jest.Mock).mockResolvedValueOnce([
+      { uri: 'file:///picked.png', name: saved.name, size: 10, mimeType: saved.content_type },
+    ]);
+    const filesModule = jest.requireMock('../../mail/nativeMailFiles') as { downloadMailAttachment: jest.Mock };
+    filesModule.downloadMailAttachment.mockResolvedValue({ uri: 'file:///cache/saved.png' });
+    const view = await render(<NativeMailComposeScreen />);
+    await fireEvent.changeText(await view.findByTestId('native-mail-body'), 'Фото');
+    await fireEvent.press(view.getByTestId('native-mail-add-files'));
+    await act(async () => { jest.advanceTimersByTime(2500); });
+    expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(1);
+    const open = () => fireEvent.press(view.getByLabelText('Посмотреть изображение Фото.png'));
+    await open();
+    expect(view.getByTestId('native-mail-image-viewer-bitmap')).toBeTruthy();
+    await act(async () => { pending.resolve({ draft_id: 'draft-1', attachments: [saved] }); });
+    expect(view.getByTestId('native-mail-image-viewer-bitmap').props.source.uri).toBe('file:///cache/saved.png');
+    await fireEvent.press(view.getByLabelText('Закрыть просмотр изображений'));
+    await open();
+    expect(view.getByTestId('native-mail-image-viewer-bitmap').props.source.uri).toBe('file:///cache/saved.png');
+    expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(1);
+    await view.unmount();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 it('keeps typing available during an autosave and saves the newer text against the confirmed draft', async () => {
   jest.useFakeTimers();
   try {
