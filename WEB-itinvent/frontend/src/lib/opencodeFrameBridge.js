@@ -1487,9 +1487,10 @@ export const createOpencodeFrameBridgeController = ({
     }
     const source = mailEnabled && mailSourceRequest(composer);
     if (message.method === 'POST' && /\/prompt(?:\?|$)/.test(message.path)) {
-      // Prompt observations are local-desktop structured-send review data; a shared
-      // server dialog never produces them.
-      if (!shared && typeof onPromptObserved === 'function') {
+      // Prompt observations are structured-send review data: native frames always
+      // produce them; on the shared runtime they exist only while the mail draft
+      // capability they annotate is actually live for this employee.
+      if ((!shared || mailEnabled) && typeof onPromptObserved === 'function') {
         try {
           // Structured-send review data: the strict composer shape means only genuine
           // human turns (never automation, queue or file-carrying submissions) become

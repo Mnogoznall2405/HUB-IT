@@ -55,7 +55,7 @@ from fastapi.responses import JSONResponse
 
 from backend.ai_chat.tool_permissions import filter_tools_for_user, user_can_use_tool
 from backend.ai_chat.untrusted_context import UNTRUSTED_TOOL_RESULT, UntrustedContextSerializer
-from backend.ai_chat.desktop_scope import desktop_run_id, source_session
+from backend.ai_chat.desktop_scope import SHARED_ACTION_GENERATION, desktop_run_id, shared_action_run_prefix, source_session
 from backend.ai_chat.draft_policy import MAIL_DRAFT
 from backend.ai_chat.tools.base import AiToolResult, AiToolValidationError
 from backend.ai_chat.helpdesk import helpdesk_route
@@ -82,7 +82,7 @@ from backend.utils.request_network import build_request_network_context
 # Importing the registry package registers the built-in tool set (side effect).
 from backend.ai_chat import tools as _registered_tools  # noqa: F401
 
-from .grants import AssistantGrantError, assistant_session_generation, verify_assistant_grant
+from .grants import AssistantGrantError, assistant_session_generation, shared_actions_enabled, verify_assistant_grant
 from .input_observations import latest_input_observation
 from .mail_intent import (
     MailIntentClaim,
@@ -313,6 +313,9 @@ MCP_ACT_COMMUNICATION_TOOL_IDS: frozenset[str] = frozenset({
 # structured arguments replace the retired plain-text preview contract. Reply,
 # forward and chat sends stay hard-excluded in this slice.
 MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID = "office.action.mail_send_draft"
+# Portal-only confirmation card for Hub chat messages: exposable exclusively inside
+# the signed shared-actions (v4) scope, never in the native or draft scopes.
+CHAT_ACTION_MESSAGE_SEND_DRAFT_TOOL_ID = "chat.action.message_send_draft"
 MCP_ACT_DEFAULT_DRAFT_TOOL_IDS: frozenset[str] = frozenset({
     # Hub office task lifecycle drafts.
     "office.action.task_create_draft",
@@ -372,10 +375,15 @@ def _act_mail_send_draft_enabled(environ: Any = None) -> bool:
     )
 
 
-def _act_draft_exposable(tool_id: str, *, environ: Any = None) -> bool:
+def _act_draft_exposable(tool_id: str, *, environ: Any = None, shared_actions: bool = False) -> bool:
     """Whether a tools/call for this id may take the act-draft path right now."""
     if not _act_draft_enabled(environ):
         return False
+    if shared_actions and (tool_id == CHAT_ACTION_MESSAGE_SEND_DRAFT_TOOL_ID or tool_id in MCP_MEMORY_WRITE_TOOL_IDS):
+        # v4-only portal cards: the chat draft and personal memory writes join the
+        # exposure exclusively inside the signed shared-actions scope, still pinned
+        # to the ACTION classification. Memory mutations materialize as portal cards.
+        return tool_effect(tool_id) == TOOL_EFFECT_ACTION
     if tool_id in MCP_ACT_COMMUNICATION_TOOL_IDS:
         if tool_id != MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID or not _act_mail_send_draft_enabled(environ):
             return False
@@ -400,7 +408,14 @@ def _act_exposable_tool_ids(environ: Any = None) -> frozenset[str]:
 
 def _desktop_helpdesk_available(user_payload: dict[str, Any]) -> bool:
     route = helpdesk_route()
-    return bool(route.get("project_id") or (route.get("email") and _mail_intent_capability_allowed(user_payload)))
+    if route.get("email"):
+        # The email intake rides the mail subsystem: for the shared-actions scope it
+        # additionally requires the structured mail switch. The project route below
+        # is mail-free and never depends on it.
+        return _mail_intent_capability_allowed(user_payload) and (
+            not user_payload.get("_shared_actions") or _act_mail_send_draft_enabled()
+        )
+    return bool(route.get("project_id"))
 
 
 def _allowed_shared_draft_ids(permissions) -> frozenset[str]:
@@ -488,6 +503,10 @@ def _authenticate_grant_user(authorization: str | None):
     try:
         claims = verify_assistant_grant(_bearer_token(authorization))
         user = _load_user_for_grant(claims)
+        if claims.shared_actions and not shared_actions_enabled(user.permissions):
+            # A disabled or right-revoked actions grant dies at the door: no tools,
+            # no profile, no web surface is ever served on it.
+            raise AssistantGrantError("shared actions scope is not enabled")
         return claims, user
     except AssistantGrantError as exc:
         logger.warning(
@@ -498,7 +517,7 @@ def _authenticate_grant_user(authorization: str | None):
         raise _unauthorized() from exc
 
 
-def _user_payload(user: User, *, shared_read_only: bool = False, shared_drafts: bool = False) -> dict[str, Any]:
+def _user_payload(user: User, *, shared_read_only: bool = False, shared_drafts: bool = False, shared_actions: bool = False) -> dict[str, Any]:
     custom = user.custom_permissions
     if isinstance(custom, str):
         custom = [custom]
@@ -517,37 +536,72 @@ def _user_payload(user: User, *, shared_read_only: bool = False, shared_drafts: 
         "mailbox_login": user.mailbox_login,
         "is_active": bool(user.is_active),
         # Server-derived transport scope only; never a client-controllable input.
+        # Propagated strictly from the verified grant claims, never aliased to
+        # another shared scope.
         "_shared_read_only": bool(shared_read_only),
         "_shared_drafts": bool(shared_drafts),
+        "_shared_actions": bool(shared_actions),
     }
+
+
+def _shared_actions_payload_valid(user_payload: dict[str, Any]) -> bool:
+    """Fail-closed integrity of the v4 scope: no mixed shared flags, and the
+    operator gate plus the permission triplet still effective on the verified user."""
+    if not user_payload.get("_shared_actions"):
+        return False
+    if user_payload.get("_shared_read_only") or user_payload.get("_shared_drafts"):
+        return False
+    return shared_actions_enabled(user_payload.get("permissions"))
 
 
 def _exposed_tool_ids_for_user(user_payload: dict[str, Any]) -> list[str]:
     """Starter allowlist ∩ user's portal permissions ∩ READ classification.
 
-    When MCP_ACT_DRAFT_ENABLED is on, non-communication act-draft tools join the
-    exposure through the same permission filter; classification is enforced by
-    ``_act_draft_exposable`` (ACTION-pinned, communication ids code-excluded).
+    v2/v3 shared scopes return early with their own restrictions; a valid v4
+    shared-actions scope and the native assistant then share the exact same
+    act-draft exposure logic (operator allowlist + per-tool server gates).
     """
     allowed = filter_tools_for_user(MCP_EXPOSED_TOOL_IDS, user_payload)
     exposed = [tool_id for tool_id in allowed if _mcp_effect_exposable(tool_id)]
-    if user_payload.get("_shared_read_only") or user_payload.get("_shared_drafts"):
-        # Every shared variant is restricted to genuine reads first: memory writes,
-        # mail, chat, AD/WOL and any other write never join the exposure.
+    shared_read = bool(user_payload.get("_shared_read_only"))
+    shared_drafts = bool(user_payload.get("_shared_drafts"))
+    shared_actions = bool(user_payload.get("_shared_actions"))
+    if shared_actions:
+        # Mixed shared flags or a revoked operator gate fail closed entirely.
+        if not _shared_actions_payload_valid(user_payload):
+            return []
         exposed = [tool_id for tool_id in exposed if tool_effect(tool_id) == TOOL_EFFECT_READ]
-        if user_payload.get("_shared_drafts") and not user_payload.get("_shared_read_only"):
-            # The draft scope adds exactly the curated default ids surviving the
-            # operator allowlist; per-tool RBAC and the ACTION classification are
-            # still mandatory for every single one.
-            candidates = sorted(_allowed_shared_draft_ids(user_payload.get("permissions")))
-            act_allowed = filter_tools_for_user(candidates, user_payload)
-            exposed.extend(tool_id for tool_id in act_allowed if tool_id not in exposed)
+        # Personal memory writes behave like the local assistant scope, but they
+        # materialize as portal confirmation cards — so they only join the exposure
+        # while the act-draft pipeline they ride on is enabled.
+        if _act_draft_enabled():
+            memory_writes = [
+                tool_id for tool_id in sorted(MCP_MEMORY_WRITE_TOOL_IDS)
+                if tool_id in allowed and tool_effect(tool_id) == TOOL_EFFECT_ACTION
+            ]
+            exposed.extend(tool_id for tool_id in memory_writes if tool_id not in exposed)
+    elif shared_read:
+        # v2: genuine reads only.
+        return [tool_id for tool_id in exposed if tool_effect(tool_id) == TOOL_EFFECT_READ]
+    elif shared_drafts:
+        # v3: reads plus exactly the curated default ids surviving the operator
+        # allowlist; per-tool RBAC and the ACTION classification stay mandatory.
+        exposed = [tool_id for tool_id in exposed if tool_effect(tool_id) == TOOL_EFFECT_READ]
+        candidates = sorted(_allowed_shared_draft_ids(user_payload.get("permissions")))
+        act_allowed = filter_tools_for_user(candidates, user_payload)
+        exposed.extend(tool_id for tool_id in act_allowed if tool_id not in exposed)
         return exposed
     exposable_acts = _act_exposable_tool_ids()
     if HELPDESK_TOOL_REQUEST_DRAFT in exposable_acts and not _desktop_helpdesk_available(user_payload):
         exposable_acts = exposable_acts - {HELPDESK_TOOL_REQUEST_DRAFT}
     if MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID in exposable_acts and not _mail_intent_capability_allowed(user_payload):
         exposable_acts = exposable_acts - {MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID}
+    if (
+        shared_actions
+        and _act_draft_exposable(CHAT_ACTION_MESSAGE_SEND_DRAFT_TOOL_ID, shared_actions=True)
+        and ai_tool_registry.get(CHAT_ACTION_MESSAGE_SEND_DRAFT_TOOL_ID) is not None
+    ):
+        exposable_acts = exposable_acts | {CHAT_ACTION_MESSAGE_SEND_DRAFT_TOOL_ID}
     act_allowed = filter_tools_for_user(sorted(exposable_acts), user_payload)
     exposed.extend(tool_id for tool_id in act_allowed if tool_id not in exposed)
     return exposed
@@ -1000,15 +1054,15 @@ _MCP_DESCRIPTION_OVERRIDES = {
 # token, so a re-registered tool (tests, dynamic registrations) rebuilds naturally
 # without any explicit invalidation. Entries are shared read-only: nothing downstream
 # of tools/list may mutate them. The cache is bounded by 2x the registered tool count.
-_MCP_TOOL_ENTRY_CACHE: dict[tuple[str, bool], tuple[Any, dict[str, Any]]] = {}
+_MCP_TOOL_ENTRY_CACHE: dict[tuple[str, bool, bool], tuple[Any, dict[str, Any]]] = {}
 _MCP_TOOL_ENTRY_CACHE_LOCK = threading.Lock()
 
 
-def _mcp_tool_list_entry(tool_id: str, tool: Any) -> dict[str, Any]:
+def _mcp_tool_list_entry(tool_id: str, tool: Any, *, shared_actions: bool = False) -> dict[str, Any]:
     # Act-draft ids and the read/memory starter allowlist are disjoint sets, so
     # the env re-parse is skipped outright for every ordinary exposed tool.
-    act_draft = tool_id not in MCP_EXPOSED_TOOL_IDS and _act_draft_exposable(tool_id)
-    cache_key = (tool_id, act_draft)
+    act_draft = (shared_actions or tool_id not in MCP_EXPOSED_TOOL_IDS) and _act_draft_exposable(tool_id, shared_actions=shared_actions)
+    cache_key = (tool_id, act_draft, bool(shared_actions))
     with _MCP_TOOL_ENTRY_CACHE_LOCK:
         cached = _MCP_TOOL_ENTRY_CACHE.get(cache_key)
         if cached is not None and cached[0] is tool:
@@ -1030,6 +1084,26 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any) -> dict[str, Any]:
             schema = {**schema, "properties": {
                 key: value for key, value in properties.items()
                 if key not in ("attachment_refs", "generated_file_specs")
+            }}
+    if act_draft and tool_id == "memory.forget":
+        # Exact-id deletion only: fuzzy text matching never reaches the card, the
+        # model must resolve the precise memory_id through memory.list first.
+        properties = schema.get("properties")
+        if isinstance(properties, dict) and "memory_id" in properties:
+            schema = {
+                **schema,
+                "properties": {"memory_id": properties["memory_id"]},
+                "required": ["memory_id"],
+            }
+    if act_draft and tool_id == CHAT_ACTION_MESSAGE_SEND_DRAFT_TOOL_ID:
+        # The v4 chat card never takes replacement, attachments or generated files
+        # through tool arguments: the model supplies exactly the recipient selector
+        # and the text, and the wire schema mirrors the enforced argument check.
+        properties = schema.get("properties")
+        if isinstance(properties, dict):
+            schema = {**schema, "properties": {
+                key: value for key, value in properties.items()
+                if key not in ("replace_action_id", "attachment_refs", "generated_file_specs")
             }}
     if act_draft:
         annotations = {
@@ -1075,12 +1149,13 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any) -> dict[str, Any]:
 
 
 def _handle_tools_list(user_payload: dict[str, Any]) -> dict[str, Any]:
+    shared_actions = bool(user_payload.get("_shared_actions"))
     tools: list[dict[str, Any]] = []
     for tool_id in _exposed_tool_ids_for_user(user_payload):
         tool = ai_tool_registry.get(tool_id)
         if tool is None:
             continue
-        tools.append(_mcp_tool_list_entry(tool_id, tool))
+        tools.append(_mcp_tool_list_entry(tool_id, tool, shared_actions=shared_actions))
     return {"tools": tools}
 
 
@@ -2148,11 +2223,19 @@ def _build_act_tool_context(
     except Exception:
         effective_database_id = None
     enabled = _exposed_tool_ids_for_user(user_payload)
+    if user_payload.get("_shared_actions"):
+        # Cross-tab dedupe-replay protection: the finalize step revalidates any
+        # replayed card against this exact tab's shared run prefix before echoing it.
+        surface["shared_prefix"] = shared_action_run_prefix(opencode_session_id)
     return AiToolExecutionContext(
         bot_id="hub-assistant-mcp",
         bot_title=MCP_SERVER_TITLE,
         conversation_id=str(surface["conversation_id"]),
-        run_id=desktop_run_id("mcpact", assistant_session_generation(claims.session_id), opencode_session_id),
+        run_id=desktop_run_id(
+            "mcpact",
+            SHARED_ACTION_GENERATION if user_payload.get("_shared_actions") else assistant_session_generation(claims.session_id),
+            opencode_session_id,
+        ),
         user_id=int(user.id),
         user_payload=user_payload,
         effective_database_id=effective_database_id,
@@ -2202,6 +2285,16 @@ def _act_wire_card(card: dict[str, Any], *, message_id: str) -> dict[str, Any]:
         # encrypted payload must never round-trip — static summary, empty preview.
         title = "Черновик письма"
         minimized = {}
+    if str(card.get("action_type") or "") in {"memory.save", "memory.forget"}:
+        # The note text itself never round-trips through the wire result: static
+        # summary, empty preview; the portal card carries the confirmation text.
+        title = "Сохранение в памяти" if card.get("action_type") == "memory.save" else "Удаление из памяти"
+        minimized = {}
+    if str(card.get("action_type") or "") == "chat.message.send":
+        # Same minimization for the shared chat card: the model supplied the text
+        # itself, so nothing of it round-trips through the wire result.
+        title = "Черновик сообщения"
+        minimized = {}
     wire = {
         "pending_action_id": card.get("id"),
         "action_type": card.get("action_type"),
@@ -2236,6 +2329,19 @@ def _finalize_act_draft_result(result, *, tool_id: str, surface: dict[str, Any])
     data = result.data if isinstance(result.data, dict) else {}
     card = data.get("action_card") if isinstance(data.get("action_card"), dict) else None
     if result.ok and card and card.get("id"):
+        shared_prefix = surface.get("shared_prefix")
+        if card.get("dedupe_replayed") and shared_prefix:
+            # A v4 dedupe hit may correlate across logins of the same employee, but
+            # never across tabs or with a native login: revalidate the persisted row
+            # before echoing the card. On mismatch the generic error reveals neither
+            # the foreign card id nor its state, and nothing is cancelled or rebound.
+            from backend.ai_chat.act_surface import shared_replayed_card_matches
+
+            if not shared_replayed_card_matches(action_id=str(card["id"]), expected_prefix=str(shared_prefix)):
+                return _tool_error_result(
+                    "Черновик уже существует в другой вкладке или сессии; откройте её для подтверждения.",
+                    error_code="act_draft_foreign_surface",
+                )
         try:
             message_id = materialize_draft_card_message(
                 bot_user_id=int(surface["bot_user_id"]),
@@ -2306,7 +2412,7 @@ def _execute_tool_call(
     opencode_session_id: str | None = None,
 ) -> dict[str, Any]:
     """Synchronous execution body retained for compatibility and direct tests."""
-    act_draft = _act_draft_exposable(tool_id)
+    act_draft = _act_draft_exposable(tool_id, shared_actions=bool(user_payload.get("_shared_actions")))
     surface = None
     if act_draft:
         try:
@@ -2408,7 +2514,7 @@ async def _execute_tool_call_async(
     duration of the call. A trusted batch deadline narrows both the registry
     wait and the context visible to cooperative services.
     """
-    act_draft = _act_draft_exposable(tool_id)
+    act_draft = _act_draft_exposable(tool_id, shared_actions=bool(user_payload.get("_shared_actions")))
     mail_intent_path = mail_claim is not None and tool_id == MAIL_DRAFT
     use_act_surface = act_draft or mail_intent_path
     surface = None
@@ -2585,7 +2691,7 @@ def _prepare_tools_call(
 
     effect = tool_effect(tool_id)
     if (
-        (user_payload.get("_shared_read_only") or user_payload.get("_shared_drafts"))
+        (user_payload.get("_shared_read_only") or user_payload.get("_shared_drafts") or user_payload.get("_shared_actions"))
         and (effect != TOOL_EFFECT_READ or tool_id not in MCP_EXPOSED_TOOL_IDS)
     ):
         # The draft scope may prepare exactly the curated confirmation drafts, and
@@ -2598,9 +2704,31 @@ def _prepare_tools_call(
             and tool_id in _allowed_shared_draft_ids(user_payload.get("permissions"))
             and source_session(params) is not None
         )
+        if user_payload.get("_shared_actions") and not draft_permitted:
+            # The actions scope prepares exactly what the live exposure carries —
+            # memory writes included — never a mail-intent handle, never without
+            # the host-pinned opencode session, never with mixed or revoked scope.
+            draft_permitted = (
+                not mail_handle
+                and _shared_actions_payload_valid(user_payload)
+                and tool_id in _exposed_tool_ids_for_user(user_payload)
+                and source_session(params) is not None
+            )
         if not draft_permitted:
             raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, "Tool unavailable in shared read-only mode")
-    act_draft = _act_draft_exposable(tool_id)
+    if user_payload.get("_shared_actions"):
+        # Even pure reads fail closed for a mixed or revoked actions scope.
+        if not _shared_actions_payload_valid(user_payload):
+            raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, "Tool unavailable in shared read-only mode")
+        # The model can never supply replacement, attachment or generated-file
+        # references on the v4 communication cards; the wire schema mirrors this.
+        if tool_id in (CHAT_ACTION_MESSAGE_SEND_DRAFT_TOOL_ID, MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID) and (
+            arguments.get("replace_action_id") is not None
+            or arguments.get("attachment_refs") is not None
+            or arguments.get("generated_file_specs") is not None
+        ):
+            raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, "Tool unavailable in shared read-only mode")
+    act_draft = _act_draft_exposable(tool_id, shared_actions=bool(user_payload.get("_shared_actions")))
     # Private one-input mail intent: the ONLY way a communication draft may be
     # prepared through this gateway. Exposure/listing stays unchanged — the tool
     # is never advertised; the capability is validated server-side below.
@@ -3229,7 +3357,7 @@ async def assistant_mcp_post(
             _jsonrpc_error(None, _JSONRPC_PARSE_ERROR, "Parse error"),
             status_code=status.HTTP_400_BAD_REQUEST,
         )
-    user_payload = _user_payload(user, shared_read_only=claims.shared_read_only, shared_drafts=claims.shared_drafts)
+    user_payload = _user_payload(user, shared_read_only=claims.shared_read_only, shared_drafts=claims.shared_drafts, shared_actions=claims.shared_actions)
 
     messages = payload if isinstance(payload, list) else [payload]
     if not messages:
@@ -3362,7 +3490,7 @@ async def assistant_mcp_post(
                     # grant, session, active user and sandbox permission before
                     # every executable tool item, not just once per HTTP request.
                     call_claims, call_user = await run_in_threadpool(_authenticate_grant_user, authorization)
-                    call_user_payload = _user_payload(call_user, shared_read_only=call_claims.shared_read_only, shared_drafts=call_claims.shared_drafts)
+                    call_user_payload = _user_payload(call_user, shared_read_only=call_claims.shared_read_only, shared_drafts=call_claims.shared_drafts, shared_actions=call_claims.shared_actions)
                 response_object = await _process_message_async(
                     message,
                     claims=call_claims,

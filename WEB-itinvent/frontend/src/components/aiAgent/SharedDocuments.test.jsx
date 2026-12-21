@@ -20,7 +20,7 @@ vi.mock('../../api/myFiles', () => ({ myFilesAPI: myFilesApiMock }));
 // The mail draft dialog is a heavyweight lazy tree; the contract under test here is
 // strictly that it is mounted with the exact verified pin, never its internals.
 vi.mock('./SavedDocumentMailDraft', () => ({
-  default: (props) => <div data-testid="mail-draft-stub" data-file-id={props.fileId} data-sha256={props.sha256} />,
+  default: (props) => <div data-testid={`${props.channel}-draft-stub`} data-file-id={props.fileId} data-sha256={props.sha256} />,
 }));
 
 const USER_ID = 7;
@@ -224,6 +224,10 @@ describe('SharedDocuments', () => {
     const draft = await screen.findByTestId('mail-draft-stub');
     expect(draft.getAttribute('data-file-id')).toBe('file-1');
     expect(draft.getAttribute('data-sha256')).toBe(contentSha);
+    // The same verified pin — exact file id and digest — feeds the chat share card.
+    const chatDraft = await screen.findByTestId('chat-draft-stub');
+    expect(chatDraft.getAttribute('data-file-id')).toBe('file-1');
+    expect(chatDraft.getAttribute('data-sha256')).toBe(contentSha);
     // The save button is replaced: no duplicate write path remains for the row.
     expect(screen.queryByRole('button', { name: 'Сохранить в Мои файлы на 7 дней' })).toBeNull();
   });

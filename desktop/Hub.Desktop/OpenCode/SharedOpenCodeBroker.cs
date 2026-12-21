@@ -25,11 +25,12 @@ public sealed class SharedOpenCodeBroker(IOpenCodeAssistantBrokerHost host) : IA
 
     /// <summary>
     /// Trusted server-helper opt-in (never set by any Desktop window): simultaneous logins
-    /// of one verified user may share the runtime when every runtime is mailbox-free
-    /// read-only. The scope itself is enforced by the spawning Python relay; here only the
-    /// binding equality is relaxed across differing session generations of the same user.
+    /// of one verified employee may share the runtime when every runtime is mailbox-free.
+    /// The scope itself (read-only or actions) is enforced by the spawning Python relay;
+    /// here only the binding equality is relaxed across differing session generations of
+    /// the same user.
     /// </summary>
-    internal bool SharedServerReadOnly { get; init; }
+    internal bool AllowSharedEmployeeSessions { get; init; }
 
     public Window CreateWindow() => new(this);
 
@@ -57,10 +58,10 @@ public sealed class SharedOpenCodeBroker(IOpenCodeAssistantBrokerHost host) : IA
 
             if (_attached.Count != 0)
             {
-                // Same user, differing login generation: only the trusted read-only server may
+                // Same user, differing login generation: only the trusted server helper may
                 // join, and only when neither runtime carries any mailbox intent surface.
                 var bindingMatches = host.Binding == binding
-                    || (SharedServerReadOnly && host.Binding is { } owner
+                    || (AllowSharedEmployeeSessions && host.Binding is { } owner
                         && (owner with { SessionGeneration = binding.SessionGeneration }) == binding
                         && runtime.MailIntents is null && _runtime?.MailIntents is null);
                 if (!bindingMatches || host.State != OpenCodeBrokerHostState.Running || _runtime is null || !Compatible(_runtime, runtime)

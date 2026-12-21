@@ -14,6 +14,7 @@ import {
   validateAttachableDocumentFile,
 } from '../../api/assistantDocumentTransfer';
 import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession } from '../../lib/browserAccountSession';
+import SharedDocuments from './SharedDocuments';
 
 const ATTACH_RETENTION_DAYS = 7;
 const CONFLICT_TEXT = 'Файл ещё не готов, изменён или недоступен. Проверьте его в «Моих файлах» и повторите.';
@@ -46,7 +47,7 @@ const parseAttachReply = (data) => {
  * the explicit portal confirmation. No request fires on file selection or on a
  * synthetic click.
  */
-export default function DesktopMailAttachment({ actionId, bindingId, opencodeSessionId, userId, documents = [], onAttached }) {
+export default function DesktopMailAttachment({ actionId, bindingId, opencodeSessionId, userId, documents = [], getSharedController, onAttached }) {
   const [busy, setBusy] = useState(false);
   const [locked, setLocked] = useState(false);
   const [detail, setDetail] = useState('');
@@ -269,6 +270,10 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
           {`Прикрепить ${document.fileName} (${formatSize(document.size)})`}
         </Button>
       ))}
+      {getSharedController && (
+        <SharedDocuments getController={getSharedController} sessionId={opencodeSessionId} userId={userId}
+          onChoose={handleSavedDocumentClick} disabled={!canInteract} />
+      )}
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
         <Box component="label" sx={{ display: 'flex', flexDirection: 'column', gap: 0.25, minWidth: 0, maxWidth: 260 }}>
           <Typography component="span" variant="caption" color="text.secondary">

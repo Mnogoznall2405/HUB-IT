@@ -39,10 +39,22 @@ class AssistantGrantClaims:
     expires_at: int
     shared_read_only: bool = False
     shared_drafts: bool = False
+    shared_actions: bool = False
 
     @property
     def is_shared(self) -> bool:
-        return self.shared_read_only or self.shared_drafts
+        return self.shared_read_only or self.shared_drafts or self.shared_actions
+
+
+def shared_actions_enabled(permissions) -> bool:
+    """Operator-gated shared-actions capability: the dedicated env switch plus the
+    exact chat permission triplet on the verified effective permission set."""
+    from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX, PERM_CHAT_AI_USE, PERM_CHAT_READ
+
+    return (
+        os.environ.get("HUB_SHARED_OPENCODE_ACTIONS", "").strip() == "1"
+        and {PERM_CHAT_READ, PERM_CHAT_AI_USE, PERM_CHAT_AI_SANDBOX}.issubset(permissions or ())
+    )
 
 
 def grant_ttl_seconds(environ: Mapping[str, str] | None = None) -> int:
@@ -162,9 +174,17 @@ def shared_read_grant(claims: AssistantGrantClaims) -> str:
 def shared_draft_grant(claims: AssistantGrantClaims) -> str:
     # The draft scope is a strictly separate opt-in credential: a read-only token must
     # never be converted into a draft token, only a native v1 grant may be scoped down.
-    if claims.shared_read_only or claims.shared_drafts:
+    if claims.is_shared:
         raise AssistantGrantError("shared grants cannot be re-scoped")
     return _shared_scoped_grant(claims, version=3, scope="shared-drafts")
+
+
+def shared_action_grant(claims: AssistantGrantClaims) -> str:
+    # The actions scope is an independent signed credential, never a re-scoping of
+    # any already-shared token: only a native v1 grant may be scoped down to it.
+    if claims.is_shared:
+        raise AssistantGrantError("shared grants cannot be re-scoped")
+    return _shared_scoped_grant(claims, version=4, scope="shared-actions")
 
 
 def _valid_opaque(value: object, *, maximum: int) -> bool:
@@ -195,12 +215,14 @@ def verify_assistant_grant(token: object, *, now: datetime | None = None) -> Ass
     version = claims.get("v")
     shared_read_only = version == 2 and claims.get("scope") == "shared-read"
     shared_drafts = version == 3 and claims.get("scope") == "shared-drafts"
+    shared_actions = version == 4 and claims.get("scope") == "shared-actions"
     version_valid = (
         type(version) is int
         and (
             (version == 1 and "scope" not in claims)
             or shared_read_only
             or shared_drafts
+            or shared_actions
         )
     )
     if not version_valid:
@@ -251,4 +273,5 @@ def verify_assistant_grant(token: object, *, now: datetime | None = None) -> Ass
         expires_at=exp,
         shared_read_only=shared_read_only,
         shared_drafts=shared_drafts,
+        shared_actions=shared_actions,
     )

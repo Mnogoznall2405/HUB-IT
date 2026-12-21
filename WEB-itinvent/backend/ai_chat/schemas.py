@@ -33,6 +33,7 @@ class DesktopMailDraftRequest(BaseModel):
     body: str = Field(default="", max_length=12000)
     recipient: EmailStr | None = None
     include_attachments: bool = False
+    shared_opencode: bool = False
 
     @field_validator("recipient", mode="before")
     @classmethod
@@ -43,6 +44,8 @@ class DesktopMailDraftRequest(BaseModel):
 
     @model_validator(mode="after")
     def _check_destination(self):
+        if self.shared_opencode and not self.opencode_session_id:
+            raise ValueError("Shared draft requires an OpenCode session")
         if self.kind == "reply":
             if not self.body or self.model_fields_set.intersection({"recipient", "include_attachments"}):
                 raise ValueError("Replies require text and derive their recipient from the original message")

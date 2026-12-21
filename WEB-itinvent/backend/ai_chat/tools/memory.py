@@ -7,6 +7,7 @@ content is never logged.
 """
 from __future__ import annotations
 
+import hashlib
 from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -74,6 +75,44 @@ class MemoryListArgs(BaseModel):
     limit: int = Field(default=50, ge=1, le=200)
 
 
+def _memory_draft(tool_id: str, context: AiToolExecutionContext, args) -> AiToolResult:
+    """Shared-actions (v4) memory writes never execute inside the tool call: they
+    materialize as portal-only confirmation cards on the exact tab's run prefix."""
+    from backend.ai_chat.action_cards import create_pending_action
+    from backend.appdb.db import app_session
+    from backend.appdb.models import AppAiUserMemory
+
+    if context.intent_mode != "act_draft" or not str(context.run_id or "").startswith("mcpact-0-t"):
+        raise PermissionError("Нет доступа к карточке памяти.")
+    user_id = int(context.user_id)
+    saving = tool_id == MEMORY_TOOL_SAVE
+    with app_session() as db:
+        if not memory_notes.personal_memory_enabled(db, user_id):
+            return _error_result(tool_id, "memory_disabled", "Личная память отключена.")
+        if saving:
+            content = memory_notes.normalize_memory_content(args.content)
+            if not memory_notes.is_safe_memory_content(content):
+                return _error_result(tool_id, "memory_content_rejected", "Заметка отклонена правилами безопасности.")
+            payload = {"content": content, "category": memory_notes.normalize_category(args.category)}
+            title = "Сохранить в личной памяти"
+        else:
+            note = db.get(AppAiUserMemory, args.memory_id) if args.memory_id and not args.text else None
+            if not note or not note.is_active or int(note.user_id) != user_id:
+                return _error_result(tool_id, "memory_not_found", "Проверьте точный memory_id через memory.list.")
+            payload = {"memory_id": note.id, "expected_digest": hashlib.sha256(str(note.content or "").encode()).hexdigest()}
+            title = "Удалить из личной памяти"
+    card = create_pending_action(
+        action_type=tool_id,
+        conversation_id=context.conversation_id,
+        run_id=context.run_id,
+        requester_user_id=user_id,
+        database_id=None,
+        payload=payload,
+        preview={"title": title},
+    )
+    return AiToolResult(tool_id=tool_id, ok=True, data={"action_card": card})
+
+
 class MemorySaveTool(AiTool):
     tool_id = MEMORY_TOOL_SAVE
     description = (
@@ -87,6 +126,8 @@ class MemorySaveTool(AiTool):
     stage = "checking_memory"
 
     def execute(self, *, context: AiToolExecutionContext, args: MemorySaveArgs) -> AiToolResult:
+        if context.user_payload.get("_shared_actions"):
+            return _memory_draft(self.tool_id, context, args)
         try:
             result = memory_notes.save_note(
                 user_id=int(context.user_id),
@@ -145,6 +186,8 @@ class MemoryForgetTool(AiTool):
     stage = "checking_memory"
 
     def execute(self, *, context: AiToolExecutionContext, args: MemoryForgetArgs) -> AiToolResult:
+        if context.user_payload.get("_shared_actions"):
+            return _memory_draft(self.tool_id, context, args)
         try:
             if args.memory_id:
                 result = memory_notes.forget_note_by_id(

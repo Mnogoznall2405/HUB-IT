@@ -39,7 +39,7 @@ function MailOption({ item, checked, disabled }) {
   );
 }
 
-function MailSourceDialog({ request, userId, bindingId, activeSessionId, onClose, onPrepared }) {
+function MailSourceDialog({ request, userId, bindingId, activeSessionId, shared = false, onClose, onPrepared }) {
   const forward = request.kind === 'forward';
   const [account] = useState(captureBrowserAccountSession);
   const [originalBinding] = useState(bindingId);
@@ -122,6 +122,10 @@ function MailSourceDialog({ request, userId, bindingId, activeSessionId, onClose
     try {
       link = await chatAiActionsAPI.prepareDesktopMailDraft({
         ...(activeSessionId ? { opencode_session_id: activeSessionId } : {}),
+        // Shared-actions correlation: the generation-zero pending card becomes visible
+        // to the employee's concurrent logins of the exact same OpenCode tab. The flag
+        // never skips binding or permission checks server-side.
+        ...(shared && activeSessionId ? { shared_opencode: true } : {}),
         binding_id: bindingId, kind: request.kind, mailbox_id: selected.mailbox_id, message_id: selected.id,
         body: body.trim(),
         ...(forward ? { recipient: recipient.trim(), include_attachments: includeAttachments } : {}),
@@ -212,13 +216,13 @@ function MailSourceDialog({ request, userId, bindingId, activeSessionId, onClose
   );
 }
 
-export default function DesktopMailSource({ request, userId, bindingId, activeSessionId, onClose, onPrepared }) {
+export default function DesktopMailSource({ request, userId, bindingId, activeSessionId, shared = false, onClose, onPrepared }) {
   if (request?.kind !== 'reply' && request?.kind !== 'forward') return null;
   if (activeSessionId !== undefined && (!activeSessionId || request.sessionId !== activeSessionId)) return null;
   // A new composer input owns a fresh selection and aborts any previous work at commit.
   return (
     <MailSourceDialog key={JSON.stringify([request.sessionId, request.inputId, request.kind])}
-      request={request} userId={userId} bindingId={bindingId} activeSessionId={activeSessionId}
+      request={request} userId={userId} bindingId={bindingId} activeSessionId={activeSessionId} shared={shared}
       onClose={onClose} onPrepared={onPrepared} />
   );
 }

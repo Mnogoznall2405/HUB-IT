@@ -60,6 +60,7 @@ from .grants import (
     assistant_binding_id,
     assistant_session_generation,
     issue_assistant_grant,
+    shared_actions_enabled,
     validate_binding_id,
     verify_assistant_grant,
 )
@@ -230,6 +231,10 @@ def _load_user_for_grant(claims: AssistantGrantClaims) -> User:
     public_user["permissions"] = effective_public_permissions(public_user)
     user = User(**public_user)
     ensure_user_permission(user, PERM_CHAT_AI_SANDBOX)
+    if claims.shared_actions and not shared_actions_enabled(user.permissions):
+        # A revoked or never-enabled actions scope dies at the grant-user recheck:
+        # no tools, profile or web surface is served on it anywhere downstream.
+        raise AssistantGrantError("shared actions scope is not enabled")
     session_service.touch_session_nowait(claims.session_id)
     return user
 
@@ -406,11 +411,21 @@ async def create_assistant_grant(
         session_id=session_id,
     )
     mail_capability = _mail_draft_intent_profile_entry(current_user)
-    from .mcp import _act_draft_enabled, shared_drafts_enabled
+    from .mcp import _act_draft_enabled, _act_mail_send_draft_enabled, shared_drafts_enabled
     inline_actions = (mail_capability or _act_draft_enabled()) and {
         PERM_CHAT_READ, PERM_CHAT_AI_USE,
     }.issubset(current_user.permissions or [])
-    shared_inline = _SHARED_RELAY_ENABLED and shared_drafts_enabled(current_user.permissions)
+    v4_gated = shared_actions_enabled(current_user.permissions)
+    shared_inline = _SHARED_RELAY_ENABLED and (
+        shared_drafts_enabled(current_user.permissions) or (v4_gated and _act_draft_enabled())
+    )
+    shared_mail = (
+        _SHARED_RELAY_ENABLED
+        and v4_gated
+        and _act_mail_send_draft_enabled()
+        and PERM_MAIL_ACCESS in set(current_user.permissions or [])
+    )
+    shared_web = _SHARED_RELAY_ENABLED and v4_gated
     return JSONResponse(
         {
             "grant": grant,
@@ -422,8 +437,10 @@ async def create_assistant_grant(
             **({"inline_actions": True} if inline_actions else {}),
             # Dedicated opt-in capability for the shared pilot: portal confirmation
             # cards may render inside the shared frame only when the relay will mint
-            # draft-scoped derivative grants for this user.
+            # draft- or actions-scoped derivative grants for this user.
             **({"shared_inline_actions": True} if shared_inline else {}),
+            **({"shared_mail_actions": True} if shared_mail else {}),
+            **({"shared_web_permissions": True} if shared_web else {}),
             **({"mail_send_preview": True} if mail_capability else {}),
             # Additive, unsigned presentation/personalization context. Authorization remains
             # server-side in the signed grant and session-binding revalidation; desktop treats
@@ -505,13 +522,47 @@ async def get_assistant_grant_profile(
     permissions = set(user.permissions or [])
     web["websearch_enabled"] = bool(web.get("websearch_enabled")) and PERM_CHAT_AI_WEBSEARCH in permissions
     web["webfetch_enabled"] = bool(web.get("webfetch_enabled")) and PERM_CHAT_AI_WEBFETCH in permissions
-    if _claims.is_shared:
+    if _claims.is_shared and not _claims.shared_actions:
         # Shared pilot scope: read-only corporate tools only — no web egress toggles,
         # no mail drafting hint, regardless of the employee's own permissions.
         web["websearch_enabled"] = False
         web["webfetch_enabled"] = False
         payload["web"] = web
         instructions = build_corporate_instructions(mail_enabled=False)
+        payload["instructions"] = {
+            "version": corporate_instructions_version(instructions),
+            "markdown": instructions,
+        }
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+    if _claims.shared_actions:
+        # Actions scope: websearch/webfetch keep their operator flags filtered by the
+        # employee's own RBAC (never widened by the scope itself); the broker runtime
+        # must stay mailbox-free, so the legacy intent hint is never advertised here.
+        from .mcp import _act_draft_enabled, _act_mail_send_draft_enabled, _mail_intent_capability_allowed
+        from .mcp import _user_payload as _grant_user_payload
+
+        payload["web"] = web
+        mail_structured = _act_mail_send_draft_enabled() and _mail_intent_capability_allowed(_grant_user_payload(user))
+        instructions = build_corporate_instructions(mail_enabled=mail_structured)
+        note = "\n\n## Общий серверный ассистент (shared-actions)\n"
+        if mail_structured:
+            # Mail sentences exist only while the structured mail surface does:
+            # a dark mail switch must not advertise a channel the model cannot use.
+            note += (
+                "Новые письма готовь только через структурированный инструмент office.action.mail_send_draft. "
+                "Ответы и пересылку существующих писем оформляй только через доверенный выбор письма в HUB — "
+                "никогда не создавай их как новое письмо и не копируй цитату вручную. "
+                "Вложение к письму запрашивай через requires_attachment, не прикрепляй файлы сам. "
+            )
+        if _act_draft_enabled():
+            note += "Сообщения в Hub-чат готовь через chat.action.message_send_draft, задачи — через office.action.task_*_draft. "
+            note += (
+                "\nИзменения личной памяти требуют подтверждения на карточке. "
+                "Не сообщай об изменении до подтверждения. "
+                "Для удаления найди точный memory_id через memory.list. "
+            )
+        note += "Никогда не утверждай, что действие выполнено: оно выполняется только после явного подтверждения сотрудника в портале."
+        instructions += note
         payload["instructions"] = {
             "version": corporate_instructions_version(instructions),
             "markdown": instructions,
@@ -663,7 +714,7 @@ async def assistant_chat_completions(
             memory_lines = ""
         if memory_lines:
             normalized["messages"] = _messages_with_memory_injection(
-                normalized["messages"], memory_lines, read_only=grant.is_shared
+                normalized["messages"], memory_lines, read_only=grant.is_shared and not grant.shared_actions
             )
 
         purpose = ASSISTANT_ALIAS_PURPOSES[alias]

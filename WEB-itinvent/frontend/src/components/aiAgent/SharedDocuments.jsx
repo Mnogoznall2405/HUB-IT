@@ -59,7 +59,7 @@ const curatedMessage = (error) => {
  * picks a path, a shell action or a filename. Reads happen exclusively on explicit
  * user clicks, guarded by the live account session.
  */
-export default function SharedDocuments({ getController, sessionId, userId }) {
+export default function SharedDocuments({ getController, sessionId, userId, onChoose, disabled = false }) {
   const [open, setOpen] = useState(false);
   const [phase, setPhase] = useState('idle');
   const [rows, setRows] = useState([]);
@@ -231,7 +231,7 @@ export default function SharedDocuments({ getController, sessionId, userId }) {
 
   return (
     <>
-      <Button size="small" onClick={openDialog}>Документы диалога</Button>
+      <Button size="small" onClick={openDialog} disabled={disabled}>{onChoose ? 'Выбрать документ диалога' : 'Документы диалога'}</Button>
       <Dialog open={open} onClose={closeDialog} maxWidth="sm" fullWidth
         PaperProps={{ sx: { borderRadius: '14px', m: { xs: 1.5, sm: 4 }, width: '100%' } }}>
         <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, pr: 1.5 }}>
@@ -272,16 +272,38 @@ export default function SharedDocuments({ getController, sessionId, userId }) {
                       {busyKey === doc.key ? 'Проверка…' : 'Скачать'}
                     </Button>
                     {saved[doc.key]?.fileId ? (
-                      <Suspense fallback={null}>
-                        <SavedDocumentMailDraft
-                          channel="mail"
-                          active
-                          fileId={saved[doc.key].fileId}
-                          sha256={doc.sha256}
-                          fileName={doc.fileName}
-                          userId={userId}
-                        />
-                      </Suspense>
+                      onChoose ? (
+                        <Button size="small" variant="contained" disabled={disabled || Boolean(busyKey)}
+                          onClick={(event) => {
+                            // Same trusted-click contract as every other byte-moving surface here:
+                            // the digest-verified identity of the explicit save is handed to the
+                            // picker host, never anything the frame or the list payload supplied.
+                            if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected || !accountMatches(captureBrowserAccountSession())) return;
+                            onChoose(event, { fileId: saved[doc.key].fileId, sha256: doc.sha256, fileName: doc.fileName, size: doc.size });
+                            closeDialog();
+                          }}>
+                          Прикрепить к письму
+                        </Button>
+                      ) : (
+                        <Suspense fallback={null}>
+                          <SavedDocumentMailDraft
+                            channel="mail"
+                            active
+                            fileId={saved[doc.key].fileId}
+                            sha256={doc.sha256}
+                            fileName={doc.fileName}
+                            userId={userId}
+                          />
+                          <SavedDocumentMailDraft
+                            channel="chat"
+                            active
+                            fileId={saved[doc.key].fileId}
+                            sha256={doc.sha256}
+                            fileName={doc.fileName}
+                            userId={userId}
+                          />
+                        </Suspense>
+                      )
                     ) : (
                       <Button size="small" variant="outlined" disabled={Boolean(busyKey) || Boolean(uncertain[doc.key])}
                         onClick={(event) => beginAction(event, doc, 'save')}>

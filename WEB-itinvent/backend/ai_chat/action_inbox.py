@@ -8,7 +8,8 @@ from sqlalchemy.orm import aliased
 
 from backend.ai_chat import action_cards as cards
 from backend.ai_chat.access import MAIN_ASSISTANT_BOT_SLUG, bot_access_without_grant
-from backend.ai_chat.desktop_scope import desktop_run_prefix
+from backend.ai_chat.desktop_scope import SHARED_ACTION_GENERATION, desktop_run_prefix, shared_action_run_prefix
+from backend.assistant_gateway.grants import shared_actions_enabled
 from backend.appdb.db import app_session
 from backend.appdb.models import AppAiBot, AppAiBotAccess, AppAiBotConversation, AppAiPendingAction, AppUser
 from backend.assistant_gateway.mail_intent import mail_intent_enabled
@@ -22,6 +23,8 @@ _TITLES = {
     cards.ACTION_OFFICE_MAIL_REPLY: "Ответ на письмо",
     cards.ACTION_OFFICE_MAIL_FORWARD: "Пересылка письма",
     cards.ACTION_CHAT_MESSAGE_SEND: "Отправка сообщения",
+    cards.ACTION_MEMORY_SAVE: "Сохранение в памяти",
+    cards.ACTION_MEMORY_FORGET: "Удаление из памяти",
     cards.ACTION_OFFICE_TASK_CREATE: "Создание задачи",
     cards.ACTION_OFFICE_TASK_COMMENT: "Комментарий к задаче",
     cards.ACTION_OFFICE_TASK_UPDATE: "Изменение задачи",
@@ -119,6 +122,15 @@ def list_pending_action_links(*, current_user, limit: int, cursor: str | None,
         if cards._has_permission(current_user, cards.PERM_MAIL_ACCESS) and mail_intent_enabled():
             session_cards |= from_desktop("mcpmail")
             session_cards |= from_desktop(cards.DESKTOP_MAIL_RUN_PREFIX.rstrip("-"))
+        if opencode_session_id and shared_actions_enabled(getattr(current_user, "permissions", None)):
+            # Shared-actions (v4) presentation correlation: the same employee's
+            # concurrent logins see each other's pending cards of this exact tab.
+            # Generation zero is only a tag — requester mapping, membership and the
+            # visibility checks below are unchanged, and no real login generation
+            # (strictly positive) is widened by this.
+            session_cards |= action.run_id.startswith(shared_action_run_prefix(opencode_session_id))
+            if cards._has_permission(current_user, cards.PERM_MAIL_ACCESS) and mail_intent_enabled():
+                session_cards |= action.run_id.startswith(desktop_run_prefix(cards.DESKTOP_MAIL_RUN_PREFIX.rstrip("-"), SHARED_ACTION_GENERATION, opencode_session_id))
         query = query.where(bot.slug == MAIN_ASSISTANT_BOT_SLUG, bot.is_enabled.is_(True), session_cards)
         if preferred_id:
             # Prioritize the just-created card without skipping session, rights or visibility checks.
