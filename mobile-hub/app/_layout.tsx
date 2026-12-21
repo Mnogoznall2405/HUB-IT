@@ -4,8 +4,8 @@ import '../src/lifecycle/mobileBackgroundSync';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { Stack } from 'expo-router';
-import { useMemo } from 'react';
-import { View } from 'react-native';
+import { useMemo, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { PaperProvider } from 'react-native-paper';
 import { AuthProvider } from '../src/auth/AuthContext';
@@ -23,6 +23,7 @@ import { EquipmentPhotoQueueProvider } from '../src/database/EquipmentPhotoQueue
 import { AppPrivacyShield } from '../src/privacy/AppPrivacyShield';
 import { AndroidSystemUi } from '../src/lifecycle/AndroidSystemUi';
 import { ScreenSheetHost } from '../src/components/chat/ScreenSheet';
+import { BrandedLoader } from '../src/components/ui/BrandedLoader';
 
 export default function RootLayout() {
   return (
@@ -41,6 +42,7 @@ export default function RootLayout() {
 }
 
 function ThemedRoot() {
+  const [destinationReady, setDestinationReady] = useState(false);
   const reduceMotion = useReducedMotion();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
@@ -59,8 +61,23 @@ function ThemedRoot() {
           <AppPrivacyShield />
           <EquipmentPhotoQueueProvider>
             <Stack
+              layout={({ children, state }) => (
+                <>
+                  {/* The index route detaches before the destination draws on Android. */}
+                  {!destinationReady || state.routes[state.index]?.name === 'index' ? (
+                    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+                      <BrandedLoader />
+                    </View>
+                  ) : null}
+                  {children}
+                </>
+              )}
               screenLayout={({ route, children }) => (
-                <View nativeID={route.name === 'index' ? undefined : 'hubit-root'} style={{ flex: 1 }}>
+                <View
+                  nativeID={route.name === 'index' ? undefined : 'hubit-root'}
+                  onLayout={destinationReady || route.name === 'index' ? undefined : () => setDestinationReady(true)}
+                  style={{ flex: 1 }}
+                >
                   {children}
                 </View>
               )}
@@ -69,7 +86,7 @@ function ThemedRoot() {
                   ? 'none'
                   : 'slide_from_right',
                 headerShown: false,
-                contentStyle: { backgroundColor: tokens.pageBg },
+                contentStyle: { backgroundColor: route.name === 'index' ? 'transparent' : tokens.pageBg },
               })}
             />
           </EquipmentPhotoQueueProvider>
