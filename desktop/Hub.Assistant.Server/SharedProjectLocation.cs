@@ -11,8 +11,9 @@ namespace Hub.Assistant.Server;
 /// alias <c>C:\HUB\workspace</c>. Inbound, only the exact alias in known structured
 /// location metadata is mapped back to the real leased directory; outbound, JSON and SSE
 /// response streams have structured location metadata rewritten to the alias so the
-/// physical server path is never disclosed to a shared client. Arbitrary text content,
-/// binary payloads and upload bodies are never touched.
+/// physical server path is never disclosed to a shared client. Binary payloads and upload
+/// bodies are never touched; free text is preserved except the exact bound directory
+/// substring, which is masked on display.
 /// </summary>
 internal sealed class SharedProjectLocation
 {
@@ -534,6 +535,12 @@ internal sealed class SharedProjectLocation
 
     private static string ProjectStringValue(string key, string value, string directory)
     {
+        if (key == "text")
+        {
+            return value.Replace(directory, WorkspaceAlias, StringComparison.OrdinalIgnoreCase)
+                .Replace(directory.Replace('\\', '/'), WorkspaceAlias.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase);
+        }
+
         if (PathKeys.Contains(key) && TryMatchUnderDirectory(value, directory, out var suffix))
         {
             return suffix.Length == 0 ? WorkspaceAlias : WorkspaceAlias + NormalizeJunction(suffix);

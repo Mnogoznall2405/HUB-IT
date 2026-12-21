@@ -103,7 +103,7 @@ public sealed class SharedProjectLocationTests
     }
 
     [Fact]
-    public void PromptTextContainingThePhysicalPathIsNeverRewritten()
+    public void OnlyTheBoundDirectoryIsMaskedInDisplayedText()
     {
         var projection = Create();
         var payload = JsonSerializer.Serialize(new
@@ -111,6 +111,7 @@ public sealed class SharedProjectLocationTests
             directory = Physical,
             text = "open the file in " + Physical + " please",
             message = new { text = Physical + @"\notes.txt" },
+            note = new { text = @"ask about C:\Server\other\a.txt" },
         });
         var bytes = Encoding.UTF8.GetBytes(payload);
 
@@ -119,8 +120,9 @@ public sealed class SharedProjectLocationTests
         var body = Encoding.UTF8.GetString(BodyOf(output[1]));
         using var parsed = JsonDocument.Parse(body);
         Assert.Equal(Alias, parsed.RootElement.GetProperty("directory").GetString());
-        Assert.Equal("open the file in " + Physical + " please", parsed.RootElement.GetProperty("text").GetString());
-        Assert.Equal(Physical + @"\notes.txt", parsed.RootElement.GetProperty("message").GetProperty("text").GetString());
+        Assert.Equal("open the file in " + Alias + " please", parsed.RootElement.GetProperty("text").GetString());
+        Assert.Equal(Alias + @"\notes.txt", parsed.RootElement.GetProperty("message").GetProperty("text").GetString());
+        Assert.Equal(@"ask about C:\Server\other\a.txt", parsed.RootElement.GetProperty("note").GetProperty("text").GetString());
     }
 
     [Fact]
@@ -245,8 +247,8 @@ public sealed class SharedProjectLocationTests
         Assert.Contains(":ka\n", text);
         var aliased = Alias.Replace("\\", "\\\\");
         Assert.Contains("{\"directory\":\"" + aliased + "\"", text);
-        // text content inside SSE payloads is never rewritten either.
-        Assert.Contains("\"text\":\"" + Physical.Replace("\\", "\\\\") + "\"", text);
+        // Free text is preserved except the exact bound directory substring, masked on display.
+        Assert.Contains("\"text\":\"" + Alias.Replace("\\", "\\\\") + "\"", text);
         Assert.Contains("\"path\":\"" + aliased + "\\\\f.txt\"", text);
     }
 
