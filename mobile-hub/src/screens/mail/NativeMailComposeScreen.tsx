@@ -1032,6 +1032,7 @@ function MailEditor() {
       name: attachment.name,
       size: Number(attachment.size || 0),
       saved: attachment,
+      note: draftId ? undefined : 'Ожидает сохранения в новом ящике',
       onRemove: () => setRetainedAttachments((current) => current.filter((item) => item !== attachment)),
     })),
     ...forwardedAttachments.map((attachment, index) => ({
@@ -1309,7 +1310,8 @@ function AttachmentList({ rows, draftId, mailboxId, offlineMode, disabled, token
   const occurrences = new Map<string, number>();
   const images = [...rows.filter(row => row.saved), ...rows.filter(row => row.file)].flatMap(({ key, name, file, saved }) => {
     const attachment = saved ?? { name, content_type: file?.mimeType, native_preview_uri: file?.uri };
-    if (saved?.downloadable === false || getNativeMailAttachmentKind(attachment) !== 'image') return [];
+    if (saved && (!draftId || saved.downloadable === false)) return [];
+    if (getNativeMailAttachmentKind(attachment) !== 'image') return [];
     const ordinal = occurrences.get(name) ?? 0;
     occurrences.set(name, ordinal + 1);
     const uri = saved ? (preview.attachment === saved ? preview.uri : '') : getNativeMailAttachmentImageSource(attachment);

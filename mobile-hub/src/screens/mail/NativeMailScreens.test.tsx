@@ -516,6 +516,9 @@ it('keeps the image open across an autosave acknowledgement and reopens the save
   try {
     mockedParams.mockReturnValue({ mailboxId: 'box-1' });
     const saved = { id: 'server-image', name: 'Фото.png', size: 10, content_type: 'image/png' };
+    (mailboxApi.listMailboxes as jest.Mock).mockResolvedValue([
+      { id: 'box-1', is_primary: true }, { id: 'box-2', label: 'Проекты' },
+    ]);
     const pending = deferred<{ draft_id: string; attachments: typeof saved[] }>();
     (mailApi.saveMailDraft as jest.Mock).mockReturnValueOnce(pending.promise);
     (pickMailAttachments as jest.Mock).mockResolvedValueOnce([
@@ -537,6 +540,18 @@ it('keeps the image open across an autosave acknowledgement and reopens the save
     await open();
     expect(view.getByTestId('native-mail-image-viewer-bitmap').props.source.uri).toBe('file:///cache/saved.png');
     expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(1);
+    await fireEvent.press(view.getByLabelText('Закрыть просмотр изображений'));
+    await fireEvent.press(view.getByTestId('native-mail-sender-picker'));
+    await fireEvent.press(view.getByTestId('native-mail-sender-option-box-2'));
+    expect(view.queryByLabelText('Посмотреть изображение Фото.png')).toBeNull();
+    const transferred = { ...saved, id: 'new-image' };
+    (mailApi.saveMailDraft as jest.Mock).mockResolvedValueOnce({ draft_id: 'draft-2', attachments: [transferred] });
+    await fireEvent.changeText(view.getByTestId('native-mail-body'), 'Фото для проекта');
+    await act(async () => { jest.advanceTimersByTime(2500); });
+    await open();
+    expect(filesModule.downloadMailAttachment).toHaveBeenLastCalledWith(
+      'draft-2', 'box-2', transferred, expect.anything(),
+    );
     await view.unmount();
   } finally {
     jest.useRealTimers();
