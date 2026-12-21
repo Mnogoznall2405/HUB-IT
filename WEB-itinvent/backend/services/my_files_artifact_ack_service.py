@@ -289,7 +289,11 @@ def reconcile_artifact_acks(
         row[i].session_key  ->  row[i+1].original_sha256   (or the current blob hash)
 
     In-place merges inside one session create no rows, so nothing can interleave
-    between two chain entries. Anything the chain cannot prove - pruned versions,
+    between two chain entries. Rows with an empty ``session_key`` stay in the chain as
+    restore boundary markers: they prove nothing themselves, but removing them would
+    fabricate or hide numbering gaps. A pair is reconstructed only for adjacent version
+    numbers - pruning leaves holes, and attributing content across a hole would certify
+    bytes the chain cannot prove. Anything else the chain cannot prove - pruned versions,
     unchanged-content saves, sessions that never produced one - is simply not
     reconstructed: the janitor preserves those artifacts, which is the documented
     fail-safe posture for unprovable history.
@@ -333,7 +337,7 @@ def reconcile_artifact_acks(
             last_file_id = file_ids[-1]
             versions = session.scalars(
                 select(AppMyFileVersion)
-                .where(AppMyFileVersion.file_id.in_(file_ids), AppMyFileVersion.session_key != "")
+                .where(AppMyFileVersion.file_id.in_(file_ids))
                 .order_by(AppMyFileVersion.file_id, AppMyFileVersion.version_no)
             ).all()
             file_rows = {
@@ -354,6 +358,8 @@ def reconcile_artifact_acks(
                     if not key:
                         continue
                     if index + 1 < len(rows):
+                        if rows[index + 1].version_no != row.version_no + 1:
+                            continue
                         sha = _normalize(rows[index + 1].original_sha256).lower()
                     else:
                         sha = current_sha

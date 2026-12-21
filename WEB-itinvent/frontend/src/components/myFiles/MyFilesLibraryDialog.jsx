@@ -4,11 +4,13 @@ import {
   Autocomplete,
   Box,
   Button,
+  Checkbox,
   CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   IconButton,
   LinearProgress,
   ListItemText,
@@ -34,6 +36,7 @@ import PersonOutlineRoundedIcon from '@mui/icons-material/PersonOutlineRounded';
 import chatDirectoryAPI from '../../api/chatDirectory';
 import { myFilesLibrariesAPI } from '../../api/myFilesLibraries';
 import { myFilesOfficeAPI } from '../../api/myFilesOffice';
+import { LIBRARY_ROLE_LABELS } from './myFilesAccess';
 
 const GIB = 1024 ** 3;
 
@@ -90,10 +93,11 @@ const normalizeQuotaGbText = (raw) => {
 };
 
 export const LIBRARY_ROLE_OPTIONS = [
-  { value: 'manage', label: 'Управление', hint: 'Управление участниками и настройками, корзина, ссылки и журнал' },
-  { value: 'edit', label: 'Правка', hint: 'Изменение и загрузка файлов, удаление в корзину' },
-  { value: 'comment', label: 'Комментарии', hint: 'Просмотр и комментарии' },
-  { value: 'view', label: 'Просмотр', hint: 'Просмотр и скачивание' },
+  { value: 'manage', label: LIBRARY_ROLE_LABELS.manage, hint: 'Управление участниками и настройками, корзина, ссылки и журнал' },
+  { value: 'edit', label: LIBRARY_ROLE_LABELS.edit, hint: 'Правка документов, загрузка, перемещение и удаление файлов' },
+  { value: 'content', label: LIBRARY_ROLE_LABELS.content, hint: 'Правка документов и восстановление версий без загрузки, перемещения и удаления файлов' },
+  { value: 'comment', label: LIBRARY_ROLE_LABELS.comment, hint: 'Просмотр и комментарии' },
+  { value: 'view', label: LIBRARY_ROLE_LABELS.view, hint: 'Просмотр и скачивание' },
 ];
 
 const roleOption = (value) => LIBRARY_ROLE_OPTIONS.find((option) => option.value === value);
@@ -106,6 +110,10 @@ const userLabel = (user) => {
 };
 
 const errorMessage = (err, fallback) => String(err?.response?.data?.detail || err?.message || fallback);
+
+// Mixed-version servers silently drop the unknown flag: an unconfirmed toggle
+// must never be presented as enabled — neither on create nor on save.
+const HISTORY_NOT_CONFIRMED = 'Сервер не подтвердил изменение настройки истории версий. Проверьте версию сервера и повторите сохранение.';
 
 const keyOf = (member) => `${member.principal_type}:${member.principal_id}`;
 
@@ -135,7 +143,7 @@ const membersCountLabel = (count) => {
 };
 
 // Every role line explains itself under the name, so nobody guesses what "Комментарии" allows.
-function RoleSelect({ value, onChange, label, minWidth = 160, open, onOpen, onClose }) {
+function RoleSelect({ value, onChange, label, minWidth = 160, open, onOpen, onClose, sx }) {
   const controlledProps = open === undefined ? {} : { open, onOpen, onClose };
   return (
     <Select
@@ -144,8 +152,13 @@ function RoleSelect({ value, onChange, label, minWidth = 160, open, onOpen, onCl
       onChange={(event) => onChange(event.target.value)}
       inputProps={{ 'aria-label': label }}
       renderValue={roleLabel}
-      MenuProps={{ PaperProps: { sx: { minWidth: 300 } } }}
-      sx={{ minWidth }}
+      MenuProps={{ PaperProps: { sx: { minWidth: 'min(320px, calc(100vw - 32px))', maxWidth: 'calc(100vw - 32px)', '& .MuiMenuItem-root': { whiteSpace: 'normal', minHeight: 44 } } } }}
+      sx={{
+        minWidth: { xs: 0, sm: Math.max(minWidth, 214) },
+        width: { xs: '100%', sm: 'auto' },
+        minHeight: { xs: 44, sm: 36 },
+        ...sx,
+      }}
       {...controlledProps}
     >
       {LIBRARY_ROLE_OPTIONS.map((option) => (
@@ -169,7 +182,8 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
   const [name, setName] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
   const [quotaGb, setQuotaGb] = useState('');
-  const [baseline, setBaseline] = useState({ name: '', quotaGb: '' });
+  const [extendedHistory, setExtendedHistory] = useState(false);
+  const [baseline, setBaseline] = useState({ name: '', quotaGb: '', extendedHistory: false });
   const [members, setMembers] = useState([]);
   const [initialMembers, setInitialMembers] = useState([]);
   const [tab, setTab] = useState('main');
@@ -196,7 +210,9 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
     setName(String(library?.name || ''));
     const quotaInput = quotaBytesToGbInput(library?.quota_bytes);
     setQuotaGb(quotaInput);
-    setBaseline({ name: String(library?.name || '').trim(), quotaGb: quotaInput });
+    const historyFlag = Boolean(library?.extended_history);
+    setExtendedHistory(historyFlag);
+    setBaseline({ name: String(library?.name || '').trim(), quotaGb: quotaInput, extendedHistory: historyFlag });
     setMembers([]);
     setInitialMembers([]);
     setTab('main');
@@ -284,8 +300,9 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
   const quotaDirty = isNew
     ? quotaGb !== ''
     : normalizeQuotaGbText(quotaGb) !== normalizeQuotaGbText(baseline.quotaGb);
-  // Настройки (название/лимит) и список участников сохраняются разными запросами.
-  const settingsDirty = (isNew || !membersOnly) && (nameDirty || quotaDirty);
+  const historyDirty = extendedHistory !== Boolean(baseline.extendedHistory);
+  // Настройки (название/лимит/история) и список участников сохраняются разными запросами.
+  const settingsDirty = (isNew || !membersOnly) && (nameDirty || quotaDirty || historyDirty);
   const membersDirty = memberDiff > 0;
   const dirtyCount = (settingsDirty ? 1 : 0) + memberDiff;
 
@@ -356,9 +373,24 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
     setNameError('');
     setQuotaError('');
     try {
-      const created = await myFilesLibrariesAPI.create({ name: name.trim(), quotaBytes: quotaParsed.bytes });
+      // The default create payload stays unchanged unless the user turned history on.
+      const createArgs = { name: name.trim(), quotaBytes: quotaParsed.bytes };
+      if (extendedHistory) createArgs.extendedHistory = true;
+      const created = await myFilesLibrariesAPI.create(createArgs);
+      // A mixed-version server can silently drop the unknown flag: never present
+      // an unconfirmed toggle as enabled. The folder itself is already created,
+      // so the retry path is a settings save — not a second create.
+      if (extendedHistory && created?.extended_history !== true) {
+        setError(HISTORY_NOT_CONFIRMED);
+      }
       setCurrent(created);
-      setBaseline({ name: String(created?.name || name).trim(), quotaGb: quotaBytesToGbInput(created?.quota_bytes) });
+      setBaseline({
+        name: String(created?.name || name).trim(),
+        quotaGb: quotaBytesToGbInput(created?.quota_bytes),
+        // An unconfirmed flag (absent in the response) must stay dirty so the retry
+        // path re-sends it as a settings save instead of believing the toggle.
+        extendedHistory: created?.extended_history === true,
+      });
       setInitialMembers([]);
       setChanged(true);
       setTab('access');
@@ -390,11 +422,15 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
     const patch = {};
     if (!membersOnly && nameDirty) patch.name = name.trim();
     if (!membersOnly && quotaDirty) patch.quotaBytes = quotaParsed.bytes;
+    if (!membersOnly && historyDirty) patch.extendedHistory = extendedHistory;
     let settingsFailed = null;
     let membersFailed = null;
     if (Object.keys(patch).length) {
       try {
         const updated = await myFilesLibrariesAPI.update(current.id, patch);
+        if (historyDirty && updated?.extended_history !== extendedHistory) {
+          throw new Error(HISTORY_NOT_CONFIRMED);
+        }
         // Подтверждённый сервером результат становится новым базисом:
         // повторное «Сохранить» не отправит эти поля ещё раз.
         const confirmedName = String(updated?.name ?? patch.name ?? baseline.name).trim();
@@ -405,6 +441,7 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
         setBaseline((prev) => ({
           name: patch.name !== undefined ? confirmedName : prev.name,
           quotaGb: quotaDirty ? confirmedQuota : prev.quotaGb,
+          extendedHistory: historyDirty ? Boolean(updated?.extended_history ?? extendedHistory) : prev.extendedHistory,
         }));
         if (patch.name !== undefined) setName(confirmedName);
         if (quotaDirty) setQuotaGb(confirmedQuota);
@@ -429,6 +466,12 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
     }
     if (settingsFailed && membersFailed) {
       applySaveError(settingsFailed, 'Не удалось сохранить');
+      return;
+    }
+    // Настройки не сохранились, а участники и не менялись: никакого «список
+    // участников обновлён» — просто показываем ошибку на её поле.
+    if (settingsFailed && !membersDirty) {
+      applySaveError(settingsFailed, 'Не удалось сохранить настройки');
       return;
     }
     const failed = settingsFailed || membersFailed;
@@ -480,8 +523,15 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
         <Stack
           direction="row"
           spacing={1}
+          useFlexGap
           alignItems="center"
-          sx={{ px: 0.5, py: 0.5, borderRadius: 1, '&:hover': { bgcolor: alpha(theme.palette.text.primary, 0.04) } }}
+          sx={{
+            px: 0.5,
+            py: 0.5,
+            borderRadius: 1,
+            flexWrap: { xs: 'wrap', sm: 'nowrap' },
+            '&:hover': { bgcolor: alpha(theme.palette.text.primary, 0.04) },
+          }}
         >
           <IconButton
             size="small"
@@ -495,7 +545,7 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
               : <ChevronRightRoundedIcon fontSize="small" />}
           </IconButton>
           <GroupsOutlinedIcon fontSize="small" color="action" />
-          <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Box sx={{ minWidth: 0, flex: { xs: '1 1 50%', sm: 1 } }}>
             <Typography variant="body2" noWrap title={item.name} sx={{ fontWeight: 600 }}>
               {item.name}
             </Typography>
@@ -504,6 +554,7 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
             </Typography>
           </Box>
           <RoleSelect
+            sx={{ order: { xs: 2, sm: 0 } }}
             value={item.role}
             label={`Роль: ${item.name}`}
             open={roleEditKey === key}
@@ -546,15 +597,23 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
       key={keyOf(item)}
       direction="row"
       spacing={1}
+      useFlexGap
       alignItems="center"
-      sx={{ px: 0.5, py: 0.5, borderRadius: 1, '&:hover': { bgcolor: alpha(theme.palette.text.primary, 0.04) } }}
+      sx={{
+        px: 0.5,
+        py: 0.5,
+        borderRadius: 1,
+        flexWrap: { xs: 'wrap', sm: 'nowrap' },
+        '&:hover': { bgcolor: alpha(theme.palette.text.primary, 0.04) },
+      }}
     >
-      <Box sx={{ width: 25 }} />
+      <Box sx={{ width: 25, display: { xs: 'none', sm: 'block' } }} />
       <PersonOutlineRoundedIcon fontSize="small" color="action" />
-      <Box sx={{ minWidth: 0, flex: 1 }}>
+      <Box sx={{ minWidth: 0, flex: { xs: '1 1 50%', sm: 1 } }}>
         <Typography variant="body2" noWrap title={item.name}>{item.name}</Typography>
       </Box>
       <RoleSelect
+        sx={{ order: { xs: 2, sm: 0 } }}
         value={item.role}
         label={`Роль: ${item.name}`}
         onChange={(role) => setMemberRole(item, role)}
@@ -605,6 +664,34 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
           >
             Новый лимит меньше уже занятого объёма ({formatSize(usedBytes)}) — сервер может отклонить сохранение.
           </Typography>
+        ) : null}
+        {quotaFieldVisible ? (
+          <Box sx={{ mt: 1.5 }}>
+            <FormControlLabel
+              control={(
+                <Checkbox
+                  checked={extendedHistory}
+                  disabled={saving}
+                  onChange={(event) => setExtendedHistory(event.target.checked)}
+                  inputProps={{ 'data-testid': 'my-files-library-extended-history' }}
+                />
+              )}
+              label="Расширенная история версий"
+            />
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', pl: '42px' }}>
+              Сохранять по версии за каждый час последних суток и за каждый день последних 30 дней. Эти версии занимают место в общей папке.
+            </Typography>
+            {baseline.extendedHistory && !extendedHistory ? (
+              <Typography
+                variant="caption"
+                color="warning.main"
+                sx={{ display: 'block', pl: '42px', mt: 0.5 }}
+                data-testid="my-files-library-extended-history-warning"
+              >
+                При отключении старые незакреплённые версии могут быть удалены при следующем сохранении.
+              </Typography>
+            ) : null}
+          </Box>
         ) : null}
         {showUsage ? (
           <Box sx={{ mt: 1.5 }}>
@@ -711,7 +798,7 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
           </Box>
         </Stack>
         {departments.length > 0 ? (
-          <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 1.5 }}>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ xs: 'stretch', sm: 'center' }} sx={{ mt: 1.5 }}>
             <Autocomplete
               fullWidth
               size="small"
@@ -735,7 +822,7 @@ export default function MyFilesLibraryDialog({ open, library, membersOnly = fals
           </Stack>
         ) : null}
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
-          Подразделение подключается целиком: кто в него придёт или уйдёт, тот сразу получит или потеряет доступ.
+          Права отдела действуют для всех его сотрудников, в том числе новых. Если у человека несколько ролей, действует самая широкая. При выходе из отдела личные приглашения сохраняются.
         </Typography>
       </Box>
       <Box data-testid="my-files-library-members">

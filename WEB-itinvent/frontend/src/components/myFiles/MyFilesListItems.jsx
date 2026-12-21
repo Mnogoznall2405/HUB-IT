@@ -46,16 +46,22 @@ import {
   VIRTUALIZED_CARD_SX,
   VIRTUALIZED_ROW_SX,
 } from './myFilesVisual';
+import { documentCaption, documentRole } from './myFilesAccess';
 
 export const ROLE_CHIP_LABELS = { edit: 'правка', comment: 'комментарии', view: 'просмотр' };
 
-export const sharedOpenLabel = (item) => (
-  item?.my_role === 'view' ? 'Открыть' : item?.my_role === 'comment' ? 'Комментировать' : 'Редактировать'
-);
+export const sharedOpenLabel = (item) => {
+  const role = documentRole(item);
+  return role === 'view' ? 'Открыть' : role === 'comment' ? 'Комментировать' : 'Редактировать';
+};
+
+// Effective co-editing role chip: the backend-resolved document role wins,
+// owner counts as edit, anything unknown keeps the previous edit fallback.
+const coEditRoleLabel = (item) => ROLE_CHIP_LABELS[documentRole(item)] || ROLE_CHIP_LABELS.edit;
 
 const coEditTitle = (item) => (
   item?.shared_with_me
-    ? `Совместный доступ: владелец ${item.owner_username || '—'}, у вас ${ROLE_CHIP_LABELS[item.my_role] || ROLE_CHIP_LABELS.edit}. Открывается в онлайн-редакторе; чтобы работать у себя, скачайте копию`
+    ? `Совместный доступ: владелец ${item.owner_username || '—'}, у вас ${coEditRoleLabel(item)}. Открывается в онлайн-редакторе; чтобы работать у себя, скачайте копию`
     : `Совместный доступ: ${Number(item?.collaborators_count || 0)} чел. Открывается в онлайн-редакторе; чтобы работать у себя, скачайте копию`
 );
 
@@ -70,7 +76,7 @@ function CoEditChip({ item, overlay = false }) {
         color="primary"
         variant={overlay ? 'filled' : 'outlined'}
         icon={<GroupOutlinedIcon sx={{ fontSize: 13 }} />}
-        label={item.shared_with_me ? (ROLE_CHIP_LABELS[item.my_role] || ROLE_CHIP_LABELS.edit) : 'совместно'}
+        label={item.shared_with_me ? coEditRoleLabel(item) : 'совместно'}
         data-testid={`my-files-coedit-${item.id}`}
         sx={{
           height: 18,
@@ -176,7 +182,7 @@ function RowStatusIcons({ entry, kind }) {
         key="coedit"
         testId={`my-files-coedit-${entry.id}`}
         title={coEditTitle(entry)}
-        hiddenText={entry.shared_with_me ? (ROLE_CHIP_LABELS[entry.my_role] || ROLE_CHIP_LABELS.edit) : 'совместно'}
+        hiddenText={entry.shared_with_me ? coEditRoleLabel(entry) : 'совместно'}
       >
         <PeopleAltOutlinedIcon sx={{ fontSize: 16 }} />
       </StatusMark>,
@@ -293,14 +299,15 @@ export const rowGridColumns = (isTrashView, showExpiresColumn = true) => {
   return columns;
 };
 
-export const ownerLabel = (entry, currentUsername) => {
-  if (entry?.library_name) return entry.library_name;
+export const ownerLabel = (entry, currentUsername, currentLibraryName = '') => {
+  if (entry?.library_name || currentLibraryName) return entry?.library_name || currentLibraryName;
+  if (entry?.shared_with_me && !entry.owner_username) return '—';
   const owner = String(entry?.owner_username || '').trim();
   return owner && owner !== String(currentUsername || '') ? owner : 'Я';
 };
 
-function OwnerCell({ entry, currentUsername }) {
-  const label = ownerLabel(entry, currentUsername);
+function OwnerCell({ entry, currentUsername, currentLibraryName = '' }) {
+  const label = ownerLabel(entry, currentUsername, currentLibraryName);
   return (
     <Typography
       variant="body2"
@@ -319,6 +326,7 @@ export const FolderRow = memo(function FolderRow({
   isTrashView,
   showExpiresColumn = true,
   currentUsername,
+  currentLibraryName = '',
   canWrite,
   canShare,
   isSelected,
@@ -425,7 +433,7 @@ export const FolderRow = memo(function FolderRow({
           <RowStatusIcons entry={folder} kind="folder" />
         </Stack>
       </Stack>
-      {isTrashView ? null : <OwnerCell entry={folder} currentUsername={currentUsername} />}
+      {isTrashView ? null : <OwnerCell entry={folder} currentUsername={currentUsername} currentLibraryName={currentLibraryName} />}
       <Typography variant="body2" color="text.secondary" sx={secondaryColumnSx(isTrashView ? ROW_COL_TRASH_DATE_MIN : ROW_COL_UPDATED_MIN)}>
         {formatDateTime(folder.updated_at)}
       </Typography>
@@ -557,6 +565,7 @@ export const FileRow = memo(function FileRow({
   isTrashView,
   showExpiresColumn = true,
   currentUsername,
+  currentLibraryName = '',
   canWrite,
   canShare,
   isSelected,
@@ -661,22 +670,37 @@ export const FileRow = memo(function FileRow({
         >
           <Icon sx={{ fontSize: 20 }} />
         </Box>
-        <Box sx={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 0.5 }}>
-          <Typography
-            variant="body2"
-            title={fileName}
-            sx={{ fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-          >
-            {fileName}
-          </Typography>
-          {item.is_favorite ? <StarRoundedIcon sx={{ fontSize: 15, color: 'warning.main', flex: '0 0 auto' }} /> : null}
-          {String(item.status || '').toLowerCase() !== 'ready' ? (
-            <Chip size="small" label={chip.label} color={chip.color} sx={{ height: 18, fontSize: '0.68rem', flex: '0 0 auto' }} />
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Box sx={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+            <Typography
+              variant="body2"
+              title={fileName}
+              sx={{ fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+            >
+              {fileName}
+            </Typography>
+            {item.is_favorite ? <StarRoundedIcon sx={{ fontSize: 15, color: 'warning.main', flex: '0 0 auto' }} /> : null}
+            {String(item.status || '').toLowerCase() !== 'ready' ? (
+              <Chip size="small" label={chip.label} color={chip.color} sx={{ height: 18, fontSize: '0.68rem', flex: '0 0 auto' }} />
+            ) : null}
+            <RowStatusIcons entry={item} kind="file" />
+          </Box>
+          {!isTrashView && opensInEditor && documentCaption(item) ? (
+            <Typography
+              component="div"
+              variant="caption"
+              color="text.secondary"
+              noWrap
+              title={documentCaption(item)}
+              data-testid={`my-files-access-caption-${item.id}`}
+              sx={{ lineHeight: 1.3 }}
+            >
+              {documentCaption(item)}
+            </Typography>
           ) : null}
-          <RowStatusIcons entry={item} kind="file" />
         </Box>
       </Stack>
-      {isTrashView ? null : <OwnerCell entry={item} currentUsername={currentUsername} />}
+      {isTrashView ? null : <OwnerCell entry={item} currentUsername={currentUsername} currentLibraryName={currentLibraryName} />}
       <Typography variant="body2" color="text.secondary" sx={secondaryColumnSx(isTrashView ? ROW_COL_TRASH_DATE_MIN : ROW_COL_UPDATED_MIN)}>
         {formatDateTime(item.updated_at || item.created_at)}
       </Typography>
@@ -1189,15 +1213,28 @@ export const FileCard = memo(function FileCard({
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
             {formatFileSize(item.original_size_bytes)}
           </Typography>
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            title={getRetentionTitle(item)}
-            data-testid={`my-files-retention-${item.id}`}
-            sx={{ display: 'block' }}
-          >
-            {getRetentionLabel(item)}
-          </Typography>
+          {!isTrashView && opensInEditor && documentCaption(item) ? (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              noWrap
+              title={documentCaption(item)}
+              data-testid={`my-files-access-caption-${item.id}`}
+              sx={{ display: 'block' }}
+            >
+              {documentCaption(item)}
+            </Typography>
+          ) : (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              title={getRetentionTitle(item)}
+              data-testid={`my-files-retention-${item.id}`}
+              sx={{ display: 'block' }}
+            >
+              {getRetentionLabel(item)}
+            </Typography>
+          )}
         </Box>
         {String(item.status || '').toLowerCase() !== 'ready' ? (
           <Chip size="small" label={chip.label} color={chip.color} variant={chip.variant} />

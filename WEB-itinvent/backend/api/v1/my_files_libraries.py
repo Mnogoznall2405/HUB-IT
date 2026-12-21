@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from backend.api.deps import ensure_user_permission, require_permission
 from backend.api.v1.my_files import _enforce_trusted_browser_origin, _request_meta, _service_error_to_http
@@ -22,6 +22,7 @@ class LibraryResponse(BaseModel):
     id: str
     name: str
     quota_bytes: int = 0
+    extended_history: bool = False
     used_bytes: int = 0
     files_count: int = 0
     members_count: int = 0
@@ -38,17 +39,19 @@ class LibraryListResponse(BaseModel):
 class LibraryCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     quota_bytes: int = Field(default=0, ge=0)
+    extended_history: StrictBool = False
 
 
 class LibraryUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     quota_bytes: int | None = Field(default=None, ge=0)
+    extended_history: StrictBool | None = None
 
 
 class LibraryMember(BaseModel):
     principal_type: Literal["user", "department"]
     principal_id: str = Field(min_length=1, max_length=64)
-    role: Literal["manage", "edit", "comment", "view"] = "edit"
+    role: Literal["manage", "edit", "content", "comment", "view"] = "edit"
 
 
 class LibraryMemberResponse(LibraryMember):
@@ -113,6 +116,7 @@ async def create_library(
             actor=current_user,
             name=payload.name,
             quota_bytes=payload.quota_bytes,
+            extended_history=payload.extended_history,
             meta=_request_meta(request),
         )
     except Exception as exc:
@@ -134,6 +138,7 @@ async def update_library(
             actor=current_user,
             name=payload.name,
             quota_bytes=payload.quota_bytes,
+            extended_history=payload.extended_history,
             meta=_request_meta(request),
         )
     except Exception as exc:

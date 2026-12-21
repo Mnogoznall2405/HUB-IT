@@ -390,6 +390,56 @@ describe('MyFilesLibraryDialog', () => {
     expect(onClose).toHaveBeenCalledWith(true);
   });
 
+  it('sends only extendedHistory when just the history toggle changed', async () => {
+    mockListMembers.mockResolvedValue({ items: [] });
+    mockUpdate.mockResolvedValue({ id: 'lib-h1', name: 'Архив', quota_bytes: 0, extended_history: true });
+    const onClose = vi.fn();
+
+    render(<MyFilesLibraryDialog open library={{ id: 'lib-h1', name: 'Архив', quota_bytes: 0, extended_history: false }} onClose={onClose} />);
+
+    await screen.findByRole('dialog');
+    // Нетронутый флаг — ни «грязи», ни лишнего PATCH.
+    expect(screen.queryByTestId('my-files-library-unsaved')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('my-files-library-extended-history'));
+    expect(screen.getByTestId('my-files-library-unsaved')).toHaveTextContent('1');
+    fireEvent.click(screen.getByTestId('my-files-library-save'));
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith('lib-h1', { extendedHistory: true }));
+    expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('name');
+    expect(mockUpdate.mock.calls[0][1]).not.toHaveProperty('quotaBytes');
+    expect(onClose).toHaveBeenCalledWith(true);
+  });
+
+  it('keeps the dialog open when the server does not confirm extended_history', async () => {
+    mockListMembers.mockResolvedValue({ items: [] });
+    // Mixed-version server: the PATCH succeeds but the unknown flag comes back absent.
+    mockUpdate.mockResolvedValue({ id: 'lib-h3', name: 'Архив', quota_bytes: 0 });
+    const onClose = vi.fn();
+
+    render(<MyFilesLibraryDialog open library={{ id: 'lib-h3', name: 'Архив', quota_bytes: 0, extended_history: false }} onClose={onClose} />);
+
+    await screen.findByRole('dialog');
+    fireEvent.click(screen.getByTestId('my-files-library-extended-history'));
+    fireEvent.click(screen.getByTestId('my-files-library-save'));
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith('lib-h3', { extendedHistory: true }));
+    await screen.findByText(/не подтвердил изменение настройки истории версий/);
+    // Nothing confirmed — no close, and the toggle stays dirty so a retry re-sends it.
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('my-files-library-unsaved')).toHaveTextContent('1');
+  });
+
+  it('hides the extended-history toggle in members-only mode', async () => {
+    mockListMembers.mockResolvedValue({ items: [] });
+
+    render(<MyFilesLibraryDialog open membersOnly library={{ id: 'lib-h2', name: 'Архив', quota_bytes: 0, extended_history: true }} onClose={vi.fn()} />);
+
+    await screen.findByRole('dialog');
+    expect(screen.queryByTestId('my-files-library-extended-history')).not.toBeInTheDocument();
+    expect(screen.queryByText('Расширенная история версий')).not.toBeInTheDocument();
+  });
+
   it('reports a deleted library to the page and shows the server refusal when it is not empty', async () => {
     mockListMembers.mockResolvedValue({ items: [] });
     mockRemove.mockRejectedValueOnce({ response: { data: { detail: 'Library is not empty' } } });

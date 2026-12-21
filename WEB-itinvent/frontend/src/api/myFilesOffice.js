@@ -104,6 +104,9 @@ export const myFilesOfficeAPI = {
   restoreVersion: async (fileId, versionId) => {
     await apiClient.post(fileUrl(fileId, `/versions/${encodeURIComponent(versionId)}/restore`));
   },
+  setVersionPin: async (fileId, versionId, pinned) => {
+    await apiClient.put(fileUrl(fileId, `/versions/${encodeURIComponent(versionId)}/pin`), { pinned: Boolean(pinned) });
+  },
 };
 
 export default myFilesOfficeAPI;

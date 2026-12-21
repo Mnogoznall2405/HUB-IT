@@ -36,7 +36,9 @@ from backend.models.my_files import (
     MyFileFolderResponse,
     MyFileFolderUpdateRequest,
     MyFileLibraryMoveRequest,
+    MyFilesIntegrityResponse,
     MyFileListResponse,
+    MyFilePublicLinkResponse,
     MyFileQuotaResponse,
     MyFileResponse,
     MyFileRetentionUpdateRequest,
@@ -513,6 +515,18 @@ async def list_my_files_selection_shares(
         raise _service_error_to_secure_http(exc) from exc
 
 
+@router.get("/public-links", response_model=list[MyFilePublicLinkResponse])
+async def list_my_files_public_links(
+    response: Response,
+    current_user: User = Depends(require_permission(PERM_MY_FILES_SHARE)),
+) -> list[dict]:
+    _set_public_response_headers(response)
+    try:
+        return await run_in_threadpool(my_files_service.list_public_links, actor=current_user)
+    except Exception as exc:
+        raise _service_error_to_secure_http(exc) from exc
+
+
 @router.delete("/selection-shares/{token}", status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_my_files_selection_share(
     token: str,
@@ -765,6 +779,19 @@ async def list_my_files_admin_user_stats(
         )
     except Exception as exc:
         raise _service_error_to_http(exc) from exc
+
+
+@router.get("/admin/integrity", response_model=MyFilesIntegrityResponse)
+async def get_my_files_admin_integrity(
+    response: Response,
+    current_user: User = Depends(get_current_admin_user),
+) -> dict:
+    try:
+        report = await run_in_threadpool(my_files_admin_service.integrity_report, actor=current_user)
+    except Exception as exc:
+        raise _service_error_to_http(exc) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return report
 
 
 @router.get("/admin/files", response_model=MyFilesAdminFileListResponse)

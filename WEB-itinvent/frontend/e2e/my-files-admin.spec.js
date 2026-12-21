@@ -23,6 +23,7 @@ async function setup(page, state = {}, query = '') {
     const path = url.pathname.replace(/^\/api(?:\/v1)?/, '');
     state.calls.push({ path, method: request.method(), query: Object.fromEntries(url.searchParams), body: request.postData() ? request.postDataJSON() : null });
     if (path === '/my-files/admin/user-stats') return route.fulfill({ json: { items: [{ user_id: 42, username: 'anna', full_name: 'Анна', files_count: 2 }], total: 1, totals: { files_count: 2 } } });
+    if (path === '/my-files/admin/integrity') return route.fulfill({ json: state.integrity || { state: 'not_run' } });
     if (path === '/my-files/office/status') return route.fulfill({ json: { enabled: true } });
     if (path === '/my-files/office/groups') return route.fulfill({ json: { items: [] } });
     if (path === '/my-files/admin/files') {
@@ -208,4 +209,69 @@ test('renaming a search result removes it when the new name no longer matches', 
   await page.getByLabel('Имя файла', { exact: true }).fill('Итог'); await page.getByRole('button', { name: 'Подтвердить' }).click();
   await expect(page.getByText('Файлы по выбранным условиям не найдены.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Итог.docx', exact: true })).toHaveCount(0);
+});
+test('integrity tab: keyboard navigation, report states and narrow layout', async ({ page }) => {
+  const state = await setup(page);
+
+  // Keyboard-only path to «Целостность»: focus the first tab, arrow across.
+  await page.getByRole('tab', { name: 'Статистика', exact: true }).focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('tab', { name: 'Целостность', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('my-files-integrity-panel')).toBeVisible();
+  // Initial state: no background report yet — honest «not run», no invented counters.
+  await expect(page.getByTestId('my-files-integrity-state-not_run')).toContainText('Фоновая проверка ещё не запускалась');
+
+  // A complete report with findings: distinct object counters and ack groups.
+  state.integrity = {
+    state: 'complete',
+    checked_at: new Date().toISOString(),
+    ready: 5, trash: 1, versions: 3, archives: 2, objects: 9,
+    verified: 6, size_only: 2, deferred: 1, hash_budget_used: 1024,
+    issues: { missing: 1, unavailable: 1, hash_mismatch: 1, references: 2 },
+    acknowledgements: { verified: 4, outside_history: 1, unchecked: 2 },
+    examples: [{ code: 'missing', file_id: 'abcdef1234567890abcdef1234567890' }],
+  };
+  await page.getByTestId('my-files-integrity-refresh').click();
+  await expect(page.getByText('Зарегистрировано объектов')).toBeVisible();
+  await expect(page.getByText('Только размер (крупные объекты)')).toBeVisible();
+  await expect(page.getByText('Файл объекта отсутствует на диске', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Хранилище недоступно/)).toBeVisible();
+  await expect(page.getByText('Контрольная сумма не совпадает с сохранённой')).toBeVisible();
+  await expect(page.getByText(/Счётчик ссылок/)).toBeVisible();
+  await expect(page.getByText('Подтверждения ONLYOFFICE')).toBeVisible();
+  await expect(page.getByText('Вне сохранённой истории')).toBeVisible();
+  await expect(page.getByText(/не доказательство потери данных/)).toBeVisible();
+  await expect(page.getByText(/abcdef1234567890/)).toBeVisible();
+
+  // A read failure replaces the data rather than leaving stale counters.
+  state.integrity = { state: 'failed', checked_at: new Date().toISOString() };
+  await page.getByTestId('my-files-integrity-refresh').click();
+  await expect(page.getByTestId('my-files-integrity-state-failed')).toBeVisible();
+  await expect(page.getByText('Зарегистрировано объектов')).toHaveCount(0);
+
+  // 320px wide: no horizontal page overflow.
+  await page.setViewportSize({ width: 320, height: 700 });
+  state.integrity = {
+    state: 'complete', checked_at: new Date().toISOString(),
+    ready: 5, trash: 1, versions: 3, archives: 2, objects: 9,
+    verified: 6, size_only: 2, deferred: 1, hash_budget_used: 1024,
+    issues: {}, acknowledgements: {}, examples: [],
+  };
+  await page.getByTestId('my-files-integrity-refresh').click();
+  await expect(page.getByText('Зарегистрировано объектов')).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+
+  // Losing the admin role mid-session removes the tab and the panel at once.
+  await page.getByRole('button', { name: 'Снять роль администратора', exact: true }).click();
+  await expect(page.getByTestId('my-files-integrity-panel')).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Целостность' })).toHaveCount(0);
+});
+
+test('a viewer never sees the integrity tab or panel', async ({ page }) => {
+  await setup(page, {}, '?viewer=1');
+  await expect(page.getByRole('tab', { name: 'Целостность' })).toHaveCount(0);
+  await expect(page.getByTestId('my-files-integrity-panel')).toHaveCount(0);
 });

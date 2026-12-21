@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator, StrictBool, StrictInt
 
@@ -31,7 +31,10 @@ class MyFileResponse(BaseModel):
     collaborators_count: int = 0
     shared_with_me: bool = False
     can_manage_access: bool = False
+    # my_role retains its existing meaning (the folder role in library lists).
     my_role: str = ""
+    document_role: Literal['owner', 'edit', 'comment', 'view'] | None = None
+    document_role_source: Literal['admin', 'library', 'direct', 'author'] | None = None
     owner_username: str = ""
     folder_name: str = ""
     # Set only on rows that come from a shared library but are listed outside it (recent files, search).
@@ -204,6 +207,22 @@ class MyFileSelectionShareResponse(MyFileShareResponse):
     file_count: int
 
 
+class MyFileLinkSource(BaseModel):
+    id: str
+    name: str
+    library_id: str | None = None
+    library_name: str = ""
+    folder_id: str | None = None
+    folder_path: list[str] = Field(default_factory=list)
+
+
+class MyFilePublicLinkResponse(MyFileShareResponse):
+    kind: Literal["file", "folder", "selection"]
+    created_at: datetime | None = None
+    sources: list[MyFileLinkSource]
+    file_count: int = 0
+
+
 class PublicMyFolderFileResponse(BaseModel):
     id: str
     file_name: str
@@ -312,3 +331,25 @@ class MyFilesAdminFileListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class MyFilesIntegrityExample(BaseModel):
+    code: str
+    file_id: str | None = None
+
+
+class MyFilesIntegrityResponse(BaseModel):
+    state: Literal["not_run", "limit", "failed", "changed", "complete"]
+    checked_at: datetime | None = None
+    ready: int = 0
+    trash: int = 0
+    versions: int = 0
+    archives: int = 0
+    objects: int = 0
+    verified: int = 0
+    size_only: int = 0
+    deferred: int = 0
+    hash_budget_used: int = 0
+    issues: dict[str, int] = Field(default_factory=dict)
+    acknowledgements: dict[str, int] = Field(default_factory=dict)
+    examples: list[MyFilesIntegrityExample] = Field(default_factory=list)

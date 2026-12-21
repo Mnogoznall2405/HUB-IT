@@ -11,4 +11,5 @@ export const myFilesAdminAPI = {
     const response = await apiClient.get(`/my-files/admin/files/${encodeURIComponent(fileId)}`, { signal });
     return response.data;
   },
+  integrity: async ({ signal } = {}) => (await apiClient.get('/my-files/admin/integrity', { signal })).data,
 };

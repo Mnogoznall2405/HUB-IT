@@ -374,6 +374,11 @@ export const myFilesAPI = {
     });
     return response.data;
   },
+  listPublicLinks: async ({ signal } = {}) => {
+    const { data } = await apiClient.get('/my-files/public-links', { signal });
+    if (!Array.isArray(data)) throw new Error('Invalid public link response');
+    return data;
+  },
   listSelectionShares: async ({ signal } = {}) => {
     const response = await apiClient.get('/my-files/selection-shares', { signal });
     return response.data;

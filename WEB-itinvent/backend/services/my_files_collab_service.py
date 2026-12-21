@@ -29,12 +29,14 @@ from backend.appdb.models import (
     AppUser,
 )
 from backend.services import onlyoffice_service as oo
+from backend.services import my_files_retention as retention
 from backend.services.ooxml_validation import validate_or_raise
 from backend.services.my_files_history_service import attach_history_locked, prepare_history
 from backend.services.my_files_service import (
     STATUS_READY,
     STORAGE_OPTIMIZED_MEDIA,
     STORAGE_STORED,
+    STORAGE_ZSTD,
     DownloadPayload,
     MyFilesNotFoundError,
     MyFilesRequestMeta,
@@ -434,7 +436,16 @@ class MyFilesCollabService:
             .where(AppMyFileVersion.file_id == file_id)
             .order_by(AppMyFileVersion.version_no.asc())
         ).all()
-        for version in versions[: max(0, len(versions) - keep)]:
+        if len(versions) <= keep:
+            return
+        row = session.get(AppMyFile, file_id)
+        library = self.files._library_by_owner_locked(session, row.owner_user_id) if row is not None else None
+        pinned = retention.pins(session, file_id)
+        expanded = retention.extended(session, library.id) if library is not None else False
+        selected = retention.retained_ids(versions, keep=keep, pinned=pinned, expanded=expanded, now=_utc_now())
+        for version in versions:
+            if version.id in selected:
+                continue
             self.files._release_blob_locked(session, version.blob_id, pending_deletes)
             if version.office_changes_blob_id:
                 self.files._release_blob_locked(session, version.office_changes_blob_id, pending_deletes)
@@ -484,11 +495,19 @@ class MyFilesCollabService:
         logger.warning("office.save_stale file_id=%s", file_id)
         return "stale"
 
+    @staticmethod
+    def _lock_save_row(session, file_id: str):
+        # SQLite ignores FOR UPDATE and otherwise begins the transaction only on first DML.
+        if session.get_bind().dialect.name == "sqlite":
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        return session.get(AppMyFile, file_id, with_for_update=True)
+
     def save_version(
         self, *, file_id: str, document_key: str, spool_path: Path, editor_user_ids: list[int],
         meta: MyFilesRequestMeta | None = None, history=None, changes_path: Path | None = None,
-        final: bool = True,
+        final: bool = True, content_sha256: str = "",
     ) -> str:
+        content_sha256 = content_sha256 or _sha256_file(spool_path)[0]
         prepared = None
         owner_id = 0
         try:
@@ -508,14 +527,25 @@ class MyFilesCollabService:
                     except Exception as exc:
                         # The edited document remains more important than optional editing data.
                         logger.warning("office.history_archive_unavailable file_id=%s reason=%s", file_id, type(exc).__name__)
-            result = self._save_version(file_id=file_id, document_key=document_key, spool_path=spool_path,
-                editor_user_ids=editor_user_ids, meta=meta, prepared_history=prepared, final=final)
+            result, competing_copy = self._save_version(file_id=file_id, document_key=document_key,
+                spool_path=spool_path, editor_user_ids=editor_user_ids, meta=meta,
+                prepared_history=prepared, final=final, content_sha256=content_sha256)
+            if result in ("saved", "unchanged") and competing_copy is not None:
+                # A racing publication won the same content: this save now acknowledges those
+                # bytes, so they are re-hashed once outside the transaction before any ack.
+                winner_path, winner_digest, winner_size = competing_copy
+                if _sha256_file(self.files._resolve_stored_path(winner_path)) != (winner_digest, winner_size):
+                    raise MyFilesValidationError("Stored content failed integrity check")
             if result == "unchanged":
                 pending = []
                 with app_session(self.files._database_url_or_raise()) as session:
-                    row = session.scalars(select(AppMyFile).where(AppMyFile.id == file_id).with_for_update()).first()
+                    self._lock_save_row(session, file_id)
                     row = self._save_row_locked(session, file_id)
-                    if self._session_mode(session, row, document_key) == "same" and self._resolve_editor(session, row, editor_user_ids)[2]:
+                    # A concurrent newer save may already have moved the row past this artifact:
+                    # session bookkeeping and history belong only to the bytes they were made of.
+                    if (self._session_mode(session, row, document_key) == "same"
+                            and _normalize_text(row.original_sha256).lower() == content_sha256.lower()
+                            and self._resolve_editor(session, row, editor_user_ids)[2]):
                         if final and _normalize_text(row.office_session_key) == document_key:
                             row.office_session_key = ""
                         session_versions = session.scalars(select(AppMyFileVersion).where(
@@ -538,11 +568,12 @@ class MyFilesCollabService:
         document_key: str,
         spool_path: Path,
         editor_user_ids: list[int],
+        content_sha256: str,
         meta: MyFilesRequestMeta | None = None,
         prepared_history=None,
         final: bool = True,
-    ) -> str:
-        """Store edited content as the new current version: ``saved``, ``unchanged``, ``stale``, ``lost`` or ``forbidden``.
+    ) -> tuple[str, tuple[str, str, int] | None]:
+        """Return the save status and, if another write won, its path, digest and size for verification.
 
         ``final`` marks the session-closing save. Every save retires the previous content into a
         restorable version, unless the same editor keeps saving inside ``VERSION_MERGE_WINDOW_SEC``:
@@ -561,14 +592,15 @@ class MyFilesCollabService:
                 self._save_row_locked(session, normalized_id)
             except MyFilesNotFoundError:
                 return self._save_lost(session, row=row, editor_user_ids=editor_user_ids,
-                    meta=meta, file_id=normalized_id)
+                    meta=meta, file_id=normalized_id), None
             if self._session_mode(session, row, document_key) == "stale":
                 return self._save_stale(session, row=row, editor_user_ids=editor_user_ids,
-                    meta=meta, file_id=normalized_id)
+                    meta=meta, file_id=normalized_id), None
             owner_user_id = int(row.owner_user_id)
             file_name = _normalize_text(row.original_file_name)
             mime_type = _normalize_text(row.mime_type) or "application/octet-stream"
             current_sha = _normalize_text(row.original_sha256).lower()
+            current_blob_id = _normalize_text(row.blob_id)
             current_size_bytes = int(row.original_size_bytes or 0)
             editor_id, editor_name, authorised = self._resolve_editor(session, row, editor_user_ids)
         if not authorised:
@@ -585,15 +617,16 @@ class MyFilesCollabService:
                         meta=meta,
                         details="Правки не сохранены: у автора больше нет доступа к файлу.",
                     )
-            return "forbidden"
+            return "forbidden", None
 
-        new_sha, new_size = _sha256_file(spool_path)
-        if new_sha == current_sha:
-            return "unchanged"
+        new_sha, new_size = content_sha256.lower(), spool_path.stat().st_size
         # A starving converter emits structurally corrupt documents (truncated ZIP, missing
         # relationships, zero sheets). They must never replace the current content: rejecting
         # here propagates to the callback as {"error": 1} and Document Server keeps its copy.
-        validate_or_raise(spool_path, file_name=file_name, file_id=normalized_id)
+        # An identical redelivery is trusted without revalidation unless a missing physical
+        # copy forces the spool to become the repair payload (checked below).
+        if new_sha != current_sha:
+            validate_or_raise(spool_path, file_name=file_name, file_id=normalized_id)
         if current_size_bytes > 102400 and new_size * 10 < current_size_bytes:
             logger.warning(
                 "office.save_shrunk_drastically file_id=%s old_size=%s new_size=%s",
@@ -605,45 +638,117 @@ class MyFilesCollabService:
         relative_path = ""
         payload = None
         with app_session(database_url) as session:
-            existing = files._find_owner_blob(session, owner_user_id=owner_user_id, original_sha256=new_sha)
-            usable = False
-            if existing is not None:
-                try:
-                    resolved = files._resolve_stored_path(existing.storage_path)
-                    usable = resolved.exists()
-                except Exception:
-                    usable = False
+            # A move to a library changes the file owner, not the blob or its other references.
+            # A duplicate must verify the exact copy already linked to the file.
+            if new_sha == current_sha:
+                existing = session.get(AppMyFileBlob, current_blob_id) if current_blob_id else None
+                if existing is None or _normalize_text(existing.original_sha256).lower() != new_sha:
+                    raise MyFilesValidationError("Stored content is unavailable")
+            else:
+                existing = files._find_owner_blob(session, owner_user_id=owner_user_id, original_sha256=new_sha)
+            publication_owner = int(existing.owner_user_id) if existing is not None else owner_user_id
+            stored_path = _normalize_text(existing.storage_path) if existing is not None else ""
+            stored_digest = _normalize_text(existing.stored_sha256) if existing is not None else ""
+            stored_size = int(existing.stored_size_bytes or 0) if existing is not None else 0
+            stored_mode = _normalize_text(existing.storage_mode) if existing is not None else ""
+        usable = False
+        resolved = None
+        if stored_path:
+            try:
+                resolved = files._resolve_stored_path(stored_path)
+            except MyFilesNotFoundError as exc:
+                raise MyFilesValidationError("Stored content is unavailable") from exc
+            if resolved.is_file():
+                # A committed copy is trusted only byte-for-byte: a present but mismatched
+                # digest is evidence of corruption and fails closed instead of overwriting.
+                if _sha256_file(resolved) != (stored_digest, stored_size):
+                    raise MyFilesValidationError("Stored content failed integrity check")
+                if stored_mode == STORAGE_OPTIMIZED_MEDIA:
+                    raise MyFilesValidationError("Stored content is unavailable")
+                if stored_mode == STORAGE_STORED and (stored_digest != new_sha or stored_size != new_size):
+                    raise MyFilesValidationError("Stored content failed integrity check")
+                usable = True
         if not usable:
+            if new_sha == current_sha:
+                # The redelivered bytes become the repaired physical copy: validate them too.
+                validate_or_raise(spool_path, file_name=file_name, file_id=normalized_id)
             payload = files._build_stored_payload(spool_path, file_name, mime_type, new_sha, new_size)
             final_path, relative_path = files._finalize_blob_path(
-                payload, owner_user_id=owner_user_id, original_sha256=new_sha
+                payload, owner_user_id=publication_owner, original_sha256=new_sha
             )
 
         pending_deletes: list[Path] = []
         persisted_new_blob = False
+        competing_copy: tuple[str, str, int] | None = None
         try:
+            # publish_local_to_blob verifies the copy it writes; this single extra read covers
+            # a destination that is corrupted or removed right after publication, before commit.
+            if final_path is not None and _sha256_file(final_path) != (
+                payload.stored_sha256, int(payload.stored_size_bytes or 0)
+            ):
+                raise MyFilesValidationError("Stored content failed integrity check")
             with app_session(database_url) as session:
-                row = session.scalars(
-                    select(AppMyFile).where(AppMyFile.id == normalized_id).with_for_update()
-                ).first()
+                row = self._lock_save_row(session, normalized_id)
                 if row is None:
                     raise MyFilesNotFoundError("File not found")
                 try:
                     self._save_row_locked(session, normalized_id)
                 except MyFilesNotFoundError:
                     return self._save_lost(session, row=row, editor_user_ids=editor_user_ids,
-                        meta=meta, file_id=normalized_id)
+                        meta=meta, file_id=normalized_id), None
+                if int(row.owner_user_id) != owner_user_id:
+                    raise MyFilesValidationError("File owner changed during save")
                 editor_id, editor_name, authorised = self._resolve_editor(session, row, editor_user_ids)
                 if not authorised:
-                    return "forbidden"
+                    return "forbidden", None
                 mode = self._session_mode(session, row, document_key)
                 if mode == "stale":
                     return self._save_stale(session, row=row, editor_user_ids=editor_user_ids,
-                        meta=meta, file_id=normalized_id)
-                if _normalize_text(row.original_sha256).lower() == new_sha:
+                        meta=meta, file_id=normalized_id), None
+                unchanged = _normalize_text(row.original_sha256).lower() == new_sha
+                if unchanged:
+                    blob = session.get(AppMyFileBlob, row.blob_id, with_for_update=True) if row.blob_id else None
+                    if (blob is None or _normalize_text(blob.original_sha256).lower() != new_sha
+                            or int(blob.owner_user_id) != publication_owner):
+                        raise MyFilesValidationError("Stored content is unavailable")
+                else:
+                    if new_sha == current_sha:
+                        # An unchanged redelivery cannot roll a newer save back while verification runs.
+                        raise MyFilesValidationError("Document changed during redelivery")
+                    blob = files._find_owner_blob(
+                        session, owner_user_id=owner_user_id, original_sha256=new_sha, for_update=True
+                    )
+                if blob is not None:
+                    if final_path is not None and payload is not None:
+                        # Published because the committed copy was missing: repair it with the
+                        # identical candidate under the row lock, never touching a live copy.
+                        adopted = files._adopt_missing_blob_locked(blob, payload, relative_path)
+                        if adopted:
+                            session.flush()
+                            persisted_new_blob = True
+                        else:
+                            # A racing publication already holds the same content: only bytes
+                            # verified before acknowledgement may be reported as stored.
+                            if blob.storage_mode == STORAGE_STORED and (
+                                _normalize_text(blob.stored_sha256) != new_sha
+                                or int(blob.stored_size_bytes or 0) != new_size
+                            ):
+                                raise MyFilesValidationError("Stored content failed integrity check")
+                            competing_copy = (
+                                _normalize_text(blob.storage_path),
+                                _normalize_text(blob.stored_sha256),
+                                int(blob.stored_size_bytes or 0),
+                            )
+                    elif (_normalize_text(blob.storage_path) != stored_path
+                            or resolved is None or not resolved.is_file()):
+                        # The verified path drifted or disappeared under us: nothing was re-hashed
+                        # inside this transaction, so fail closed and let the redelivery re-verify.
+                        raise MyFilesValidationError("Stored content is unavailable")
+                # Another callback may have saved the same content before we acquired the lock.
+                if unchanged:
                     if final and _normalize_text(row.office_session_key) == document_key:
                         row.office_session_key = ""
-                    return "unchanged"
+                    return "unchanged", competing_copy
                 revision = self._revision(session, normalized_id)
                 session_versions = (
                     session.scalars(
@@ -679,13 +784,8 @@ class MyFilesCollabService:
                     > files._user_quota_limit_locked(session, owner_user_id)
                 ):
                     raise MyFilesValidationError("User storage quota exceeded")
-                blob = files._find_owner_blob(session, owner_user_id=owner_user_id, original_sha256=new_sha)
                 if blob is not None:
-                    blob.ref_count = int(blob.ref_count or 0) + 1
-                    blob.last_used_at = now
-                    blob.updated_at = now
-                    if final_path is not None and blob.storage_path == relative_path:
-                        persisted_new_blob = True  # the published file is the existing blob's file
+                    files._add_blob_reference_locked(session, blob)
                 else:
                     if payload is None or final_path is None:
                         raise MyFilesValidationError("Stored content is unavailable")
@@ -773,11 +873,21 @@ class MyFilesCollabService:
                     meta=meta,
                     details=detail,
                 )
+        except Exception:
+            if persisted_new_blob and final_path is not None:
+                # The commit may have succeeded even if the response was lost. Never
+                # remove an adopted path unless a fresh transaction proves it unused.
+                with app_session(database_url) as check:
+                    persisted_new_blob = check.scalar(select(AppMyFileBlob.id).where(
+                        AppMyFileBlob.owner_user_id == publication_owner,
+                        AppMyFileBlob.storage_path == relative_path,
+                    ).limit(1)) is not None
+            raise
         finally:
             if final_path is not None and not persisted_new_blob:
                 files._delete_physical_file(final_path)
         files._delete_physical_files(pending_deletes)
-        return "saved"
+        return "saved", competing_copy
 
     # -- version history --------------------------------------------------------------------
 
@@ -802,8 +912,17 @@ class MyFilesCollabService:
                 uploader = _normalize_text(getattr(uploader_user, "username", "")) or uploader
             created_at = _coerce_utc(row.created_at)
             author, authored_at = uploader, created_at
+            can_pin = self.files.may_act_locked(session, user_id, row.owner_user_id, "manage")
+            pinned_ids = retention.pins(session, row.id)
             items: list[dict[str, Any]] = []
+            previous_no = 0  # the upload itself is the synthetic version 0
             for version in versions:
+                # Attribution chains through the previous row; a numbering gap (pruned rows)
+                # means the author of this content is unprovable — never inherit across it.
+                if int(version.version_no) != previous_no + 1:
+                    item_author, item_authored_at = "Автор не указан", None
+                else:
+                    item_author, item_authored_at = author, authored_at
                 items.append(
                     {
                         "id": version.id,
@@ -811,19 +930,59 @@ class MyFilesCollabService:
                         "size_bytes": int(version.original_size_bytes or 0),
                         "replaced_by": _normalize_text(version.created_by_username),
                         "replaced_at": _coerce_utc(version.created_at),
-                        "author": author,
-                        "authored_at": authored_at,
+                        "author": item_author,
+                        "authored_at": item_authored_at,
+                        "pinned": version.id in pinned_ids,
                     }
                 )
                 author = _normalize_text(version.created_by_username) or author
                 authored_at = _coerce_utc(version.created_at)
+                previous_no = int(version.version_no)
             items.reverse()
             current = {
                 "author": author,
                 "authored_at": _coerce_utc(row.updated_at) or authored_at,
                 "size_bytes": int(row.original_size_bytes or 0),
             }
-            return {"items": items, "current": current}
+            return {"items": items, "current": current, "can_pin": can_pin}
+
+    def set_version_pin(
+        self,
+        *,
+        file_id: str,
+        version_id: str,
+        pinned: bool,
+        user_id: int,
+        actor: Any = None,
+        meta: MyFilesRequestMeta | None = None,
+    ) -> None:
+        """Pin or unpin a retired version against pruning. Manage-level access only; the pins
+        document is keyed by the immutable file id, so it survives renames and moves."""
+        file_id = _normalize_text(file_id)
+        with app_session(self.files._database_url_or_raise()) as session:
+            self._lock_save_row(session, file_id)
+            row, _role = self._access_locked(session, file_id, user_id)
+            if not self.files.may_act_locked(session, user_id, row.owner_user_id, "manage"):
+                raise MyFilesNotFoundError("Version not found")
+            version = session.get(AppMyFileVersion, _normalize_text(version_id))
+            if version is None or version.file_id != row.id:
+                raise MyFilesNotFoundError("Version not found")
+            ids = retention.pins(session, row.id)
+            if bool(pinned) == (version.id in ids):
+                return
+            if pinned:
+                ids.add(version.id)
+            else:
+                ids.discard(version.id)
+            retention.save_option(session, retention.pins_key(row.id), {"ids": sorted(ids)} if ids else None)
+            self.files._write_audit(
+                session,
+                action="office_pinned" if pinned else "office_unpinned",
+                row=row,
+                actor=actor,
+                meta=meta,
+                details=f"Версия №{int(version.version_no)}",
+            )
 
     def get_version_download(self, *, file_id: str, version_id: str, user_id: int) -> DownloadPayload:
         """Content of a retired version for the owner or a collaborator."""
@@ -864,26 +1023,125 @@ class MyFilesCollabService:
         actor: Any = None,
         meta: MyFilesRequestMeta | None = None,
     ) -> None:
+        def identity(blob, version):
+            return (
+                blob.id, blob.storage_path, blob.stored_sha256, blob.stored_size_bytes,
+                blob.storage_mode, blob.original_sha256, blob.original_size_bytes,
+                version.original_sha256, version.original_size_bytes,
+            )
+
         files = self.files
+        file_id = _normalize_text(file_id)
         database_url = files._database_url_or_raise()
         pending_deletes: list[Path] = []
+        # Phase 1 — short authorized read: capture the version's storage identity, then prove
+        # the physical copy byte-for-byte OUTSIDE the write lock. Fail closed on corruption.
         with app_session(database_url) as session:
             row, role = self._access_locked(session, file_id, user_id)
             if role not in oo.EDITING_ROLES:
                 raise MyFilesValidationError("Your access level does not allow restoring versions")
-            row = session.scalars(select(AppMyFile).where(AppMyFile.id == row.id).with_for_update()).first()
+            # A restore verified against this exact file state; the write phase must
+            # prove nothing moved underneath while hashing happened outside the lock.
+            row_state = (
+                _normalize_text(row.blob_id),
+                _normalize_text(row.original_sha256),
+                _normalize_text(row.office_session_key),
+                self._revision(session, row.id),
+            )
             version = session.get(AppMyFileVersion, _normalize_text(version_id))
             if version is None or version.file_id != row.id:
                 raise MyFilesNotFoundError("Version not found")
             blob = session.get(AppMyFileBlob, version.blob_id)
             if blob is None:
                 raise MyFilesNotFoundError("Version not found")
+            snapshot = identity(blob, version)
+            stored_path = _normalize_text(blob.storage_path)
+            stored_sha = _normalize_text(blob.stored_sha256).lower()
+            stored_size = int(blob.stored_size_bytes or 0)
+            stored_mode = _normalize_text(blob.storage_mode)
+            blob_original_sha = _normalize_text(blob.original_sha256).lower()
+            blob_original_size = int(blob.original_size_bytes or 0)
+            version_sha = _normalize_text(version.original_sha256).lower()
+            version_size = int(version.original_size_bytes or 0)
+        # The version row and its blob must agree on the original content, and only
+        # representations we can verify byte-for-byte are restorable at all.
+        if blob_original_sha != version_sha or blob_original_size != version_size:
+            raise MyFilesValidationError("Stored content failed integrity check")
+        if stored_mode not in (STORAGE_STORED, STORAGE_ZSTD):
+            raise MyFilesValidationError("Stored content failed integrity check")
+        # Uncompressed storage keeps the original bytes: the stored representation
+        # must BE the original, otherwise a byte swap hidden under a consistent
+        # stored digest would restore corrupted content.
+        if stored_mode == STORAGE_STORED and (stored_sha, stored_size) != (version_sha, version_size):
+            raise MyFilesValidationError("Stored content failed integrity check")
+        try:
+            path = files._resolve_stored_path(stored_path)
+            # Every restorable object first proves its stored bytes against the
+            # registered stored digest — compressed copies included.
+            if not path.is_file() or _sha256_file(path) != (stored_sha, stored_size):
+                raise MyFilesValidationError("Stored content failed integrity check")
+            if stored_mode == STORAGE_ZSTD:
+                # Stored bytes are compressed: the proof runs over the decompressed
+                # original stream, bounded at one byte past the expected size.
+                digest = hashlib.sha256()
+                read = 0
+                for chunk in files.iter_zstd_download(path, end=version_size + 1):
+                    digest.update(chunk)
+                    read += len(chunk)
+                if read != version_size or digest.hexdigest() != version_sha:
+                    raise MyFilesValidationError("Stored content failed integrity check")
+        except MyFilesValidationError:
+            raise
+        except Exception:
+            # Decode failures, missing shares and invalid paths all mean the same
+            # thing to the caller: this copy cannot be proven. No internal paths leak.
+            raise MyFilesValidationError("Stored content failed integrity check") from None
+        with app_session(database_url) as session:
+            row = self._lock_save_row(session, file_id)
+            if row is None:
+                raise MyFilesNotFoundError("File not found")
+            row, role = self._access_locked(session, file_id, user_id)
+            if role not in oo.EDITING_ROLES:
+                raise MyFilesValidationError("Your access level does not allow restoring versions")
+            if (
+                _normalize_text(row.blob_id),
+                _normalize_text(row.original_sha256),
+                _normalize_text(row.office_session_key),
+                self._revision(session, row.id),
+            ) != row_state:
+                # A concurrent save or session moved the file while verification ran
+                # outside the lock: restoring now would roll that work back.
+                raise MyFilesValidationError("Document changed during restore")
+            version = session.get(AppMyFileVersion, _normalize_text(version_id))
+            if version is None or version.file_id != row.id:
+                raise MyFilesNotFoundError("Version not found")
+            blob = session.get(AppMyFileBlob, version.blob_id)
+            if blob is None:
+                raise MyFilesNotFoundError("Version not found")
+            if identity(blob, version) != snapshot:
+                # The verified copy changed identity under us: nothing was re-hashed inside
+                # this transaction, so fail closed and let the retry re-verify.
+                raise MyFilesValidationError("Stored content changed during restore")
             if _normalize_text(version.blob_id) == _normalize_text(row.blob_id):
                 raise MyFilesValidationError("This version is already current")
             editor_id = int(user_id)
             user = session.get(AppUser, editor_id)
             editor_name = _normalize_text(getattr(user, "username", "")) or f"user-{editor_id}"
             revision = self._revision(session, row.id)
+            library = files._library_by_owner_locked(session, row.owner_user_id)
+            keep_source = version.id in retention.pins(session, row.id) or (
+                library is not None and retention.extended(session, library.id)
+            )
+            if keep_source:
+                # A pinned or retention-covered version survives the restore: the row now
+                # references the same bytes twice, so usage grows by its size. Quota is
+                # checked before the retired-current version joins the accounting.
+                files._lock_reservation_locked(session, row.owner_user_id)
+                if (
+                    files._quota_used_locked(session, row.owner_user_id) + int(version.original_size_bytes or 0)
+                    > files._user_quota_limit_locked(session, row.owner_user_id)
+                ):
+                    raise MyFilesValidationError("User storage quota exceeded")
             session.add(
                 AppMyFileVersion(
                     id=uuid.uuid4().hex,
@@ -898,12 +1156,16 @@ class MyFilesCollabService:
                     created_at=_utc_now(),
                 )
             )
+            session.flush()
             restored_size = int(version.original_size_bytes or 0)
             restored_no = int(version.version_no)
-            if version.office_changes_blob_id:
-                files._release_blob_locked(session, version.office_changes_blob_id, pending_deletes)
-            session.delete(version)
-            session.flush()
+            if keep_source:
+                files._add_blob_reference_locked(session, blob)
+            else:
+                if version.office_changes_blob_id:
+                    files._release_blob_locked(session, version.office_changes_blob_id, pending_deletes)
+                session.delete(version)
+                session.flush()
             row.office_session_key = ""
             self._point_row_at_blob(row, blob, size=restored_size)
             self._prune_versions_locked(session, row.id, pending_deletes)
@@ -957,7 +1219,13 @@ class MyFilesCollabService:
     @staticmethod
     def _collaborators_locked(session, file_id: str) -> list[dict[str, Any]]:
         rows = session.execute(
-            select(AppMyFileCollaborator.user_id, AppUser.username, AppUser.full_name, AppMyFileCollaborator.role)
+            select(
+                AppMyFileCollaborator.user_id,
+                AppUser.username,
+                AppUser.full_name,
+                AppMyFileCollaborator.role,
+                AppUser.is_active,
+            )
             .join(AppUser, AppUser.id == AppMyFileCollaborator.user_id)
             .where(AppMyFileCollaborator.file_id == file_id)
             .order_by(AppUser.username.asc())
@@ -968,8 +1236,9 @@ class MyFilesCollabService:
                 "username": _normalize_text(username),
                 "full_name": _normalize_text(full_name),
                 "role": oo.normalize_role(role),
+                "is_active": bool(is_active),
             }
-            for user_id, username, full_name, role in rows
+            for user_id, username, full_name, role, is_active in rows
         ]
 
     @staticmethod
@@ -1025,6 +1294,7 @@ class MyFilesCollabService:
                 AppUser.username,
                 AppUser.full_name,
                 AppMyFileFolderCollaborator.role,
+                AppUser.is_active,
             )
             .join(AppUser, AppUser.id == AppMyFileFolderCollaborator.user_id)
             .where(AppMyFileFolderCollaborator.folder_id == folder_id)
@@ -1036,8 +1306,9 @@ class MyFilesCollabService:
                 "username": _normalize_text(username),
                 "full_name": _normalize_text(full_name),
                 "role": oo.normalize_role(role),
+                "is_active": bool(is_active),
             }
-            for user_id, username, full_name, role in rows
+            for user_id, username, full_name, role, is_active in rows
         ]
 
     def list_folder_collaborators(self, *, folder_id: str, owner_user_id: int) -> list[dict[str, Any]]:

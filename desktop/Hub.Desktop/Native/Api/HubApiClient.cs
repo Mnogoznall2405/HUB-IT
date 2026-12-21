@@ -6897,7 +6897,8 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
     public async Task<HubMyFileLibrary> CreateMyFileLibraryAsync(
         string name,
         long quotaBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool extendedHistory = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         var deviceId = await GetDeviceIdAsync(cancellationToken);
@@ -6909,6 +6910,7 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
                 {
                     name = name.Trim(),
                     quota_bytes = quotaBytes,
+                    extended_history = extendedHistory,
                 });
                 return request;
             },
@@ -6920,7 +6922,8 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
         string libraryId,
         string? name,
         long? quotaBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool? extendedHistory = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(libraryId);
         var deviceId = await GetDeviceIdAsync(cancellationToken);
@@ -6933,6 +6936,7 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
                 {
                     name = string.IsNullOrWhiteSpace(name) ? null : name.Trim(),
                     quota_bytes = quotaBytes,
+                    extended_history = extendedHistory,
                 });
                 return request;
             },

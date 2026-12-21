@@ -37,7 +37,7 @@ public sealed class MyFilesLocationViewModel
     public string IconGlyph { get; private init; } = "📁";
     /// <summary>Подпись под именем: роль в библиотеке и/или занято место.</summary>
     public string MetaText { get; private init; } = string.Empty;
-    /// <summary>Роль в библиотеке backend'а: manage|edit|comment|view (у личного диска — пусто).</summary>
+    /// <summary>Роль в библиотеке backend'а: manage|edit|content|comment|view (у личного диска — пусто).</summary>
     public string Role { get; private init; } = string.Empty;
     public bool IsPersonal => LibraryId is null;
 
@@ -60,6 +60,7 @@ public sealed class MyFilesLocationViewModel
         {
             "manage" => "Управление",
             "edit" => "Редактирование",
+            "content" => "Редактор содержимого",
             "comment" => "Комментарии",
             "view" => "Просмотр",
             _ => "Общая папка",
@@ -78,7 +79,8 @@ public sealed class MyFilesLocationViewModel
             IconGlyph = "📂",
             MetaText = meta,
             Role = role,
-            // Создание/удаление в библиотеке — для ролей edit и выше (как в веб-клиенте).
+            // Создание/удаление в библиотеке — для ролей edit и выше (как в веб-клиенте);
+            // content правит только документы, файловых операций не даёт.
             CanWrite = role is "manage" or "edit",
         };
     }
@@ -104,6 +106,8 @@ public sealed class MyFileEntryViewModel : ObservableObject
     public string ModifiedText { get; private init; } = string.Empty;
     /// <summary>Статус обработки для не-готовых файлов («Обрабатывается…»), у ready — пусто.</summary>
     public string StatusText { get; private init; } = string.Empty;
+    /// <summary>«Редактирование · Общая папка» — эффективный доступ к документу (document_role backend'а).</summary>
+    public string AccessText { get; private init; } = string.Empty;
     /// <summary>Остаток срока хранения в строке списка; у бессрочных файлов пусто.</summary>
     public string ExpiryText { get; private init; } = string.Empty;
     /// <summary>error|warning|neutral — цвет ExpiryText; пусто, когда срока нет.</summary>
@@ -188,6 +192,7 @@ public sealed class MyFileEntryViewModel : ObservableObject
             SizeText = MyFilesViewModel.FormatSize(file.OriginalSizeBytes),
             ModifiedText = FormatDate(file.UpdatedAt ?? file.CreatedAt),
             StatusText = ready ? string.Empty : StatusLabel(status),
+            AccessText = ready && !forTrash ? FormatAccess(file) : string.Empty,
             ExpiryText = expiryText,
             ExpirySeverity = expirySeverity,
             CanOpen = ready && !forTrash,
@@ -196,6 +201,33 @@ public sealed class MyFileEntryViewModel : ObservableObject
                 && string.Equals((file.PreviewKind ?? string.Empty).Trim(), "image", StringComparison.OrdinalIgnoreCase),
             IsShared = file.IsShared,
         };
+    }
+
+    private static string FormatAccess(HubMyFileItem file)
+    {
+        // Backend отправляет document_role на всех файлах библиотеки, но правка
+        // реально существует только у офисных документов (onlyoffice_service).
+        if (Path.GetExtension(file.OriginalFileName)?.ToLowerInvariant() is not (".docx" or ".xlsx" or ".pptx"))
+        {
+            return string.Empty;
+        }
+
+        var role = file.DocumentRole switch
+        {
+            "owner" or "edit" => "Редактирование",
+            "comment" => "Комментарии",
+            "view" => "Просмотр",
+            _ => string.Empty,
+        };
+        var source = file.DocumentRoleSource switch
+        {
+            "library" => "Общая папка",
+            "admin" => "Администратор HUB",
+            "author" => "Автор файла",
+            "direct" => "Личное приглашение",
+            _ => string.Empty,
+        };
+        return role.Length == 0 || source.Length == 0 ? role : $"{role} · {source}";
     }
 
     private static string StatusLabel(string status) => status switch
@@ -732,7 +764,7 @@ public sealed class MyFilesViewModel : ObservableObject
             (parameter, ct) => OpenSharePanelAsync(
                 parameter as MyFileEntryViewModel ?? SelectedItem, ct),
             ex => BannerErrorText = TasksViewModel.DescribeError(ex),
-            parameter => !IsUploading && !IsShareBusy
+            parameter => CanPublishHere && !IsUploading && !IsShareBusy
                 && (parameter as MyFileEntryViewModel ?? SelectedItem) is { CanOpen: true });
         CreateShareCommand = new NativeAsyncCommand(
             (_, ct) => ReplaceShareAsync(rotate: false, ct),
@@ -913,6 +945,11 @@ public sealed class MyFilesViewModel : ObservableObject
 
     /// <summary>Можно писать в текущее место (личный диск — всегда; библиотека — по my_role).</summary>
     public bool CanWrite => _selectedLocation?.CanWrite ?? true;
+
+    /// <summary>Публикация ссылок: личный диск или библиотека с ролью manage —
+    /// открытие панели уже создаёт ссылку, поэтому гейт строже CanWrite.</summary>
+    private bool CanPublishHere => !IsTrashView
+        && (_currentLibraryId is null || _selectedLocation?.Role == "manage");
 
     public bool CanGoUp => _currentFolderId is not null;
 
@@ -2203,7 +2240,7 @@ public sealed class MyFilesViewModel : ObservableObject
         MyFileEntryViewModel? item,
         CancellationToken cancellationToken)
     {
-        if (item is null || string.IsNullOrEmpty(item.Id))
+        if (item is null || string.IsNullOrEmpty(item.Id) || !CanPublishHere)
         {
             return;
         }

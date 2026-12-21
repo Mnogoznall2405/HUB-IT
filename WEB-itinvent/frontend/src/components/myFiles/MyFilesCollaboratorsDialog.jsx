@@ -52,6 +52,7 @@ const toMember = (item, role) => ({
   username: item.username,
   full_name: item.full_name,
   role: role || item.role || 'edit',
+  is_active: item.is_active,
 });
 
 // The role menu explains every role in a line, so nobody has to guess what "Комментарии" allows.
@@ -111,14 +112,30 @@ function MemberRow({ member, isNew, onRole, onRemove }) {
         {fullName && username && fullName !== username ? (
           <Typography variant="caption" color="text.secondary" noWrap component="div">{username}</Typography>
         ) : null}
+        {member.is_active === false ? (
+          <Typography
+            variant="caption"
+            color="warning.main"
+            component="div"
+            data-testid={`my-files-collaborator-inactive-${member.id}`}
+          >
+            Учётная запись отключена
+          </Typography>
+        ) : null}
       </Box>
-      <RoleSelect
-        flat
-        minWidth={140}
-        value={member.role}
-        onChange={onRole}
-        label={`Роль: ${userLabel(member)}`}
-      />
+      {member.is_active === false ? (
+        <Typography variant="body2" color="text.secondary" sx={{ minWidth: { xs: 0, sm: 140 }, flexShrink: 0, textAlign: 'right' }}>
+          {roleLabel(member.role)}
+        </Typography>
+      ) : (
+        <RoleSelect
+          flat
+          minWidth={140}
+          value={member.role}
+          onChange={onRole}
+          label={`Роль: ${userLabel(member)}`}
+        />
+      )}
       <Tooltip title="Убрать доступ">
         <IconButton size="small" aria-label={`Убрать ${userLabel(member)}`} onClick={onRemove}>
           <CloseRoundedIcon fontSize="small" />
@@ -246,8 +263,10 @@ export default function MyFilesCollaboratorsDialog({ open, file, folder, onClose
     }
   };
 
+  const hasInactive = members.some((item) => item.is_active === false);
+
   const save = async () => {
-    if (!loaded || loading || saving) return;
+    if (!loaded || loading || saving || hasInactive) return;
     const current = generation.current;
     setSaving(true);
     setError('');
@@ -271,7 +290,15 @@ export default function MyFilesCollaboratorsDialog({ open, file, folder, onClose
     () => [...initialIds].filter((id) => !members.some((item) => item.id === id)).length,
     [initialIds, members],
   );
-  const dirty = addedCount > 0 || removedCount > 0;
+  const initialRoles = useMemo(
+    () => new Map((accessInfo.items || []).map((m) => [m.user_id ?? m.id, m.role || 'edit'])),
+    [accessInfo],
+  );
+  const changedCount = useMemo(
+    () => members.filter((m) => initialRoles.has(m.id) && m.role !== initialRoles.get(m.id)).length,
+    [initialRoles, members],
+  );
+  const dirty = addedCount > 0 || removedCount > 0 || changedCount > 0;
 
   return (
     <Dialog
@@ -401,7 +428,12 @@ export default function MyFilesCollaboratorsDialog({ open, file, folder, onClose
             </Box>
 
             <Box>
-              <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }}>
+              {hasInactive ? (
+                <Alert severity="warning" sx={{ mb: 1 }} data-testid="my-files-collaborators-inactive-warning">
+                  В списке есть отключённые учётные записи. Чтобы сохранить изменения, уберите их приглашения или отмените изменения.
+                </Alert>
+              ) : null}
+              <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mb: 0.5 }}>
                 <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Кому открыт доступ</Typography>
                 <Chip size="small" label={`Прямых приглашений: ${members.length}`} />
               </Stack>
@@ -458,7 +490,7 @@ export default function MyFilesCollaboratorsDialog({ open, file, folder, onClose
           ) : null}
           {dirty ? (
             <Typography variant="caption" color="text.secondary" sx={{ px: 1 }} data-testid="my-files-collaborators-changes">
-              Не сохранено: {[addedCount ? `добавлено ${addedCount}` : '', removedCount ? `убрано ${removedCount}` : ''].filter(Boolean).join(', ')}
+              Не сохранено: {[addedCount ? `добавлено ${addedCount}` : '', removedCount ? `убрано ${removedCount}` : '', changedCount ? `изменено ролей: ${changedCount}` : ''].filter(Boolean).join(', ')}
             </Typography>
           ) : null}
         </Stack>
@@ -466,7 +498,7 @@ export default function MyFilesCollaboratorsDialog({ open, file, folder, onClose
         <Button
           variant="contained"
           onClick={save}
-          disabled={!loaded || loading || saving}
+          disabled={!loaded || loading || saving || hasInactive}
           data-testid="my-files-collaborators-save"
           sx={{ borderRadius: 2, px: 3 }}
         >

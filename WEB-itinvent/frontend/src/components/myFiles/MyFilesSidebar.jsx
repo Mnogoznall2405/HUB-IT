@@ -29,6 +29,7 @@ import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import FolderSharedOutlinedIcon from '@mui/icons-material/FolderSharedOutlined';
 import GroupOutlinedIcon from '@mui/icons-material/GroupOutlined';
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined';
+import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
 import SlideshowOutlinedIcon from '@mui/icons-material/SlideshowOutlined';
 import StarOutlineRoundedIcon from '@mui/icons-material/StarOutlineRounded';
 import TableChartOutlinedIcon from '@mui/icons-material/TableChartOutlined';
@@ -45,17 +46,18 @@ const navButtonSx = (theme, active, collapsed) => ({
   gap: collapsed ? 0 : 1,
   px: collapsed ? 0 : 1.25,
   py: 0.625,
-  minHeight: collapsed ? 40 : 36,
+  minHeight: collapsed ? 40 : { xs: 44, lg: 36 },
   border: 'none',
   font: 'inherit',
   textAlign: 'left',
   width: '100%',
-  borderRadius: '999px',
+  borderRadius: '8px',
   cursor: 'pointer',
   fontWeight: 600,
   color: active ? 'primary.main' : 'text.primary',
   bgcolor: active ? 'action.selected' : 'transparent',
-  '&:hover': { bgcolor: 'action.hover' },
+  boxShadow: active ? `inset 3px 0 ${theme.palette.primary.main}` : 'none',
+  '&:hover': { bgcolor: active ? 'action.selected' : 'action.hover' },
   '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: 2 },
 });
 
@@ -76,7 +78,7 @@ function NavButton({ item, collapsed, theme, onNavigate }) {
     >
       {item.icon}
       {collapsed ? null : (
-        <Typography variant="body2" noWrap sx={{ fontWeight: 600, minWidth: 0 }}>{item.label}</Typography>
+        <Typography variant="body2" noWrap sx={{ fontWeight: 600, minWidth: 0, userSelect: 'none' }}>{item.label}</Typography>
       )}
     </Box>
   );
@@ -102,11 +104,25 @@ function LibraryFolderTree({ folders, currentFolderId, expandedIds, onToggle, on
             display: 'flex',
             alignItems: 'center',
             minWidth: 0,
-            pl: 1 + depth * 1.75,
+            pl: 1 + Math.min(depth, 5) * 1.75,
             pr: 0.5,
-            borderRadius: '999px',
+            borderRadius: '8px',
             bgcolor: active ? 'action.selected' : 'transparent',
-            '&:hover': { bgcolor: 'action.hover' },
+            boxShadow: active ? `inset 3px 0 ${theme.palette.primary.main}` : 'none',
+            '&:hover': { bgcolor: active ? 'action.selected' : 'action.hover' },
+            userSelect: 'none',
+            position: 'relative',
+            ...(depth > 0 ? {
+              '&::before': {
+                content: '""',
+                position: 'absolute',
+                insetInlineStart: (muiTheme) => `calc(${muiTheme.spacing(1 + Math.min(depth, 5) * 1.75)} - 9px)`,
+                top: 0,
+                bottom: 0,
+                width: '1px',
+                bgcolor: 'divider',
+              },
+            } : {}),
           }}
         >
           {children.length > 0 ? (
@@ -116,14 +132,14 @@ function LibraryFolderTree({ folders, currentFolderId, expandedIds, onToggle, on
               aria-expanded={expanded}
               data-testid={`my-files-tree-toggle-${folder.id}`}
               onClick={() => onToggle(String(folder.id))}
-              sx={{ width: 22, height: 22, mr: 0.25, flex: '0 0 auto' }}
+              sx={{ width: { xs: 44, lg: 36 }, height: { xs: 44, lg: 36 }, mr: 0.25, flex: '0 0 auto' }}
             >
               {expanded
                 ? <ExpandMoreRoundedIcon sx={{ fontSize: 16 }} />
                 : <ChevronRightRoundedIcon sx={{ fontSize: 16 }} />}
             </IconButton>
           ) : (
-            <Box sx={{ width: 22, mr: 0.25, flex: '0 0 auto' }} />
+            <Box sx={{ width: { xs: 44, lg: 36 }, height: { xs: 44, lg: 36 }, mr: 0.25, flex: '0 0 auto' }} />
           )}
           <Box
             component="button"
@@ -133,15 +149,21 @@ function LibraryFolderTree({ folders, currentFolderId, expandedIds, onToggle, on
             aria-current={active ? 'page' : undefined}
             data-testid={`my-files-tree-folder-${folder.id}`}
             sx={{
-              ...navButtonSx(theme, active, false),
-              minHeight: 30,
+              ...navButtonSx(theme, false, false),
+              minHeight: { xs: 44, lg: 36 },
               py: 0.375,
               px: 0.75,
               gap: 0.75,
+              width: 'auto',
+              flex: 1,
+              minWidth: 0,
+              boxShadow: 'none',
+              bgcolor: 'transparent',
+              '&:hover': { bgcolor: 'transparent' },
             }}
           >
-            <FolderOutlinedIcon sx={{ fontSize: 16, flex: '0 0 auto' }} />
-            <Typography variant="body2" noWrap sx={{ fontWeight: active ? 700 : 500, fontSize: '0.8125rem', minWidth: 0 }}>
+            <FolderOutlinedIcon sx={{ fontSize: 16, flex: '0 0 auto', color: active ? 'primary.main' : 'action.active' }} />
+            <Typography variant="body2" noWrap sx={{ fontWeight: active ? 700 : 500, fontSize: '0.8125rem', minWidth: 0, color: active ? 'primary.main' : 'text.primary' }}>
               {folder.name}
             </Typography>
           </Box>
@@ -190,6 +212,8 @@ export default memo(function MyFilesSidebar({
   quota = null,
   quotaLoading = false,
   isLibraryView = false,
+  width = 256,
+  onPublicLinks = null,
 }) {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
@@ -288,14 +312,6 @@ export default memo(function MyFilesSidebar({
       onClick: () => navigateToView('favorites'),
       testId: 'my-files-nav-favorites',
     },
-    {
-      key: 'trash',
-      icon: <DeleteOutlineIcon fontSize="small" />,
-      label: 'Корзина',
-      active: isTrashView,
-      onClick: navigateToTrash,
-      testId: 'my-files-nav-trash',
-    },
     ...(officeEnabled ? [{
       key: 'shared-editing',
       icon: <GroupOutlinedIcon fontSize="small" />,
@@ -304,6 +320,22 @@ export default memo(function MyFilesSidebar({
       onClick: () => navigateToView('shared'),
       testId: 'my-files-nav-shared-editing',
     }] : []),
+    ...(onPublicLinks ? [{
+      key: 'public-links',
+      icon: <LinkOutlinedIcon fontSize="small" />,
+      label: 'Публичные ссылки',
+      active: false,
+      onClick: onPublicLinks,
+      testId: 'my-files-public-links',
+    }] : []),
+    {
+      key: 'trash',
+      icon: <DeleteOutlineIcon fontSize="small" />,
+      label: 'Корзина',
+      active: isTrashView,
+      onClick: navigateToTrash,
+      testId: 'my-files-nav-trash',
+    },
   ];
 
   const librariesSection = (
@@ -317,7 +349,7 @@ export default memo(function MyFilesSidebar({
             aria-controls="my-files-libraries-list"
             data-testid="my-files-libraries-toggle"
             onClick={toggleLibrariesExpanded}
-            sx={{ width: 24, height: 24, mr: 0.25 }}
+            sx={{ width: { xs: 44, lg: 36 }, height: { xs: 44, lg: 36 }, mr: 0.25 }}
           >
             {librariesExpanded
               ? <ExpandMoreRoundedIcon sx={{ fontSize: 17 }} />
@@ -341,7 +373,7 @@ export default memo(function MyFilesSidebar({
                 onLibraryCreate?.();
                 onNavigate?.();
               }}
-              sx={{ width: 24, height: 24 }}
+              sx={{ width: { xs: 44, lg: 36 }, height: { xs: 44, lg: 36 } }}
             >
               <AddRoundedIcon sx={{ fontSize: 17 }} />
             </IconButton>
@@ -373,7 +405,9 @@ export default memo(function MyFilesSidebar({
                     key: library.id,
                     icon: <FolderSharedOutlinedIcon fontSize="small" />,
                     label: library.name,
-                    active,
+                    // The current position inside a library is its open folder; the
+                    // library row itself stays current only at the library root.
+                    active: active && !currentFolderId,
                     onClick: () => onLibraryOpen?.(library),
                     testId: `my-files-library-${library.id}`,
                   }}
@@ -396,7 +430,7 @@ export default memo(function MyFilesSidebar({
       elevation={0}
       sx={{
         ...getOfficePanelSx(ui),
-        width: inDrawer ? '100%' : (collapsed ? 64 : 232),
+        width: inDrawer ? '100%' : (collapsed ? 64 : width),
         height: inDrawer ? '100%' : undefined,
         flexShrink: 0,
         p: collapsed ? 1 : 1.25,
@@ -410,7 +444,8 @@ export default memo(function MyFilesSidebar({
         top: inDrawer ? 'auto' : { lg: 16 },
         alignSelf: inDrawer ? 'stretch' : { lg: 'flex-start' },
         maxHeight: inDrawer ? '100%' : { lg: 'calc(100vh - 32px)' },
-        overflow: 'hidden',
+        // The whole panel scrolls on short viewports: a long tree must stay reachable.
+        overflow: 'hidden auto',
       }}
     >
       <Stack direction="row" alignItems="center" spacing={1} sx={{ justifyContent: collapsed ? 'center' : 'flex-start' }}>
@@ -645,7 +680,7 @@ export default memo(function MyFilesSidebar({
               aria-label={collapsed ? 'Развернуть панель файлов' : 'Свернуть панель файлов'}
               data-testid="my-files-nav-collapse-toggle"
               onClick={onToggleCollapse}
-              sx={{ width: 32, height: 32 }}
+              sx={{ width: 36, height: 36 }}
             >
               {collapsed
                 ? <ChevronRightRoundedIcon fontSize="small" />

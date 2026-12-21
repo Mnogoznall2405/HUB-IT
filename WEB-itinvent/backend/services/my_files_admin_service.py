@@ -6,6 +6,7 @@ from sqlalchemy.orm import aliased
 
 from backend.appdb.db import app_session
 from backend.appdb.models import AppMyFile, AppMyFileFolder, AppMyFileLibrary, AppMyFilePreview, AppUser
+from backend.services.my_files_integrity_monitor import read_report
 from backend.services.my_files_service import MyFilesNotFoundError, _coerce_utc, _normalize_text, _utc_now, my_files_service
 
 
@@ -80,6 +81,15 @@ class MyFilesAdminService:
         if not result["items"]:
             raise MyFilesNotFoundError("File not found")
         return result["items"][0]
+
+
+    def integrity_report(self, *, actor):
+        """Latest background scan summary. Read-only: this never starts a scan, and the
+        worker may run with different flags, so a missing report means exactly that."""
+        with app_session(self.files._database_url_or_raise()) as session:
+            if not self.files.is_admin_locked(session, int(actor.id)):
+                raise MyFilesNotFoundError("Administrator access required")
+            return read_report(session).get("report", {"state": "not_run"})
 
 
 my_files_admin_service = MyFilesAdminService()

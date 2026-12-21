@@ -22,7 +22,9 @@ from backend.appdb.db import (
     ping_app_database,
 )
 from backend.config import config
+from backend.services.my_files_integrity_monitor import run_integrity_loop
 from backend.services.my_files_service import my_files_service
+from backend.services.my_files_storage_layout import env_flag
 
 
 logging.basicConfig(level=logging.INFO)
@@ -130,6 +132,8 @@ def main() -> None:
         threading.Thread(target=_worker_lane, name=f"my-files-job-{index}", daemon=True)
         for index in range(lanes)
     ]
+    if env_flag("MY_FILES_INTEGRITY_ENABLED"):
+        threads.append(threading.Thread(target=run_integrity_loop, args=(my_files_service, stop_event), name="my-files-integrity", daemon=True))
     try:
         for thread in threads:
             thread.start()

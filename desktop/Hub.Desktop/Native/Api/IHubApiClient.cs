@@ -2778,7 +2778,8 @@ public interface IHubApiClient
     Task<HubMyFileLibrary> CreateMyFileLibraryAsync(
         string name,
         long quotaBytes,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool extendedHistory = false);
 
     /// <summary>
     /// PATCH /my-files/libraries/{id} {name?, quota_bytes?} → LibraryResponse.
@@ -2788,7 +2789,8 @@ public interface IHubApiClient
         string libraryId,
         string? name,
         long? quotaBytes,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool? extendedHistory = null);
 
     /// <summary>DELETE /my-files/libraries/{id} → 204 (право my_files.libraries.manage).</summary>
     Task DeleteMyFileLibraryAsync(string libraryId, CancellationToken cancellationToken);

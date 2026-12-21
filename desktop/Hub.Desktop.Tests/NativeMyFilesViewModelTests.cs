@@ -207,6 +207,82 @@ public sealed class NativeMyFilesViewModelTests
         Assert.False(model.UploadCommand.CanExecute(null));
     }
 
+    [Fact]
+    public async Task ContentRoleEditsDocumentsButNotFiles()
+    {
+        var api = new FakeHubApiClient
+        {
+            MyFileLibraries = Libraries(
+                Library("lib-content", "Проекты", role: "content")),
+            MyFilesPageFactory = (folderId, libraryId) => Page(
+                items: libraryId == "lib-content"
+                    ? [File("lf-1", "план.xlsx") with
+                    {
+                        DocumentRole = "edit",
+                        DocumentRoleSource = "library",
+                    }]
+                    : []),
+        };
+        var model = new MyFilesViewModel(api);
+        await model.LoadAsync();
+
+        await ((NativeAsyncCommand)model.SelectLocationCommand)
+            .ExecuteAsync(model.Locations[1]);
+
+        var row = Assert.Single(model.Items);
+        // Документная роль видна в строке, но файловых операций не даёт.
+        Assert.Equal("Редактирование · Общая папка", row.AccessText);
+        // Не-офисные типы не показывают документный доступ, даже если backend его прислал.
+        Assert.Empty(MyFileEntryViewModel.FromFile(File("i", "scan.png") with
+        {
+            DocumentRole = "edit",
+            DocumentRoleSource = "library",
+        }).AccessText);
+        Assert.StartsWith("Редактор содержимого", model.Locations[1].MetaText);
+        Assert.False(model.CanWrite);
+        Assert.False(model.UploadCommand.CanExecute(null));
+        Assert.False(model.BeginShareCommand.CanExecute(row));
+    }
+
+    [Fact]
+    public async Task LibraryMembersRoundTripPreservesContentRole()
+    {
+        var api = new FakeHubApiClient
+        {
+            MyFilesLibraryMembers = new HubMyFileLibraryMembers
+            {
+                Items =
+                [
+                    new HubMyFileLibraryMember
+                    {
+                        PrincipalType = "user", PrincipalId = "7", Role = "content", Name = "Редактор",
+                    },
+                    new HubMyFileLibraryMember
+                    {
+                        PrincipalType = "user", PrincipalId = "8", Role = "view", Name = "Читатель",
+                    },
+                ],
+            },
+        };
+        var library = Library("lib-1", "Общая", role: "manage");
+        var model = new MyFilesLibraryMembersViewModel(api, library);
+
+        await model.LoadAsync();
+
+        Assert.Equal(2, model.Members.Count);
+        // Роль content не сводится к edit ни при загрузке, ни в списке выбора.
+        Assert.Equal("content", model.Members[0].Role);
+        Assert.Contains(model.RoleOptions, option => option.Value == "content");
+
+        model.Members[1].Role = "comment";
+        Assert.True(await model.SubmitAsync());
+
+        var saved = Assert.Single(api.MyFilesLibraryMembersSet);
+        var roles = saved.Members.ToDictionary(member => member.PrincipalId, member => member.Role);
+        Assert.Equal("content", roles["7"]);
+        Assert.Equal("comment", roles["8"]);
+    }
+
     // ---- Скачивание ----
 
     [Fact]
@@ -1184,6 +1260,39 @@ public sealed class NativeMyFilesViewModelTests
         Assert.True(model.HasBannerError);
         Assert.Single(model.ShareLinks); // ссылка не отозвана — список не трогаем
         Assert.True(row.IsShared);
+    }
+
+    // ---- Редактор общей папки: расширенная история версий ----
+
+    [Fact]
+    public async Task LibraryEditorSendsOnlyExtendedHistoryWhenOnlyTheFlagChanged()
+    {
+        var api = new FakeHubApiClient();
+        var editor = new MyFilesLibraryEditorViewModel(api, Library("lib-1", "Тест", "manage"));
+
+        editor.ExtendedHistory = true;
+        var saved = await editor.SubmitAsync();
+
+        Assert.True(saved);
+        Assert.Equal(true, api.LastLibraryExtendedHistory);
+        var update = Assert.Single(api.MyFilesLibraryUpdated);
+        Assert.Equal("lib-1", update.Id);
+        // Только флаг: имя и квота не перезаписываются (и не округляются заново).
+        Assert.Null(update.Name);
+        Assert.Null(update.QuotaBytes);
+    }
+
+    [Fact]
+    public async Task LibraryEditorWithoutChangesDoesNotCallTheApi()
+    {
+        var api = new FakeHubApiClient();
+        var editor = new MyFilesLibraryEditorViewModel(api, Library("lib-1", "Тест", "manage"));
+
+        var saved = await editor.SubmitAsync();
+
+        Assert.False(saved);
+        Assert.Empty(api.MyFilesLibraryUpdated);
+        Assert.Null(api.LastLibraryExtendedHistory);
     }
 
     // ---- Сброс ----

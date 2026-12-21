@@ -26,6 +26,7 @@ export default function MyFilesVersionsDialog({ open, file, onClose, canRestore 
       <DialogContent dividers sx={{ p: 0 }}>
         {open && fileId ? (
           <MyFilesVersionHistory
+            key={fileId}
             fileId={fileId}
             fileName={fileName}
             canRestore={canRestore}

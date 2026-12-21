@@ -174,6 +174,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -298,6 +299,81 @@
                                Margin="0,8,0,0"
                                Style="{StaticResource HubSectionTitleStyle}"
                                Text="{Binding HeaderText}" />
+
+                    <!-- Встроенный редактор общей папки: название, квота, история версий -->
+                    <Border Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2"
+                            Margin="0,8,0,0"
+                            Padding="12,8"
+                            Background="{DynamicResource HubSurfaceBrush}"
+                            BorderBrush="{DynamicResource HubAccentBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Visibility="{Binding IsLibraryEditorOpen, Converter={StaticResource BoolToVisibility}}">
+                        <Grid DataContext="{Binding LibraryEditor}">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <WrapPanel Grid.Row="0" VerticalAlignment="Center">
+                                <StackPanel Margin="0,0,12,4" MinWidth="180">
+                                    <TextBlock FontSize="12"
+                                               Style="{StaticResource HubMutedTextStyle}"
+                                               Text="Название" />
+                                    <TextBox Style="{StaticResource HubTextBoxStyle}"
+                                             Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                                             IsEnabled="{Binding AreInputsEnabled}"
+                                             AutomationProperties.Name="Название общей папки" />
+                                </StackPanel>
+                                <StackPanel Margin="0,0,12,4" Width="110">
+                                    <TextBlock FontSize="12"
+                                               Style="{StaticResource HubMutedTextStyle}"
+                                               Text="Квота, ГБ" />
+                                    <TextBox Style="{StaticResource HubTextBoxStyle}"
+                                             Text="{Binding QuotaGbText, UpdateSourceTrigger=PropertyChanged}"
+                                             IsEnabled="{Binding AreInputsEnabled}"
+                                             AutomationProperties.Name="Квота общей папки, ГБ" />
+                                </StackPanel>
+                                <StackPanel Margin="0,0,12,4" VerticalAlignment="Bottom">
+                                    <CheckBox Content="Расширенная история версий"
+                                              IsChecked="{Binding ExtendedHistory}"
+                                              IsEnabled="{Binding AreInputsEnabled}"
+                                              VerticalAlignment="Center"
+                                              AutomationProperties.Name="Расширенная история версий" />
+                                    <TextBlock FontSize="11"
+                                               Style="{StaticResource HubMutedTextStyle}"
+                                               Text="Версии занимают место в общей папке." />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,0,4">
+                                    <Button Style="{StaticResource HubPrimaryButtonStyle}"
+                                            Command="{Binding SubmitCommand}"
+                                            Content="Сохранить"
+                                            AutomationProperties.Name="Сохранить общую папку" />
+                                    <Button Margin="8,0,0,0"
+                                            Style="{StaticResource HubGhostButtonStyle}"
+                                            Command="{Binding CloseCommand}"
+                                            Content="Отмена"
+                                            AutomationProperties.Name="Отмена настройки общей папки" />
+                                </StackPanel>
+                            </WrapPanel>
+                            <TextBlock Grid.Row="1"
+                                       Foreground="{DynamicResource HubErrorTextBrush}"
+                                       FontSize="12"
+                                       TextWrapping="Wrap"
+                                       Text="{Binding ErrorText}"
+                                       Visibility="{Binding HasError, Converter={StaticResource BoolToVisibility}}"
+                                       AutomationProperties.LiveSetting="Assertive"
+                                       AutomationProperties.Name="Ошибка настройки общей папки" />
+                            <TextBlock Grid.Row="2"
+                                       FontSize="12"
+                                       Style="{StaticResource HubMutedTextStyle}"
+                                       TextWrapping="Wrap"
+                                       Text="{Binding StatusText}"
+                                       Visibility="{Binding HasStatus, Converter={StaticResource BoolToVisibility}}"
+                                       AutomationProperties.LiveSetting="Polite"
+                                       AutomationProperties.Name="Статус настройки общей папки" />
+                        </Grid>
+                    </Border>
                 </Grid>
             </Border>
 
@@ -469,6 +545,12 @@
                                                FontWeight="SemiBold"
                                                Text="{Binding Name}"
                                                TextTrimming="CharacterEllipsis" />
+                                    <TextBlock FontSize="12"
+                                               Foreground="{DynamicResource HubTextSecondaryBrush}"
+                                               Text="{Binding AccessText}"
+                                               ToolTip="{Binding AccessText}"
+                                               TextTrimming="CharacterEllipsis"
+                                               Visibility="{Binding AccessText, Converter={StaticResource NonEmptyStringToVisibility}}" />
                                     <StackPanel Margin="0,4,0,0" Orientation="Horizontal">
                                         <local:VectorIcon Size="12"
                                                           Margin="0,0,6,0"

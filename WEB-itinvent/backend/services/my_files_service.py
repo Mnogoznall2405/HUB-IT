@@ -30,6 +30,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from backend.appdb.db import AppDatabaseConfigurationError, app_session, ensure_app_schema_initialized, is_app_database_configured
 from backend.config import config
 from backend.services.my_files_recovery import cleanup_tmp_blob_files
+from backend.services import my_files_retention as retention
 from backend.appdb.models import (
     AppMyFile,
     AppMyFileAudit,
@@ -146,7 +147,7 @@ _UNSET = object()
 _ACCESS_ROLE_RANK = {"view": 1, "comment": 2, "edit": 3}
 _FOLDER_CHAIN_LIMIT = 64
 # Library roles: ``manage`` adds access control, trash restore/purge and public links on top of ``edit``.
-_LIBRARY_ROLE_RANK = {"view": 1, "comment": 2, "edit": 3, "manage": 4}
+_LIBRARY_ROLE_RANK = {"view": 1, "comment": 2, "content": 3, "edit": 4, "manage": 5}
 # A library without its own quota is bounded only by the disk.
 LIBRARY_UNLIMITED_BYTES = 1 << 60
 
@@ -858,6 +859,7 @@ class MyFilesService:
         shared_with_me: bool = False,
         my_role: str = "",
         viewer_user_id: int | None = None,
+        document_access: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         original_size = int(row.original_size_bytes or 0)
         stored_size = int(row.stored_size_bytes or 0)
@@ -896,6 +898,10 @@ class MyFilesService:
                 if session is not None else False
             ),
             "my_role": _normalize_text(my_role),
+            **(
+                {"document_role": document_access[0], "document_role_source": document_access[1]}
+                if document_access else {}
+            ),
             "owner_username": _normalize_text(row.owner_username) if shared_with_me else "",
             "folder_name": _normalize_text(folder_name),
             "share_expires_at": _coerce_utc(row.expires_at),
@@ -1158,6 +1164,18 @@ class MyFilesService:
             extras.extend(
                 session.execute(select(func.count(AppDepartment.id), func.max(AppDepartment.updated_at))).one()
             )
+            if self._collab_tables_present(session):
+                # Direct grants on library files feed the merged rows' document
+                # roles; the viewer-scoped aggregate re-runs the resolution after
+                # any grant or revocation without scanning other people's rows.
+                extras.extend(
+                    session.execute(
+                        select(
+                            func.count(AppMyFileCollaborator.file_id),
+                            func.max(AppMyFileCollaborator.updated_at),
+                        ).where(AppMyFileCollaborator.user_id == int(user_id))
+                    ).one()
+                )
         context = (
             f"o={owner}",
             f"u={int(user_id)}",
@@ -1352,9 +1370,12 @@ class MyFilesService:
             user_ids |= {
                 int(user_id)
                 for user_id in session.scalars(
-                    select(AppDepartmentMembership.user_id).where(
+                    select(AppDepartmentMembership.user_id)
+                    .join(AppDepartment, AppDepartment.id == AppDepartmentMembership.department_id)
+                    .where(
                         AppDepartmentMembership.department_id.in_(department_ids),
                         AppDepartmentMembership.is_active.is_(True),
+                        AppDepartment.is_active.is_(True),
                     )
                 ).all()
             }
@@ -1452,6 +1473,24 @@ class MyFilesService:
         ).all()
         return self._best_access_role(*[self._norm_access_role(role) for role in roles])
 
+    def _library_document_access(
+        self, row, user_id: int, library_role: str, direct: str, *, admin: bool = False
+    ) -> tuple[str, str]:
+        """Document-editing rights on a library file and where they come from.
+
+        ``content`` inherits exactly the document rights of a direct edit invitation;
+        structural library rights never leak into the document role. Ties display the
+        library first, then authorship, then the direct grant.
+        """
+        if admin:
+            return "owner", "admin"
+        if library_role == "manage":
+            return "owner", "library"
+        inherited = "edit" if library_role == "content" else library_role
+        authored = "edit" if library_role and int(row.uploaded_by_user_id or 0) == int(user_id) else ""
+        best = self._best_access_role(inherited, authored, direct)
+        return best, ("library" if best == inherited else "author" if best == authored else "direct")
+
     def effective_role_locked(self, session, row: AppMyFile, user_id: int) -> str:
         """``owner``, the best of the file's own role and the roles of its folders, or ``""`` for no access."""
         if self.is_admin_locked(session, user_id) or int(row.owner_user_id) == int(user_id):
@@ -1462,12 +1501,8 @@ class MyFilesService:
             if member is not None:
                 direct = self._norm_access_role(member.role)
         if int(row.owner_user_id) < 0:
-            library_role = self.library_access_role_locked(session, row.owner_user_id, user_id)
-            if library_role == "manage":
-                return "owner"
-            # The uploader keeps at least edit rights on their own upload while still a member.
-            authored = bool(library_role) and int(row.uploaded_by_user_id or 0) == int(user_id)
-            return self._best_access_role(library_role, direct, "edit" if authored else "")
+            role = self.library_access_role_locked(session, row.owner_user_id, user_id)
+            return self._library_document_access(row, user_id, role, direct)[0]
         inherited = self._folder_role_locked(session, row.folder_id, row.owner_user_id, user_id)
         return self._best_access_role(direct, inherited)
 
@@ -1480,6 +1515,8 @@ class MyFilesService:
             library = self._library_by_owner_locked(session, row.owner_user_id)
             if library is not None:
                 library_roles = {role for role in writing_roles if role in _LIBRARY_ROLE_RANK} | {"manage"}
+                if "edit" in writing_roles:
+                    library_roles.add("content")
                 allowed |= self.library_member_user_ids_locked(session, library.id, library_roles)
                 # A demoted uploader must still be able to save their own upload.
                 uploader_id = int(row.uploaded_by_user_id or 0)
@@ -1659,6 +1696,14 @@ class MyFilesService:
             )
             for folder, role in sorted(top, key=lambda item: _normalize_text(item[0].name).casefold())
         ]
+        library_roles = {
+            int(owner): self.library_access_role_locked(session, owner, user_id)
+            for owner in {row.owner_user_id for row, _role in direct if int(row.owner_user_id) < 0}
+        }
+        access = self._document_access_map_locked(
+            session, [row for row, _role in direct], user_id, library_roles,
+            direct_roles={row.id: role for row, role in direct},
+        )
         return {
             "items": [
                 self._response(
@@ -1667,6 +1712,7 @@ class MyFilesService:
                     collaborators_count=counts.get(_normalize_text(row.id), 0),
                     shared_with_me=True,
                     my_role=role,
+                    document_access=access.get(row.id),
                 )
                 for row, role in direct
             ],
@@ -1804,6 +1850,8 @@ class MyFilesService:
                 self._release_blob_locked(session, version.office_changes_blob_id, blob_paths)
             session.delete(version)
         session.execute(delete(AppMyFileCollaborator).where(AppMyFileCollaborator.file_id == normalized))
+        # Version pins are keyed by the immutable file id and must not outlive the file.
+        retention.save_option(session, retention.pins_key(normalized), None)
 
     @staticmethod
     def _advisory_lock_key(scope: str) -> int:
@@ -3217,6 +3265,7 @@ class MyFilesService:
             return {"not_modified": True, "etag": etag}
         result = self._list_files_impl(
             user_id=owner, folder_id=folder_id, view="", query=query, viewer_user_id=user_id,
+            library_role=role,
             limit=limit, cursor=cursor, sort=sort, order=order,
             type_filter=type_filter, date_filter=date_filter,
             tz_offset_minutes=tz_offset_minutes, expiring_filter=expiring,
@@ -3334,6 +3383,9 @@ class MyFilesService:
                 ).all()
             } if blob_ids else {}
             preview_exists = self._preview_existence_map(preview_map)
+            access = self._document_access_map_locked(
+                session, rows, user_id, {owner: info[2] for owner, info in owner_to_library.items()}
+            )
             lib_items = []
             for row in rows:
                 entry = self._response(
@@ -3344,6 +3396,7 @@ class MyFilesService:
                     viewer_user_id=user_id,
                     folder_name=folder_names.get(row.folder_id, ""),
                     collaborators_count=collab_counts.get(_normalize_text(row.id), 0),
+                    document_access=access.get(row.id),
                 )
                 library_id, library_name, role = owner_to_library.get(int(row.owner_user_id), ("", "", ""))
                 entry["library_id"] = library_id
@@ -3364,6 +3417,37 @@ class MyFilesService:
         result["items"] = items[:cap]
         result["folders"] = [*result.get("folders", []), *lib_folder_items]
 
+    def _document_access_map_locked(self, session, rows, user_id, library_roles, *, direct_roles=None):
+        """Document roles for library rows in one batch — never a per-file query.
+
+        ``library_roles`` maps the negative owner id to the viewer's role there;
+        ``direct_roles`` may be supplied when the caller already holds them.
+        """
+        library_rows = [r for r in rows if int(r.owner_user_id) < 0]
+        if not library_rows:
+            return {}
+        if direct_roles is None:
+            direct_roles = {}
+            if self._collab_tables_present(session):
+                ids = [r.id for r in library_rows]
+                for start in range(0, len(ids), 500):
+                    for fid, role in session.execute(
+                        select(AppMyFileCollaborator.file_id, AppMyFileCollaborator.role).where(
+                            AppMyFileCollaborator.user_id == int(user_id),
+                            AppMyFileCollaborator.file_id.in_(ids[start:start + 500]),
+                        )
+                    ):
+                        direct_roles[fid] = self._norm_access_role(role)
+        admin = self.is_admin_locked(session, user_id)
+        result = {}
+        for row in library_rows:
+            role, source = self._library_document_access(
+                row, user_id, library_roles.get(int(row.owner_user_id), ""), direct_roles.get(row.id, ""), admin=admin
+            )
+            if role:
+                result[row.id] = (role, source)
+        return result
+
     def _list_files_impl(
         self,
         *,
@@ -3372,6 +3456,7 @@ class MyFilesService:
         view: str = "",
         query: str = "",
         viewer_user_id: int | None = None,
+        library_role: str = "",
         limit: int = 0,
         cursor: str = "",
         sort: str = "",
@@ -3431,6 +3516,10 @@ class MyFilesService:
                     ).all()
                 } if blob_ids else {}
                 preview_exists = self._preview_existence_map(preview_map)
+                access = (
+                    self._document_access_map_locked(session, rows, viewer_user_id, {int(user_id): library_role})
+                    if library_role and viewer_user_id else {}
+                )
                 return {
                     "items": [
                         self._response(
@@ -3441,6 +3530,7 @@ class MyFilesService:
                             viewer_user_id=viewer_user_id or user_id,
                             folder_name=folder_names.get(row.folder_id, ""),
                             collaborators_count=collab_counts.get(_normalize_text(row.id), 0),
+                            document_access=access.get(row.id),
                         )
                         for row in rows
                     ],
@@ -3679,6 +3769,10 @@ class MyFilesService:
                 session, [row.id for row in rows], inherited_user_ids=inherited_users
             )
             preview_exists = self._preview_existence_map(preview_map)
+            access = (
+                self._document_access_map_locked(session, rows, viewer_user_id, {int(user_id): library_role})
+                if library_role and viewer_user_id else {}
+            )
             return {
                 "items": [
                     self._response(
@@ -3688,6 +3782,7 @@ class MyFilesService:
                         preview_exists=preview_exists.get(_normalize_text(row.blob_id)),
                         viewer_user_id=viewer_user_id or user_id,
                         collaborators_count=collab_counts.get(_normalize_text(row.id), 0),
+                        document_access=access.get(row.id),
                     )
                     for row in rows
                 ],
@@ -3880,13 +3975,21 @@ class MyFilesService:
             return resolved
         return resolve_under_root(self.storage_root, raw)
 
-    def _find_owner_blob(self, session, *, owner_user_id: int, original_sha256: str) -> AppMyFileBlob | None:
-        return session.execute(
-            select(AppMyFileBlob).where(
-                AppMyFileBlob.owner_user_id == int(owner_user_id),
-                AppMyFileBlob.original_sha256 == _normalize_text(original_sha256).lower(),
-            )
-        ).scalar_one_or_none()
+    def _find_owner_blob(
+        self,
+        session,
+        *,
+        owner_user_id: int,
+        original_sha256: str,
+        for_update: bool = False,
+    ) -> AppMyFileBlob | None:
+        stmt = select(AppMyFileBlob).where(
+            AppMyFileBlob.owner_user_id == int(owner_user_id),
+            AppMyFileBlob.original_sha256 == _normalize_text(original_sha256).lower(),
+        )
+        if for_update:
+            stmt = stmt.with_for_update()
+        return session.execute(stmt).scalar_one_or_none()
 
     def _try_image_optimization(self, source: Path, original_file_name: str, mime_type: str, source_size: int) -> StoredPayload | None:
         if _extension(original_file_name) not in IMAGE_EXTENSIONS and not _normalize_text(mime_type).startswith("image/"):
@@ -4036,7 +4139,10 @@ class MyFilesService:
         original_sha256: str,
     ) -> tuple[Path, str]:
         extension = ".zst" if payload.mode == STORAGE_ZSTD else payload.output_extension
-        relative = self._blob_relative_path(owner_user_id, original_sha256, extension)
+        # Deduplication belongs to (owner, SHA) in the database. Each in-flight
+        # publication owns a private path, even across processes and retries.
+        base = Path(self._blob_relative_path(owner_user_id, original_sha256, extension))
+        relative = base.with_name(f"{original_sha256[:16]}-{uuid.uuid4().hex}{base.suffix}").as_posix()
         target = resolve_under_root(self.storage_root, relative)
         if storage_v2_enabled() or str(target).startswith("\\\\"):
             try:
@@ -5304,7 +5410,7 @@ class MyFilesService:
                         resolved = self._resolve_stored_path(blob.storage_path)
                     except Exception:
                         resolved = None
-                    if resolved is not None and resolved.exists():
+                    if resolved is not None and resolved.is_file():
                         self._add_blob_reference_locked(session, blob)
                         row.status = STATUS_READY
                         row.original_sha256 = original_sha256
@@ -5349,7 +5455,9 @@ class MyFilesService:
                     session,
                     owner_user_id=int(row.owner_user_id or 0),
                     original_sha256=original_sha256,
+                    for_update=True,
                 )
+                candidate = None
                 if existing_blob is None:
                     candidate = AppMyFileBlob(
                         id=uuid.uuid4().hex,
@@ -5373,21 +5481,27 @@ class MyFilesService:
                             session.flush()
                         existing_blob = candidate
                     except IntegrityError:
+                        candidate = None
                         existing_blob = self._find_owner_blob(
                             session,
                             owner_user_id=int(row.owner_user_id or 0),
                             original_sha256=original_sha256,
+                            for_update=True,
                         )
                         if existing_blob is None:
                             self._delete_physical_file(final_path)
                             raise MyFilesValidationError(
                                 "Failed to persist blob after concurrent upload"
                             )
-                        self._add_blob_reference_locked(session, existing_blob)
-                        self._discard_unregistered_candidate(final_path, existing_blob)
-                else:
+                if existing_blob is not candidate:
+                    # A concurrent or earlier publication already owns this content: reference it,
+                    # repair a missing copy with the identical candidate, never delete its bytes.
+                    adopted = self._adopt_missing_blob_locked(existing_blob, final_payload, relative_storage_path)
+                    if adopted:
+                        session.flush()
                     self._add_blob_reference_locked(session, existing_blob)
-                    self._discard_unregistered_candidate(final_path, existing_blob)
+                    if not adopted:
+                        self._discard_unregistered_candidate(final_path, existing_blob)
                 row.status = STATUS_READY
                 row.original_size_bytes = actual_size
                 row.original_sha256 = original_sha256
@@ -5427,11 +5541,25 @@ class MyFilesService:
         )
         session.expire(blob)
 
-    def _discard_unregistered_candidate(self, candidate_path: Path, existing_blob: AppMyFileBlob) -> None:
-        """Delete a private upload candidate, never the canonical file another blob row owns (DFILE-02).
+    def _adopt_missing_blob_locked(self, blob: AppMyFileBlob, candidate: StoredPayload, relative: str) -> bool:
+        # Repair only a missing physical copy with an identical stored representation.
+        # No change to logical identity, version history or reference ownership.
+        path = self._resolve_stored_path(blob.storage_path)
+        if path.is_file():
+            return False
+        if (path.exists() or blob.storage_mode != candidate.mode
+                or blob.stored_sha256 != candidate.stored_sha256
+                or int(blob.stored_size_bytes) != candidate.stored_size_bytes):
+            raise MyFilesValidationError("Stored content is unavailable")
+        blob.storage_path = relative
+        blob.updated_at = _utc_now()
+        return True
 
-        The blob path is derived from owner/hash/extension, so the losing worker's candidate can be
-        the very file the winning blob already points at.
+    def _discard_unregistered_candidate(self, candidate_path: Path, existing_blob: AppMyFileBlob) -> None:
+        """Delete a private upload candidate, never the file another blob row owns (DFILE-02).
+
+        Rows written before private publication still reference the canonical owner/hash/extension
+        path a losing candidate may have used; the guard keeps those legacy copies untouchable.
         """
         try:
             registered = self._resolve_stored_path(existing_blob.storage_path)
@@ -5798,6 +5926,102 @@ class MyFilesService:
     def _selection_share_response(token: str, expires_at: datetime, file_count: int) -> dict[str, Any]:
         return {"token": token, "public_path": f"/shared-folders/{token}",
                 "expires_at": expires_at, "file_count": file_count}
+
+    def list_public_links(self, *, actor: Any) -> list[dict[str, Any]]:
+        uid, now = _actor_id(actor), _utc_now()
+        if uid <= 0:
+            return []
+        links = []
+        with app_session(self._database_url_or_raise()) as session:
+            libraries = {}
+            if self._libraries_present(session):
+                for lib in session.scalars(select(AppMyFileLibrary).where(AppMyFileLibrary.deleted_at.is_(None))):
+                    # ``library_role_locked`` already resolves admins and department members to ``manage``.
+                    if lib.owner_user_id < 0 and self.library_role_locked(session, lib, uid) == "manage":
+                        libraries[lib.owner_user_id] = lib
+            owners = [uid, *libraries]
+
+            def source(row):
+                library = libraries.get(row.owner_user_id)
+                folder = isinstance(row, AppMyFileFolder)
+                return {"id": row.id, "name": row.name if folder else row.original_file_name,
+                        "folder_id": row.parent_id if folder else row.folder_id,
+                        "library_id": library.id if library else None, "library_name": library.name if library else ""}
+
+            def read_token(encrypted, expected, legacy_plain=""):
+                token = ""
+                if _normalize_text(encrypted):
+                    token = self._decrypt_share_token(encrypted)
+                elif _normalize_text(legacy_plain):
+                    # Legacy plain-only rows are still accepted by the public read path
+                    # (lookup is by hash); surface them here without migrating anything.
+                    token = _normalize_text(legacy_plain)
+                if not token or _hash_token(token) != _normalize_text(expected):
+                    raise MyFilesConfigurationError("Stored public share link failed integrity validation")
+                return token
+
+            for model, kind in ((AppMyFile, "file"), (AppMyFileFolder, "folder")):
+                query = select(model).where(model.owner_user_id.in_(owners), model.deleted_at.is_(None),
+                    model.share_token_hash.is_not(None), model.share_token_hash != "")
+                if kind == "file":
+                    query = query.where(AppMyFile.expires_at > now, AppMyFile.status == STATUS_READY)
+                else:
+                    # Unlike files, ``_public_folder_locked`` requires an encrypted token, so
+                    # legacy plain-only folder rows are not live public links at all.
+                    query = query.where(AppMyFileFolder.share_token_enc.is_not(None), AppMyFileFolder.share_token_enc != "")
+                for row in session.scalars(query):
+                    if kind == "file" and not self._selection_file_available(row, now):
+                        continue
+                    token = read_token(row.share_token_enc, row.share_token_hash, row.share_token)
+                    permanent = kind == "file" and int(row.retention_days or 0) == FOREVER_RETENTION_DAYS
+                    links.append({"kind": kind, "sources": [source(row)], "created_at": row.share_created_at,
+                                  "token": token, "public_path": f"/shared-{kind}s/{token}",
+                                  "expires_at": None if kind == "folder" or permanent else row.expires_at})
+            selections = [(share, json.loads(share.members_json)) for share in session.scalars(
+                select(AppMyFileSelectionShare).where(AppMyFileSelectionShare.created_by_user_id == uid,
+                                                    AppMyFileSelectionShare.expires_at > now))]
+            ids = list({fid for _, members in selections for fid in members})
+            files = {}
+            for offset in range(0, len(ids), 500):
+                for row in session.scalars(select(AppMyFile).where(AppMyFile.id.in_(ids[offset:offset + 500]),
+                                                                AppMyFile.owner_user_id.in_(owners))):
+                    if self._selection_file_available(row, now):
+                        files[row.id] = row
+            for share, members in selections:
+                token = read_token(share.token_enc, share.token_hash)
+                sources = [source(files[fid]) for fid, owner in members.items()
+                           if fid in files and files[fid].owner_user_id == owner]
+                links.append({**self._selection_share_response(token, share.expires_at, len(members)),
+                              "kind": "selection", "created_at": share.created_at, "sources": sources})
+            # Load just the parent chains of visible sources, one batch per level.
+            all_sources = [src for link in links for src in link["sources"]]
+            owner_for = {lib.id: owner for owner, lib in libraries.items()}
+            pending = {src["folder_id"] for src in all_sources if src["folder_id"]}
+            parents = {}
+            while pending:
+                level = list(pending)
+                pending.clear()
+                for start in range(0, len(level), 500):
+                    rows = session.execute(select(AppMyFileFolder.id, AppMyFileFolder.owner_user_id,
+                                                  AppMyFileFolder.parent_id, AppMyFileFolder.name).where(
+                        AppMyFileFolder.id.in_(level[start:start + 500]), AppMyFileFolder.owner_user_id.in_(owners),
+                        AppMyFileFolder.deleted_at.is_(None)))
+                    for fid, owner, parent, name in rows:
+                        parents[fid] = (owner, parent, name)
+                        if parent:
+                            pending.add(parent)
+                pending.difference_update(parents)
+            for src in all_sources:
+                expected = owner_for.get(src["library_id"], uid)
+                current, seen, parts = src["folder_id"], set(), []
+                while current in parents and current not in seen:
+                    seen.add(current)
+                    owner, current, name = parents[current]
+                    if owner != expected:
+                        break
+                    parts.append(name)
+                src["folder_path"] = parts[::-1]
+        return sorted(links, key=lambda item: _coerce_utc(item["created_at"]) or now, reverse=True)
 
     def list_selection_shares(self, *, actor: Any) -> list[dict[str, Any]]:
         with app_session(self._database_url_or_raise()) as session:
