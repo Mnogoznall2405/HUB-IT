@@ -1,6 +1,7 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Stack } from '@mui/material';
 import { chatAPI } from '../../api/client';
+import { HISTORY_UPDATED } from '../../api/assistantDocumentHistory';
 
 import useReadReceipts from '../../components/chat/useReadReceipts';
 import useChatSidebarSearch from '../../components/chat/useChatSidebarSearch';
@@ -401,6 +402,18 @@ export function ChatPageContent({
     retryThreadLoad,
     threadLoadError,
   } = core;
+
+  useEffect(() => {
+    // A successful attach/replace/remove supersedes the card server-side; reload the
+    // authoritative thread instead of trusting any local copy of the outcome.
+    const refresh = ({ detail }) => {
+      if (detail?.conversationId === activeConversationId && activeConversationId) {
+        void loadMessages(activeConversationId, { silent: true, force: true, reason: 'history-documents' });
+      }
+    };
+    window.addEventListener(HISTORY_UPDATED, refresh);
+    return () => window.removeEventListener(HISTORY_UPDATED, refresh);
+  }, [activeConversationId, loadMessages]);
 
   const activeThreadRenderState = resolveActiveThreadRenderState({
     activeConversationId,

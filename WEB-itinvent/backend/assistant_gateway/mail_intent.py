@@ -276,8 +276,7 @@ def mail_intent_tool_entry(name: str) -> dict:
             "(e.g. Отправь мою технику ему), gather the requested data first, resolve contacts, "
             "then use stock question with one question, header 'Получатель письма', multiple=false, "
             "each option label an exact email only, description the name and department. "
-            "For send requests (Отправь) do not use this draft tool: return only a plain preview "
-            "with 'Кому: email', 'Тема: subject', a blank line, then the full body. "
+            "Without an approved input do not create or display a substitute draft; report unavailability. "
             "Only the employee can send from HUB. For indirect draft requests wait for a new addressed prompt. "
             "Do not substitute an EML file for a requested HUB card."
         ),

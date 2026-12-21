@@ -1,8 +1,6 @@
-/* global TextEncoder, TextDecoder, window, URL, Buffer, atob, btoa, clearTimeout, setTimeout */
+/* global TextEncoder, TextDecoder, URL, Buffer, atob, btoa, clearTimeout, setTimeout */
 import {
-  canAskMailRecipient, DOCUMENT_HISTORY_LIMIT, documentMailSuggestion,
-  mailPromptCandidate, mailSourceRequest, namedMailRecipient, plainComposerInput,
-  uniqueMailContact, wantsMailSend, watchMailQuestion,
+  DOCUMENT_HISTORY_LIMIT, documentMailSuggestion, mailSourceRequest, plainComposerInput,
 } from './opencodeMailPrompt';
 import { createTemplatePrompt } from './opencodeTemplatePrompt';
 
@@ -618,11 +616,8 @@ export const createOpencodeFrameBridgeController = ({
   maxTotalRequestsPerMinute = OPENCODE_FRAME_LIMITS.totalRequestsPerMinute,
   isMailDraftEnabled,
   isMailSendEnabled,
-  searchMailContacts,
-  onMailPromptChange,
   onMailSourceRequest,
   onTemplateRequest,
-  onMailRequestFailed,
   onPromptObserved,
   now = () => Date.now(),
 }) => {
@@ -666,19 +661,11 @@ export const createOpencodeFrameBridgeController = ({
   let frameHelloTimer = null;
   let latchedHandshakeFrameState = null;
   const activeRequests = new Map();
-  // At most one held mail prompt at a time. The held request sits in activeRequests like
-  // any other (so aborts and limits behave uniformly) but is forwarded to the native side
-  // only after a trusted top-level approval. The seen/denied key sets are bounded id-only
-  // controller memory: exact retries of an approved action pass unmarked without minting
-  // new authority, while denied/expired input ids are never forwarded again.
-  let mailPrompt = null;
-  let mailQuestion = null;
+  // Bounded id-only controller memory for offered mail source selections: exact replays
+  // of an already offered selection pass as ordinary transport requests, not new UI turns.
   let mailSourceSession = null;
   const canOfferSource = typeof onMailSourceRequest === 'function';
-  const canOfferDraft = typeof onMailPromptChange === 'function';
   const mailSourceKeys = new Set();
-  const mailApprovedKeys = new Set();
-  const mailDeniedKeys = new Set();
   const MAIL_SEEN_KEY_LIMIT = 8192;
   let requestTimestamps = [];
   let uploadChunkRequestTimestamps = [];
@@ -933,13 +920,7 @@ export const createOpencodeFrameBridgeController = ({
     const posted = sendHost(hostMessage);
 
     if (!posted) {
-      const active = activeRequests.get(hostMessage.requestId);
       activeRequests.delete(hostMessage.requestId);
-      if (mailQuestion?.requestId === hostMessage.requestId) mailQuestion = null;
-      if (active?.hostOnly) {
-        onMailRequestFailed?.(undefined, active.sessionId);
-        return;
-      }
       sendSyntheticErrorResponse(
         hostMessage.requestId,
         503,
@@ -1020,29 +1001,6 @@ export const createOpencodeFrameBridgeController = ({
     return accepted;
   };
 
-  const notifyMailPrompt = (info) => {
-    if (canOfferDraft) onMailPromptChange(info);
-  };
-
-  const cancelMailPrompt = () => {
-    mailQuestion = null;
-    const prompt = mailPrompt;
-    if (!prompt) return;
-    mailPrompt = null;
-    clearTimeout(prompt.timer);
-    mailDeniedKeys.add(prompt.key);
-    if (!prompt.followUp) activeRequests.delete(prompt.info.requestId);
-    if (!disposed && !prompt.followUp) {
-      sendSyntheticErrorResponse(
-        prompt.info.requestId,
-        403,
-        'hub.bridge.mail-cancelled',
-        'Поручение на черновик письма отменено.',
-      );
-    }
-    notifyMailPrompt(null);
-  };
-
   // A picker is a best-effort notification, never a held request or an approval.
   const notifyMailSource = (request) => {
     mailSourceSession = request?.sessionId ?? null;
@@ -1116,138 +1074,6 @@ export const createOpencodeFrameBridgeController = ({
     for (const request of activeRequests.values()) request.cancelHistory?.();
     templates.cancel();
     if (mailSourceSession) notifyMailSource(null);
-    cancelMailPrompt();
-  };
-
-  const holdMailPrompt = (candidate, hostMessage, key, followUp = false) => {
-    const prompt = {
-      hostMessage,
-      info: Object.freeze({
-        requestId: hostMessage.requestId, instanceId, recipient: candidate.recipient, text: candidate.text,
-        sessionId: candidate.sessionId,
-        ...(candidate.contactName ? { contactName: candidate.contactName } : {}),
-        ...(candidate.preview ? { preview: candidate.preview, inputId: candidate.inputId } : {}),
-      }),
-      key,
-      followUp,
-      session: candidate.sessionId,
-      body: candidate.body,
-      deadline: now() + 45_000,
-      timer: null,
-    };
-    mailPrompt = prompt;
-    // The stock bridge response-header timeout is 60s; settle before it.
-    prompt.timer = setTimeout(() => {
-      if (mailPrompt === prompt) cancelMailPrompt();
-    }, 45_000);
-    notifyMailPrompt(prompt.info);
-  };
-
-  const trackQuestion = (input, requestId, addressedRecipient = null) => {
-    const key = `${input.sessionId}:${input.inputId}`;
-    const deadline = now() + 180_000;
-    const named = !addressedRecipient && searchMailContacts && isMailSendEnabled?.() && namedMailRecipient(input.text);
-    const finish = (recipient, preview, contactName) => {
-      mailQuestion = null;
-      if (!recipient || mailPrompt || now() >= deadline || !isMailDraftEnabled?.()
-        || mailApprovedKeys.has(key) || mailDeniedKeys.has(key)
-        || mailApprovedKeys.size + mailDeniedKeys.size >= MAIL_SEEN_KEY_LIMIT) return true;
-      if (isMailSendEnabled?.() && wantsMailSend(input.text)) {
-        if (preview) {
-          holdMailPrompt({ ...input, recipient, preview, contactName }, { requestId: createLifecycleRequestId('req') }, key, true);
-        } else {
-          onMailRequestFailed?.(undefined, input.sessionId);
-        }
-        return true;
-      }
-      const text = `Подготовь письмо на ${recipient}:\n${input.text}`;
-      if (text.length > 16_000 || utf8Length(text) > 16 * 1024) return true;
-      const body = { id: `msg_${generateOpencodeFrameToken().slice(0, 26)}`, text };
-      holdMailPrompt({ recipient, text, body, sessionId: input.sessionId }, {
-        version: OPENCODE_FRAME_PROTOCOL_VERSION,
-        type: 'opencode.apiRequest',
-        requestId: createLifecycleRequestId('req'),
-        instanceId,
-        method: 'POST',
-        path: `/api/session/${input.sessionId}/prompt`,
-        headers: { 'content-type': 'application/json' },
-      }, key, true);
-      return true;
-    };
-    const consume = watchMailQuestion(input, (recipient, preview, issue) => {
-      if ((issue === 'content-conflict' || issue === 'preview-invalid') && isMailSendEnabled?.() && wantsMailSend(input.text)) {
-        mailQuestion = null;
-        onMailRequestFailed?.(issue, input.sessionId);
-        return true;
-      }
-      if (!named || recipient || !preview?.proposed) return finish(recipient, preview);
-      const pending = mailQuestion;
-      pending.consume = () => {};
-      // Keep the observation cancellable on a new prompt, reconnect, or grant rotation.
-      Promise.resolve().then(() => searchMailContacts(named)).then((rows) => {
-        if (pending !== mailQuestion) return;
-        const contact = uniqueMailContact(named, rows);
-        if (contact?.recipient !== preview.proposed || input.text.toLowerCase().includes(contact.recipient)) {
-          mailQuestion = null;
-          onMailRequestFailed?.(undefined, input.sessionId);
-          return;
-        }
-        finish(contact.recipient, Object.freeze({ subject: preview.subject, body: preview.body }), contact.name);
-      }).catch(() => {
-        if (pending !== mailQuestion) return;
-        mailQuestion = null;
-        onMailRequestFailed?.(undefined, input.sessionId);
-      });
-      return true;
-    }, addressedRecipient, named);
-    mailQuestion = { consume, deadline, session: input.sessionId, requestId };
-  };
-
-  const decideMailPrompt = (info, allowed) => {
-    const prompt = mailPrompt;
-    // Reference comparison first: a stale React callback or a reused request id can never
-    // match, because the info object identity is unique per held prompt.
-    if (!prompt || !info || prompt.info !== info) return false;
-    const stillValid = !disposed
-      && hostReady
-      && (prompt.followUp || activeRequests.has(info.requestId))
-      && info.instanceId === instanceId
-      && now() < prompt.deadline
-      && isMailDraftEnabled?.() === true;
-    if (info.preview) {
-      // Consume the preview synchronously. It must never mint a mailDraftOnce
-      // marker, trigger a second model turn, or relay any decision to the iframe.
-      const confirmed = allowed === true && stillValid && isMailSendEnabled?.() === true;
-      cancelMailPrompt();
-      return confirmed;
-    }
-    if (allowed === true && stillValid) {
-      if (prompt.followUp && (activeRequests.has(info.requestId) || activeRequests.size >= maxActiveRequests
-        || !acceptRateLimitedRequest(prompt.hostMessage))) {
-        cancelMailPrompt();
-        onMailRequestFailed?.(undefined, prompt.session);
-        return false;
-      }
-      clearTimeout(prompt.timer);
-      mailPrompt = null;
-      mailApprovedKeys.add(prompt.key);
-      notifyMailPrompt(null);
-      if (prompt.followUp) {
-        activeRequests.set(info.requestId, { phase: 'requested', hostOnly: true, sessionId: prompt.session });
-      }
-      // The canonical re-encode is critical: JavaScript object key order is fixed at parse
-      // time, so the exact parsed/displayed snapshot — never the source bytes, which may
-      // carry duplicate keys the .NET side would interpret differently — crosses the bridge.
-      forwardRequest({
-        ...prompt.hostMessage,
-        mailDraftOnce: true,
-        bodyBase64: encodeUtf8Base64(JSON.stringify(prompt.body)),
-      });
-      return true;
-    }
-
-    cancelMailPrompt();
-    return false;
   };
 
   const handleFrameRequest = (message) => {
@@ -1303,7 +1129,6 @@ export const createOpencodeFrameBridgeController = ({
       phase: 'requested',
       responseBytes: 0,
       eventStream: false,
-      sessionEvents: message.method === 'GET' && message.path === '/api/event',
     });
 
     const hostMessage = {
@@ -1323,29 +1148,23 @@ export const createOpencodeFrameBridgeController = ({
       const interrupt = /^\/api\/session\/(ses_[A-Za-z0-9]{26})\/interrupt(?:\?|$)/.exec(message.path);
       if (interrupt) templates.interrupt(interrupt[1]);
       if (interrupt && interrupt[1] === mailSourceSession) notifyMailSource(null);
-      if (interrupt && interrupt[1] === (mailPrompt || mailQuestion)?.session) cancelMailPrompt();
     }
 
-    const mailEnabled = (canOfferSource || canOfferDraft) && isMailDraftEnabled?.() === true;
-    const composer = (onTemplateRequest || mailEnabled) ? plainComposerInput(message) : null;
-    if (!mailPrompt && templates.offer(composer, hostMessage)) {
+    const mailEnabled = canOfferSource && isMailDraftEnabled?.() === true;
+    const composer = (onTemplateRequest || mailEnabled || onPromptObserved) ? plainComposerInput(message) : null;
+    if (templates.offer(composer, hostMessage)) {
       if (mailSourceSession) notifyMailSource(null);
-      mailQuestion = null;
       return;
     }
-    const plain = mailEnabled ? composer : null;
-    const source = canOfferSource && mailSourceRequest(plain);
-    const input = canOfferDraft && !source ? plain : null;
-    const candidate = mailPromptCandidate(input);
+    const source = mailEnabled && mailSourceRequest(composer);
     if (message.method === 'POST' && /\/prompt(?:\?|$)/.test(message.path)) {
       if (typeof onPromptObserved === 'function') {
         try {
           // Structured-send review data: the strict composer shape means only genuine
           // human turns (never automation, queue or file-carrying submissions) become
-          // observations. Best-effort annotation — a failure here must never decide
+          // observations. Best-effort annotation - a failure here must never decide
           // anything about the relay itself.
-          const observed = plainComposerInput(message);
-          if (observed) onPromptObserved({ sessionId: observed.sessionId, inputId: observed.inputId, text: observed.text });
+          if (composer) onPromptObserved({ sessionId: composer.sessionId, inputId: composer.inputId, text: composer.text });
         } catch { /* observation is best-effort */ }
       }
       const sourceKey = source && `${source.sessionId}:${source.inputId}`;
@@ -1355,8 +1174,6 @@ export const createOpencodeFrameBridgeController = ({
         return;
       }
       if (mailSourceSession) notifyMailSource(null);
-      mailQuestion = null;
-      if (mailPrompt?.followUp) cancelMailPrompt();
       if (source) {
         const posted = forwardRequest(hostMessage);
         if (posted && !disposed && isMailSendEnabled?.() === true && mailSourceKeys.size < MAIL_SEEN_KEY_LIMIT) {
@@ -1365,53 +1182,8 @@ export const createOpencodeFrameBridgeController = ({
         }
         return;
       }
-      if (input && !mailPrompt && isMailSendEnabled?.() && wantsMailSend(input.text)
-        && (candidate || canAskMailRecipient(input.text))) {
-        trackQuestion(input, message.requestId, candidate?.recipient);
-        forwardRequest(hostMessage);
-        return;
-      }
-      if (input && !candidate && !mailPrompt && canAskMailRecipient(input.text)) trackQuestion(input, message.requestId);
     }
-    if (candidate) {
-      const key = `${candidate.sessionId}:${candidate.inputId}`;
-      if (mailDeniedKeys.has(key)) {
-        // Denial or expiry is terminal for the input id, including automatic stock retries.
-        activeRequests.delete(message.requestId);
-        sendSyntheticErrorResponse(message.requestId, 403, 'hub.bridge.mail-cancelled', 'Поручение на черновик письма отменено.');
-        return;
-      }
-
-      if (mailApprovedKeys.has(key)) {
-        // Exact automatic retry of an already approved action passes unmarked; the native
-        // side is idempotent for the same input id and no new authority is ever added here.
-        forwardRequest(hostMessage);
-        return;
-      }
-
-      if (mailPrompt) {
-        activeRequests.delete(message.requestId);
-        sendSyntheticErrorResponse(message.requestId, 409, 'hub.bridge.permission-busy', 'Сначала завершите предыдущее поручение.');
-        return;
-      }
-
-      if (mailApprovedKeys.size + mailDeniedKeys.size >= MAIL_SEEN_KEY_LIMIT) {
-        // Bounded id memory: new candidates fail closed, ordinary traffic passes.
-        activeRequests.delete(message.requestId);
-        sendSyntheticErrorResponse(message.requestId, 429, 'hub.bridge.permission-busy', 'Откройте ассистент заново, чтобы подготовить черновик.');
-        return;
-      }
-
-      holdMailPrompt(candidate, hostMessage, key);
-      return;
-    }
-
     forwardRequest(hostMessage);
-  };
-
-  const endMailObservation = (requestId, active) => {
-    if (active?.sessionEvents && mailPrompt?.followUp) cancelMailPrompt();
-    if (active?.sessionEvents || requestId === mailQuestion?.requestId) mailQuestion = null;
   };
 
   const handleFrameAbort = (message) => {
@@ -1419,15 +1191,8 @@ export const createOpencodeFrameBridgeController = ({
       templates.cancel();
       return;
     }
-    if (mailPrompt && mailPrompt.info.requestId === message.requestId) {
-      // The held request never reached the native side: nothing to cancel there, but the
-      // input id is spent — an automatic retry of the same action must not re-prompt.
-      cancelMailPrompt();
-      return;
-    }
     const active = activeRequests.get(message.requestId);
     if (active?.hostOnly) return;
-    endMailObservation(message.requestId, active);
     if (!activeRequests.delete(message.requestId)) return;
     sendHostCancel(message.requestId);
   };
@@ -1439,10 +1204,6 @@ export const createOpencodeFrameBridgeController = ({
     active.phase = 'started';
     active.responseBytes = 0;
     active.eventStream = String(message.headers['content-type'] || '').toLowerCase().includes('text/event-stream');
-    if (message.status >= 300) {
-      if (message.requestId === mailQuestion?.requestId) mailQuestion = null;
-      if (active.hostOnly) onMailRequestFailed?.(undefined, active.sessionId);
-    }
     if (active.hostOnly) return;
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
@@ -1471,12 +1232,6 @@ export const createOpencodeFrameBridgeController = ({
     const active = activeRequests.get(message.requestId);
     if (!active || active.phase !== 'started') return;
     if (active.hostOnly) return;
-    if (active.sessionEvents && active.eventStream && mailQuestion) {
-      mailQuestion.streamId ??= message.requestId;
-      if (now() >= mailQuestion.deadline || mailQuestion.streamId !== message.requestId) mailQuestion = null;
-      else mailQuestion.consume(message.dataBase64);
-    }
-
     const chunkLength = base64ByteLength(message.dataBase64) ?? 0;
     const responseBytes = active.responseBytes + chunkLength;
     if (!active.eventStream && responseBytes > OPENCODE_FRAME_LIMITS.nonEventResponseBytes) {
@@ -1500,7 +1255,6 @@ export const createOpencodeFrameBridgeController = ({
 
   const handleResponseEnd = (message) => {
     const active = activeRequests.get(message.requestId);
-    if (active?.sessionEvents) endMailObservation(message.requestId, active);
     if (!activeRequests.delete(message.requestId) || active.hostOnly) return;
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
@@ -1579,8 +1333,6 @@ export const createOpencodeFrameBridgeController = ({
 
   const handleHostError = (message) => {
     const active = activeRequests.get(message.requestId);
-    endMailObservation(message.requestId, active);
-    if (active?.hostOnly) onMailRequestFailed?.(undefined, active.sessionId);
     if (!activeRequests.delete(message.requestId) || active.hostOnly) return;
 
     sendFrame({
@@ -1724,7 +1476,6 @@ export const createOpencodeFrameBridgeController = ({
 
     installOcr,
     cancelOcr: () => stopOcr(null, true),
-    decideMailPrompt,
     readDocumentMail,
     decideTemplate: templates.decide,
     activeRequestCount: () => activeRequests.size,

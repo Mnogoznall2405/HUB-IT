@@ -4,6 +4,7 @@ const { readFileSync, writeFileSync } = require('node:fs');
 const { dirname, join } = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { chromium } = require(process.env.HUB_QA_PLAYWRIGHT);
+const openLocalAssistant = require('./open_local_assistant.cjs');
 
 const [mode, scenario, action, nonce, output, previousNonce] = process.argv.slice(2);
 const recipientMode = process.env.HUB_QA_DOCUMENT_RECIPIENT ?? 'address';
@@ -462,6 +463,8 @@ async function main() {
   mark('open-assistant');
   const t0 = performance.now();
   await nav.click({ timeout: 10000 });
+  await openLocalAssistant(page);
+
   await page.waitForURL((url) => url.origin === origin && url.pathname === '/ai-agent');
   if (scenario === 'backend-down') {
     await page.getByText(/HUB Assistant недоступен|Восстанавливаем сессию/).first().waitFor({ state: 'visible' });
@@ -469,6 +472,7 @@ async function main() {
     await page.unroute(`${origin}/api/v1/assistant/session-binding`);
     await dash.click();
     await nav.click();
+    await openLocalAssistant(page);
   }
   await iframe.waitFor({ state: 'visible', timeout: 45000 });
   assert.equal(new URL(await iframe.getAttribute('src')).origin, 'https://hub-opencode.local');
@@ -782,6 +786,7 @@ async function main() {
       mark(`cycle-${i}-restore`);
       cycle.reopenUtcMs = Date.now();
       await nav.click();
+      await openLocalAssistant(page);
       await page.waitForURL((url) => url.origin === origin && url.pathname === '/ai-agent');
       await waitComposer();
       await reply.first().waitFor({ state: 'visible', timeout: 25000 });

@@ -273,6 +273,16 @@ def seed_ai_reliability(state_dir):
     ai_chat_service._attach_result_actions(run_id=scope["run_id"], conversation_id=scope["conversation_id"],
                                           bot_user_id=corporate_user, message_id=message["id"])
 
+    if os.environ.get('E2E_AI_HISTORY') == '1':
+        from backend.ai_chat.act_surface import materialize_draft_card_message
+        waiting = action_cards.build_office_mail_draft(
+            conversation_id='reliability-progress', run_id='history-e2e', requester_user_id=owner,
+            action_type='office.mail.send', pin_delivery=True, history_documents=[],
+            payload={'to':['history@example.test'], 'subject':'HUB-HISTORY', 'body':'Направляю документ.', 'is_html':False},
+        )
+        materialize_draft_card_message(bot_user_id=corporate_user, conversation_id='reliability-progress',
+                                       action_id=waiting['id'], body='Выберите документы из общего чата.')
+
     if os.environ.get('E2E_AI_REPLY_LINK') == '1':
         chat_service.send_message(
             current_user_id=corporate_user, conversation_id='reliability-progress',

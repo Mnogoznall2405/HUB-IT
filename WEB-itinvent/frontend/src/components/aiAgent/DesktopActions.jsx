@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Stack, useMediaQuery, useTheme } from '@mui/material';
 import chatAiActionsAPI from '../../api/chatAiActions';
+import { HISTORY_UPDATED } from '../../api/assistantDocumentHistory';
 import { chatThreadMessagesAPI } from '../../api/chatThreadMessages';
 import { captureBrowserAccountSession, BROWSER_ACCOUNT_EVENT } from '../../lib/browserAccountSession';
 import {
@@ -11,11 +12,25 @@ import { buildChatUiTokens } from '../chat/chatUiTokens';
 import { AssistantButton, AssistantPanel } from './AssistantControls';
 
 const ActionCard = lazy(() => import('../chat/ChatBubble').then(({ AiActionCard }) => ({ default: AiActionCard })));
+const DesktopMailAttachment = lazy(() => import('./DesktopMailAttachment'));
 const MailEditor = lazy(() => import('../../pages/chat/AiMailActionEditDialog'));
 const refreshEvents = [
   CHAT_SOCKET_MESSAGE_CREATED_EVENT, CHAT_SOCKET_MESSAGE_UPDATED_EVENT,
-  CHAT_SOCKET_MESSAGE_DELETED_EVENT, CHAT_SOCKET_SNAPSHOT_EVENT, 'focus', 'online',
+  CHAT_SOCKET_MESSAGE_DELETED_EVENT, CHAT_SOCKET_SNAPSHOT_EVENT, HISTORY_UPDATED, 'focus', 'online',
 ];
+
+// Only a confirmed send with a known successful outcome dismisses itself; pending, failed,
+// unknown-outcome and every other result stay until the employee closes them.
+// The timer lives and dies with this card.
+function AutoDismissingResult({ card, onExpire, children }) {
+  useEffect(() => {
+    if (card.action_type !== 'office.mail.send' || card.status !== 'confirmed'
+      || card.result?.send_outcome === 'unknown' || card.result?.success === false) return undefined;
+    const timer = window.setTimeout(() => onExpire(card.id), 4500);
+    return () => window.clearTimeout(timer);
+  }, [card, onExpire]);
+  return children;
+}
 
 async function loadCards(bindingId, signal, exact, preferredId, activeSessionId) {
   if (!exact && activeSessionId === null) return [];
@@ -46,7 +61,7 @@ async function loadCards(bindingId, signal, exact, preferredId, activeSessionId)
   }).filter(Boolean);
 }
 
-export default function DesktopActions({ bindingId, userId, pinned, preferredId, activeSessionId }) {
+export default function DesktopActions({ bindingId, userId, pinned, preferredId, activeSessionId, availableDocuments = [] }) {
   const theme = useTheme();
   const compactMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const ui = useMemo(() => buildChatUiTokens(theme, { compactMobile }), [theme, compactMobile]);
@@ -60,6 +75,7 @@ export default function DesktopActions({ bindingId, userId, pinned, preferredId,
   const deciding = useRef(new Set());
   const mounted = useRef(false);
   const current = useCallback(() => account.userKey === String(userId) && account.isCurrent(), [account, userId]);
+  const dismissResult = useCallback((id) => setResults((rows) => rows.filter((row) => row.id !== id)), []);
   const refresh = useCallback(async () => {
     if (!mounted.current) return;
     active.current?.abort();
@@ -165,20 +181,37 @@ export default function DesktopActions({ bindingId, userId, pinned, preferredId,
         </Alert>}
         <Suspense fallback={<span role="status">Загружаю карточки…</span>}>
           {results.map((card) => (
-            <Stack key={card.id} role="status">
-              <ActionCard embedded actionCard={card} theme={theme} ui={ui} compactMobile={compactMobile} />
-              <AssistantButton onClick={() => setResults((rows) => rows.filter((row) => row.id !== card.id))}>
-                Скрыть результат
-              </AssistantButton>
-            </Stack>
+            <AutoDismissingResult key={card.id} card={card} onExpire={dismissResult}>
+              <Stack role="status">
+                <ActionCard embedded actionCard={card} theme={theme} ui={ui} compactMobile={compactMobile}
+                  historyScope={activeSessionId ? { binding_id: bindingId, opencode_session_id: activeSessionId } : undefined} />
+                <AssistantButton onClick={() => dismissResult(card.id)}>
+                  Скрыть результат
+                </AssistantButton>
+              </Stack>
+            </AutoDismissingResult>
           ))}
-          {messages.filter((row) => !results.some((card) => card.id === row.action_card.id)).map((message) => (
-            <ActionCard embedded key={message.action_card.id} message={message} actionCard={message.action_card}
-              theme={theme} ui={ui} compactMobile={compactMobile}
-              onEditAction={message.action_card.preview?.mail?.delivery_pinned === true && message.action_card.status === 'pending'
-                ? (card) => setEditingId(card.id) : undefined}
-              onConfirmAction={(card) => decide(card, true)} onCancelAction={(card) => decide(card, false)} />
-          ))}
+          {messages.filter((row) => !results.some((card) => card.id === row.action_card.id)).map((message) => {
+            const card = message.action_card;
+            const waitingAttachment = card.action_type === 'office.mail.send' && card.status === 'pending'
+              && card.preview?.mail?.requires_attachment === true
+              && !Array.isArray(card.preview?.mail?.history_documents)
+              && !(card.preview?.mail?.saved_document && card.preview.mail.saved_document.file_name);
+            return (
+              <Stack key={card.id} spacing={0.5}>
+                <ActionCard embedded message={message} actionCard={card}
+                  theme={theme} ui={ui} compactMobile={compactMobile}
+                  historyScope={activeSessionId ? { binding_id: bindingId, opencode_session_id: activeSessionId } : undefined}
+                  onEditAction={card.preview?.mail?.delivery_pinned === true && card.status === 'pending'
+                    ? (target) => setEditingId(target.id) : undefined}
+                  onConfirmAction={(target) => decide(target, true)} onCancelAction={(target) => decide(target, false)} />
+                {waitingAttachment && activeSessionId != null ? (
+                  <DesktopMailAttachment actionId={card.id} bindingId={bindingId} opencodeSessionId={activeSessionId}
+                    userId={userId} documents={availableDocuments} onAttached={() => void refresh()} />
+                ) : null}
+              </Stack>
+            );
+          })}
           {editing && (
             <MailEditor key={editing.id} open actionCard={editing} onClose={() => setEditingId(null)}
               onSubmit={({ subject, body }) => decide(editing, true, { subject, body })} />

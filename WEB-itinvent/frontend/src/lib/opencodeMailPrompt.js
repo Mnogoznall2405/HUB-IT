@@ -1,17 +1,13 @@
 /* global TextDecoder, atob */
 /**
- * Trusted top-level parsing of the single stock composer prompt shape that may be
- * presented to the employee as a one-input mail draft approval. Everything here is
- * presentation gating only: the backend remains the authoritative issuer, and the
- * desktop broker re-validates the same shape independently. A null result never
- * blocks the ordinary relay — it only means "no approval panel".
+ * Trusted top-level parsing of the single stock composer prompt shape. Everything here
+ * is presentation gating only: a null result never blocks the ordinary relay - it only
+ * means "no document suggestion, template or mail source offer". The desktop broker
+ * re-validates the same shape independently.
  */
 
 const PROMPT_PATH = /^\/api\/session\/(ses_[A-Za-z0-9]{26})\/prompt$/;
 const INPUT_ID = /^msg_[A-Za-z0-9]{1,60}$/;
-// Mirrors backend/ai_chat/draft_policy.py _ADDRESSED_MAIL_HEADER exactly: an anchored
-// Cyrillic verb header, one strict ASCII mailbox, body only after newline or colon+space.
-const MAIL_HEADER = /^(?:пожалуйста, )?(?:подготовь|напиши|составь|отправь) письмо(?: на(?: адрес)?| для)? ([^\s:]+?)(?:\n[\s\S]*|:\s[\s\S]*|\.)?$/i;
 const STRICT_MAILBOX = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/;
 
 const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -181,12 +177,6 @@ export const documentMailSuggestion = ({ data }, receipt) => {
   return users.length === 1 ? documentMailFields(users[0], receipt.fileName) : null;
 };
 
-export const mailPromptCandidate = (input) => {
-  const header = input && MAIL_HEADER.exec(input.text.trim());
-  const recipient = header && mailboxAddress(header[1]);
-  return recipient ? Object.freeze({ ...input, recipient }) : null;
-};
-
 // This only offers a picker. Never infer an original, an address or consent from
 // the prompt. In particular, a dictated body is not another instruction.
 const commandHeader = (text) => text.trim().split(/[:\n]/, 1)[0].replace(/\s+/g, ' ')
@@ -214,44 +204,8 @@ export const mailSourceRequest = (input) => {
   return Object.freeze({ kind, text, sessionId, inputId });
 };
 
-// Only an offer to clarify an indirect request. Never reinterpret a failed
-// addressed header or source selection as indirect, or use a mailbox from free-form content.
-// Leading fillers of a naturally phrased request: greetings, acknowledgements
-// and politeness words before the command verb. Fillers only decide whether this
-// turn is watched at all; they carry no meaning for validation or consent.
-const MAIL_FILLER_LEAD = String.raw`(?:(?:привет(?:ствую)?|здравствуй(?:те)?|добрый\s+(?:день|вечер|утро)|да|слушай|прошу|пожалуйста)[\s,;.!]+)*`;
-const MAIL_ASK_COMMAND = new RegExp(`^${MAIL_FILLER_LEAD}(?:отправь(?:те)?|отправляй(?:те)?|напиши(?:те)?|подготовь(?:те)?|составь(?:те)?|перешли|пришли|скинь|отошли(?:те)?|send|draft|write)(?:\\s|$)`, "i");
-
-export const canAskMailRecipient = (text) => (
-  MAIL_ASK_COMMAND.test(text.trim())
-  && !sourceKind(commandHeader(text))
-  && !text.split(/[:\n]/, 1)[0].includes('@')
-);
-
-// A stock question is a suggestion, never consent. Only observe the owned /api/event
-// stream for this plain input. No search through history or reuse of a previous answer.
-const MAIL_SEND_COMMAND = new RegExp(`^${MAIL_FILLER_LEAD}(?:отправь(?:те)?|отправляй(?:те)?|отошли(?:те)?|скинь|send)(?:\\s|$)`, "i");
-
-export const wantsMailSend = (text) => MAIL_SEND_COMMAND.test(text.trim())
-  && !/(?:черновик|не отправ|не посылай|вложени|прикреп|во влож|с файлом|в копи|без отправ|draft)/i.test(text);
-
-// Only a single surname in the addressed part of a send request. Never search
-// the body, a previous turn or model-generated text for recipient candidates.
-export const namedMailRecipient = (text) => {
-  if (!wantsMailSend(text)) return null;
-  const header = text.trim().split(/[:\n]/, 1)[0].trim();
-  const contentLead = "(?:что|об|о|про|сообщи(?:те)?|передай(?:те)?|напиши(?:те)?|скажи(?:те)?|поздравь(?:те)?|напомни(?:те)?|спроси(?:те)?|предупреди(?:те)?|с текстом)(?![а-яё-])";
-  // The surname either ends the command header or is followed by an explicit content
-  // marker. A bare continuation (another "и Петрову" recipient, free-form names)
-  // never resolves silently - ambiguity stays unresolved instead of guessing.
-  const match = new RegExp(
-    `^${MAIL_FILLER_LEAD}(?:отправь(?:те)?|отправляй(?:те)?|отошли(?:те)?|скинь) (?:это письмо|письмо|это|мою технику|список оборудования) ([а-яё-]{3,64})(?![а-яё-])(?:[.!]?$|(?=\\s+${contentLead}))`,
-    "i",
-  ).exec(header);
-  if (!match || /^(ему|ей|мне|нам|всем|сюда|туда|сейчас|потом|сегодня|завтра|снова)$/i.test(match[1])) return null;
-  return documentSurname(match[1]) ?? match[1].toLowerCase().replace(/([оеё]в|[иы]н)у$/, '$1');
-};
-
+// The only directory lookup shape shared with the saved-document mail form: a single
+// surname match from a trusted source. Never reuse free-form text as a recipient.
 export const uniqueMailContact = (name, contacts) => {
   if (!Array.isArray(contacts) || contacts.length !== 1) return null;
   const contact = contacts[0];
@@ -260,117 +214,4 @@ export const uniqueMailContact = (name, contacts) => {
     || /[\p{Cf}\n\t@]/u.test(contact.name) || !contact.name.toLowerCase().split(/[\s,]+/).includes(name)) return null;
   const recipient = mailboxAddress(contact.email);
   return recipient ? Object.freeze({ recipient, name: contact.name }) : null;
-};
-
-const clockTimes = (text) => new Set(
-  [...text.matchAll(/(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?!\d)/g)].map(([, hour, minutes]) => `${Number(hour)}:${minutes}`),
-);
-const calendarDays = (text) => new Set(text.match(
-  /(?<!\p{L})(?:вчера|сегодня|завтра|послезавтра)(?!\p{L})|(?<!\d)(?:\d{4}-\d\d-\d\d|\d{1,2}[./]\d{1,2}[./]\d{4}|\d{1,2} (?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря))(?!\d)/gu,
-));
-const sameValues = (given, proposed) => given.size === proposed.size && [...given].every((value) => proposed.has(value));
-const sendInstruction = /отправку.{0,40}подтверд|подтверд.{0,40}отправку|нажмите «?отправить/;
-
-// Reject a suspect proposal as a whole. Never edit a generated letter behind the
-// employee's back. A contextual "send this" can legitimately quote earlier facts.
-const conflictsWithRequest = (request, { subject, body }) => {
-  const content = `${subject}\n${body}`.toLowerCase().replace(/\s+/g, ' ');
-  const source = request.toLowerCase().replace(/\s+/g, ' ');
-  if (/(?:^|\n|[.!?]\s+)\s*с уважением(?:[,.!\s]|$)/i.test(body) && !/с уважением|подпи(?:ш|с)/.test(source)) return true;
-  if (sendInstruction.test(content) && !sendInstruction.test(source)) return true;
-  const separator = request.search(/(?<!\d):|\n/);
-  if (separator < 0) return false;
-  const instruction = request.slice(separator + 1).toLowerCase().replace(/\s+/g, ' ');
-  if (/не опаздыва/.test(content) && !/опаздыва|опоздан/.test(instruction)) return true;
-  if (/подтвердите|(?:прошу|просим|просьба) подтвердить/.test(content) && !/подтвер/.test(instruction)) return true;
-  return !sameValues(calendarDays(instruction), calendarDays(content))
-    || !sameValues(clockTimes(instruction), clockTimes(content));
-};
-
-// A model response can populate a read-only preview, never the recipient or the decision.
-const previewFromReply = (text, recipient) => {
-  if (typeof text !== 'string' || text.length > 13000 || hasForbiddenTextCharacters(text)) return null;
-  const match = /^Кому: ([^\s]+)\nТема: ([^\n]{1,500})\n\n([\s\S]{1,12000})$/.exec(text.trim());
-  if (!match || mailboxAddress(match[1]) !== recipient || !match[2].trim() || !match[3].trim()) return null;
-  return Object.freeze({ subject: match[2].trim(), body: match[3].trim() });
-};
-
-export const watchMailQuestion = (input, onFinish, addressedRecipient = null, namedRecipient = null) => {
-  let delivered = false;
-  let form = null;
-  let preliminary = null;
-  let recipient = addressedRecipient;
-  let preview = null;
-  let brokenPreview = false;
-  let remainder = '';
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  const handle = ({ type, data }) => {
-    if ((type === 'form.created' ? data?.form?.sessionID : data?.sessionID) !== input.sessionId) return;
-    if (type === 'session.inbox.delivered') {
-      if (delivered || data.inboxID !== input.inputId) return onFinish(null);
-      delivered = true;
-    }
-    if (!delivered) return;
-    if (type === 'session.text.ended' && (recipient || (namedRecipient && !form && !preliminary))) {
-      // The model can propose content, but a named mailbox must independently
-      // match the portal directory before this preview is displayed.
-      const proposed = recipient || mailboxAddress(/^Кому: ([^\s]+)\n/.exec(data.text)?.[1]);
-      preview = proposed && previewFromReply(data.text, proposed);
-      if (!recipient && preview) preview = Object.freeze({ ...preview, proposed });
-      // A visible contract attempt that failed strict parsing must surface as a
-      // user-facing failure notice, never as silence. The notice is presentation
-      // only - it carries no authority and changes no validation outcome.
-      brokenPreview = !preview && /^Кому:\s*\S/m.test(typeof data.text === "string" ? data.text : "");
-    } else if (type === 'form.created') {
-      preview = null;
-      const { fields, id, metadata } = data.form;
-      const field = fields?.[0];
-      if (form || preliminary || metadata?.kind !== 'question' || typeof id !== 'string'
-        || !/^frm_[A-Za-z0-9]{1,60}$/.test(id) || !Array.isArray(fields)) return onFinish(null);
-      if (!fields.some((item) => item?.title === 'Получатель письма')) {
-        preliminary = id;
-        return;
-      }
-      if (fields.length !== 1 || field?.key !== 'q0' || field.type !== 'string'
-        || !Array.isArray(field.options)) return onFinish(null);
-      form = { id, options: field.options };
-    } else if (type === 'form.replied') {
-      if (preliminary && preliminary === data.id) {
-        preliminary = null;
-        return;
-      }
-      const choice = data.answer?.q0;
-      const address = mailboxAddress(choice);
-      if (!form || recipient || form.id !== data.id || !isPlainObject(data.answer)
-        || Object.keys(data.answer).length !== 1 || !address || input.text.toLowerCase().includes(address)
-        || !form.options.some((o) => o?.label === choice && o.value === choice)) return onFinish(null);
-      recipient = address;
-    } else if (type === 'session.execution.succeeded') {
-      // A completed turn can only offer a preview. Consent is a separate portal gesture.
-      if (!preliminary && preview && conflictsWithRequest(input.text, preview)) {
-        return onFinish(null, null, 'content-conflict');
-      }
-      return onFinish(preliminary ? null : recipient, preview, brokenPreview && !preview ? 'preview-invalid' : undefined);
-    } else if (['form.cancelled', 'session.deleted', 'session.inbox.cancelled',
-      'session.execution.interrupted', 'session.execution.failed'].includes(type)) {
-      return onFinish(null);
-    }
-  };
-
-  return (base64) => {
-    // Desktop coalesces complete SSE blocks and can split one across UTF-8 chunks.
-    try {
-      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-      const lines = (remainder + decoder.decode(bytes, { stream: true })).split('\n');
-      remainder = lines.pop();
-      if (remainder.length > 64 * 1024) return onFinish(null);
-      for (const line of lines) {
-        if (line.startsWith('data:') && /"(?:form\.|session\.(?:inbox\.|execution\.|text\.ended|deleted))/.test(line)) {
-          if (handle(JSON.parse(line.slice(5)))) break;
-        }
-      }
-    } catch {
-      onFinish(null);
-    }
-  };
 };

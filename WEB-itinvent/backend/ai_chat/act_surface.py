@@ -16,14 +16,19 @@ the same run_id, and the chat layer dedupes the stable ``client_message_id``.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import mimetypes
 from typing import Any
 from uuid import uuid4
 
 from backend.ai_chat.action_cards import (
-    ACTION_OFFICE_MAIL_FORWARD, ACTION_OFFICE_MAIL_REPLY, DESKTOP_MAIL_RUN_PREFIX,
+    ACTION_OFFICE_MAIL_FORWARD, ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_SEND, DESKTOP_MAIL_RUN_PREFIX,
+    _build_upload_file, _load_checked_saved_document, _require_permission, _set_expired_if_needed,
     attach_run_actions_to_message, build_office_mail_draft,
 )
+from backend.ai_chat.document_history import document_scope, pin_documents
 from backend.ai_chat.desktop_scope import desktop_run_id, desktop_run_prefix
 from backend.ai_chat.mail_forward import forward_identity, pin_forward_files
 from backend.ai_chat.mail_reply import reply_source, reply_targets
@@ -343,3 +348,277 @@ def prepare_saved_document_chat_draft(*, current_user: Any, request: Any) -> dic
         build_card=build,
         surface_body="Подготовлен черновик сообщения с сохранённым документом. Проверьте карточку и подтвердите отправку.",
     )
+
+
+def prepare_shared_document_message(*, current_user: Any, request: Any) -> dict[str, Any]:
+    """Explicit employee publishing of one verified My Files document into the
+    assistant conversation history — the only way a document enters the shared
+    scope besides an ordinary chat upload. Visible consent: the file becomes a
+    permanent chat copy posted as the current user; no AI run is scheduled.
+    """
+    from backend.chat.service import chat_service
+    from backend.services.authorization_service import PERM_CHAT_WRITE, PERM_MY_FILES_READ
+
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    _require_permission(current_user, PERM_CHAT_WRITE)
+    _require_permission(current_user, PERM_MY_FILES_READ)
+    surface = ensure_act_surface(user_id=user_id)
+    conversation_id = _normalize_text(surface["conversation_id"])
+    # The share target is contractual: exactly the user's own corp-assistant
+    # conversation, validated through the same server-owned scope the selectors use.
+    document_scope(user_id, conversation_id, upload=True)
+    chat_service.enforce_file_posting_allowed(current_user_id=user_id, conversation_id=conversation_id)
+    trusted_name, checked, _ref = _load_checked_saved_document(
+        current_user=current_user,
+        ref={"file_id": request.file_id, "sha256": request.sha256},
+    )
+    upload = _build_upload_file(
+        file_name=trusted_name,
+        content_type=mimetypes.guess_type(trusted_name)[0] or "application/octet-stream",
+        payload=checked,
+    )
+    client_key = hashlib.sha256(f"{request.file_id}:{request.sha256.lower()}".encode("utf-8")).hexdigest()
+    try:
+        message = chat_service.send_files(
+            current_user_id=user_id,
+            conversation_id=conversation_id,
+            body="",
+            uploads=[upload],
+            client_message_id=f"shared-doc:{client_key}",
+            defer_push_notifications=True,
+        )
+    finally:
+        upload.file.close()
+    message_id = _normalize_text(message.get("id"))
+    if not message_id:
+        raise LookupError("Shared document message was not created")
+    try:
+        from backend.ai_chat.service import ai_chat_service
+
+        ai_chat_service._enqueue_message_side_effects_after_send(
+            conversation_id=conversation_id,
+            message_id=message_id,
+            message=message,
+        )
+    except Exception:
+        logger.error("shared_document_side_effects_enqueue_failed conversation_id=%s", conversation_id)
+    return {"conversation_id": conversation_id, "message_id": message_id}
+
+
+def prepare_history_documents_update(*, current_user: Any, generation: int | None, action_id: str, request: Any) -> dict[str, Any]:
+    """Portal-only attach/remove of shared-history documents on a waiting or bound
+    history draft. Mirrors the desktop attach contract: never edits in place — a NEW
+    immutable card supersedes the target through the transactional replacement CAS,
+    so no stale preview can ever be confirmed into a send. An explicit empty id list
+    returns the card to waiting; it never makes an empty send possible.
+    """
+    from backend.ai_chat.access import require_conversation_access
+    from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX, PERM_CHAT_READ
+
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    normalized_action_id = _normalize_text(action_id)
+    if not normalized_action_id:
+        raise DesktopMailSourceUnavailable("Черновик недоступен. Обновите карточку.")
+
+    with app_session() as session:
+        row = session.get(AppAiPendingAction, normalized_action_id)
+        if row is None:
+            raise LookupError("Action was not found")
+        if int(row.requester_user_id or 0) != user_id:
+            raise PermissionError("Only the action initiator can change the documents")
+        if _set_expired_if_needed(row):
+            session.flush()
+        payload = json.loads(row.payload_json or "{}") if row.payload_json else {}
+        if not isinstance(payload, dict):
+            payload = {}
+        scope = _normalize_text(payload.get("attachment_scope"))
+        invalid = (
+            row.action_type != ACTION_OFFICE_MAIL_SEND
+            or not _normalize_text(row.message_id)
+            or row.status != "pending"
+            or not isinstance(payload.get("history_documents"), list)
+            or payload.get("pin_delivery") is not True
+            or scope not in {"shared"} and not scope.startswith("mcpact-")
+        )
+        if invalid:
+            raise DesktopMailSourceUnavailable("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
+        mcp_scoped = scope != "shared"
+        if mcp_scoped:
+            # A scoped MCP card may only change inside its exact OpenCode tab scope:
+            # the binding proves the current HUB session owns that tab, and the
+            # structured-mail flag plus sandbox capability must still be in effect.
+            if generation is None or not _normalize_text(getattr(request, "opencode_session_id", None)):
+                raise PermissionError("Действие недоступно.")
+            from backend.assistant_gateway.mcp import _act_mail_send_draft_enabled
+
+            if not _act_mail_send_draft_enabled():
+                raise PermissionError("Подготовка писем в Desktop отключена.")
+            _require_permission(current_user, PERM_CHAT_AI_SANDBOX)
+            _require_permission(current_user, PERM_CHAT_READ)
+            prefix = desktop_run_prefix("mcpact", generation, request.opencode_session_id)
+            if not _normalize_text(row.run_id).startswith(prefix) or payload.get("attachment_scope") != prefix:
+                raise DesktopMailSourceUnavailable("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
+        conversation_id = _normalize_text(row.conversation_id)
+        require_conversation_access(conversation_id, user_id, db=session, lock=True, require_mapping=True)
+        original_preview = json.loads(row.preview_json or "{}") if row.preview_json else {}
+
+    # Resolution and byte verification run outside any app transaction: every id
+    # must still live in this exact conversation, and the pins freeze the verified
+    # content. Failure here is a deterministic conflict, never a partial selection.
+    attachment_ids = list(getattr(request, "attachment_ids", []) or [])
+    try:
+        if attachment_ids:
+            pins, _files = pin_documents(user_id, conversation_id, attachment_ids)
+        else:
+            pins = []
+    except (ValueError, LookupError, PermissionError) as exc:
+        raise DesktopMailSourceUnavailable("Документы недоступны или изменились. Обновите карточку.") from exc
+
+    surface = ensure_act_surface(user_id=user_id)
+    if _normalize_text(surface["conversation_id"]) != conversation_id:
+        raise DesktopMailSourceUnavailable("Черновик недоступен в текущем чате ассистента.")
+
+    new_payload = {key: payload[key] for key in ("to", "cc", "bcc", "subject", "body", "mailbox_id", "is_html") if key in payload}
+    new_payload["replace_action_id"] = normalized_action_id
+    original_review: dict[str, Any] = {}
+    if isinstance(original_preview, dict):
+        warnings = [str(item) for item in list(original_preview.get("warnings") or []) if str(item or "").strip()]
+        if warnings:
+            original_review["warnings"] = warnings
+        review_part = original_preview.get("review") if isinstance(original_preview.get("review"), dict) else {}
+        anchor = _normalize_text((review_part or {}).get("recipient_anchor"))
+        if anchor:
+            original_review["recipient_anchor"] = anchor
+    if mcp_scoped:
+        run_id = desktop_run_id("mcpact", generation, request.opencode_session_id)
+    else:
+        run_id = f"dochist-{uuid4().hex}"
+    try:
+        card = build_office_mail_draft(
+            action_type=ACTION_OFFICE_MAIL_SEND,
+            conversation_id=conversation_id,
+            run_id=run_id,
+            requester_user_id=user_id,
+            payload=new_payload,
+            pin_delivery=True,
+            review=original_review or None,
+            history_documents=pins,
+            history_parent_id=normalized_action_id,
+        )
+    except ValueError as exc:
+        raise DesktopMailSourceUnavailable("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.") from exc
+    try:
+        message_id = materialize_draft_card_message(
+            bot_user_id=int(surface["bot_user_id"]),
+            conversation_id=conversation_id,
+            action_id=card["id"],
+            body="Проверьте черновик письма с вложением." if pins else "Выберите документы из истории чата для письма.",
+        )
+    except Exception:
+        cancel_orphaned_draft(action_id=card["id"], reason="history_documents_materialization_failed")
+        raise
+    return {"id": card["id"], "status": card["status"], "conversation_id": conversation_id,
+            "message_id": message_id, "action_type": ACTION_OFFICE_MAIL_SEND}
+
+
+def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, action_id: str, request: Any) -> dict[str, Any]:
+    """Portal-only attach of one verified saved document to a waiting structured mail draft.
+
+    Never edits the waiting card in place: a NEW immutable card carrying the checked
+    file pin supersedes it through the transactional replacement CAS, so no stale
+    preview can ever be confirmed into a send. Nothing is delivered here — delivery
+    still requires the explicit portal confirmation of the new card.
+    """
+    from backend.ai_chat.access import require_conversation_access
+    from backend.ai_chat.action_cards import _load_checked_saved_document, _set_expired_if_needed
+
+    user_id = int(getattr(current_user, "id", 0) or 0)
+    normalized_action_id = _normalize_text(action_id)
+    if not normalized_action_id:
+        raise DesktopMailSourceUnavailable("Черновик недоступен. Обновите карточку.")
+    prefix = desktop_run_prefix("mcpact", generation, request.opencode_session_id)
+
+    with app_session() as session:
+        row = session.get(AppAiPendingAction, normalized_action_id)
+        if row is None:
+            raise LookupError("Action was not found")
+        if int(row.requester_user_id or 0) != user_id:
+            raise PermissionError("Only the action initiator can attach the document")
+        if _set_expired_if_needed(row):
+            session.flush()
+        payload = json.loads(row.payload_json or "{}") if row.payload_json else {}
+        if not isinstance(payload, dict):
+            payload = {}
+        invalid = (
+            row.action_type != ACTION_OFFICE_MAIL_SEND
+            or not _normalize_text(row.message_id)
+            or row.status != "pending"
+            or not _normalize_text(row.run_id).startswith(prefix)
+            or payload.get("attachment_scope") != prefix
+            or payload.get("pin_delivery") is not True
+            or payload.get("requires_attachment") is not True
+            or isinstance(payload.get("history_documents"), list)
+            or isinstance(payload.get("saved_document"), dict) and _normalize_text((payload.get("saved_document") or {}).get("file_id"))
+            or list(payload.get("attachment_refs") or [])
+            or list(payload.get("generated_file_specs") or [])
+        )
+        if invalid:
+            raise DesktopMailSourceUnavailable("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
+        conversation_id = _normalize_text(row.conversation_id)
+        # Portal visibility is part of the contract: the card must sit in the
+        # requester's mapped assistant conversation, exactly like its confirmation.
+        require_conversation_access(conversation_id, user_id, db=session, lock=True, require_mapping=True)
+        original_preview = json.loads(row.preview_json or "{}") if row.preview_json else {}
+
+    # Owner/hash/blob verification is file IO: it runs outside any app transaction.
+    _trusted_name, _checked_bytes, ref = _load_checked_saved_document(
+        current_user=current_user,
+        ref=request.model_dump(include={"file_id", "sha256"}),
+    )
+
+    surface = ensure_act_surface(user_id=user_id)
+    if _normalize_text(surface["conversation_id"]) != conversation_id:
+        raise DesktopMailSourceUnavailable("Черновик недоступен в текущем чате ассистента.")
+
+    # Allowlist copy: exactly the employee-visible letter fields travel onto the new
+    # card — every server-owned key (pins, review, scopes, replace bookkeeping) is
+    # re-established by the builder or dropped, never inherited from the old payload.
+    new_payload = {key: payload[key] for key in ("to", "cc", "bcc", "subject", "body", "mailbox_id", "is_html") if key in payload}
+    new_payload["replace_action_id"] = normalized_action_id
+    original_review: dict[str, Any] = {}
+    if isinstance(original_preview, dict):
+        warnings = [str(item) for item in list(original_preview.get("warnings") or []) if str(item or "").strip()]
+        if warnings:
+            original_review["warnings"] = warnings
+        review_part = original_preview.get("review") if isinstance(original_preview.get("review"), dict) else {}
+        anchor = _normalize_text((review_part or {}).get("recipient_anchor"))
+        if anchor:
+            original_review["recipient_anchor"] = anchor
+    try:
+        card = build_office_mail_draft(
+            action_type=ACTION_OFFICE_MAIL_SEND,
+            conversation_id=conversation_id,
+            run_id=desktop_run_id(DESKTOP_MAIL_RUN_PREFIX.rstrip("-"), generation, request.opencode_session_id),
+            requester_user_id=user_id,
+            payload=new_payload,
+            pin_delivery=True,
+            saved_document=ref,
+            review=original_review or None,
+            attachment_parent_id=normalized_action_id,
+        )
+    except ValueError as exc:
+        # The replacement CAS is the single-winner mechanism for concurrent attach
+        # attempts: the loser gets a conflict, never a second delivery path.
+        raise DesktopMailSourceUnavailable("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.") from exc
+    try:
+        message_id = materialize_draft_card_message(
+            bot_user_id=int(surface["bot_user_id"]),
+            conversation_id=conversation_id,
+            action_id=card["id"],
+            body="Проверьте черновик письма с вложением.",
+        )
+    except Exception:
+        cancel_orphaned_draft(action_id=card["id"], reason="desktop_mail_attachment_materialization_failed")
+        raise
+    return {"id": card["id"], "status": card["status"], "conversation_id": conversation_id,
+            "message_id": message_id, "action_type": ACTION_OFFICE_MAIL_SEND}

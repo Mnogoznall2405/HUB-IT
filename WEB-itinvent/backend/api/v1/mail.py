@@ -1871,6 +1871,13 @@ async def confirm_assistant_mail(
     ensure_user_permission(current_user, PERM_CHAT_AI_USE)
     if not mail_intent_enabled():
         raise HTTPException(status_code=403, detail="Отправка из ассистента отключена.")
+    from backend.assistant_gateway.mcp import _act_mail_send_draft_enabled
+
+    if _act_mail_send_draft_enabled():
+        # The structured card flow owns assistant mail once its migration switch is
+        # on: the legacy direct-send confirm must never fire underneath it, not even
+        # for a stale frontend that still shows the old immediate-send UI.
+        raise HTTPException(status_code=409, detail="Подтвердите отправку в карточке ассистента.")
     user_id = int(current_user.id)
     if (not session_id or payload.binding_id != assistant_binding_id(user_id, assistant_session_generation(session_id))
             or not await run_in_threadpool(session_service.is_session_active_for_user, session_id, user_id, use_cache=False)):

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { mkdirSync, writeFileSync } = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.HUB_QA_PLAYWRIGHT);
+const openLocalAssistant = require('./open_local_assistant.cjs');
 
 const [mode, nonce, outputDir] = process.argv.slice(2);
 const origin = 'http://127.0.0.1:15181';
@@ -107,6 +108,8 @@ async function main() {
 
   phase = 'open-assistant';
   await nav.click({ timeout: 10000 });
+  await openLocalAssistant(page);
+
   await page.waitForURL((url) => url.pathname === '/ai-agent');
   const frame = page.frameLocator('iframe[title="HUB Assistant"]');
   const overlayDraft = page.locator('[data-testid="assistant-startup"] textarea');

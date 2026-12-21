@@ -1153,13 +1153,13 @@ describe('eager overlap handshake', () => {
   });
 });
 
-describe('opencode frame bridge mail prompt hold', () => {
+describe('opencode frame bridge mail requests', () => {
   const MAIL_SESSION = `ses_${'m'.repeat(26)}`;
   const MAIL_INPUT = `msg_${'x'.repeat(26)}`;
   const MAIL_PATH = `/api/session/${MAIL_SESSION}/prompt`;
   const MAIL_TEXT = 'Подготовь письмо на ivanov@example.org:\nСообщите о переносе, копия petrov@example.org в теле не влияет.';
-  // The candidate unit-test seam is justified here: approval ties authority to an immutable
-  // snapshot through message-lifecycle races (abort/retry/timeout) that no browser E2E can reach.
+  // The request-relay unit seam is justified here: source offers and document suggestions tie
+  // presentation gating to exact composer shapes through transport races no browser E2E can reach.
 
   const utf8b64 = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
   const decodeB64Json = (value) => JSON.parse(
@@ -1178,17 +1178,6 @@ describe('opencode frame bridge mail prompt hold', () => {
   });
 
   const requestId = (label) => `req_${label.padEnd(32, '0').slice(0, 32).replace(/[^0-9a-f]/g, 'a')}`;
-
-  const createMailHarness = (enabled = true) => {
-    const onMailPromptChange = vi.fn();
-    const harness = createHarness({
-      isMailDraftEnabled: () => enabled,
-      onMailPromptChange,
-    });
-    harness.onMailPromptChange = onMailPromptChange;
-    startReadyBridge(harness);
-    return harness;
-  };
 
   const apiRequests = (postToHost) => hostMessages(postToHost, 'opencode.apiRequest');
 
@@ -1479,7 +1468,7 @@ describe('opencode frame bridge mail prompt hold', () => {
     const createSourceHarness = (overrides = {}) => {
       const options = {
         isMailDraftEnabled: () => true, isMailSendEnabled: () => true,
-        onMailSourceRequest: vi.fn(), onMailPromptChange: vi.fn(), onMailRequestFailed: vi.fn(),
+        onMailSourceRequest: vi.fn(),
         ...overrides,
       };
       const harness = createHarness(options);
@@ -1488,7 +1477,7 @@ describe('opencode frame bridge mail prompt hold', () => {
     };
 
     it('relays the original bytes once and offers only an immutable hint, independent of draft approval', () => {
-      const harness = createSourceHarness({ onMailPromptChange: undefined });
+      const harness = createSourceHarness();
       const reply = 'Ответьте на последнее письмо: Спасибо!';
       const bodyBase64 = utf8b64(JSON.stringify(stockBody({
         text: reply, files: [], skills: [], agents: [], delivery: 'steer',
@@ -1499,7 +1488,6 @@ describe('opencode frame bridge mail prompt hold', () => {
       const info = harness.onMailSourceRequest.mock.calls[0][0];
       expect(info).toStrictEqual({ kind: 'reply', text: reply, sessionId: MAIL_SESSION, inputId: MAIL_INPUT });
       expect(Object.isFrozen(info)).toBe(true);
-      expect(harness.controller.decideMailPrompt(info, true)).toBe(false);
       expect(apiRequests(harness.postToHost)).toStrictEqual([{
         version: 1, type: 'opencode.apiRequest', instanceId: TOKEN, requestId: REQUEST_ID,
         method: 'POST', path: MAIL_PATH, headers: { 'content-type': 'application/json' }, bodyBase64,
@@ -1522,8 +1510,6 @@ describe('opencode frame bridge mail prompt hold', () => {
           { kind: 'forward', text, sessionId: MAIL_SESSION, inputId: MAIL_INPUT },
         ]]);
       } else if (harness.onMailSourceRequest) expect(harness.onMailSourceRequest).not.toHaveBeenCalled();
-      expect(harness.onMailPromptChange).not.toHaveBeenCalled();
-      expect(harness.onMailRequestFailed).not.toHaveBeenCalled();
       expect(apiRequests(harness.postToHost).filter((m) => m.method === 'POST'))
         .toEqual([expect.objectContaining({ bodyBase64: mailBodySource(sourceBody) })]);
     });
@@ -1583,20 +1569,6 @@ describe('opencode frame bridge mail prompt hold', () => {
       submit(harness, SECOND_REQUEST_ID, next);
       expect(onMailSourceRequest).toHaveBeenLastCalledWith(null);
       expect(apiRequests(harness.postToHost).map((m) => m.bodyBase64)).toEqual([sourceBody, next].map(mailBodySource));
-      expect(harness.onMailRequestFailed).not.toHaveBeenCalled();
-    });
-
-    it('keeps ordinary draft approval independent after a failed picker notification', () => {
-      const onMailSourceRequest = vi.fn().mockImplementationOnce(() => { throw new Error('unavailable'); });
-      const harness = createSourceHarness({ onMailSourceRequest });
-      submit(harness, REQUEST_ID, sourceBody);
-      submit(harness, SECOND_REQUEST_ID, stockBody({ id: 'msg_next' }));
-      expect(onMailSourceRequest).toHaveBeenLastCalledWith(null);
-      expect(apiRequests(harness.postToHost)).toHaveLength(1);
-      const info = harness.onMailPromptChange.mock.calls[0][0];
-      expect(harness.controller.decideMailPrompt(info, true)).toBe(true);
-      expect(apiRequests(harness.postToHost).map((m) => [m.requestId, m.mailDraftOnce]))
-        .toEqual([[REQUEST_ID, undefined], [SECOND_REQUEST_ID, true]]);
     });
 
     it.each([true, false])('dismisses the picker on grant change (refresh success: %s)', async (success) => {
@@ -1610,375 +1582,49 @@ describe('opencode frame bridge mail prompt hold', () => {
     });
   });
 
-  it('starts a fresh, explicitly approved input after a stock question, not a continuation tool call', () => {
-    const harness = createMailHarness();
-    const flow = questionFlow(harness);
-    flow.reply({ q0: 'petrov@example.org' });
-    expect(harness.onMailPromptChange).not.toHaveBeenCalled();
-    flow.finish();
-    const info = harness.onMailPromptChange.mock.calls[0][0];
-    expect(info.recipient).toBe('petrov@example.org');
-    expect(info.text).toBe('Подготовь письмо на petrov@example.org:\nОтправь мою технику ему');
-    const marked = () => apiRequests(harness.postToHost).filter((item) => item.mailDraftOnce);
-    expect(marked()).toHaveLength(0);
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(true);
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(false);
-    expect(marked()).toHaveLength(1);
-    expect(marked()[0].path).toBe(MAIL_PATH);
-    const body = decodeB64Json(marked()[0].bodyBase64);
-    expect(body.id).not.toBe(MAIL_INPUT);
-    expect(body.text).toBe(info.text);
-    flow.finish();
-    expect(marked()).toHaveLength(1);
-  });
-
-  it.each([
-    'Кому: petrov@example.org\nТема: Техника\n\nМонитор',
-    'Кому: ivanov@example.org\nКопия: petrov@example.org\nТема: Техника\n\nМонитор',
-    'Кому: ivanov@example.org\nТема: Техника\n\n',
-    'Кому: ivanov@example.org\nТема: Техника\n\nМонитор\u202e',
-  ])('does not offer sending an incomplete or mismatched preview: %s', (text) => {
-    const onMailPromptChange = vi.fn();
-    const harness = createHarness({ isMailDraftEnabled: () => true, isMailSendEnabled: () => true, onMailPromptChange });
-    startReadyBridge(harness);
-    const flow = questionFlow(harness);
-    flow.reply({ q0: 'ivanov@example.org' });
-    flow.preview(text);
-    flow.finish();
-    expect(onMailPromptChange).not.toHaveBeenCalled();
-    expect(apiRequests(harness.postToHost).some((item) => item.mailDraftOnce)).toBe(false);
-  });
-
-  it.each([
-    ['other form', { id: 'frm_other' }],
-    ['other session', { sessionID: `ses_${'z'.repeat(26)}` }],
-    ['unlisted mailbox', { answer: { q0: 'other@example.org' } }],
-    ['multi-select', { answer: { q0: ['ivanov@example.org'] } }],
-    ['extra field', { answer: { q0: 'ivanov@example.org', q1: 'x' } }],
-    ['automation', {}, { metadata: { automation: {} } }],
-    ['unrelated input', {}, { text: 'Найди почту Иванова' }],
-    ['ambiguous addressed header', {}, { text: 'Напиши письмо на i@corp.local и p@corp.local' }],
-    ['an email mentioned in the body', {}, { text: 'Отправь письмо ему: укажи ivanov@example.org для справки' }],
-    ['interruption', {}, {}, 'session.execution.interrupted'],
-    ['dismissal', {}, {}, 'form.cancelled'],
-  ])('does not offer a draft for %s', (_, extra, body, terminal) => {
-    const harness = createMailHarness();
-    const flow = questionFlow(harness, body);
-    if (terminal === 'form.cancelled') flow.finish(terminal);
-    flow.reply({ q0: 'ivanov@example.org' }, extra);
-    if (terminal !== 'form.cancelled') flow.finish(terminal);
-    flow.finish();
-    expect(harness.onMailPromptChange).not.toHaveBeenCalled();
-  });
-
-  it('allows a channel question first and surfaces a failed follow-up only to the portal', () => {
-    const onMailRequestFailed = vi.fn();
-    const onMailPromptChange = vi.fn();
-    const harness = createHarness({ isMailDraftEnabled: () => true, onMailPromptChange, onMailRequestFailed });
-    startReadyBridge(harness);
-    const flow = questionFlow(harness, {}, true);
-    flow.reply({ q0: 'ivanov@example.org' });
-    flow.finish();
-    const info = onMailPromptChange.mock.calls[0][0];
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(true);
-    harness.controller.handleHostMessage(hostResponseStart(info.requestId, { status: 403 }));
-    expect(onMailRequestFailed).toHaveBeenCalledTimes(1);
-    expect(onMailRequestFailed).toHaveBeenCalledWith(undefined, MAIL_SESSION);
-    expect(framePosts(harness.frameWindow, 'opencode.responseStart').some((m) => m.requestId === info.requestId)).toBe(false);
-  });
-
-  it('does not bind a new input after a lost event stream or an expired question', () => {
-    for (const reason of ['lost', 'expired']) {
-      const harness = createMailHarness();
-      const flow = questionFlow(harness);
-      flow.reply({ q0: 'ivanov@example.org' });
-      if (reason === 'lost') {
-        harness.controller.handleHostMessage({ type: 'opencode.responseEnd', version: 1, requestId: requestId('ee') });
-        const next = requestId('bb');
-        submit(harness, next, null, {
-          method: 'GET', path: '/api/event', url: 'https://hub-opencode.local/api/event', bodyBase64: null,
-        });
-        harness.controller.handleHostMessage(hostResponseStart(next, { headers: { 'content-type': 'text/event-stream' } }));
-        harness.controller.handleHostMessage({
-          type: 'opencode.responseData', version: 1, requestId: next,
-          dataBase64: utf8b64(`data: {"type":"session.execution.succeeded","data":{"sessionID":"${MAIL_SESSION}"}}\n\n`),
-        });
-      } else {
-        vi.advanceTimersByTime(181_000);
-        flow.finish();
-      }
-      expect(harness.onMailPromptChange).not.toHaveBeenCalled();
-      harness.controller.dispose();
-    }
-  });
-
-  it.each([
-    ['Встреча в 9:00', 'Встреча в 9:00.\n\nОтправку подтвердите, пожалуйста, в чате HUB.'],
-    ['Встреча в 9:00', 'Встреча в 9:00. Прошу не опаздывать.'],
-    ['Встреча в 9:00', 'Встреча в 9:00. Подтвердите, пожалуйста, что время вам подходит.'],
-    ['Встреча в 9:00', 'Встреча сегодня в 9:00.'],
-    ['Встреча в 9:00', 'Встреча 15.12.2026 в 9:00.'],
-    ['Встреча в 9:00', 'Встреча 15 декабря в 9:00.'],
-    ['Встреча завтра в 9:00', 'Встреча в 9:00.'],
-    ['Встреча в 9:00', 'Встреча в 9:00. Подтвердите отправку письма в HUB.'],
-    ['Встреча в 9:00', 'Встреча в 19:00.'],
-    ['Встреча в 9:00', 'Встреча в 9:00.\n\nС уважением, Иванова Анна'],
-    ['Встреча в 9:00', 'Встреча в 9:00. Просьба подтвердить участие.'],
-    ['Встреча в 9:00', 'Встреча в 9:00.\n\nС уважением,'],
-    ['Встреча в 9:00', 'Встреча в 9:00.', 'Совещание завтра'],
-  ])('does not enable send for unsolicited content: %s / %s / %s', (request, body, subject = 'Встреча') => {
-    const onMailPromptChange = vi.fn();
-    const onMailRequestFailed = vi.fn();
-    const harness = createHarness({
-      isMailDraftEnabled: () => true, isMailSendEnabled: () => true, onMailPromptChange, onMailRequestFailed,
-    });
-    startReadyBridge(harness);
-    const flow = questionFlow(harness, { text: `Отправь письмо на ivanov@example.org: ${request}` }, false, false);
-    flow.preview(`Кому: ivanov@example.org\nТема: ${subject}\n\n${body}`);
-    flow.finish();
-    expect(onMailPromptChange).not.toHaveBeenCalled();
-    expect(onMailRequestFailed).toHaveBeenCalledTimes(1);
-    expect(apiRequests(harness.postToHost).some((item) => item.mailDraftOnce)).toBe(false);
-  });
-
-  it.each([
-    ['встреча завтра в 9:00, попроси не опаздывать и подтвердить участие', 'Встреча завтра в 09:00. Прошу не опаздывать. Подтвердите участие.'],
-    ['встреча завтра в 9:00. Подпиши: С уважением, Анна', 'Встреча завтра в 09:00.\n\nС уважением, Анна'],
-    ['встреча завтра в 9:00. Просьба подтвердить отправку груза.', 'Встреча завтра в 9:00. Просьба подтвердить отправку груза.'],
-  ])('preserves explicitly requested details after a recipient choice: %s', (instruction, body) => {
-    const onMailPromptChange = vi.fn();
-    const harness = createHarness({ isMailDraftEnabled: () => true, isMailSendEnabled: () => true, onMailPromptChange });
-    startReadyBridge(harness);
-    const flow = questionFlow(harness, { text: `Отправь письмо ему: ${instruction}` });
-    flow.reply({ q0: 'ivanov@example.org' });
-    flow.preview(`Кому: ivanov@example.org\nТема: Встреча завтра\n\n${body}`);
-    flow.finish();
-    expect(onMailPromptChange.mock.calls[0][0].preview.body).toBe(body);
-  });
-
-  const contact = { name: 'Тест Пахотин', email: 'test@example.org', source: 'exchange_gal' };
-  const namedFlow = (lookup, text = 'Отправь письмо Пахотину: встреча в 14:00') => {
-    const onMailPromptChange = vi.fn();
-    const harness = createHarness({
-      isMailDraftEnabled: () => true, isMailSendEnabled: () => true, onMailPromptChange, searchMailContacts: lookup,
-    });
-    startReadyBridge(harness);
-    const flow = questionFlow(harness, { text }, false, false);
-    flow.preview('Кому: test@example.org\nТема: Встреча\n\nВстреча в 14:00');
-    flow.finish();
-    return { harness, onMailPromptChange };
-  };
-
-  it.each([['Орловой', 'орлова', 'Орлова Анна'], ['Козловскому', 'козловский', 'Козловский Иван']])(
-    'checks the exact directory name for %s before offering a preview', async (word, surname, name) => {
-      const lookup = vi.fn().mockResolvedValue([{ ...contact, name }]);
-      const { onMailPromptChange } = namedFlow(lookup, `Отправь письмо ${word}: встреча в 14:00`);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(lookup).toHaveBeenCalledWith(surname);
-      expect(onMailPromptChange.mock.calls[0][0]).toMatchObject({ contactName: name, recipient: contact.email });
-    },
-  );
-
-  it.each(['Отправь это Пахотину', 'Отправь письмо Пахотину: встреча в 14:00'])(
-    'offers a single verified contact without a second question: %s', async (text) => {
-      const lookup = vi.fn().mockResolvedValue([contact]);
-      const { harness, onMailPromptChange } = namedFlow(lookup, text);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(lookup).toHaveBeenCalledWith('пахотин');
-      const info = onMailPromptChange.mock.calls[0][0];
-      expect(info).toMatchObject({ contactName: contact.name, recipient: contact.email, preview: { body: 'Встреча в 14:00' } });
-      expect(harness.controller.decideMailPrompt(info, true)).toBe(true);
-      expect(harness.controller.decideMailPrompt(info, true)).toBe(false);
-      expect(apiRequests(harness.postToHost).some((item) => item.mailDraftOnce)).toBe(false);
-    },
-  );
-
-  it.each([
-    'Привет, отправь письмо пахотину что он молодец',
-  ])('tracks a naturally phrased send request: %s', async (text) => {
-    const lookup = vi.fn().mockResolvedValue([contact]);
-    const { harness, onMailPromptChange } = namedFlow(lookup, text);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(lookup).toHaveBeenCalledWith('пахотин');
-    const info = onMailPromptChange.mock.calls[0][0];
-    expect(info).toMatchObject({ contactName: contact.name, recipient: contact.email });
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(true);
-  });
-
-  it('tracks a bare follow-up send command through the recipient question', () => {
-    const onMailPromptChange = vi.fn();
-    const harness = createHarness({
-      isMailDraftEnabled: () => true, isMailSendEnabled: () => true, onMailPromptChange,
-    });
-    startReadyBridge(harness);
-    const flow = questionFlow(harness, { text: 'Да отправляй' });
-    flow.reply({ q0: 'ivanov@example.org' });
-    flow.preview('Кому: ivanov@example.org\nТема: Техника\n\nСписок прилагается.');
-    flow.finish();
-    const info = onMailPromptChange.mock.calls[0][0];
-    expect(info.recipient).toBe('ivanov@example.org');
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(true);
-  });
-
-  it.each([
-    'Да не отправляй ничего',
-    'Привет, подготовь черновик Пахотину',
-    'Скажи привет и отправь письмо Пахотину',
-  ])('does not track a widened negative or non-command phrasing: %s', async (text) => {
-    const lookup = vi.fn().mockResolvedValue([contact]);
-    const { onMailPromptChange } = namedFlow(lookup, text);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(lookup).not.toHaveBeenCalled();
-    expect(onMailPromptChange).not.toHaveBeenCalled();
-  });
-
-  it('surfaces a notice when the model attempts the preview format but breaks it', async () => {
-    const onMailRequestFailed = vi.fn();
-    const onMailPromptChange = vi.fn();
-    const harness = createHarness({
-      isMailDraftEnabled: () => true, isMailSendEnabled: () => true,
-      onMailPromptChange, onMailRequestFailed,
-      searchMailContacts: vi.fn().mockResolvedValue([contact]),
-    });
-    startReadyBridge(harness);
-    const flow = questionFlow(harness, { text: 'Привет, отправь письмо пахотину что он молодец' }, false, false);
-    flow.preview('Кому: test@example.org Тема: Привет\n\nТы молодец');
-    flow.finish();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(onMailPromptChange).not.toHaveBeenCalled();
-    expect(onMailRequestFailed).toHaveBeenCalledWith('preview-invalid', MAIL_SESSION);
-  });
-
-  it.each([
-    [[]], [[contact, { ...contact, email: 'other@example.org' }]],
-    [[{ ...contact, email: 'other@example.org' }]], [[{ ...contact, name: 'Тест Пахотина' }]],
-    [[{ ...contact, source: 'unknown' }]],
-  ])('rejects an unverified or ambiguous named recipient: %j', async (rows) => {
-    const { onMailPromptChange } = namedFlow(async () => rows);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(onMailPromptChange).not.toHaveBeenCalled();
-  });
-
-  it.each(['Отправь письмо ему: Пахотину', 'Отправь это Пахотину и Петрову', 'Подготовь черновик Пахотину'])(
-    'does not silently resolve a surname for %s', async (text) => {
-      const lookup = vi.fn().mockResolvedValue([contact]);
-      const { onMailPromptChange } = namedFlow(lookup, text);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(lookup).not.toHaveBeenCalled();
-      expect(onMailPromptChange).not.toHaveBeenCalled();
-    },
-  );
-
-  it('ignores late directory results after the next task', async () => {
-    let resolve;
-    const pending = new Promise((done) => { resolve = done; });
-    const { harness, onMailPromptChange } = namedFlow(() => pending);
-    await vi.advanceTimersByTimeAsync(0);
-    submit(harness, requestId('12'), stockBody({ id: 'msg_next', text: 'Не надо' }));
-    resolve([contact]);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(onMailPromptChange).not.toHaveBeenCalled();
-  });
-
-  it('withdraws a finished preview when its OpenCode event stream closes before confirmation', () => {
-    const onMailPromptChange = vi.fn();
-    const harness = createHarness({ isMailDraftEnabled: () => true, isMailSendEnabled: () => true, onMailPromptChange });
-    startReadyBridge(harness);
-    const flow = questionFlow(harness);
-    flow.reply({ q0: 'ivanov@example.org' });
-    flow.preview('Кому: ivanov@example.org\nТема: Техника\n\nМонитор');
-    flow.finish();
-    const info = onMailPromptChange.mock.calls[0][0];
-    expect(info.preview.body).toBe('Монитор');
-    harness.controller.handleHostMessage({ type: 'opencode.responseEnd', version: 1, requestId: requestId('ee') });
-    expect(onMailPromptChange).toHaveBeenLastCalledWith(null);
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(false);
-  });
-
-  it('drops a question proposal when the employee changes the task before approving', () => {
-    const harness = createMailHarness();
-    const flow = questionFlow(harness);
-    flow.reply({ q0: 'ivanov@example.org' });
-    flow.finish();
-    const info = harness.onMailPromptChange.mock.calls[0][0];
-    submit(harness, requestId('12'), stockBody({ id: 'msg_next', text: 'Не надо' }));
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(false);
-    expect(apiRequests(harness.postToHost).some((m) => m.mailDraftOnce)).toBe(false);
-  });
-
-  it('holds an eligible stock mail prompt with mirrored metadata instead of relaying it', () => {
-    const harness = createMailHarness();
-    const id = requestId('hold');
-
-    submit(harness, id, stockBody({ metadata: { displayText: MAIL_TEXT } }));
-
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-    expect(harness.onMailPromptChange).toHaveBeenCalledTimes(1);
-    const info = harness.onMailPromptChange.mock.calls[0][0];
-    expect(Object.isFrozen(info)).toBe(true);
-    expect(info.requestId).toBe(id);
-    expect(info.recipient).toBe('ivanov@example.org');
-    expect(info.text).toBe(MAIL_TEXT);
-    expect(info.sessionId).toBe(MAIL_SESSION);
-    expect(info).not.toHaveProperty('inputId');
-  });
-
   it('rejects frame envelopes carrying mailDraftOnce or other unexpected fields', () => {
     expect(validateOpencodeFrameMessage({ ...requestMessage(), mailDraftOnce: true }, TOKEN)).toBeNull();
     expect(validateOpencodeFrameMessage({ ...requestMessage(), mailRecipient: 'a@b.ru' }, TOKEN)).toBeNull();
   });
 
-  it('approval forwards exactly once with a canonical re-encoded body and no key leaks', () => {
-    const harness = createMailHarness();
-    const id = requestId('approve');
-    const body = stockBody();
-    // Whitespace-heavy source proves the forwarded bytes are the re-encoded snapshot, never the source.
-    const spaced = JSON.stringify(body).replace('{', '{ ');
-    harness.controller.handleFrameMessage({
-      source: harness.frameWindow,
-      data: mailRequest(id, null, { bodyBase64: utf8b64(spaced) }),
+  it.each([
+    ['direct-address', 'Подготовь письмо на ivanov@example.org:\nСообщите о переносе встречи на 14:00.'],
+    ['named', 'Отправь письмо Иванову: встреча перенесена на 14:00'],
+  ])('forwards a %s mail request once and unmarked, with no approval or sending even for matching SSE text', (label, text) => {
+    const onMailSourceRequest = vi.fn();
+    const harness = createHarness({
+      isMailDraftEnabled: () => true, isMailSendEnabled: () => true, onMailSourceRequest,
     });
-    const info = harness.onMailPromptChange.mock.calls[0][0];
+    startReadyBridge(harness);
+    const stream = requestId('ee');
+    submit(harness, stream, null, {
+      method: 'GET', path: '/api/event', url: 'https://hub-opencode.local/api/event', bodyBase64: null,
+    });
+    harness.controller.handleHostMessage(hostResponseStart(stream, { headers: { 'content-type': 'text/event-stream' } }));
+    const body = stockBody({ text });
+    submit(harness, REQUEST_ID, body);
 
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(true);
+    const sent = apiRequests(harness.postToHost).filter((m) => m.method === 'POST');
+    expect(sent, label).toHaveLength(1);
+    expect(sent[0], label).not.toHaveProperty('mailDraftOnce');
+    expect(sent[0].bodyBase64, label).toBe(mailBodySource(body));
+    expect(onMailSourceRequest, label).not.toHaveBeenCalled();
 
-    const sent = apiRequests(harness.postToHost);
-    expect(sent).toHaveLength(1);
-    expect(sent[0].mailDraftOnce).toBe(true);
-    expect(Object.keys(sent[0]).sort()).toEqual([
-      'bodyBase64', 'headers', 'instanceId', 'mailDraftOnce', 'method', 'path', 'requestId', 'type', 'version',
-    ]);
-    expect(sent[0]).not.toHaveProperty('grant');
-    expect(sent[0]).not.toHaveProperty('handle');
-    expect(sent[0]).not.toHaveProperty('assistantGrant');
-    expect(decodeB64Json(sent[0].bodyBase64)).toEqual(body);
-    expect(sent[0].bodyBase64).toBe(mailBodySource(body));
-    expect(sent[0].bodyBase64).not.toBe(utf8b64(spaced));
-    expect(harness.onMailPromptChange).toHaveBeenLastCalledWith(null);
-
-    // A second decision for the same info is inert: authority is single-use.
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(false);
-    expect(apiRequests(harness.postToHost)).toHaveLength(1);
+    // Even a perfect preview-shaped model reply changes nothing: no approval, no extra
+    // request, no synthetic frame - the stream passes to the frame byte for byte.
+    const event = (type, data) => `data: ${JSON.stringify({ type, data: { sessionID: MAIL_SESSION, ...data } })}\n\n`;
+    const events = event('session.inbox.delivered', { inboxID: MAIL_INPUT })
+      + event('session.text.ended', { text: 'Кому: ivanov@example.org\nТема: Перенос\n\nВстреча в 14:00.' })
+      + event('session.execution.succeeded', {});
+    harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseData', requestId: stream, dataBase64: utf8b64(events) });
+    harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: stream });
+    expect(apiRequests(harness.postToHost).filter((m) => m.method === 'POST'), label).toHaveLength(1);
+    const relayed = framePosts(harness.frameWindow, 'opencode.responseData').filter((m) => m.requestId === stream);
+    expect(relayed.map((m) => m.dataBase64), label).toEqual([utf8b64(events)]);
+    expect(framePosts(harness.frameWindow, 'opencode.responseStart').filter((m) => m.status === 403), label).toEqual([]);
   });
 
-  it('passes an exact automatic retry of an approved input unmarked without minting new authority', () => {
-    const harness = createMailHarness();
-    submit(harness, requestId('retry1'), stockBody());
-    const info = harness.onMailPromptChange.mock.calls[0][0];
-    harness.controller.decideMailPrompt(info, true);
-    expect(apiRequests(harness.postToHost)).toHaveLength(1);
-
-    submit(harness, requestId('retry2'), stockBody());
-
-    const sent = apiRequests(harness.postToHost);
-    expect(sent).toHaveLength(2);
-    expect(sent[1].mailDraftOnce).toBeUndefined();
-    expect(sent[1].bodyBase64).toBe(mailBodySource(stockBody()));
-    // No re-prompt: the retry must not surface the panel again.
-    expect(harness.onMailPromptChange.mock.calls.filter(([value]) => value !== null)).toHaveLength(1);
-  });
-
-  it('forwards ineligible stock-like prompts as ordinary unmarked traffic', () => {
+  it('forwards stock-like prompts as ordinary unmarked traffic', () => {
     const cases = {
       'body-only text': stockBody({ text: 'Переведи это письмо на ivanov@example.org внутри тела без заголовка' }),
       'ambiguous two addresses': stockBody({ text: 'Подготовь письмо на ivanov@example.org petrov@example.org' }),
@@ -1988,190 +1634,19 @@ describe('opencode frame bridge mail prompt hold', () => {
       'attachments': stockBody({ metadata: { attachments: [{ id: 'att_1' }] } }),
       'mismatched displayText': stockBody({ metadata: { displayText: 'Другое отображение' } }),
       'files present': stockBody({ files: [{ path: 'a.txt' }] }),
-      'control characters': stockBody({ text: 'Подготовь письмо на ivanov@example.org:\r\nВозврат каретки' }),
-      'bidi override': stockBody({ text: 'Подготовь письмо на ivanov@example.org:\n\u202eОбратный порядок' }),
     };
 
     Object.entries(cases).forEach(([label, body], index) => {
-      const harness = createMailHarness();
+      const harness = createHarness({ isMailDraftEnabled: () => true, isMailSendEnabled: () => true });
+      startReadyBridge(harness);
       submit(harness, requestId(`in${index}`), body);
 
       const sent = apiRequests(harness.postToHost);
       expect(sent, label).toHaveLength(1);
-      expect(sent[0].mailDraftOnce, label).toBeUndefined();
+      expect(sent[0], label).not.toHaveProperty('mailDraftOnce');
       expect(sent[0].bodyBase64, label).toBe(mailBodySource(body));
-      expect(harness.onMailPromptChange, label).not.toHaveBeenCalled();
       harness.controller.dispose();
     });
-  });
-
-  it('never consumes even a perfect candidate while the feature is disabled', () => {
-    const harness = createMailHarness(false);
-
-    submit(harness, requestId('disabled'), stockBody());
-
-    const sent = apiRequests(harness.postToHost);
-    expect(sent).toHaveLength(1);
-    expect(sent[0].mailDraftOnce).toBeUndefined();
-    expect(harness.onMailPromptChange).not.toHaveBeenCalled();
-  });
-
-  it('denial replies with a synthetic 403 and suppresses the automatic retry of the same input', () => {
-    const harness = createMailHarness();
-    const id = requestId('deny');
-    submit(harness, id, stockBody());
-    const info = harness.onMailPromptChange.mock.calls[0][0];
-
-    expect(harness.controller.decideMailPrompt(info, false)).toBe(false);
-
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-    const starts = framePosts(harness.frameWindow, 'opencode.responseStart').filter((m) => m.requestId === id);
-    expect(starts).toHaveLength(1);
-    expect(starts[0].status).toBe(403);
-    expect(harness.onMailPromptChange).toHaveBeenLastCalledWith(null);
-
-    // The stock composer retries the same input id automatically: it must not re-prompt or relay.
-    const retryId = requestId('denyr');
-    submit(harness, retryId, stockBody());
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-    const retryStarts = framePosts(harness.frameWindow, 'opencode.responseStart').filter((m) => m.requestId === retryId);
-    expect(retryStarts).toHaveLength(1);
-    expect(retryStarts[0].status).toBe(403);
-    expect(harness.onMailPromptChange.mock.calls.filter(([value]) => value !== null)).toHaveLength(1);
-  });
-
-  it('aborting a held request never reaches the native side and spends the input id', () => {
-    const harness = createMailHarness();
-    const id = requestId('abort');
-    submit(harness, id, stockBody());
-
-    harness.controller.handleFrameMessage({
-      source: harness.frameWindow,
-      data: { version: 1, type: 'opencode.abort', token: TOKEN, requestId: id },
-    });
-
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-    expect(hostMessages(harness.postToHost, 'opencode.cancel')).toHaveLength(0);
-    expect(harness.onMailPromptChange).toHaveBeenLastCalledWith(null);
-
-    submit(harness, requestId('abortr'), stockBody());
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-  });
-
-  it('expires a held prompt before the stock response timeout so a late click cannot mint authority', () => {
-    const harness = createMailHarness();
-    const id = requestId('expiry');
-    submit(harness, id, stockBody());
-    const info = harness.onMailPromptChange.mock.calls[0][0];
-
-    vi.advanceTimersByTime(45_000);
-
-    expect(harness.onMailPromptChange).toHaveBeenLastCalledWith(null);
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(false);
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-    const starts = framePosts(harness.frameWindow, 'opencode.responseStart').filter((m) => m.requestId === id);
-    expect(starts[0].status).toBe(403);
-  });
-
-  it('clears the held submission on a same-session interrupt but not a foreign one', () => {
-    const harness = createMailHarness();
-    submit(harness, requestId('int1'), stockBody());
-    const foreignPath = `/api/session/ses_${'z'.repeat(26)}/interrupt`;
-    harness.controller.handleFrameMessage({
-      source: harness.frameWindow,
-      data: requestMessage({ requestId: requestId('intf'), path: foreignPath, url: `https://hub-opencode.local${foreignPath}`, bodyBase64: null }),
-    });
-    expect(harness.onMailPromptChange).not.toHaveBeenLastCalledWith(null);
-
-    const interruptPath = `${MAIL_PATH.replace('/prompt', '')}/interrupt`;
-    harness.controller.handleFrameMessage({
-      source: harness.frameWindow,
-      data: requestMessage({ requestId: requestId('ints'), path: interruptPath, url: `https://hub-opencode.local${interruptPath}`, bodyBase64: null }),
-    });
-
-    expect(harness.onMailPromptChange).toHaveBeenLastCalledWith(null);
-    // The interrupt itself is ordinary traffic that does relay.
-    expect(apiRequests(harness.postToHost).some((m) => m.path === interruptPath)).toBe(true);
-    expect(apiRequests(harness.postToHost).some((m) => m.mailDraftOnce)).toBe(false);
-  });
-
-  it('dispose drops the held prompt and blocks any late approval', () => {
-    const harness = createMailHarness();
-    submit(harness, requestId('dispose'), stockBody());
-    const info = harness.onMailPromptChange.mock.calls[0][0];
-
-    harness.controller.dispose();
-
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(false);
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-  });
-
-  it('ignores non-reference and stale decision objects', () => {
-    const harness = createMailHarness();
-    submit(harness, requestId('stale'), stockBody());
-    const info = harness.onMailPromptChange.mock.calls[0][0];
-
-    expect(harness.controller.decideMailPrompt({ ...info }, true)).toBe(false);
-    expect(harness.controller.decideMailPrompt(null, true)).toBe(false);
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-
-    harness.controller.dispose();
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-  });
-
-  it('a second candidate while one is held is refused with 409 without disturbing the first', () => {
-    const harness = createMailHarness();
-    submit(harness, requestId('busy1'), stockBody());
-    const busyId = requestId('busy2');
-    submit(harness, busyId, stockBody({ id: `msg_${'y'.repeat(26)}` }));
-
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-    const starts = framePosts(harness.frameWindow, 'opencode.responseStart').filter((m) => m.requestId === busyId);
-    expect(starts).toHaveLength(1);
-    expect(starts[0].status).toBe(409);
-
-    // The first prompt still decides normally.
-    const info = harness.onMailPromptChange.mock.calls[0][0];
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(true);
-    expect(apiRequests(harness.postToHost)).toHaveLength(1);
-  });
-
-  it('a browser-throttled timer cannot extend the approval window', () => {
-    const harness = createMailHarness();
-    submit(harness, requestId('throttle'), stockBody());
-    const info = harness.onMailPromptChange.mock.calls[0][0];
-
-    // The frozen tab never ran the expiry callback, but the wall clock is past the deadline:
-    // the decision-time re-check, not the timer, is the real authority boundary.
-    vi.setSystemTime(Date.now() + 45_001);
-
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(false);
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-  });
-
-  it('a failed grant refresh drops the held prompt and blocks the stale click', async () => {
-    const onMailPromptChange = vi.fn();
-    const harness = createHarness({
-      getAssistantGrant: vi.fn()
-        .mockReturnValueOnce(defaultAssistantGrant(10_000))
-        .mockRejectedValueOnce(new Error('not available')),
-      isMailDraftEnabled: () => true,
-      onMailPromptChange,
-    });
-    harness.onMailPromptChange = onMailPromptChange;
-    startReadyBridge(harness);
-    submit(harness, requestId('refresh'), stockBody());
-    expect(onMailPromptChange).toHaveBeenCalledTimes(1);
-    const info = onMailPromptChange.mock.calls[0][0];
-
-    // The grant expires in 10s, so rotation fires at 80%: its failure is terminal for the
-    // bridge and must consume the held approval instead of leaving it clickable.
-    await vi.advanceTimersByTimeAsync(8_001);
-
-    expect(onMailPromptChange).toHaveBeenLastCalledWith(null);
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
-    expect(harness.controller.decideMailPrompt(info, true)).toBe(false);
-    expect(apiRequests(harness.postToHost)).toHaveLength(0);
   });
 });
 describe('opencode frame bridge prompt observation', () => {

@@ -1,3 +1,4 @@
+/* global crypto, window, File */
 /**
  * Verified upload of an OpenCode-saved document copy into «Мои файлы».
  *
@@ -83,6 +84,8 @@ const throwIfAbortedBeforeSend = (signal) => {
   }
   throw transferError(ERR_UPLOAD_ABORTED_BEFORE_SEND, 'Загрузка отменена до отправки.');
 };
+
+export const sha256Hex = async (bytes) => toHex(await crypto.subtle.digest('SHA-256', bytes));
 
 const toHex = (buffer) => [...new Uint8Array(buffer)]
   .map((byte) => byte.toString(16).padStart(2, '0'))
@@ -178,13 +181,34 @@ export async function uploadVerifiedAssistantDocument({
   assertAccountCurrent(accountSession, userId);
   throwIfAbortedBeforeSend(signal);
 
-  const extension = parsed.fileName.slice(parsed.fileName.lastIndexOf('.') + 1).toLowerCase();
+  return uploadDigestedAssistantDocument({
+    bytes, fileName: parsed.fileName, retentionDays, signal, accountSession, userId,
+  });
+}
+
+/**
+ * Shared transport/metadata tail of the verified upload: everything after the exact
+ * bytes are known and digested. One exclusive single-chain upload of the same byte
+ * snapshot, a pinned extension-derived MIME, strict reply validation and the
+ * unknown-outcome mapping. Callers must have verified the bytes before this point;
+ * nothing here re-reads or alters them.
+ */
+export async function uploadDigestedAssistantDocument({
+  bytes, fileName, retentionDays, signal, accountSession, userId,
+}) {
+  if (!myFilesRetentionOptions.includes(Number(retentionDays))) {
+    throw transferError(ERR_RETENTION_INVALID, 'Недопустимый срок хранения.');
+  }
+  assertAccountCurrent(accountSession, userId);
+  throwIfAbortedBeforeSend(signal);
+
+  const extension = String(fileName).slice(String(fileName).lastIndexOf('.') + 1).toLowerCase();
   const contentType = RECEIPT_MIME_TYPES[extension] || 'application/octet-stream';
 
   let data;
   try {
     data = await myFilesAPI.uploadFile({
-      file: new File([bytes], parsed.fileName, { type: contentType }),
+      file: new File([bytes], fileName, { type: contentType }),
       retentionDays,
       accountSession,
       exclusive: true,
@@ -219,7 +243,7 @@ export async function uploadVerifiedAssistantDocument({
 
   const validReply = data && typeof data.id === 'string' && data.id.length > 0
     && Number(data.original_size_bytes) === bytes.byteLength
-    && data.original_file_name === parsed.fileName
+    && data.original_file_name === fileName
     && Number(data.retention_days) === Number(retentionDays);
   if (!validReply) {
     // The server answered but the stored metadata does not echo the verified file:
@@ -227,6 +251,19 @@ export async function uploadVerifiedAssistantDocument({
     throw transferError(ERR_UPLOAD_UNCERTAIN, 'Не удалось подтвердить сохранение. Проверьте «Мои файлы».');
   }
   return data;
+}
+
+// Employee-picked attachment names, unlike host receipts, may be Cyrillic: the only
+// hard requirements are a single pathless printable name with an allowlisted
+// document extension. The size window mirrors the saved-copy budget exactly.
+// eslint-disable-next-line no-control-regex -- Reject every C0 character in user-supplied attachment names.
+export const ATTACHABLE_FILE_NAME = /^[^\x00-\x1f\\/<>:"|?*\u2028\u2029]{1,150}\.(?:docx|xlsx|pptx|pdf|txt|csv|tsv)$/iu;
+export const ATTACHABLE_MAX_BYTES = MAX_DOCUMENT_BYTES;
+
+export function validateAttachableDocumentFile(file) {
+  if (!file || typeof file.name !== 'string' || !ATTACHABLE_FILE_NAME.test(file.name)) return null;
+  if (!Number.isInteger(file.size) || file.size < 1 || file.size > ATTACHABLE_MAX_BYTES) return null;
+  return file;
 }
 
 export const ERR_DRAFT_REPLY_INVALID = 'ERR_DRAFT_REPLY_INVALID';

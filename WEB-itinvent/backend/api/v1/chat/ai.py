@@ -13,6 +13,7 @@ from backend.ai_chat import desktop_templates
 from backend.ai_chat.desktop_scope import OPENCODE_SESSION
 from backend.assistant_gateway.grants import assistant_binding_id, assistant_session_generation
 from backend.ai_chat.schemas import (
+    ActionDocumentsRequest,
     AiBotListResponse,
     AiConversationStatusResponse,
     AiConversationUpdateRequest,
@@ -20,10 +21,12 @@ from backend.ai_chat.schemas import (
     AiMemoryListResponse,
     AiMemorySettingsRequest,
     AiMemoryUpdateRequest,
+    DesktopMailAttachmentRequest,
     DesktopMailDraftRequest,
     PendingActionPage,
     SavedDocumentChatDraftRequest,
     SavedDocumentMailDraftRequest,
+    SavedDocumentPinRequest,
 )
 from backend.chat.schemas import ChatConversationSummary
 from backend.models.auth import User
@@ -331,6 +334,99 @@ def _after_choice_reply(card: dict[str, Any], current_user: User) -> None:
     )
 
 
+@router.get("/ai/conversations/{conversation_id}/documents")
+async def list_ai_conversation_documents(
+    conversation_id: str,
+    response: Response,
+    before: str | None = Query(None, min_length=1, max_length=64),
+    current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
+):
+    """Paged shared-document history of the employee's own assistant conversation.
+
+    Portal-only surface: the response carries row metadata for display and picking,
+    never file bytes, and the scope is validated server-side on every call.
+    """
+    ensure_user_permission(current_user, PERM_CHAT_READ)
+    from backend.ai_chat.document_history import document_rows
+
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await chat_api()._run_chat_read_call(
+            document_rows, int(current_user.id), conversation_id, before=before or None,
+        )
+    except Exception as exc:
+        chat_api()._raise_chat_http_error(exc)
+
+
+@router.post("/ai/documents/share")
+async def share_ai_document(
+    request: SavedDocumentPinRequest,
+    response: Response,
+    current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
+):
+    """Explicit employee publishing of one verified My Files document into the
+    assistant conversation history. Not part of any model surface: visible consent,
+    a permanent chat copy posted as the current user, and no AI run is scheduled.
+    """
+    ensure_user_permission(current_user, PERM_CHAT_READ)
+    ensure_user_permission(current_user, PERM_CHAT_WRITE)
+    ensure_user_permission(current_user, PERM_MY_FILES_READ)
+    from backend.ai_chat.act_surface import prepare_shared_document_message
+    from backend.ai_chat.action_cards import SavedDocumentUnavailableError
+
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await chat_api()._run_chat_call(
+            prepare_shared_document_message,
+            current_user=current_user,
+            request=request,
+        )
+    except SavedDocumentUnavailableError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Файл ещё не готов, изменён или недоступен. Проверьте его в Моих файлах.",
+        ) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Действие недоступно.") from exc
+    except Exception as exc:
+        chat_api()._raise_chat_http_error(exc)
+
+
+@router.post("/ai/actions/{action_id}/documents")
+async def update_ai_action_documents(
+    action_id: str,
+    request: ActionDocumentsRequest,
+    response: Response,
+    current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
+    session_id: str | None = Depends(get_current_session_id),
+):
+    """Portal-only attach/remove of shared-history documents on a history draft.
+
+    Nonempty ids pin the exact verified selection through a new superseding card;
+    an explicit empty list returns the card to waiting — never an empty send. The
+    original desktop attach-document route is neither reused nor altered.
+    """
+    ensure_user_permission(current_user, PERM_CHAT_READ)
+    ensure_user_permission(current_user, PERM_MAIL_ACCESS)
+    from backend.ai_chat.act_surface import DesktopMailSourceUnavailable, prepare_history_documents_update
+
+    generation = None
+    if request.binding_id:
+        generation = _desktop_generation(current_user, session_id, request.binding_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await chat_api()._run_chat_call(
+            prepare_history_documents_update,
+            current_user=current_user, generation=generation, action_id=action_id, request=request,
+        )
+    except DesktopMailSourceUnavailable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Действие недоступно.") from exc
+    except Exception as exc:
+        chat_api()._raise_chat_http_error(exc)
+
+
 @router.post("/ai/actions/saved-document/mail-draft")
 async def create_saved_document_mail_draft(
     request: SavedDocumentMailDraftRequest,
@@ -499,6 +595,45 @@ async def create_desktop_mail_draft(
         )
     except DesktopMailSourceUnavailable as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        chat_api()._raise_chat_http_error(exc)
+
+
+@router.post("/ai/actions/desktop/{action_id}/attach-document")
+async def attach_desktop_mail_document(
+    action_id: str,
+    request: DesktopMailAttachmentRequest,
+    response: Response,
+    current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
+    session_id: str | None = Depends(get_current_session_id),
+):
+    """Portal-only employee attach for a waiting structured mail draft. Not part of
+    any tool surface: the model cannot invoke it, nothing is sent here, and the new
+    card still requires the explicit portal confirmation."""
+    from backend.ai_chat.act_surface import DesktopMailSourceUnavailable, prepare_desktop_mail_attachment
+    from backend.ai_chat.action_cards import SavedDocumentUnavailableError
+    from backend.assistant_gateway.mcp import _act_mail_send_draft_enabled
+
+    generation = _desktop_generation(current_user, session_id, request.binding_id)
+    ensure_user_permission(current_user, PERM_MAIL_ACCESS)
+    ensure_user_permission(current_user, PERM_MY_FILES_READ)
+    if not _act_mail_send_draft_enabled():
+        raise HTTPException(status_code=403, detail="Подготовка писем в Desktop отключена.")
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await chat_api()._run_chat_call(
+            prepare_desktop_mail_attachment,
+            current_user=current_user, generation=generation, action_id=action_id, request=request,
+        )
+    except SavedDocumentUnavailableError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Файл ещё не готов, изменён или недоступен. Проверьте его в Моих файлах.",
+        ) from exc
+    except DesktopMailSourceUnavailable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Действие недоступно.") from exc
     except Exception as exc:
         chat_api()._raise_chat_http_error(exc)
 

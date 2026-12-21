@@ -645,6 +645,61 @@ describe('ChatBubble', () => {
     expect(onOpenMessageMenu).not.toHaveBeenCalled();
   });
 
+  const renderWaitingAttachmentCard = (mail) => renderWithTheme(
+    <ChatBubble
+      conversationKind="ai"
+      compactMobile
+      message={{
+        id: 'msg-waiting-attachment',
+        kind: 'text',
+        body: 'Mail draft',
+        is_own: false,
+        action_card: {
+          id: 'action-waiting-attachment',
+          action_type: 'office.mail.send',
+          status: 'pending',
+          preview: {
+            title: 'Отправка письма',
+            mail: {
+              to: ['ivanov@example.com'],
+              subject: 'Subject',
+              body_preview: 'Body preview',
+              requires_attachment: true,
+              ...mail,
+            },
+          },
+        },
+      }}
+      navigate={vi.fn()}
+      theme={theme}
+      ui={ui}
+      onOpenReads={vi.fn()}
+      onOpenAttachmentPreview={vi.fn()}
+      onReplyMessage={vi.fn()}
+      onConfirmAction={vi.fn()}
+      onCancelAction={vi.fn()}
+      onEditAction={vi.fn()}
+    />,
+  );
+
+  it('disables confirm and edit on a waiting attachment card but keeps cancel live', () => {
+    renderWaitingAttachmentCard();
+    expect(screen.getByText('Прикрепите документ в ассистенте перед отправкой.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Подтвердить и отправить' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Изменить' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Отменить' }).disabled).toBe(false);
+  });
+
+  it('enables confirm again once the pinned document is present', () => {
+    renderWaitingAttachmentCard({
+      saved_document: { file_name: 'report.docx', size: 1536, sha256: 'ab12cd34ef56' + '0'.repeat(52) },
+    });
+    expect(screen.queryByText('Прикрепите документ в ассистенте перед отправкой.')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Подтвердить и отправить' }).disabled).toBe(false);
+    expect(screen.getByRole('button', { name: 'Изменить' }).disabled).toBe(false);
+    expect(screen.getByText(/Вложение из Моих файлов:.*report\.docx/)).toBeInTheDocument();
+  });
+
   const renderMailAnchorCard = (anchor) => {
     const preview = {
       title: 'Отправка письма',

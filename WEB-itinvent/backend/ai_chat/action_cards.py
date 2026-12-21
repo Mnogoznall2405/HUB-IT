@@ -443,7 +443,14 @@ def _build_office_mail_preview_v2(*, action_type: str, payload: dict[str, Any]) 
     generated_files = _mail_generated_file_previews(payload.get("generated_file_specs"))
     saved_document = payload.get("saved_document") if isinstance(payload.get("saved_document"), dict) else None
     has_saved_document = bool(saved_document) and bool(_normalize_text((saved_document or {}).get("file_id")))
-    attachment_count = len(attachments) + len(generated_files) + (1 if has_saved_document else 0)
+    history_documents = payload.get("history_documents") if isinstance(payload.get("history_documents"), list) else None
+    history_items = [
+        {key: pin.get(key) for key in ("file_name", "size", "sha256", "sequence", "message_id", "attachment_id")}
+        for pin in (history_documents or [])
+        if isinstance(pin, dict)
+    ]
+    waiting_attachment = bool(payload.get("requires_attachment")) and not has_saved_document
+    attachment_count = len(attachments) + len(generated_files) + (1 if has_saved_document else 0) + len(history_items)
     forward = payload.get("forward_source") or {}
     forwarded_files = [
         {key: file[key] for key in ("file_name", "size_bytes", "sha256")}
@@ -453,7 +460,8 @@ def _build_office_mail_preview_v2(*, action_type: str, payload: dict[str, Any]) 
     warnings: list[str] = []
     if not subject:
         warnings.append("Письмо без темы.")
-    if re.search(r"\b(влож|файл|прикреп|attachment|attach)\b", body, flags=re.IGNORECASE) and not attachment_count:
+    if (re.search(r"\b(влож|файл|прикреп|attachment|attach)\b", body, flags=re.IGNORECASE)
+            and not attachment_count and not waiting_attachment):
         warnings.append("В тексте упоминается вложение, но файлы не выбраны.")
     recipient_domains = {
         item.rsplit("@", 1)[1].lower()
@@ -464,7 +472,7 @@ def _build_office_mail_preview_v2(*, action_type: str, payload: dict[str, Any]) 
     if action_type == ACTION_OFFICE_MAIL_FORWARD:
         title = "Пересылка письма"
     source = payload.get("reply_source") or {}
-    return {
+    card_preview = {
         "title": title,
         "summary": f"{subject or 'Без темы'} -> {', '.join(to[:3])}{' +' + str(len(to) - 3) if len(to) > 3 else ''}",
         "effects": ["Отправка с вашей почты. Подпись добавится автоматически."],
@@ -502,6 +510,16 @@ def _build_office_mail_preview_v2(*, action_type: str, payload: dict[str, Any]) 
             "signature_auto": True,
         },
     }
+    if history_documents is not None:
+        # Empty list means the card is still waiting for the employee's pick; the
+        # key is absent entirely on ordinary cards without the shared-history flow.
+        card_preview["mail"]["history_documents"] = history_items
+        card_preview["mail"]["history_scope"] = (
+            "shared" if _normalize_text(payload.get("attachment_scope")) == "shared" else "desktop"
+        )
+    if waiting_attachment:
+        card_preview["mail"]["requires_attachment"] = True
+    return card_preview
 
 
 def _build_office_mail_preview(*, action_type: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1164,6 +1182,43 @@ def create_pending_action(
         require_conversation_access(conversation_id, requester_user_id, db=session, lock=True)
         new_action_id = str(uuid4())
         if replace_action_id:
+            target_json = session.scalar(
+                select(AppAiPendingAction.payload_json).where(
+                    AppAiPendingAction.id == replace_action_id,
+                    AppAiPendingAction.requester_user_id == requester_user_id,
+                    AppAiPendingAction.conversation_id == conversation_id,
+                    AppAiPendingAction.status == ACTION_STATUS_PENDING,
+                )
+            )
+            if target_json is not None:
+                target_payload = _json_loads(target_json, {}) or {}
+                target_ref = target_payload.get("saved_document") if isinstance(target_payload.get("saved_document"), dict) else {}
+                target_needs_file = bool(target_payload.get("requires_attachment")) or bool(_normalize_text((target_ref or {}).get("file_id")))
+                new_ref = payload.get("saved_document") if isinstance(payload, dict) and isinstance(payload.get("saved_document"), dict) else {}
+                server_attach = (
+                    isinstance(payload, dict)
+                    and _normalize_text(payload.get("attachment_parent_id")) == _normalize_text(replace_action_id)
+                    and bool(target_payload.get("requires_attachment"))
+                )
+                if "history_documents" in target_payload:
+                    # Waiting and bound history cards alike are protected from ANY
+                    # replacement except the server attach/remove flow superseding
+                    # the exact parent — tool edits can never drop or substitute
+                    # the pinned shared documents.
+                    server_history_attach = (
+                        isinstance(payload, dict)
+                        and isinstance(payload.get("history_documents"), list)
+                        and _normalize_text(payload.get("history_parent_id")) == _normalize_text(replace_action_id)
+                    )
+                    if not server_history_attach:
+                        raise ValueError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
+                elif target_needs_file and not (server_attach and _normalize_text((new_ref or {}).get("file_id"))):
+                    # A replacement that cannot carry the verified file forward would
+                    # silently drop the required or already attached document. Only the
+                    # server-side attach flow (which re-pins the checked file onto a
+                    # still-waiting target) may supersede such a card; model-driven
+                    # edits are refused with the same generic conflict as the CAS.
+                    raise ValueError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
             replaced = session.execute(
                 update(AppAiPendingAction).where(
                     AppAiPendingAction.id == replace_action_id,
@@ -1176,7 +1231,7 @@ def create_pending_action(
                     status=ACTION_STATUS_CANCELLED,
                     result_json=_json_dumps({"superseded_by": new_action_id}),
                     updated_at=now,
-                )
+                ).execution_options(synchronize_session=False)
             )
             if int(replaced.rowcount or 0) != 1:
                 raise ValueError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
@@ -1823,9 +1878,27 @@ def build_office_mail_draft(
     reply_source_pin: dict[str, Any] | None = None,
     forward_source_pin: dict[str, Any] | None = None,
     review: dict[str, Any] | None = None,
+    requires_attachment: bool = False,
+    attachment_parent_id: str | None = None,
+    history_documents: list[dict[str, Any]] | None = None,
+    history_parent_id: str | None = None,
 ) -> dict[str, Any]:
     if action_type not in OFFICE_MAIL_ACTIONS:
         raise ValueError(f"Unsupported office mail action_type: {action_type}")
+    payload = dict(payload or {})
+    # The attachment requirement and its session scope are server-owned state:
+    # the tool arguments always carry the raw flag (model_dump), so it is popped
+    # here and only the validated dedicated keyword may re-establish it.
+    payload.pop("requires_attachment", None)
+    payload.pop("attachment_scope", None)
+    # Same server-owned rule for the shared-history selector words: the model may
+    # request resolution, but only the validated builder keyword carries the pins.
+    payload.pop("attachment_version", None)
+    payload.pop("attachment_name", None)
+    if "attachment_parent_id" in payload:
+        raise ValueError("attachment_parent_id is server-owned and cannot be supplied in payload")
+    if "history_documents" in payload or "history_parent_id" in payload:
+        raise ValueError("history_documents is server-owned and cannot be supplied in payload")
     to = [_normalize_text(item) for item in list(payload.get("to") or []) if _normalize_text(item)]
     if not to:
         raise ValueError("At least one recipient is required")
@@ -1891,14 +1964,71 @@ def build_office_mail_draft(
         normalized_payload["saved_document"] = pinned_ref
         normalized_payload["attachment_refs"] = []
         normalized_payload["generated_file_specs"] = []
+    if requires_attachment:
+        # Send-only employee-attached document flow: a scoped per-tab MCP act run
+        # with pinned delivery, never a reply, never a replacement and never mixed
+        # with any other attachment source. There is no downgrade path — a caller
+        # that cannot honour the contract gets no card at all.
+        scoped = re.fullmatch(r"mcpact-\d+-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}", _normalize_text(run_id)) is not None
+        if (action_type != ACTION_OFFICE_MAIL_SEND or not pin_delivery or not scoped
+                or normalized_payload["reply_to_message_id"] or normalized_payload["attachment_refs"]
+                or normalized_payload["generated_file_specs"] or saved_document is not None
+                or _normalize_text(payload.get("replace_action_id"))):
+            raise ValueError("requires_attachment is only supported for a scoped pinned new-mail draft")
+        normalized_payload["requires_attachment"] = True
+        # The scope is the run id without its 16-char urlsafe entropy suffix, i.e.
+        # the exact mcpact-<generation>-t<session tag>- prefix: identical letters
+        # drafted in different OpenCode sessions can never dedupe into one card.
+        normalized_payload["attachment_scope"] = run_id[:-16]
+    if attachment_parent_id is not None:
+        normalized_payload["attachment_parent_id"] = _normalize_text(attachment_parent_id)
+    if history_documents is not None:
+        # Shared-history draft: exactly the server-pinned documents (or an empty
+        # waiting list), never mixed with any other attachment source, reply,
+        # forward, helpdesk, legacy parent flow or arbitrary replacement.
+        if not isinstance(history_documents, list) or len(history_documents) > 5:
+            raise ValueError("history_documents must be a bounded server-built list")
+        from backend.ai_chat.document_history import normalize_history_pin
+
+        normalized_history: list[dict[str, Any]] = []
+        for pin in history_documents:
+            try:
+                normalized_history.append(normalize_history_pin(pin))
+            except (ValueError, TypeError) as exc:
+                raise ValueError("history_documents entries must be complete server-built pins") from exc
+        scoped = re.fullmatch(r"mcpact-\d+-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}", _normalize_text(run_id)) is not None
+        if _normalize_text(run_id).startswith("mcpact-") and not scoped:
+            # An MCP act run that lost its tab scope must never degrade into a
+            # shared-scope history draft — the scoped, reviewed shape is the only
+            # MCP form, exactly like the old required-attachment contract.
+            raise ValueError("history_documents requires a scoped or shared non-MCP surface")
+        replace_target = _normalize_text(payload.get("replace_action_id"))
+        if (action_type != ACTION_OFFICE_MAIL_SEND or not pin_delivery
+                or normalized_payload["reply_to_message_id"] or normalized_payload["attachment_refs"]
+                or normalized_payload["generated_file_specs"] or saved_document is not None
+                or helpdesk_mail or attachment_parent_id is not None or requires_attachment):
+            raise ValueError("history_documents is only supported for a pinned new-mail draft")
+        if replace_target and (_normalize_text(history_parent_id) != replace_target or not history_parent_id):
+            # The only replacement of a history draft is the server attach/remove
+            # flow superseding the exact parent card — never a model-driven edit.
+            raise ValueError("history drafts can only be replaced through the server attach flow")
+        normalized_payload["history_documents"] = normalized_history
+        normalized_payload["requires_attachment"] = not normalized_history
+        normalized_payload["attachment_scope"] = run_id[:-16] if scoped else "shared"
+        if history_parent_id is not None:
+            normalized_payload["history_parent_id"] = _normalize_text(history_parent_id)
     preview = _build_office_mail_preview_v2(action_type=action_type, payload=normalized_payload)
     if isinstance(review, dict):
         # Display annotations for the decision point: conflict warnings join the
         # existing yellow warning lane, the recipient anchor rides separately so
         # the portal can give it its own red treatment. Execution payload untouched.
-        extra_warnings = [str(item)[:300] for item in list(review.get("warnings") or []) if str(item or "").strip()]
+        base_warnings = list(preview.get("warnings", []))
+        extra_warnings = [
+            str(item)[:300] for item in list(review.get("warnings") or [])
+            if str(item or "").strip() and str(item)[:300] not in base_warnings
+        ]
         if extra_warnings:
-            preview["warnings"] = [*preview.get("warnings", []), *extra_warnings][:12]
+            preview["warnings"] = [*base_warnings, *extra_warnings][:12]
         anchor = str(review.get("recipient_anchor") or "").strip()
         if anchor in {"anchored", "unanchored", "no_input"}:
             preview["review"] = {"recipient_anchor": anchor}
@@ -2906,9 +3036,23 @@ def _apply_office_mail_overrides(payload: dict[str, Any], overrides: dict[str, A
     if isinstance(overrides, dict) and "pin_delivery" in overrides:
         # Same immutable server-owned rule for the delivery pin.
         raise ValueError("pin_delivery cannot be overridden")
+    if isinstance(overrides, dict) and ("history_documents" in overrides or "history_parent_id" in overrides or "attachment_scope" in overrides):
+        # History pins are immutable server-owned state: no override may create,
+        # replace, rescope or drop them.
+        raise ValueError("history documents cannot be overridden")
     if not isinstance(overrides, dict) or not overrides:
         return dict(payload or {})
     next_payload = dict(payload or {})
+    if "history_documents" in payload:
+        # A shared-history draft is editable in its letter text only; everything
+        # that decides content, recipients or attachments is frozen at build time.
+        if set(overrides) - {"subject", "body"} or not all(isinstance(v, str) for v in overrides.values()):
+            raise ValueError("В письме с документами из чата можно изменить только тему и текст.")
+        next_payload.update({key: _normalize_text(value) for key, value in overrides.items()})
+        if (not 0 < len(next_payload["subject"]) <= 500 or "\r" in next_payload["subject"]
+                or "\n" in next_payload["subject"] or not 0 < len(next_payload["body"]) <= 12000):
+            raise ValueError("Проверьте тему и длину текста письма.")
+        return next_payload
     if payload.get("forward_message_id"):
         if set(overrides) - {"subject", "body"} or not all(isinstance(v, str) for v in overrides.values()):
             raise ValueError("В пересылке можно изменить только тему и комментарий.")
@@ -2966,6 +3110,27 @@ def _apply_office_mail_overrides(payload: dict[str, Any], overrides: dict[str, A
 
 
 def _resolve_office_mail_attachments(*, row: AppAiPendingAction, payload: dict[str, Any], current_user: Any) -> list[tuple[str, bytes]]:
+    if isinstance(payload, dict) and "history_documents" in payload:
+        # Shared-history pins: re-resolve the exact live rows through the owner-
+        # authorized download path and require byte equality with the stored pins,
+        # order included. Deletion, substitution or lost access is a deterministic
+        # non-send — there is no silent missing file and no older fallback. The key
+        # being present but empty or malformed is corruption, not "no attachment":
+        # fail closed instead of dropping through to a bare send.
+        from backend.ai_chat.document_history import pin_documents
+
+        stored = payload.get("history_documents")
+        if not isinstance(stored, list) or not stored:
+            raise ValueError("Письмо не отправлено. Вложение из истории недоступно.")
+        _require_permission(current_user, PERM_CHAT_READ)
+        _require_permission(current_user, PERM_MAIL_ACCESS)
+        _pins, files = pin_documents(
+            int(_user_attr(current_user, "id", 0) or 0),
+            _normalize_text(row.conversation_id),
+            [_normalize_text(pin.get("attachment_id")) for pin in stored if isinstance(pin, dict)],
+            expected=stored,
+        )
+        return files
     saved_ref = payload.get("saved_document") if isinstance(payload, dict) else None
     if isinstance(saved_ref, dict) and _normalize_text(saved_ref.get("file_id")):
         # Pinned saved document: re-verify everything at confirm time — RBAC, owner
@@ -3022,6 +3187,10 @@ def _resolve_office_mail_attachments(*, row: AppAiPendingAction, payload: dict[s
 
 def _execute_office_mail(*, action_type: str, payload: dict[str, Any], current_user: Any, row: AppAiPendingAction | None = None) -> dict[str, Any]:
     _require_permission(current_user, PERM_MAIL_ACCESS)
+    if payload.get("requires_attachment") or payload.get("attachment_parent_id"):
+        required_ref = payload.get("saved_document") if isinstance(payload.get("saved_document"), dict) else {}
+        if not _normalize_text((required_ref or {}).get("file_id")):
+            raise ValueError("Письмо не отправлено. Прикрепите документ в ассистенте перед отправкой.")
     if action_type == ACTION_OFFICE_MAIL_REPLY:
         # Recheck after claiming the card, outside the DB transaction. Failure here
         # is a definite non-send, not an ambiguous Exchange delivery timeout.
@@ -3069,6 +3238,10 @@ def _execute_office_mail(*, action_type: str, payload: dict[str, Any], current_u
         # Only the bytes verified above may leave the mailbox, never a second automatic selection.
         forward_args = {"forward_message_id": lookup["message_id"], "forward_attachment_refs": []}
     else:
+        if row is None and isinstance(payload, dict) and "history_documents" in payload:
+            # A shared-history draft only exists as a durable card: without the row
+            # there is no conversation binding to re-pin against — never a bare send.
+            raise ValueError("Письмо не отправлено. Вложение из истории недоступно.")
         attachments = _resolve_office_mail_attachments(row=row, payload=payload, current_user=current_user) if row is not None else []
     result = mail_service.send_message(
         user_id=int(_user_attr(current_user, "id", 0) or 0),
@@ -3290,6 +3463,52 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
                         or not all(isinstance(value, str) for value in payload_overrides.values())):
                     raise ValueError("Можно изменить только тему и текст письма.")
             confirmed_payload = _apply_office_mail_overrides(_json_loads(row.payload_json, {}) or {}, payload_overrides)
+            waiting_ref = confirmed_payload.get("saved_document") if isinstance(confirmed_payload.get("saved_document"), dict) else {}
+            if confirmed_payload.get("attachment_parent_id"):
+                # A card born of the portal attach flow is only confirmable while the
+                # structured migration and the file-read capability are still in effect:
+                # the rechecks mirror draft creation so a flag rollback or a permission
+                # revocation cannot be circumvented through an already-bound card.
+                from backend.assistant_gateway.mcp import _act_mail_send_draft_enabled
+
+                if not _act_mail_send_draft_enabled():
+                    raise PermissionError("Подготовка писем в Desktop отключена.")
+                _require_permission(current_user, PERM_MY_FILES_READ)
+                if not _normalize_text((waiting_ref or {}).get("file_id")) or not _normalize_text(row.message_id):
+                    raise ValueError("Прикрепите документ в ассистенте перед отправкой.")
+            if confirmed_payload.get("requires_attachment") and not _normalize_text((waiting_ref or {}).get("file_id")):
+                # A card still waiting for its employee-attached document can never
+                # be confirmed — overrides cannot supply the server-owned pin, so
+                # this refusal is absolute. The card stays pending for the attach flow.
+                raise ValueError("Прикрепите документ в ассистенте перед отправкой.")
+            if "history_documents" in confirmed_payload:
+                # Shared-history draft: the live permissions are rechecked before the
+                # CAS claim exactly like the other structured flows; scoped MCP cards
+                # additionally re-verify the sandbox capability and the structured
+                # mail flag, including when the confirm targets a replacement card.
+                for permission in (PERM_CHAT_READ, PERM_CHAT_AI_USE, PERM_MAIL_ACCESS):
+                    _require_permission(current_user, permission)
+                if _normalize_text(confirmed_payload.get("attachment_scope")) != "shared":
+                    from backend.assistant_gateway.mcp import _act_mail_send_draft_enabled
+
+                    if not _act_mail_send_draft_enabled():
+                        raise PermissionError("Подготовка писем в Desktop отключена.")
+                    _require_permission(current_user, PERM_CHAT_AI_SANDBOX)
+                from backend.ai_chat.document_history import normalize_history_pin
+
+                history_pins = confirmed_payload.get("history_documents")
+                pins_valid = isinstance(history_pins, list) and 1 <= len(history_pins) <= 5
+                if pins_valid:
+                    try:
+                        for pin in history_pins:
+                            normalize_history_pin(pin)
+                    except (ValueError, TypeError):
+                        pins_valid = False
+                if not pins_valid or not _normalize_text(row.message_id):
+                    # The card must carry complete server pins AND be anchored to a
+                    # materialized portal message — a confirm of a draft whose chat
+                    # echo never landed is not a delivery the employee ever saw.
+                    raise ValueError("Прикрепите документ в ассистенте перед отправкой.")
             if desktop_mail:
                 subject = confirmed_payload["subject"]
                 if not 0 < len(subject) <= 500 or "\r" in subject or "\n" in subject or len(confirmed_payload["body"]) > 12000:

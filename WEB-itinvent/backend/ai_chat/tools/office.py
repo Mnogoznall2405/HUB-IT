@@ -34,6 +34,7 @@ from backend.services.access_policy_service import user_is_department_manager
 from backend.services.authorization_service import (
     PERM_ANNOUNCEMENTS_MODERATE,
     PERM_MAIL_ACCESS,
+    PERM_MY_FILES_READ,
     PERM_TASKS_CREATE,
     PERM_TASKS_READ,
     PERM_TASKS_MANAGE_ALL,
@@ -362,6 +363,43 @@ class MailDraftArgs(BaseModel):
     def _normalize_text_fields(cls, value):
         text = _normalize_text(value)
         return text or None
+
+
+class MailSendDraftArgs(MailDraftArgs):
+    model_config = ConfigDict(extra="forbid")
+
+    requires_attachment: bool = Field(default=False, strict=True, description='Set true for one local or generated document. The employee must attach it in HUB before confirmation. Never pass local paths, file IDs, attachment_refs or generated_file_specs for it.')
+    attachment_version: Literal['latest', 'previous', 'both', 'choose'] | None = Field(default=None, description='For an EXISTING document in shared HUB chat use latest, previous, both (two documents), or choose if ambiguous. Never recreate a file. HUB resolves and pins verified versions for employee confirmation.')
+    attachment_name: str | None = Field(default=None, max_length=255, description='Optional exact document name mentioned by employee in the shared conversation, never a path or ID.')
+
+    @field_validator("attachment_name", mode="before")
+    @classmethod
+    def _normalize_attachment_name(cls, value):
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("attachment_name must be a plain document name, never a path or ID")
+        text = value.strip()
+        if not text:
+            return None
+        from backend.ai_chat.document_history import plain_document_name
+
+        if not plain_document_name(text):
+            raise ValueError("attachment_name must be a plain document name, never a path or ID")
+        return text
+
+    @model_validator(mode="after")
+    def _validate_history_selector(self):
+        if self.attachment_name and self.attachment_version not in {"latest", "previous"}:
+            raise ValueError("attachment_name is only valid with attachment_version latest or previous")
+        if self.attachment_version is not None:
+            if self.attachment_refs or self.generated_file_specs or self.replace_action_id:
+                raise ValueError("a shared-history draft cannot carry files or replace another draft")
+            if self.requires_attachment:
+                raise ValueError("use either requires_attachment or attachment_version, not both")
+            if self.attachment_version == "both" and self.attachment_name:
+                raise ValueError("both selects the two shared documents without a name")
+        return self
 
 
 class MailReplyDraftArgs(MailDraftArgs):
@@ -763,23 +801,127 @@ class MailSendDraftTool(AiTool):
         "subject, body. Put every addressee in to; people the user asks to copy go in cc. Use e-mail addresses only: "
         "resolve names with office.mail.contacts.resolve first."
     )
-    input_model = MailDraftArgs
+    input_model = MailSendDraftArgs
     stage = "checking_office"
 
-    def execute(self, *, context: AiToolExecutionContext, args: MailDraftArgs) -> AiToolResult:
+    def execute(self, *, context: AiToolExecutionContext, args: MailSendDraftArgs) -> AiToolResult:
         _require_permission(context, PERM_MAIL_ACCESS)
         from backend.ai_chat.action_cards import build_office_mail_draft
 
         review = (context.tool_settings or {}).get("mail_review")
-        card = build_office_mail_draft(
-            action_type="office.mail.send",
-            conversation_id=context.conversation_id,
-            run_id=context.run_id,
-            requester_user_id=int(context.user_id),
-            payload=args.model_dump(mode="json"),
-            pin_delivery=context.bot_id == "hub-assistant-mcp",
-            review=review if isinstance(review, dict) else None,
-        )
+        if context.bot_id == "hub-assistant-mcp" and (args.attachment_refs or args.generated_file_specs):
+            raise AiToolValidationError("Для вложения используйте requires_attachment и карточку ассистента.")
+        requires_attachment = bool(args.requires_attachment)
+        selector = args.attachment_version
+        if requires_attachment and selector is None and context.bot_id != "hub-assistant-mcp":
+            # Web employees never hand-pick local bytes for the structured flow:
+            # the shared-history chooser is the only attachment surface there.
+            selector = "choose"
+            requires_attachment = False
+        if selector is not None:
+            return self._execute_history_send(context=context, args=args, selector=selector, review=review)
+        if requires_attachment:
+            # The employee-attached document flow exists only on the structured MCP
+            # send path: scoped per-tab act run (shape enforced by the builder),
+            # injection review and the file-read permission. Anything else is a
+            # refusal, never a silent downgrade to a plain draft without the
+            # required attachment.
+            if context.bot_id != "hub-assistant-mcp" or not isinstance(review, dict):
+                raise AiToolValidationError("Вложение для письма недоступно в этом контексте. Сообщите об ограничении.")
+            _require_permission(context, PERM_MY_FILES_READ)
+            if args.replace_action_id or args.attachment_refs or args.generated_file_specs:
+                raise AiToolValidationError("Для письма с обязательным вложением не передавайте файлы или замену черновика.")
+        try:
+            card = build_office_mail_draft(
+                action_type="office.mail.send",
+                conversation_id=context.conversation_id,
+                run_id=context.run_id,
+                requester_user_id=int(context.user_id),
+                payload=args.model_dump(mode="json"),
+                pin_delivery=context.bot_id == "hub-assistant-mcp",
+                review=review if isinstance(review, dict) else None,
+                requires_attachment=requires_attachment,
+            )
+        except ValueError as exc:
+            # Build-time refusals (missing recipients, stale or attachment-protected
+            # replace targets) are model-correctable input problems, not internal
+            # errors: surface them through the validation boundary.
+            raise AiToolValidationError(str(exc)) from exc
+        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
+
+    def _execute_history_send(self, *, context: AiToolExecutionContext, args: MailSendDraftArgs, selector: str, review) -> AiToolResult:
+        """Structured send carrying documents already shared in the assistant conversation.
+
+        Resolution is fully server-owned: the model supplies only a version word and
+        an optional exact name; the conversation history decides which immutable
+        bytes are pinned. Anything ambiguous or inaccessible degrades to a waiting
+        card (empty pin list) — never a guess, never a silent stale fallback.
+        """
+        from backend.ai_chat.action_cards import build_office_mail_draft
+        from backend.ai_chat.document_history import document_rows, document_scope, pin_documents, select_documents
+        from backend.services.authorization_service import PERM_CHAT_AI_USE, PERM_CHAT_READ
+
+        mcp = context.bot_id == "hub-assistant-mcp"
+        for permission in (PERM_CHAT_READ, PERM_CHAT_AI_USE, PERM_MAIL_ACCESS):
+            _require_permission(context, permission)
+        if mcp and not isinstance(review, dict):
+            # Same validation surface as the old required-attachment draft: the
+            # scoped, reviewed act run is the only MCP shape allowed to prepare mail.
+            raise AiToolValidationError("Вложение для письма недоступно в этом контексте. Сообщите об ограничении.")
+        if not mcp and not _normalize_text(context.trigger_message_id):
+            # Web resolution is anchored to the employee's own trigger message; a
+            # context without one cannot prove which documents the request refers to.
+            raise AiToolValidationError("Вложение из истории недоступно в этом контексте. Сообщите об ограничении.")
+        trigger = "" if mcp else _normalize_text(context.trigger_message_id)
+        if selector == "choose":
+            # choose never scans, yet authorization is still mandatory: the scope
+            # and the employee's own live trigger decide whether this conversation
+            # may use shared history at all. Failures refuse the call — no card.
+            try:
+                if mcp:
+                    document_scope(int(context.user_id), context.conversation_id)
+                else:
+                    document_rows(int(context.user_id), context.conversation_id, trigger_message_id=trigger)
+            except PermissionError as exc:
+                raise AiToolValidationError("Вложение из истории недоступно в этом контексте. Сообщите об ограничении.") from exc
+        pins: list[dict[str, Any]] = []
+        if selector != "choose":
+            try:
+                selected = select_documents(
+                    int(context.user_id),
+                    context.conversation_id,
+                    version=selector,
+                    name=args.attachment_name,
+                    trigger_message_id=trigger,
+                    observed_text=str((context.tool_settings or {}).get("input_observation") or "") if mcp else "",
+                )
+                if selected:
+                    pins, _files = pin_documents(
+                        int(context.user_id),
+                        context.conversation_id,
+                        [item["attachment_id"] for item in selected],
+                    )
+            except (ValueError, LookupError):
+                # Ambiguous or unresolvable selection: fail closed as a waiting
+                # card. The card can never deliver anything without explicit pins.
+                pins = []
+            except PermissionError as exc:
+                # Lost scope or a missing/foreign trigger is an authorization
+                # failure, not ambiguity: refuse instead of creating any card.
+                raise AiToolValidationError("Вложение из истории недоступно в этом контексте. Сообщите об ограничении.") from exc
+        try:
+            card = build_office_mail_draft(
+                action_type="office.mail.send",
+                conversation_id=context.conversation_id,
+                run_id=context.run_id,
+                requester_user_id=int(context.user_id),
+                payload=args.model_dump(mode="json"),
+                pin_delivery=True,
+                review=review if isinstance(review, dict) else None,
+                history_documents=pins,
+            )
+        except ValueError as exc:
+            raise AiToolValidationError(str(exc)) from exc
         return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
 
 
