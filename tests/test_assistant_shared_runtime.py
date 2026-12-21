@@ -1,0 +1,823 @@
+"""Shared OpenCode relay websocket multiplexing tests.
+
+Fully isolated: no database, no real helper process. The stdio helper is replaced
+by os.pipe pairs the test drives itself, and every auth grant is a fake placeholder
+verified through monkeypatched hooks — scope detection is patched per test exactly
+because the fixture cannot sign real grants.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import queue
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI, WebSocketDisconnect
+from fastapi.testclient import TestClient
+
+from backend.assistant_gateway import shared_runtime  # noqa: E402
+from backend.models.auth import User  # noqa: E402
+
+
+def _user(user_id: int = 1, username: str = "alice") -> User:
+    permissions = ["chat.ai.sandbox"]
+    return User(
+        id=user_id,
+        username=username,
+        email=None,
+        full_name="Alice",
+        role="operator",
+        is_active=True,
+        permissions=permissions,
+        use_custom_permissions=True,
+        custom_permissions=permissions,
+        auth_source="local",
+        telegram_id=None,
+        assigned_database=None,
+        mailbox_email=None,
+        mailbox_login=None,
+        mail_profile_mode="manual",
+        mail_signature_html=None,
+        mail_is_configured=False,
+        created_at=None,
+        updated_at=None,
+        mail_updated_at=None,
+    )
+
+
+class FakeProc:
+    """Minimal subprocess stand-in over real os pipes.
+
+    Process death is emulated faithfully because the relay's stdout pump thread
+    stays blocked inside the pipe read until the helper end closes: whenever the
+    fake exits (stdin closed by _stop_worker, or kill), the test-side write end
+    of its stdout closes too, which is exactly the EOF a real exiting process
+    produces. Without it the asyncio default executor never reaps the reader
+    thread and the test portal cannot stop.
+    """
+
+    def __init__(self):
+        stdin_r, stdin_w = os.pipe()
+        stdout_r, stdout_w = os.pipe()
+        self.stdin = os.fdopen(stdin_w, "wb", buffering=0)
+        self.stdout = os.fdopen(stdout_r, "rb", buffering=0)
+        # Test-side ends: read what the relay wrote, write what the helper would answer.
+        self.test_read = os.fdopen(stdin_r, "rb", buffering=0)
+        self.test_write = os.fdopen(stdout_w, "wb", buffering=0)
+        self.killed = False
+        self.returncode = None
+        self._stdout_eof = False
+
+    def _emulate_exit_eof(self):
+        if not self._stdout_eof:
+            self._stdout_eof = True
+            try:
+                self.test_write.close()
+            except Exception:
+                pass
+
+    def wait(self, timeout=None):
+        deadline = time.time() + (timeout or 0)
+        while True:
+            if self.killed:
+                self._emulate_exit_eof()
+                self.returncode = -9
+                return self.returncode
+            try:
+                if self.stdin.closed:
+                    self._emulate_exit_eof()
+                    self.returncode = 0
+                    return self.returncode
+            except Exception:
+                self._emulate_exit_eof()
+                self.returncode = 0
+                return self.returncode
+            if timeout is not None and time.time() > deadline:
+                raise TimeoutError("wait")
+            time.sleep(0.01)
+
+    def kill(self):
+        self.killed = True
+        self._emulate_exit_eof()
+
+
+class PipeReader:
+    """Background line reader so the test thread never blocks on pipe reads."""
+
+    def __init__(self, stream):
+        self.lines: queue.Queue[bytes] = queue.Queue()
+        self._thread = threading.Thread(target=self._run, args=(stream,), daemon=True)
+        self._thread.start()
+
+    def _run(self, stream):
+        while True:
+            try:
+                line = stream.readline()
+            except Exception:
+                return
+            if not line:
+                return
+            self.lines.put(line)
+
+    def read_json(self, timeout=10):
+        line = self.lines.get(timeout=timeout)
+        return json.loads(line.decode("utf-8"))
+
+
+@pytest.fixture
+def shared_env(monkeypatch):
+    """One fake helper layout, per-test spawn log, and fully fake auth chain."""
+    layout = {
+        "home": Path("."),
+        "origin": "http://127.0.0.1:9999",
+        "exe": Path("fake.exe"),
+        "runtime": Path("runtime"),
+        "manifest": Path("artifact-manifest.json"),
+        "history": Path("history"),
+    }
+    monkeypatch.setattr(shared_runtime, "load_shared_config", lambda: layout)
+
+    spawns: list[tuple[FakeProc, str]] = []
+
+    def fake_spawn(layout_arg, scope):
+        proc = FakeProc()
+        spawns.append((proc, scope))
+        return proc
+
+    monkeypatch.setattr(shared_runtime, "_spawn_helper", fake_spawn)
+
+    state = {
+        "user": _user(),
+        "session_id": "session-a",
+        "read_only": True,
+        "revalidate": True,
+    }
+
+    async def fake_ws_user(websocket):
+        return state["user"]
+
+    monkeypatch.setattr(shared_runtime, "get_current_user_from_websocket", fake_ws_user)
+    monkeypatch.setattr(shared_runtime, "extract_websocket_access_token", lambda websocket: "tok")
+    monkeypatch.setattr(shared_runtime, "_load_session_id_from_token", lambda token: state["session_id"])
+
+    def fake_claims(session_id):
+        return SimpleNamespace(
+            session_id=session_id,
+            session_generation=7,
+            expires_at=time.time() + 600,
+            jti="jti-" + session_id,
+            is_shared=False,
+        )
+
+    def fake_authenticate(grant):
+        # Grant format: "grant-<user_id>-<session_id>" so a test can forge mismatching ones.
+        if grant == "revoked":
+            raise ValueError("revoked")
+        parts = grant.split("-", 2)
+        user_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
+        session_id = parts[2] if len(parts) > 2 else state["session_id"]
+        return fake_claims(session_id), SimpleNamespace(id=user_id, permissions=[])
+
+    monkeypatch.setattr(shared_runtime, "_authenticate_message_grant", fake_authenticate)
+    monkeypatch.setattr(shared_runtime, "_relay_grant", lambda claims, grant_user: "scoped-derivative")
+    monkeypatch.setattr(shared_runtime, "_scope_of_grant", lambda grant: state["read_only"])
+    monkeypatch.setattr(shared_runtime, "_shared_profile", lambda: {})
+    monkeypatch.setattr(shared_runtime, "_revalidate_session", lambda *a, **k: state["revalidate"])
+
+    for key in list(shared_runtime._workers):
+        del shared_runtime._workers[key]
+
+    app = FastAPI()
+    app.include_router(shared_runtime.router)
+    # The TestClient as a context manager gives every websocket one shared portal —
+    # one event loop, exactly like the single-loop production deployment the relay
+    # requires. Without it each websocket_connect spawns its own loop and the relay
+    # correctly refuses the mismatch.
+    with TestClient(app) as client:
+        yield SimpleNamespace(client=client, spawns=spawns, state=state, layout=layout)
+    for key in list(shared_runtime._workers):
+        worker = shared_runtime._workers[key]
+        try:
+            worker.proc.kill()
+        except Exception:
+            pass
+        del shared_runtime._workers[key]
+
+
+def _open_message(user_id=1, session_id="session-a", instance="a" * 32, request="openreq1"):
+    return json.dumps({
+        "type": "opencode.open",
+        "version": 1,
+        "requestId": request,
+        "instanceId": instance,
+        "user": {"hubUserId": user_id, "hubUsername": "alice", "sessionGeneration": 7},
+        "assistantGrant": {"grant": "grant-%d-%s" % (user_id, session_id), "expiresAt": "x", "profile": {}},
+    })
+
+
+def _connect(env):
+    return env.client.websocket_connect("/shared/ws", headers={"origin": "http://127.0.0.1:9999"})
+
+
+def _wait_spawn(env, timeout=10):
+    """send_text returning only means the frame reached the server socket; the spawn
+    happens on the server task afterwards, so tests must wait for it explicitly."""
+    deadline = time.time() + timeout
+    while not env.spawns and time.time() < deadline:
+        time.sleep(0.02)
+    assert env.spawns, "helper was not spawned"
+
+
+def _write_helper_frame(proc, channel, message):
+    proc.test_write.write(json.dumps({"channel": channel, "message": message}).encode() + b"\n")
+    proc.test_write.flush()
+
+
+def test_shared_same_session_concurrent_sockets_independent_channels(shared_env):
+    """Two sockets of one session bind twice, get distinct server channels and
+    identical native instance ids never cross-reply."""
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="b" * 32, request="o1"))
+        _wait_spawn(shared_env)
+        proc, scope = shared_env.spawns[0][0], shared_env.spawns[0][1]
+        assert scope == "shared-read"
+        reader = PipeReader(proc.test_read)
+        first = reader.read_json()
+        # The second socket attaches only after the first is registered: no spawn race,
+        # deterministic single worker. Both channels then live concurrently.
+        with _connect(shared_env) as ws2:
+            ws2.send_text(_open_message(instance="b" * 32, request="o2"))
+            second = reader.read_json()
+            channel1, channel2 = first["channel"], second["channel"]
+            assert channel1 != channel2
+            assert len(channel1) == 32 and all(c in "0123456789abcdef" for c in channel1)
+            assert first["message"]["type"] == "opencode.open"
+            assert second["message"]["type"] == "opencode.open"
+            assert len(shared_env.spawns) == 1
+            # Replies are routed exclusively to the originating channel.
+            _write_helper_frame(proc, channel1, {
+                "type": "opencode.openResult", "version": 1, "requestId": "o1", "status": "bound", "workingDirectory": None,
+            })
+            _write_helper_frame(proc, channel2, {
+                "type": "opencode.openResult", "version": 1, "requestId": "o2", "status": "bound", "workingDirectory": None,
+            })
+            got1 = json.loads(ws1.receive_text())
+            got2 = json.loads(ws2.receive_text())
+            assert got1["type"] == "opencode.openResult" and got1["requestId"] == "o1"
+            assert got2["type"] == "opencode.openResult" and got2["requestId"] == "o2"
+
+
+def test_shared_close_one_channel_keeps_peer(shared_env):
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="c" * 32, request="o1"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        first = reader.read_json()
+        with _connect(shared_env) as ws2:
+            ws2.send_text(_open_message(instance="c" * 32, request="o2"))
+            second = reader.read_json()
+            ws1.close()
+            # Closing the first socket writes a best-effort revoke for its own channel only.
+            revoke = reader.read_json()
+            assert revoke["channel"] in (first["channel"], second["channel"])
+            assert revoke["message"]["type"] == "opencode.revoke"
+            peer_channel = second["channel"] if revoke["channel"] == first["channel"] else first["channel"]
+            _write_helper_frame(proc, peer_channel, {
+                "type": "opencode.openResult", "version": 1, "requestId": "o2", "status": "bound", "workingDirectory": None,
+            })
+            got = json.loads(ws2.receive_text())
+            assert got["requestId"] == "o2"
+            # The peer's worker survives: no second spawn, process not stopped.
+            assert len(shared_env.spawns) == 1
+            assert not proc.stdin.closed
+
+
+def test_shared_last_detach_stops_worker_and_cleans_registry(shared_env):
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="d" * 32, request="o1"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        reader.read_json()
+    deadline = time.time() + 10
+    while shared_runtime._workers and time.time() < deadline:
+        time.sleep(0.05)
+    assert not shared_runtime._workers, "worker must leave the registry after the last detach"
+    assert proc.stdin.closed or proc.killed
+
+
+def test_shared_wrong_origin_denied(shared_env):
+    with pytest.raises(WebSocketDisconnect):
+        with shared_env.client.websocket_connect("/shared/ws", headers={"origin": "https://evil.example"}) as ws:
+            ws.send_text(_open_message())
+    assert not shared_env.spawns
+
+
+def test_shared_forged_user_or_session_denied(shared_env):
+    # Grant belongs to another user: validate_open_message must reject before any spawn.
+    with _connect(shared_env) as ws:
+        ws.send_text(_open_message(user_id=2, request="o1"))
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+    assert not shared_env.spawns
+    # Grant session does not match the authenticated websocket session.
+    with _connect(shared_env) as ws:
+        message = json.loads(_open_message(request="o2"))
+        message["assistantGrant"]["grant"] = "grant-1-other-session"
+        ws.send_text(json.dumps(message))
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+    assert not shared_env.spawns
+
+
+def test_shared_nonhex_instance_denied(shared_env):
+    with _connect(shared_env) as ws:
+        message = json.loads(_open_message(request="o1"))
+        message["instanceId"] = "not-hex-instance"
+        ws.send_text(json.dumps(message))
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+    assert not shared_env.spawns
+
+
+def test_shared_different_session_read_only_joins_same_worker(shared_env):
+    """Same verified user, second browser login: allowed only in the read-only scope."""
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="e" * 32, request="o1"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        reader.read_json()
+        # The second socket authenticates a different session of the same user.
+        shared_env.state["session_id"] = "session-b"
+        with _connect(shared_env) as ws2:
+            ws2.send_text(_open_message(session_id="session-b", instance="f" * 32, request="o2"))
+            second = reader.read_json()
+            assert second["message"]["type"] == "opencode.open"
+            assert len(shared_env.spawns) == 1, "read-only sessions of one user share the single runtime"
+
+
+def test_shared_different_session_drafts_refused(shared_env):
+    shared_env.state["read_only"] = False
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="1" * 32, request="o1"))
+        _wait_spawn(shared_env)
+        assert shared_env.spawns[0][1] == "shared-drafts"
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        shared_env.state["session_id"] = "session-b"
+        with pytest.raises(WebSocketDisconnect):
+            with _connect(shared_env) as ws2:
+                ws2.send_text(_open_message(session_id="session-b", instance="2" * 32, request="o2"))
+                ws2.receive_text()
+        assert len(shared_env.spawns) == 1
+
+
+def test_shared_mixed_scope_refused(shared_env):
+    """A read-only runtime and a drafts runtime of one user never coexist."""
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="3" * 32, request="o1"))
+        _wait_spawn(shared_env)
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        # A second login whose scope differs must be refused on attach.
+        shared_env.state["session_id"] = "session-b"
+        shared_env.state["read_only"] = False
+        with pytest.raises(WebSocketDisconnect):
+            with _connect(shared_env) as ws2:
+                ws2.send_text(_open_message(session_id="session-b", instance="4" * 32, request="o2"))
+                ws2.receive_text()
+        assert len(shared_env.spawns) == 1
+
+
+def test_shared_revoked_grant_no_attach(shared_env):
+    with _connect(shared_env) as ws:
+        message = json.loads(_open_message(request="o1"))
+        message["assistantGrant"]["grant"] = "revoked"
+        ws.send_text(json.dumps(message))
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+    assert not shared_env.spawns
+
+
+def test_shared_forged_generation_denied(shared_env):
+    """The offered user block must be the exact server-verified identity tuple."""
+    with _connect(shared_env) as ws:
+        message = json.loads(_open_message(request="o1"))
+        message["user"]["sessionGeneration"] = 999
+        ws.send_text(json.dumps(message))
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+    assert not shared_env.spawns
+
+
+def test_shared_cross_session_write_revalidates(shared_env, monkeypatch):
+    """A write POST from the non-owner session is revalidated before forwarding."""
+    revalidate_calls = []
+
+    def counting(*a, **k):
+        revalidate_calls.append(1)
+        return True
+
+    monkeypatch.setattr(shared_runtime, "_revalidate_session", counting)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="5" * 32, request="o1"))
+        _wait_spawn(shared_env)
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        shared_env.state["session_id"] = "session-b"
+        with _connect(shared_env) as ws2:
+            ws2.send_text(_open_message(session_id="session-b", instance="6" * 32, request="o2"))
+            second = reader.read_json()
+            baseline = len(revalidate_calls)
+            ws2.send_text(json.dumps({
+                "type": "opencode.apiRequest", "version": 1, "requestId": "w1",
+                "instanceId": "6" * 32, "method": "POST", "path": "/api/session",
+            }))
+            written = reader.read_json()
+            assert written["channel"] == second["channel"]
+            assert written["message"]["method"] == "POST"
+            assert len(revalidate_calls) > baseline, "cross-session write must revalidate first"
+
+
+def test_shared_host_actions_never_forwarded(shared_env):
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="7" * 32, request="o1"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        reader.read_json()
+        ws1.send_text(json.dumps({
+            "type": "opencode.apiRequest", "version": 1, "requestId": "bad1",
+            "instanceId": "7" * 32, "method": "POST", "path": "/api/session/s1/hub-document",
+        }))
+        # The invalid followup kills the socket before anything is written to the helper.
+        with pytest.raises(WebSocketDisconnect):
+            ws1.receive_text()
+
+
+
+class _BlockingStream:
+    """File-like wrapper holding every write behind a gate until the test releases it."""
+
+    def __init__(self, inner, gate):
+        self.inner = inner
+        self.gate = gate
+
+    def write(self, data):
+        self.gate.wait(timeout=15)
+        return self.inner.write(data)
+
+    def flush(self):
+        return self.inner.flush()
+
+    def close(self):
+        return self.inner.close()
+
+    @property
+    def closed(self):
+        return self.inner.closed
+
+
+def _open_result(channel, request):
+    return {
+        "type": "opencode.openResult",
+        "version": 1,
+        "requestId": request,
+        "status": "bound",
+        "workingDirectory": None,
+    }
+
+
+def test_simultaneous_cold_attach_spawns_one_worker(shared_env, monkeypatch):
+    """Two same-user cold attaches racing a slow spawn share exactly one helper process."""
+    release = threading.Event()
+
+    def slow_spawn(layout_arg, scope):
+        release.wait(timeout=15)
+        proc = FakeProc()
+        shared_env.spawns.append((proc, scope))
+        return proc
+
+    monkeypatch.setattr(shared_runtime, "_spawn_helper", slow_spawn)
+    try:
+        with _connect(shared_env) as ws1:
+            ws1.send_text(_open_message(instance="c" * 32, request="cold-1"))
+            time.sleep(0.5)  # let the first socket reach the delayed spawn
+            with _connect(shared_env) as ws2:
+                ws2.send_text(_open_message(instance="c" * 32, request="cold-2"))
+                time.sleep(0.3)
+                # Still zero completed spawns and never more than one in flight.
+                assert len(shared_env.spawns) == 0
+                release.set()
+                _wait_spawn(shared_env)
+                assert len(shared_env.spawns) == 1
+                proc = shared_env.spawns[0][0]
+                reader = PipeReader(proc.test_read)
+                first = reader.read_json()
+                second = reader.read_json()
+                by_request = {
+                    first["message"]["requestId"]: first["channel"],
+                    second["message"]["requestId"]: second["channel"],
+                }
+                assert set(by_request) == {"cold-1", "cold-2"}
+                assert by_request["cold-1"] != by_request["cold-2"]
+                _write_helper_frame(proc, by_request["cold-1"], _open_result(by_request["cold-1"], "cold-1"))
+                _write_helper_frame(proc, by_request["cold-2"], _open_result(by_request["cold-2"], "cold-2"))
+                got1 = json.loads(ws1.receive_text())
+                got2 = json.loads(ws2.receive_text())
+                # Each socket received its own open result, never the peer's.
+                assert got1["type"] == "opencode.openResult" and got1["requestId"] == "cold-1"
+                assert got2["type"] == "opencode.openResult" and got2["requestId"] == "cold-2"
+    finally:
+        release.set()
+
+
+def test_blocked_pipe_write_disconnect_releases_cleanly(shared_env):
+    """A socket disconnecting while a pipe write is blocked must not drop the write
+    lock, hang teardown, or leave the worker registered."""
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="d" * 32, request="bw-open"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        first = reader.read_json()
+        channel = first["channel"]
+        _write_helper_frame(proc, channel, _open_result(channel, "bw-open"))
+        assert json.loads(ws1.receive_text())["type"] == "opencode.openResult"
+
+        gate = threading.Event()
+        proc.stdin = _BlockingStream(proc.stdin, gate)
+        ws1.send_text(json.dumps({
+            "type": "opencode.apiRequest", "version": 1, "requestId": "blocked-1",
+            "instanceId": "d" * 32, "method": "GET", "path": "/api/session",
+        }))
+        time.sleep(0.4)  # the write thread is now parked inside the gate
+    # Socket closed while the write was blocked; release the write afterwards.
+    gate.set()
+    deadline = time.time() + 10
+    while shared_runtime._workers and time.time() < deadline:
+        time.sleep(0.05)
+    assert not shared_runtime._workers, "worker stayed registered after blocked-write disconnect"
+
+
+def test_mixed_scope_rotation_detaches_without_mixing(shared_env):
+    """A grant rotation flipping the worker scope kills the channel before any write."""
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="e" * 32, request="rot-open"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        first = reader.read_json()
+        channel = first["channel"]
+        _write_helper_frame(proc, channel, _open_result(channel, "rot-open"))
+        assert json.loads(ws1.receive_text())["type"] == "opencode.openResult"
+        # The worker was spawned read-only; a rotation into the drafts scope is refused.
+        shared_env.state["read_only"] = False
+        ws1.send_text(json.dumps({
+            "type": "opencode.grant", "version": 1, "requestId": "rot-1",
+            "instanceId": "e" * 32, "grant": "grant-1-session-a",
+        }))
+        with pytest.raises(WebSocketDisconnect):
+            ws1.receive_text()
+        # The rotation must never have been written to the helper; the only followup
+        # frame allowed is the teardown's best-effort revoke for the dying channel.
+        time.sleep(0.5)
+        leaked = []
+        while not reader.lines.empty():
+            leaked.append(json.loads(reader.lines.get_nowait().decode("utf-8")))
+        types = [frame["message"]["type"] for frame in leaked]
+        assert "opencode.grant" not in types, "mixed-scope rotation leaked into the helper"
+        assert all(t == "opencode.revoke" for t in types), types
+
+
+def _api(request, instance, method="POST", path="/api/session"):
+    return json.dumps({
+        "type": "opencode.apiRequest", "version": 1, "requestId": request,
+        "instanceId": instance, "method": method, "path": path,
+    })
+
+
+def _assert_no_replay_on_pipe(reader, request_id, seconds=2.0):
+    """Only lifecycle revokes may appear after a forced disconnect — never the replayed write."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            frame = reader.read_json(timeout=max(0.1, deadline - time.time()))
+        except queue.Empty:
+            break
+        message = frame.get("message", {})
+        if message.get("type") in ("opencode.revoke", "opencode.close"):
+            continue
+        assert message.get("requestId") != request_id, (
+            "replayed request id reached the helper: %r" % (frame,)
+        )
+
+
+def _read_open_frame(reader, timeout=10):
+    """Next open frame on the helper pipe, skipping interleaved lifecycle revokes."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        frame = reader.read_json(timeout=max(0.1, deadline - time.time()))
+        if frame.get("message", {}).get("type") == "opencode.open":
+            return frame
+    raise AssertionError("no open frame arrived on the helper pipe")
+
+
+def _read_api_frame(reader, request_id, timeout=10):
+    """Next apiRequest frame with the given id, skipping interleaved lifecycle revokes."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        frame = reader.read_json(timeout=max(0.1, deadline - time.time()))
+        message = frame.get("message", {})
+        if message.get("type") == "opencode.apiRequest" and message.get("requestId") == request_id:
+            return frame
+    raise AssertionError("api frame %r never arrived on the helper pipe" % request_id)
+
+
+def test_request_id_replay_rejected_before_write(shared_env):
+    """An exact repeated request id on one socket never reaches the helper again."""
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="a" * 32, request="rep-open"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        reader.read_json()
+        ws1.send_text(_api("p1", "a" * 32))
+        first = reader.read_json()
+        assert first["message"]["requestId"] == "p1"
+        ws1.send_text(_api("p1", "a" * 32))
+        # The repeat kills the socket before the write: the replayed POST never reaches
+        # the pipe again — only the teardown revoke legitimately does.
+        with pytest.raises(WebSocketDisconnect):
+            ws1.receive_text()
+        _assert_no_replay_on_pipe(reader, "p1")
+
+
+def test_request_id_reuse_of_open_id_rejected(shared_env):
+    """The open request id counts towards the per-socket uniqueness budget."""
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="a" * 32, request="open-id-1"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        reader.read_json()
+        ws1.send_text(_api("open-id-1", "a" * 32))
+        with pytest.raises(WebSocketDisconnect):
+            ws1.receive_text()
+        _assert_no_replay_on_pipe(reader, "open-id-1")
+
+
+def test_request_ids_independent_per_channel_and_rejoin(shared_env):
+    """The same ids on a peer channel are fine, and a rejoined socket starts fresh."""
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="a" * 32, request="same-open"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        reader.read_json()
+        with _connect(shared_env) as ws2:
+            # Identical open id and followup id on the peer: independent per-socket budgets.
+            ws2.send_text(_open_message(instance="b" * 32, request="same-open"))
+            second = reader.read_json()
+            assert second["message"]["requestId"] == "same-open"
+            ws1.send_text(_api("shared-id", "a" * 32))
+            ws2.send_text(_api("shared-id", "b" * 32))
+            got = {_read_api_frame(reader, "shared-id")["channel"] for _ in range(2)}
+            assert len(got) == 2, "both channels forwarded their own same-named request"
+        # ws2 disconnected while ws1 lives; a fresh socket may reuse every id again.
+        with _connect(shared_env) as ws3:
+            ws3.send_text(_open_message(instance="c" * 32, request="same-open"))
+            third = _read_open_frame(reader)
+            assert third["message"]["requestId"] == "same-open"
+            ws3.send_text(_api("shared-id", "c" * 32))
+            written = _read_api_frame(reader, "shared-id")
+            assert written["message"]["requestId"] == "shared-id"
+        # Peer ws1 is still fully operational after both detach cycles.
+        ws1.send_text(_api("still-alive", "a" * 32))
+        assert _read_api_frame(reader, "still-alive")["message"]["requestId"] == "still-alive"
+
+
+def test_peer_cancel_targets_only_calling_channel(shared_env):
+    """A cancel is forwarded exclusively on the channel it arrived from."""
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="a" * 32, request="c-open1"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        first = reader.read_json()
+        with _connect(shared_env) as ws2:
+            ws2.send_text(_open_message(instance="b" * 32, request="c-open2"))
+            second = reader.read_json()
+            ws2.send_text(json.dumps({
+                "type": "opencode.cancel", "version": 1, "requestId": "cancel-1",
+                "instanceId": "b" * 32, "targetRequestId": "some-target",
+            }))
+            written = reader.read_json()
+            assert written["channel"] == second["channel"]
+            assert written["channel"] != first["channel"]
+            assert written["message"]["type"] == "opencode.cancel"
+            assert written["message"]["targetRequestId"] == "some-target"
+
+
+def test_grant_rotation_mismatched_generation_rejected(shared_env, monkeypatch):
+    """A rotation carrying a different session generation kills the socket pre-write."""
+    original = shared_runtime._authenticate_message_grant
+    calls = []
+
+    def rotated(grant):
+        claims, user = original(grant)
+        calls.append(grant)
+        # Only the rotation (never the open validation itself) carries the foreign
+        # generation — otherwise the open would be rejected for an unrelated reason.
+        if grant == "grant-1-session-a" and len(calls) > 1:
+            claims = SimpleNamespace(**{**vars(claims), "session_generation": 99})
+        return claims, user
+
+    monkeypatch.setattr(shared_runtime, "_authenticate_message_grant", rotated)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="a" * 32, request="gen-open"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        first = reader.read_json()
+        channel = first["channel"]
+        _write_helper_frame(proc, channel, _open_result(channel, "gen-open"))
+        assert json.loads(ws1.receive_text())["type"] == "opencode.openResult"
+        ws1.send_text(json.dumps({
+            "type": "opencode.grant", "version": 1, "requestId": "gen-rot",
+            "instanceId": "a" * 32, "grant": "grant-1-session-a",
+        }))
+        with pytest.raises(WebSocketDisconnect):
+            ws1.receive_text()
+        _assert_no_replay_on_pipe(reader, "gen-rot")
+
+
+def test_slow_channel_overflow_sentinel_revoke_peer_ordered(shared_env):
+    """Worker-level overflow contract: terminal sentinel for the slow channel, the
+    teardown revoke is still writable for it, and the peer keeps ordered frames."""
+
+    async def scenario():
+        proc = FakeProc()
+        loop = asyncio.get_running_loop()
+        worker = shared_runtime._Worker(
+            proc, (1, None), shared_read_only=True, session_id="s", loop=loop
+        )
+        slow, peer = "a" * 32, "b" * 32
+        q_slow = asyncio.Queue(maxsize=shared_runtime.CHANNEL_QUEUE_BOUND)
+        q_peer = asyncio.Queue(maxsize=shared_runtime.CHANNEL_QUEUE_BOUND)
+        worker.channels[slow] = q_slow
+        worker.channels[peer] = q_peer
+        worker.start()
+        pipe = PipeReader(proc.test_read)
+        try:
+            # Nobody drains q_slow: fill it past capacity straight from the helper pipe.
+            # The writes run off the event loop: a blocking pipe write inside the loop
+            # thread would deadlock against the pump that is supposed to drain it.
+            def fill_pipe():
+                for i in range(shared_runtime.CHANNEL_QUEUE_BOUND + 5):
+                    _write_helper_frame(proc, slow, {"type": "fill", "i": i})
+
+            await asyncio.to_thread(fill_pipe)
+            deadline = time.time() + 10
+            while slow not in worker.overflowed and time.time() < deadline:
+                await asyncio.sleep(0.02)
+            assert slow in worker.overflowed, "slow channel was never overflow-marked"
+            # The backlog was dropped in favour of exactly the terminal sentinel.
+            item = q_slow.get_nowait()
+            assert item is shared_runtime._SENTINEL
+            assert q_slow.empty()
+            # A non-revoke write for the overflowed channel is refused...
+            with pytest.raises(shared_runtime.WorkerGone):
+                await worker.send(slow, {"type": "opencode.apiRequest", "requestId": "x"})
+            # ...but the owner-teardown revoke still reaches the helper lease.
+            await worker.send(slow, shared_runtime._revoke_message("a" * 32))
+            written = pipe.read_json()
+            assert written["channel"] == slow
+            assert written["message"]["type"] == "opencode.revoke"
+            # The peer channel keeps receiving frames in exact order throughout.
+            for i in range(4):
+                _write_helper_frame(proc, peer, {"type": "peer", "i": i})
+            for i in range(4):
+                item = await asyncio.wait_for(q_peer.get(), 5)
+                assert item == {"type": "peer", "i": i}
+        finally:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+            worker.fail_all()
+            if worker.pump_task is not None:
+                worker.pump_task.cancel()
+                try:
+                    await worker.pump_task
+                except BaseException:
+                    pass
+
+    asyncio.run(scenario())

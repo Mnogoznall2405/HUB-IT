@@ -1673,6 +1673,20 @@ describe('opencode frame bridge prompt observation', () => {
 
     expect(onPromptObserved).toHaveBeenCalledTimes(1);
     expect(onPromptObserved).toHaveBeenCalledWith({ sessionId: OBS_SESSION, inputId: OBS_INPUT, text: OBS_TEXT });
+
+    // The same genuine composer submission on a shared controller is still forwarded
+    // but never becomes a local structured-send observation.
+    const sharedHarness = createHarness({ shared: true, onPromptObserved });
+    sharedHarness.controller.start();
+    startReadyBridge(sharedHarness);
+    const postsBefore = hostMessages(sharedHarness.postToHost, 'opencode.apiRequest').length;
+    sharedHarness.controller.handleFrameMessage({
+      source: sharedHarness.frameWindow,
+      data: obsRequest('req_a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5', {}),
+    });
+    expect(hostMessages(sharedHarness.postToHost, 'opencode.apiRequest').length).toBe(postsBefore + 1);
+    expect(onPromptObserved).toHaveBeenCalledTimes(1);
+    sharedHarness.controller.dispose();
   });
 
   it('never reports automation, queued or file-carrying submissions', () => {
@@ -1697,3 +1711,732 @@ describe('opencode frame bridge prompt observation', () => {
   });
 });
 
+describe('local history archive mode', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const utf8b64local = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+
+  const createArchiveHarness = (options = {}) => {
+    const postToHost = vi.fn(() => true);
+    const controller = createOpencodeFrameBridgeController({
+      token: TOKEN,
+      userBinding: USER_BINDING,
+      localHistoryOnly: true,
+      getFrameWindow: () => null,
+      postToHost,
+      getAssistantGrant: vi.fn(() => defaultAssistantGrant()),
+      ...options,
+    });
+    return { controller, postToHost };
+  };
+
+  const bindArchive = ({ controller, postToHost }) => {
+    controller.start();
+    completeNativeBind(controller, 'opencode.openResult', postToHost);
+  };
+
+  const archiveRequests = (postToHost) => postToHost.mock.calls
+    .map(([message]) => message)
+    .filter((message) => message.type === 'opencode.apiRequest');
+
+  const replyJson = (controller, requestId, payload) => {
+    controller.handleHostMessage({
+      version: 1, type: 'opencode.responseStart', requestId, status: 200, statusText: 'OK',
+      headers: { 'content-type': 'application/json' },
+    });
+    controller.handleHostMessage({
+      version: 1, type: 'opencode.responseData', requestId, dataBase64: utf8b64local(JSON.stringify(payload)),
+    });
+    controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId });
+  };
+
+  it('lists and reads history exclusively through the exact bounded GET shapes', async () => {
+    const harness = createArchiveHarness();
+    bindArchive(harness);
+    const { controller, postToHost } = harness;
+
+    const listed = controller.listLocalHistory();
+    const listRequest = archiveRequests(postToHost).at(-1);
+    expect(listRequest.method).toBe('GET');
+    expect(listRequest.path).toBe('/api/session?limit=32&order=desc&parentID=null');
+    replyJson(controller, listRequest.requestId, { data: [{ id: `ses_${'a'.repeat(26)}`, title: 'Первый' }] });
+    expect(await listed).toEqual([{ id: `ses_${'a'.repeat(26)}`, title: 'Первый' }]);
+
+    const sessionId = `ses_${'b'.repeat(26)}`;
+    const read = controller.readLocalHistory(sessionId);
+    const readRequest = archiveRequests(postToHost).at(-1);
+    expect(readRequest.method).toBe('GET');
+    expect(readRequest.path).toBe(`/api/session/${sessionId}/message?limit=32&order=desc`);
+    replyJson(controller, readRequest.requestId, { data: [{ type: 'user', text: 'Привет' }] });
+    expect(await read).toEqual([{ type: 'user', text: 'Привет' }]);
+  });
+
+  it('denies malformed session ids without any host traffic', async () => {
+    const harness = createArchiveHarness();
+    bindArchive(harness);
+    const { controller, postToHost } = harness;
+    const before = archiveRequests(postToHost).length;
+    for (const bad of ['', 'not-a-session', `ses_${'a'.repeat(25)}`, `SES_${'a'.repeat(26)}`, null, undefined, 42]) {
+      expect(controller.readLocalHistory(bad)).toBeNull();
+    }
+    expect(archiveRequests(postToHost).length).toBe(before);
+  });
+
+  it('resolves null for late answers after cancellation and never leaks them', async () => {
+    const harness = createArchiveHarness();
+    bindArchive(harness);
+    const { controller, postToHost } = harness;
+
+    const read = controller.readLocalHistory(`ses_${'c'.repeat(26)}`);
+    expect(read).not.toBeNull();
+    const request = archiveRequests(postToHost).at(-1);
+    controller.dispose();
+    // Late traffic after the revoke must not resolve or error the lookup.
+    replyJson(controller, request.requestId, { data: [{ type: 'user', text: 'late' }] });
+    expect(await read).toBeNull();
+    expect(controller.activeRequestCount()).toBe(0);
+  });
+
+  it('ignores every frame message in archive mode: no relay, no frame answer', async () => {
+    const frameWindow = { postMessage: vi.fn() };
+    const postToHost = vi.fn(() => true);
+    const controller = createOpencodeFrameBridgeController({
+      token: TOKEN,
+      userBinding: USER_BINDING,
+      localHistoryOnly: true,
+      getFrameWindow: () => frameWindow,
+      postToHost,
+      getAssistantGrant: vi.fn(() => defaultAssistantGrant()),
+    });
+    controller.start();
+    const helloCount = postToHost.mock.calls.filter(([message]) => message.type === 'opencode.open').length;
+    // A frame hello in archive mode must not drive anything: no additional open, no relay.
+    controller.handleFrameMessage({ source: frameWindow, data: helloMessage() });
+    controller.handleFrameMessage({ source: frameWindow, data: requestMessage() });
+    const opens = postToHost.mock.calls.filter(([message]) => message.type === 'opencode.open').length;
+    expect(opens).toBe(helloCount);
+    expect(postToHost.mock.calls.filter(([message]) => message.type === 'opencode.apiRequest')).toEqual([]);
+    expect(frameWindow.postMessage).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it('does not expose archive readers on a frame-serving controller', () => {
+    const harness = createHarness();
+    const { controller } = harness;
+    expect(controller.listLocalHistory()).toBeNull();
+    expect(controller.readLocalHistory(`ses_${'a'.repeat(26)}`)).toBeNull();
+    controller.dispose();
+  });
+
+  it('expires the read-only binding instead of refreshing the grant', () => {
+    const onBridgeStatusChange = vi.fn();
+    const harness = createArchiveHarness({
+      getAssistantGrant: vi.fn(() => defaultAssistantGrant(60_000)),
+      onBridgeStatusChange,
+    });
+    bindArchive(harness);
+    const { controller, postToHost } = harness;
+    // Two-minute cap, never a grant refresh post: the lifecycle is revoked at expiry.
+    vi.advanceTimersByTime(2 * 60 * 1000 + 1);
+    expect(onBridgeStatusChange).toHaveBeenCalledWith('unavailable', 'assistant-grant-expired');
+    expect(postToHost.mock.calls.filter(([message]) => message.type === 'opencode.grant')).toEqual([]);
+    expect(postToHost.mock.calls.some(([message]) => message.type === 'opencode.revoke')).toBe(true);
+    expect(controller.isHostReady()).toBe(false);
+  });
+});
+
+
+describe('shared upload approval gate', () => {
+  const UPLOAD_ID = 'f'.repeat(32);
+  const uploadPath = (id, ext, last) => `/api/hub-documents/upload?id=${id}&ext=${ext}&last=${last}`;
+  const uploadRequest = (requestId, id, ext, last, bytes = 32) => requestMessage({
+    requestId,
+    method: 'POST',
+    path: uploadPath(id, ext, last),
+    url: `https://hub-opencode.local${uploadPath(id, ext, last)}`,
+    bodyBase64: btoa('x'.repeat(bytes)),
+  });
+  const frameRequest = (harness, message) => harness.controller.handleFrameMessage({
+    source: harness.frameWindow, data: message,
+  });
+  const utf8b64 = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+  const decodeB64 = (value) => new TextDecoder().decode(Uint8Array.from(atob(value), (c) => c.charCodeAt(0)));
+
+  const createSharedHarness = (extra = {}) => {
+    const onSharedUploadRequest = vi.fn();
+    const harness = createHarness({ onSharedUploadRequest, ...extra });
+    harness.controller.start();
+    harness.controller.handleFrameMessage({ source: harness.frameWindow, data: helloMessage() });
+    completeNativeBind(harness.controller, 'opencode.openResult', harness.postToHost);
+    harness.onSharedUploadRequest = onSharedUploadRequest;
+    return harness;
+  };
+
+  const notifyInfos = (harness) => harness.onSharedUploadRequest.mock.calls.map(([info]) => info);
+
+  it('holds the first chunk without posting a single byte until the trusted approval', () => {
+    const harness = createSharedHarness();
+    frameRequest(harness, uploadRequest(REQUEST_ID, UPLOAD_ID, 'pdf', '0'));
+    // Nothing reaches the host: not the chunk, not anything else beyond the lifecycle open.
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest')).toEqual([]);
+    expect(harness.onSharedUploadRequest).toHaveBeenCalledTimes(1);
+    const info = harness.onSharedUploadRequest.mock.calls[0][0];
+    expect(Object.isFrozen(info)).toBe(true);
+    expect(info).toEqual({ requestId: REQUEST_ID, extension: 'pdf' });
+    expect(info.bytes).toBeUndefined();
+    expect(info.bodyBase64).toBeUndefined();
+    expect(info.name).toBeUndefined();
+    // The held request occupies an active slot until the decision.
+    expect(harness.controller.activeRequestCount()).toBe(1);
+    harness.controller.dispose();
+  });
+
+  it('rejection sends a bounded 409 to the frame and never uploads', () => {
+    const harness = createSharedHarness();
+    frameRequest(harness, uploadRequest(REQUEST_ID, UPLOAD_ID, 'pdf', '1'));
+    const info = harness.onSharedUploadRequest.mock.calls[0][0];
+    expect(harness.controller.decideSharedUpload(info, false)).toBe(true);
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest')).toEqual([]);
+    const ends = framePosts(harness.frameWindow, 'opencode.responseEnd');
+    expect(ends.length).toBe(1);
+    const starts = framePosts(harness.frameWindow, 'opencode.responseStart');
+    expect(starts[0].status).toBe(409);
+    expect(harness.controller.activeRequestCount()).toBe(0);
+    harness.controller.dispose();
+  });
+
+  it('stale and duplicate decisions never resolve the held upload', () => {
+    const harness = createSharedHarness();
+    frameRequest(harness, uploadRequest(REQUEST_ID, UPLOAD_ID, 'pdf', '0'));
+    const info = harness.onSharedUploadRequest.mock.calls[0][0];
+    // Object identity is required: an equal-but-different object decides nothing.
+    expect(harness.controller.decideSharedUpload({ requestId: REQUEST_ID, extension: 'pdf' }, true)).toBe(false);
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest')).toEqual([]);
+    expect(harness.controller.decideSharedUpload(info, true)).toBe(true);
+    // A second decision on the same info object is inert.
+    expect(harness.controller.decideSharedUpload(info, true)).toBe(false);
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest').length).toBe(1);
+    harness.controller.dispose();
+  });
+
+  it('one approval carries the same id+ext chain through the last chunk only', () => {
+    const harness = createSharedHarness();
+    frameRequest(harness, uploadRequest(REQUEST_ID, UPLOAD_ID, 'pdf', '0'));
+    const info = harness.onSharedUploadRequest.mock.calls[0][0];
+    expect(harness.controller.decideSharedUpload(info, true)).toBe(true);
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest').length).toBe(1);
+    // Followup chunks of the authorized chain need no further approval.
+    frameRequest(harness, uploadRequest(SECOND_REQUEST_ID, UPLOAD_ID, 'pdf', '1'));
+    const forwarded = hostMessages(harness.postToHost, 'opencode.apiRequest');
+    expect(forwarded.length).toBe(2);
+    expect(forwarded[1].path).toContain('last=1');
+    expect(harness.onSharedUploadRequest).toHaveBeenCalledTimes(1);
+    // The chain is forgotten with the last chunk: the next upload is held anew.
+    const thirdRequestId = `req_${'c'.repeat(32)}`;
+    frameRequest(harness, uploadRequest(thirdRequestId, 'e'.repeat(32), 'pdf', '1'));
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest').length).toBe(2);
+    expect(harness.onSharedUploadRequest).toHaveBeenCalledTimes(2);
+    harness.controller.dispose();
+  });
+
+  it('rejects a concurrent second upload id while one is held', () => {
+    const harness = createSharedHarness();
+    frameRequest(harness, uploadRequest(REQUEST_ID, UPLOAD_ID, 'pdf', '0'));
+    frameRequest(harness, uploadRequest(SECOND_REQUEST_ID, 'e'.repeat(32), 'docx', '0'));
+    const forwarded = hostMessages(harness.postToHost, 'opencode.apiRequest');
+    expect(forwarded).toEqual([]);
+    // The concurrent chunk got its bounded 409; the first upload is still held.
+    const starts = framePosts(harness.frameWindow, 'opencode.responseStart');
+    expect(starts.length).toBe(1);
+    expect(starts[0].status).toBe(409);
+    expect(harness.controller.activeRequestCount()).toBe(1);
+    harness.controller.dispose();
+  });
+
+  it('rejects nonliteral alternative upload spellings instead of forwarding them', () => {
+    const harness = createSharedHarness();
+    const weirdPath = `/api/hub-documents/upload?id=${UPLOAD_ID}&ext=pdf`;
+    frameRequest(harness, requestMessage({
+      requestId: REQUEST_ID, method: 'POST',
+      path: weirdPath, url: `https://hub-opencode.local${weirdPath}`,
+      bodyBase64: btoa('chunk'),
+    }));
+    const upper = `/API/HUB-DOCUMENTS/UPLOAD?id=${UPLOAD_ID}&ext=pdf&last=1`;
+    frameRequest(harness, requestMessage({
+      requestId: SECOND_REQUEST_ID, method: 'POST',
+      path: upper, url: `https://hub-opencode.local${upper}`,
+      bodyBase64: btoa('chunk'),
+    }));
+    // Neither spelling ever reaches the host or the approval: the missing-last
+    // variant passes frame validation and is answered with the bounded 409, the
+    // uppercase variant is not even a schema-valid frame request and is dropped.
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest')).toEqual([]);
+    expect(harness.onSharedUploadRequest).not.toHaveBeenCalled();
+    const starts = framePosts(harness.frameWindow, 'opencode.responseStart');
+    expect(starts.length).toBe(1);
+    expect(starts[0].status).toBe(409);
+    expect(starts[0].requestId).toBe(REQUEST_ID);
+    harness.controller.dispose();
+  });
+
+  it('frame abort of the held chunk drops it silently and frees the slot', () => {
+    const harness = createSharedHarness();
+    frameRequest(harness, uploadRequest(REQUEST_ID, UPLOAD_ID, 'pdf', '0'));
+    harness.controller.handleFrameMessage({
+      source: harness.frameWindow,
+      data: { version: 1, type: 'opencode.abort', token: TOKEN, requestId: REQUEST_ID },
+    });
+    expect(harness.controller.activeRequestCount()).toBe(0);
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest')).toEqual([]);
+    // The abort cleared the modal through a null notification; a fresh upload can
+    // be held again afterwards.
+    expect(notifyInfos(harness)).toEqual([
+      { requestId: REQUEST_ID, extension: 'pdf' },
+      null,
+    ]);
+    frameRequest(harness, uploadRequest(SECOND_REQUEST_ID, 'e'.repeat(32), 'pdf', '1'));
+    expect(notifyInfos(harness)).toEqual([
+      { requestId: REQUEST_ID, extension: 'pdf' },
+      null,
+      { requestId: SECOND_REQUEST_ID, extension: 'pdf' },
+    ]);
+    harness.controller.dispose();
+  });
+
+  it('active session change drains the approval and the authorized chain without posting', () => {
+    const harness = createSharedHarness();
+    frameRequest(harness, uploadRequest(REQUEST_ID, UPLOAD_ID, 'pdf', '0'));
+    const info = harness.onSharedUploadRequest.mock.calls[0][0];
+    expect(harness.controller.decideSharedUpload(info, true)).toBe(true);
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest').length).toBe(1);
+    // The session switch invalidates the chain: the next chunk of the same id is no
+    // longer authorized — it is held again as a fresh approval instead of flowing.
+    harness.controller.handleFrameMessage({
+      source: harness.frameWindow,
+      data: { version: 1, type: 'opencode.activeSession', token: TOKEN, sessionId: `ses_${'s'.repeat(26)}` },
+    });
+    frameRequest(harness, uploadRequest(SECOND_REQUEST_ID, UPLOAD_ID, 'pdf', '1'));
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest').length).toBe(1);
+    expect(harness.onSharedUploadRequest).toHaveBeenCalledTimes(2);
+    harness.controller.dispose();
+  });
+
+  it('dispose with a held upload never posts the bytes', () => {
+    const harness = createSharedHarness();
+    frameRequest(harness, uploadRequest(REQUEST_ID, UPLOAD_ID, 'pdf', '0'));
+    harness.controller.dispose();
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest')).toEqual([]);
+    const info = harness.onSharedUploadRequest.mock.calls[0][0];
+    expect(harness.controller.decideSharedUpload(info, true)).toBe(false);
+  });
+
+  it('the held request expires without a decision', () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createSharedHarness();
+      frameRequest(harness, uploadRequest(REQUEST_ID, UPLOAD_ID, 'pdf', '0'));
+      vi.advanceTimersByTime(46_000);
+      expect(harness.controller.activeRequestCount()).toBe(0);
+      expect(hostMessages(harness.postToHost, 'opencode.apiRequest')).toEqual([]);
+      const starts = framePosts(harness.frameWindow, 'opencode.responseStart');
+      expect(starts.length).toBe(1);
+      expect(starts[0].status).toBe(409);
+      expect(notifyInfos(harness).at(-1)).toBe(null);
+      harness.controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('staged archive: submit, approve, catalog, exact upload, forwarded prompt, ledger cleared', () => {
+    const stagedFile = { name: 'history.md' };
+    const onStagedForwarded = vi.fn();
+    const onTemplateRequest = vi.fn();
+    const harness = createSharedHarness({
+      getStagedAttachment: () => stagedFile,
+      onStagedForwarded,
+      onTemplateRequest,
+    });
+    const session = `ses_${'s'.repeat(26)}`;
+    const promptBody = {
+      id: 'msg_inputstaged1',
+      text: 'перенеси историю',
+      files: [], agents: [], skills: [],
+    };
+    const promptPath = `/api/session/${session}/prompt`;
+    frameRequest(harness, requestMessage({
+      requestId: REQUEST_ID,
+      method: 'POST',
+      path: promptPath,
+      url: `https://hub-opencode.local${promptPath}`,
+      bodyBase64: utf8b64(JSON.stringify(promptBody)),
+    }));
+    // The submission is intercepted before any byte reaches the host: the portal is
+    // asked to confirm the staged file, the frame prompt itself is not forwarded.
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest')).toEqual([]);
+    expect(onTemplateRequest).toHaveBeenCalledTimes(1);
+    const info = onTemplateRequest.mock.calls[0][0];
+    expect(info.staged).toBe(stagedFile);
+    expect(info.sessionId).toBe(session);
+    expect(harness.onSharedUploadRequest).not.toHaveBeenCalled();
+
+    // The trusted approval starts the catalog probe.
+    const bytes = new Uint8Array([104, 105]);
+    expect(harness.controller.decideTemplate(info, { name: 'history.md', bytes }, () => true)).toBe(true);
+    const catalog = hostMessages(harness.postToHost, 'opencode.apiRequest')
+      .find((message) => message.path === '/api/mcp');
+    expect(catalog).toBeTruthy();
+    const answer = (requestId, status, payload) => {
+      harness.controller.handleHostMessage(hostResponseStart(requestId, { status }));
+      if (payload != null) {
+        harness.controller.handleHostMessage({
+          version: 1, type: 'opencode.responseData', requestId, dataBase64: utf8b64(payload),
+        });
+      }
+      harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId });
+    };
+    answer(catalog.requestId, 200, JSON.stringify({ data: [{ name: 'docs', status: { status: 'connected' } }] }));
+
+    // Exactly one upload chunk for the tiny file, shaped by the exact stock spelling.
+    const uploads = hostMessages(harness.postToHost, 'opencode.apiRequest')
+      .filter((message) => message.method === 'POST' && message.path.includes('/api/hub-documents/upload'));
+    expect(uploads.length).toBe(1);
+    const chunkMatch = /^\/api\/hub-documents\/upload\?id=([a-f0-9]{32})&ext=md&last=1$/.exec(uploads[0].path);
+    expect(chunkMatch).toBeTruthy();
+    expect(atob(uploads[0].bodyBase64)).toBe('hi');
+    const uploadId = chunkMatch[1];
+    // The template upload bypasses the frame-facing approval gate by construction.
+    expect(harness.onSharedUploadRequest).not.toHaveBeenCalled();
+    answer(uploads[0].requestId, 200, JSON.stringify({ path: `input/${uploadId}.md` }));
+
+    // The forwarded prompt carries the attachment metadata and the display text.
+    const prompts = hostMessages(harness.postToHost, 'opencode.apiRequest')
+      .filter((message) => /\/prompt(?:\?|$)/.test(message.path));
+    expect(prompts.length).toBe(1);
+    const forwarded = JSON.parse(decodeB64(prompts[0].bodyBase64));
+    expect(forwarded.metadata.displayText).toBe('перенеси историю');
+    expect(forwarded.metadata.attachments).toEqual([
+      { name: 'history.md', mime: 'text/markdown', path: `input/${uploadId}.md` },
+    ]);
+    expect(forwarded.text).toContain('Attached file: `input/' + uploadId + '.md`');
+    expect(prompts[0].path).toBe(promptPath);
+
+    // A repeated terminal ack for the same upload never forwards a second prompt.
+    harness.controller.handleHostMessage({
+      version: 1, type: 'opencode.responseEnd', requestId: uploads[0].requestId,
+    });
+    const promptsAfter = hostMessages(harness.postToHost, 'opencode.apiRequest')
+      .filter((message) => /\/prompt(?:\?|$)/.test(message.path));
+    expect(promptsAfter.length).toBe(1);
+
+    // The staging ledger is cleared through the success callback, by file identity.
+    expect(onStagedForwarded).toHaveBeenCalledTimes(1);
+    expect(onStagedForwarded).toHaveBeenCalledWith(stagedFile);
+    harness.controller.dispose();
+  });
+
+  it('a staged file makes even a non-plain prompt submission fail closed instead of going fileless', () => {
+    const stagedFile = { name: 'history.md' };
+    const harness = createSharedHarness({
+      getStagedAttachment: () => stagedFile,
+      onTemplateRequest: vi.fn(),
+    });
+    const session = `ses_${'s'.repeat(26)}`;
+    // Queue delivery is not a plain composer shape: the template flow can never carry
+    // the file for it, so the submission must be rejected rather than sent fileless.
+    const promptBody = { id: 'msg_inputqueued1', text: 'перенеси историю', delivery: 'queue' };
+    const promptPath = `/api/session/${session}/prompt`;
+    frameRequest(harness, requestMessage({
+      requestId: REQUEST_ID,
+      method: 'POST',
+      path: promptPath,
+      url: `https://hub-opencode.local${promptPath}`,
+      bodyBase64: utf8b64(JSON.stringify(promptBody)),
+    }));
+    expect(hostMessages(harness.postToHost, 'opencode.apiRequest')).toEqual([]);
+    const starts = framePosts(harness.frameWindow, 'opencode.responseStart');
+    expect(starts.length).toBe(1);
+    expect(starts[0].status).toBe(409);
+    harness.controller.dispose();
+  });
+});
+describe('shared document export mediation', () => {
+  const sesId = `ses_${'d'.repeat(26)}`;
+  const validDoc = Object.freeze({
+    key: 'msg_abc:tool-1',
+    sessionId: sesId,
+    messageId: 'msg_abc',
+    toolId: 'tool-1',
+    fileName: 'report.pdf',
+    size: 5,
+    sha256: 'a'.repeat(64),
+  });
+  const utf8b64x = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+  const decodeB64x = (value) => new TextDecoder().decode(Uint8Array.from(atob(value), (c) => c.charCodeAt(0)));
+  const frameRequest = (harness, message) => harness.controller.handleFrameMessage({
+    source: harness.frameWindow, data: message,
+  });
+
+  const createSharedExportHarness = (extra = {}) => {
+    const harness = createHarness({ shared: true, ...extra });
+    harness.controller.start();
+    harness.controller.handleFrameMessage({ source: harness.frameWindow, data: helloMessage() });
+    completeNativeBind(harness.controller, 'opencode.openResult', harness.postToHost);
+    return harness;
+  };
+
+  const apiRequests = (postToHost) => hostMessages(postToHost, 'opencode.apiRequest');
+
+  it('hard-denies frame-originated host document actions on shared with a synthetic 403 and zero outbound traffic', () => {
+    const harness = createSharedExportHarness();
+    const paths = [
+      `/api/session/${sesId}/hub-export`,
+      `/api/session/${sesId}/hub-document`,
+      '/api/hub-documents/download?name=report.pdf',
+      `/api/session/${sesId}/HUB-EXPORT`,
+    ];
+    paths.forEach((path, index) => {
+      frameRequest(harness, requestMessage({
+        requestId: `req_${String(index).padStart(32, '0')}`,
+        method: 'POST',
+        path,
+        url: `https://hub-opencode.local${path}`,
+        bodyBase64: utf8b64x('{}'),
+      }));
+    });
+    expect(apiRequests(harness.postToHost)).toEqual([]);
+    const starts = framePosts(harness.frameWindow, 'opencode.responseStart');
+    expect(starts.length).toBe(paths.length);
+    for (const start of starts) expect(start.status).toBe(403);
+    expect(harness.controller.activeRequestCount()).toBe(0);
+    harness.controller.dispose();
+  });
+
+  it('without the consent callback a shared exact upload fails closed with a synthetic 403 and no forwarding', () => {
+    // No onSharedUploadRequest at all: the gate is absent, so nothing may ever stream.
+    const harness = createSharedExportHarness();
+    const uploadId = 'f'.repeat(32);
+    const path = `/api/hub-documents/upload?id=${uploadId}&ext=pdf&last=0`;
+    frameRequest(harness, requestMessage({
+      requestId: REQUEST_ID, method: 'POST', path,
+      url: `https://hub-opencode.local${path}`, bodyBase64: btoa('chunk-one'),
+    }));
+    expect(apiRequests(harness.postToHost)).toEqual([]);
+    const starts = framePosts(harness.frameWindow, 'opencode.responseStart')
+      .filter((start) => start.requestId === REQUEST_ID);
+    expect(starts.length).toBe(1);
+    expect(starts[0].status).toBe(403);
+    expect(harness.controller.activeRequestCount()).toBe(0);
+    harness.controller.dispose();
+  });
+
+  it('still forwards the exact same paths on a non-shared controller: the deny is shared-only', () => {
+    const harness = createHarness();
+    harness.controller.start();
+    harness.controller.handleFrameMessage({ source: harness.frameWindow, data: helloMessage() });
+    completeNativeBind(harness.controller, 'opencode.openResult', harness.postToHost);
+    const path = `/api/session/${sesId}/hub-export`;
+    frameRequest(harness, requestMessage({
+      requestId: REQUEST_ID,
+      method: 'POST',
+      path,
+      url: `https://hub-opencode.local${path}`,
+      bodyBase64: utf8b64x('{}'),
+    }));
+    expect(apiRequests(harness.postToHost).length).toBe(1);
+    harness.controller.dispose();
+  });
+
+  it('readSharedDocument posts exactly one host-only verified export and never leaks a single byte to the frame', async () => {
+    const harness = createSharedExportHarness();
+    const pending = harness.controller.readSharedDocument(validDoc);
+    expect(pending).not.toBeNull();
+    const sent = apiRequests(harness.postToHost);
+    expect(sent.length).toBe(1);
+    expect(sent[0].method).toBe('POST');
+    expect(sent[0].path).toBe(`/api/session/${sesId}/hub-export`);
+    expect(sent[0].headers).toEqual({ 'content-type': 'application/json' });
+    expect(JSON.parse(decodeB64x(sent[0].bodyBase64))).toEqual({
+      messageId: 'msg_abc', toolId: 'tool-1', action: 'save',
+    });
+    // Neither the action body nor any later chunk ever carries a path or filename.
+    expect(decodeB64x(sent[0].bodyBase64)).not.toContain('report.pdf');
+
+    const payload = [104, 101, 108, 108, 111];
+    harness.controller.handleHostMessage(hostResponseStart(sent[0].requestId, {
+      headers: { 'content-type': 'application/octet-stream' },
+    }));
+    harness.controller.handleHostMessage({
+      version: 1, type: 'opencode.responseData', requestId: sent[0].requestId,
+      dataBase64: btoa(String.fromCharCode(...payload.slice(0, 3))),
+    });
+    harness.controller.handleHostMessage({
+      version: 1, type: 'opencode.responseData', requestId: sent[0].requestId,
+      dataBase64: btoa(String.fromCharCode(...payload.slice(3))),
+    });
+    harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: sent[0].requestId });
+    const bytes = await pending;
+    expect(Array.from(bytes)).toEqual(payload);
+    // Strictly nothing of this exchange reached the frame document.
+    const frameTraffic = harness.frameWindow.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.requestId === sent[0].requestId);
+    expect(frameTraffic).toEqual([]);
+    harness.controller.dispose();
+  });
+
+  it('a byte count beyond the verified size cancels the stream host-side and resolves null', async () => {
+    const harness = createSharedExportHarness();
+    const pending = harness.controller.readSharedDocument(validDoc);
+    const sent = apiRequests(harness.postToHost).at(-1);
+    harness.controller.handleHostMessage(hostResponseStart(sent.requestId, {
+      headers: { 'content-type': 'application/octet-stream' },
+    }));
+    harness.controller.handleHostMessage({
+      version: 1, type: 'opencode.responseData', requestId: sent.requestId,
+      dataBase64: btoa('123456'),
+    });
+    expect(await pending).toBeNull();
+    const cancels = hostMessages(harness.postToHost, 'opencode.cancel')
+      .filter((message) => message.targetRequestId === sent.requestId);
+    expect(cancels.length).toBe(1);
+    const frameTraffic = harness.frameWindow.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.requestId === sent.requestId);
+    expect(frameTraffic).toEqual([]);
+    harness.controller.dispose();
+  });
+
+  it('an undersized or wrong-type reply resolves null and never assembles bytes', async () => {
+    for (const variant of ['undersized', 'wrongtype', 'errorstatus']) {
+      const harness = createSharedExportHarness();
+      const pending = harness.controller.readSharedDocument(validDoc);
+      const sent = apiRequests(harness.postToHost).at(-1);
+      if (variant === 'wrongtype') {
+        harness.controller.handleHostMessage(hostResponseStart(sent.requestId, {
+          headers: { 'content-type': 'application/json' },
+        }));
+      } else if (variant === 'errorstatus') {
+        harness.controller.handleHostMessage(hostResponseStart(sent.requestId, {
+          status: 409, headers: { 'content-type': 'application/octet-stream' },
+        }));
+      } else {
+        harness.controller.handleHostMessage(hostResponseStart(sent.requestId, {
+          headers: { 'content-type': 'application/octet-stream' },
+        }));
+        harness.controller.handleHostMessage({
+          version: 1, type: 'opencode.responseData', requestId: sent.requestId, dataBase64: btoa('123'),
+        });
+        harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: sent.requestId });
+      }
+      expect(await pending).toBeNull();
+      harness.controller.dispose();
+    }
+  });
+
+  it('readers are inert without shared mode, with invalid ids or with invalid candidates — no traffic at all', async () => {
+    const plain = createHarness();
+    plain.controller.start();
+    plain.controller.handleFrameMessage({ source: plain.frameWindow, data: helloMessage() });
+    completeNativeBind(plain.controller, 'opencode.openResult', plain.postToHost);
+    expect(plain.controller.listSharedDocuments(sesId)).toBeNull();
+    expect(await plain.controller.readSharedDocument(validDoc)).toBeNull();
+    expect(apiRequests(plain.postToHost)).toEqual([]);
+    plain.controller.dispose();
+
+    const harness = createSharedExportHarness();
+    expect(harness.controller.listSharedDocuments('not-a-session')).toBeNull();
+    expect(harness.controller.listSharedDocuments(`ses_${'d'.repeat(25)}`)).toBeNull();
+    for (const bad of [
+      { ...validDoc, fileName: 'mail.eml' },
+      { ...validDoc, size: 0 },
+      { ...validDoc, size: 8 * 1024 * 1024 + 1 },
+      { ...validDoc, sha256: 'xyz' },
+      null,
+    ]) {
+      expect(await harness.controller.readSharedDocument(bad)).toBeNull();
+    }
+    expect(apiRequests(harness.postToHost)).toEqual([]);
+    harness.controller.dispose();
+  });
+
+  it('listSharedDocuments reads the exact bounded newest-first GET shape', async () => {
+    const harness = createSharedExportHarness();
+    const pending = harness.controller.listSharedDocuments(sesId);
+    expect(pending).not.toBeNull();
+    const sent = apiRequests(harness.postToHost).at(-1);
+    expect(sent.method).toBe('GET');
+    expect(sent.path).toBe(`/api/session/${sesId}/message?limit=32&order=desc`);
+    harness.controller.handleHostMessage(hostResponseStart(sent.requestId));
+    harness.controller.handleHostMessage({
+      version: 1, type: 'opencode.responseData', requestId: sent.requestId,
+      dataBase64: utf8b64x(JSON.stringify({ data: [{ type: 'idle', outcome: 'succeeded' }] })),
+    });
+    harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: sent.requestId });
+    expect(await pending).toEqual([{ type: 'idle', outcome: 'succeeded' }]);
+    harness.controller.dispose();
+  });
+
+  it('a live approved chain rejects a concurrent different upload id instead of holding it', () => {
+    const onSharedUploadRequest = vi.fn();
+    const harness = createSharedExportHarness({ onSharedUploadRequest });
+    const firstPath = `/api/hub-documents/upload?id=${'f'.repeat(32)}&ext=pdf&last=0`;
+    frameRequest(harness, requestMessage({
+      requestId: REQUEST_ID, method: 'POST', path: firstPath,
+      url: `https://hub-opencode.local${firstPath}`, bodyBase64: btoa('chunk-one'),
+    }));
+    expect(onSharedUploadRequest).toHaveBeenCalledTimes(1);
+    const info = onSharedUploadRequest.mock.calls[0][0];
+    harness.controller.decideSharedUpload(info, true);
+    expect(apiRequests(harness.postToHost).length).toBe(1);
+
+    // A second file racing the approved chain is rejected outright: never held, never forwarded.
+    const secondPath = `/api/hub-documents/upload?id=${'e'.repeat(32)}&ext=md&last=0`;
+    frameRequest(harness, requestMessage({
+      requestId: SECOND_REQUEST_ID, method: 'POST', path: secondPath,
+      url: `https://hub-opencode.local${secondPath}`, bodyBase64: btoa('other'),
+    }));
+    expect(onSharedUploadRequest).toHaveBeenCalledTimes(1);
+    expect(apiRequests(harness.postToHost).length).toBe(1);
+    const starts = framePosts(harness.frameWindow, 'opencode.responseStart')
+      .filter((start) => start.requestId === SECOND_REQUEST_ID);
+    expect(starts.length).toBe(1);
+    expect(starts[0].status).toBe(409);
+    harness.controller.dispose();
+  });
+
+  it('a failed chain chunk response revokes the chain: continuation chunks are never forwarded without a fresh approval', () => {
+    const onSharedUploadRequest = vi.fn();
+    const harness = createSharedExportHarness({ onSharedUploadRequest });
+    const uploadId = 'f'.repeat(32);
+    const chunkPath = (last) => `/api/hub-documents/upload?id=${uploadId}&ext=pdf&last=${last}`;
+    frameRequest(harness, requestMessage({
+      requestId: REQUEST_ID, method: 'POST', path: chunkPath('0'),
+      url: `https://hub-opencode.local${chunkPath('0')}`, bodyBase64: btoa('chunk-one'),
+    }));
+    const info = onSharedUploadRequest.mock.calls[0][0];
+    harness.controller.decideSharedUpload(info, true);
+    const firstSent = apiRequests(harness.postToHost).at(-1);
+    expect(firstSent.path).toBe(chunkPath('0'));
+
+    // The server answers the first chunk with a failure: the approval dies with it.
+    harness.controller.handleHostMessage(hostResponseStart(firstSent.requestId, { status: 500 }));
+    harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: firstSent.requestId });
+
+    const forwardedBefore = harness.postToHost.mock.calls.filter(([m]) => m.type === 'opencode.apiRequest').length;
+    frameRequest(harness, requestMessage({
+      requestId: SECOND_REQUEST_ID, method: 'POST', path: chunkPath('0'),
+      url: `https://hub-opencode.local${chunkPath('0')}`, bodyBase64: btoa('chunk-two'),
+    }));
+    // Not forwarded: either held anew or rejected, but never streamed on the dead authorization.
+    const forwarded = harness.postToHost.mock.calls.filter(([m]) => m.type === 'opencode.apiRequest').length;
+    expect(forwarded).toBe(forwardedBefore);
+    harness.controller.dispose();
+  });
+});

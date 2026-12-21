@@ -1258,4 +1258,31 @@ public sealed class DesktopBridgeProtocolTests
         Assert.False(DesktopBridgeProtocol.TryParseInbound("""{"type":"opencode.unknownFuture","version":1,"requestId":"open_0123456789abcdef0123456789abcdef"}""", out _, out var unknownReason));
         Assert.Equal("unknown message type", unknownReason);
     }
+
+    [Fact]
+    public void AdvertisesSharedLocalAssistantOnlyForSharedWindows()
+    {
+        static string[] Capabilities(bool workspaceChrome, bool sharedAssistant)
+        {
+            using var document = JsonDocument.Parse(
+                DesktopBridgeProtocol.CreateCapabilitiesMessage(true, workspaceChrome, sharedAssistant));
+            return document.RootElement.GetProperty("capabilities")
+                .EnumerateArray()
+                .Select(item => item.GetString()!)
+                .ToArray();
+        }
+
+        foreach (var workspaceChrome in new[] { false, true })
+        {
+            var shared = Capabilities(workspaceChrome, sharedAssistant: true);
+            Assert.Contains("shared-local-assistant", shared);
+            Assert.Contains("mail-compose-window", shared);
+            Assert.True(shared.Length <= 18);
+            Assert.All(shared, item => Assert.Matches("^[a-z][a-z0-9-]*$", item));
+
+            var plain = Capabilities(workspaceChrome, sharedAssistant: false);
+            Assert.DoesNotContain("shared-local-assistant", plain);
+            Assert.Contains("mail-compose-window", plain);
+        }
+    }
 }

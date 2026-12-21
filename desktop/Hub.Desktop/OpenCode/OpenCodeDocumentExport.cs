@@ -342,7 +342,7 @@ internal sealed class OpenCodeDocumentExport(
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{sessionId}\n{messageId}\n{toolId}")));
 
     internal static async Task<bool> CopyVerifiedAsync(OpenCodeApiStream source, OpenCodeDocumentResult result,
-        FileStream destination, CancellationToken cancellationToken)
+        Stream destination, CancellationToken cancellationToken)
     {
         var metadata = await source.ResponseStart.WaitAsync(cancellationToken).ConfigureAwait(false);
         if (metadata.Status != 200
@@ -367,7 +367,8 @@ internal sealed class OpenCodeDocumentExport(
         destination.Position = 0;
         if (!OpenCodePassiveArtifactValidation.IsPassiveArtifact(destination, Path.GetExtension(result.Name).ToLowerInvariant()))
             return false;
-        destination.Flush(flushToDisk: true);
+        if (destination is FileStream disk)
+            disk.Flush(flushToDisk: true);
         return true;
     }
 }

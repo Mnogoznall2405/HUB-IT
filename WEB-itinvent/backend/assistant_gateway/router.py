@@ -351,6 +351,8 @@ async def get_assistant_session_binding(
             "hubUsername": str(current_user.username or current_user.id),
             "sessionGeneration": generation,
             "bindingId": assistant_binding_id(current_user.id, generation),
+            # Presentation hint only: the web client may open the shared-runtime channel.
+            **({'sharedOpenCode': True} if _SHARED_RELAY_ENABLED else {}),
         },
         headers={"Cache-Control": "no-store"},
     )

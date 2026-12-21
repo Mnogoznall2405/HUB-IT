@@ -119,6 +119,7 @@ const MAXIMUM_NOTIFICATION_GROUP_LENGTH = 64;
 const NOTIFICATION_GROUP_PATTERN = /^(?:chat|task):[A-Za-z0-9._:-]{1,59}$/u;
 export const DESKTOP_MAIL_COMPOSE_COMPLETED_EVENT = 'itinvent:desktop-mail-compose-completed';
 export const DESKTOP_WORKSPACE_CHROME_CAPABILITY = 'workspace-chrome';
+export const DESKTOP_SHARED_ASSISTANT_CAPABILITY = 'shared-local-assistant';
 export const DESKTOP_WORKSPACE_CHROME_STATUS_CAPABILITY = 'workspace-chrome-status';
 export const DESKTOP_WORKSPACE_CHROME_COMMAND_EVENT = 'itinvent:desktop-workspace-chrome-command';
 export const DESKTOP_SYSTEM_RESUME_EVENT = 'desktop.system.resume';

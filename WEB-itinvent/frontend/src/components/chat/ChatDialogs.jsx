@@ -37,6 +37,7 @@ import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import DoneAllRoundedIcon from '@mui/icons-material/DoneAllRounded';
 import FlagOutlinedIcon from '@mui/icons-material/FlagOutlined';
 import ForwardRoundedIcon from '@mui/icons-material/ForwardRounded';
+import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import LinkRoundedIcon from '@mui/icons-material/LinkRounded';
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
@@ -159,6 +160,7 @@ export default function ChatDialogs({
   onOpenShare,
   onOpenFilePicker,
   onOpenMediaPicker,
+  onOpenDesktopHistory,
   onSelectFiles,
   fileDialogOpen,
   onCloseFileDialog,
@@ -616,6 +618,41 @@ export default function ChatDialogs({
               </Typography>
             </Box>
 
+            {onOpenDesktopHistory && activeAiBot?.allow_file_input !== false ? (
+              <Box
+                component="button"
+                type="button"
+                data-testid="mobile-composer-attachment-desktop-history"
+                onClick={runComposerMenuAction(onOpenDesktopHistory)}
+                disabled={!activeConversationId}
+                sx={{
+                  width: '100%',
+                  px: 2,
+                  py: 1.45,
+                  border: 'none',
+                  bgcolor: 'transparent',
+                  color: popupTextColor,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1.75,
+                  textAlign: 'left',
+                  transition: 'background-color 120ms ease, opacity 100ms ease',
+                  '&:active': {
+                    opacity: 0.78,
+                    bgcolor: popupHoverBg,
+                  },
+                  '&:disabled': {
+                    opacity: 0.42,
+                  },
+                }}
+              >
+                <HistoryRoundedIcon sx={{ fontSize: 28, color: popupIconColor, flexShrink: 0 }} />
+                <Typography variant="body1" sx={{ fontWeight: 500 }}>
+                  История на этом компьютере
+                </Typography>
+              </Box>
+            ) : null}
+
             <Box
               component="button"
               type="button"
@@ -766,6 +803,16 @@ export default function ChatDialogs({
           <InsertDriveFileRoundedIcon sx={{ mr: 1.2, fontSize: 20 }} />
           Файл
         </MenuItem>
+        {onOpenDesktopHistory && activeAiBot?.allow_file_input !== false ? (
+          <MenuItem
+            data-testid="composer-attachment-desktop-history"
+            onClick={runComposerMenuAction(onOpenDesktopHistory)}
+            disabled={!activeConversationId}
+          >
+            <HistoryRoundedIcon sx={{ mr: 1.2, fontSize: 20 }} />
+            История на этом компьютере
+          </MenuItem>
+        ) : null}
         <MenuItem onClick={runComposerMenuAction(onOpenShare)} disabled={!activeConversationId}>
           <TaskAltRoundedIcon sx={{ mr: 1.2, fontSize: 20 }} />
           Задача

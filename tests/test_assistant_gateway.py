@@ -1330,3 +1330,18 @@ def test_resolve_assistant_models_matrix(monkeypatch) -> None:
     })
     assert legacy_override["vision"] == "provider/custom-vision"
     assert legacy_override["auto"] == "provider/legacy-chat"
+
+
+def test_session_binding_shared_opencode_hint_only_when_relay_enabled(assistant_runtime, monkeypatch) -> None:
+    """The sharedOpenCode presentation hint is emitted exactly when the relay is enabled."""
+    path = "/api/v1/assistant/session-binding"
+
+    monkeypatch.setattr(assistant_gateway, "_SHARED_RELAY_ENABLED", True)
+    response = assistant_runtime.client.get(path, headers=_user_headers(assistant_runtime))
+    assert response.status_code == 200
+    assert response.json()["sharedOpenCode"] is True
+
+    monkeypatch.setattr(assistant_gateway, "_SHARED_RELAY_ENABLED", False)
+    response = assistant_runtime.client.get(path, headers=_user_headers(assistant_runtime))
+    assert response.status_code == 200
+    assert "sharedOpenCode" not in response.json()

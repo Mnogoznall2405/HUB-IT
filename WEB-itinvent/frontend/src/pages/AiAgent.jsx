@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Box, LinearProgress, Stack, Typography } from '@mui/material';
+import { Box, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Stack, Typography } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../api/http';
@@ -21,16 +21,19 @@ import {
 import AssistantStartupSurface, { PackageDownloadButton, STARTUP_FADE_MS } from '../components/aiAgent/AssistantStartupSurface';
 import SavedDocumentTransfer from '../components/aiAgent/SavedDocumentTransfer';
 import { AssistantButton as Button, AssistantPanel } from '../components/aiAgent/AssistantControls';
-import { captureBrowserAccountSession } from '../lib/browserAccountSession';
+import { captureBrowserAccountSession, getStoredUserKey } from '../lib/browserAccountSession';
 import { invalidateSWRCacheByPrefix, setSWRCache } from '../lib/swrCache';
 import { buildChatAiBotsCacheKeyParts } from './chat/chatCacheKeys';
 import { canUseWebAssistant } from '../lib/assistantAccess';
-import { DESKTOP_CAPABILITIES_CHANGED_EVENT, DESKTOP_WORKSPACE_CHROME_CAPABILITY, isDesktopCapabilityAvailable } from '../lib/desktopBridge';
+import { createSharedOpenCodeChannel } from '../lib/sharedOpenCodeChannel';
+import { DESKTOP_CAPABILITIES_CHANGED_EVENT, DESKTOP_SHARED_ASSISTANT_CAPABILITY, DESKTOP_WORKSPACE_CHROME_CAPABILITY, isDesktopCapabilityAvailable } from '../lib/desktopBridge';
 
 const OPENCODE_GUI_CANONICAL_URL = 'https://hub-opencode.local/opencode-gui/';
 const DesktopActions = lazy(() => import('../components/aiAgent/DesktopActions'));
 const DesktopMailSource = lazy(() => import('../components/aiAgent/DesktopMailSource'));
 const DesktopTemplateSource = lazy(() => import('../components/aiAgent/DesktopTemplateSource'));
+const DesktopHistoryDialog = lazy(() => import('../components/aiAgent/DesktopHistoryDialog'));
+const SharedDocuments = lazy(() => import('../components/aiAgent/SharedDocuments'));
 const loadAssistantConversation = () => import('./chat/ChatPageContent');
 const AssistantConversation = lazy(() => loadAssistantConversation().then(({ ChatPageContent }) => ({
   default: ChatPageContent,
@@ -237,8 +240,12 @@ const BRIDGE_FAILURE_DESCRIPTIONS = {
   'assistant-grant-failed': 'Не удалось получить грант доступа ассистента. Обновите страницу или войдите заново.',
   'assistant-grant-invalid': 'Грант доступа ассистента отклонён. Обновите страницу или войдите заново.',
   'bind-rejected': 'Привязка агента отклонена. Перезапустите HUB Desktop и попробуйте снова.',
+  'relay-session-conflict': 'В другом окне открыт другой сеанс. Закройте его и повторите подключение.',
+  'shared-busy': 'Серверный сеанс занят другим окном или входом. Закройте лишнее окно и повторите подключение.',
+  'shared-capacity': 'Сервер ассистента перегружен. Повторите подключение через несколько минут.',
+  'shared-disconnected': 'Соединение с серверным сеансом ассистента прервано.',
 };
-const RETRYABLE_BRIDGE_FAILURES = new Set(['handshake-timeout', 'assistant-grant-failed', 'relay-start-failed', 'agent-package-failed']);
+const RETRYABLE_BRIDGE_FAILURES = new Set(['handshake-timeout', 'assistant-grant-failed', 'relay-start-failed', 'agent-package-failed', 'relay-session-conflict', 'shared-busy', 'shared-capacity', 'shared-disconnected']);
 
 const isWebPermissionId = (value) => typeof value === 'string' && /^per_[A-Za-z0-9]{26}$/.test(value);
 const isPendingWebPermission = (item) => isWebPermissionId(item?.permissionRequestId)
@@ -268,7 +275,7 @@ const bridgeErrorPresentation = (bridgeStatus, tokenAvailable, statusDetail, hos
   return null;
 };
 
-function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
+function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, shared = false, desktopHistory = false }) {
   const iframeRef = useRef(null);
   const approvalPanelRef = useRef(null);
   const approvalTargetRef = useRef(null);
@@ -279,8 +286,18 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   const [templateRequest, setTemplateRequest] = useState(null);
   const [preparedMail, setPreparedMail] = useState(null);
   const [transferDocuments, setTransferDocuments] = useState([]);
+  // Shared-only surfaces: the held upload approval (frozen bridge info object) and the
+  // archive file staged in the portal for the next plain composer submission.
+  const [uploadApproval, setUploadApproval] = useState(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [stagedHistory, setStagedHistory] = useState(null);
+  const stagedHistoryRef = useRef(null);
+  const activeSessionRef = useRef(undefined);
   const frameLoadCountsRef = useRef(new Map());
-  const hostAvailable = useMemo(() => isWebView2OpenCodeHostAvailable(), []);
+  const nativeAvailable = useMemo(() => isWebView2OpenCodeHostAvailable(), []);
+  // The shared server runtime is reachable from any browser: the websocket channel
+  // is the host, no WebView2 required. Native installation never applies to it.
+  const hostAvailable = shared || nativeAvailable;
   // The portal palette mode is already the resolved one: a `system` preference follows the OS
   // exactly the way the embedded GUI would resolve it itself.
   const colorScheme = useTheme().palette.mode === 'dark' ? 'dark' : 'light';
@@ -295,6 +312,23 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   const [startup, setStartup] = useState(createStartupState);
   // Display hint only: undefined is a legacy GUI, null is a draft with no active session.
   const { activeSessionId } = startup;
+  activeSessionRef.current = activeSessionId;
+  stagedHistoryRef.current = stagedHistory;
+  // A staged archive file is bound to the frame token, the account and the session it
+  // was staged in. A draft staged before the first session is promoted into it exactly
+  // once; any later session switch drops the file rather than leaking it across.
+  useEffect(() => {
+    if (activeSessionId === undefined) return;
+    setStagedHistory((current) => {
+      if (!current) return null;
+      if (current.token !== frameSession.token) return null;
+      if (current.sessionId == null && typeof activeSessionId === 'string') {
+        return { ...current, sessionId: activeSessionId };
+      }
+      if (current.sessionId && current.sessionId !== activeSessionId) return null;
+      return current;
+    });
+  }, [activeSessionId, frameSession.token]);
   const visibleInTab = (item) => activeSessionId === undefined || (activeSessionId !== null && item?.sessionId === activeSessionId);
   const preparedMailId = visibleInTab(preparedMail) ? preparedMail?.id ?? null : null;
   const [cancelled, setCancelled] = useState(false);
@@ -374,11 +408,22 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
     let mailDraftEnabled = false;
     let sourceEnabled = false;
     let mailSendEnabled = false;
-    const controller = createOpencodeFrameBridgeController({
+    // The shared transport owns exactly one lazy websocket per frame instance. Account
+    // eviction or a transport close is terminal for this controller: never replayed,
+    // rebound only through an explicit retry with a fresh token and fresh credentials.
+    const frameAccount = captureBrowserAccountSession();
+    let controller = null;
+    const channel = shared ? createSharedOpenCodeChannel({
+      instanceId: frameSession.token,
+      onMessage: (data) => controller?.handleHostMessage(data),
+      onDisconnect: (reason) => controller?.disconnect(reason),
+      isCurrent: () => frameAccount.isCurrent() && frameAccount.userKey === String(userId),
+    }) : null;
+    controller = createOpencodeFrameBridgeController({
       token: frameSession.token,
       userBinding,
       getFrameWindow: () => iframeRef.current?.contentWindow ?? null,
-      postToHost: postOpenCodeHostMessage,
+      postToHost: shared ? channel.postMessage : postOpenCodeHostMessage,
       installPackage: frameSession.installPackage,
       onPackageStatus: (packageStatus) => {
         if (!packageStatus.agentInstalled) handlePackageProgress(null);
@@ -412,6 +457,20 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
         }
       },
       onTemplateRequest: setTemplateRequest,
+      shared,
+      onSharedUploadRequest: shared ? setUploadApproval : undefined,
+      getStagedAttachment: shared ? () => {
+        const entry = stagedHistoryRef.current;
+        if (!entry || entry.token !== frameSession.token) return null;
+        if (!entry.account.isCurrent() || entry.account.userKey !== String(userId)) return null;
+        if (!frameAccount.isCurrent() || frameAccount.userKey !== String(userId)) return null;
+        const currentSession = activeSessionRef.current;
+        if (entry.sessionId && typeof currentSession === 'string' && entry.sessionId !== currentSession) return null;
+        return entry.file;
+      } : undefined,
+      onStagedForwarded: shared ? (file) => {
+        setStagedHistory((current) => (current?.file === file ? null : current));
+      } : undefined,
       isMailDraftEnabled: () => mailDraftEnabled,
       isMailSendEnabled: () => mailSendEnabled,
       onMailSourceRequest: (request) => {
@@ -429,14 +488,18 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
         try {
           const { data } = await apiClient.post('/assistant/grant', { binding_id: bindingId }, { signal: grantRequest.signal });
           if (!grantRequest.signal.aborted) {
-            mailDraftEnabled = data.mail_draft_intent === true;
+            // Mailbox and draft actions are desktop-native receipts: never on the shared
+            // server runtime. Shared inline actions are a separately scoped capability
+            // and apply only while the frame's own active session is validated.
+            mailDraftEnabled = !shared && data.mail_draft_intent === true;
             mailSendEnabled = mailDraftEnabled && data.mail_send_preview === true;
             sourceEnabled = mailSendEnabled && data.inline_actions === true;
             if (!sourceEnabled) {
               setSourceRequest(null);
               setPreparedMail(null);
             }
-            setInlineFrame(data.inline_actions === true ? frameSession.token : null);
+            const inlineAllowed = shared ? data.shared_inline_actions === true : data.inline_actions === true;
+            setInlineFrame(inlineAllowed ? frameSession.token : null);
           }
           return {
             grant: data.grant,
@@ -457,7 +520,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
 
     const webview = window.chrome?.webview;
     let removeHostListener;
-    if (typeof webview?.addEventListener === 'function') {
+    if (!shared && typeof webview?.addEventListener === 'function') {
       const hostListener = (event) => {
         const data = event?.data;
         if (data?.version === 1 && data.instanceId === frameSession.token
@@ -533,12 +596,15 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       // iframe before the old native broker revocation has been posted. Controller internals make
       // this revoke idempotent, including React StrictMode cleanup/setup pairs.
       controller.dispose();
+      channel?.dispose();
       if (controllerRef.current === controller) controllerRef.current = null;
       setSourceRequest(null);
       setTemplateRequest(null);
       setPreparedMail(null);
+      setUploadApproval(null);
+      setStagedHistory(null);
     };
-  }, [frameSession.token, frameSession.installPackage, cancelled, userBinding, bindingId, onBindingInvalidated, handleFrameStartup, handlePackageProgress, reloadFrame]);
+  }, [frameSession.token, frameSession.installPackage, cancelled, userBinding, bindingId, onBindingInvalidated, handleFrameStartup, handlePackageProgress, reloadFrame, shared]);
 
   const handleFrameLoad = useCallback(() => {
     const counts = frameLoadCountsRef.current;
@@ -569,10 +635,24 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       // stays out of this key so drafts/tabs survive a normal re-login of the same user.
       params.set('hubUserKey', `u${userBinding.hubUserId}`);
     }
+    if (shared) {
+      // The shared GUI is served by the HUB web server itself but sandboxed without
+      // allow-same-origin, so it runs as an opaque origin exactly like the canonical
+      // desktop host: no portal cookies, no portal storage, bridge-only messaging.
+      const url = new URL('/opencode-gui/', window.location.origin);
+      params.set('hubShared', '1');
+      url.search = params.toString();
+      return url.toString();
+    }
     return `${OPENCODE_GUI_CANONICAL_URL}?${params.toString()}`;
-  }, [frameSession.token, frameSession.colorScheme, hostAvailable, userBinding]);
+  }, [frameSession.token, frameSession.colorScheme, hostAvailable, userBinding, shared]);
 
   const effectiveBridgeStatus = hostAvailable ? bridgeStatus : 'unavailable';
+  // A terminal shared transport loss is final for this frame instance: the iframe leaves
+  // the DOM entirely (no half-live opaque document behind an alert) and the only way back
+  // is an explicit retry re-binding with fresh credentials and a fresh token.
+  const sharedTerminal = shared && effectiveBridgeStatus === 'unavailable'
+    && (bridgeStatusDetail === 'shared-busy' || bridgeStatusDetail === 'shared-capacity' || bridgeStatusDetail === 'shared-disconnected');
   const { packageStatus } = startup;
   const agentMissing = packageStatus?.agentInstalled === false;
   const packageProgress = !cancelled && effectiveBridgeStatus === 'connecting' ? startup.packageProgress : null;
@@ -749,9 +829,12 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
           : permissionNotice || overflowNotice
   ) : '';
 
+  const sharedDocumentsAvailable = shared && typeof activeSessionId === 'string'
+    && /^ses_[A-Za-z0-9]{26}$/.test(activeSessionId);
   const retryable = presentation && RETRYABLE_BRIDGE_FAILURES.has(bridgeStatusDetail);
-  const choosePackages = agentMissing && bridgeStatusDetail === 'agent-package-required';
-  const installFailed = packageStatus && frameSession.installPackage && bridgeStatusDetail === 'agent-package-failed';
+  // Installation belongs to the desktop host; a shared frame can never end up in it.
+  const choosePackages = !shared && agentMissing && bridgeStatusDetail === 'agent-package-required';
+  const installFailed = !shared && packageStatus && frameSession.installPackage && bridgeStatusDetail === 'agent-package-failed';
   const canInstallOcr = packageStatus?.ocrInstalled === false && packageStatus.ocrBytes > 0;
   const offerOcr = !covering && effectiveBridgeStatus === 'ready' && canInstallOcr;
   const { ocrInstall } = startup;
@@ -761,6 +844,78 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       : ocrInstall?.stage === 'unsupported' ? 'Для установки OCR без закрытия чата обновите HUB Desktop.'
         : ocrInstall?.stage === 'failed' ? 'Не удалось установить OCR. Проверьте подключение и свободное место.'
           : 'Для сканов';
+  // The upload approval decision is meaningful exactly once per held info object; a
+  // synthetic or detached click never decides anything, and a stale dialog instance
+  // simply finds no held request left in the controller.
+  const decideUploadApproval = (event, approved) => {
+    if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected) return;
+    const info = uploadApproval;
+    setUploadApproval(null);
+    if (info) controllerRef.current?.decideSharedUpload(info, approved);
+  };
+
+  const cancelStagedTemplate = () => {
+    const request = templateRequest;
+    if (request?.staged) controllerRef.current?.decideTemplate(request, null);
+  };
+
+  // Trusted accept: re-verify the account and the staged entry at click time, read the
+  // file bytes only now (never at staging or preview), and re-verify everything again
+  // inside stillCurrent before the controller is allowed to forward anything.
+  const acceptStagedTemplate = async (event) => {
+    if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected) return;
+    const request = templateRequest;
+    const entry = stagedHistoryRef.current;
+    if (!request?.staged || !entry || entry.file !== request.staged) return;
+    if (!entry.account.isCurrent() || entry.account.userKey !== String(userId)) return;
+    if (entry.token !== frameSession.token) return;
+    // The prompt's own session is the binding scope: a pinned entry must match it
+    // exactly, a draft-staged entry may promote into its first session only.
+    const sessionMatches = (candidate) => (candidate.sessionId
+      ? candidate.sessionId === request.sessionId
+      : activeSessionRef.current == null || activeSessionRef.current === request.sessionId);
+    if (!sessionMatches(entry)) return;
+    let bytes;
+    try {
+      bytes = new Uint8Array(await entry.file.arrayBuffer());
+    } catch {
+      return;
+    }
+    // File identity rather than entry identity: the draft promotion replaces the entry
+    // object with a pinned copy of the same file, which must not invalidate the transfer.
+    // The entry itself is only cleared by onStagedForwarded after the prompt carrying
+    // the bytes has actually been forwarded — never at decision time.
+    const stillCurrent = () => {
+      const current = stagedHistoryRef.current;
+      return Boolean(current)
+        && current.file === entry.file
+        && current.token === frameSession.token
+        && entry.account.isCurrent()
+        && entry.account.userKey === getStoredUserKey()
+        && sessionMatches(current);
+    };
+    controllerRef.current?.decideTemplate(
+      request, { name: entry.file.name, bytes }, stillCurrent,
+    );
+  };
+
+  const stageHistoryFile = useCallback(async (file) => {
+    if (!file || typeof file.arrayBuffer !== 'function' || typeof file.name !== 'string' || !file.name) return false;
+    const account = captureBrowserAccountSession();
+    if (!account.isCurrent() || account.userKey !== String(userId)) return false;
+    setStagedHistory({
+      file,
+      token: frameSession.token,
+      sessionId: typeof activeSessionRef.current === 'string' ? activeSessionRef.current : null,
+      account,
+    });
+    return true;
+  }, [frameSession.token, userId]);
+
+  // A stable close identity: the dialog keeps a live native archive session and an
+  // inline arrow would reconnect it on every unrelated state change.
+  const closeHistoryDialog = useCallback(() => setHistoryOpen(false), []);
+
   const requestInstall = (event, component) => {
     const canInstall = (component === 'agent' && agentMissing) || (component === 'ocr' && canInstallOcr);
     if (event.nativeEvent.isTrusted !== true || !canInstall) return;
@@ -787,7 +942,13 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   let startupActions = cancelled
     ? <Button variant="contained" size="small" onClick={restartStartup}>Запустить снова</Button>
     : startupNotice
-      ? (retryable ? <Button variant="contained" size="small" onClick={restartStartup}>Повторить подключение</Button> : null)
+      ? (retryable
+        ? (
+          <Button variant="contained" size="small" onClick={shared ? onBindingInvalidated : restartStartup}>
+            Повторить подключение
+          </Button>
+        )
+        : null)
       : <Button size="small" color="inherit" onClick={cancelStartup}>Остановить запуск</Button>;
 
   if (choosePackages || installFailed) {
@@ -820,19 +981,21 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   return (
     <AiAgentShell
       presentation={covering ? null : presentation}
-      onRetry={retryable ? restartStartup : undefined}
+      onRetry={retryable ? (shared ? onBindingInvalidated : restartStartup) : undefined}
       permission={(
         <>
           {permission}
           {effectiveBridgeStatus === 'ready' && frameSession.token ? (
             <Box sx={{ display: permission ? 'none' : 'contents' }}>
-              {!covering && visibleInTab(templateRequest) && templateRequest?.instanceId === frameSession.token && controllerRef.current && (
+              {!covering && !templateRequest?.staged && visibleInTab(templateRequest) && templateRequest?.instanceId === frameSession.token && controllerRef.current && (
                 <Suspense fallback={null}>
                   <DesktopTemplateSource key={templateRequest.requestId} request={templateRequest}
                     controller={controllerRef.current} userId={userId} bindingId={bindingId} />
                 </Suspense>
               )}
-              {!covering && inlineFrame === frameSession.token && activeSessionId !== null && (
+              {!covering && inlineFrame === frameSession.token && (shared
+                ? typeof activeSessionId === 'string' && /^ses_[A-Za-z0-9]{26}$/.test(activeSessionId)
+                : activeSessionId !== null) && (
                 <Suspense fallback={null}>
                   <DesktopActions key={JSON.stringify([frameSession.token, activeSessionId])} userId={userId} bindingId={bindingId}
                     activeSessionId={activeSessionId} preferredId={preparedMailId}
@@ -849,9 +1012,11 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
                   )}
                 </Suspense>
               )}
-              <SavedDocumentTransfer key={frameSession.token} instanceId={frameSession.token} userId={userId}
-                activeSessionId={activeSessionId} readDocumentMail={controllerRef.current?.readDocumentMail}
-                onDocumentsChange={setTransferDocuments} />
+              {!shared && (
+                <SavedDocumentTransfer key={frameSession.token} instanceId={frameSession.token} userId={userId}
+                  activeSessionId={activeSessionId} readDocumentMail={controllerRef.current?.readDocumentMail}
+                  onDocumentsChange={setTransferDocuments} />
+              )}
             </Box>
           ) : null}
           <Typography component="div" role="status" variant="caption"
@@ -898,14 +1063,43 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
               </Box>
             </Box>
           ) : null}
+          {shared && !covering && effectiveBridgeStatus === 'ready'
+            && (desktopHistory || stagedHistory || sharedDocumentsAvailable) ? (
+            <Box sx={{
+              flexShrink: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end',
+              gap: 1, px: 1, py: 0.5, bgcolor: 'background.paper', color: 'text.secondary', borderBottom: 1, borderColor: 'divider',
+            }}>
+              {stagedHistory ? (
+                <Box sx={{ flex: '1 1 200px', minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
+                  <Typography component="span" variant="caption" sx={{ overflowWrap: 'anywhere' }}>
+                    {`К следующему сообщению приложен файл: ${stagedHistory.file.name}`}
+                  </Typography>
+                  <Button size="small" color="inherit" onClick={() => setStagedHistory(null)}>Убрать</Button>
+                </Box>
+              ) : <Box sx={{ flex: '1 1 200px' }} />}
+              {desktopHistory ? (
+                <Button size="small" onClick={() => setHistoryOpen(true)}>История на этом компьютере</Button>
+              ) : null}
+              {sharedDocumentsAvailable ? (
+                <Suspense fallback={null}>
+                  <SharedDocuments
+                    key={`${frameSession.token}:${activeSessionId}`}
+                    getController={() => controllerRef.current}
+                    sessionId={activeSessionId}
+                    userId={userId}
+                  />
+                </Suspense>
+              ) : null}
+            </Box>
+          ) : null}
           <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>
-            {cancelled || agentMissing || frameSession.installPackage ? null : (
+            {cancelled || agentMissing || frameSession.installPackage || sharedTerminal ? null : (
               <iframe
                 key={frameSession.instance}
                 ref={iframeRef}
                 title="HUB Assistant"
                 src={frameSrc}
-                sandbox={hostAvailable ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
+                sandbox={shared ? 'allow-scripts' : (hostAvailable ? 'allow-scripts allow-same-origin' : 'allow-scripts')}
                 referrerPolicy="no-referrer"
                 onLoad={handleFrameLoad}
                 // While covered the frame keeps booting underneath but is inert: it cannot take focus or
@@ -954,11 +1148,68 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
           </Typography>
         </Box>
       )}
+      <Dialog
+        open={Boolean(uploadApproval)}
+        onClose={() => {
+          // Escape/backdrop is a rejection, never an approval: canceling needs no trusted click.
+          const info = uploadApproval;
+          setUploadApproval(null);
+          if (info) controllerRef.current?.decideSharedUpload(info, false);
+        }}
+        aria-labelledby="shared-upload-approval-title"
+      >
+        <DialogTitle id="shared-upload-approval-title">Передать файл в общий диалог OpenCode?</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2">
+            {`Файл ${String(uploadApproval?.extension || '').toUpperCase()} будет загружен на сервер HUB и станет доступен в этом диалоге на других устройствах.`}
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={(event) => decideUploadApproval(event, false)}>Отмена</Button>
+          <Button variant="contained" onClick={(event) => decideUploadApproval(event, true)}>Передать файл</Button>
+        </DialogActions>
+      </Dialog>
+      <Dialog
+        open={Boolean(templateRequest?.staged) && !covering}
+        onClose={cancelStagedTemplate}
+        aria-labelledby="staged-history-confirm-title"
+      >
+        <DialogTitle id="staged-history-confirm-title">Передать историю в общий диалог OpenCode?</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" sx={{ mb: 1 }}>
+            {templateRequest?.staged ? `Файл «${templateRequest.staged.name}» будет загружен на сервер HUB вместе с сообщением:` : ''}
+          </Typography>
+          <Box component="pre" tabIndex={0} sx={{
+            m: 0, maxHeight: '30vh', overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+            font: 'inherit', fontSize: 13, color: 'text.secondary',
+          }}>
+            {templateRequest?.text || ''}
+          </Box>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={cancelStagedTemplate}>Отмена</Button>
+          <Button variant="contained" onClick={(event) => { void acceptStagedTemplate(event); }}>Передать и отправить</Button>
+        </DialogActions>
+      </Dialog>
+      {historyOpen && shared && desktopHistory ? (
+        <Suspense fallback={null}>
+          <DesktopHistoryDialog
+            key={frameSession.token}
+            userId={userId}
+            onAttach={stageHistoryFile}
+            onClose={closeHistoryDialog}
+            postToHost={postOpenCodeHostMessage}
+            renderBinding={(renderBound) => (
+              <AiAgentBoundSession userId={userId} renderBound={renderBound} />
+            )}
+          />
+        </Suspense>
+      ) : null}
     </AiAgentShell>
   );
 }
 
-function AiAgentBoundSession({ userId, onBindingInvalidated }) {
+function AiAgentBoundSession({ userId, onBindingInvalidated, renderBound }) {
   const [evidence, setEvidence] = useState(undefined);
   const [sessionFailure, setSessionFailure] = useState(null);
   useEffect(() => {
@@ -997,10 +1248,12 @@ function AiAgentBoundSession({ userId, onBindingInvalidated }) {
         retryAttempt = 0;
         clearRetry();
         setSessionFailure(null);
+        const sharedOpenCode = data.sharedOpenCode === true;
         setEvidence((previous) => (
           previous?.bindingId === data.bindingId && previous.binding.hubUsername === binding.hubUsername
+            && previous.sharedOpenCode === sharedOpenCode
             ? previous
-            : { binding, bindingId: data.bindingId }
+            : { binding, bindingId: data.bindingId, sharedOpenCode }
         ));
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -1028,6 +1281,14 @@ function AiAgentBoundSession({ userId, onBindingInvalidated }) {
       window.removeEventListener('online', checkBinding);
     };
   }, [userId]);
+
+  if (renderBound && !evidence) {
+    return (
+      <Typography role={evidence === undefined ? 'status' : 'alert'} sx={{ p: 2 }}>
+        {evidence === undefined ? 'Проверяем доступ…' : sessionFailure === 'temporary' ? 'Восстанавливаем соединение…' : 'Войдите в HUB повторно.'}
+      </Typography>
+    );
+  }
 
   if (evidence === undefined) return <AiAgentCheckingSession userId={userId} />;
 
@@ -1059,6 +1320,9 @@ function AiAgentBoundSession({ userId, onBindingInvalidated }) {
       />
     );
   }
+  // Archive-style consumers reuse the account/session verification and focus retry but
+  // render their own bounded surface: no iframe and no startup draft surface for them.
+  if (renderBound) return renderBound(evidence);
   return (
     <AiAgentFrameSession
       key={evidence.bindingId}
@@ -1096,7 +1360,7 @@ function AiAgentCheckingSession({ userId = null }) {
   );
 }
 
-function WebAssistant({ userId, allowed }) {
+function WebAssistant({ userId, allowed, desktopHistory = false }) {
   const navigate = useNavigate();
   const { search, key: navigationKey } = useLocation();
   const [failedNavigation, setFailedNavigation] = useState(null);
@@ -1107,6 +1371,11 @@ function WebAssistant({ userId, allowed }) {
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState(null);
   const [conversationId, setConversationId] = useState('');
+  const [history, setHistory] = useState(null);
+  const closeHistory = useCallback(() => setHistory(null), []);
+  useEffect(() => {
+    if (!desktopHistory) setHistory(null);
+  }, [desktopHistory]);
   // StrictMode replays the mount effect while the first catalog request is still
   // in flight. The replay joins this ref instead of firing a second request.
   const catalogRequestRef = useRef(null);
@@ -1175,17 +1444,34 @@ function WebAssistant({ userId, allowed }) {
       );
     }
     return (
-      <Suspense fallback={<LinearProgress aria-label="Загрузка беседы" />}>
-        <AssistantConversation
-          embedded
-          embeddedAssistant
-          embeddedConversationId={conversationId}
-          embeddedMessageId={replyMessage}
-          onEmbeddedMessageUnavailable={handleUnavailableReply}
-          embeddedBackLabel="К чатам"
-          onEmbeddedBack={() => navigate('/chat')}
-        />
-      </Suspense>
+      <>
+        <Suspense fallback={<LinearProgress aria-label="Загрузка беседы" />}>
+          <AssistantConversation
+            embedded
+            embeddedAssistant
+            embeddedConversationId={conversationId}
+            embeddedMessageId={replyMessage}
+            onEmbeddedMessageUnavailable={handleUnavailableReply}
+            embeddedBackLabel="К чатам"
+            onEmbeddedBack={() => navigate('/chat')}
+            onOpenDesktopHistory={desktopHistory ? (attach) => setHistory({ attach }) : undefined}
+          />
+        </Suspense>
+        {history && desktopHistory ? (
+          <Suspense fallback={null}>
+            <DesktopHistoryDialog
+              key={conversationId}
+              userId={userId}
+              onAttach={history.attach}
+              onClose={closeHistory}
+              postToHost={postOpenCodeHostMessage}
+              renderBinding={(renderBound) => (
+                <AiAgentBoundSession userId={userId} renderBound={renderBound} />
+              )}
+            />
+          </Suspense>
+        ) : null}
+      </>
     );
   }
   return (
@@ -1204,9 +1490,12 @@ function WebAssistant({ userId, allowed }) {
   );
 }
 
-// In Desktop 0.1.59 only the secondary workspace window advertises native editor chrome.
-// That window has a WebView bridge, but no OpenCode host or local GUI mapping.
-const isWorkspaceWindow = () => isDesktopCapabilityAvailable(DESKTOP_WORKSPACE_CHROME_CAPABILITY);
+// Only a pre-sharing Desktop (0.1.59) secondary window is legacy: it advertises native
+// editor chrome but no shared local assistant relay. Since 0.1.60 both windows share one
+// local runtime, so the modern secondary is a full participant, not a reduced surface.
+const isLegacyWorkspace = () => isDesktopCapabilityAvailable(DESKTOP_WORKSPACE_CHROME_CAPABILITY)
+  && !isDesktopCapabilityAvailable(DESKTOP_SHARED_ASSISTANT_CAPABILITY);
+const isSharedAssistantCapable = () => isDesktopCapabilityAvailable(DESKTOP_SHARED_ASSISTANT_CAPABILITY);
 const subscribeToCapabilities = (notify) => {
   window.addEventListener(DESKTOP_CAPABILITIES_CHANGED_EVENT, notify);
   return () => window.removeEventListener(DESKTOP_CAPABILITIES_CHANGED_EVENT, notify);
@@ -1229,7 +1518,11 @@ export default function AiAgent() {
     if (!loading && !userKey) resetAssistantStartupDraft();
   }, [loading, userKey]);
 
-  const workspaceWindow = useSyncExternalStore(subscribeToCapabilities, isWorkspaceWindow);
+  const workspaceWindow = useSyncExternalStore(subscribeToCapabilities, isLegacyWorkspace);
+  // The capability can arrive after the first paint on a slow bridge: subscribing to
+  // the change event is what makes a delayed shared-local-assistant notice actually
+  // reroute the default surface instead of sticking to the first probe.
+  const sharedCapable = useSyncExternalStore(subscribeToCapabilities, isSharedAssistantCapable);
 
   // The shared route must not advertise the OpenCode startup surface before the
   // employee explicitly chose local mode. A known workspace window never carries
@@ -1267,61 +1560,110 @@ export default function AiAgent() {
   }
 
   const allowed = canUseWebAssistant(hasPermission);
-  const desktop = isWebView2OpenCodeHostAvailable() && hasPermission('chat.ai.sandbox');
+  const sandbox = hasPermission('chat.ai.sandbox');
+  const nativeHost = isWebView2OpenCodeHostAvailable();
+  const desktop = nativeHost && sandbox;
+  // Native fallback without the server hint is not for every WebView2: a window needs the
+  // explicit shared-assistant capability or the primary role. A 0.1.59 secondary window
+  // lacks both and keeps the corporate #255 fallback it had before sharing existed.
+  const sharedAssistantCapable = nativeHost && sharedCapable;
+  // Without the server hint the native default is narrow: the modern shared-local
+  // capability always qualifies, and a pre-sharing primary qualifies only when the
+  // user has no corporate thread to fall back to. A corporate-access 0.1.59 primary
+  // keeps the #255 corporate fallback it had before sharing existed.
+  const nativeDefault = desktop && (sharedAssistantCapable || (!allowed && !workspaceWindow));
   const params = new URLSearchParams(search);
-  const wantsLocal = !allowed || (params.get('mode') === 'local' && !params.has('replyConversation') && !params.has('replyMessage'));
-  if (desktop && workspaceWindow && wantsLocal) {
-    return (
-      <Stack component="main" alignItems="center" justifyContent="center" spacing={1.5} sx={{ flex: 1, p: 3, textAlign: 'center' }}>
-        <Typography variant="h6" component="h1">Локальные инструменты доступны в главном окне HUB Desktop</Typography>
-        {allowed && <Button onClick={() => navigate('/ai-agent', { replace: true })}>Открыть общий чат</Button>}
-      </Stack>
+  const hasReplyLink = params.has('replyConversation') || params.has('replyMessage');
+  // ?mode=local stays the explicit native-only compatibility path, never a chooser.
+  const explicitLocal = params.get('mode') === 'local' && !hasReplyLink;
+  // ?mode=shared, corporate cards and reply deep links keep the corporate web thread.
+  const corporateLink = params.get('mode') === 'shared' || hasReplyLink;
+  const archiveHistory = desktop && !workspaceWindow && hasPermission('chat.write');
+  const webThread = (
+    <WebAssistant
+      key={`${userId}:${authEpoch}:${allowed}:${workspaceWindow}`}
+      userId={userId}
+      allowed={allowed}
+      desktopHistory={archiveHistory}
+    />
+  );
+  const legacyWorkspaceWarning = (
+    <Stack component="main" alignItems="center" justifyContent="center" spacing={1.5} sx={{ flex: 1, p: 3, textAlign: 'center' }}>
+      <Typography variant="h6" component="h1">Локальные инструменты доступны в главном окне HUB Desktop</Typography>
+      {allowed && <Button onClick={() => navigate('/ai-agent', { replace: true })}>Открыть общий чат</Button>}
+    </Stack>
+  );
+  if (desktop && workspaceWindow && explicitLocal) {
+    return legacyWorkspaceWarning;
+  }
+  const boundKey = `${userId}:${authEpoch}:${workspaceWindow}`;
+  let local = false;
+  let surface;
+  if (!sandbox) {
+    // Web-only roles go straight to the corporate thread and never request a grant.
+    surface = webThread;
+  } else if (corporateLink) {
+    surface = webThread;
+  } else if (explicitLocal && !desktop) {
+    // Explicit local in a plain browser has no native host to offer.
+    surface = webThread;
+  } else if (explicitLocal) {
+    local = true;
+    surface = <AiAgentBoundSession key={boundKey} userId={userId} onBindingInvalidated={invalidateBinding} />;
+  } else {
+    // Default route: one server-attested binding decides the surface. A shared runtime
+    // hint wins in every client; without it only a capable desktop window defaults to
+    // native OpenCode, and ordinary web plus pre-sharing secondary windows keep the
+    // corporate fallback. A failed shared bind never reroutes into another history.
+    surface = (
+      <AiAgentBoundSession
+        key={boundKey}
+        userId={userId}
+        onBindingInvalidated={invalidateBinding}
+        renderBound={(evidence) => {
+          if (evidence.sharedOpenCode) {
+            return (
+              <AiAgentFrameSession
+                key={`shared:${evidence.bindingId}`}
+                userBinding={evidence.binding}
+                bindingId={evidence.bindingId}
+                onBindingInvalidated={invalidateBinding}
+                shared
+                desktopHistory={archiveHistory}
+              />
+            );
+          }
+          if (nativeDefault) {
+            return (
+              <AiAgentFrameSession
+                key={`native:${evidence.bindingId}`}
+                userBinding={evidence.binding}
+                bindingId={evidence.bindingId}
+                onBindingInvalidated={invalidateBinding}
+              />
+            );
+          }
+          // A pre-sharing secondary whose user has no corporate thread would otherwise
+          // land on a dead fallback: keep the explicit main-window warning instead.
+          if (desktop && workspaceWindow && !allowed) return legacyWorkspaceWarning;
+          return webThread;
+        }}
+      />
     );
   }
-  const local = desktop && wantsLocal;
-  const surface = local
-    ? <AiAgentBoundSession key={`${userId}:${authEpoch}`} userId={userId} onBindingInvalidated={invalidateBinding} />
-    : <WebAssistant key={`${userId}:${authEpoch}:${allowed}`} userId={userId} allowed={allowed} />;
-  if (!desktop || !allowed || workspaceWindow) return surface;
+  // One conversation everywhere: no mode chooser. The explicit local deep link stays as
+  // an advanced compatibility path, with a single way back to the shared thread.
+  if (!local || !allowed) return surface;
   return (
     <Stack sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-      <Stack
-        component="nav"
-        aria-label="Режим ассистента"
-        direction="row"
-        sx={{
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 0.5,
-          px: 1,
-          py: 0.5,
-          bgcolor: 'background.paper',
-          borderBottom: 1,
-          borderColor: 'divider',
-        }}
-      >
+      <Box sx={{ px: 1, py: 0.5, bgcolor: 'background.paper', borderBottom: 1, borderColor: 'divider' }}>
         <Button
-          aria-pressed={!local}
-          variant={!local ? 'contained' : 'text'}
-          onClick={() => navigate('/ai-agent')}
+          onClick={() => navigate('/ai-agent', { replace: true })}
           sx={{ '&.Mui-focusVisible': { outline: '2px solid', outlineOffset: 1 } }}
         >
-          Общий чат
+          Вернуться к переписке
         </Button>
-        <Button
-          aria-pressed={local}
-          variant={local ? 'contained' : 'text'}
-          onClick={() => navigate('/ai-agent?mode=local')}
-          sx={{ '&.Mui-focusVisible': { outline: '2px solid', outlineOffset: 1 } }}
-        >
-          Локальные инструменты
-        </Button>
-        {local && (
-          <Typography variant="caption" color="text.secondary">
-            Локальный диалог не синхронизируется. Добавьте нужные документы в общий чат перед выходом.
-          </Typography>
-        )}
-      </Stack>
+      </Box>
       <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
         {surface}
       </Box>

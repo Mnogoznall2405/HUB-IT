@@ -1,4 +1,4 @@
-/* global Buffer, process, URL, URLSearchParams, window, document, innerWidth, btoa, setTimeout, Event, EventTarget, MessageEvent, CustomEvent, MouseEvent */
+/* global Buffer, process, URL, URLSearchParams, window, document, innerWidth, btoa, setTimeout, Event, EventTarget, MessageEvent, CustomEvent, MouseEvent, localStorage, StorageEvent */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -467,18 +467,60 @@ test('Desktop downloads only the selected component and can run without OCR', as
   expect(await page.evaluate(() => window.componentRequests)).toEqual(['agent', 'ocr']);
 });
 
-async function openDesktopCard(page, conversationId, shared = false) {
+async function openDesktopCard(page, conversationId, shared = false, historyFixture = null) {
   await login(page);
   // Stand in for the WebView2 bridge, not the review UI or the business API.
-  await page.addInitScript(() => {
+  await page.addInitScript((fixture) => {
     if (window !== window.top) return;
     const events = new EventTarget();
     window.emitSaved = (data) => events.dispatchEvent(new MessageEvent('message', { data }));
     window.templateTransfer = { chunks: [], prompts: [] };
+    window.localHistoryFixture = fixture;
+    window.hostPosts = [];
     Object.defineProperty(window.chrome, 'webview', { value: {
       addEventListener: (...args) => events.addEventListener(...args),
       removeEventListener: (...args) => events.removeEventListener(...args),
       postMessage(message) {
+        // The log is evidence, not a credential store: grant tokens, request ids and
+        // bodies never enter the test runner — only the type and bounded path.
+        window.hostPosts.push({ type: message.type, path: message.path });
+        if (message.type === 'opencode.apiRequest' && window.localHistoryFixture) {
+          const fixture = window.localHistoryFixture;
+          // Host response envelopes correlate strictly by request id with exact keys;
+          // the real desktop host never adds the instance id to them.
+          const send = (type, extra) => events.dispatchEvent(new MessageEvent('message', {
+            data: { version: 1, type: `opencode.${type}`, requestId: message.requestId, ...extra },
+          }));
+          const messageMatch = /^\/api\/session\/(ses_[A-Za-z0-9]{26})\/message\?limit=32&order=desc$/.exec(message.path || '');
+          if (message.method === 'GET' && (message.path === '/api/session?limit=32&order=desc&parentID=null' || messageMatch)) {
+            const payload = messageMatch
+              ? { data: fixture.messages[messageMatch[1]] || [] }
+              : { data: fixture.sessions };
+            setTimeout(() => {
+              send('responseStart', { status: 200, headers: { 'content-type': 'application/json' }, statusText: 'OK' });
+              send('responseData', { dataBase64: btoa(unescape(encodeURIComponent(JSON.stringify(payload)))) });
+              send('responseEnd');
+            }, 0);
+            return;
+          }
+          if (message.method === 'POST' && /\/hub-document$/.test(message.path || '')) {
+            // The receipt is authoritative but carries the WRONG digest on purpose:
+            // a verified preparation must reject it before any byte is read back.
+            setTimeout(() => {
+              events.dispatchEvent(new MessageEvent('message', {
+                data: {
+                  version: 1, type: 'opencode.documentSaved', instanceId: message.instanceId,
+                  sessionId: fixture.document.sessionId, messageId: fixture.document.messageId,
+                  toolId: fixture.document.toolId, fileName: fixture.document.fileName,
+                  size: fixture.document.size, sha256: fixture.wrongSha256, receiptId: 'ab'.repeat(16),
+                },
+              }));
+              send('responseStart', { status: 200, headers: {}, statusText: 'OK' });
+              send('responseEnd');
+            }, 0);
+            return;
+          }
+        }
         if (message.type === 'opencode.apiRequest') {
           const transfer = window.templateTransfer;
           if (message.path.endsWith('/prompt')) transfer.prompts.push(message.bodyBase64);
@@ -502,7 +544,7 @@ async function openDesktopCard(page, conversationId, shared = false) {
         })), 0);
       },
     } });
-  });
+  }, historyFixture);
   await desktopFrame(page);
   // The seeded action predates this browser login. Session filtering is covered in the MCP route test.
   if (conversationId) await page.route('**/api/v1/chat/ai/actions/desktop?*', async (route) => {
@@ -513,6 +555,56 @@ async function openDesktopCard(page, conversationId, shared = false) {
   await page.goto(shared ? '/ai-agent' : '/ai-agent?mode=local');
   return page.getByRole('region', { name: 'Действия в чате' });
 }
+
+const archiveSessionA = `ses_${'a'.repeat(26)}`;
+const archiveSessionB = `ses_${'b'.repeat(26)}`;
+const archiveFixture = () => {
+  const artifactSha = 'a'.repeat(64);
+  const document = {
+    sessionId: archiveSessionA, messageId: `msg_${'d'.repeat(20)}`, toolId: 'tooldoc1',
+    fileName: 'order.docx', size: 10, sha256: artifactSha,
+  };
+  const toolOutput = JSON.stringify({
+    valid: true,
+    committed: true,
+    artifact: {
+      valid: true,
+      reopenedOk: true,
+      path: 'output/order.docx',
+      sizeBytes: 10,
+      sha256: artifactSha,
+      download: { type: 'file', name: 'order.docx' },
+    },
+  });
+  return {
+    document,
+    wrongSha256: 'f'.repeat(64),
+    sessions: [
+      { id: archiveSessionA, title: 'Приказ о командировке' },
+      { id: archiveSessionB, title: 'Второй диалог' },
+    ],
+    messages: {
+      // newest first, exactly as the local runtime paginates
+      [archiveSessionA]: [
+        { type: 'idle', outcome: 'succeeded' },
+        {
+          type: 'assistant', id: document.messageId, content: [
+            { type: 'text', text: 'Готово: приказ сохранён в файле.' },
+            {
+              type: 'tool', executed: false, name: 'docs_create_docx', id: document.toolId,
+              state: { status: 'completed', content: [{ type: 'text', text: toolOutput }] },
+            },
+          ],
+        },
+        { type: 'user', text: 'Создай приказ о командировке Иванова' },
+      ],
+      [archiveSessionB]: [
+        { type: 'idle', outcome: 'succeeded' },
+        { type: 'user', text: 'Пустой диалог без документов' },
+      ],
+    },
+  };
+};
 
 test('secondary Desktop window uses shared history while primary stays local', async ({ page }) => {
   test.skip(process.env.E2E_AI_HISTORY !== '1' || process.env.E2E_FILES_WORKER !== '1', 'requires the shared-history fixture and the local My Files worker');
@@ -1541,9 +1633,8 @@ test('shared assistant history: Desktop to web and back', async ({ page, browser
   await expect(page.getByTestId('chat-composer-textarea')).toHaveAttribute('aria-placeholder', /Спросите ассистента/);
   expect(grantRequests).toEqual([]);
 
-  // Explicit local mode via keyboard only.
-  await page.getByRole('button', { name: 'Локальные инструменты', exact: true }).focus();
-  await page.keyboard.press('Enter');
+  // Explicit local mode is a direct compatibility deep link now: no mode chooser exists.
+  await page.goto('/ai-agent?mode=local');
   const frame = page.locator('iframe[title="HUB Assistant"]');
   await frame.waitFor({ state: 'visible', timeout: 45000 });
   const token = new URL(await frame.getAttribute('src')).searchParams.get('hubBridgeToken');
@@ -1662,7 +1753,8 @@ test('shared assistant history: Desktop to web and back', async ({ page, browser
 
     // Nothing left the outbox so far, and the Desktop shared surface agrees.
     expect((await mailLog()).filter((item) => item.subject === subject)).toEqual([]);
-    await page.getByRole('button', { name: 'Общий чат', exact: true }).click();
+    await page.getByRole('button', { name: 'Вернуться к переписке', exact: true }).focus();
+    await page.keyboard.press('Enter');
     const desktopCard = page.getByTestId('chat-ai-action-card')
       .filter({ hasText: subject }).filter({ hasText: digests[1].slice(0, 12) });
     await expect(desktopCard).toBeVisible();
@@ -1683,4 +1775,108 @@ test('shared assistant history: Desktop to web and back', async ({ page, browser
   } finally {
     await web.close();
   }
+});
+
+test('Desktop local history migrates through the paperclip with preview and no implicit upload', async ({ page }) => {
+  test.skip(process.env.E2E_AI_HISTORY !== '1' || process.env.E2E_FILES_WORKER !== '1',
+    'requires the shared-history fixture and the local My Files worker');
+  const writes = [];
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname;
+    if (!['POST', 'PUT', 'PATCH'].includes(req.method())) return;
+    if (path.endsWith('/my-files/upload-sessions') || /\/chat\/conversations\/[^/]+\/(?:upload-sessions|messages)(?:\/files)?$/.test(path)
+      || path.includes('/chat/upload-sessions/')) writes.push(`${req.method()} ${path}`);
+  });
+  const fixture = archiveFixture();
+  await openDesktopCard(page, null, true, fixture);
+
+  // The shared thread itself: a composer, never an OpenCode frame.
+  await expect(page.getByTestId('chat-composer-textarea')).toBeVisible();
+  await expect(page.locator('iframe[title="HUB Assistant"]')).toHaveCount(0);
+  // The write baseline is pinned before the archive is ever opened: nothing about the
+  // dialog lifecycle — open, preview, failed or successful preparation, cancel — may
+  // produce a single byte of server traffic on its own.
+  const baseline = writes.length;
+
+  // Keyboard open through the paperclip menu.
+  await page.getByTestId('chat-composer-menu-button').focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: 'История на этом компьютере' }).click();
+  const dialog = page.getByRole('dialog', { name: 'История на этом компьютере' });
+  await expect(dialog).toBeVisible();
+
+  // Two archived sessions are listed; nothing was sent anywhere to open them.
+  await expect(dialog.getByText('Приказ о командировке')).toBeVisible({ timeout: 20000 });
+  await expect(dialog.getByText('Второй диалог')).toBeVisible();
+  expect(writes).toHaveLength(baseline);
+  await dialog.getByText('Приказ о командировке').click();
+
+  // The preview shows plain visible text only: no tool names, no session ids, no payloads.
+  await expect(dialog.getByText('Создай приказ о командировке Иванова')).toBeVisible();
+  await expect(dialog.getByText('Готово: приказ сохранён в файле.')).toBeVisible();
+  expect(await dialog.getByText(/docs_create_docx/).count()).toBe(0);
+  expect(await dialog.getByText(/ses_[A-Za-z0-9]/).count()).toBe(0);
+  await expect(page.locator('iframe[title="HUB Assistant"]')).toHaveCount(0);
+
+  // A document attempt whose native receipt digest mismatches the artifact fails in
+  // place: no copy is ever read back and nothing uploads anywhere.
+  await dialog.getByRole('button', { name: 'Сохранить копию и прикрепить' }).click();
+  await expect(dialog.getByRole('alert')).toBeVisible({ timeout: 15000 });
+  expect((await page.evaluate(() => window.hostPosts)).filter((message) => message.type === 'opencode.readSaved')).toEqual([]);
+  expect(writes).toHaveLength(baseline);
+
+  // The text flow still works after that failure: keyboard-select one of the two entries.
+  const checkboxes = dialog.getByRole('checkbox');
+  expect(await checkboxes.count()).toBe(2);
+  await checkboxes.first().focus();
+  await page.keyboard.press('Space');
+  await expect(checkboxes.first()).toBeChecked();
+  const attach = dialog.getByRole('button', { name: 'Прикрепить к сообщению' });
+  await expect(attach).toBeEnabled();
+  await attach.click();
+
+  // The selection lands in the ordinary send confirmation as a markdown file; until the
+  // user confirms there is no server file upload and no chat message.
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('История HUB.md', { exact: true }).first()).toBeVisible({ timeout: 10000 });
+  expect(writes).toHaveLength(baseline);
+
+  // Cancelling the confirmation keeps the original conversation exactly as it was.
+  // The shared thread may carry further HUB-HISTORY cards from the sibling test that
+  // ran before in the same suite, so the assertion pins the first one only.
+  await page.getByRole('button', { name: 'Отмена', exact: true }).click();
+  await expect(page.getByTestId('chat-ai-action-card').filter({ hasText: 'HUB-HISTORY' }).first()).toBeVisible();
+  await expect(page.getByText('История HUB.md', { exact: true })).toHaveCount(0);
+  expect(writes).toHaveLength(baseline);
+
+  // No prompt ever reached the local runtime, and the first archive binding was revoked exactly once.
+  const posts = () => page.evaluate(() => window.hostPosts);
+  expect((await posts()).filter((message) => message.type === 'opencode.apiRequest' && /\/prompt$/.test(message.path || ''))).toEqual([]);
+  expect((await posts()).filter((message) => message.type === 'opencode.revoke')).toHaveLength(1);
+
+  // Losing the stored account mid-preview is terminal for the archive: the dialog is
+  // gone, no attach can land afterwards and nothing is posted anywhere. This browser
+  // context is disposable, so evicting the storage key here is safe.
+  await page.getByTestId('chat-composer-menu-button').focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: 'История на этом компьютере' }).click();
+  const reopened = page.getByRole('dialog', { name: 'История на этом компьютере' });
+  await expect(reopened.getByText('Приказ о командировке')).toBeVisible({ timeout: 20000 });
+  await reopened.getByText('Приказ о командировке').click();
+  await expect(reopened.getByText('Создай приказ о командировке Иванова')).toBeVisible();
+  const reselect = reopened.getByRole('checkbox');
+  await reselect.first().focus();
+  await page.keyboard.press('Space');
+  await expect(reselect.first()).toBeChecked();
+  await page.evaluate(() => {
+    localStorage.removeItem('user');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'user', newValue: null }));
+  });
+  await expect(reopened).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Прикрепить к сообщению' })).toHaveCount(0);
+  await expect(page.getByText('История HUB.md', { exact: true })).toHaveCount(0);
+  expect(writes).toHaveLength(baseline);
+  expect((await posts()).filter((message) => message.type === 'opencode.apiRequest' && /\/prompt$/.test(message.path || ''))).toEqual([]);
+  // Both archive openings were revoked exactly once each; the force-closed one counts too.
+  expect((await posts()).filter((message) => message.type === 'opencode.revoke')).toHaveLength(2);
 });

@@ -568,7 +568,7 @@ public sealed class DesktopBridgeHost : IDisposable
                     notificationsAvailable,
                     _windowsUsername));
             _core.PostWebMessageAsJson(
-                DesktopBridgeProtocol.CreateCapabilitiesMessage(notificationsAvailable, _workspaceChrome));
+                DesktopBridgeProtocol.CreateCapabilitiesMessage(notificationsAvailable, _workspaceChrome, _openCodeHost is SharedOpenCodeBroker.Window));
             DesktopLog.Info("Desktop bridge handshake completed");
             Ready?.Invoke(this, EventArgs.Empty);
             return;
@@ -1015,6 +1015,11 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     private OpenCodeAssistantRuntime? _activeAssistantRuntime;
     private long _stateVersion;
     private bool _disposed;
+    private readonly object _intentOwner = new();
+
+    // Package metadata is only available on the concrete physical host, either directly or
+    // behind a shared-window lease. Binding always goes through the lease, never the physical host.
+    private OpenCodeBrokerHost? PackageHost => _host as OpenCodeBrokerHost ?? (_host as SharedOpenCodeBroker.Window)?.PackageHost;
 
     public OpenCodeInstanceCoordinator(
         IOpenCodeBrokerHost host,
@@ -1333,7 +1338,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
         CancelRequests(staleRequests);
         OpenCodeBrokerBindResult? precomputedResult = null;
-        if (assistantRuntime is not null && _host is OpenCodeBrokerHost broker)
+        if (assistantRuntime is not null && PackageHost is { } broker)
         {
             try
             {
@@ -1341,7 +1346,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                 {
                     var ocr = broker.OcrPackage;
                     var status = await ResolvePackageStatusAsync(agent, ocr, command.InstallPackage,
-                        () => broker.BindAsync(binding, assistantRuntime, _disposeCancellation.Token)).ConfigureAwait(false);
+                        () => ((IOpenCodeAssistantBrokerHost)_host).BindAsync(binding, assistantRuntime, _disposeCancellation.Token)).ConfigureAwait(false);
                     precomputedResult = status.BindResult;
                     var agentInstalled = status.AgentInstalled;
                     PostMessageIfAlive(JsonSerializer.Serialize(new
@@ -1398,7 +1403,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             {
                 _activeInstanceId = command.InstanceId;
                 _activeBinding = binding;
-                _activeAssistantRuntime = assistantRuntime;
+                _activeAssistantRuntime = (_host as SharedOpenCodeBroker.Window)?.Runtime ?? assistantRuntime;
             }
         }
 
@@ -1560,7 +1565,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
         // Recheck the current login without rotating the running agent's grant or clearing pending prompts.
         if (_trustedBaseUri is null || binding is null || _host.Binding != binding
-            || _host is not OpenCodeBrokerHost broker || broker.OcrPackage is not { } package
+            || PackageHost is not { } broker || broker.OcrPackage is not { } package
             || !await OpenCodeGrantBindingVerifier.VerifyAsync(
                 _trustedBaseUri, binding, command.Grant, _disposeCancellation.Token).ConfigureAwait(false))
         {
@@ -1597,8 +1602,15 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         {
             if (!_disposed && _activeInstanceId == command.InstanceId && ReferenceEquals(_activeAssistantRuntime, runtime))
             {
-                runtime.HeaderSource.UpdateGrant(command.Grant);
-                runtime.MailIntents?.Clear();
+                if (_host is SharedOpenCodeBroker.Window lease)
+                {
+                    lease.UpdateVerifiedGrant(runtime, command.Grant);
+                }
+                else
+                {
+                    runtime.HeaderSource.UpdateGrant(command.Grant);
+                    runtime.MailIntents?.Clear();
+                }
             }
         }
     }
@@ -1776,7 +1788,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
                 observed = currentInstance
                     && (validated.Kind != OpenCodeValidatedEndpointKind.Prompt
-                        || mailIntents.ObservePrompt(validated, api.MailDraftOnce));
+                        || mailIntents.ObservePrompt(validated, api.MailDraftOnce, _intentOwner));
             }
 
             if (!observed)
@@ -1941,7 +1953,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                 const int maxPermissionSnapshotBytes = 128 * 1024;
                 var isEventStream = validated.Request is { Method: "GET", Path: "/api/event" };
                 using var permissions = responseStart.Status == 200 && permissionSession is not null ? new MemoryStream() : null;
-                using var savedDocument = responseStart.Status == 200 && documentSaveSession is not null ? new MemoryStream() : null;
+                using var savedDocument = responseStart.Status == 200 && documentSaveSession is not null && responseStart.Headers.Any(pair => pair.Key.Equals("content-type", StringComparison.OrdinalIgnoreCase) && pair.Value.StartsWith("application/json", StringComparison.OrdinalIgnoreCase)) ? new MemoryStream() : null;
                 PostMessageForRequest(key, DesktopBridgeProtocol.CreateOpenCodeResponseStartMessage(
                     key.RequestId,
                     responseStart.Status,
@@ -2247,7 +2259,15 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
     private List<ActiveOpenCodeRequest> InvalidateActiveInstanceLocked()
     {
-        _activeAssistantRuntime?.MailIntents?.Invalidate();
+        if (_host is SharedOpenCodeBroker.Window)
+        {
+            _activeAssistantRuntime?.MailIntents?.CancelOwner(_intentOwner);
+        }
+        else
+        {
+            _activeAssistantRuntime?.MailIntents?.Invalidate();
+        }
+
         _savedCopies.Clear();
         _activeInstanceId = null;
         _installingRequest = null;
