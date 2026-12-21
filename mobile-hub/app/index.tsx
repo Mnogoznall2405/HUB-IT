@@ -6,8 +6,8 @@ import { HubButton } from '../src/components/ui/HubButton';
 import { useAuth } from '../src/auth/AuthContext';
 import { formatApiError } from '../src/api/formatError';
 import { filterNavItems, firstNavRoute } from '../src/navigation/navItems';
-import { postAuthDestination } from '../src/navigation/postAuthDestination';
-import { needsNativeAboutOnboarding } from '../src/auth/nativeAuthGuard';
+import { postAuthDestination, type PostAuthDestination } from '../src/navigation/postAuthDestination';
+import { resolveNativeAuthRedirect } from '../src/auth/nativeAuthGuard';
 import { useAppFluentTokens } from '../src/theme/fluentTokens';
 
 export default function Index() {
@@ -33,39 +33,38 @@ export default function Index() {
     }
   };
 
-  if (loading) {
-    return (
-      <View style={styles.screen}>
-        <BrandedLoader />
-        {biometricEnabled ? (
-          <View style={styles.biometricDock}>
-            <HubButton
-              mode="outlined"
-              icon="fingerprint"
-              onPress={() => { void onBiometricUnlock(); }}
-              loading={unlocking}
-              disabled={unlocking}
-              accessibilityLabel="Войти по отпечатку пальца"
-            >
-              Войти по отпечатку
-            </HubButton>
-            {unlockError ? (
-              <Text accessibilityRole="alert" style={[styles.unlockError, { color: tokens.error }]}>
-                {unlockError}
-              </Text>
-            ) : null}
-          </View>
-        ) : null}
-      </View>
-    );
+  let destination: PostAuthDestination | null = resolveNativeAuthRedirect({ loading, user, loginChallengeId });
+  if (!loading && !destination && user) {
+    const home = firstNavRoute(filterNavItems(hasPermission, user.role));
+    destination = postAuthDestination(Platform.OS, home);
   }
-  if (loginChallengeId === 'setup') return <Redirect href="/(auth)/setup-required" />;
-  if (loginChallengeId) return <Redirect href="/(auth)/two-factor" />;
-  if (!user) return <Redirect href="/(auth)/login" />;
-  if (needsNativeAboutOnboarding(user)) return <Redirect href="/(auth)/about-onboarding" />;
 
-  const home = firstNavRoute(filterNavItems(hasPermission, user.role));
-  return <Redirect href={postAuthDestination(Platform.OS, home) as never} />;
+  // Redirect renders nothing while the native stack prepares the next screen.
+  return (
+    <View style={styles.screen}>
+      <BrandedLoader label={loading ? undefined : 'Открываем приложение'} />
+      {destination ? <Redirect href={destination as never} /> : null}
+      {loading && biometricEnabled ? (
+        <View style={styles.biometricDock}>
+          <HubButton
+            mode="outlined"
+            icon="fingerprint"
+            onPress={() => { void onBiometricUnlock(); }}
+            loading={unlocking}
+            disabled={unlocking}
+            accessibilityLabel="Войти по отпечатку пальца"
+          >
+            Войти по отпечатку
+          </HubButton>
+          {unlockError ? (
+            <Text accessibilityRole="alert" style={[styles.unlockError, { color: tokens.error }]}>
+              {unlockError}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({

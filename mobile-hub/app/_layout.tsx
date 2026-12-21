@@ -58,10 +58,13 @@ function ThemedRoot() {
           <AppPrivacyShield />
           <EquipmentPhotoQueueProvider>
             <Stack
-              screenOptions={{ animation: reduceMotion ? 'none' : 'slide_from_right',
+              screenOptions={({ route }) => ({
+                animation: reduceMotion || route.name === '(auth)/login' || route.name === '(shell)'
+                  ? 'none'
+                  : 'slide_from_right',
                 headerShown: false,
                 contentStyle: { backgroundColor: tokens.pageBg },
-              }}
+              })}
             />
           </EquipmentPhotoQueueProvider>
         </DiagnosticsErrorBoundary>
