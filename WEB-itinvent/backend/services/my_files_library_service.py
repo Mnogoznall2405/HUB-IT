@@ -17,6 +17,7 @@ from backend.appdb.db import app_session
 from backend.appdb.models import (
     AppDepartment,
     AppDepartmentMembership,
+    AppJsonDocument,
     AppMyFile,
     AppMyFileFolder,
     AppMyFileLibrary,
@@ -36,6 +37,7 @@ from backend.services.my_files_service import (
     _utc_now,
     my_files_service,
 )
+from backend.services import my_files_retention as retention
 
 
 logger = logging.getLogger("backend.services.my_files_library_service")
@@ -44,7 +46,7 @@ MAX_LIBRARY_MEMBERS = 200
 MAX_LIBRARIES = 200
 INVITE_EVENT_TYPE = "my_files.library_invited"
 INVITE_ENTITY_TYPE = "my_file_library"
-ROLE_LABELS = {"manage": "управление", "edit": "правка", "comment": "комментарии", "view": "просмотр"}
+ROLE_LABELS = {"manage": "управление", "edit": "правка", "content": "редактор содержимого", "comment": "комментарии", "view": "просмотр"}
 _PRINCIPAL_TYPES = ("user", "department")
 _INVALID_NAME_CHARS = '<>:"/\\|?*'
 # Notifying a whole department at once would flood people; the library shows up in their section anyway.
@@ -118,7 +120,7 @@ class MyFilesLibraryService:
         )
         return files_count, self.files._quota_used_locked(session, library.owner_user_id)
 
-    def _response(self, session, library: AppMyFileLibrary, *, role: str = "") -> dict[str, Any]:
+    def _response(self, session, library: AppMyFileLibrary, *, role: str = "", extended: bool | None = None) -> dict[str, Any]:
         files_count, used_bytes = self._stats_locked(session, library)
         members_count = int(
             session.scalar(
@@ -136,6 +138,7 @@ class MyFilesLibraryService:
             "files_count": files_count,
             "members_count": members_count,
             "my_role": role,
+            "extended_history": retention.extended(session, library.id) if extended is None else extended,
             "created_at": _coerce_utc(library.created_at),
             "updated_at": _coerce_utc(library.updated_at),
         }
@@ -159,10 +162,21 @@ class MyFilesLibraryService:
             libraries = session.scalars(
                 select(AppMyFileLibrary).where(AppMyFileLibrary.deleted_at.is_(None)).order_by(AppMyFileLibrary.name.asc())
             ).all()
+            extended_keys = set()
+            if libraries:
+                extended_keys = set(
+                    session.scalars(
+                        select(AppJsonDocument.file_name).where(
+                            AppJsonDocument.file_name.in_([retention.library_key(library.id) for library in libraries])
+                        )
+                    ).all()
+                )
             for library in libraries:
                 role = self.files.library_role_locked(session, library, user_id)
                 if role or is_admin:
-                    result.append(self._response(session, library, role=role))
+                    result.append(self._response(
+                        session, library, role=role, extended=retention.library_key(library.id) in extended_keys
+                    ))
             return result
 
     def may_manage_members(self, *, library_id: str, user_id: int) -> bool:
@@ -187,6 +201,7 @@ class MyFilesLibraryService:
         actor: Any,
         name: str,
         quota_bytes: int = 0,
+        extended_history: bool = False,
         meta: MyFilesRequestMeta | None = None,
     ) -> dict[str, Any]:
         actor_id = _actor_id(actor)
@@ -233,6 +248,9 @@ class MyFilesLibraryService:
                         )
                     )
                     session.flush()
+                    if extended_history:
+                        retention.save_option(session, retention.library_key(library.id), {})
+                        session.flush()
                     self.files._write_audit(
                         session,
                         action="library_created",
@@ -255,12 +273,18 @@ class MyFilesLibraryService:
         actor: Any,
         name: Any = None,
         quota_bytes: Any = None,
+        extended_history: Any = None,
         meta: MyFilesRequestMeta | None = None,
     ) -> dict[str, Any]:
         database_url = self.files._database_url_or_raise()
         with app_session(database_url) as session:
             self._session_ready(session)
-            library = self._live_library_locked(session, library_id)
+            # The row is locked BEFORE any change: a mid-transaction refresh would
+            # silently revert unflushed name/quota edits and a concurrent update
+            # must queue behind the whole compare-and-write.
+            library = session.get(AppMyFileLibrary, _normalize_text(library_id), with_for_update=True)
+            if library is None or library.deleted_at is not None:
+                raise MyFilesNotFoundError("Library not found")
             changes = []
             if name is not None:
                 safe_name = _clean_name(name)
@@ -276,6 +300,14 @@ class MyFilesLibraryService:
                 if quota != int(library.quota_bytes or 0):
                     changes.append(f"Лимит: {quota} байт" if quota else "Лимит снят")
                     library.quota_bytes = quota
+            if extended_history is not None:
+                enabled = retention.extended(session, library.id)
+                if bool(extended_history) != enabled:
+                    retention.save_option(session, retention.library_key(library.id), {} if extended_history else None)
+                    session.flush()
+                    changes.append(
+                        "Расширенная история версий включена" if extended_history else "Расширенная история версий отключена"
+                    )
             if changes:
                 library.updated_at = _utc_now()
                 self.files._write_audit(
@@ -300,7 +332,9 @@ class MyFilesLibraryService:
         database_url = self.files._database_url_or_raise()
         with app_session(database_url) as session:
             self._session_ready(session)
-            library = self._live_library_locked(session, library_id)
+            library = session.get(AppMyFileLibrary, _normalize_text(library_id), with_for_update=True)
+            if library is None or library.deleted_at is not None:
+                raise MyFilesNotFoundError("Library not found")
             owner = library.owner_user_id
             files_left = int(
                 session.scalar(
@@ -317,6 +351,7 @@ class MyFilesLibraryService:
             if files_left or folders_left:
                 raise MyFilesValidationError("Library is not empty: delete its files and empty its trash first")
             session.execute(delete(AppMyFileLibraryMember).where(AppMyFileLibraryMember.library_id == library.id))
+            retention.save_option(session, retention.library_key(library.id), None)
             library.deleted_at = _utc_now()
             library.updated_at = library.deleted_at
             self.files._write_audit(
@@ -480,11 +515,11 @@ class MyFilesLibraryService:
             library_pk = library.id
             if removed or added or changed:
                 parts = []
-                for role in ("manage", "edit", "comment", "view"):
+                for role in ROLE_LABELS:
                     label = ", ".join(sorted(names[key] for key in added if wanted[key] == role))
                     if label:
                         parts.append(f"Добавлены ({ROLE_LABELS[role]}): {label}")
-                for role in ("manage", "edit", "comment", "view"):
+                for role in ROLE_LABELS:
                     label = ", ".join(sorted(names[key] for key in changed if wanted[key] == role))
                     if label:
                         parts.append(f"Доступ изменён на «{ROLE_LABELS[role]}»: {label}")

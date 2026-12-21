@@ -22,7 +22,7 @@ from backend.api.v1 import my_files as my_files_api
 from backend.api.v1 import my_files_office as office_api
 from backend.api.v1 import onlyoffice_monitor as monitor_api
 from backend.appdb.db import app_session, ensure_app_schema_initialized
-from backend.appdb.models import AppMyFileOfficeArtifactAck, AppUser
+from backend.appdb.models import AppMyFileOfficeArtifactAck, AppMyFileVersion, AppUser
 from backend.models.auth import User
 from backend.services import onlyoffice_service as oo
 from backend.services.my_files_antivirus_service import SecurityScanResult
@@ -366,7 +366,7 @@ def _fabricate_chain(database_url, *, file_id, owner, shas, keys, current_sha):
     behavioural boundary coverage stays with the crash-repair e2e test.
     """
     from datetime import datetime, timedelta, timezone
-    from backend.appdb.models import AppMyFile, AppMyFileVersion
+    from backend.appdb.models import AppMyFile
     with app_session(database_url) as session:
         session.add(AppMyFile(
             id=file_id, owner_user_id=owner, owner_username=f"user-{owner}",
@@ -403,6 +403,29 @@ def test_reconciler_exact_linkage_produces_no_cross_pairs(env):
     assert (key1, sha_c2) not in pairs
     assert (key2, sha_c1) not in pairs
     assert (key1, sha_c0) not in pairs
+
+
+def test_reconciler_sparse_chain_skips_unprovable_gaps(env):
+    """Pruned intermediate versions leave holes in version_no. Pairing across a hole would
+    certify bytes the chain cannot prove; contiguous numbering around restore boundaries
+    (empty session key rows) still yields exact pairs."""
+    # AppMyFileVersion now imported at module level
+    key_a, key_b, key_d = "a" * 40, "b" * 40, "d" * 40
+    file_id = "f-sparse"
+    _fabricate_chain(
+        env.database_url, file_id=file_id, owner=OWNER,
+        shas=["0" * 64, "1" * 64, "2" * 64, "3" * 64],
+        keys=[key_a, key_b, "", key_d], current_sha="4" * 64,
+    )
+    with app_session(env.database_url) as session:
+        # Renumber descending so the unique (file_id, version_no) constraint never collides mid-update.
+        # Flush each step: the commit-time batch would otherwise reorder the updates.
+        for version_id, version_no in ((f"v-{file_id}-4", 6), (f"v-{file_id}-3", 4), (f"v-{file_id}-2", 3)):
+            session.get(AppMyFileVersion, version_id).version_no = version_no
+            session.flush()
+    reconcile_artifact_acks(env.database_url)
+    pairs = {(row.document_key, row.content_sha256) for row in env.acks()}
+    assert pairs == {(key_b, "2" * 64), (key_d, "4" * 64)}
 
 
 def test_reconciler_unprovable_chain_tail_is_not_reconstructed(env):

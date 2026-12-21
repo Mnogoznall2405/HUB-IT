@@ -16,6 +16,7 @@ public sealed class MyFilesLibraryEditorViewModel : ObservableObject
     private readonly HubMyFileLibrary? _original;
     private string _name = string.Empty;
     private string _quotaGbText = string.Empty;
+    private bool _extendedHistory;
     private bool _isBusy;
     private bool _deleteArmed;
     private string? _errorText;
@@ -37,6 +38,7 @@ public sealed class MyFilesLibraryEditorViewModel : ObservableObject
         _original = library ?? throw new ArgumentNullException(nameof(library));
         _name = (library.Name ?? string.Empty).Trim();
         _quotaGbText = FormatQuotaGb(library.QuotaBytes);
+        _extendedHistory = library.ExtendedHistory;
         InitCommands();
     }
 
@@ -87,6 +89,13 @@ public sealed class MyFilesLibraryEditorViewModel : ObservableObject
     {
         get => _quotaGbText;
         set => SetProperty(ref _quotaGbText, value ?? string.Empty);
+    }
+
+    /// <summary>«Расширенная история версий»: почасовые/подневные представители в дополнение к хвосту.</summary>
+    public bool ExtendedHistory
+    {
+        get => _extendedHistory;
+        set => SetProperty(ref _extendedHistory, value);
     }
 
     /// <summary>Подпись кнопки удаления: «Удалить» → «Удалить?» после первого нажатия.</summary>
@@ -169,7 +178,8 @@ public sealed class MyFilesLibraryEditorViewModel : ObservableObject
         {
             if (IsCreateMode)
             {
-                var created = await _api.CreateMyFileLibraryAsync(name, quotaBytes, cancellationToken);
+                var created = await _api.CreateMyFileLibraryAsync(
+                    name, quotaBytes, cancellationToken, ExtendedHistory);
                 Saved?.Invoke(created);
                 return true;
             }
@@ -178,15 +188,20 @@ public sealed class MyFilesLibraryEditorViewModel : ObservableObject
             string? newName = string.Equals(name, (original.Name ?? string.Empty).Trim(), StringComparison.Ordinal)
                 ? null
                 : name;
-            long? newQuota = quotaBytes == original.QuotaBytes ? null : quotaBytes;
-            if (newName is null && newQuota is null)
+            // Повторное округление «10 ГБ» в байты и обратно не должно считаться
+            // изменением квоты: неизменный текст или совпадающие байты — null в PATCH.
+            long? newQuota = QuotaGbText == FormatQuotaGb(original.QuotaBytes) || quotaBytes == original.QuotaBytes
+                ? null
+                : quotaBytes;
+            bool? newHistory = ExtendedHistory == original.ExtendedHistory ? null : ExtendedHistory;
+            if (newName is null && newQuota is null && newHistory is null)
             {
                 StatusText = "Изменений нет.";
                 return false;
             }
 
             var updated = await _api.UpdateMyFileLibraryAsync(
-                original.Id ?? string.Empty, newName, newQuota, cancellationToken);
+                original.Id ?? string.Empty, newName, newQuota, cancellationToken, newHistory);
             Saved?.Invoke(updated);
             return true;
         }
@@ -310,7 +325,7 @@ public sealed class MyFilesLibraryMemberRowViewModel : ObservableObject
     public string KindIcon { get; }
     public string MetaText { get; }
 
-    /// <summary>Роль manage|edit|comment|view — двусторонняя привязка ComboBox.</summary>
+    /// <summary>Роль manage|edit|content|comment|view — двусторонняя привязка ComboBox.</summary>
     public string Role
     {
         get => _role;
@@ -453,6 +468,7 @@ public sealed class MyFilesLibraryMembersViewModel : ObservableObject
     [
         new("manage", "Управление"),
         new("edit", "Правка"),
+        new("content", "Редактор содержимого"),
         new("comment", "Комментарии"),
         new("view", "Просмотр"),
     ];
@@ -617,7 +633,7 @@ public sealed class MyFilesLibraryMembersViewModel : ObservableObject
     private static string NormalizeRole(string? role) =>
         (role ?? string.Empty).Trim().ToLowerInvariant() switch
         {
-            "manage" or "edit" or "comment" or "view" =>
+            "manage" or "edit" or "content" or "comment" or "view" =>
                 (role ?? string.Empty).Trim().ToLowerInvariant(),
             _ => "edit",
         };
@@ -697,7 +713,8 @@ public sealed class MyFilesLibraryMembersViewModel : ObservableObject
         }
     }
 
-    /// <summary>Добавление кандидата: дубликат по (type,id) — роль обновляется (как backend).</summary>
+    /// <summary>Добавление кандидата: дубликат по (type,id) пропускаем — повторное
+    /// добавление не повышает и не понижает уже выставленную роль.</summary>
     private void AddCandidate(MyFilesLibraryCandidateViewModel candidate)
     {
         var existing = Members.FirstOrDefault(row =>
@@ -705,7 +722,6 @@ public sealed class MyFilesLibraryMembersViewModel : ObservableObject
             && string.Equals(row.PrincipalId, candidate.PrincipalId, StringComparison.OrdinalIgnoreCase));
         if (existing is not null)
         {
-            existing.Role = "edit";
             return;
         }
 

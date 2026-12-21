@@ -31,6 +31,7 @@ import {
   statusChip,
 } from './myFilesVisual';
 import { hasCoEditing, ROLE_CHIP_LABELS } from './MyFilesListItems';
+import { DOCUMENT_ROLE_LABELS, DOCUMENT_SOURCES, LIBRARY_ROLE_LABELS } from './myFilesAccess';
 import { buildOfficeUiTokens, getOfficePanelSx } from '../../theme/officeUiTokens';
 
 function DetailRow({ label, value }) {
@@ -99,6 +100,7 @@ export default function MyFilesDetailsPanel({
   locationLabel = '',
   retentionText = '',
   libraryLabel = '',
+  showDocumentAccess = false,
   openLabel = 'Открыть',
   onOpen = null,
   openDisabledReason = '',
@@ -134,7 +136,7 @@ export default function MyFilesDetailsPanel({
 
   const statusChips = [];
   if (hasTarget) {
-    if (item.is_shared && !item.shared_with_me) {
+    if (item.is_shared && !item.shared_with_me && !showDocumentAccess) {
       statusChips.push({ key: 'link', icon: <LinkOutlinedIcon sx={{ fontSize: 14 }} />, label: 'Публичная ссылка', color: 'default' });
     }
     if (hasCoEditing(item) || item.shared_with_me) {
@@ -256,6 +258,26 @@ export default function MyFilesDetailsPanel({
                 ))}
               </Stack>
             ) : null}
+            {showDocumentAccess ? (
+              <Stack spacing={0.75} sx={{ bgcolor: 'action.hover', borderRadius: 2, p: 1.5 }} data-testid="my-files-document-access">
+                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Ваш доступ</Typography>
+                {!item.shared_with_me && <DetailRow label="Папка" value={LIBRARY_ROLE_LABELS[item.my_role]} />}
+                <DetailRow label="Документ" value={DOCUMENT_ROLE_LABELS[item.document_role]} />
+                <DetailRow label="Основание" value={DOCUMENT_SOURCES[item.document_role_source]} />
+                {!item.shared_with_me && (
+                  <DetailRow
+                    label="Прямая ссылка"
+                    value={!item.is_shared
+                      ? 'Нет'
+                      : Number(item.retention_days) === 0
+                        ? 'Включена · бессрочно'
+                        : item.share_expires_at
+                          ? `До ${formatDateTime(item.share_expires_at)}`
+                          : 'Включена'}
+                  />
+                )}
+              </Stack>
+            ) : null}
             <Stack spacing={1}>
               <DetailRow label="Тип" value={typeLabel} />
               <DetailRow label="Владелец" value={ownerText} />
@@ -270,8 +292,8 @@ export default function MyFilesDetailsPanel({
               />
               <DetailRow label="Расположение" value={locationLabel} />
               <DetailRow label="Хранится" value={retentionText} />
-              <DetailRow label="Общая папка" value={libraryLabel} />
-              {sharedWithMeRole ? <DetailRow label="Ваша роль" value={sharedWithMeRole} /> : null}
+              {!showDocumentAccess ? <DetailRow label="Общая папка" value={libraryLabel} /> : null}
+              {sharedWithMeRole && !showDocumentAccess ? <DetailRow label="Ваша роль" value={sharedWithMeRole} /> : null}
             </Stack>
           </Stack>
         ) : multi ? (

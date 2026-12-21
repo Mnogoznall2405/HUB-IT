@@ -3137,13 +3137,14 @@ public sealed record HubAddressBookFilters
 
 /// <summary>
 /// Общая папка «Моих файлов» (библиотека): элемент items ответа
-/// GET /my-files/libraries. my_role: manage|edit|comment|view.
+/// GET /my-files/libraries. my_role: manage|edit|content|comment|view.
 /// </summary>
 public sealed record HubMyFileLibrary
 {
     [JsonPropertyName("id")] public string? Id { get; init; }
     [JsonPropertyName("name")] public string? Name { get; init; }
     [JsonPropertyName("quota_bytes")] public long QuotaBytes { get; init; }
+    [JsonPropertyName("extended_history")] public bool ExtendedHistory { get; init; }
     [JsonPropertyName("used_bytes")] public long UsedBytes { get; init; }
     [JsonPropertyName("files_count")] public int FilesCount { get; init; }
     [JsonPropertyName("members_count")] public int MembersCount { get; init; }
@@ -3197,6 +3198,10 @@ public sealed record HubMyFileItem
     [JsonPropertyName("is_shared")] public bool IsShared { get; init; }
     [JsonPropertyName("is_favorite")] public bool IsFavorite { get; init; }
     [JsonPropertyName("my_role")] public string? MyRole { get; init; }
+    /// <summary>Эффективная роль в документе (owner|edit|comment|view) — не влияет на файловые операции.</summary>
+    [JsonPropertyName("document_role")] public string? DocumentRole { get; init; }
+    /// <summary>Источник роли документа: admin|library|direct|author.</summary>
+    [JsonPropertyName("document_role_source")] public string? DocumentRoleSource { get; init; }
     [JsonPropertyName("owner_username")] public string? OwnerUsername { get; init; }
     [JsonPropertyName("folder_name")] public string? FolderName { get; init; }
     [JsonPropertyName("library_id")] public string? LibraryId { get; init; }

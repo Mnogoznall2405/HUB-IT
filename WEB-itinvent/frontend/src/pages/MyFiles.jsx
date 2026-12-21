@@ -51,8 +51,10 @@ import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
 import MenuOutlinedIcon from '@mui/icons-material/MenuOutlined';
 import MoreHorizRoundedIcon from '@mui/icons-material/MoreHorizRounded';
 import MoreTimeRoundedIcon from '@mui/icons-material/MoreTimeRounded';
+import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
+import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
 import StarOutlineRoundedIcon from '@mui/icons-material/StarOutlineRounded';
 import StarRoundedIcon from '@mui/icons-material/StarRounded';
 import GridViewOutlinedIcon from '@mui/icons-material/GridViewOutlined';
@@ -73,6 +75,7 @@ import MyFilesOfficeEditorDialog from '../components/myFiles/MyFilesOfficeEditor
 import MyFilesShareDialog from '../components/myFiles/MyFilesShareDialog';
 import MyFilesSidebar from '../components/myFiles/MyFilesSidebar';
 import MyFilesVersionsDialog from '../components/myFiles/MyFilesVersionsDialog';
+import PaneResizeHandle from '../components/mail/MailPaneResizeHandle';
 import DocumentPreviewDialog from '../components/documentPreview/DocumentPreviewDialog';
 import FileActionsContextMenu, {
   getFileActionsAnchorPosition,
@@ -141,10 +144,9 @@ import {
   MY_FILES_ROW_HEIGHT,
   READY_STATUSES,
 } from '../components/myFiles/myFilesVisual';
+import { LIBRARY_ROLE_RANK, LIBRARY_ROLE_LABELS } from '../components/myFiles/myFilesAccess';
 import { buildOfficeUiTokens, getOfficePanelSx } from '../theme/officeUiTokens';
 
-const LIBRARY_ROLE_RANK = { view: 1, comment: 2, edit: 3, manage: 4 };
-const LIBRARY_ROLE_LABELS = { manage: 'Управление', edit: 'Правка', comment: 'Комментарии', view: 'Просмотр' };
 
 // One shared collator for all row comparisons: String.prototype.localeCompare
 // spins up the Intl machinery per call, which dominated table_sort profiles
@@ -381,7 +383,19 @@ export default function MyFiles() {
       return next;
     });
   }, []);
+  // ≥lg, не свёрнуто: ширина панели настраивается разделителем и сохраняется.
+  const [navWidth, setNavWidth] = useState(() => {
+    try {
+      return Math.min(360, Math.max(224, Number(window.localStorage.getItem('my-files-nav-width')) || 256));
+    } catch {
+      return 256;
+    }
+  });
+  const isCoarsePointer = useMediaQuery('(pointer: coarse)');
   const [detailsOpen, setDetailsOpen] = useState(false);
+  // xs: фильтры, переключатель вида и действия списка прячутся за одну кнопку.
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [libraryActionsAnchor, setLibraryActionsAnchor] = useState(null);
   // Пункт «Сведения» в меню привязывает панель к объекту, даже если он не выбран.
   const [detailsPinned, setDetailsPinned] = useState(null);
   const openDetailsFor = useCallback((kind, entry) => {
@@ -1444,7 +1458,17 @@ export default function MyFiles() {
         const id = String(renameDialog.id);
         const fallback = { download_file_name: name, original_file_name: name };
         setItems((prev) => prev.map((entryItem) => (
-          String(entryItem.id) === id ? { ...entryItem, ...(updated?.id ? updated : fallback) } : entryItem
+          String(entryItem.id) === id ? {
+            ...entryItem,
+            ...fallback,
+            // Merge only identity/name/timestamp fields: the PATCH payload lacks
+            // document_role/can_* metadata of the listing and must not erase it.
+            ...(updated?.id ? {
+              original_file_name: updated.original_file_name ?? fallback.original_file_name,
+              download_file_name: updated.download_file_name ?? fallback.download_file_name,
+              updated_at: updated.updated_at ?? entryItem.updated_at,
+            } : {}),
+          } : entryItem
         )));
       }
       listingsCacheRef.current.clear();
@@ -1974,6 +1998,10 @@ export default function MyFiles() {
     },
     [visibleItems, selectedKeys, extraSelectedRows],
   );
+  const canChangeSelection = !rowsStale && selectedKeys.size > 0
+    && selectedFiles.length + selectedFolders.length === selectedKeys.size
+    && selectedFiles.every((entry) => !entry.shared_with_me && entryAccess(entry).canWrite)
+    && selectedFolders.every((entry) => !entry.shared_with_me && entryAccess(entry).canWrite);
   const selectionShareAvailable = !rowsStale && selectedFiles.length >= 2 && selectedFiles.length <= 100
     && selectedFiles.length === selectedKeys.size
     && selectedFiles.every((file) => entryAccess(file).canShare && READY_STATUSES.has(String(file.status).toLowerCase()));
@@ -2119,7 +2147,7 @@ export default function MyFiles() {
   }, [clearSelection, notifyApiError, notifySuccess, notifyWarning, postMutationLoadData, refreshQuota, retentionBusy, retentionDialog.files]);
 
   const handleBulkDelete = useCallback(() => {
-    if (selectedKeys.size === 0 || bulkBusy) return;
+    if (!canChangeSelection || bulkBusy) return;
     const foldersToDelete = selectedFolders;
     const filesToDelete = selectedFiles;
     const count = foldersToDelete.length + filesToDelete.length;
@@ -2185,7 +2213,7 @@ export default function MyFiles() {
         }
       },
     });
-  }, [adjustListTotal, bulkBusy, clearSelection, collectFolderSubtreeIds, notifySuccess, notifyWarning, refreshQuota, selectedFiles, selectedFolders, selectedKeys.size]);
+  }, [adjustListTotal, bulkBusy, canChangeSelection, clearSelection, collectFolderSubtreeIds, notifySuccess, notifyWarning, refreshQuota, selectedFiles, selectedFolders]);
 
   const handleBulkDownload = useCallback(async () => {
     if (selectedFiles.length === 0 || bulkBusy) return;
@@ -2208,7 +2236,7 @@ export default function MyFiles() {
   }, []);
 
   const handleBulkMove = useCallback(async (targetFolderId) => {
-    if (selectedKeys.size === 0 || bulkBusy) return;
+    if (!canChangeSelection || bulkBusy) return;
     const foldersToMove = selectedFolders;
     const filesToMove = selectedFiles;
     const count = foldersToMove.length + filesToMove.length;
@@ -2277,7 +2305,7 @@ export default function MyFiles() {
       setBulkProgress(null);
       setBulkBusy(false);
     }
-  }, [adjustListTotal, bulkBusy, clearSelection, currentFolderId, isSpecialView, notifySuccess, notifyWarning, selectedFiles, selectedFolders, selectedKeys.size]);
+  }, [adjustListTotal, bulkBusy, canChangeSelection, clearSelection, currentFolderId, isSpecialView, notifySuccess, notifyWarning, selectedFiles, selectedFolders]);
 
   const quotaUsed = Number(activeQuota?.used_bytes || 0);
   const quotaLimit = Number(activeQuota?.limit_bytes || 0);
@@ -2346,15 +2374,11 @@ export default function MyFiles() {
   const detailsLocationLabel = (() => {
     if (!detailsTarget) return '';
     const { kind, entry } = detailsTarget;
-    if (kind === 'folder') {
-      const parentId = String(entry.parent_id || '');
-      if (parentId && folderPathLabels.get(parentId)) return folderPathLabels.get(parentId);
-      return (entry.library_id || isLibraryView) ? libraryName : (isSharedView ? 'Доступно мне' : 'Мой диск');
-    }
-    const folderId = String(entry.folder_id || '');
-    if (folderId) return folderPathLabels.get(folderId) || String(entry.folder_name || '') || 'Мой диск';
-    return String(entry.folder_name || '')
-      || (entry.library_id ? detailsLibraryLabel || libraryName : (isSharedView ? 'Доступно мне' : 'Мой диск'));
+    const root = entry.library_name || (isLibraryView ? libraryName : entry.library_id ? 'Общая папка' : '');
+    const parentId = String((kind === 'folder' ? entry.parent_id : entry.folder_id) || '');
+    const path = (parentId && folderPathLabels.get(parentId)) || entry.folder_name || '';
+    if (root) return path ? `${root} / ${path}` : root;
+    return path || (isSharedView ? 'Доступно мне' : 'Мой диск');
   })();
   const detailsActions = (() => {
     if (!detailsTarget || isTrashView) return {};
@@ -2426,10 +2450,16 @@ export default function MyFiles() {
       ? [{ key: 'role', label: LIBRARY_ROLE_LABELS[libraryRole] || libraryRole }]
       : EMPTY_ENTRIES,
     quota: detailsTarget || detailsMulti ? null : activeQuota,
-    ownerText: detailsTarget ? ownerLabel(detailsTarget.entry, currentUsername) : '',
+    ownerText: detailsTarget ? ownerLabel(detailsTarget.entry, currentUsername, isLibraryView ? libraryName : '') : '',
     locationLabel: detailsLocationLabel,
     retentionText: detailsRetentionText,
     libraryLabel: detailsLibraryLabel,
+    showDocumentAccess: Boolean(
+      detailsTarget?.kind === 'file'
+      && !isTrashView
+      && isOfficeEditable(detailsTarget.entry)
+      && detailsTarget.entry.document_role,
+    ),
     ...detailsActions,
   };
 
@@ -2452,6 +2482,7 @@ export default function MyFiles() {
   // Memoized props + memo()'d sidebar: search keystrokes and intermediate
   // commits (loading flips, virtualizer corrections) re-render the page often —
   // the folder tree must not pay for each of them.
+  const allowPublicLinks = hasPermission('my_files.share');
   const sidebarProps = useMemo(() => ({
     officeEnabled: officeStatus.enabled,
     createDisabled: !canWrite || uploading || readingDrop || creatingDocument || isSpecialView,
@@ -2478,13 +2509,14 @@ export default function MyFiles() {
     quota: activeQuota,
     quotaLoading: loading,
     isLibraryView,
+    onPublicLinks: allowPublicLinks ? () => setSelectionShareIds([]) : null,
   }), [
     officeStatus.enabled, canWrite, uploading, readingDrop, creatingDocument, isSpecialView,
     handleSidebarCreateFolder, handleCreateDocument, handleSidebarUploadFiles, handleSidebarUploadFolder,
     currentFolderId, isLibraryView, isRecentView, isFavoritesView, isTrashView, isSharedView,
     navigateToView, navigateToTrash, libraries, canManageLibraries, libraryId,
     handleSidebarLibraryOpen, handleSidebarLibraryCreate, allFolders, handleSidebarLibraryFolderOpen,
-    activeQuota, loading,
+    activeQuota, loading, allowPublicLinks,
   ]);
 
   const folderMenuRun = (fn) => () => {
@@ -2564,6 +2596,64 @@ export default function MyFiles() {
     );
   };
 
+  const filtersActive = Boolean(debouncedSearchQuery || typeFilter || dateFilter || expiringActive);
+  const resetListFilters = () => {
+    setSearchQuery('');
+    setDebouncedSearchQuery('');
+    setTypeFilter('');
+    setDateFilter('');
+    setExpiringFilter(false);
+  };
+  const showLibraryActionsMenu = isLibraryView && ((canManageLibrary && !isTrashView) || ((canManageLibraries || canManageLibrary) && activeLibrary));
+  const emptyStateCopy = filtersActive
+    ? 'Ничего не найдено'
+    : isTrashView
+      ? 'Корзина пуста.'
+      : isRecentView
+        ? 'Нет недавних файлов.'
+        : isSharedView
+          ? (currentFolderId ? 'В этой папке пока нет файлов.' : 'Вам пока никто не открыл файлы и папки для совместной работы.')
+          : isFavoritesView
+            ? 'В избранном пока пусто — отметьте файлы звёздочкой.'
+            : !canWrite
+              ? 'В этой папке пока нет файлов.'
+              : isCoarsePointer
+                ? 'Здесь пусто — загрузите файлы или создайте папку через «Создать».'
+                : 'Здесь пусто — перетащите файлы или папку, либо создайте папку через «Создать».';
+  const emptyState = (
+    <Stack spacing={1.5} alignItems="center" sx={{ py: 6 }}>
+      {isTrashView ? (
+        <DeleteOutlineIcon sx={{ fontSize: 44, color: 'text.disabled' }} />
+      ) : (
+        <FolderOutlinedIcon sx={{ fontSize: 44, color: 'text.disabled' }} />
+      )}
+      <Typography color="text.secondary" align="center">
+        {emptyStateCopy}
+      </Typography>
+      {filtersActive ? (
+        <Button
+          variant="outlined"
+          size="small"
+          data-testid="my-files-reset-filters"
+          onClick={resetListFilters}
+          sx={{ mt: 0.5 }}
+        >
+          Сбросить фильтры
+        </Button>
+      ) : !isSpecialView && canWrite ? (
+        <Button
+          variant="outlined"
+          size="small"
+          startIcon={<CloudUploadOutlinedIcon />}
+          onClick={() => fileInputRef.current?.click()}
+          sx={{ mt: 0.5 }}
+        >
+          Загрузить файлы
+        </Button>
+      ) : null}
+    </Stack>
+  );
+
   return (
     <MainLayout showDatabaseSelector={false} headerMode="integrated">
       <PageShell>
@@ -2571,16 +2661,47 @@ export default function MyFiles() {
         <Box
           sx={{
             display: 'flex',
-            gap: 2.5,
+            gap: !isBelowLg && !navCollapsed ? 0.75 : 2.5,
             alignItems: 'stretch',
           }}
         >
           {!isBelowLg ? (
             <MyFilesSidebar
               {...sidebarProps}
+              width={navWidth}
               collapsed={navCollapsed}
               onToggleCollapse={toggleNavCollapsed}
             />
+          ) : null}
+          {!isBelowLg && !navCollapsed ? (
+            <Box
+              sx={{
+                width: '7px',
+                alignSelf: 'stretch',
+                minHeight: 120,
+                position: 'relative',
+                flex: '0 0 auto',
+                '--mail-divider': theme.palette.divider,
+              }}
+            >
+              <Box sx={{ position: 'absolute', inset: 0 }}>
+                <PaneResizeHandle
+                  value={navWidth}
+                  min={224}
+                  max={360}
+                  step={16}
+                  defaultValue={256}
+                  label="Ширина панели файлов"
+                  testId="my-files-resizer"
+                  onResize={(value, { commit }) => {
+                    setNavWidth(value);
+                    if (commit) {
+                      try { window.localStorage.setItem('my-files-nav-width', String(value)); } catch { /* optional */ }
+                    }
+                  }}
+                />
+              </Box>
+            </Box>
           ) : null}
           <Drawer
             variant="temporary"
@@ -2683,6 +2804,7 @@ export default function MyFiles() {
                 rowGap: 1,
               }}
             >
+              <Box sx={{ flexBasis: '100%', display: 'flex', alignItems: 'center', minWidth: 0, gap: 1 }}>
               {isBelowLg ? (
                 <IconButton
                   aria-label="Открыть навигацию по файлам"
@@ -2794,6 +2916,73 @@ export default function MyFiles() {
                 )}
               </Box>
 
+              {isLibraryView && libraryRole && !(isXs && showLibraryActionsMenu) ? (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`Папка: ${LIBRARY_ROLE_LABELS[libraryRole] || libraryRole}`}
+                  title={`Папка: ${LIBRARY_ROLE_LABELS[libraryRole] || libraryRole}`}
+                  data-testid="my-files-library-role"
+                  sx={{ flexShrink: 0, maxWidth: { xs: '55%', sm: 'none' } }}
+                />
+              ) : null}
+              {showLibraryActionsMenu ? (
+                <>
+                  <Tooltip title="Действия общей папки">
+                    <IconButton
+                      size="small"
+                      aria-label="Действия общей папки"
+                      aria-haspopup="menu"
+                      aria-expanded={Boolean(libraryActionsAnchor)}
+                      aria-controls="my-files-library-actions-menu"
+                      data-testid="my-files-library-actions"
+                      onClick={(event) => setLibraryActionsAnchor(event.currentTarget)}
+                      sx={{ flexShrink: 0 }}
+                    >
+                      <MoreVertRoundedIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                  <Menu
+                    id="my-files-library-actions-menu"
+                    anchorEl={libraryActionsAnchor}
+                    open={Boolean(libraryActionsAnchor)}
+                    onClose={() => setLibraryActionsAnchor(null)}
+                    MenuListProps={{ 'aria-label': 'Действия общей папки' }}
+                  >
+                    {isXs && libraryRole ? (
+                      <MenuItem disabled sx={{ '&.Mui-disabled': { opacity: 1 }, fontWeight: 600 }}>
+                        {`Папка: ${LIBRARY_ROLE_LABELS[libraryRole] || libraryRole}`}
+                      </MenuItem>
+                    ) : null}
+                    {canManageLibrary && !isTrashView ? (
+                      <MenuItem
+                        data-testid="my-files-library-trash"
+                        onClick={() => {
+                          setLibraryActionsAnchor(null);
+                          navigateToLibrary(libraryId, { trash: true });
+                        }}
+                      >
+                        <ListItemIcon><DeleteOutlineIcon fontSize="small" /></ListItemIcon>
+                        <ListItemText>Корзина общей папки</ListItemText>
+                      </MenuItem>
+                    ) : null}
+                    {(canManageLibraries || canManageLibrary) && activeLibrary ? (
+                      <MenuItem
+                        data-testid="my-files-library-settings"
+                        onClick={() => {
+                          setLibraryActionsAnchor(null);
+                          setLibraryDialog({ open: true, library: activeLibrary });
+                        }}
+                      >
+                        <ListItemIcon><SettingsOutlinedIcon fontSize="small" /></ListItemIcon>
+                        <ListItemText>Настройки общей папки</ListItemText>
+                      </MenuItem>
+                    ) : null}
+                  </Menu>
+                </>
+              ) : null}
+              </Box>
+
               <TextField
                 size="small"
                 placeholder="Поиск по всему диску"
@@ -2815,12 +3004,11 @@ export default function MyFiles() {
                   ) : null,
                 }}
                 sx={{
-                  order: { xs: 3, sm: 0 },
                   // Zoom- и узкоэкрано-устойчиво: резиновая ширина вместо жёстких px —
-                  // на xs поле занимает отдельную строку, на sm+ может сжиматься до 140px.
-                  flex: { xs: '1 1 100%', sm: '0 1 320px' },
-                  minWidth: { xs: 0, sm: 140 },
-                  maxWidth: '100%',
+                  // на xs делит строку с кнопкой фильтров, не вытесняя её.
+                  flex: { xs: '1 1 0', sm: '1 1 180px' },
+                  minWidth: 0,
+                  maxWidth: { xs: '100%', sm: 440 },
                   '& .MuiOutlinedInput-root': {
                     borderRadius: '999px',
                     bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.08 : 0.05),
@@ -2832,57 +3020,41 @@ export default function MyFiles() {
                 }}
               />
 
+              {isXs ? (
+                <IconButton
+                  aria-label="Фильтры и вид"
+                  aria-expanded={toolsOpen}
+                  aria-controls="my-files-tools"
+                  color={typeFilter || dateFilter || expiringActive ? 'primary' : 'default'}
+                  data-testid="my-files-tools-toggle"
+                  onClick={() => setToolsOpen((value) => !value)}
+                  sx={{ flexShrink: 0, width: 44, height: 44 }}
+                >
+                  <TuneRoundedIcon />
+                </IconButton>
+              ) : null}
+
               <Stack
                 direction="row"
+                useFlexGap
                 spacing={1}
                 alignItems="center"
+                id="my-files-tools"
                 sx={{
-                  // Если кластер не помещается рядом с путём и поиском, он целиком
-                  // переезжает на следующую строку и прижимается вправо; при нехватке
+                  // Если кластер не помещается рядом с поиском, он целиком
+                  // переезжает на следующую строку; при нехватке
                   // места переносятся и его элементы — ничего не уезжает за край.
-                  order: { xs: 2, sm: 0 },
-                  flex: { xs: '1 1 auto', sm: '0 1 auto' },
+                  display: isXs && !toolsOpen ? 'none' : 'flex',
+                  flex: { xs: '1 1 100%', sm: '0 1 auto' },
                   minWidth: 0,
                   ml: 'auto',
                   flexWrap: 'wrap',
-                  justifyContent: 'flex-end',
+                  justifyContent: { xs: 'flex-start', sm: 'flex-end' },
                   rowGap: 0.5,
                 }}
               >
-                {isLibraryView && libraryRole ? (
-                  <Chip
-                    size="small"
-                    variant="outlined"
-                    label={LIBRARY_ROLE_LABELS[libraryRole] || libraryRole}
-                    data-testid="my-files-library-role"
-                  />
-                ) : null}
-                {canManageLibrary && !isTrashView ? (
-                  <Tooltip title="Корзина общей папки">
-                    <IconButton
-                      size="small"
-                      aria-label="Корзина общей папки"
-                      data-testid="my-files-library-trash"
-                      onClick={() => navigateToLibrary(libraryId, { trash: true })}
-                    >
-                      <DeleteOutlineIcon fontSize="small" />
-                    </IconButton>
-                  </Tooltip>
-                ) : null}
-                {isLibraryView && (canManageLibraries || canManageLibrary) && activeLibrary ? (
-                  <Tooltip title="Настройки общей папки">
-                    <IconButton
-                      size="small"
-                      aria-label="Настройки общей папки"
-                      data-testid="my-files-library-settings"
-                      onClick={() => setLibraryDialog({ open: true, library: activeLibrary })}
-                    >
-                      <SettingsOutlinedIcon fontSize="small" />
-                    </IconButton>
-                  </Tooltip>
-                ) : null}
                 {!isTrashView ? (
-                  <Stack direction="row" spacing={1} alignItems="center" data-testid="my-files-filters">
+                  <Stack direction="row" useFlexGap spacing={1} alignItems="center" data-testid="my-files-filters" sx={{ minWidth: 0, maxWidth: '100%', flexWrap: 'wrap', rowGap: 0.5 }}>
                     {[
                       ['type', typeFilter, typeFilterLabel(typeFilter) || 'Тип', TYPE_FILTERS, setTypeFilter],
                       ['date', dateFilter, dateFilterLabel(dateFilter) || 'Изменено', DATE_FILTERS, setDateFilter],
@@ -2995,8 +3167,8 @@ export default function MyFiles() {
                   py: 0.75,
                   mb: 1.5,
                   flexWrap: 'wrap',
-                  borderRadius: '999px',
-                  border: 'none',
+                  rowGap: 0.5,
+                  borderRadius: '10px',
                   bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.24 : 0.12),
                 }}
               >
@@ -3026,7 +3198,7 @@ export default function MyFiles() {
                 <Button
                   size="small"
                   startIcon={<DriveFileMoveOutlinedIcon />}
-                  disabled={!canWrite || bulkBusy}
+                  disabled={!canChangeSelection || bulkBusy}
                   onClick={openBulkMoveDialog}
                   data-testid="my-files-bulk-move"
                 >
@@ -3053,7 +3225,7 @@ export default function MyFiles() {
                   size="small"
                   color="error"
                   startIcon={<DeleteOutlineIcon />}
-                  disabled={!canWrite || bulkBusy}
+                  disabled={!canChangeSelection || bulkBusy}
                   onClick={() => void handleBulkDelete()}
                   data-testid="my-files-bulk-delete"
                 >
@@ -3064,13 +3236,6 @@ export default function MyFiles() {
                 </Button>
               </Paper>
             ) : null}
-            {!isTrashView && hasPermission('my_files.share') && (
-              <Button size="small" startIcon={<LinkOutlinedIcon />} sx={{ mb: 1 }}
-                onClick={() => setSelectionShareIds([])}>
-                Ссылки на подборки файлов
-              </Button>
-            )}
-
             {showRetentionNotice && !isLibraryView ? (
               <Alert
                 severity="info"
@@ -3270,39 +3435,7 @@ export default function MyFiles() {
                 </Box>
               ) : null}
 
-              {!loading && visibleItems.length === 0 && visibleFolders.length === 0 ? (
-                <Stack spacing={1.5} alignItems="center" sx={{ py: 6 }}>
-                  {isTrashView ? (
-                    <DeleteOutlineIcon sx={{ fontSize: 44, color: 'text.disabled' }} />
-                  ) : (
-                    <FolderOutlinedIcon sx={{ fontSize: 44, color: 'text.disabled' }} />
-                  )}
-                  <Typography color="text.secondary" align="center">
-                    {isTrashView
-                      ? 'Корзина пуста.'
-                      : isRecentView
-                        ? 'Нет недавних файлов.'
-                        : isSharedView
-                          ? (currentFolderId ? 'В этой папке пока нет файлов.' : 'Вам пока никто не открыл файлы и папки для совместной работы.')
-                          : isFavoritesView
-                            ? 'В избранном пока пусто — отметьте файлы звёздочкой.'
-                            : isLibraryView && !canWrite
-                              ? 'В этой папке пока нет файлов.'
-                              : 'Здесь пусто — перетащите файлы или папку, либо создайте папку через «Создать».'}
-                  </Typography>
-                  {!isSpecialView && canWrite ? (
-                    <Button
-                      variant="outlined"
-                      size="small"
-                      startIcon={<CloudUploadOutlinedIcon />}
-                      onClick={() => fileInputRef.current?.click()}
-                      sx={{ mt: 0.5 }}
-                    >
-                      Загрузить файлы
-                    </Button>
-                  ) : null}
-                </Stack>
-              ) : null}
+              {!loading && visibleItems.length === 0 && visibleFolders.length === 0 ? emptyState : null}
 
               {!loading && virtualRows.length > 0 ? (
                 <VirtualListRows
@@ -3316,6 +3449,7 @@ export default function MyFiles() {
                         isTrashView={isTrashView}
                         showExpiresColumn={showExpiresColumn}
                         currentUsername={currentUsername}
+                        currentLibraryName={isLibraryView ? libraryName : ''}
                         canWrite={accessOfEntry(row.entry).canWrite}
                         canShare={accessOfEntry(row.entry).canShare}
                         isSelected={selectedKeys.has(`folder:${row.entry.id}`)}
@@ -3340,6 +3474,7 @@ export default function MyFiles() {
                         isTrashView={isTrashView}
                         showExpiresColumn={showExpiresColumn}
                         currentUsername={currentUsername}
+                        currentLibraryName={isLibraryView ? libraryName : ''}
                         canWrite={accessOfEntry(row.entry).canWrite}
                         canShare={accessOfEntry(row.entry).canShare}
                         isSelected={selectedKeys.has(`file:${row.entry.id}`)}
@@ -3372,26 +3507,7 @@ export default function MyFiles() {
               sx={rowsStale ? { pointerEvents: 'none', opacity: 0.55, transition: 'opacity 120ms ease' } : undefined}
             >
               {(gridWidth) => (<>
-              {!loading && visibleItems.length === 0 && visibleFolders.length === 0 ? (
-                <Stack spacing={1.5} alignItems="center" sx={{ py: 6 }}>
-                  {isTrashView
-                    ? <DeleteOutlineIcon sx={{ fontSize: 44, color: 'text.disabled' }} />
-                    : <FolderOutlinedIcon sx={{ fontSize: 44, color: 'text.disabled' }} />}
-                  <Typography color="text.secondary" align="center">
-                    {isTrashView ? 'Корзина пуста.' : isRecentView ? 'Нет недавних файлов.' : isSharedView ? (currentFolderId ? 'В этой папке пока нет файлов.' : 'Вам пока никто не открыл файлы и папки для совместной работы.') : isFavoritesView ? 'В избранном пока пусто — отметьте файлы звёздочкой.' : isLibraryView && !canWrite ? 'В этой папке пока нет файлов.' : 'Здесь пусто — перетащите файлы или папку.'}
-                  </Typography>
-                  {!isSpecialView && canWrite ? (
-                    <Button
-                      variant="outlined"
-                      size="small"
-                      startIcon={<CloudUploadOutlinedIcon />}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      Загрузить файлы
-                    </Button>
-                  ) : null}
-                </Stack>
-              ) : null}
+              {!loading && visibleItems.length === 0 && visibleFolders.length === 0 ? emptyState : null}
               {visibleFolders.length > 0 ? (
                 <>
                   <Typography
@@ -3481,11 +3597,11 @@ export default function MyFiles() {
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1, px: 0.5 }}>
                 Объекты в корзине удаляются окончательно по истечении их срока хранения.
               </Typography>
-            ) : (
+            ) : canWrite && !isCoarsePointer && !isXs ? (
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1, px: 0.5 }}>
                 Перетащите файлы или папку в область списка — структура папок сохранится.
               </Typography>
-            )}
+            ) : null}
           </Box>
 
           {!isBelowLg && detailsOpen ? (
@@ -3529,7 +3645,7 @@ export default function MyFiles() {
             onCollaborators={fileActionsMenu.item && fileMenuAccess.canManageAccess && READY_STATUSES.has(String(fileActionsMenu.item.status || '').toLowerCase())
               ? () => setCollaboratorsFile(fileActionsMenu.item)
               : undefined}
-            onVersions={isOfficeEditable(fileActionsMenu.item) && (fileMenuAccess.canWrite || fileActionsMenu.item.shared_with_me)
+            onVersions={isOfficeEditable(fileActionsMenu.item) && (fileMenuAccess.canWrite || fileMenuAccess.library || fileActionsMenu.item.shared_with_me)
               ? () => setVersionsFile(fileActionsMenu.item)
               : undefined}
             onDownload={fileActionsMenu.item
@@ -3647,7 +3763,9 @@ export default function MyFiles() {
           <MyFilesVersionsDialog
             open={Boolean(versionsFile)}
             file={versionsFile}
-            canRestore={!versionsFile?.shared_with_me || versionsFile.my_role === 'edit'}
+            canRestore={versionsFile?.document_role
+              ? ['owner', 'edit'].includes(versionsFile.document_role)
+              : !versionsFile?.shared_with_me || versionsFile.my_role === 'edit'}
             onCompare={(row) => {
               setVersionsFile(null);
               void openOfficeEditor(versionsFile, { compare: row.id });
@@ -4062,8 +4180,26 @@ export default function MyFiles() {
               if (finished) notifySuccess('Файлы перемещены в общую папку.', { source: 'my-files-move-library' });
             }} />
         )}
-        {selectionShareIds !== null && (
-          <MyFilesSelectionSharesDialog fileIds={selectionShareIds} onClose={() => setSelectionShareIds(null)} />
+        {allowPublicLinks && authUserKeyRef.current === authUserKey && selectionShareIds !== null && (
+          <MyFilesSelectionSharesDialog
+            key={authUserKey}
+            fileIds={selectionShareIds}
+            onClose={() => setSelectionShareIds(null)}
+            onDirectRevoked={(kind, id) => {
+              if (authUserKeyLatestRef.current !== authUserKey) return;
+              if (kind === 'folder') handleFolderShareChanged(id, false);
+              else handleFileShareChanged(id, false);
+            }}
+            onOpenSource={(source, kind) => {
+              const folder = kind === 'folder' ? source.id : source.folder_id;
+              setSelectionShareIds(null);
+              resetListFilters();
+              setSearchParams({
+                ...(source.library_id ? { library: source.library_id } : {}),
+                ...(folder ? { folder } : {}),
+              });
+            }}
+          />
         )}
 
         <Dialog

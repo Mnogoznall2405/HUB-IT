@@ -4,8 +4,10 @@ from __future__ import annotations
 import runpy
 import io
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Barrier, Event
 from urllib.parse import urlsplit
 
 import pytest
@@ -31,6 +33,7 @@ from backend.appdb.models import (
     AppMyFileFolderCollaborator,
     AppMyFileLibrary,
     AppMyFileLibraryMember,
+    AppMyFileOfficeArtifactAck,
     AppMyFileVersion,
     AppUser,
 )
@@ -38,6 +41,8 @@ from backend.models.auth import User
 from backend.services import onlyoffice_service as oo
 from backend.services.my_files_antivirus_service import SecurityScanResult
 from backend.services import my_files_collab_service as collab_module
+from backend.services import my_files_integrity_monitor as monitor
+from backend.services.my_files_integrity import ScanLimitExceeded
 from backend.services.my_files_collab_service import MyFilesCollabService
 from backend.services.my_files_admin_service import MyFilesAdminService
 from backend.services import my_files_copy_service as copy_module
@@ -1884,6 +1889,331 @@ def test_move_to_library_preserves_identity_and_revokes_old_public_access(env, m
     assert env.content(first) == b"unchanged contents"
 
 
+def _save_versions(env, file_id, contents, owner=OWNER):
+    """One closing save per fresh editing session: each content becomes a retired version."""
+    for content in contents:
+        config = env.editor_config(file_id)
+        assert env.callback(config, status_code=2, document=content, users=[str(owner)]).json() == {"error": 0}
+
+
+def _versions(env, file_id):
+    return env.client.get(f"/api/v1/my-files/{file_id}/office/versions").json()
+
+
+def test_pin_version_manager_success_repeat_and_denials(env):
+    file_id = env.upload("plan.docx", b"v0")
+    _save_versions(env, file_id, [b"v1", b"v2"])
+    items = _versions(env, file_id)["items"]
+    assert len(items) == 2 and all(item["pinned"] is False for item in items)
+    assert _versions(env, file_id)["can_pin"] is True
+    target = items[-1]  # oldest retired version
+    pin_url = f"/api/v1/my-files/{file_id}/office/versions/{target['id']}/pin"
+
+    assert env.client.put(pin_url, json={"pinned": True}).status_code == 204
+    # Repeating the same pin is a no-op, still successful.
+    assert env.client.put(pin_url, json={"pinned": True}).status_code == 204
+    pinned = {item["id"]: item["pinned"] for item in _versions(env, file_id)["items"]}
+    assert pinned[target["id"]] is True and len(pinned) == 2
+
+    # Invalid payload type is a validation error.
+    assert env.client.put(pin_url, json={"pinned": "yes"}).status_code == 422
+    # A version of another file is not addressable through this file.
+    other = env.upload("other.docx", b"x")
+    _save_versions(env, other, [b"y"])
+    foreign = _versions(env, other)["items"][0]
+    assert env.client.put(f"/api/v1/my-files/{file_id}/office/versions/{foreign['id']}/pin", json={"pinned": True}).status_code == 404
+
+    # An editor (not manager) neither pins nor sees the pin control.
+    env.client.put(f"/api/v1/my-files/{file_id}/office/collaborators", json={"user_ids": [COLLAB]})
+    env.as_user(COLLAB)
+    assert env.client.put(pin_url, json={"pinned": True}).status_code == 404
+    assert _versions(env, file_id)["can_pin"] is False
+    env.as_user(OWNER)
+    # A stranger has no access at all.
+    env.as_user(STRANGER)
+    assert env.client.put(pin_url, json={"pinned": True}).status_code == 404
+    env.as_user(OWNER)
+
+    assert env.client.put(pin_url, json={"pinned": False}).status_code == 204
+    assert all(item["pinned"] is False for item in _versions(env, file_id)["items"])
+
+
+def test_pin_version_survives_pruning_and_restore_keeps_it(env, monkeypatch):
+    file_id = env.upload("plan.docx", b"v0")
+    _save_versions(env, file_id, [b"v1", b"v2"])
+    oldest = _versions(env, file_id)["items"][-1]
+    pin_url = f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/pin"
+    assert env.client.put(pin_url, json={"pinned": True}).status_code == 204
+
+    # The next save prunes to the tail: without the pin only the newest version would survive.
+    monkeypatch.setenv("ONLYOFFICE_MAX_VERSIONS", "1")
+    _save_versions(env, file_id, [b"v3"])
+    items = _versions(env, file_id)["items"]
+    assert len(items) == 2
+    assert {item["id"] for item in items} == {oldest["id"], items[0]["id"]}
+    survivor = next(item for item in items if item["id"] == oldest["id"])
+    assert survivor["pinned"] is True
+
+    # Restoring a pinned version keeps the source row, its pin and a downloadable copy.
+    with app_session(env.database_url) as session:
+        before_blob = session.get(AppMyFileVersion, oldest["id"]).blob_id
+    assert env.client.post(f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/restore").status_code == 204
+    assert env.content(file_id) == b"v0"
+    items = _versions(env, file_id)["items"]
+    kept = next((item for item in items if item["id"] == oldest["id"]), None)
+    assert kept is not None and kept["pinned"] is True
+    download = env.client.get(f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/download")
+    assert download.status_code == 200
+    with app_session(env.database_url) as session:
+        blob = session.get(AppMyFileBlob, before_blob)
+        # One reference from the version row, one from the file itself.
+        assert blob.ref_count == 2
+
+
+def test_unpinned_version_is_pruned_on_the_next_save(env, monkeypatch):
+    file_id = env.upload("plan.docx", b"v0")
+    _save_versions(env, file_id, [b"v1", b"v2"])
+    oldest = _versions(env, file_id)["items"][-1]
+    pin_url = f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/pin"
+    assert env.client.put(pin_url, json={"pinned": True}).status_code == 204
+    monkeypatch.setenv("ONLYOFFICE_MAX_VERSIONS", "1")
+    _save_versions(env, file_id, [b"v3"])
+    assert len(_versions(env, file_id)["items"]) == 2
+    assert env.client.put(pin_url, json={"pinned": False}).status_code == 204
+    _save_versions(env, file_id, [b"v4"])
+    items = _versions(env, file_id)["items"]
+    assert len(items) == 1 and items[0]["id"] != oldest["id"]
+
+
+def test_pinned_restore_rejects_when_quota_cannot_cover_the_extra_copy(env, monkeypatch):
+    file_id = env.upload("plan.docx", b"v0")
+    _save_versions(env, file_id, [b"v1"])
+    oldest = _versions(env, file_id)["items"][-1]
+    assert env.client.put(f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/pin", json={"pinned": True}).status_code == 204
+    # The restore would double-reference the pinned bytes: exactly current usage leaves no room.
+    used = env.service.quota(user_id=OWNER)["used_bytes"]
+    monkeypatch.setattr(env.service, "_user_quota_limit_locked", lambda *_args: used)
+    result = env.client.post(f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/restore")
+    assert result.status_code == 400
+    assert env.content(file_id) == b"v1"
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def test_restore_refuses_a_missing_or_corrupt_version_copy(env, damage):
+    file_id = env.upload("plan.docx", b"v0")
+    _save_versions(env, file_id, [b"v1"])
+    oldest = _versions(env, file_id)["items"][-1]
+    with app_session(env.database_url) as session:
+        blob = session.get(AppMyFileBlob, session.get(AppMyFileVersion, oldest["id"]).blob_id)
+        path = env.service._resolve_stored_path(blob.storage_path)
+    if damage == "missing":
+        path.rename(path.with_name("simulated-offline-copy"))
+    else:
+        path.write_bytes(b"\x00" * path.stat().st_size)
+    result = env.client.post(f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/restore")
+    assert result.status_code == 400
+    assert env.content(file_id) == b"v1"
+
+
+def _retired_blob(env, version_id):
+    with app_session(env.database_url) as session:
+        version = session.get(AppMyFileVersion, version_id)
+        blob = session.get(AppMyFileBlob, version.blob_id)
+        blob_id = blob.id
+        path = env.service._resolve_stored_path(str(blob.storage_path))
+    class _BlobRef:
+        pass
+    ref = _BlobRef()
+    ref.id = blob_id
+    return ref, path
+
+
+def test_restore_refuses_when_stored_bytes_diverge_from_original(env):
+    """A plain stored object whose bytes were swapped under a consistent stored_sha
+    must not restore: for uncompressed storage, stored IS the original."""
+    file_id = env.upload("plan.docx", b"v0")
+    _save_versions(env, file_id, [b"v1"])
+    oldest = _versions(env, file_id)["items"][-1]
+    blob, path = _retired_blob(env, oldest["id"])
+    replacement = b"X0"
+    assert len(replacement) == len(b"v0")
+    path.write_bytes(replacement)
+    import hashlib as hashlib_mod
+    with app_session(env.database_url) as session:
+        row = session.get(AppMyFileBlob, blob.id)
+        row.stored_sha256 = hashlib_mod.sha256(replacement).hexdigest()
+        session.flush()
+    result = env.client.post(f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/restore")
+    assert result.status_code == 400
+    assert env.content(file_id) == b"v1"
+
+
+def _compress_retired_blob(env, version_id, payload=b"v0", *, correct=True):
+    import hashlib as hashlib_mod
+    import zstandard as zstd
+    compressed = zstd.ZstdCompressor().compress(payload)
+    blob, path = _retired_blob(env, version_id)
+    path.write_bytes(compressed)
+    with app_session(env.database_url) as session:
+        row = session.get(AppMyFileBlob, blob.id)
+        row.storage_mode = "zstd"
+        row.stored_size_bytes = len(compressed)
+        row.stored_sha256 = hashlib_mod.sha256(compressed).hexdigest() if correct else hashlib_mod.sha256(b"wrong").hexdigest()
+        session.flush()
+    return blob
+
+
+def test_restore_refuses_zstd_when_stored_sha_does_not_match_physical_bytes(env):
+    file_id = env.upload("plan.docx", b"v0")
+    _save_versions(env, file_id, [b"v1"])
+    oldest = _versions(env, file_id)["items"][-1]
+    # The compressed copy is intact, but the registered stored digest belongs to
+    # different bytes: the object cannot be trusted even though it decompresses fine.
+    _compress_retired_blob(env, oldest["id"], correct=False)
+    result = env.client.post(f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/restore")
+    assert result.status_code == 400
+    assert env.content(file_id) == b"v1"
+
+
+def test_restore_accepts_a_correctly_compressed_version_copy(env):
+    file_id = env.upload("plan.docx", b"v0")
+    _save_versions(env, file_id, [b"v1"])
+    oldest = _versions(env, file_id)["items"][-1]
+    _compress_retired_blob(env, oldest["id"], correct=True)
+    result = env.client.post(f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/restore")
+    assert result.status_code == 204
+    assert env.content(file_id) == b"v0"
+
+
+def test_restore_refuses_when_the_file_changed_during_verification(env, monkeypatch):
+    file_id = env.upload("plan.docx", b"v0")
+    _save_versions(env, file_id, [b"v1"])
+    oldest = _versions(env, file_id)["items"][-1]
+    real_hash = collab_module._sha256_file
+
+    def interleaving_hash(path):
+        digest = real_hash(path)
+        # The copy verified fine; meanwhile a newer save lands before the write phase.
+        monkeypatch.setattr(collab_module, "_sha256_file", real_hash)
+        _save_versions(env, file_id, [b"v2"])
+        return digest
+
+    monkeypatch.setattr(collab_module, "_sha256_file", interleaving_hash)
+    result = env.client.post(f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/restore")
+    assert result.status_code == 400
+    assert env.content(file_id) == b"v2"
+
+
+def test_extended_history_flag_managed_by_global_manager_only(env):
+    library = _make_library(env, members=[_member("user", COLLAB, "manage")])
+    # Omitted on create: disabled by default and absent from older clients' payloads.
+    assert env.client.get("/api/v1/my-files/libraries").json()["items"][0]["extended_history"] is False
+
+    env.current = _admin(OWNER)
+    # Name and flag travel in one patch; both land in the response.
+    updated = env.client.patch(f"/api/v1/my-files/libraries/{library}", json={"extended_history": True, "name": "Архив"})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["extended_history"] is True and updated.json()["name"] == "Архив"
+    # A patch that omits the flag preserves the policy.
+    renamed = env.client.patch(f"/api/v1/my-files/libraries/{library}", json={"name": "Архив 2"})
+    assert renamed.status_code == 200 and renamed.json()["extended_history"] is True
+    # Non-boolean input is a validation error, not a truthy guess.
+    assert env.client.patch(f"/api/v1/my-files/libraries/{library}", json={"extended_history": "yes"}).status_code == 422
+    # Disabling is explicit and confirmed.
+    disabled = env.client.patch(f"/api/v1/my-files/libraries/{library}", json={"extended_history": False})
+    assert disabled.status_code == 200 and disabled.json()["extended_history"] is False
+    assert env.client.patch(f"/api/v1/my-files/libraries/{library}", json={"extended_history": True}).status_code == 200
+    env.as_user(OWNER)
+
+    # Even a library manager without the global permission cannot toggle it.
+    env.as_user(COLLAB)
+    assert env.client.patch(f"/api/v1/my-files/libraries/{library}", json={"extended_history": False}).status_code in {403, 404}
+    env.as_user(OWNER)
+    env.current = _admin(OWNER)
+    assert env.client.get("/api/v1/my-files/libraries").json()["items"][0]["extended_history"] is True
+    env.as_user(OWNER)
+
+
+def test_extended_history_keeps_timed_representatives_when_pruning(env, monkeypatch):
+    library = _make_library(env, members=[_member("user", COLLAB, "edit")])
+    env.current = _admin(OWNER)
+    assert env.client.patch(f"/api/v1/my-files/libraries/{library}", json={"extended_history": True}).status_code == 200
+    env.as_user(OWNER)
+    file_id = _library_upload(env, OWNER, library, "cells.xlsx", b"v0")
+    _save_versions(env, file_id, [b"v1", b"v2", b"v3", b"v4"])
+    now = datetime.now(timezone.utc)
+    rows = _versions(env, file_id)["items"]
+    # oldest-first numbering: items are newest-first, so reverse for ascending age mapping.
+    ascending = list(reversed(rows))
+    # Same-day rows are anchored at midday so the bucket never straddles midnight.
+    midday = (now - timedelta(days=10)).replace(hour=12, minute=0, second=0, microsecond=0)
+    ages = [
+        now - timedelta(days=40),        # expired: older than the 30-day window
+        midday,                          # daily representative for its day
+        midday + timedelta(hours=1),     # newer same-day bucket: claimed first, so the older one is pruned
+        now - timedelta(hours=2),        # hourly representative within the last day
+    ]
+    with app_session(env.database_url) as session:
+        for item, aged in zip(ascending, ages):
+            session.get(AppMyFileVersion, item["id"]).created_at = aged
+        session.flush()
+    # The pruning save: tail keep=1 plus retention-selected representatives survive.
+    monkeypatch.setenv("ONLYOFFICE_MAX_VERSIONS", "1")
+    _save_versions(env, file_id, [b"v5"])
+    items = _versions(env, file_id)["items"]
+    # Exactly the tail, the hourly representative and the daily representative
+    # survive — newest first. The expired 40-day row and the older same-day row are gone.
+    assert [item["version_no"] for item in items] == [5, 4, 3]
+    kept_ids = {item["id"] for item in items}
+    assert ascending[0]["id"] not in kept_ids  # 40 days: outside every window
+    assert ascending[1]["id"] not in kept_ids  # same day bucket as the newer version 3
+    assert ascending[2]["id"] in kept_ids
+    assert ascending[3]["id"] in kept_ids
+
+
+def test_parallel_pin_requests_on_distinct_versions_both_persist(env):
+    library = _make_library(env, members=[_member("user", COLLAB, "manage"), _member("user", STRANGER, "edit")])
+    file_id = _library_upload(env, COLLAB, library, "plan.docx", b"v0")
+    env.as_user(COLLAB)
+    _save_versions(env, file_id, [b"v1", b"v2", b"v3"], owner=COLLAB)
+    items = _versions(env, file_id)["items"]
+    first, second = items[0], items[2]
+    # A library manager pins; the pin control is offered exactly to manage-level members.
+    assert _versions(env, file_id)["can_pin"] is True
+
+    def pin(item):
+        return env.client.put(f"/api/v1/my-files/{file_id}/office/versions/{item['id']}/pin", json={"pinned": True})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(pin, [first, second]))
+    assert [result.status_code for result in results] == [204, 204]
+    pinned = {item["id"]: item["pinned"] for item in _versions(env, file_id)["items"]}
+    assert pinned[first["id"]] is True and pinned[second["id"]] is True
+
+    # An edit-role member of the same library cannot pin.
+    env.as_user(STRANGER)
+    denied = env.client.put(f"/api/v1/my-files/{file_id}/office/versions/{first['id']}/pin", json={"pinned": False})
+    assert denied.status_code == 404
+    assert _versions(env, file_id)["can_pin"] is False
+    env.as_user(OWNER)
+
+
+def test_version_after_a_pruned_gap_has_no_attributed_author(env, monkeypatch):
+    file_id = env.upload("plan.docx", b"v0")
+    _save_versions(env, file_id, [b"v1", b"v2", b"v3"])
+    oldest = _versions(env, file_id)["items"][-1]
+    assert env.client.put(f"/api/v1/my-files/{file_id}/office/versions/{oldest['id']}/pin", json={"pinned": True}).status_code == 204
+    # keep=1 pruning removes the middle rows: the surviving newest row follows a gap.
+    monkeypatch.setenv("ONLYOFFICE_MAX_VERSIONS", "1")
+    _save_versions(env, file_id, [b"v4"])
+    items = _versions(env, file_id)["items"]
+    assert [item["version_no"] for item in items] == [4, 1]
+    newest = items[0]
+    # Row 4 follows the missing row 3: nobody provably replaced it, so no author is invented.
+    assert newest["author"] == "Автор не указан"
+    assert newest["authored_at"] is None
+
+
 def test_move_to_library_keeps_office_history_and_charges_it_to_the_destination(env):
     library = _make_library(env, members=[_member("user", COLLAB, "view")])
     file_id = env.upload("versioned.docx", b"original")
@@ -1904,6 +2234,68 @@ def test_move_to_library_keeps_office_history_and_charges_it_to_the_destination(
     result = env.client.get(f"/api/v1/my-files/{file_id}/office/history")
     assert result.status_code == 200, result.text
     assert [item["version"] for item in result.json()["history"]] == [1, 2]
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_moved_document_redelivery_uses_its_actual_blob(env, missing):
+    library = _make_library(env, members=[_member("user", COLLAB, "view")])
+    file_id = env.upload("moved.xlsx", b"A")
+    payload = _office_container(b"B", "xlsx")
+
+    def send(config):
+        return env.callback(config, status_code=2, document=payload, wrap=False, users=[str(OWNER)]).json()
+
+    assert send(env.editor_config(file_id)) == {"error": 0}
+    shared = env.upload("personal-copy.xlsx", payload)
+    before = env.service.get_download(file_id=file_id, user_id=OWNER)
+    assert env.client.post(f"/api/v1/my-files/{file_id}/move-to-library", json={"library_id": library}).status_code == 200
+    config = env.editor_config(file_id)
+    if missing:
+        before.path.rename(before.path.with_name("simulated-offline-copy"))
+    assert send(config) == {"error": 0}
+    assert env.content(file_id) == env.content(shared) == b"B"
+    after = env.service.get_download(file_id=file_id, user_id=OWNER)
+    assert after.blob_id == before.blob_id
+    if not missing:
+        assert after.path == before.path
+    with app_session(env.database_url) as session:
+        blob = session.get(AppMyFileBlob, before.blob_id)
+        assert blob.ref_count == 2 and blob.owner_user_id == OWNER
+        assert session.get(AppMyFile, file_id).owner_user_id != OWNER
+        assert len(session.scalars(sa.select(AppMyFileVersion).where(AppMyFileVersion.file_id == file_id)).all()) == 1
+
+
+def test_redelivery_cannot_roll_back_a_concurrent_newer_save(env, monkeypatch):
+    file_id = env.upload("cells.xlsx", b"A")
+    config = env.editor_config(file_id)
+    payload_b = _office_container(b"B", "xlsx")
+    payload_c = _office_container(b"C", "xlsx")
+
+    def send(payload):
+        return env.callback(config, status_code=6, document=payload, wrap=False, users=[str(OWNER)]).json()
+
+    assert send(payload_b) == {"error": 0}
+    assert env.content(file_id) == b"B"
+    # A second reference keeps the copy alive when the newer save retires it: without it the
+    # redelivery fails on the missing file and never reaches the rollback guard below.
+    env.upload("shared-copy.xlsx", payload_b)
+    confirmed = env.service.get_download(file_id=file_id, user_id=OWNER).path
+    real_hash = collab_module._sha256_file
+    newer = []
+
+    def interleaving_hash(path, *args, **kwargs):
+        if Path(path) != confirmed:
+            return real_hash(path, *args, **kwargs)
+        digest = real_hash(path, *args, **kwargs)
+        # Between duplicate verification and the locked transaction a newer save lands.
+        monkeypatch.setattr(collab_module, "_sha256_file", real_hash)
+        newer.append(send(payload_c))
+        return digest
+
+    monkeypatch.setattr(collab_module, "_sha256_file", interleaving_hash)
+    assert send(payload_b) == {"error": 1}
+    assert newer == [{"error": 0}]
+    assert env.content(file_id) == b"C"
 
 
 def test_move_to_library_rejects_foreign_destination_and_quota_without_touching_source(env):
@@ -2112,6 +2504,9 @@ def test_library_file_sharing_belongs_to_managers_not_the_author(env, monkeypatc
     assert env.client.post(f"/api/v1/my-files/folders/{folder['id']}/share").status_code == 200
     _as_global_admin(env)
     assert env.client.get(f"/api/v1/my-files/{file_id}/office/collaborators").status_code == 200
+    listed = env.client.get("/api/v1/my-files", params={"view": "library", "library_id": library}).json()["items"]
+    item = next(entry for entry in listed if entry["id"] == file_id)
+    assert (item["document_role"], item["document_role_source"]) == ("owner", "admin")
 
 
 def test_library_uploader_keeps_edit_rights_when_demoted_to_viewer(env):
@@ -2131,6 +2526,8 @@ def test_library_uploader_keeps_edit_rights_when_demoted_to_viewer(env):
     # The library role is unchanged: still no uploading, folder creation or public links.
     assert env.client.post("/api/v1/my-files/folders", json={"name": "Нет прав", "library_id": library}).status_code == 404
     assert env.client.post(f"/api/v1/my-files/{file_id}/share").status_code == 404
+    item = next(entry for entry in _library_list(env, library).json()["items"] if entry["id"] == file_id)
+    assert (item["document_role"], item["document_role_source"]) == ("edit", "author")
 
 
 def test_library_file_invitation_does_not_grant_the_library_and_revocation_stops_download_and_save(env):
@@ -2219,6 +2616,21 @@ def test_revoking_direct_invitation_keeps_the_inherited_library_role(env):
     env.as_user(COLLAB)
     config = env.client.get(f"/api/v1/my-files/{file_id}/office/config").json()
     assert config["role"] == "edit" and config["can_manage_access"] is False
+    # While the invitation stands it is the strongest document source, in the
+    # library listing and in the merged search alike.
+    listing = _library_list(env, library)
+    assert listing.status_code == 200, listing.text
+    etag_before = listing.headers.get("etag")
+    assert etag_before
+    entry = next(item for item in listing.json()["items"] if item["id"] == file_id)
+    assert (entry["my_role"], entry["document_role"], entry["document_role_source"]) == ("view", "edit", "direct")
+    search = env.client.get("/api/v1/my-files", params={"q": "one.docx"})
+    search_etag = search.headers.get("etag")
+    assert search_etag
+    hit = next(item for item in search.json()["items"] if item["id"] == file_id)
+    assert (hit["my_role"], hit["document_role"], hit["document_role_source"]) == ("view", "edit", "direct")
+    scoped = _library_list(env, library, q="one.docx").json()["items"][0]
+    assert (scoped["my_role"], scoped["document_role"], scoped["document_role_source"]) == ("view", "edit", "direct")
     env.as_user(OWNER)
     assert env.client.put(f"/api/v1/my-files/{file_id}/office/collaborators", json={"members": []}).status_code == 200
     env.as_user(COLLAB)
@@ -2227,6 +2639,103 @@ def test_revoking_direct_invitation_keeps_the_inherited_library_role(env):
     assert env.client.get(f"/api/v1/my-files/{file_id}/office/config").status_code == 403
     view = env.client.get(f"/api/v1/my-files/{file_id}/office/view").json()
     assert view["role"] == "view" and view["config"]["document"]["permissions"]["edit"] is False
+    # The metadata follows the revocation at once: the pre-revoke ETag must not
+    # validate the listing anymore, and the fresh payload reports the inherited role.
+    conditional = env.client.get(
+        "/api/v1/my-files",
+        params={"view": "library", "library_id": library},
+        headers={"If-None-Match": etag_before},
+    )
+    assert conditional.status_code == 200
+    entry = next(item for item in conditional.json()["items"] if item["id"] == file_id)
+    assert (entry["my_role"], entry["document_role"], entry["document_role_source"]) == ("view", "view", "library")
+    conditional_search = env.client.get(
+        "/api/v1/my-files", params={"q": "one.docx"}, headers={"If-None-Match": search_etag}
+    )
+    assert conditional_search.status_code == 200
+    hit = next(item for item in conditional_search.json()["items"] if item["id"] == file_id)
+    assert (hit["my_role"], hit["document_role"], hit["document_role_source"]) == ("view", "view", "library")
+
+
+def test_disabled_invitation_is_flagged_and_blocks_saves_until_explicitly_removed(env):
+    library = _make_library(env, members=[_member("user", COLLAB, "view")])
+    file_id = _library_upload(env, OWNER, library, "one.docx", b"original")
+    env.as_user(OWNER)
+    url = f"/api/v1/my-files/{file_id}/office/collaborators"
+    assert env.client.put(url, json={"members": [{"user_id": COLLAB, "role": "edit"}]}).status_code == 200
+    with app_session(env.database_url) as session:
+        session.get(AppUser, COLLAB).is_active = False
+    # The listing flags the inactive account so the UI can name what blocks the save.
+    items = env.client.get(url).json()["items"]
+    entry = next(item for item in items if item["user_id"] == COLLAB)
+    assert entry["is_active"] is False
+    # A save that still carries the disabled account is refused — nothing is auto-removed.
+    assert env.client.put(url, json={"members": [{"user_id": COLLAB, "role": "edit"}]}).status_code == 400
+    items = env.client.get(url).json()["items"]
+    assert [item["user_id"] for item in items] == [COLLAB]
+    # Explicit removal still works and empties the list.
+    assert env.client.put(url, json={"members": []}).status_code == 200
+    assert env.client.get(url).json()["items"] == []
+
+
+def test_library_content_editor_saves_but_cannot_manage_files(env, monkeypatch):
+    monkeypatch.setenv("MY_FILES_SHARE_TOKEN_KEY", "test-admin-files-share-key")
+    library = _make_library(env, members=[_member("user", COLLAB, "content")])
+    file_id = _library_upload(env, OWNER, library, "plan.xlsx", b"original")
+    api = "/api/v1/my-files"
+    folder = env.client.post(f"{api}/folders", json={"name": "Nested", "library_id": library}).json()["id"]
+    env.as_user(COLLAB)
+    entry = _library_list(env, library).json()["items"][0]
+    assert (entry["my_role"], entry["document_role"], entry["document_role_source"]) == ("content", "edit", "library")
+    assert not entry["can_manage_access"]
+    config = env.editor_config(file_id)
+    assert config["document"]["permissions"]["edit"] is True
+    assert env.callback(config, status_code=2, document=b"edited", users=[str(COLLAB)]).json() == {"error": 0}
+    assert env.content(file_id) == b"edited"
+    assert env.client.post(f"{api}/folders", json={"name": "New", "library_id": library}).status_code == 404
+    with pytest.raises(MyFilesNotFoundError):
+        _library_upload(env, COLLAB, library, "denied.docx", b"x")
+    assert env.client.patch(f"{api}/{file_id}", json={"name": "other.xlsx"}).status_code == 404
+    assert env.client.patch(f"{api}/{file_id}", json={"folder_id": folder}).status_code == 404
+    assert env.client.delete(f"{api}/{file_id}").status_code == 404
+    assert env.client.delete(f"{api}/folders/{folder}").status_code == 404
+    assert env.client.post(f"{api}/{file_id}/share").status_code == 404
+    assert env.client.post(f"{api}/folders/{folder}/share").status_code == 404
+    assert env.client.get(f"{api}/public-links").json() == []
+    assert env.client.get(f"{api}/libraries/{library}/members").status_code == 404
+    assert env.client.put(f"{api}/{file_id}/office/collaborators", json={"user_ids": [STRANGER]}).status_code == 404
+
+
+def test_content_department_edit_rights_end_with_the_department(env):
+    with app_session(env.database_url) as session:
+        session.add(AppDepartment(id="editors", name="Редакторы", is_active=True))
+        session.add(AppDepartmentMembership(department_id="editors", user_id=COLLAB, is_active=True))
+    library = _make_library(env, members=[_member("department", "editors", "content")])
+    file_id = _library_upload(env, OWNER, library, "plan.xlsx", b"original")
+    env.as_user(OWNER)
+    assert env.client.put(
+        f"/api/v1/my-files/{file_id}/office/collaborators",
+        json={"members": [{"user_id": COLLAB, "role": "view"}]},
+    ).status_code == 200
+
+    # The content grant through the department beats the weaker direct view invitation.
+    env.as_user(COLLAB)
+    entry = next(item for item in _library_list(env, library).json()["items"] if item["id"] == file_id)
+    assert (entry["document_role"], entry["document_role_source"]) == ("edit", "library")
+    config = env.editor_config(file_id)
+    assert config["document"]["permissions"]["edit"] is True
+
+    # Disabling the department mid-session ends the writing rights at once:
+    # a late callback is refused, the content is untouched and editing is closed.
+    with app_session(env.database_url) as session:
+        session.get(AppDepartment, "editors").is_active = False
+    assert _library_list(env, library).status_code == 404
+    shared = env.client.get("/api/v1/my-files", params={"view": "shared"}).json()["items"]
+    entry = next(item for item in shared if item["id"] == file_id)
+    assert (entry["document_role"], entry["document_role_source"]) == ("view", "direct")
+    assert env.callback(config, status_code=2, document=b"late", users=[str(COLLAB)]).json() == {"error": 1}
+    assert env.content(file_id) == b"original"
+    assert env.client.get(f"/api/v1/my-files/{file_id}/office/config").status_code == 403
 
 
 def test_admin_browser_rechecks_database_role_and_active_state(env):
@@ -2461,14 +2970,13 @@ def test_native_history_migration_preserves_existing_versions_and_downgrades():
 
 
 def test_native_history_parallel_duplicate_callbacks_keep_one_archive_and_version(env, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-
     file_id = env.upload("cells.xlsx", b"A")
     config = env.editor_config(file_id)
     barrier = Barrier(2)
     original_fetch = oo.fetch_document
     archive = _changes_archive()
+    # Frozen once: ZIP timestamps would otherwise make the two deliveries differ.
+    document = _office_container(b"B", "xlsx")
 
     def parallel_fetch(settings, url, destination, *, max_bytes):
         result = original_fetch(settings, url, destination, max_bytes=max_bytes)
@@ -2478,11 +2986,11 @@ def test_native_history_parallel_duplicate_callbacks_keep_one_archive_and_versio
 
     monkeypatch.setattr(oo, "fetch_document", parallel_fetch)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes = list(pool.map(lambda _: env.callback(config, status_code=2, document=b"B", users=[str(OWNER)], history=_editing_history(), changes=archive).json(), range(2)))
+        outcomes = list(pool.map(lambda _: env.callback(config, status_code=2, document=document, wrap=False, users=[str(OWNER)], history=_editing_history(), changes=archive).json(), range(2)))
     assert {"error": 0} in outcomes
     monkeypatch.setattr(oo, "fetch_document", original_fetch)
     # SQLite may reject a competing writer; retrying that callback must be idempotent.
-    assert env.callback(config, status_code=2, document=b"B", users=[str(OWNER)], history=_editing_history(), changes=archive).json() == {"error": 0}
+    assert env.callback(config, status_code=2, document=document, wrap=False, users=[str(OWNER)], history=_editing_history(), changes=archive).json() == {"error": 0}
     assert env.content(file_id) == b"B"
     data = env.client.get(f"/api/v1/my-files/{file_id}/office/history/2").json()["data"]
     assert _get_asset(env, data["changesUrl"]).content == archive
@@ -2491,6 +2999,217 @@ def test_native_history_parallel_duplicate_callbacks_keep_one_archive_and_versio
         assert all(blob.ref_count == 1 for blob in session.scalars(sa.select(AppMyFileBlob)).all())
         archives = list(env.service.storage_root.rglob("*-history-*.zip"))
         assert len(archives) == 1
+
+
+@pytest.mark.parametrize("corrupt_winner", [False, True])
+def test_delayed_duplicate_preserves_confirmed_document_and_history(env, monkeypatch, corrupt_winner):
+    file_id = env.upload("cells.xlsx", b"A")
+    config = env.editor_config(file_id)
+    payload = _office_container(b"B", "xlsx")
+    archive = _changes_archive()
+    original = env.service._finalize_blob_path
+    published, resume = Event(), Event()
+
+    def delayed_publish(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if not published.is_set():
+            published.set()
+            assert resume.wait(20)
+        return result
+
+    def send():
+        return env.callback(config, status_code=2, document=payload, wrap=False, users=[str(OWNER)],
+                            history=_editing_history(), changes=archive).json()
+
+    monkeypatch.setattr(env.service, "_finalize_blob_path", delayed_publish)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        delayed = pool.submit(send)
+        try:
+            assert published.wait(20)
+            assert send() == {"error": 0}
+            assert env.content(file_id) == b"B"
+            if corrupt_winner:
+                # Corrupt the confirmed copy before the delayed competitor resumes: the
+                # redelivery must never report success over bytes it did not verify.
+                fresh = env.service.get_download(file_id=file_id, user_id=OWNER).path
+                winner_size = fresh.stat().st_size
+                fresh.write_bytes(b"\x00" * winner_size)
+        finally:
+            resume.set()
+        if corrupt_winner:
+            assert delayed.result(timeout=20) == {"error": 1}
+            # The corrupted copy is evidence: not overwritten, not silently repaired away.
+            assert fresh.read_bytes() == b"\x00" * winner_size
+            return
+        assert delayed.result(timeout=20) == {"error": 0}
+    assert env.content(file_id) == b"B"  # before retry so a repair cannot hide loss
+    assert send() == {"error": 0}
+    assert env.content(file_id) == b"B"
+    data = env.client.get(f"/api/v1/my-files/{file_id}/office/history/2").json()["data"]
+    assert _get_asset(env, data["changesUrl"]).content == archive
+    with app_session(env.database_url) as session:
+        versions = session.scalars(sa.select(AppMyFileVersion)).all()
+        assert len(versions) == 1
+        assert env.service._resolve_stored_path(session.get(AppMyFileBlob, versions[0].blob_id).storage_path).read_bytes() == b"A"
+        blobs = session.scalars(sa.select(AppMyFileBlob)).all()
+        assert len(blobs) == 3 and all(blob.ref_count == 1 for blob in blobs)
+        registered = {env.service._resolve_stored_path(blob.storage_path) for blob in blobs}
+    assert {p for p in env.service.storage_root.rglob("*") if p.is_file() and "blobs" in p.parts} == registered
+
+
+def test_redelivery_repairs_missing_document_without_new_version(env):
+    file_id = env.upload("cells.xlsx", b"A")
+    config = env.editor_config(file_id)
+    payload = _office_container(b"B", "xlsx")
+    archive = _changes_archive()
+
+    def send():
+        return env.callback(config, status_code=2, document=payload, wrap=False, users=[str(OWNER)],
+                            history=_editing_history(), changes=archive).json()
+
+    assert send() == {"error": 0}
+    assert env.content(file_id) == b"B"
+    shared = env.upload("shared.xlsx", payload)
+    with app_session(env.database_url) as session:
+        blob_id = session.get(AppMyFile, file_id).blob_id
+        assert session.get(AppMyFile, shared).blob_id == blob_id
+        assert session.get(AppMyFileBlob, blob_id).ref_count == 2
+    # Simulated offline copy loss inside this temporary fixture only.
+    lost = env.service.get_download(file_id=file_id, user_id=OWNER).path
+    lost.rename(lost.with_name("simulated-offline-copy"))
+    assert send() == {"error": 0}
+    assert env.content(file_id) == b"B"
+    assert env.content(shared) == b"B"
+    data = env.client.get(f"/api/v1/my-files/{file_id}/office/history/2").json()["data"]
+    assert _get_asset(env, data["changesUrl"]).content == archive
+    with app_session(env.database_url) as session:
+        assert len(session.scalars(sa.select(AppMyFileVersion)).all()) == 1
+        row = session.get(AppMyFile, file_id)
+        assert row.blob_id == blob_id
+        assert session.get(AppMyFileBlob, blob_id).ref_count == 2
+
+
+def test_redelivery_repairs_missing_publication_failure_rejects(env, monkeypatch):
+    file_id = env.upload("cells.xlsx", b"A")
+    config = env.editor_config(file_id)
+    payload = _office_container(b"B", "xlsx")
+    archive = _changes_archive()
+
+    def send():
+        return env.callback(config, status_code=2, document=payload, wrap=False, users=[str(OWNER)],
+                            history=_editing_history(), changes=archive).json()
+
+    assert send() == {"error": 0}
+    lost = env.service.get_download(file_id=file_id, user_id=OWNER).path
+    lost.rename(lost.with_name("simulated-offline-copy"))
+
+    def failing_publish(*args, **kwargs):
+        raise OSError("simulated storage outage")
+
+    monkeypatch.setattr(env.service, "_finalize_blob_path", failing_publish)
+    assert send() == {"error": 1}
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def test_callback_rejects_unavailable_storage_before_ack(env, monkeypatch, damage):
+    file_id = env.upload("cells.xlsx", b"A")
+    config = env.editor_config(file_id)
+    payload = _office_container(b"B", "xlsx")
+    archive = _changes_archive()
+    original = env.service._finalize_blob_path
+
+    def broken_publish(*args, **kwargs):
+        target, relative = original(*args, **kwargs)
+        if damage == "missing":
+            target.rename(target.with_name("simulated-offline-copy"))
+        else:
+            target.write_bytes(b"\x00" * target.stat().st_size)
+        return target, relative
+
+    monkeypatch.setattr(env.service, "_finalize_blob_path", broken_publish)
+    response = env.callback(config, status_code=2, document=payload, wrap=False, users=[str(OWNER)],
+                            history=_editing_history(), changes=archive)
+    assert response.json() == {"error": 1}
+    with app_session(env.database_url) as session:
+        assert session.scalars(sa.select(AppMyFileOfficeArtifactAck).where(
+            AppMyFileOfficeArtifactAck.file_id == file_id)).all() == []
+    assert env.content(file_id) == b"A"
+
+
+def test_callback_rejects_unavailable_storage_before_ack_on_not_found(env, monkeypatch):
+    file_id = env.upload("cells.xlsx", b"A")
+    config = env.editor_config(file_id)
+    payload = _office_container(b"B", "xlsx")
+
+    def raising_save(*args, **kwargs):
+        raise MyFilesNotFoundError("File not found")
+
+    monkeypatch.setattr(office_api.my_files_collab_service, "save_version", raising_save)
+    response = env.callback(config, status_code=2, document=payload, wrap=False, users=[str(OWNER)],
+                            history=_editing_history(), changes=_changes_archive())
+    assert response.json() == {"error": 1}
+    with app_session(env.database_url) as session:
+        assert session.scalars(sa.select(AppMyFileOfficeArtifactAck).where(
+            AppMyFileOfficeArtifactAck.file_id == file_id)).all() == []
+
+
+def test_callback_rejects_corrupted_duplicate_without_overwrite(env, monkeypatch):
+    file_id = env.upload("cells.xlsx", b"A")
+    config = env.editor_config(file_id)
+    payload = _office_container(b"B", "xlsx")
+    archive = _changes_archive()
+
+    def send():
+        return env.callback(config, status_code=2, document=payload, wrap=False, users=[str(OWNER)],
+                            history=_editing_history(), changes=archive).json()
+
+    assert send() == {"error": 0}
+    stored = env.service.get_download(file_id=file_id, user_id=OWNER).path
+    size = stored.stat().st_size
+    stored.write_bytes(b"\x00" * size)
+    acks = []
+    original_ack = office_api._acknowledge_artifact
+
+    def spy_ack(*args, **kwargs):
+        acks.append(args)
+        return original_ack(*args, **kwargs)
+
+    monkeypatch.setattr(office_api, "_acknowledge_artifact", spy_ack)
+    assert send() == {"error": 1}
+    assert acks == []
+    # The corrupted shared copy is evidence: never silently overwritten by a redelivery.
+    assert stored.read_bytes() == b"\x00" * size
+
+
+def test_callback_rollback_keeps_original_without_published_orphans(env, monkeypatch):
+    file_id = env.upload("cells.xlsx", b"A")
+    config = env.editor_config(file_id)
+    payload = _office_container(b"B", "xlsx")
+    archive = _changes_archive()
+
+    def blob_files():
+        return {p for p in env.service.storage_root.rglob("*")
+                if p.is_file() and "blobs" in p.parts and "-history-" not in p.name}
+
+    before = blob_files()
+    real_audit = env.service._write_audit
+
+    def failing_audit(*args, **kwargs):
+        if kwargs.get("action") == "office_saved":
+            raise RuntimeError("simulated audit failure")
+        return real_audit(*args, **kwargs)
+
+    monkeypatch.setattr(env.service, "_write_audit", failing_audit)
+    response = env.callback(config, status_code=2, document=payload, wrap=False, users=[str(OWNER)],
+                            history=_editing_history(), changes=archive)
+    assert response.json() == {"error": 1}
+    assert env.content(file_id) == b"A"
+    with app_session(env.database_url) as session:
+        assert session.scalars(sa.select(AppMyFileVersion)).all() == []
+        assert session.scalars(sa.select(AppMyFileOfficeArtifactAck).where(
+            AppMyFileOfficeArtifactAck.file_id == file_id)).all() == []
+    # A rolled-back save leaves no published orphan behind.
+    assert blob_files() == before
 
 
 def test_native_history_archive_quota_does_not_discard_the_saved_document(env, monkeypatch):
@@ -2620,6 +3339,229 @@ def test_jwt_payloads_match_the_role_matrix(env):
     assert "callbackUrl" not in view_claims.get("editorConfig", {})
 
 
+def test_public_links_mixed_sources_and_revoke(env, monkeypatch):
+    monkeypatch.setenv("MY_FILES_SHARE_TOKEN_KEY", "test-my-files-share-token-key")
+    api = "/api/v1/my-files"
+    outer = env.service.create_folder(actor=_user(OWNER), name="Outer")["id"]
+    inner = env.service.create_folder(actor=_user(OWNER), name="Inner", parent_id=outer)["id"]
+    a = env.upload("a.txt", b"a", folder_id=inner)
+    b = env.upload("b.txt", b"b")
+    file_link = env.client.post(f"{api}/{a}/share").json()
+    selection = env.client.post(f"{api}/selection-shares", json={"file_ids": [a, b]}).json()
+
+    rows = env.client.get(f"{api}/public-links")
+    assert rows.status_code == 200, rows.text
+    payload = rows.json()
+    assert {x["kind"] for x in payload} == {"selection", "file"}
+    direct = next(x for x in payload if x["kind"] == "file")
+    assert direct["token"] == file_link["token"]
+    assert direct["public_path"] == file_link["public_path"]
+    assert [(s["id"], s["name"], s["library_id"]) for s in direct["sources"]] == [(a, "a.txt", None)]
+    assert direct["sources"][0]["folder_path"] == ["Outer", "Inner"]
+    picked = next(x for x in payload if x["kind"] == "selection")
+    assert picked["token"] == selection["token"]
+    assert picked["file_count"] == 2
+    assert {s["name"] for s in picked["sources"]} == {"a.txt", "b.txt"}
+    member = next(s for s in picked["sources"] if s["name"] == "a.txt")
+    assert member["folder_path"] == ["Outer", "Inner"]
+    assert next(s for s in picked["sources"] if s["name"] == "b.txt")["folder_path"] == []
+
+    env.as_user(COLLAB)
+    assert env.client.get(f"{api}/public-links").json() == []
+    env.as_user(OWNER)
+
+    assert env.client.delete(f"{api}/{a}/share").status_code == 204
+    rows = env.client.get(f"{api}/public-links").json()
+    assert [x["kind"] for x in rows] == ["selection"]
+
+    assert env.client.delete(f"{api}/{b}").status_code == 204
+    picked = env.client.get(f"{api}/public-links").json()[0]
+    # The selection stays revocable with its original membership, but the deleted member is not named.
+    assert picked["file_count"] == 2
+    assert [s["name"] for s in picked["sources"]] == ["a.txt"]
+
+
+def test_public_links_library_scope(env, monkeypatch):
+    monkeypatch.setenv("MY_FILES_SHARE_TOKEN_KEY", "test-my-files-share-token-key")
+    api = "/api/v1/my-files"
+    libraries = MyFilesLibraryService(env.service)
+    lib = libraries.create_library(actor=_user(OWNER), name="Shared")
+    libraries.set_members(
+        library_id=lib["id"],
+        actor=_user(OWNER),
+        members=[
+            ("user", str(OWNER), "manage"),
+            ("user", str(COLLAB), "edit"),
+            ("user", str(STRANGER), "manage"),
+        ],
+    )
+    outer = env.service.create_folder(actor=_user(OWNER), name="Outer", library_id=lib["id"])["id"]
+    nested = env.service.create_folder(actor=_user(OWNER), name="Nested", parent_id=outer)["id"]
+    share = env.client.post(f"{api}/folders/{nested}/share")
+    assert share.status_code == 200, share.text
+    folder_token = share.json()["token"]
+
+    # OWNER's own personal file link: in scope for OWNER, never for other library managers.
+    personal = env.upload("personal.txt", b"mine")
+    env.client.post(f"{api}/{personal}/share")
+
+    env.as_user(COLLAB)  # edit role: no public-link inventory
+    assert env.client.get(f"{api}/public-links").json() == []
+
+    env.as_user(STRANGER)  # manage role: library rows only, never someone else's personal links
+    rows = env.client.get(f"{api}/public-links").json()
+    assert [x["kind"] for x in rows] == ["folder"]
+    row = rows[0]
+    assert row["token"] == folder_token
+    assert row["expires_at"] is None
+    assert row["sources"] == [
+        {"id": nested, "name": "Nested", "library_id": lib["id"], "library_name": "Shared", "folder_id": outer,
+         "folder_path": ["Outer"]}
+    ]
+
+    env.as_user(OWNER)
+    assert sorted(x["kind"] for x in env.client.get(f"{api}/public-links").json()) == ["file", "folder"]
+
+    # Downgraded to view, the manage scope disappears entirely.
+    libraries.set_members(
+        library_id=lib["id"],
+        actor=_user(OWNER),
+        members=[
+            ("user", str(OWNER), "manage"),
+            ("user", str(COLLAB), "edit"),
+            ("user", str(STRANGER), "view"),
+        ],
+    )
+    env.as_user(STRANGER)
+    assert env.client.get(f"{api}/public-links").json() == []
+
+    # Expiry exclusion: a personal file link past its deadline never appears.
+    env.as_user(OWNER)
+    expired = env.upload("expired.txt", b"old")
+    env.client.post(f"{api}/{expired}/share")
+    with app_session(env.database_url) as session:
+        session.get(AppMyFile, expired).expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    rows = env.client.get(f"{api}/public-links").json()
+    file_names = [s["name"] for x in rows if x["kind"] == "file" for s in x["sources"]]
+    assert file_names == ["personal.txt"]
+
+    # Deletion exclusion: trashing the file drops its link from the inventory.
+    assert env.client.delete(f"{api}/{personal}").status_code == 204
+    rows = env.client.get(f"{api}/public-links").json()
+    assert [x["kind"] for x in rows] == ["folder"]
+
+    assert env.client.delete(f"{api}/folders/{nested}/share").status_code == 204
+    assert env.client.get(f"{api}/public-links").json() == []
+
+
+def test_public_links_reads_legacy_plain_token_without_migrating_it(env, monkeypatch):
+    monkeypatch.setenv("MY_FILES_SHARE_TOKEN_KEY", "test-my-files-share-token-key")
+    api = "/api/v1/my-files"
+    file_id = env.upload("legacy.txt", b"data")
+    token = env.client.post(f"{api}/{file_id}/share").json()["token"]
+    with app_session(env.database_url) as session:
+        row = session.get(AppMyFile, file_id)
+        row.share_token = token
+        row.share_token_enc = None
+    rows = env.client.get(f"{api}/public-links").json()
+    assert [(x["kind"], x["token"]) for x in rows] == [("file", token)]
+    with app_session(env.database_url) as session:
+        row = session.get(AppMyFile, file_id)
+        # A read-only inventory never migrates the legacy plaintext into the encrypted column.
+        assert row.share_token == token and row.share_token_enc is None
+    with app_session(env.database_url) as session:
+        session.get(AppMyFile, file_id).share_token = "tampered"
+    corrupted = env.client.get(f"{api}/public-links")
+    # Integrity failure must surface as an error, never as a silently empty or tampered inventory.
+    assert corrupted.status_code != 200
+def test_admin_integrity_report_lifecycle(env):
+
+    # A viewer gets nothing.
+    assert env.client.get("/api/v1/my-files/admin/integrity").status_code == 403
+    file_id = env.upload("cells.xlsx", b"original cells")
+    config = env.editor_config(file_id)
+    assert env.callback(config, status_code=2, document=b"changed cells", users=[str(OWNER)], history=_editing_history(), changes=_changes_archive()).json() == {"error": 0}
+    _as_global_admin(env)
+
+    initial = env.client.get("/api/v1/my-files/admin/integrity")
+    assert initial.status_code == 200
+    assert initial.json()["state"] == "not_run"
+    assert initial.headers["cache-control"] == "no-store"
+
+    monitor.run_integrity_once(env.service, Event())
+    report_response = env.client.get("/api/v1/my-files/admin/integrity")
+    assert report_response.status_code == 200
+    report = report_response.json()
+    assert report["state"] == "complete"
+    assert report["ready"] == 1
+    assert report["versions"] == 1
+    assert report["archives"] == 1
+    assert report["objects"] == 3
+    assert report["verified"] == 3
+    assert report["acknowledgements"].get("verified") == 1
+    # The report is a summary: no paths, digests, session keys or rotation cursor leak.
+    assert "cursor" not in report_response.text
+    assert "storage" not in report_response.text.lower()
+    assert not any(len(str(value)) == 64 and all(c in "0123456789abcdef" for c in str(value)) for value in report.values())
+
+    # Deactivating the administrator closes the endpoint even with a valid token.
+    with app_session(env.database_url) as session:
+        session.get(AppUser, STRANGER).is_active = False
+        session.flush()
+    # The session override still carries the admin role, so this 404 is the service's
+    # own active-database guard, not the routing layer.
+    assert env.client.get("/api/v1/my-files/admin/integrity").status_code == 404
+
+
+def test_admin_integrity_reports_scan_failure_states_without_green_counts(env, monkeypatch):
+
+    env.upload("cells.xlsx", b"original cells")
+    _as_global_admin(env)
+    monitor.run_integrity_once(env.service, Event())
+    assert env.client.get("/api/v1/my-files/admin/integrity").json()["state"] == "complete"
+
+    real_scan = monitor.scan_integrity
+
+    def over_limit(files, **kwargs):
+        raise ScanLimitExceeded
+
+    monkeypatch.setattr(monitor, "scan_integrity", over_limit)
+    monitor.run_integrity_once(env.service, Event())
+    limited = env.client.get("/api/v1/my-files/admin/integrity").json()
+    assert limited["state"] == "limit"
+    assert limited["objects"] == 0 and limited["verified"] == 0
+    assert "ScanLimitExceeded" not in env.client.get("/api/v1/my-files/admin/integrity").text
+
+    def broken(files, **kwargs):
+        raise OSError("simulated share failure with /secret/internal/path")
+
+    monkeypatch.setattr(monitor, "scan_integrity", broken)
+    monitor.run_integrity_once(env.service, Event())
+    failed = env.client.get("/api/v1/my-files/admin/integrity").json()
+    assert failed["state"] == "failed"
+    assert failed["objects"] == 0 and failed["verified"] == 0
+    assert "simulated" not in env.client.get("/api/v1/my-files/admin/integrity").text
+    monkeypatch.setattr(monitor, "scan_integrity", real_scan)
+
+
+def test_admin_integrity_stop_event_never_overwrites_the_previous_report(env, monkeypatch):
+
+    env.upload("cells.xlsx", b"original cells")
+    monitor.run_integrity_once(env.service, Event())
+    _as_global_admin(env)
+    before = env.client.get("/api/v1/my-files/admin/integrity").json()
+    assert before["state"] == "complete"
+
+    def replacement(files, **kwargs):
+        return {"state": "failed", "checked_at": "2000-01-01T00:00:00+00:00"}, ""
+
+    monkeypatch.setattr(monitor, "scan_integrity", replacement)
+    stopped = Event()
+    stopped.set()
+    monitor.run_integrity_once(env.service, stopped)
+    after = env.client.get("/api/v1/my-files/admin/integrity").json()
+    # The shutdown race never degrades a good report with a half-finished pass.
+    assert after == before
 
 # -- RC075 pinned saved-pdf export ---------------------------------------------------------
 

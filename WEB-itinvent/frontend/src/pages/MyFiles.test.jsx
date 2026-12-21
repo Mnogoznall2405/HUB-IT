@@ -38,7 +38,6 @@ const {
   mockCopyFile,
   mockMoveFileToLibrary,
   mockUpdateRetention,
-  mockListSelectionShares,
   mockCreateSelectionShare,
   mockRevokeSelectionShare,
   mockOfficeStatus,
@@ -79,7 +78,6 @@ const {
   mockCopyFile: vi.fn(),
   mockMoveFileToLibrary: vi.fn(),
   mockUpdateRetention: vi.fn(),
-  mockListSelectionShares: vi.fn(),
   mockCreateSelectionShare: vi.fn(),
   mockRevokeSelectionShare: vi.fn(),
   mockOfficeStatus: vi.fn(),
@@ -128,7 +126,6 @@ vi.mock('../api/myFiles', () => ({
     copyFile: mockCopyFile,
     moveFileToLibrary: mockMoveFileToLibrary,
     updateRetention: mockUpdateRetention,
-    listSelectionShares: mockListSelectionShares,
     createSelectionShare: mockCreateSelectionShare,
     revokeSelectionShare: mockRevokeSelectionShare,
     buildPublicFolderUrl: (token) => `https://hub.example/shared-folders/${token}`,
@@ -380,7 +377,6 @@ describe('MyFiles page', () => {
       { ...readyFile, can_manage_access: true },
       { ...readyFile, id: 'file-2', original_file_name: 'second.txt', can_manage_access: true },
     ] });
-    mockListSelectionShares.mockResolvedValue([]);
     mockCreateSelectionShare.mockResolvedValue({ token: 'selection-test', file_count: 2, expires_at: '2099-01-01T00:00:00Z' });
     mockRevokeSelectionShare.mockResolvedValue(undefined);
     renderPage();
@@ -391,8 +387,12 @@ describe('MyFiles page', () => {
     await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Создать ссылку' })).toBeEnabled());
     fireEvent.click(within(dialog).getByRole('button', { name: 'Создать ссылку' }));
     expect(await within(dialog).findByDisplayValue(/selection-test/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Копировать' })).toBeEnabled();
+    expect(within(dialog).queryByText(/Доступно 0 из/)).not.toBeInTheDocument();
     expect(mockCreateSelectionShare).toHaveBeenCalledWith(['file-1', 'file-2']);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Отключить' }));
+    const confirmRevoke = await screen.findByRole('dialog', { name: 'Отключить ссылку?' });
+    fireEvent.click(within(confirmRevoke).getByRole('button', { name: 'Отключить ссылку' }));
     await within(dialog).findByText('Ссылка отключена.');
     expect(within(dialog).queryByDisplayValue(/selection-test/)).not.toBeInTheDocument();
   });
@@ -640,6 +640,7 @@ describe('MyFiles page', () => {
     expect(screen.queryByTestId('my-files-favorite-lib-file')).not.toBeInTheDocument();
     expect(screen.queryByTestId('my-files-library-trash')).not.toBeInTheDocument();
     expect(screen.queryByTestId('my-files-library-settings')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('my-files-library-actions')).not.toBeInTheDocument();
 
     const file = new File(['payload'], 'report.docx', { type: 'application/octet-stream' });
     fireEvent.change(screen.getByTestId('my-files-input'), { target: { files: [file] } });
@@ -758,6 +759,7 @@ describe('MyFiles page', () => {
     });
     renderPage('/?library=lib-1');
 
+    fireEvent.click(await screen.findByTestId('my-files-library-actions'));
     fireEvent.click(await screen.findByTestId('my-files-library-trash'));
 
     await screen.findByText('old.xlsx');
@@ -769,6 +771,7 @@ describe('MyFiles page', () => {
     await waitFor(() => expect(mockEmptyTrash).toHaveBeenCalledWith({ libraryId: 'lib-1' }));
 
     fireEvent.click(screen.getByTestId('my-files-library-lib-1'));
+    fireEvent.click(await screen.findByTestId('my-files-library-actions'));
     fireEvent.click(await screen.findByTestId('my-files-library-settings'));
     expect(screen.getByTestId('library-dialog')).toHaveTextContent('Бухгалтерия');
   });
@@ -780,6 +783,7 @@ describe('MyFiles page', () => {
     });
     renderPage('/?library=lib-1');
 
+    fireEvent.click(await screen.findByTestId('my-files-library-actions'));
     fireEvent.click(await screen.findByTestId('my-files-library-settings'));
     expect(screen.getByTestId('library-dialog')).toHaveTextContent('Бухгалтерия');
   });
@@ -1639,6 +1643,16 @@ describe('MyFiles page', () => {
     expect(screen.getByTestId('my-files-favorite-mine-1')).toBeInTheDocument();
     expect(screen.queryByTestId('my-files-favorite-lib-1-file')).not.toBeInTheDocument();
     expect(within(screen.getByTestId('my-files-card-lib-1-file')).getByText('Бухгалтерия')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Выбрать файл mine.txt'));
+    // Fully writable selection alone: destructive bulk operations are available.
+    expect(screen.getByTestId('my-files-bulk-delete')).toBeEnabled();
+
+    fireEvent.click(screen.getByLabelText('Выбрать файл balance.xlsx'));
+    // Mixed with a view-only library file: delete/move lock, download stays.
+    expect(screen.getByTestId('my-files-bulk-move')).toBeDisabled();
+    expect(screen.getByTestId('my-files-bulk-delete')).toBeDisabled();
+    expect(screen.getByTestId('my-files-bulk-download')).toBeEnabled();
   });
 
   it('clears the selection when the type filter changes so bulk delete only touches visible files', async () => {

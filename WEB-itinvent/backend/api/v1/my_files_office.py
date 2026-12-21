@@ -8,7 +8,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from backend.api.deps import get_current_user_optional, require_permission
 from backend.api.v1.my_files import (
@@ -77,6 +77,8 @@ class OfficeCollaborator(BaseModel):
     username: str
     full_name: str = ""
     role: str = oo.ROLE_EDIT
+    # ``None`` where the surface does not resolve the account (e.g. the owner fallback).
+    is_active: bool | None = None
 
 
 class OfficeMember(BaseModel):
@@ -139,6 +141,7 @@ class OfficeVersion(BaseModel):
     replaced_at: datetime | None = None
     author: str = ""
     authored_at: datetime | None = None
+    pinned: bool = False
 
 
 class OfficeCurrentVersion(BaseModel):
@@ -150,6 +153,11 @@ class OfficeCurrentVersion(BaseModel):
 class OfficeVersionsResponse(BaseModel):
     items: list[OfficeVersion] = Field(default_factory=list)
     current: OfficeCurrentVersion | None = None
+    can_pin: bool = False
+
+
+class OfficeVersionPin(BaseModel):
+    pinned: StrictBool
 
 
 def _settings_or_503() -> oo.OnlyOfficeSettings:
@@ -329,7 +337,7 @@ def _save_from_callback(
         oo.fetch_document(settings, document_url, spool_path, max_bytes=_MAX_SAVED_DOCUMENT_BYTES)
         # Hashed before the save: the spool is MOVED into blob storage by a successful
         # save, and the bytes never change on the way - this hash is the artifact's
-        # byte-exact identity either way.
+        # byte-exact identity either way, and save_version reuses it instead of re-reading.
         content_sha256 = _sha256_path(spool_path)
         if changes_url and normalize_history(history):
             changes_path = my_files_service.new_spool_path("office-changes.zip")
@@ -348,6 +356,7 @@ def _save_from_callback(
             history=history,
             changes_path=changes_path,
             final=final,
+            content_sha256=content_sha256,
         )
         _acknowledge_artifact(file_id, document_key, document_url, content_sha256, result)
         return result
@@ -439,8 +448,10 @@ async def office_callback(request: Request, t: str = Query(..., min_length=10, m
             final=event_status == oo.STATUS_READY_TO_SAVE,
         )
     except MyFilesNotFoundError:
+        # Confirming the save would let Document Server drop its cache copy - the last
+        # recoverable instance of those edits. Report failure so the document stays recoverable.
         logger.warning("office.callback_file_missing file_id=%s", file_id)
-        return {"error": 0}
+        return {"error": 1}
     except Exception:
         logger.exception("office.callback_failed file_id=%s status=%s", file_id, event_status)
         return {"error": 1}
@@ -818,6 +829,30 @@ async def restore_office_version(
             my_files_collab_service.restore_version,
             file_id=file_id,
             version_id=version_id,
+            user_id=int(current_user.id),
+            actor=current_user,
+            meta=_request_meta(request),
+        )
+    except Exception as exc:
+        raise _service_error_to_http(exc) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put("/{file_id}/office/versions/{version_id}/pin", status_code=status.HTTP_204_NO_CONTENT)
+async def pin_office_version(
+    file_id: str,
+    version_id: str,
+    payload: OfficeVersionPin,
+    request: Request,
+    current_user: User = Depends(require_permission(PERM_MY_FILES_READ)),
+) -> Response:
+    _enforce_trusted_browser_origin(request)
+    try:
+        await run_in_threadpool(
+            my_files_collab_service.set_version_pin,
+            file_id=file_id,
+            version_id=version_id,
+            pinned=payload.pinned,
             user_id=int(current_user.id),
             actor=current_user,
             meta=_request_meta(request),

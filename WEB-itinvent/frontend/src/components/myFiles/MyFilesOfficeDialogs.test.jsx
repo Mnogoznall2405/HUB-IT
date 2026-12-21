@@ -10,6 +10,7 @@ const {
   mockListVersions,
   mockRestoreVersion,
   mockDownloadVersion,
+  mockSetVersionPin,
   mockGetUsers,
   mockListGroups,
   mockListGroupMembers,
@@ -30,6 +31,7 @@ const {
   mockListFolderCollaborators: vi.fn(),
   mockSetFolderCollaborators: vi.fn(),
   mockRequestCheckpoint: vi.fn(),
+  mockSetVersionPin: vi.fn(),
 }));
 
 vi.mock('../../api/myFilesOffice', () => ({
@@ -41,6 +43,7 @@ vi.mock('../../api/myFilesOffice', () => ({
     listVersions: mockListVersions,
     restoreVersion: mockRestoreVersion,
     downloadVersion: mockDownloadVersion,
+    setVersionPin: mockSetVersionPin,
     listGroups: mockListGroups,
     listGroupMembers: mockListGroupMembers,
     listFolderCollaborators: mockListFolderCollaborators,
@@ -111,6 +114,61 @@ describe('My Files co-editing dialogs', () => {
       { user_id: 9, role: 'edit' },
     ]));
     expect(onClose).toHaveBeenCalledWith(true);
+  });
+
+  it('blocks saving while a disabled account keeps its invitation until it is explicitly removed', async () => {
+    mockListCollaborators.mockResolvedValue({
+      items: [
+        { user_id: 5, username: 'ivanov', full_name: 'Иванов Иван', role: 'edit', is_active: false },
+        { user_id: 6, username: 'petrova', full_name: 'Петрова Анна', role: 'view', is_active: true },
+      ],
+    });
+    mockSetCollaborators.mockResolvedValue({ items: [] });
+    const onClose = vi.fn();
+
+    render(<MyFilesCollaboratorsDialog open file={{ id: 'f1', original_file_name: 'plan.docx' }} onClose={onClose} />);
+
+    await screen.findByText('Иванов Иван');
+    expect(screen.getByTestId('my-files-collaborator-inactive-5')).toHaveTextContent('Учётная запись отключена');
+    expect(screen.getByTestId('my-files-collaborators-inactive-warning')).toBeInTheDocument();
+    // The disabled account shows its role as plain text — no picker to fiddle with.
+    expect(screen.queryByLabelText('Роль: Иванов Иван (ivanov)')).not.toBeInTheDocument();
+    // The active colleague keeps a working picker.
+    expect(screen.getByLabelText('Роль: Петрова Анна (petrova)')).toBeInTheDocument();
+
+    const save = screen.getByTestId('my-files-collaborators-save');
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(mockSetCollaborators).not.toHaveBeenCalled();
+
+    // Explicit removal is the only way through: afterwards the payload carries
+    // just the active member, and nothing auto-filters the list meanwhile.
+    fireEvent.click(screen.getByLabelText('Убрать Иванов Иван (ivanov)'));
+    await waitFor(() => expect(screen.getByTestId('my-files-collaborators-save')).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId('my-files-collaborators-save'));
+
+    await waitFor(() => expect(mockSetCollaborators).toHaveBeenCalledWith('f1', [{ user_id: 6, role: 'view' }]));
+    expect(onClose).toHaveBeenCalledWith(true);
+  });
+
+  it('counts a role-only change as unsaved work and saves the new role', async () => {
+    mockListCollaborators.mockResolvedValue({
+      items: [{ user_id: 5, username: 'ivanov', full_name: 'Иванов Иван', role: 'view', is_active: true }],
+    });
+    mockSetCollaborators.mockResolvedValue({ items: [] });
+
+    render(<MyFilesCollaboratorsDialog open file={{ id: 'f1', original_file_name: 'plan.docx' }} onClose={vi.fn()} />);
+
+    await screen.findByText('Иванов Иван');
+    expect(screen.queryByTestId('my-files-collaborators-changes')).not.toBeInTheDocument();
+
+    fireEvent.mouseDown(screen.getByLabelText('Роль: Иванов Иван (ivanov)'));
+    fireEvent.click(await screen.findByRole('option', { name: /Комментарии/ }));
+
+    expect(await screen.findByTestId('my-files-collaborators-changes')).toHaveTextContent('изменено ролей: 1');
+    fireEvent.click(screen.getByTestId('my-files-collaborators-save'));
+
+    await waitFor(() => expect(mockSetCollaborators).toHaveBeenCalledWith('f1', [{ user_id: 5, role: 'comment' }]));
   });
 
   it('adds the members of a chosen group once and keeps people already on the list', async () => {
@@ -206,6 +264,57 @@ describe('My Files co-editing dialogs', () => {
     await waitFor(() => expect(saved).toEqual(['plan (версия 1).docx']));
     expect(mockDownloadVersion).toHaveBeenCalledWith('f1', 'v1');
     click.mockRestore();
+  });
+
+  it('pins a version through the accessible toggle and shows the pinned label after success', async () => {
+    mockListVersions.mockResolvedValue({
+      items: [{ id: 'v1', version_no: 1, size_bytes: 2048, replaced_by: 'petrov', replaced_at: '2026-11-02T10:00:00Z', pinned: false }],
+      can_pin: true,
+    });
+    mockSetVersionPin.mockResolvedValue(undefined);
+
+    render(<MyFilesVersionsDialog open file={{ id: 'f1', original_file_name: 'plan.docx' }} onClose={vi.fn()} />);
+
+    const toggle = await screen.findByRole('button', { name: 'Закрепить версию 1' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByText('Закреплена')).not.toBeInTheDocument();
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(mockSetVersionPin).toHaveBeenCalledWith('f1', 'v1', true));
+    expect(await screen.findByTestId('my-files-version-pinned-1')).toHaveTextContent('Закреплена');
+    expect(screen.getByRole('button', { name: 'Открепить версию 1' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('keeps the pinned label when unpinning fails', async () => {
+    mockListVersions.mockResolvedValue({
+      items: [{ id: 'v1', version_no: 1, size_bytes: 2048, replaced_by: 'petrov', replaced_at: '2026-11-02T10:00:00Z', pinned: true }],
+      can_pin: true,
+    });
+    mockSetVersionPin.mockRejectedValue({ response: { data: { detail: 'Version not found' } } });
+
+    render(<MyFilesVersionsDialog open file={{ id: 'f1', original_file_name: 'plan.docx' }} onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Открепить версию 1' }));
+
+    await waitFor(() => expect(mockSetVersionPin).toHaveBeenCalledWith('f1', 'v1', false));
+    expect(await screen.findByText('Version not found')).toBeInTheDocument();
+    // Неудача не снимает признак: версия по-прежнему числится закреплённой.
+    expect(screen.getByTestId('my-files-version-pinned-1')).toHaveTextContent('Закреплена');
+    expect(screen.getByRole('button', { name: 'Открепить версию 1' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('shows no pin control when the server does not grant can_pin', async () => {
+    mockListVersions.mockResolvedValue({
+      items: [{ id: 'v1', version_no: 1, size_bytes: 2048, replaced_by: 'petrov', replaced_at: '2026-11-02T10:00:00Z', pinned: true }],
+    });
+
+    render(<MyFilesVersionsDialog open file={{ id: 'f1', original_file_name: 'plan.docx' }} onClose={vi.fn()} />);
+
+    await screen.findByTestId('my-files-version-1');
+    // «Закреплена» остаётся информационной меткой, но управлять закреплением нельзя.
+    expect(screen.getByTestId('my-files-version-pinned-1')).toHaveTextContent('Закреплена');
+    expect(screen.queryByRole('button', { name: /^(Закрепить|Открепить) версию/ })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('my-files-version-pin-1')).not.toBeInTheDocument();
   });
 
   it('falls back to the isolated viewer when the editing session is refused with 403', async () => {

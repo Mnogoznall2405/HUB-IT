@@ -35,6 +35,7 @@ import { formatFileSize } from '../../../lib/myFilesPreview';
 import { useNotification } from '../../../contexts/NotificationContext';
 import { useAuth } from '../../../contexts/AuthContext';
 import MyFilesAdminBrowser from './MyFilesAdminBrowser';
+import MyFilesIntegrityPanel from './MyFilesIntegrityPanel';
 
 const QUOTA_MAX_GB = 400;
 
@@ -308,11 +309,14 @@ export default function MyFilesAdminTab({ canManageUsers = false }) {
   const [owner, setOwner] = useState(null);
   const openFiles = row => { setOwner(row); setTab('files'); };
   return <Stack spacing={1.5} sx={{ minWidth: 0, maxWidth: '100%' }}>
-    {admin ? <Tabs value={tab} onChange={(_, value) => { setOwner(null); setTab(value); }} aria-label="Администрирование файлов">
+    {admin ? <Tabs value={tab} onChange={(_, value) => { setOwner(null); setTab(value); }} aria-label="Администрирование файлов" variant="scrollable" scrollButtons="auto">
       <Tab label="Статистика" value="stats" id="files-admin-stats-tab" aria-controls="files-admin-stats-panel" />
       <Tab label="Все файлы" value="files" id="files-admin-files-tab" aria-controls="files-admin-files-panel" />
+      <Tab label="Целостность" value="integrity" id="files-admin-integrity-tab" aria-controls="files-admin-integrity-panel" />
     </Tabs> : null}
-    {admin && tab === 'files' ? <Box role="tabpanel" id="files-admin-files-panel" aria-labelledby="files-admin-files-tab" sx={{ minWidth: 0 }}>
+    {admin && tab === 'integrity' ? <Box role="tabpanel" id="files-admin-integrity-panel" aria-labelledby="files-admin-integrity-tab" sx={{ minWidth: 0 }}>
+      <MyFilesIntegrityPanel key={user.id} />
+    </Box> : admin && tab === 'files' ? <Box role="tabpanel" id="files-admin-files-panel" aria-labelledby="files-admin-files-tab" sx={{ minWidth: 0 }}>
       {owner ? <Button onClick={() => setOwner(null)} sx={{ mb: 1 }}>Показать файлы всех пользователей</Button> : null}
       <MyFilesAdminBrowser key={`${user.id}:${owner?.user_id || 'all'}`} initialOwner={owner} />
     </Box> : <Box role={admin ? 'tabpanel' : undefined} id="files-admin-stats-panel" aria-labelledby={admin ? 'files-admin-stats-tab' : undefined} sx={{ minWidth: 0 }}>

@@ -8302,22 +8302,28 @@ public class FakeHubApiClient : IHubApiClient
     public Exception? MyFilesOfficeGroupsException { get; set; }
     public IReadOnlyList<HubMyFileOfficeGroup>? MyFilesOfficeGroups { get; set; }
 
+    /// <summary>Последний переданный флаг расширенной истории (create/update), null — ни одного вызова.</summary>
+    public bool? LastLibraryExtendedHistory { get; private set; }
+
     public Task<HubMyFileLibrary> CreateMyFileLibraryAsync(
         string name,
         long quotaBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool extendedHistory = false)
     {
         if (MyFilesLibraryCreateException is not null)
         {
             return Task.FromException<HubMyFileLibrary>(MyFilesLibraryCreateException);
         }
 
+        LastLibraryExtendedHistory = extendedHistory;
         MyFilesLibraryCreated.Add((name, quotaBytes));
         return Task.FromResult(MyFilesLibraryCreateResult ?? new HubMyFileLibrary
         {
             Id = "lib-new-" + MyFilesLibraryCreated.Count,
             Name = name,
             QuotaBytes = quotaBytes,
+            ExtendedHistory = extendedHistory,
             MyRole = "manage",
         });
     }
@@ -8326,13 +8332,15 @@ public class FakeHubApiClient : IHubApiClient
         string libraryId,
         string? name,
         long? quotaBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool? extendedHistory = null)
     {
         if (MyFilesLibraryUpdateException is not null)
         {
             return Task.FromException<HubMyFileLibrary>(MyFilesLibraryUpdateException);
         }
 
+        LastLibraryExtendedHistory = extendedHistory;
         MyFilesLibraryUpdated.Add((libraryId, name, quotaBytes));
         var original = MyFileLibraries?.Items?.FirstOrDefault(
             library => string.Equals(library.Id?.Trim(), libraryId.Trim(), StringComparison.Ordinal))
@@ -8341,6 +8349,7 @@ public class FakeHubApiClient : IHubApiClient
         {
             Name = name ?? original.Name,
             QuotaBytes = quotaBytes ?? original.QuotaBytes,
+            ExtendedHistory = extendedHistory ?? original.ExtendedHistory,
         });
     }
 
