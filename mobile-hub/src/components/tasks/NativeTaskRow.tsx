@@ -28,7 +28,7 @@ export const NativeTaskRow = memo(function NativeTaskRow({ task, tokens, personR
       testID={`native-task-row-${task.id}`}
       onPress={() => onPress(task)}
       accessibilityRole="button"
-      accessibilityLabel={`${title}. ${status}. Срок: ${due}`}
+      accessibilityLabel={`${title}. ${status}. Срок: ${due}. ${personLabel}: ${taskPerson(task, personRole)}. ${priority}`}
       style={({ pressed }) => [
         styles.row,
         { borderBottomColor: tokens.borderSoft },
@@ -39,11 +39,11 @@ export const NativeTaskRow = memo(function NativeTaskRow({ task, tokens, personR
         <Text numberOfLines={2} style={[styles.title, { color: tokens.textPrimary }]}>{title}</Text>
         <View style={styles.metaRow}>
           <Text style={[styles.statusText, { color: accent }]}>{status}</Text>
-          <Text numberOfLines={1} style={[styles.metaText, { color: overdue ? tokens.error : tokens.textSecondary }]}>
+          <Text style={[styles.metaText, { color: overdue ? tokens.error : tokens.textSecondary }]}>
             {overdue ? `Просрочено · ${due}` : due}
           </Text>
         </View>
-        <Text numberOfLines={1} style={[styles.metaText, { color: tokens.textSecondary }]}>
+        <Text numberOfLines={2} style={[styles.metaText, { color: tokens.textSecondary }]}>
           {personLabel}: {taskPerson(task, personRole)} · {priority}
         </Text>
         {task.has_unread_comments || hasAttachments || subtasks.total > 0 || isSubtask ? (
@@ -93,7 +93,7 @@ const styles = StyleSheet.create({
   },
   body: { flex: 1, minWidth: 0, gap: 5 },
   title: { fontSize: 15, lineHeight: 20, fontWeight: '800' },
-  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  metaRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 4 },
   statusText: { fontSize: 12, fontWeight: '800' },
   metaText: { flexShrink: 1, minWidth: 0, fontSize: 13, fontWeight: '600' },
   signalRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
