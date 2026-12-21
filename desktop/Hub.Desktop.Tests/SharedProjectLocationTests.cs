@@ -67,6 +67,7 @@ public sealed class SharedProjectLocationTests
             root = Physical.Replace('\\', '/') + "/fwd",
             cwd = Physical,
             path = Physical + @"\input\a.png",
+            project = new { canonical = Physical },
             other = Physical,
         });
         var bytes = Encoding.UTF8.GetBytes(payload);
@@ -95,6 +96,7 @@ public sealed class SharedProjectLocationTests
         Assert.Equal(Alias, root.GetProperty("directory").GetString());
         Assert.Equal(Alias + @"\sub\dir", root.GetProperty("worktree").GetString());
         Assert.Equal(Alias + @"\fwd", root.GetProperty("root").GetString());
+        Assert.Equal(Alias, root.GetProperty("project").GetProperty("canonical").GetString());
         // Non-location keys are never rewritten even when the value matches exactly.
         Assert.Equal(Physical, root.GetProperty("other").GetString());
         Assert.Equal("opencode.responseEnd", JsonDocument.Parse(output[2]).RootElement.GetProperty("type").GetString());
@@ -252,7 +254,7 @@ public sealed class SharedProjectLocationTests
     public void SseTerminalTailWithoutNewlineIsFlushed()
     {
         var projection = Create();
-        var tail = "data: {\"directory\":\"" + Physical.Replace("\\", "\\\\") + "\"}";
+        var tail = "data: {\"canonical\":\"" + Physical.Replace("\\", "\\\\") + "\"}";
         var bytes = Encoding.UTF8.GetBytes(tail);
 
         var output = Feed(projection, Start("req_tail", SseHeaders), Data("req_tail", bytes), End("req_tail"));

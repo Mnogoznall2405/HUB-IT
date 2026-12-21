@@ -22,8 +22,8 @@ internal sealed class SharedProjectLocation
     private const int MaxSseResidualBytes = 1024 * 1024;
     private const int MaxTrackedRequests = 64;
     private const int MaxTransformDepth = 128;
-    private static readonly HashSet<string> PathKeys = new(StringComparer.Ordinal) { "directory", "worktree", "root", "cwd", "path" };
-    private static readonly HashSet<string> UriKeys = new(StringComparer.Ordinal) { "directory", "worktree", "root", "cwd", "path", "uri" };
+    private static readonly HashSet<string> PathKeys = new(StringComparer.Ordinal) { "canonical", "directory", "worktree", "root", "cwd", "path" };
+    private static readonly HashSet<string> UriKeys = new(StringComparer.Ordinal) { "canonical", "directory", "worktree", "root", "cwd", "path", "uri" };
 
     private readonly Func<string?> _workingDirectory;
     private readonly Dictionary<string, PendingResponse> _tracked = new(StringComparer.Ordinal);
