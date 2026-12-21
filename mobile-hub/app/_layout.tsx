@@ -5,6 +5,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { Stack } from 'expo-router';
 import { useMemo } from 'react';
+import { View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { PaperProvider } from 'react-native-paper';
 import { AuthProvider } from '../src/auth/AuthContext';
@@ -25,7 +26,7 @@ import { ScreenSheetHost } from '../src/components/chat/ScreenSheet';
 
 export default function RootLayout() {
   return (
-    <GestureHandlerRootView nativeID="hubit-root" style={{ flex: 1 }}>
+    <GestureHandlerRootView style={{ flex: 1 }}>
       <KeyboardProvider>
         <AuthProvider>
           <PreferencesProvider>
@@ -58,6 +59,11 @@ function ThemedRoot() {
           <AppPrivacyShield />
           <EquipmentPhotoQueueProvider>
             <Stack
+              screenLayout={({ route, children }) => (
+                <View nativeID={route.name === 'index' ? undefined : 'hubit-root'} style={{ flex: 1 }}>
+                  {children}
+                </View>
+              )}
               screenOptions={({ route }) => ({
                 animation: reduceMotion || route.name === '(auth)/login' || route.name === '(shell)'
                   ? 'none'

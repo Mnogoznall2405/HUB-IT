@@ -18,7 +18,7 @@ module.exports = function withAndroidSplashExit(config) {
       content.setBackgroundResource(R.drawable.ic_launcher_background)
       content.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
         override fun onPreDraw(): Boolean {
-          // Expo mounts an empty router container before the app's root layout.
+          // The index loader can detach before the destination screen is laid out.
           val root = com.facebook.react.uimanager.util.ReactFindViewUtil.findView(content, "hubit-root")
           if (root != null && root.isLaidOut) {
             content.viewTreeObserver.removeOnPreDrawListener(this)
