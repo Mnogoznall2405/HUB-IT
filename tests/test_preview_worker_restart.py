@@ -1,0 +1,167 @@
+# -*- coding: utf-8 -*-
+"""Isolated tests for scripts/pm2/restart-preview-worker.ps1.
+
+Every run executes real Windows PowerShell against a copied script inside a
+tmp_path fake scripts/pm2 layout. All PM2/process/database touchpoints are
+fakes defined in the fake runtime-operations.ps1; nothing reaches a live
+PM2, WMI, or database.
+"""
+import os
+import subprocess
+import uuid
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+SOURCE_SCRIPT = REPO / "scripts" / "pm2" / "restart-preview-worker.ps1"
+PS = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+pytestmark = pytest.mark.skipif(not PS.exists(), reason='Windows PowerShell operational harness')
+
+FAKE_RUNTIME = r"""
+function Initialize-HubitRuntime { param([string]$ProjectRoot) }
+
+function Start-Sleep { param([int]$Seconds) }
+
+function Get-FakeSnapshot {
+    $wpidFile = Join-Path $env:FAKE_DIR 'pid.txt'
+    $wpid = [int](Get-Content $wpidFile)
+    if ($env:FAKE_PIDDRIFT -eq '1') {
+        $wpid = $wpid + 1
+        Set-Content -Path $wpidFile -Value $wpid
+    }
+    $row = @{ name = 'itinvent-preview-worker'; pid = $wpid; pm2_env = @{ status = 'online'; pm_cwd = (Join-Path $env:FAKE_DIR 'WEB-itinvent'); args = @('start_preview_worker.py') } }
+    ConvertTo-Json -Compress -Depth 4 -InputObject @($row)
+    cmd /c exit 0 | Out-Null
+}
+
+function Get-CimInstance {
+    param([string]$Filter)
+    $wpid = [int](Get-Content (Join-Path $env:FAKE_DIR 'pid.txt'))
+    $cmd = 'python start_preview_worker.py'
+    if ($env:FAKE_FOREIGN -eq '1') { $cmd = 'python totally_other_script.py' }
+    return @([pscustomobject]@{ Name = 'python.exe'; ProcessId = $wpid; CommandLine = $cmd })
+}
+
+function Restart-HubitWorker {
+    param([string]$Name, [string]$Pm2Command, [string]$ProjectRoot)
+    Add-Content -Path $env:FAKE_MARKER -Value $Name
+    $wpidFile = Join-Path $env:FAKE_DIR 'pid.txt'
+    Set-Content -Path $wpidFile -Value ([int](Get-Content $wpidFile) + 100)
+}
+
+function python {
+    $counterFile = Join-Path $env:FAKE_DIR 'probe-count.txt'
+    $count = 0
+    if (Test-Path $counterFile) { $count = [int](Get-Content $counterFile) }
+    $count = $count + 1
+    Set-Content -Path $counterFile -Value $count
+    $mode = $env:FAKE_IDLE
+    if ($mode -eq 'busy2' -and $count -ge 2) { cmd /c exit 1 | Out-Null; return }
+    if ($mode -eq 'error') { cmd /c exit 2 | Out-Null; return }
+    if ($mode -eq 'junk') { Write-Output 'junk'; cmd /c exit 0 | Out-Null; return }
+    Write-Output 'idle'
+    cmd /c exit 0 | Out-Null
+}
+"""
+
+
+def make_lab(tmp_path: Path, mode: str, foreign: bool = False, drift: bool = False):
+    fake = tmp_path / "scripts" / "pm2"
+    fake.mkdir(parents=True)
+    script = SOURCE_SCRIPT.read_text(encoding="utf-8")
+    mutex = "Global\\HUB-IT-PM2-Operations"
+    assert mutex in script
+    script = script.replace(mutex, "Local\\HUB-IT-PM2-Test-" + uuid.uuid4().hex)
+    call = "& $pm2Cmd jlist 2>$null"
+    assert call in script
+    script = script.replace(call, "Get-FakeSnapshot")
+    (fake / "restart-preview-worker.ps1").write_text(script, encoding="ascii")
+    (fake / "runtime-operations.ps1").write_text(FAKE_RUNTIME, encoding="ascii")
+    (fake / "preview_worker_idle.py").write_text("# fake probe placeholder\n", encoding="ascii")
+    (tmp_path / "pid.txt").write_text("4242", encoding="ascii")
+    marker = tmp_path / "marker.txt"
+    env = dict(os.environ)
+    for key in ("APP_DATABASE_URL", "CHAT_DATABASE_URL"):
+        env.pop(key, None)
+    env.update(
+        {
+            "APPDATA": str(tmp_path),
+            "FAKE_DIR": str(tmp_path),
+            "FAKE_MARKER": str(marker),
+            "FAKE_IDLE": mode,
+            "FAKE_FOREIGN": "1" if foreign else "0",
+            "FAKE_PIDDRIFT": "1" if drift else "0",
+        }
+    )
+    return fake / "restart-preview-worker.ps1", marker, env
+
+
+def run_script(script: Path, env, whatif: bool = False):
+    cmd = [str(PS), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+    if whatif:
+        cmd.append("-WhatIf")
+    return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120)
+
+
+def test_whatif_restart_does_not_touch_the_worker(tmp_path):
+    script, marker, env = make_lab(tmp_path, "idle")
+    proc = run_script(script, env, whatif=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "[WhatIf] idle itinvent-preview-worker PID=4242" in proc.stdout
+    assert not marker.exists()
+
+
+def test_idle_worker_is_restarted_exactly_once(tmp_path):
+    script, marker, env = make_lab(tmp_path, "idle")
+    proc = run_script(script, env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert marker.read_text(encoding="ascii").split() == ["itinvent-preview-worker"]
+    assert "stable PID=4342 previous=4242" in proc.stdout
+
+
+def test_busy_second_sample_blocks_the_restart(tmp_path):
+    script, marker, env = make_lab(tmp_path, "busy2")
+    proc = run_script(script, env)
+    assert proc.returncode != 0
+    assert "Preview work is active or queue state is unknown." in proc.stderr
+    assert not marker.exists()
+
+
+def test_unknown_probe_result_blocks_the_restart(tmp_path):
+    script, marker, env = make_lab(tmp_path, "error")
+    proc = run_script(script, env)
+    assert proc.returncode != 0
+    assert not marker.exists()
+
+
+def test_junk_probe_output_blocks_the_restart(tmp_path):
+    script, marker, env = make_lab(tmp_path, "junk")
+    proc = run_script(script, env)
+    assert proc.returncode != 0
+    assert not marker.exists()
+
+
+def test_foreign_process_is_rejected(tmp_path):
+    script, marker, env = make_lab(tmp_path, "idle", foreign=True)
+    proc = run_script(script, env)
+    assert proc.returncode != 0
+    assert "Unverified preview worker PID." in proc.stderr
+    assert not marker.exists()
+
+
+def test_pid_change_during_preflight_blocks_the_restart(tmp_path):
+    script, marker, env = make_lab(tmp_path, "idle", drift=True)
+    proc = run_script(script, env)
+    assert proc.returncode != 0
+    assert "Worker changed during preflight." in proc.stderr
+    assert not marker.exists()
+
+
+def test_database_override_in_environment_is_rejected(tmp_path):
+    script, marker, env = make_lab(tmp_path, "idle")
+    env["APP_DATABASE_URL"] = "override"
+    proc = run_script(script, env)
+    assert proc.returncode != 0
+    assert "Database overrides prevent safe queue verification." in proc.stderr
+    assert not marker.exists()

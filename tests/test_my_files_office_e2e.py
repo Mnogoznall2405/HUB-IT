@@ -34,13 +34,16 @@ from backend.appdb.models import (
     AppMyFileLibrary,
     AppMyFileLibraryMember,
     AppMyFileOfficeArtifactAck,
+    AppMyFilePreview,
     AppMyFileVersion,
     AppUser,
 )
 from backend.models.auth import User
 from backend.services import onlyoffice_service as oo
 from backend.services.my_files_antivirus_service import SecurityScanResult
+from backend.services import mail_attachment_preview_service as preview_service
 from backend.services import my_files_collab_service as collab_module
+from backend.services import my_files_service as files_module
 from backend.services import my_files_integrity_monitor as monitor
 from backend.services.my_files_integrity import ScanLimitExceeded
 from backend.services.my_files_collab_service import MyFilesCollabService
@@ -595,6 +598,93 @@ def test_interim_saves_become_versions_and_joiners_stay_on_the_live_session(env)
         for item in versions["items"]
     ]
     assert downloads == [b"final", b"interim", b"base"]
+
+
+@pytest.fixture
+def rendered_workbooks(env, monkeypatch):
+    rendered = []
+
+    def render(*, content, **kwargs):
+        rendered.append(_unwrap_office_container(content))
+        return preview_service.PreviewArtifact(
+            pdf_bytes=b"%PDF-1.4 test",
+            pdf_filename="demo.pdf",
+            source_kind="excel",
+            page_count=1,
+            sheets=[],
+        )
+
+    monkeypatch.setattr(preview_service, "build_office_preview_artifact", render)
+    return rendered
+
+
+@pytest.mark.parametrize("finish", ["quiet", "close", "final"])
+def test_workbook_preview_waits_for_quiet_or_close(env, monkeypatch, rendered_workbooks, finish):
+    file_id = env.upload("demo.XLSX", b"base")
+    assert env.service.process_next_preview_job()
+    assert rendered_workbooks == [b"base"]
+    cfg = env.editor_config(file_id)
+    monkeypatch.setattr(collab_module, "VERSION_MERGE_WINDOW_SEC", 0)
+    for value in (b"one", b"two"):
+        assert env.callback(cfg, status_code=6, document=value, users=[str(OWNER)]).json() == {"error": 0}
+        assert env.content(file_id) == value
+        with app_session(env.database_url) as session:
+            row = session.get(AppMyFile, file_id)
+            assert session.scalar(
+                sa.select(AppMyFileOfficeArtifactAck).where(
+                    AppMyFileOfficeArtifactAck.file_id == file_id,
+                    AppMyFileOfficeArtifactAck.content_sha256 == row.original_sha256,
+                    AppMyFileOfficeArtifactAck.document_key == cfg["document"]["key"],
+                )
+            ) is not None
+            queued_at = session.get(AppMyFilePreview, row.blob_id).updated_at.replace(tzinfo=timezone.utc)
+        # The write itself must never wait — but the expensive per-sheet render
+        # of an open workbook stays queued instead of firing after every save.
+        assert env.service.process_next_preview_job() is False
+    assert len(_versions(env, file_id)["items"]) == 2
+    # A later PDF can still be claimed, ahead of the delayed Excel job.
+    env.upload("other.pdf", b"%PDF-1.4 test")
+    assert env.service.process_next_preview_job()
+    assert rendered_workbooks == [b"base"]
+    if finish == "quiet":
+        monkeypatch.setattr(files_module, "_utc_now", lambda: queued_at + timedelta(seconds=119))
+        assert not env.service.process_next_preview_job()
+        monkeypatch.setattr(files_module, "_utc_now", lambda: queued_at + timedelta(seconds=120))
+    elif finish == "close":
+        assert env.callback(cfg, status_code=4, document=b"", users=[]).json() == {"error": 0}
+    else:
+        assert env.callback(cfg, status_code=2, document=b"final", users=[str(OWNER)]).json() == {"error": 0}
+    assert env.service.process_next_preview_job()
+    assert rendered_workbooks == [b"base", b"final" if finish == "final" else b"two"]
+    assert env.service.process_next_preview_job() is False
+    assert env.service.get_file_preview_meta(file_id=file_id, user_id=OWNER)["preview_kind"] == "office_pdf"
+
+
+def test_workbook_preview_of_a_restored_version_is_not_lost(env, monkeypatch, rendered_workbooks):
+    file_id = env.upload("demo.XLSX", b"base")
+    assert env.service.process_next_preview_job()
+    assert rendered_workbooks == [b"base"]
+    cfg = env.editor_config(file_id)
+    monkeypatch.setattr(collab_module, "VERSION_MERGE_WINDOW_SEC", 0)
+    for value in (b"one", b"two"):
+        assert env.callback(cfg, status_code=6, document=value, users=[str(OWNER)]).json() == {"error": 0}
+    assert env.callback(cfg, status_code=4, document=b"", users=[]).json() == {"error": 0}
+    # Closing the editor releases the latest checkpoint for rendering.
+    assert env.service.process_next_preview_job()
+    assert rendered_workbooks == [b"base", b"two"]
+    # The replaced «one» never rendered while superseded; restoring it must not
+    # leave its preview permanently skipped.
+    versions = _versions(env, file_id)["items"]
+    target = next(
+        item for item in versions
+        if _unwrap_office_container(env.client.get(f"/api/v1/my-files/{file_id}/office/versions/{item['id']}/download").content) == b"one"
+    )
+    result = env.client.post(f"/api/v1/my-files/{file_id}/office/versions/{target['id']}/restore")
+    assert result.status_code == 204
+    assert env.content(file_id) == b"one"
+    assert env.service.process_next_preview_job()
+    assert rendered_workbooks == [b"base", b"two", b"one"]
+    assert env.service.process_next_preview_job() is False
 
 
 def test_checkpoints_of_the_same_editor_merge_inside_the_window_and_split_after_it(env, monkeypatch):
