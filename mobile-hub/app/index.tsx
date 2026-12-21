@@ -1,6 +1,7 @@
 import { Redirect } from 'expo-router';
 import { useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
+import { BrandedLoader } from '../src/components/ui/BrandedLoader';
 import { HubButton } from '../src/components/ui/HubButton';
 import { useAuth } from '../src/auth/AuthContext';
 import { formatApiError } from '../src/api/formatError';
@@ -35,6 +36,7 @@ export default function Index() {
   if (loading) {
     return (
       <View style={styles.screen}>
+        {Platform.OS !== 'android' ? <BrandedLoader /> : null}
         {biometricEnabled ? (
           <View style={styles.biometricDock}>
             <HubButton

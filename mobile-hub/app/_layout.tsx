@@ -5,7 +5,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { Stack } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { PaperProvider } from 'react-native-paper';
 import { AuthProvider } from '../src/auth/AuthContext';
@@ -42,7 +42,7 @@ export default function RootLayout() {
 }
 
 function ThemedRoot() {
-  const [destinationReady, setDestinationReady] = useState(false);
+  const [destinationReady, setDestinationReady] = useState(Platform.OS !== 'android');
   const reduceMotion = useReducedMotion();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
@@ -61,7 +61,7 @@ function ThemedRoot() {
           <AppPrivacyShield />
           <EquipmentPhotoQueueProvider>
             <Stack
-              layout={({ children, state }) => (
+              layout={Platform.OS !== 'android' ? undefined : ({ children, state }) => (
                 <>
                   {/* The index route detaches before the destination draws on Android. */}
                   {!destinationReady || state.routes[state.index]?.name === 'index' ? (
@@ -86,7 +86,9 @@ function ThemedRoot() {
                   ? 'none'
                   : 'slide_from_right',
                 headerShown: false,
-                contentStyle: { backgroundColor: route.name === 'index' ? 'transparent' : tokens.pageBg },
+                contentStyle: {
+                  backgroundColor: Platform.OS === 'android' && route.name === 'index' ? 'transparent' : tokens.pageBg,
+                },
               })}
             />
           </EquipmentPhotoQueueProvider>
