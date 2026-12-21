@@ -1,6 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useContext, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
 import type { FluentTokens } from '../../theme/fluentTokens';
 import { NativeModal } from './NativeModal';
@@ -81,7 +81,7 @@ export function NativeTabPicker<T extends string>({
             }]}
           >
             <NativeSheetHeader title={title} tokens={tokens} onClose={() => setOpen(false)} />
-            <View style={styles.menuBody}>
+            <ScrollView contentContainerStyle={styles.menuBody} keyboardShouldPersistTaps="handled">
               {options.map((option) => {
                 const active = option.value === selected;
                 return (
@@ -113,7 +113,7 @@ export function NativeTabPicker<T extends string>({
                   </Pressable>
                 );
               })}
-            </View>
+            </ScrollView>
           </View>
         </View>
       </NativeModal>
@@ -135,6 +135,7 @@ const styles = StyleSheet.create({
   currentLabel: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19, fontWeight: '800' },
   backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.48)' },
   menu: {
+    maxHeight: '90%',
     borderWidth: 1,
     borderBottomWidth: 0,
     borderTopLeftRadius: 24,

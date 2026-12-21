@@ -342,8 +342,8 @@ describe('Native Tasks screens', () => {
       fireEvent.press(view.getByTestId('native-task-list-filters-toggle'));
     });
     await waitFor(() => expect(view.getByTestId('native-task-department-selector')).toBeTruthy());
-    expect(view.queryByTestId('native-task-view-assignee')).toBeNull();
-    expect(view.queryByTestId('native-task-view-creator')).toBeNull();
+    expect(view.getByTestId('native-task-view-assignee')).toBeTruthy();
+    expect(view.getByTestId('native-task-view-creator')).toBeTruthy();
     await act(async () => {
       fireEvent.press(view.getByTestId('native-task-view-department'));
       fireEvent.press(view.getByTestId('native-task-due-overdue'));
@@ -1210,11 +1210,13 @@ describe('Native Tasks screens', () => {
     await waitFor(() => expect(view.getByText('Настроить сервер')).toBeTruthy());
     expect(view.getByTestId('native-task-sort-due')).toBeTruthy();
     (taskApi.getTasksPage as jest.Mock).mockClear();
-    await act(async () => { fireEvent.press(view.getByTestId('native-task-page-mode-board')); });
+    await fireEvent.press(view.getByTestId('native-task-page-mode-current'));
+    await fireEvent.press(view.getByTestId('native-task-page-mode-board'));
     await waitFor(() => expect(view.getByTestId('native-tasks-board')).toBeTruthy());
     expect(taskApi.getTasksPage).toHaveBeenCalledWith(expect.objectContaining({ sort_by: 'status', sort_dir: 'asc' }));
     expect(view.queryByTestId('native-task-sort-due')).toBeNull();
-    await act(async () => { fireEvent.press(view.getByTestId('native-task-page-mode-list')); });
+    await fireEvent.press(view.getByTestId('native-task-page-mode-current'));
+    await fireEvent.press(view.getByTestId('native-task-page-mode-list'));
     await waitFor(() => expect(view.getByTestId('native-tasks-list')).toBeTruthy());
   });
 

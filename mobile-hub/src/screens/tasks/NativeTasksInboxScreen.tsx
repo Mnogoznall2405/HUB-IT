@@ -1,9 +1,11 @@
 import { russianDateFormat } from '../../utils/formatTime';
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
-import { NativeAppliedChip, NativeFilterChip, NativeSegmentedControl, NativeSheetHeader } from '../../components/ui/NativeFilterControls';
+import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
+import { NativeAppliedChip, NativeFilterChip, NativeSheetHeader } from '../../components/ui/NativeFilterControls';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { initialWindowMetrics, SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import {
   ActivityIndicator,
   FlatList,
@@ -100,7 +102,7 @@ const CALENDAR_WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс
 
 const VIEW_OPTIONS: Array<{ value: TaskViewMode; label: string; permission?: 'manage' | 'review' }> = [
   { value: 'assignee', label: 'Исполняю' },
-  { value: 'creator', label: 'Поставил' },
+  { value: 'creator', label: 'Созданные' },
   { value: 'department', label: 'Задачи отдела' },
   { value: 'controller', label: 'Контролирую', permission: 'review' },
   { value: 'all', label: 'Все задачи', permission: 'manage' },
@@ -189,6 +191,8 @@ export function NativeTasksInboxScreen() {
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
+  const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
+  const sheetBottom = Math.max(16, (insets?.bottom || 0) + 6);
   const allowed = hasPermission('tasks.read');
   const canCreate = hasPermission('tasks.create') || hasPermission('tasks.write');
   const canManageAll = String(user?.role || '').trim().toLowerCase() === 'admin' || hasPermission('tasks.manage_all');
@@ -222,6 +226,7 @@ export function NativeTasksInboxScreen() {
   };
 
   const [query, setQuery] = useState(firstParam(params.q));
+  const [searchVisible, setSearchVisible] = useState(Boolean(query));
   const [filters, setFilters] = useState<TaskFilterState>(() => initialFilters);
   const [filterDraft, setFilterDraft] = useState<TaskFilterState>(() => initialFilters);
   const [sortByDue, setSortByDue] = useState(firstParam(params.taskSort) === 'asc');
@@ -253,7 +258,6 @@ export function NativeTasksInboxScreen() {
     (option.permission !== 'manage' || canManageAll)
     && (option.permission !== 'review' || canReview)
   ));
-  const additionalViews = availableViews.filter((option) => !['assignee', 'creator'].includes(option.value));
 
   const loadPage = useCallback(async ({ reset, refresh = false, silent = false }: { reset: boolean; refresh?: boolean; silent?: boolean }) => {
     // FlatList can fire onEndReached twice before React commits loadingMore.
@@ -531,10 +535,6 @@ export function NativeTasksInboxScreen() {
     setQuery('');
     setFilters((current) => baseFilters(current.viewMode));
     setSortByDue(false);
-  };
-
-  const selectPrimaryView = (viewMode: 'assignee' | 'creator') => {
-    setFilters((current) => ({ ...current, viewMode, assigneeUserId: undefined }));
   };
 
   const openTask = useCallback((task: HubTask) => {
@@ -846,6 +846,19 @@ export function NativeTasksInboxScreen() {
       contentUnderNav
       rightAction={(
         <View style={styles.headerActions}>
+          <Pressable
+            testID="native-task-search-toggle"
+            accessibilityRole="button"
+            accessibilityLabel={searchVisible ? 'Закрыть и очистить поиск' : 'Поиск задач'}
+            accessibilityState={{ expanded: searchVisible }}
+            onPress={() => {
+              if (searchVisible) setQuery('');
+              setSearchVisible(!searchVisible);
+            }}
+            style={({ pressed }) => [styles.headerAction, pressed && styles.pressed]}
+          >
+            <MaterialCommunityIcons name={searchVisible ? 'close' : 'magnify'} size={23} color={tokens.iconMuted} />
+          </Pressable>
           {canCreate ? (
             <Pressable
               testID="native-task-create"
@@ -870,85 +883,75 @@ export function NativeTasksInboxScreen() {
         </View>
       )}
     >
-      <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-        <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
-        <TextInput
-          testID="native-tasks-search"
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Поиск по названию и описанию"
-          placeholderTextColor={tokens.textTertiary}
-          accessibilityLabel="Поиск по названию и описанию задачи"
-          returnKeyType="search"
-          style={[styles.searchInput, { color: tokens.textPrimary }]}
-        />
-        {query ? (
-          <Pressable
-            onPress={() => setQuery('')}
-            accessibilityRole="button"
-            accessibilityLabel="Очистить поиск"
-            style={({ pressed }) => [styles.clearButton, pressed && styles.pressed]}
-          >
-            <MaterialCommunityIcons name="close" size={18} color={tokens.iconMuted} />
-          </Pressable>
-        ) : null}
-      </View>
+      {searchVisible ? (
+        <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
+          <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
+          <TextInput
+            testID="native-tasks-search"
+            autoFocus={!query}
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Поиск по названию и описанию"
+            placeholderTextColor={tokens.textTertiary}
+            accessibilityLabel="Поиск по названию и описанию задачи"
+            returnKeyType="search"
+            style={[styles.searchInput, { color: tokens.textPrimary }]}
+          />
+          {query ? (
+            <Pressable
+              onPress={() => setQuery('')}
+              accessibilityRole="button"
+              accessibilityLabel="Очистить поиск"
+              style={({ pressed }) => [styles.clearButton, pressed && styles.pressed]}
+            >
+              <MaterialCommunityIcons name="close" size={18} color={tokens.iconMuted} />
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
 
-      <View style={styles.scopeRow}>
-        <NativeSegmentedControl
-          options={NATIVE_TASK_PAGE_MODES.map((mode) => ({ value: mode.value, label: mode.label }))}
-          selected={pageMode}
-          onSelect={(value) => setPageMode(value as TaskPageMode)}
-          tokens={tokens}
-          testIDPrefix="native-task-page-mode"
-        />
-      </View>
-
-      <View style={styles.scopeRow}>
-        <NativeSegmentedControl
-          options={[
-            { value: 'assignee', label: 'Исполняю' },
-            { value: 'creator', label: 'Созданные' },
-          ]}
-          selected={['assignee', 'creator'].includes(filters.viewMode) ? filters.viewMode : ''}
-          onSelect={(value) => selectPrimaryView(value as 'assignee' | 'creator')}
-          tokens={tokens}
-          testIDPrefix="native-task-primary-view"
-        />
-      </View>
-
-      <View style={styles.toolbarRow}>
+      <View style={[styles.toolbarRow, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
         <Pressable
           testID="native-task-list-filters-toggle"
           onPress={openFilters}
           accessibilityRole="button"
-          accessibilityLabel={activeFilterCount
-            ? `Открыть фильтры и области. Сейчас: ${scopeLabel}. Применено фильтров: ${activeFilterCount}`
-            : `Открыть фильтры и области. Сейчас: ${scopeLabel}`}
-          accessibilityState={{ expanded: filtersVisible }}
-          style={({ pressed }) => [styles.toolbarButton, { backgroundColor: tokens.panelSolid, borderColor: activeFilterCount ? tokens.selectedBorder : tokens.borderSoft }, pressed && styles.pressed]}
+          accessibilityLabel={`Фильтры задач. ${scopeLabel}. ${taskCountLabel(total)}. Применено фильтров: ${activeFilterCount}`}
+          accessibilityState={{ expanded: filtersVisible, busy: loading }}
+          style={({ pressed }) => [styles.toolbarButton, styles.scopeButton, pressed && styles.pressed]}
         >
-          <MaterialCommunityIcons name={activeFilterCount ? 'filter-check' : 'filter-variant'} size={19} color={activeFilterCount ? tokens.primary : tokens.iconMuted} />
-          <Text style={[styles.toolbarText, { color: activeFilterCount ? tokens.primary : tokens.textPrimary }]}>
-            {!['assignee', 'creator'].includes(filters.viewMode) ? scopeLabel : 'Фильтры'}{activeFilterCount ? ` · ${activeFilterCount}` : ''}
+          <MaterialCommunityIcons name={activeFilterCount ? 'filter-check' : 'filter-variant'} size={20} color={activeFilterCount ? tokens.primary : tokens.iconMuted} />
+          <Text numberOfLines={1} style={[styles.toolbarText, { color: activeFilterCount ? tokens.primary : tokens.textPrimary }]}>
+            {scopeLabel}
           </Text>
+          {loading ? <ActivityIndicator size="small" color={tokens.primary} /> : (
+            <Text style={[styles.count, { color: tokens.textSecondary }]}>{total}</Text>
+          )}
         </Pressable>
+        <View style={[styles.divider, { backgroundColor: tokens.border }]} />
+        <NativeTabPicker
+          title="Вид задач"
+          options={NATIVE_TASK_PAGE_MODES}
+          selected={pageMode}
+          onSelect={setPageMode}
+          tokens={tokens}
+          testIDPrefix="native-task-page-mode"
+          style={styles.modeButton}
+        />
         {pageMode === 'list' ? (
-        <Pressable
-          testID="native-task-sort-due"
-          onPress={() => setSortByDue((value) => !value)}
-          accessibilityRole="button"
-          accessibilityLabel={sortByDue ? 'Сортировка: ближайший срок. Выбрать сначала обновлённые' : 'Сортировка: сначала обновлённые. Выбрать ближайший срок'}
-          style={({ pressed }) => [styles.toolbarButton, styles.sortButton, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }, pressed && styles.pressed]}
-        >
-          <MaterialCommunityIcons name={sortByDue ? 'calendar-arrow-right' : 'sort-clock-descending-outline'} size={19} color={tokens.iconMuted} />
-          <Text style={[styles.toolbarText, { color: tokens.textPrimary }]}>{sortByDue ? 'Ближайший срок' : 'Обновлённые'}</Text>
-        </Pressable>
+          <Pressable
+            testID="native-task-sort-due"
+            onPress={() => setSortByDue((value) => !value)}
+            accessibilityRole="button"
+            accessibilityLabel={sortByDue ? 'Сортировка: ближайший срок. Выбрать сначала обновлённые' : 'Сортировка: сначала обновлённые. Выбрать ближайший срок'}
+            style={({ pressed }) => [styles.headerAction, pressed && styles.pressed]}
+          >
+            <MaterialCommunityIcons name={sortByDue ? 'calendar-arrow-right' : 'sort-clock-descending-outline'} size={21} color={sortByDue ? tokens.primary : tokens.iconMuted} />
+          </Pressable>
         ) : null}
       </View>
 
       {activeFilterCount ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.appliedFiltersRow}>
+        <ScrollView horizontal style={styles.appliedFilters} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.appliedFiltersRow}>
           {filters.status ? <NativeAppliedChip label={TASK_STATUS_OPTIONS.find((item) => item.value === filters.status)?.label || filters.status} tokens={tokens} onRemove={() => setFilters((current) => ({ ...current, status: '' }))} /> : null}
           {filters.dueState ? <NativeAppliedChip label={DUE_OPTIONS.find((item) => item.value === filters.dueState)?.label || filters.dueState} tokens={tokens} onRemove={() => setFilters((current) => ({ ...current, dueState: '' }))} /> : null}
           {filters.hasAttachments ? <NativeAppliedChip label="С файлами" tokens={tokens} onRemove={() => setFilters((current) => ({ ...current, hasAttachments: false }))} /> : null}
@@ -958,13 +961,6 @@ export function NativeTasksInboxScreen() {
           {filters.assigneeUserId ? <NativeAppliedChip label={`Исполнитель: ${assigneeLabel}`} tokens={tokens} onRemove={() => setFilters((current) => ({ ...current, assigneeUserId: undefined }))} /> : null}
         </ScrollView>
       ) : null}
-
-      <View style={styles.resultRow}>
-        <Text accessibilityRole="header" style={[styles.count, { color: tokens.textSecondary }]}>
-          {loading && items.length === 0 ? 'Загружаем задачи…' : taskCountLabel(total)}
-        </Text>
-        {loading && items.length > 0 ? <ActivityIndicator size="small" color={tokens.primary} /> : null}
-      </View>
 
       {error ? (
         <View accessibilityRole="alert" style={[styles.errorCard, { backgroundColor: `${tokens.error}12`, borderColor: `${tokens.error}40` }]}>
@@ -1090,11 +1086,11 @@ export function NativeTasksInboxScreen() {
         <KeyboardAvoidingView style={styles.modalBackdrop} {...chatKeyboardAvoidingProps()}>
           <Pressable style={styles.backdropDismissLayer} accessibilityRole="button" accessibilityLabel="Закрыть фильтры" onPress={() => setFiltersVisible(false)} />
           <View testID="native-task-filter-sheet" accessibilityViewIsModal style={[styles.filterSheet, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-            <NativeSheetHeader title="Фильтры задач" subtitle="Выберите условия и примените их к списку" tokens={tokens} onClose={() => setFiltersVisible(false)} />
+            <NativeSheetHeader title="Фильтры задач" tokens={tokens} onClose={() => setFiltersVisible(false)} />
             <ScrollView style={styles.filterList} contentContainerStyle={styles.filterContent} keyboardShouldPersistTaps="handled">
-              <FilterSection title="Дополнительные области" tokens={tokens}>
+              <FilterSection title="Какие задачи показать" tokens={tokens}>
                 <View style={styles.wrapRow}>
-                  {additionalViews.map((option) => (
+                  {availableViews.map((option) => (
                     <NativeFilterChip
                       key={option.value}
                       testID={`native-task-view-${option.value}`}
@@ -1174,7 +1170,7 @@ export function NativeTasksInboxScreen() {
                 ) : null}
               </FilterSection>
             </ScrollView>
-            <View style={[styles.filterActions, { borderColor: tokens.borderSoft }]}>
+            <View style={[styles.filterActions, { borderColor: tokens.borderSoft, paddingBottom: sheetBottom }]}>
               <Pressable
                 testID="native-task-clear-advanced-filters"
                 accessibilityRole="button"
@@ -1201,7 +1197,7 @@ export function NativeTasksInboxScreen() {
       <Modal visible={moreVisible} transparent animationType="slide" onRequestClose={() => setMoreVisible(false)}>
         <View style={styles.modalBackdrop}>
           <Pressable style={styles.backdropDismissLayer} accessibilityRole="button" accessibilityLabel="Закрыть меню действий" onPress={() => setMoreVisible(false)} />
-          <View accessibilityViewIsModal style={[styles.moreSheet, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
+          <View accessibilityViewIsModal style={[styles.moreSheet, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft, paddingBottom: sheetBottom }]}>
             <NativeSheetHeader title="Задачи" subtitle="Дополнительные разделы и действия" tokens={tokens} onClose={() => setMoreVisible(false)} />
             <MoreAction testID="native-task-analytics" icon="chart-box-outline" label="Открыть аналитику" tokens={tokens} onPress={() => { setMoreVisible(false); router.push('/(shell)/tasks/analytics' as never); }} />
             {hasPermission('tasks.write') ? <MoreAction testID="native-task-open-taxonomy" icon="folder-cog-outline" label="Управлять проектами и объектами" tokens={tokens} onPress={() => { setMoreVisible(false); router.push('/(shell)/tasks/taxonomy' as never); }} /> : null}
@@ -1280,16 +1276,17 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.82, transform: [{ scale: 0.96 }] },
   offline: { minHeight: 42, borderRadius: 12, paddingHorizontal: 11, marginBottom: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
   offlineText: { flex: 1, fontSize: 13, lineHeight: 18, fontWeight: '700' },
-  searchBox: { minHeight: 48, borderWidth: 1, borderRadius: 14, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  searchBox: { marginBottom: 8, minHeight: 48, borderWidth: 1, borderRadius: 14, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   searchInput: { flex: 1, minHeight: 46, fontSize: 15 },
   clearButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  scopeRow: { marginTop: 12 },
-  toolbarRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', gap: 10, marginTop: 10 },
-  toolbarButton: { flexGrow: 1, flexBasis: 140, minWidth: 0, minHeight: 44, borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
-  sortButton: { flexGrow: 1 },
+  toolbarRow: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 13, marginBottom: 6 },
+  toolbarButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 8 },
+  scopeButton: { flex: 1.25, minWidth: 0 },
+  modeButton: { flex: 1, minWidth: 0, borderWidth: 0, gap: 5, paddingHorizontal: 8 },
+  divider: { width: StyleSheet.hairlineWidth, height: 20 },
   toolbarText: { flexShrink: 1, textAlign: 'center', fontSize: 13, fontWeight: '800' },
-  appliedFiltersRow: { gap: 8, paddingTop: 10, paddingRight: 28 },
-  resultRow: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4 },
+  appliedFilters: { flexGrow: 0, flexShrink: 0 },
+  appliedFiltersRow: { gap: 8, paddingRight: 12 },
   count: { fontSize: 13, fontWeight: '700' },
   errorCard: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, marginBottom: 9, flexDirection: 'row', alignItems: 'center', gap: 8 },
   error: { flex: 1, fontSize: 13, lineHeight: 18, fontWeight: '700' },
@@ -1346,9 +1343,9 @@ const styles = StyleSheet.create({
   modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.42)' },
   backdropDismissLayer: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   filterSheet: { maxHeight: '90%', minHeight: '68%', borderWidth: 1, borderBottomWidth: 0, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: 'hidden' },
-  moreSheet: { borderWidth: 1, borderBottomWidth: 0, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingBottom: 18, overflow: 'hidden' },
+  moreSheet: { borderWidth: 1, borderBottomWidth: 0, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: 'hidden' },
   filterList: { flex: 1 },
-  filterContent: { paddingHorizontal: 16, paddingBottom: 24, gap: 24 },
+  filterContent: { paddingHorizontal: 16, paddingBottom: 16, gap: 16 },
   filterSection: { gap: 10 },
   filterSectionTitle: { fontSize: 15, fontWeight: '900' },
   wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -1367,10 +1364,10 @@ const styles = StyleSheet.create({
   directoryOptionText: { flex: 1, fontSize: 14, lineHeight: 19, fontWeight: '700' },
   directoryEmpty: { textAlign: 'center', fontSize: 13, paddingVertical: 14 },
   directoryHint: { fontSize: 12, lineHeight: 17, paddingHorizontal: 10, paddingVertical: 6 },
-  filterActions: { borderTopWidth: 1, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 18, flexDirection: 'row', gap: 10 },
+  filterActions: { borderTopWidth: 1, paddingHorizontal: 16, paddingTop: 12, flexDirection: 'row', gap: 10 },
   secondaryAction: { minHeight: 48, borderWidth: 1, borderRadius: 14, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },
   primaryAction: { flex: 1, minHeight: 48, borderRadius: 14, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },
-  actionText: { fontSize: 14, fontWeight: '900' },
+  actionText: { fontSize: 14, fontWeight: '900', textAlign: 'center', flexShrink: 1 },
   moreAction: { minHeight: 56, borderTopWidth: 1, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 12 },
   moreActionText: { flex: 1, fontSize: 15, fontWeight: '800' },
 });
