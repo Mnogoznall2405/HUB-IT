@@ -505,7 +505,7 @@ public static class DesktopBridgeProtocol
     /// Builds the <c>desktop.capabilities</c> message. <c>notification-clear-group</c> is advertised
     /// only when notifications are available (same value as <c>notifications</c> in host-ready).
     /// </summary>
-    public static string CreateCapabilitiesMessage(bool notificationsAvailable, bool workspaceChrome = false)
+    public static string CreateCapabilitiesMessage(bool notificationsAvailable, bool workspaceChrome = false, bool sharedAssistant = false)
     {
         var capabilities = new List<string>
         {
@@ -536,6 +536,11 @@ public static class DesktopBridgeProtocol
         {
             capabilities.Add(WorkspaceChromeCapability);
             capabilities.Add(WorkspaceChromeStatusCapability);
+        }
+
+        if (sharedAssistant)
+        {
+            capabilities.Add("shared-local-assistant");
         }
 
         return JsonSerializer.Serialize(new

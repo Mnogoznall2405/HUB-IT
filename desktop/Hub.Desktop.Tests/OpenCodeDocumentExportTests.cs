@@ -864,6 +864,37 @@ public sealed class OpenCodeDocumentExportTests
         Assert.False(OpenCodeDocumentSavedEvent.TryCreate(Array.Empty<byte>(), "i", "s", "m", "t", out _));
     }
 
+    [Fact]
+    public async Task CopyVerifiedToMemoryStreamPassesPassiveTextDocument()
+    {
+        // The headless shared export never touches disk: the verified copy lands in memory only,
+        // so the destination contract is Stream, not FileStream.
+        var bytes = "simple memo text"u8.ToArray();
+        using var destination = new MemoryStream(bytes.Length);
+        Assert.True(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), ResultFor(bytes, "memo.txt"), destination, default));
+        Assert.Equal(bytes, destination.ToArray());
+    }
+
+    [Fact]
+    public async Task CopyVerifiedToMemoryStreamRejectsMismatchedDigest()
+    {
+        var bytes = "simple memo text"u8.ToArray();
+        var wrongDigest = new string('b', 64);
+        var result = new OpenCodeDocumentResult("msg_test", "tool_test", "memo.txt", bytes.Length, wrongDigest);
+        using var destination = new MemoryStream(bytes.Length);
+        // A failed verification returns false: the caller contract is that no byte of the payload
+        // may ever surface externally unless the exact digest, size and passive checks all pass.
+        Assert.False(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), result, destination, default));
+    }
+
+    [Fact]
+    public async Task CopyVerifiedToMemoryStreamRejectsActiveContent()
+    {
+        var active = CreatePdf("/A << /S /URI /URI (https://example.test) >>");
+        using var destination = new MemoryStream(active.Length);
+        Assert.False(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(active), ResultFor(active, "active.pdf"), destination, default));
+    }
+
     private const string ValidShaConst = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]

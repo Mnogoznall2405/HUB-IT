@@ -786,6 +786,108 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         }
     }
 
+
+    [Fact]
+    public async Task TwoWindowsShareOnePersistentRuntimeAndSession()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var artifactProvider = CreateArtifactProvider();
+        artifactProvider.ResolveAndValidate();
+        var dataRoot = Path.Combine(Path.GetTempPath(), "hub-opencode-dualwin-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var llm = new MockOpenAiServer();
+            var runtime = OpenCodeAssistantRuntimeFactory.Create(
+                new Uri($"http://127.0.0.1:{llm.Port}"),
+                new OpenCodeAssistantGrantEvidence("hubag1.claims.signature", "2099-01-01T00:00:00Z", "auto", ["auto"]));
+            var physical = CreatePersistentHost(artifactProvider, runtime, dataRoot);
+            await using var broker = new SharedOpenCodeBroker(physical);
+            var first = broker.CreateWindow();
+            var second = broker.CreateWindow();
+            var evidence = new OpenCodeUserBindingEvidence(9146, "opencode-dual-window", 7);
+            Assert.True(first.TryValidateBindingEvidence(evidence, out var binding, out var evidenceError), "Binding rejected: " + evidenceError);
+            using var bindTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            var results = await Task.WhenAll(
+                first.BindAsync(binding!, runtime, bindTimeout.Token),
+                second.BindAsync(binding!, runtime, bindTimeout.Token));
+            Assert.All(results, result => Assert.True(result.IsSuccess, result.ErrorCode + " " + result.ErrorMessage));
+            var workingDirectory = results[0].WorkingDirectory!;
+            Assert.Equal(workingDirectory, results[1].WorkingDirectory);
+            Assert.Same(first.Runtime, second.Runtime);
+
+            var validationOptions = new OpenCodeApiPolicyOptions
+            {
+                ApprovedAgents = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" },
+                ApprovedModels = new HashSet<string>(StringComparer.Ordinal) { "hub/auto" },
+            };
+
+            static async Task ReadEventsUntil(OpenCodeApiStream stream, StringBuilder text, string marker, TimeSpan timeout)
+            {
+                using var markerTimeout = new CancellationTokenSource(timeout);
+                while (!text.ToString().Contains(marker, StringComparison.Ordinal))
+                {
+                    text.Append(Encoding.UTF8.GetString(await stream.Body.ReadAsync(markerTimeout.Token)));
+                }
+            }
+
+            await using var firstEvents = StartValidatedRequest(first, validationOptions, workingDirectory, "GET", "/api/event");
+            Assert.Equal(200, (await firstEvents.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+            var firstEventText = new StringBuilder();
+            await ReadEventsUntil(firstEvents, firstEventText, "server.connected", TimeSpan.FromSeconds(15));
+
+            await using var secondEvents = StartValidatedRequest(second, validationOptions, workingDirectory, "GET", "/api/event");
+            Assert.Equal(200, (await secondEvents.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+            var secondEventText = new StringBuilder();
+            await ReadEventsUntil(secondEvents, secondEventText, "server.connected", TimeSpan.FromSeconds(15));
+
+            var createBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+            {
+                title = "dual-window-canary",
+                model = new { providerID = "hub", id = "auto" },
+            }));
+            await using var createStream = StartValidatedRequest(first, validationOptions, workingDirectory, "POST", "/api/session", createBody);
+            var createStatus = (await createStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status;
+            var createdBody = await ReadResponseBody(createStream);
+            Assert.True(createStatus is 200 or 201, "Session create failed: " + createStatus + " " + Encoding.UTF8.GetString(createdBody));
+            using var createdDocument = JsonDocument.Parse(createdBody);
+            var sessionId = createdDocument.RootElement.GetProperty("data").GetProperty("id").GetString();
+            Assert.True(OpenCodeApiPolicy.IsValidSessionId(sessionId), "Create-session response did not contain a valid session id.");
+            first.RegisterCreatedSession(BridgeInstanceId, sessionId!);
+
+            // The bounded archive reader shape: top-level history listing through an independent bridge id.
+            await using var history = StartValidatedRequest(second, validationOptions, workingDirectory, "GET", "/api/session?limit=32&order=desc&parentID=null", bridgeId: "history-window-b");
+            Assert.Equal(200, (await history.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+            using var listing = JsonDocument.Parse(await ReadResponseBody(history));
+            Assert.Contains(listing.RootElement.GetProperty("data").EnumerateArray(), row => row.GetProperty("id").GetString() == sessionId);
+
+            // The second window reads the session the first one created through the same runtime.
+            await using var secondLookup = StartValidatedRequest(second, validationOptions, workingDirectory, "GET", "/api/session/" + sessionId, bridgeId: "history-window-b");
+            Assert.Equal(200, (await secondLookup.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+            using var secondSession = JsonDocument.Parse(await ReadResponseBody(secondLookup));
+            Assert.Equal(sessionId, secondSession.RootElement.GetProperty("data").GetProperty("id").GetString());
+
+            // Both independent event streams observe the same session through one shared process.
+            await ReadEventsUntil(firstEvents, firstEventText, sessionId!, TimeSpan.FromSeconds(15));
+            await ReadEventsUntil(secondEvents, secondEventText, sessionId!, TimeSpan.FromSeconds(15));
+
+            // Disposing the second lease must not take the shared runtime down for the first.
+            await second.DisposeAsync();
+            Assert.Equal(OpenCodeBrokerHostState.Running, first.State);
+            await using var firstLookup = StartValidatedRequest(first, validationOptions, workingDirectory, "GET", "/api/session/" + sessionId);
+            Assert.Equal(200, (await firstLookup.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+            using var firstSession = JsonDocument.Parse(await ReadResponseBody(firstLookup));
+            Assert.Equal(sessionId, firstSession.RootElement.GetProperty("data").GetProperty("id").GetString());
+        }
+        finally
+        {
+            try { Directory.Delete(dataRoot, true); } catch { }
+        }
+    }
+
     private static OpenCodeBrokerHost CreatePersistentHost(
         IOpenCodeRuntimeArtifactProvider artifactProvider,
         OpenCodeAssistantRuntime runtime,
@@ -875,7 +977,8 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         string workingDirectory,
         string method,
         string path,
-        byte[]? body = null)
+        byte[]? body = null,
+        string bridgeId = BridgeInstanceId)
     {
         IReadOnlyList<KeyValuePair<string, string>> headers = body is null
             ? Array.Empty<KeyValuePair<string, string>>()
@@ -894,7 +997,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         using var startTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         Assert.True(
             host.TryStartApiRequest(
-                BridgeInstanceId,
+                bridgeId,
                 validated!,
                 startTimeout.Token,
                 out var stream,

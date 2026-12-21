@@ -118,6 +118,7 @@ export function ChatPageContent({
   onEmbeddedMessageUnavailable,
   embeddedBackLabel = 'К задаче',
   onEmbeddedBack,
+  onOpenDesktopHistory,
 } = {}) {
   const pageState = useChatPageInitialState({
     conversationIdOverride: embedded ? embeddedConversationId : '',
@@ -2064,6 +2065,15 @@ export function ChatPageContent({
         <ChatPageDialogsLayer
           open={shouldRenderChatDialogs}
           {...chatPageDialogsLayerProps}
+          onOpenDesktopHistory={embedded && embeddedAssistant && activeConversationId
+            && activeConversationId === embeddedConversationId && activeAiBot?.slug === 'corp-assistant'
+            && !composer.preparingFiles && !composer.sendingFiles && !composer.selectedFiles.length
+            && !editingMessage && onOpenDesktopHistory
+            ? () => onOpenDesktopHistory((file) => {
+              if (activeConversationIdRef.current === embeddedConversationId) return composer.queueSelectedFiles([file]);
+              return false;
+            })
+            : undefined}
           searchOpen={searchOpen && !showSidebarSearch}
           onCreateMessageTask={canCreateMessageTask ? (message) => setTaskSource({
             conversationId: String(activeConversationId),

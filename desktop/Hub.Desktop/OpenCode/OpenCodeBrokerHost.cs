@@ -91,6 +91,7 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
     public string? WorkingDirectory { get; private set; }
     internal string SessionErrorOutputForDiagnostics => (_session as OpenCodeBrokerSession)?.ErrorOutputForDiagnostics ?? string.Empty;
     internal string SessionRuntimeDiagnosticsForTests => (_session as OpenCodeBrokerSession)?.RuntimeDiagnosticsForTests ?? string.Empty;
+    internal bool HasRunningSession => _session?.State == OpenCodeBrokerSessionState.Running;
     internal OpenCodeAgentDownload? AgentPackage => (_artifactProvider as OpenCodeRuntimeArtifactProvider)?.AgentPackage;
     internal OpenCodeAgentDownload? OcrPackage => (_artifactProvider as OpenCodeRuntimeArtifactProvider)?.OcrPackage;
 

@@ -723,7 +723,8 @@ public sealed class OpenCodeInstanceCoordinatorTests
 
         public void Complete(byte[] data)
         {
-            _responseStart.SetResult(new(200, "OK", []));
+            // Mirrors the real runtime/broker JSON API answers, including the local save receipt.
+            _responseStart.SetResult(new(200, "OK", [new KeyValuePair<string, string>("content-type", "application/json; charset=utf-8")]));
             Assert.True(_body.Writer.TryWrite(data));
             _body.Writer.Complete();
             _completion.SetResult();

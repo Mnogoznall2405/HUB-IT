@@ -1,4 +1,4 @@
-/* global crypto, window, File */
+/* global crypto, window, File, btoa */
 /**
  * Verified upload of an OpenCode-saved document copy into «Мои файлы».
  *
@@ -85,6 +85,24 @@ const throwIfAbortedBeforeSend = (signal) => {
   throw transferError(ERR_UPLOAD_ABORTED_BEFORE_SEND, 'Загрузка отменена до отправки.');
 };
 
+/**
+ * Input guards shared by every consumer of a local-history document candidate: the
+ * archived ids, name, size and digest must satisfy the exact native receipt envelope
+ * before anything is asked of the host. `.eml` artifacts are excluded because the
+ * archive flow never produces mail.
+ */
+export const isLocalHistoryDocument = (document) => {
+  const {
+    sessionId, messageId, toolId, fileName, size, sha256,
+  } = document ?? {};
+  return typeof sessionId === 'string' && RECEIPT_SESSION_ID.test(sessionId)
+    && typeof messageId === 'string' && RECEIPT_MESSAGE_ID.test(messageId)
+    && typeof toolId === 'string' && RECEIPT_TOOL_ID.test(toolId)
+    && typeof fileName === 'string' && RECEIPT_FILE_NAME.test(fileName) && !fileName.endsWith('.eml')
+    && Number.isInteger(size) && size >= 1 && size <= MAX_DOCUMENT_BYTES
+    && typeof sha256 === 'string' && RECEIPT_SHA256.test(sha256);
+};
+
 export const sha256Hex = async (bytes) => toHex(await crypto.subtle.digest('SHA-256', bytes));
 
 const toHex = (buffer) => [...new Uint8Array(buffer)]
@@ -137,6 +155,132 @@ function readSavedCopy({ receiptId, instanceId, size }, signal) {
       fail();
     }
   });
+}
+
+/**
+ * Verified pending-attachment preparation for a document the local assistant already
+ * generated: ask the native relay to save a copy (`action: 'save'`), accept only the
+ * authoritative native receipt, read the exact bytes back through the bounded shared
+ * buffer and digest them before handing an inert File to the caller. Nothing is
+ * uploaded anywhere here — the chat send confirmation remains the only way bytes
+ * leave the machine, and «Мои файлы» is never involved.
+ *
+ * The local path is never inspected, cached or exposed: the receipt carries metadata
+ * only, and the read is keyed by the native receipt id, never by a model-supplied name.
+ */
+export async function prepareLocalHistoryFile({
+  document, instanceId, accountSession, userId, signal,
+}) {
+  assertAccountCurrent(accountSession, userId);
+  throwIfAbortedBeforeSend(signal);
+  const {
+    sessionId, messageId, toolId, fileName, size, sha256,
+  } = document ?? {};
+  if (!isLocalHistoryDocument(document)
+    || typeof instanceId !== 'string' || !/^[0-9a-f]{32}$/.test(instanceId)) {
+    throw transferError(ERR_RECEIPT_INVALID, 'Недействительный документ.');
+  }
+
+  const host = window.chrome?.webview;
+  const unavailable = () => transferError(ERR_COPY_UNAVAILABLE,
+    'Не удалось сохранить копию на компьютере. Повторите попытку.');
+  if (!host?.postMessage || !host?.addEventListener) throw unavailable();
+
+  const requestId = `save_${crypto.randomUUID()}`;
+  const receipt = await new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      host.removeEventListener('message', listen);
+      signal?.removeEventListener('abort', abort);
+    };
+    const finish = (value, error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(value);
+    };
+    // The saved file name may gain a native dedup ' (n)' suffix: same stem, same extension.
+    const nameMatches = (candidate) => {
+      if (candidate === fileName) return true;
+      const stem = fileName.slice(0, fileName.lastIndexOf('.'));
+      const ext = fileName.slice(fileName.lastIndexOf('.'));
+      return candidate.startsWith(`${stem} (`) && candidate.endsWith(`)${ext}`);
+    };
+    // Mirrors DesktopBridgeProtocol: the cancel is its own correlated message carrying
+    // the target request id, never the target's id as its own.
+    const cancelSave = () => {
+      try {
+        host.postMessage({
+          type: 'opencode.cancel', version: 1, instanceId, requestId: `cancel_${requestId}`, targetRequestId: requestId,
+        });
+      } catch {
+        // Best effort: settling above is already terminal for this preparation.
+      }
+    };
+    const abort = () => {
+      finish(null, transferError(ERR_UPLOAD_ABORTED_BEFORE_SEND, 'Операция отменена.'));
+      cancelSave();
+    };
+    const listen = (event) => {
+      const data = event?.data;
+      if (!data || data.version !== 1) return;
+      // Response envelopes correlate by the unguessable request id alone: the native
+      // contract never adds the instance id to them. Only documentSaved carries it.
+      if (data.type === 'opencode.error' && data.requestId === requestId) {
+        finish(null, unavailable());
+        return;
+      }
+      if (data.type === 'opencode.responseStart' && data.requestId === requestId && data.status !== 200) {
+        finish(null, unavailable());
+        return;
+      }
+      if (data.type === 'opencode.documentSaved') {
+        if (data.instanceId !== instanceId) return;
+        const parsed = validateSavedDocumentReceipt(data, instanceId);
+        if (!parsed?.receiptId) return;
+        if (parsed.sessionId !== sessionId || parsed.messageId !== messageId || parsed.toolId !== toolId
+          || parsed.size !== size || parsed.sha256 !== sha256.toLowerCase() || !nameMatches(parsed.fileName)) return;
+        finish(parsed);
+        return;
+      }
+      // A completed save request without the authoritative receipt proves nothing was saved.
+      if (data.type === 'opencode.responseEnd' && data.requestId === requestId) {
+        finish(null, unavailable());
+      }
+    };
+    const timer = window.setTimeout(() => {
+      // Settle first so the listener is gone before the best-effort cancel is posted.
+      finish(null, unavailable());
+      cancelSave();
+    }, 20000);
+    try {
+      signal?.addEventListener('abort', abort, { once: true });
+      // Register the listener before posting so no native answer can be missed.
+      host.addEventListener('message', listen);
+      host.postMessage({
+        type: 'opencode.apiRequest',
+        version: 1,
+        instanceId,
+        requestId,
+        method: 'POST',
+        path: `/api/session/${sessionId}/hub-document`,
+        headers: { 'content-type': 'application/json' },
+        bodyBase64: btoa(JSON.stringify({ messageId, toolId, action: 'save' })),
+      });
+    } catch {
+      finish(null, unavailable());
+    }
+  });
+
+  const bytes = await readSavedCopy(receipt, signal);
+  if (bytes.byteLength !== size || await sha256Hex(bytes) !== sha256.toLowerCase()) {
+    throw transferError(ERR_DOCUMENT_MISMATCH, 'Документ изменился.');
+  }
+  assertAccountCurrent(accountSession, userId);
+  throwIfAbortedBeforeSend(signal);
+  return new File([bytes], fileName, { type: RECEIPT_MIME_TYPES[fileName.split('.').pop()] });
 }
 
 /**

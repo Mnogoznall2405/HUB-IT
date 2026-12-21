@@ -4,6 +4,17 @@ const formats = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
+// Archive-migration staging only: the trusted local-history file the employee already
+// inspected in the portal. The catalog template flow never accepts these types.
+const stagedFormats = {
+  ...formats,
+  md: 'text/markdown',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  pdf: 'application/pdf',
+};
+const stagedExtension = /\.(docx|xlsx|pptx|md|txt|csv|tsv|pdf)$/i;
 const command = /^(?:пожалуйста,?[ \t]+)?(?:заполни(?:те)?|прошу заполнить)(?:,?[ \t]+пожалуйста,?)?[ \t]+/iu;
 const formName = /^(?:корпоративн(?:ый|ую)[ \t]+)?(?:бланк|шаблон|форму|заявление|служебную записку|авансовый отч[её]т)(?=$|[\s:«"])/iu;
 const quotedName = /^(?:«([^»\n]+)»|"([^"\n]+)")(?=[ \t]*(?:$|[:\n]))/u;
@@ -45,6 +56,7 @@ const encode = (bytes) => {
 // catalog id, local path, upload acknowledgement, or permission to attach.
 export function createTemplatePrompt({
   instanceId, notify, ready, randomId, accept, sendHost, cancelHost, forward, reject, now,
+  onStagedForwarded,
 }) {
   let pending = null;
   let chunk = null;
@@ -69,9 +81,12 @@ export function createTemplatePrompt({
     reject(requestId, reason);
   };
 
-  const offer = (input, message) => {
+  const offer = (input, message, staged = null) => {
     if (!notify || !input) return false;
-    const query = templateQuery(input.text);
+    // A staged archive file needs no command phrasing: the trusted portal confirmation
+    // shows the actual prompt and the file name, so every plain composer submission
+    // becomes an explicit decision instead of a silent fileless send.
+    const query = staged ? '' : templateQuery(input.text);
     if (query === null) return false;
     const key = `${input.sessionId}:${input.inputId}`;
     if (pending || seen.has(key) || seen.size >= 4096) {
@@ -79,10 +94,13 @@ export function createTemplatePrompt({
       return true;
     }
     seen.add(key);
-    const info = Object.freeze({ instanceId, requestId: message.requestId, sessionId: input.sessionId, text: input.text, query });
+    const info = Object.freeze({
+      instanceId, requestId: message.requestId, sessionId: input.sessionId, text: input.text, query,
+      ...(staged ? { staged } : {}),
+    });
     // Settle before the stock frame's 60 s response-header timeout.
     const timer = setTimeout(() => cancel('Время выбора бланка истекло. Повторите поручение.'), 50_000);
-    pending = { info, timer, input, message, deadline: now() + 50_000 };
+    pending = { info, timer, input, message, deadline: now() + 50_000, ...(staged ? { staged } : {}) };
     notify(info);
     return true;
   };
@@ -121,13 +139,14 @@ export function createTemplatePrompt({
       return true;
     }
     if (pending.bytes) return false;
-    const ext = /\.(docx|xlsx|pptx)$/i.exec(file.name)?.[1]?.toLowerCase();
-    if (!ext || !(file.bytes instanceof Uint8Array) || !file.bytes.length || file.bytes.length > MAX_BYTES
+    const table = pending.staged ? stagedFormats : formats;
+    const ext = (pending.staged ? stagedExtension : /\.(docx|xlsx|pptx)$/i).exec(file.name)?.[1]?.toLowerCase();
+    if (!ext || !table[ext] || !(file.bytes instanceof Uint8Array) || !file.bytes.length || file.bytes.length > MAX_BYTES
         || !current() || !ready() || now() >= pending.deadline) return false;
     const id = randomId();
     const path = `input/${id}.${ext}`;
     const { body, text } = pending.input;
-    const metadata = { ...body.metadata, displayText: text, attachments: [{ name: file.name, mime: formats[ext], path }] };
+    const metadata = { ...body.metadata, displayText: text, attachments: [{ name: file.name, mime: table[ext], path }] };
     const payload = new TextEncoder().encode(JSON.stringify({
       ...body, text: `${text}\nAttached file: \`${path}\``, metadata,
     }));
@@ -169,8 +188,15 @@ export function createTemplatePrompt({
         if (path !== pending.path) cancel(failure);
         else {
           const prompt = { ...pending.message, bodyBase64: pending.bodyBase64 };
+          // The staged archive file stays in the portal until the exact prompt carrying
+          // it has actually been handed to the host; capture it before clear() drops
+          // the pending state and report success by file identity only.
+          const stagedFile = pending.info.staged ?? null;
           clear();
-          forward(prompt);
+          const posted = forward(prompt);
+          if (posted !== false && stagedFile) {
+            try { onStagedForwarded?.(stagedFile); } catch { /* presentation is best-effort */ }
+          }
         }
       }
     } else cancel(failure);

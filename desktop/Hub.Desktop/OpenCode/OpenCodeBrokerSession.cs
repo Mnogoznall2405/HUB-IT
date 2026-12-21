@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net.Http;
 using System.Text;
+using System.Threading.Channels;
 using Hub.AgentIsolation;
 using Hub.Desktop.Diagnostics;
 
@@ -29,6 +30,11 @@ public sealed record OpenCodeBrokerRuntimeOptions
     /// open/reveal/save actions must remain available as the manual-download-only path.
     /// </summary>
     internal Func<long, bool>? AllowDocumentExport { get; init; }
+    /// <summary>
+    /// Headless server helper opt-out: no document export object is constructed at all,
+    /// so no shell/file open, reveal or save path can exist for a server-side runtime.
+    /// </summary>
+    internal bool SharedServerMode { get; init; }
     internal Func<long, bool>? AllowAutomaticDocumentExport { get; init; }
     internal Func<string> ResolveDocuments { get; init; } = OpenCodeExportDirectory.ResolveDocuments;
     internal Func<Hub.Desktop.Downloads.DesktopFileLauncher> CreateDocumentLauncher { get; init; } = static () => new();
@@ -94,6 +100,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
     private readonly CancellationTokenSource? _exportLifetime;
     private Task? _exportWorker;
     private int _disposeStarted;
+    private int _sharedExportBusy;
 
     private OpenCodeBrokerSession(
         OpenCodeBrokerRuntimeOptions options,
@@ -120,7 +127,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         _handler = handler;
         _runtimeLock = runtimeLock;
         _documentExport = documentExport;
-        _exportLifetime = documentExport is null ? null : new();
+        _exportLifetime = documentExport is not null || options.SharedServerMode ? new() : null;
         WorkingDirectory = workingDirectory;
         State = OpenCodeBrokerSessionState.Created;
     }
@@ -317,7 +324,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             // The export object must exist even when the managed owner policy denies unattended
             // automatic export: explicit open/reveal/save actions are manual-download-only
             // operations and are authorized again by session-family ownership inside the action path.
-            var export = persistentUserRoot is not null && effectiveOptions.AssistantRuntime is not null
+            var export = !effectiveOptions.SharedServerMode && persistentUserRoot is not null && effectiveOptions.AssistantRuntime is not null
                 ? new OpenCodeDocumentExport(binding.HubUserId, effectiveOptions.DocumentReceiptRoot,
                     effectiveOptions.ResolveDocuments, () => allowExport?.Invoke(binding.HubUserId) == true,
                     () => allowAutomaticExport?.Invoke(binding.HubUserId) != false,
@@ -423,6 +430,25 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             throw new InvalidOperationException("The OpenCode broker session is not ready.");
         }
 
+        // Headless shared server only: a hub-export request rewritten by the trusted server host
+        // is the one verified document retrieval path. No shell open/reveal, no disk file, exactly
+        // one in-flight export per broker; every failure is an empty 409 without a single byte.
+        if (_options.SharedServerMode && request.Path.EndsWith("/hub-document", StringComparison.Ordinal))
+        {
+            if (!OpenCodeApiPolicy.TryValidate(request.Method, request.Path, request.Headers, request.Body,
+                    WorkingDirectory, new(), out var checkedRequest, out _)
+                || checkedRequest!.SessionId is not { } sharedSessionId
+                || !_broker.IsFamilySession(sharedSessionId)
+                || !OpenCodeDocumentAction.TryParse(request.Body, out var exportAction)
+                || exportAction.Action != "save"
+                || Interlocked.Exchange(ref _sharedExportBusy, 1) != 0)
+            {
+                return ValueTask.FromResult(OpenCodePipeBroker.CreateDocumentActionResponse(Task.FromResult(409), static () => { }));
+            }
+
+            return ValueTask.FromResult(StartVerifiedExport(sharedSessionId, exportAction, cancellationToken));
+        }
+
         if (_documentExport is not null && request.Path.EndsWith("/hub-document", StringComparison.Ordinal)
             && OpenCodeApiPolicy.TryValidate(request.Method, request.Path, request.Headers, request.Body,
                 WorkingDirectory, new(), out var validated, out _)
@@ -442,6 +468,68 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         }
 
         return _broker.StartApiRequestAsync(request, cancellationToken);
+    }
+
+    /// <summary>
+    /// The one verified retrieval path of the headless shared server: re-read the completed tool
+    /// result through the broker, revalidate size/SHA-256/passive content of the exact downloaded
+    /// bytes entirely in memory, and only then release a single payload chunk to the caller. No
+    /// disk file, shell open or reveal can exist here; any failure yields an empty 409.
+    /// </summary>
+    private OpenCodeApiStream StartVerifiedExport(string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
+    {
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _exportLifetime?.Token ?? CancellationToken.None);
+        cancellation.CancelAfter(TimeSpan.FromSeconds(30));
+        var token = cancellation.Token;
+        var channel = Channel.CreateBounded<byte[]>(1);
+        var response = new TaskCompletionSource<OpenCodeApiResponseMetadata>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var outcome = Task.Run(async () =>
+        {
+            try
+            {
+                byte[]? payload = null;
+                var result = await OpenCodeDocumentResults.ReadSuccessfulResultAsync(
+                    _broker, sessionId, action.MessageId, action.ToolId, token).ConfigureAwait(false);
+                if (result is { } document
+                    && !document.Name.EndsWith(".eml", StringComparison.OrdinalIgnoreCase)
+                    && _broker.IsFamilySession(sessionId))
+                {
+                    await using var source = await _broker.StartDocumentDownloadAsync(document.Name, token).ConfigureAwait(false);
+                    using var bytes = new MemoryStream((int)document.Size);
+                    if (await OpenCodeDocumentExport.CopyVerifiedAsync(source, document, bytes, token).ConfigureAwait(false)
+                        && _broker.IsFamilySession(sessionId))
+                    {
+                        payload = bytes.ToArray();
+                    }
+                }
+
+                token.ThrowIfCancellationRequested();
+                if (payload is not null)
+                {
+                    response.TrySetResult(new OpenCodeApiResponseMetadata(200, "",
+                        [new KeyValuePair<string, string>("content-type", "application/octet-stream")]));
+                    channel.Writer.TryWrite(payload);
+                }
+                else
+                {
+                    response.TrySetResult(new OpenCodeApiResponseMetadata(409, "", []));
+                }
+            }
+            catch (Exception)
+            {
+                response.TrySetResult(new OpenCodeApiResponseMetadata(409, "", []));
+            }
+            finally
+            {
+                channel.Writer.TryComplete();
+                cancellation.Dispose();
+                Interlocked.Exchange(ref _sharedExportBusy, 0);
+            }
+        });
+        return new OpenCodeApiStream(0, response.Task, channel.Reader, outcome, () =>
+        {
+            try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
+        });
     }
 
     public async ValueTask DisposeAsync()
