@@ -5,6 +5,7 @@ import { createTheme, ThemeProvider } from '@mui/material/styles';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AiAgent from './AiAgent';
 import { readAssistantStartupDraft, resetAssistantStartupDraft } from '../lib/assistantStartupDraft';
+import { initializeDesktopBridge } from '../lib/desktopBridge';
 
 const authState = vi.hoisted(() => ({
   user: { id: 7, username: 'admin' },
@@ -1339,6 +1340,44 @@ describe('HUB Assistant host', () => {
       await renderSettledPage();
       expect(screen.getByLabelText('Сообщение для HUB Assistant')).toHaveValue('');
     });
+  });
+
+  it('secondary workspace window never opens local tools and falls back to the shared chat only', async () => {
+    const host = installWebViewHost();
+    const emit = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
+    try {
+      const init = initializeDesktopBridge();
+      emit({ type: 'desktop.hostReady', version: 1, capabilities: { notifications: false } });
+      await init;
+      const capabilities = (items) => emit({ type: 'desktop.capabilities', version: 1, capabilities: items });
+      capabilities(['workspace-window', 'workspace-chrome', 'workspace-chrome-status']);
+      localStorage.setItem('user', JSON.stringify(authState.user));
+      assistantApi.listAiBots.mockResolvedValue({ items: [{ id: 'one', slug: 'corp-assistant' }] });
+      assistantApi.openAiBotConversation.mockResolvedValue({ kind: 'ai', id: 'same-thread' });
+
+      const view = await renderSettledPage('/ai-agent?mode=local');
+      expect(screen.getByRole('heading', { name: /доступны в главном окне/ })).toBeVisible();
+      expect(assistantApi.listAiBots).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Открыть общий чат' }));
+      expect(await screen.findByRole('log')).toHaveTextContent('same-thread');
+      expect(screen.queryByRole('button', { name: 'Локальные инструменты' })).toBeNull();
+      expect(assistantApi.get).not.toHaveBeenCalled();
+      expect(assistantApi.post).not.toHaveBeenCalled();
+      view.unmount();
+
+      assistantApi.hasPermission.mockImplementation((id) => id === 'chat.ai.sandbox');
+      const restricted = await renderSettledPage('/ai-agent');
+      expect(screen.getByRole('heading', { name: /доступны в главном окне/ })).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Открыть общий чат' })).toBeNull();
+      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+      expect(assistantApi.post).not.toHaveBeenCalled();
+      restricted.unmount();
+    } finally {
+      act(() => host.listeners.forEach((handler) => handler({
+        data: { type: 'desktop.capabilities', version: 1, capabilities: [] },
+      })));
+      localStorage.removeItem('user');
+    }
   });
 });
 

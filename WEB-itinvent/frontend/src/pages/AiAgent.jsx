@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Box, LinearProgress, Stack, Typography } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
@@ -25,6 +25,7 @@ import { captureBrowserAccountSession } from '../lib/browserAccountSession';
 import { invalidateSWRCacheByPrefix, setSWRCache } from '../lib/swrCache';
 import { buildChatAiBotsCacheKeyParts } from './chat/chatCacheKeys';
 import { canUseWebAssistant } from '../lib/assistantAccess';
+import { DESKTOP_CAPABILITIES_CHANGED_EVENT, DESKTOP_WORKSPACE_CHROME_CAPABILITY, isDesktopCapabilityAvailable } from '../lib/desktopBridge';
 
 const OPENCODE_GUI_CANONICAL_URL = 'https://hub-opencode.local/opencode-gui/';
 const DesktopActions = lazy(() => import('../components/aiAgent/DesktopActions'));
@@ -230,7 +231,7 @@ function AiAgentMessage({ presentation, title, detail }) {
 const BRIDGE_FAILURE_DESCRIPTIONS = {
   'agent-package-failed': 'Не удалось загрузить или установить ассистента и модуль распознавания текста (OCR). Проверьте подключение к сети и свободное место на диске, затем повторите попытку.',
   'artifact-kit-mismatch': 'Комплект агента несовместим с этой сборкой HUB Desktop. Обновите установку целиком — частичное обновление не поддерживается.',
-  'relay-unavailable': 'Встроенный runtime агента отсутствует или повреждён. Переустановите HUB Desktop или обратитесь к администратору.',
+  'relay-unavailable': 'Локальные инструменты недоступны в этом окне. Попробуйте открыть их в главном окне HUB Desktop. Если ошибка повторится, обратитесь к администратору.',
   'relay-start-failed': 'Не удалось запустить встроенный runtime агента. Перезапустите HUB Desktop или обратитесь к администратору.',
   'handshake-timeout': 'Runtime агента не ответил вовремя. Повторите подключение.',
   'assistant-grant-failed': 'Не удалось получить грант доступа ассистента. Обновите страницу или войдите заново.',
@@ -1203,6 +1204,14 @@ function WebAssistant({ userId, allowed }) {
   );
 }
 
+// In Desktop 0.1.59 only the secondary workspace window advertises native editor chrome.
+// That window has a WebView bridge, but no OpenCode host or local GUI mapping.
+const isWorkspaceWindow = () => isDesktopCapabilityAvailable(DESKTOP_WORKSPACE_CHROME_CAPABILITY);
+const subscribeToCapabilities = (notify) => {
+  window.addEventListener(DESKTOP_CAPABILITIES_CHANGED_EVENT, notify);
+  return () => window.removeEventListener(DESKTOP_CAPABILITIES_CHANGED_EVENT, notify);
+};
+
 export default function AiAgent() {
   const { user, loading, hasPermission } = useAuth();
   const { search } = useLocation();
@@ -1220,10 +1229,13 @@ export default function AiAgent() {
     if (!loading && !userKey) resetAssistantStartupDraft();
   }, [loading, userKey]);
 
+  const workspaceWindow = useSyncExternalStore(subscribeToCapabilities, isWorkspaceWindow);
+
   // The shared route must not advertise the OpenCode startup surface before the
-  // employee explicitly chose local mode.
+  // employee explicitly chose local mode. A known workspace window never carries
+  // the local surface at all, so it waits on the shared progress indicator too.
   if (loading) {
-    return new URLSearchParams(search).get('mode') === 'local'
+    return new URLSearchParams(search).get('mode') === 'local' && !workspaceWindow
       ? <AiAgentCheckingSession />
       : <LinearProgress aria-label="Проверяем сессию" />;
   }
@@ -1257,11 +1269,20 @@ export default function AiAgent() {
   const allowed = canUseWebAssistant(hasPermission);
   const desktop = isWebView2OpenCodeHostAvailable() && hasPermission('chat.ai.sandbox');
   const params = new URLSearchParams(search);
-  const local = desktop && (!allowed || (params.get('mode') === 'local' && !params.has('replyConversation') && !params.has('replyMessage')));
+  const wantsLocal = !allowed || (params.get('mode') === 'local' && !params.has('replyConversation') && !params.has('replyMessage'));
+  if (desktop && workspaceWindow && wantsLocal) {
+    return (
+      <Stack component="main" alignItems="center" justifyContent="center" spacing={1.5} sx={{ flex: 1, p: 3, textAlign: 'center' }}>
+        <Typography variant="h6" component="h1">Локальные инструменты доступны в главном окне HUB Desktop</Typography>
+        {allowed && <Button onClick={() => navigate('/ai-agent', { replace: true })}>Открыть общий чат</Button>}
+      </Stack>
+    );
+  }
+  const local = desktop && wantsLocal;
   const surface = local
     ? <AiAgentBoundSession key={`${userId}:${authEpoch}`} userId={userId} onBindingInvalidated={invalidateBinding} />
     : <WebAssistant key={`${userId}:${authEpoch}:${allowed}`} userId={userId} allowed={allowed} />;
-  if (!desktop || !allowed) return surface;
+  if (!desktop || !allowed || workspaceWindow) return surface;
   return (
     <Stack sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
       <Stack

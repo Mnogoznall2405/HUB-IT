@@ -1,4 +1,4 @@
-/* global Buffer, process, URL, URLSearchParams, window, document, innerWidth, btoa, setTimeout, Event, EventTarget, MessageEvent, CustomEvent */
+/* global Buffer, process, URL, URLSearchParams, window, document, innerWidth, btoa, setTimeout, Event, EventTarget, MessageEvent, CustomEvent, MouseEvent */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -513,6 +513,53 @@ async function openDesktopCard(page, conversationId, shared = false) {
   await page.goto(shared ? '/ai-agent' : '/ai-agent?mode=local');
   return page.getByRole('region', { name: 'Действия в чате' });
 }
+
+test('secondary Desktop window uses shared history while primary stays local', async ({ page }) => {
+  test.skip(process.env.E2E_AI_HISTORY !== '1' || process.env.E2E_FILES_WORKER !== '1', 'requires the shared-history fixture and the local My Files worker');
+  await openDesktopCard(page);
+  const frame = page.locator('iframe[title="HUB Assistant"]:not([inert])');
+  await expect(frame).toBeVisible({ timeout: 45000 });
+  const src = await frame.getAttribute('src');
+  const second = await page.context().newPage();
+  const grants = [];
+  second.on('request', (req) => { if (new URL(req.url()).pathname.includes('/assistant/grant')) grants.push('grant'); });
+  await second.addInitScript(() => {
+    if (window !== window.top) return;
+    const events = new EventTarget();
+    window.localOpens = 0;
+    Object.defineProperty(window.chrome, 'webview', { value: {
+      addEventListener: (...args) => events.addEventListener(...args),
+      removeEventListener: (...args) => events.removeEventListener(...args),
+      postMessage({ type, requestId }) {
+        const emit = (kind, fields) => events.dispatchEvent(new MessageEvent('message', { data: { type: kind, version: 1, ...fields } }));
+        if (type === 'desktop.ready') {
+          setTimeout(() => {
+            emit('desktop.hostReady', { capabilities: { notifications: false } });
+            setTimeout(() => emit('desktop.capabilities', { capabilities: ['workspace-window', 'workspace-chrome', 'workspace-chrome-status'] }), 0);
+          }, 0);
+        }
+        if (type === 'opencode.open') {
+          window.localOpens += 1;
+          setTimeout(() => emit('opencode.error', { requestId, code: 'relay-unavailable', message: 'The OpenCode relay is not configured on this host.' }), 0);
+        }
+      },
+    } });
+  });
+  // Desktop shell asks once whether to enable mail in this window; the modal
+  // hides the page from role queries until it is answered.
+  await second.addLocatorHandler(second.getByRole('button', { name: 'Не включать', exact: true }), async (button) => button.click());
+  await second.goto('/ai-agent?mode=local');
+  await expect(second.getByRole('button', { name: 'Открыть общий чат' })).toBeVisible();
+  await second.getByRole('button', { name: 'Открыть общий чат' }).click();
+  await expect(second.getByTestId('chat-composer-textarea')).toBeVisible();
+  await expect(second.getByTestId('chat-ai-action-card').filter({ hasText: 'HUB-HISTORY' })).toBeVisible();
+  await expect(second.locator('iframe[title="HUB Assistant"]')).toHaveCount(0);
+  expect(await second.evaluate(() => window.localOpens)).toBe(0);
+  expect(grants).toEqual([]);
+  await second.close();
+  await expect(frame).toBeVisible();
+  expect(await frame.getAttribute('src')).toBe(src);
+});
 
 test('Desktop template: keyboard selection transfers only the approved KB revision', async ({ page }, testInfo) => {
   const source = await readFile(join(state, 'template-catalog/leave/source.docx'));
