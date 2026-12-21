@@ -104,8 +104,8 @@ def test_backfill_does_not_rewrite_preview_already_queued_by_another_worker(tmp_
         text = statement.lstrip().upper()
         if text.startswith('UPDATE') and 'MY_FILE_PREVIEWS' in text:
             updates.append(statement)
-        if text.startswith('SELECT') and 'MY_FILE_PREVIEWS' in text and tuple(params) == ('queued',):
-            params = tuple('not-queued' if p == 'queued' else p for p in params)
+        if text.startswith('SELECT') and 'MY_FILE_PREVIEWS' in text and params and params[0] == 'queued':
+            params = ('not-queued',) + tuple(params[1:])
         return statement, params
 
     event.listen(engine, 'before_cursor_execute', hide_queued_from_claim, retval=True)

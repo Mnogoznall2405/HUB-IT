@@ -111,6 +111,8 @@ PREVIEW_STATUS_PROCESSING = "processing"
 PREVIEW_STATUS_READY = "ready"
 PREVIEW_STATUS_ERROR = "error"
 
+WORKBOOK_PREVIEW_QUIET_PERIOD = timedelta(minutes=2)
+
 EXPIRY_NOTICE_PENDING = "pending"
 EXPIRY_NOTICE_SENT = "sent"
 EXPIRY_NOTICE_SUPERSEDED = "superseded"
@@ -5075,10 +5077,33 @@ class MyFilesService:
         now = _utc_now()
         blob_id = ""
         with app_session(database_url) as session:
+            eligible_workbooks = (
+                select(AppMyFilePreview.blob_id)
+                .join(AppMyFile, AppMyFile.blob_id == AppMyFilePreview.blob_id)
+                .where(
+                    AppMyFilePreview.status == PREVIEW_STATUS_QUEUED,
+                    AppMyFile.status == STATUS_READY,
+                    AppMyFile.deleted_at.is_(None),
+                    AppMyFile.expires_at > now,
+                    or_(
+                        AppMyFile.office_session_key == "",
+                        AppMyFilePreview.updated_at <= now - WORKBOOK_PREVIEW_QUIET_PERIOD,
+                    ),
+                )
+                .correlate(None)
+            )
             preview = session.scalars(
                 select(AppMyFilePreview)
-                .where(AppMyFilePreview.status == PREVIEW_STATUS_QUEUED)
+                .where(
+                    AppMyFilePreview.status == PREVIEW_STATUS_QUEUED,
+                    or_(
+                        AppMyFilePreview.preview_kind != "office_pdf",
+                        ~func.lower(AppMyFilePreview.source_filename).endswith(".xlsx"),
+                        AppMyFilePreview.blob_id.in_(eligible_workbooks),
+                    ),
+                )
                 .order_by(AppMyFilePreview.updated_at.asc())
+                .limit(1)
                 .with_for_update(skip_locked=True)
             ).first()
             if preview is None:
