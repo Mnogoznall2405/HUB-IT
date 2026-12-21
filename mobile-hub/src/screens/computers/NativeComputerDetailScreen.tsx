@@ -13,6 +13,7 @@ import {
   formatComputerBytes,
   formatComputerTimestamp,
   formatComputerUptime,
+  isComputerAccessDenied,
 } from '../../computers/nativeComputersModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useFluentTokens } from '../../theme/fluentTokens';
@@ -75,6 +76,7 @@ function ComputerDetailContent({ effectiveScope }: { effectiveScope: ComputerSco
       setComputer(result);
     } catch (cause) {
       if (requestId === requestRef.current && !controller.signal.aborted && mountedRef.current) {
+        if (isComputerAccessDenied(cause)) setComputer(null);
         setError(formatApiError(cause, 'Не удалось загрузить карточку компьютера.'));
       }
     } finally {

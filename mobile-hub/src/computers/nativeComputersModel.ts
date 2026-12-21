@@ -1,6 +1,11 @@
 import { russianDateFormat } from '../utils/formatTime';
 import type { ComputerRecord, ComputerStatus } from '../api/computersApi';
 
+export function isComputerAccessDenied(cause: unknown): boolean {
+  const status = Number((cause as { response?: { status?: unknown } } | null)?.response?.status);
+  return status === 401 || status === 403;
+}
+
 export const COMPUTER_STATUS_OPTIONS: Array<{ id: '' | ComputerStatus; label: string }> = [
   { id: '', label: 'Все' },
   { id: 'online', label: 'В сети' },

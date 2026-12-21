@@ -25,6 +25,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { NativeComputerCard } from '../../components/computers/NativeComputerCard';
 import {
   COMPUTER_STATUS_OPTIONS,
+  isComputerAccessDenied,
   mergeComputerPage,
 } from '../../computers/nativeComputersModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
@@ -91,13 +92,26 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
   const itemCountRef = useRef(0);
   itemCountRef.current = items.length;
 
+  const clearResults = useCallback(() => {
+    setItems([]);
+    setTotal(0);
+    setHasMore(false);
+    setSummary(null);
+    setSummaryError('');
+    loadedFilters.current = null;
+  }, []);
+
+  const finishLoading = useCallback(() => {
+    busyRef.current = false;
+    setLoading(false);
+    setRefreshing(false);
+    setLoadingMore(false);
+  }, []);
+
   const load = useCallback(async ({ reset = true, refresh = false, silent = false } = {}) => {
     if (!canRead || offlineMode) {
       abortRef.current?.abort();
-      busyRef.current = false;
-      setLoading(false);
-      setRefreshing(false);
-      setLoadingMore(false);
+      finishLoading();
       return;
     }
     if (busyRef.current && !reset) return;
@@ -107,16 +121,17 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
     if (reset) {
       abortRef.current?.abort();
       abortRef.current = new AbortController();
-      if (!sameFilters) {
-        setItems([]);
-        setTotal(0);
-        setHasMore(false);
-        setSummary(null);
-        loadedFilters.current = null;
-      }
+      if (!sameFilters) clearResults();
     }
     const signal = abortRef.current?.signal;
     if (!signal || signal.aborted || (!reset && !sameFilters)) return;
+    const denyAccess = () => {
+      // Invalidate both requests before a late response can repopulate the screen.
+      abortRef.current?.abort();
+      clearResults();
+      finishLoading();
+      setError('Нет доступа к компьютерам выбранной базы.');
+    };
     busyRef.current = true;
     const offset = reset ? 0 : itemCountRef.current;
     if (refresh) setRefreshing(true);
@@ -129,6 +144,7 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
         if (!signal.aborted) setSummary(result);
       }, (cause) => {
         if (signal.aborted) return;
+        if (isComputerAccessDenied(cause)) return denyAccess();
         setSummary(null);
         setSummaryError(formatApiError(cause, 'Сводка компьютеров недоступна.'));
       });
@@ -149,16 +165,13 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
       setHasMore(page.has_more && page.items.length > 0);
       setError('');
     } catch (cause) {
-      if (!signal.aborted) setError(formatApiError(cause, 'Не удалось загрузить список компьютеров.'));
+      if (signal.aborted) return;
+      if (isComputerAccessDenied(cause)) return denyAccess();
+      setError(formatApiError(cause, 'Не удалось загрузить список компьютеров.'));
     } finally {
-      if (!signal.aborted) {
-        setLoading(false);
-        setRefreshing(false);
-        setLoadingMore(false);
-        busyRef.current = false;
-      }
+      if (!signal.aborted) finishLoading();
     }
-  }, [canRead, filters, offlineMode]);
+  }, [canRead, clearResults, filters, finishLoading, offlineMode]);
 
   useEffect(() => {
     return () => {

@@ -129,6 +129,25 @@ it('loads a read-only detail without exposing hide or change-history actions', a
   expect(view.queryByTestId('native-computer-detail-open-web')).toBeNull();
 });
 
+it.each(['search', 'summary'])('clears results on a 403 from %s even if the other request finishes late', async (source) => {
+  const view = await render(<NativeComputersScreen />);
+  await view.findByText('PC-01');
+  const search = computersApi.searchComputers as jest.Mock;
+  const summary = computersApi.getComputersSummary as jest.Mock;
+  const [denied, pending] = source === 'search' ? [search, summary] : [summary, search];
+  let finish!: () => void;
+  const result = source === 'search' ? { total: 1, statuses: {} } : { items: [computer], total: 1 };
+  pending.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(result); }));
+  denied.mockRejectedValueOnce({ response: { status: 403 } });
+  await act(async () => { view.getByTestId('native-computers-list').props.onRefresh(); });
+  expect(view.queryByText('PC-01')).toBeNull();
+  await act(async () => { finish(); });
+  expect(view.queryByText('PC-01')).toBeNull();
+  expect(view.queryByText(/Всего: 1/)).toBeNull();
+  await fireEvent.press(view.getByTestId('native-computers-retry'));
+  await view.findByText('PC-01');
+});
+
 it('shows and paginates results while summary is pending and ignores late statistics after search', async () => {
   let finish!: (value: computersApi.ComputersSummary) => void;
   (computersApi.getComputersSummary as jest.Mock).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
