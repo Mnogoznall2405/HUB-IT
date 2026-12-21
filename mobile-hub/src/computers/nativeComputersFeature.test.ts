@@ -4,8 +4,8 @@ import {
   resolveNativeComputersEnabled,
 } from './nativeComputersFeature';
 
-it('keeps Native Computers behind an explicit canary flag', () => {
-  expect(resolveNativeComputersEnabled(undefined)).toBe(false);
+it('enables Native Computers by default with an explicit opt-out', () => {
+  expect(resolveNativeComputersEnabled(undefined)).toBe(true);
   expect(resolveNativeComputersEnabled('false')).toBe(false);
   expect(resolveNativeComputersEnabled('true')).toBe(true);
 });

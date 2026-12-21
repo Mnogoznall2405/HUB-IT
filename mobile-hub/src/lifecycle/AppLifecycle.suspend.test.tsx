@@ -1,5 +1,6 @@
 import { act, render } from '@testing-library/react-native';
 import { setBadgeCountAsync } from 'expo-notifications';
+import { usePathname } from 'expo-router';
 import React from 'react';
 import { AppState } from 'react-native';
 import { getUnreadSummary, markConversationRead } from '../api/chatApi';
@@ -131,6 +132,7 @@ describe('AppLifecycle realtime and deferred socket suspend (W12)', () => {
     Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
     mockUser = signedInUser;
     mockOfflineMode = false;
+    jest.mocked(usePathname).mockReturnValue('/dashboard');
     jest.clearAllMocks();
     clearNativeUnreadSnapshotCacheForTests();
   });
@@ -142,6 +144,41 @@ describe('AppLifecycle realtime and deferred socket suspend (W12)', () => {
 
   const advance = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
   const retryable = { isAxiosError: true, response: { status: 503 } };
+
+  it('keeps the chat socket across short tab changes and closes it after a full idle interval', async () => {
+    mockUser = { ...signedInUser, permissions: ['chat.read'] };
+    jest.mocked(usePathname).mockReturnValue('/chat');
+    const view = await render(<AppLifecycle />);
+    jest.mocked(chatSocket.disconnect).mockClear();
+    const navigate = async (path: string) => {
+      jest.mocked(usePathname).mockReturnValue(path);
+      await view.rerender(<AppLifecycle />);
+    };
+    await navigate('/tasks');
+    await advance(44_000);
+    await navigate('/chat');
+    await advance(2_000);
+    expect(chatSocket.disconnect).not.toHaveBeenCalled();
+    await navigate('/mail');
+    await advance(45_000);
+    expect(chatSocket.disconnect).toHaveBeenCalledTimes(1);
+    expect(chatSocket.disconnect).toHaveBeenCalledWith({ reconnect: false, clearSubscriptions: true });
+  });
+
+  it.each(['user', 'permission'])('ends a retained chat connection immediately on %s change', async change => {
+    mockUser = { ...signedInUser, permissions: ['chat.read'] };
+    jest.mocked(usePathname).mockReturnValue('/chat');
+    const view = await render(<AppLifecycle />);
+    jest.mocked(usePathname).mockReturnValue('/mail');
+    await view.rerender(<AppLifecycle />);
+    jest.mocked(chatSocket.disconnect).mockClear();
+    mockUser = change === 'user' ? { ...mockUser, id: 18 } : signedInUser;
+    await view.rerender(<AppLifecycle />);
+    expect(chatSocket.disconnect).toHaveBeenCalledWith({ reconnect: false, clearSubscriptions: true });
+    jest.mocked(chatSocket.disconnect).mockClear();
+    await advance(46_000);
+    expect(chatSocket.disconnect).not.toHaveBeenCalled();
+  });
 
   it.each(['offline', 'owner', 'permissions', 'unmount'])('stops the next background stage on %s', async change => {
     let finish!: () => void;

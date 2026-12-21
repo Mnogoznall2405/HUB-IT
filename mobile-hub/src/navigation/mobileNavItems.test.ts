@@ -17,12 +17,23 @@ describe('resolveMobileNavigationItems', () => {
     expect(paths).toEqual(expect.arrayContaining([
       '/dashboard', '/feed', '/tasks', '/chat', '/mail', '/docflow',
       '/address-book', '/company-structure', '/my-files', '/database',
-      '/passwords', '/mfu', '/statistics', '/monitoring',
+      '/passwords', '/mfu', '/statistics', '/monitoring', '/computers',
     ]));
     [
       '/tickets', '/networks', '/vcs', '/dlp', '/kb', '/file-egress',
-      '/scan-center', '/computers', '/groups-access', '/warehouse-1c',
+      '/scan-center', '/groups-access', '/warehouse-1c',
     ].forEach((path) => expect(paths).not.toContain(path));
+  });
+
+  it('requires computers.read to show Computers in the menu and saved tabs', () => {
+    for (const allowed of [true, false]) {
+      const hasPermission = (permission: string) => permission !== 'computers.read' || allowed;
+      const menu = getVisibleNavigationItems({ hasPermission });
+      const tabs = resolveMobileNavigationItems({ hasPermission, selectedPaths: ['/computers'] });
+      for (const items of [menu, tabs]) {
+        expect(items.some(item => item.path === '/computers')).toBe(allowed);
+      }
+    }
   });
 
   it('keeps four selected items and always appends Menu', () => {

@@ -1,7 +1,7 @@
 import type { Href } from 'expo-router';
 
 export function resolveNativeComputersEnabled(value: string | undefined): boolean {
-  return value === 'true';
+  return value !== 'false';
 }
 
 export const NATIVE_COMPUTERS_ENABLED = resolveNativeComputersEnabled(

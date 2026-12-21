@@ -126,6 +126,7 @@ const config: ExpoConfig = {
       },
     ],
     './plugins/withHubitAndroidSecurity',
+    './plugins/withAndroidSplashExit',
   ],
   extra: {
     apiUrl: process.env.EXPO_PUBLIC_API_URL || 'https://hubit.zsgp.ru/api/v1',

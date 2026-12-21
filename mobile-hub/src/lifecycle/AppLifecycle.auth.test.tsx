@@ -19,7 +19,11 @@ let mockUser: HubUser | null = null;
 let mockOfflineMode = false;
 
 jest.mock('../auth/AuthContext', () => ({
-  useAuth: () => ({ user: mockUser, offlineMode: mockOfflineMode }),
+  useAuth: () => ({
+    user: mockUser,
+    offlineMode: mockOfflineMode,
+    hasPermission: (permission: string) => Boolean(mockUser?.permissions?.includes(permission)),
+  }),
 }));
 
 jest.mock('../chat/chatSocket', () => ({

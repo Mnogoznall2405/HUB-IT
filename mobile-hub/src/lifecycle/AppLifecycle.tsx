@@ -136,10 +136,14 @@ async function openNotificationResponse(
   }
 }
 
+const CHAT_TAB_IDLE_MS = 45_000;
+
 export function AppLifecycle() {
-  const { user, offlineMode } = useAuth();
+  const { user, offlineMode, hasPermission } = useAuth();
   const pathname = usePathname();
-  const nativeChatActive = pathname.startsWith('/chat');
+  const canReadChat = Boolean(user && hasPermission('chat.read'));
+  const nativeChatActive = canReadChat && pathname.startsWith('/chat');
+  const chatStarted = useRef(false);
   const userRef = useRef(user);
   const offlineModeRef = useRef(offlineMode);
   const previousOfflineModeRef = useRef(offlineMode);
@@ -282,14 +286,27 @@ export function AppLifecycle() {
     refreshReadCaches();
   }, [offlineMode, user?.id]);
 
+  // Never carry a retained connection across accounts or a loss of access.
+  useEffect(() => () => {
+    chatStarted.current = false;
+    chatSocket.disconnect({ reconnect: false, clearSubscriptions: true });
+  }, [canReadChat, user?.id]);
+
   useEffect(() => {
-    if (!user || !nativeChatActive) {
-      chatSocket.disconnect({ reconnect: false, clearSubscriptions: true });
+    if (nativeChatActive) {
+      chatStarted.current = true;
+      void chatSocket.connect();
       return;
     }
-    void chatSocket.connect();
-    return () => chatSocket.disconnect({ reconnect: false, clearSubscriptions: true });
-  }, [nativeChatActive, user?.id]);
+    // A short visit to another tab should not force a second inbox reload
+    // on reconnect in addition to the ordinary refresh on focus.
+    if (!chatStarted.current) return;
+    const timer = setTimeout(() => {
+      chatStarted.current = false;
+      chatSocket.disconnect({ reconnect: false, clearSubscriptions: true });
+    }, CHAT_TAB_IDLE_MS);
+    return () => clearTimeout(timer);
+  }, [nativeChatActive, canReadChat, user?.id]);
 
   useEffect(() => {
     // W12: sockets survive brief backgrounding (file pickers, camera,
@@ -315,21 +332,21 @@ export function AppLifecycle() {
         void syncPendingNotificationReplies(currentUser.id);
         void runPendingBiometricRevocation(currentUser.id);
         refreshReadCaches();
-        if (nativeChatActive) void chatSocket.resume();
+        if (chatStarted.current) void chatSocket.resume();
         void hubRealtimeSocket.resume();
       } else if (nextState === 'background') {
         cancelSuspend();
         suspendTimer = setTimeout(() => {
           suspendTimer = null;
           hubRealtimeSocket.suspend();
-          if (nativeChatActive) chatSocket.suspend();
+          if (chatStarted.current) chatSocket.suspend();
         }, SUSPEND_DELAY_MS);
       }
     });
     return () => { cancelSuspend(); subscription.remove(); };
     // По id, не по объекту: refreshUser() заменяет объект и отменял бы
     // suspend-таймер, оставляя сокеты открытыми в фоне.
-  }, [nativeChatActive, user?.id]);
+  }, [user?.id]);
 
   return null;
 }

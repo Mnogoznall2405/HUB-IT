@@ -32,20 +32,19 @@ function statusColor(status: ComputerRecord['status'], tokens: ReturnType<typeof
 
 export function NativeComputerDetailScreen() {
   const params = useLocalSearchParams<{ macAddress?: string | string[]; scope?: string | string[] }>();
-  const { user } = useAuth();
-  return <ComputerDetailContent key={`${user?.id}:${firstParam(params.macAddress)}:${firstParam(params.scope)}`} />;
+  const { user, hasPermission } = useAuth();
+  const scope = firstParam(params.scope) === 'all' && hasPermission('computers.read_all') ? 'all' : 'selected';
+  const key = `${user?.id}:${firstParam(params.macAddress)}:${scope}:${hasPermission('computers.read')}`;
+  return <ComputerDetailContent key={key} effectiveScope={scope} />;
 }
 
-function ComputerDetailContent() {
+function ComputerDetailContent({ effectiveScope }: { effectiveScope: ComputerScope }) {
   const params = useLocalSearchParams<{ macAddress?: string | string[]; scope?: string | string[]; q?: string | string[] }>();
   const macAddress = firstParam(params.macAddress);
-  const scope: ComputerScope = firstParam(params.scope) === 'all' ? 'all' : 'selected';
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
   const canRead = hasPermission('computers.read');
-  const canReadAll = hasPermission('computers.read_all');
-  const effectiveScope: ComputerScope = scope === 'all' && canReadAll ? 'all' : 'selected';
   const [computer, setComputer] = useState<ComputerRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);

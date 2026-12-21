@@ -1235,6 +1235,39 @@ describe('Native Tasks screens', () => {
     expect(getPage).toHaveBeenCalledTimes(2);
     await act(async () => { finish({ ...page, items: [{ ...listTask, title: 'Обновлённая задача' }] }); });
     expect(view.getByText('Обновлённая задача')).toBeTruthy();
+    getPage.mockResolvedValueOnce({
+      ...page, offset: 1, items: [{ ...listTask, id: 'task-2', title: 'Вторая задача' }],
+    });
+    await act(async () => { view.getByTestId('native-tasks-list').props.onEndReached(); });
+    expect(view.getByText('Вторая задача')).toBeTruthy();
+    expect(view.getByText('Обновлённая задача')).toBeTruthy();
+  });
+
+  it('refreshes all visible pages on reconnect even when the server caps each page', async () => {
+    const tasks = Array.from({ length: 42 }, (_, i) => ({
+      ...listTask, id: String(i), title: `Задача ${i}`,
+    }));
+    const getPage = taskApi.getTasksPage as jest.Mock;
+    const first = { items: tasks.slice(0, 40), total: 42, limit: 40, offset: 0 };
+    const second = { ...first, items: tasks.slice(40), offset: 40 };
+    getPage.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    jest.useFakeTimers();
+    try {
+      const view = await render(<NativeTasksInboxScreen />);
+      const list = () => view.getByTestId('native-tasks-list');
+      await view.findByText('Задача 0');
+      await act(async () => { list().props.onEndReached(); });
+      mockAuth.offlineMode = true;
+      await view.rerender(<NativeTasksInboxScreen />);
+      getPage.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+      mockAuth.offlineMode = false;
+      await view.rerender(<NativeTasksInboxScreen />);
+      expect(getPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 40, limit: 2 }));
+      expect(list().props.data).toContainEqual(expect.objectContaining({ task: tasks[41] }));
+      await view.unmount();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('warns about a partial board page and loads the next page only on demand', async () => {

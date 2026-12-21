@@ -282,15 +282,16 @@ export function NativeTasksInboxScreen() {
       unread_comments_only: filters.unreadCommentsOnly,
       sort_by: pageMode === 'board' ? 'status' : deadlineMode || sortByDue ? 'due_at' : 'updated_at',
       sort_dir: pageMode === 'board' || deadlineMode || sortByDue ? 'asc' : 'desc',
-      // A silent realtime refresh must cover the already-loaded window, not
-      // just its first page — otherwise every event drops loaded pages.
-      limit: Math.min(500, reset && silent ? Math.max(PAGE_SIZE, items.length) : PAGE_SIZE),
+      limit: PAGE_SIZE,
       offset: reset ? 0 : items.length,
     } as const;
     const signature = nativeCollectionSignature(request);
     const userId = Number(user?.id || 0);
     const dataScope = `${userId}:${signature}`;
     let cached = loadedScopeRef.current === dataScope;
+    // Reconnect and realtime updates refresh the visible window. A new filter
+    // or a deliberate pull-to-refresh starts at the first page.
+    const refreshCount = reset && !refresh && cached ? items.length : 0;
     if (reset && !cached) {
       loadedScopeRef.current = '';
       setItems([]);
@@ -322,9 +323,8 @@ export function NativeTasksInboxScreen() {
       return;
     }
     try {
-      const refreshCount = reset && silent ? Math.max(PAGE_SIZE, items.length) : PAGE_SIZE;
-      let page = await getTasksPage(request);
-      while (reset && silent && page.items.length < refreshCount && page.items.length < page.total) {
+      let page = await getTasksPage({ ...request, limit: Math.min(500, Math.max(PAGE_SIZE, refreshCount)) });
+      while (page.items.length < refreshCount && page.items.length < page.total) {
         if (requestId !== requestRef.current) return;
         const next = await getTasksPage({ ...request, offset: page.items.length, limit: Math.min(500, refreshCount - page.items.length) });
         if (!next.items.length) break;
@@ -360,7 +360,7 @@ export function NativeTasksInboxScreen() {
         setLoadingMore(false);
       }
     }
-  }, [debouncedQuery, filters, items.length, offlineMode, pageMode, sortByDue, user?.id]);
+  }, [debouncedQuery, filters, items, offlineMode, pageMode, sortByDue, user?.id]);
 
   useEffect(() => {
     if (allowed) void loadPage({ reset: true });

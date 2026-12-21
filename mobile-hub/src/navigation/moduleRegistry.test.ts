@@ -87,7 +87,6 @@ describe('native-only route registry', () => {
 
   it.each([
     ['/scan-center', 'EXPO_PUBLIC_NATIVE_SCAN_CENTER_ENABLED', '/(shell)/scan-center'],
-    ['/computers', 'EXPO_PUBLIC_NATIVE_COMPUTERS_ENABLED', '/(shell)/computers'],
     ['/groups-access', 'EXPO_PUBLIC_NATIVE_GROUPS_ACCESS_ENABLED', '/(shell)/groups-access'],
     ['/warehouse-1c', 'EXPO_PUBLIC_NATIVE_WAREHOUSE_1C_ENABLED', '/(shell)/warehouse-1c'],
   ])('hides disabled native module %s and exposes it only when enabled', (path, envName, nativePath) => {
@@ -106,7 +105,9 @@ describe('native-only route registry', () => {
     ['/passwords', 'EXPO_PUBLIC_NATIVE_PASSWORDS_ENABLED'],
     ['/mfu', 'EXPO_PUBLIC_NATIVE_MFU_ENABLED'],
     ['/monitoring', 'EXPO_PUBLIC_NATIVE_MONITORING_ENABLED'],
+    ['/computers', 'EXPO_PUBLIC_NATIVE_COMPUTERS_ENABLED'],
   ])('exposes native module %s by default and supports an explicit kill switch', (path, envName) => {
+    expect(hrefForPortalPath(path)).toEqual({ pathname: `/(shell)${path}` });
     const previous = process.env[envName];
     process.env[envName] = 'false';
     jest.isolateModules(() => {

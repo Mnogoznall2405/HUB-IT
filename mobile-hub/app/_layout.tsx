@@ -25,7 +25,7 @@ import { ScreenSheetHost } from '../src/components/chat/ScreenSheet';
 
 export default function RootLayout() {
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
+    <GestureHandlerRootView nativeID="hubit-root" style={{ flex: 1 }}>
       <KeyboardProvider>
         <AuthProvider>
           <PreferencesProvider>

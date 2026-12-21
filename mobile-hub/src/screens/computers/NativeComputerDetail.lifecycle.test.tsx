@@ -87,6 +87,17 @@ it("clears the prior computer when MAC changes offline", async () => {
   await v.unmount();
 });
 
+it('drops an all-database card immediately if access narrows while offline', async () => {
+  params.mockReturnValue({ macAddress: computer.mac_address, scope: 'all' });
+  const view = await render(<NativeComputerDetailScreen />);
+  await view.findAllByText(computer.hostname);
+  mockOfflineMode = true;
+  mockPermissions = ['computers.read'];
+  await view.rerender(<NativeComputerDetailScreen />);
+  expect(view.queryAllByText(computer.hostname)).toHaveLength(0);
+  expect(computersApi.getComputerDetail).toHaveBeenCalledTimes(1);
+});
+
 it('keeps the loaded same-MAC card when connectivity is lost',async()=>{
  params.mockReturnValue({macAddress:computer.mac_address});
  const v=await render(<NativeComputerDetailScreen/>);

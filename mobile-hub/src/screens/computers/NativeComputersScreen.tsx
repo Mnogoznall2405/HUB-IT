@@ -53,6 +53,12 @@ function firstParam(value: string | string[] | undefined): string {
 export function NativeComputersScreen() {
   const params = useLocalSearchParams<{ q?: string | string[] }>();
   const initialQuery = firstParam(params.q);
+  const { user, hasPermission } = useAuth();
+  const key = `${user?.id}:${hasPermission('computers.read')}:${hasPermission('computers.read_all')}:${initialQuery}`;
+  return <ComputersContent key={key} initialQuery={initialQuery} />;
+}
+
+function ComputersContent({ initialQuery }: { initialQuery: string }) {
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
@@ -74,8 +80,10 @@ export function NativeComputersScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
-  const mountedRef = useRef(true);
-  const requestRef = useRef(0);
+  const [summaryError, setSummaryError] = useState('');
+  const filters = useMemo(() => ({ scope, q: query, status, changedOnly, hideVm172 }),
+    [scope, query, status, changedOnly, hideVm172]);
+  const loadedFilters = useRef<typeof filters | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
   const focusedRef = useRef(false);
@@ -85,77 +93,75 @@ export function NativeComputersScreen() {
 
   const load = useCallback(async ({ reset = true, refresh = false, silent = false } = {}) => {
     if (!canRead || offlineMode) {
-      requestRef.current += 1;
       abortRef.current?.abort();
       busyRef.current = false;
-      if (mountedRef.current) {
-        setLoading(false);
-        setRefreshing(false);
-        setLoadingMore(false);
-      }
+      setLoading(false);
+      setRefreshing(false);
+      setLoadingMore(false);
       return;
     }
     if (busyRef.current && !reset) return;
-    const requestId = ++requestRef.current;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+    const sameFilters = loadedFilters.current === filters;
+    // Pagination shares the current query's signal so it can proceed while
+    // statistics are pending. A new query cancels both requests.
+    if (reset) {
+      abortRef.current?.abort();
+      abortRef.current = new AbortController();
+      if (!sameFilters) {
+        setItems([]);
+        setTotal(0);
+        setHasMore(false);
+        setSummary(null);
+        loadedFilters.current = null;
+      }
+    }
+    const signal = abortRef.current?.signal;
+    if (!signal || signal.aborted || (!reset && !sameFilters)) return;
     busyRef.current = true;
     const offset = reset ? 0 : itemCountRef.current;
     if (refresh) setRefreshing(true);
     else if (!silent && reset) setLoading(true);
     else if (!reset) setLoadingMore(true);
     if (!silent) setError('');
-    const filters = { scope, q: query, status, changedOnly, hideVm172, signal: controller.signal };
-    // A background refresh covers the loaded window, not just its first page.
-    const refreshCount = reset && silent ? Math.max(PAGE_SIZE, itemCountRef.current) : PAGE_SIZE;
-    const loadPage = async () => {
-      let page = await searchComputers({ ...filters, limit: Math.min(500, refreshCount), offset });
-      while (reset && silent && page.has_more && page.items.length < refreshCount) {
-        const next = await searchComputers({ ...filters, limit: Math.min(500, refreshCount - page.items.length), offset: page.items.length });
+    if (reset) {
+      setSummaryError('');
+      void getComputersSummary({ ...filters, signal }).then((result) => {
+        if (!signal.aborted) setSummary(result);
+      }, (cause) => {
+        if (signal.aborted) return;
+        setSummary(null);
+        setSummaryError(formatApiError(cause, 'Сводка компьютеров недоступна.'));
+      });
+    }
+    const refreshCount = reset && sameFilters && !refresh ? itemCountRef.current : 0;
+    try {
+      const limit = Math.min(500, Math.max(PAGE_SIZE, refreshCount));
+      let page = await searchComputers({ ...filters, signal, limit, offset });
+      while (!signal.aborted && page.has_more && page.items.length < refreshCount) {
+        const next = await searchComputers({ ...filters, signal, limit: Math.min(500, refreshCount - page.items.length), offset: page.items.length });
         if (!next.items.length) break;
         page = { ...next, items: [...page.items, ...next.items] };
       }
-      return page;
-    };
-    const results = await Promise.allSettled([
-      loadPage(),
-      ...(reset ? [getComputersSummary(filters)] : []),
-    ]);
-    if (requestId !== requestRef.current || controller.signal.aborted || !mountedRef.current) return;
-    const pageResult = results[0];
-    const messages: string[] = [];
-    if (pageResult.status === 'fulfilled') {
-      setItems((current) => (reset ? pageResult.value.items : mergeComputerPage(current, pageResult.value.items)));
-      setTotal(pageResult.value.total);
-      setHasMore(pageResult.value.has_more && pageResult.value.items.length > 0);
-    } else {
-      messages.push(formatApiError(pageResult.reason, 'Не удалось загрузить список компьютеров.'));
-      if (reset) {
-        // A failed filter change must not keep the previous list and its
-        // pagination — they describe a different query.
-        setItems([]);
-        setTotal(0);
-        setHasMore(false);
+      if (signal.aborted) return;
+      loadedFilters.current = filters;
+      setItems((current) => (reset ? page.items : mergeComputerPage(current, page.items)));
+      setTotal(page.total);
+      setHasMore(page.has_more && page.items.length > 0);
+      setError('');
+    } catch (cause) {
+      if (!signal.aborted) setError(formatApiError(cause, 'Не удалось загрузить список компьютеров.'));
+    } finally {
+      if (!signal.aborted) {
+        setLoading(false);
+        setRefreshing(false);
+        setLoadingMore(false);
+        busyRef.current = false;
       }
     }
-    const summaryResult = results[1];
-    if (summaryResult) {
-      if (summaryResult.status === 'fulfilled') setSummary(summaryResult.value);
-      else messages.push(formatApiError(summaryResult.reason, 'Сводка компьютеров недоступна.'));
-    }
-    setError(messages.join(' '));
-    setLoading(false);
-    setRefreshing(false);
-    setLoadingMore(false);
-    busyRef.current = false;
-  }, [canRead, changedOnly, hideVm172, offlineMode, query, scope, status]);
+  }, [canRead, filters, offlineMode]);
 
   useEffect(() => {
-    mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
-      requestRef.current += 1;
       busyRef.current = false;
       abortRef.current?.abort();
     };
@@ -196,10 +202,6 @@ export function NativeComputersScreen() {
     });
     return () => subscription.remove();
   }, [load, offlineMode]);
-
-  useEffect(() => {
-    if (!canReadAll && scope === 'all') setScope('selected');
-  }, [canReadAll, scope]);
 
   const openDetail = useCallback((computer: ComputerRecord) => {
     if (!computer.mac_address) {
@@ -275,7 +277,11 @@ export function NativeComputersScreen() {
         testIDPrefix="native-computers-status"
         title="Статус компьютера"
       />
-      <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>{summaryCards.map((card) => `${card.label}: ${card.value}`).join(' · ')}</Text>
+      {summary ? (
+        <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>{summaryCards.map((card) => `${card.label}: ${card.value}`).join(' · ')}</Text>
+      ) : summaryError && !error ? (
+        <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>{summaryError}</Text>
+      ) : null}
       <View>
         <NativeFilterButton
           testID="native-computers-filters"

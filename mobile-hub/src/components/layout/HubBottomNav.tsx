@@ -48,11 +48,15 @@ export function HubBottomNav({
   const unreadCounts = useNavUnreadCounts();
   const { state: updateState } = useMobileUpdater();
   const navOffset = useRef(new Animated.Value(isHidden ? 1 : 0)).current;
+  const wasHidden = useRef(isHidden);
   useEffect(() => {
+    const changed = wasHidden.current !== isHidden;
+    wasHidden.current = isHidden;
     if (reduceMotion) {
       navOffset.setValue(isHidden ? 1 : 0);
       return;
     }
+    if (!changed) return;
     Animated.timing(navOffset, {
       toValue: isHidden ? 1 : 0,
       duration: 180,
@@ -102,6 +106,7 @@ export function HubBottomNav({
             item={item}
             labelLines={metrics.lines}
             active={activePath === item.path}
+            reduceMotion={reduceMotion}
             unreadCounts={unreadCounts}
             updateState={updateState}
             tokens={tokens}
@@ -116,6 +121,7 @@ const NavAction = memo(function NavAction({
   item,
   labelLines,
   active,
+  reduceMotion,
   unreadCounts,
   updateState,
   tokens,
@@ -123,6 +129,7 @@ const NavAction = memo(function NavAction({
   item: MobileNavItem;
   labelLines: number;
   active: boolean;
+  reduceMotion: boolean;
   unreadCounts: Record<string, unknown>;
   updateState: ReturnType<typeof useMobileUpdater>['state'];
   tokens: ReturnType<typeof useFluentTokens>;
@@ -142,17 +149,20 @@ const NavAction = memo(function NavAction({
     || updateState.status === 'verifying'
     || updateState.status === 'installing';
 
-  const reduceMotion = useReducedMotion();
+  const wasActive = useRef(active);
   const activeProgress = useRef(new Animated.Value(active ? 1 : 0)).current;
   const pressScale = useRef(new Animated.Value(1)).current;
   const badgeScale = useRef(new Animated.Value(1)).current;
   const lastBadgeKeyRef = useRef('');
 
   useEffect(() => {
+    const changed = wasActive.current !== active;
+    wasActive.current = active;
     if (reduceMotion) {
       activeProgress.setValue(active ? 1 : 0);
       return;
     }
+    if (!changed) return;
     Animated.spring(activeProgress, {
       toValue: active ? 1 : 0,
       useNativeDriver: true,
