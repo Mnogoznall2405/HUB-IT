@@ -149,27 +149,8 @@ const NavAction = memo(function NavAction({
     || updateState.status === 'verifying'
     || updateState.status === 'installing';
 
-  const wasActive = useRef(active);
-  const activeProgress = useRef(new Animated.Value(active ? 1 : 0)).current;
-  const pressScale = useRef(new Animated.Value(1)).current;
   const badgeScale = useRef(new Animated.Value(1)).current;
   const lastBadgeKeyRef = useRef('');
-
-  useEffect(() => {
-    const changed = wasActive.current !== active;
-    wasActive.current = active;
-    if (reduceMotion) {
-      activeProgress.setValue(active ? 1 : 0);
-      return;
-    }
-    if (!changed) return;
-    Animated.spring(activeProgress, {
-      toValue: active ? 1 : 0,
-      useNativeDriver: true,
-      speed: 32,
-      bounciness: 5,
-    }).start();
-  }, [active, activeProgress, reduceMotion]);
 
   const badgeKey = showBadge || showUpdateBadge ? `${showBadge}:${badgeContent}:${updateState.status}` : '';
   useEffect(() => {
@@ -187,28 +168,6 @@ const NavAction = memo(function NavAction({
     lastBadgeKeyRef.current = badgeKey;
   }, [badgeKey, badgeScale, reduceMotion]);
 
-  const handlePressIn = () => {
-    if (reduceMotion) return;
-    pressScale.stopAnimation();
-    Animated.spring(pressScale, {
-      toValue: 0.82,
-      useNativeDriver: true,
-      speed: 60,
-      bounciness: 0,
-    }).start();
-  };
-
-  const handlePressOut = () => {
-    if (reduceMotion) return;
-    pressScale.stopAnimation();
-    Animated.spring(pressScale, {
-      toValue: 1,
-      useNativeDriver: true,
-      speed: 22,
-      bounciness: 10,
-    }).start();
-  };
-
   const handlePress = () => {
     if (!active) void hapticSelection();
     openPortalPath(item.path);
@@ -217,8 +176,6 @@ const NavAction = memo(function NavAction({
   return (
     <Pressable
       onPress={handlePress}
-      onPressIn={handlePressIn}
-      onPressOut={handlePressOut}
       android_ripple={{ color: tokens.actionHover, borderless: false }}
       style={({ pressed }) => [styles.action, pressed && { opacity: 0.9 }]}
       accessibilityRole="tab"
@@ -226,23 +183,9 @@ const NavAction = memo(function NavAction({
       accessibilityLabel={`${item.label}${showUpdateBadge ? '. Доступно обновление приложения' : ''}`}
       testID={`hub-bottom-nav-${item.path.replace(/^\//, '')}`}
     >
-      <Animated.View style={[styles.iconShell, { transform: [{ scale: pressScale }] }]}>
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            styles.activePill,
-            {
-              backgroundColor: tokens.scheme === 'dark'
-                ? 'rgba(15, 108, 189, 0.24)'
-                : 'rgba(15, 108, 189, 0.13)',
-              opacity: activeProgress,
-              transform: [{
-                scale: activeProgress.interpolate({ inputRange: [0, 1], outputRange: [0.72, 1] }),
-              }],
-            },
-          ]}
-        />
+      <View style={[styles.iconShell, active && {
+        backgroundColor: tokens.scheme === 'dark' ? 'rgba(15, 108, 189, 0.24)' : 'rgba(15, 108, 189, 0.13)',
+      }]}>
         <MaterialCommunityIcons
           name={item.icon}
           size={24}
@@ -268,7 +211,7 @@ const NavAction = memo(function NavAction({
             </Text>
           </Animated.View>
         ) : null}
-      </Animated.View>
+      </View>
       <Text
         numberOfLines={labelLines}
         style={[
@@ -320,9 +263,6 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  activePill: {
-    borderRadius: 17,
   },
   label: {
     marginTop: 2,

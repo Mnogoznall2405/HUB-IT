@@ -1047,9 +1047,9 @@ export function NativeTasksInboxScreen() {
         />
       ) : (
         <FlatList
-          initialNumToRender={12}
-          maxToRenderPerBatch={10}
-          windowSize={7}
+          initialNumToRender={6}
+          maxToRenderPerBatch={4}
+          windowSize={5}
           testID="native-tasks-list"
           data={taskFeedRows}
           keyExtractor={(item) => item.key}
