@@ -30,7 +30,7 @@ import {
 } from '../../computers/nativeComputersModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { type FluentTokens, useFluentTokens } from '../../theme/fluentTokens';
 import { NativeFilterButton } from '../../components/ui/NativeFilterControls';
 import { NativeFilterSheet } from '../../components/ui/NativeFilterSheet';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
@@ -59,6 +59,45 @@ export function NativeComputersScreen() {
   return <ComputersContent key={key} initialQuery={initialQuery} />;
 }
 
+function ComputerSearch({ query, onSearch, offline, tokens }: {
+  query: string;
+  onSearch: (value: string) => void;
+  offline: boolean;
+  tokens: FluentTokens;
+}) {
+  const [draft, setDraft] = useState(query);
+  const term = draft.trim().slice(0, 200);
+  useEffect(() => {
+    if (term === query) return;
+    const timer = setTimeout(() => onSearch(term), 450);
+    return () => clearTimeout(timer);
+  }, [term, query, onSearch]);
+
+  return (
+    <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
+      <MaterialCommunityIcons name="magnify" size={21} color={tokens.iconMuted} />
+      <TextInput
+        testID="native-computers-search"
+        value={draft}
+        onChangeText={setDraft}
+        editable={!offline}
+        autoCorrect={false}
+        placeholder="Имя, IP, MAC или сотрудник"
+        placeholderTextColor={tokens.textTertiary}
+        accessibilityLabel="Поиск компьютеров"
+        returnKeyType="search"
+        onSubmitEditing={() => onSearch(term)}
+        style={[styles.searchInput, { color: tokens.textPrimary }]}
+      />
+      {draft ? (
+        <Pressable onPress={() => { setDraft(''); onSearch(''); }} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.iconButton}>
+          <MaterialCommunityIcons name="close" size={19} color={tokens.iconMuted} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 function ComputersContent({ initialQuery }: { initialQuery: string }) {
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
@@ -68,7 +107,6 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
   const canReadAll = hasPermission('computers.read_all');
   const [items, setItems] = useState<ComputerRecord[]>([]);
   const [summary, setSummary] = useState<ComputersSummary | null>(null);
-  const [queryDraft, setQueryDraft] = useState(initialQuery);
   const [query, setQuery] = useState(initialQuery);
   const [scope, setScope] = useState<ComputerScope>('selected');
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -181,11 +219,6 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
   }, []);
 
   useEffect(() => {
-    const timer = setTimeout(() => setQuery(queryDraft.trim().slice(0, 200)), 250);
-    return () => clearTimeout(timer);
-  }, [queryDraft]);
-
-  useEffect(() => {
     if (!canRead) {
       setLoading(false);
       return;
@@ -258,26 +291,7 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
     <View style={styles.headerContent}>
       {offlineMode ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Автономный режим: уже загруженный список остаётся на экране, обновление недоступно.</Text> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{error}</Text> : null}
-      <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
-        <MaterialCommunityIcons name="magnify" size={21} color={tokens.iconMuted} />
-        <TextInput
-          testID="native-computers-search"
-          value={queryDraft}
-          onChangeText={setQueryDraft}
-          editable={!offlineMode}
-          placeholder="Имя, IP, MAC или сотрудник"
-          placeholderTextColor={tokens.textTertiary}
-          accessibilityLabel="Поиск компьютеров"
-          returnKeyType="search"
-          onSubmitEditing={() => setQuery(queryDraft.trim().slice(0, 200))}
-          style={[styles.searchInput, { color: tokens.textPrimary }]}
-        />
-        {queryDraft ? (
-          <Pressable onPress={() => { setQueryDraft(''); setQuery(''); }} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.iconButton}>
-            <MaterialCommunityIcons name="close" size={19} color={tokens.iconMuted} />
-          </Pressable>
-        ) : null}
-      </View>
+      <ComputerSearch query={query} onSearch={setQuery} offline={offlineMode} tokens={tokens} />
       <NativeTabPicker
         options={COMPUTER_STATUS_OPTIONS.map((option) => ({
           value: option.id || 'all',
@@ -333,9 +347,9 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
       contentUnderNav
     >
       <FlatList
-        initialNumToRender={12}
-        maxToRenderPerBatch={10}
-        windowSize={7}
+        initialNumToRender={4}
+        maxToRenderPerBatch={3}
+        windowSize={5}
         testID="native-computers-list"
         data={items}
         keyExtractor={(item) => item.mac_address || item.hostname}

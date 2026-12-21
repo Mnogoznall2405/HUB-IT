@@ -159,6 +159,29 @@ it.each([401, 403])('keeps the loaded list when a network proxy returns HTML wit
   expect(view.getByText('Не удалось загрузить список компьютеров.')).toBeTruthy();
 });
 
+it('skips intermediate searches while typing and cancels the pending query on clear', async () => {
+  jest.useFakeTimers();
+  try {
+    const view = await render(<NativeComputersScreen />);
+    const input = view.getByTestId('native-computers-search');
+    const search = computersApi.searchComputers as jest.Mock;
+    await fireEvent.changeText(input, 'or');
+    await act(async () => { jest.advanceTimersByTime(300); });
+    await fireEvent.changeText(input, 'orchid');
+    await act(async () => { jest.advanceTimersByTime(500); });
+    expect(search.mock.calls.map(([request]) => request.q)).toEqual(['', 'orchid']);
+
+    await fireEvent.changeText(input, 'orchid2');
+    await fireEvent.press(view.getByLabelText('Очистить поиск'));
+    await act(async () => { jest.advanceTimersByTime(500); });
+    expect(search.mock.calls.map(([request]) => request.q)).toEqual(['', 'orchid', '']);
+    expect(computersApi.getComputersSummary).toHaveBeenCalledTimes(3);
+    await view.unmount();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 it('shows and paginates results while summary is pending and ignores late statistics after search', async () => {
   let finish!: (value: computersApi.ComputersSummary) => void;
   (computersApi.getComputersSummary as jest.Mock).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
