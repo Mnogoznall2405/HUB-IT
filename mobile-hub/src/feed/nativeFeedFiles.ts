@@ -3,7 +3,6 @@ import * as Crypto from 'expo-crypto';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
-import * as IntentLauncher from 'expo-intent-launcher';
 import { Platform } from 'react-native';
 import {
   buildFeedAttachmentUrl,
@@ -17,10 +16,10 @@ import { fitNativeFileName, sanitizeNativeFileName, selectCacheEvictions } from 
 import { nativeImageCacheKey } from '../files/nativeImageCache';
 import { resolveAttachmentUrl } from '../utils/attachmentUrl';
 
+export { openNativeFile as openNativeFeedFile } from '../files/nativeAttachmentDownloads';
+
 export const FEED_FILE_MAX_BYTES = 20 * 1024 * 1024;
 const CACHE_DIRECTORY_NAME = 'hubit-feed-files';
-const ANDROID_VIEW_ACTION = 'android.intent.action.VIEW';
-const FLAG_GRANT_READ_URI_PERMISSION = 0x00000001;
 
 function createFeedUploadId(): string {
   return Crypto.randomUUID?.()
@@ -177,13 +176,4 @@ export async function downloadNativeFeedAttachment(
     if (destination.exists) destination.delete();
     throw error;
   }
-}
-
-export async function openNativeFeedFile(file: File, mimeType?: string | null): Promise<void> {
-  if (Platform.OS !== 'android') throw new Error('Открытие файла поддерживается только на Android');
-  await IntentLauncher.startActivityAsync(ANDROID_VIEW_ACTION, {
-    data: file.contentUri,
-    type: String(mimeType || file.type || 'application/octet-stream'),
-    flags: FLAG_GRANT_READ_URI_PERMISSION,
-  });
 }

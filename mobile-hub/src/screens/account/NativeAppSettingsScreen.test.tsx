@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
-import { Alert } from 'react-native';
+import { Alert, Platform } from 'react-native';
 import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import { CHAT_OUTBOX_STORAGE_KEY, resetNativeChatOutboxRowsCache } from '../../chat/nativeChatStorageQueue';
@@ -44,7 +44,14 @@ jest.mock('../../preferences/PreferencesContext', () => ({
 }));
 
 describe('NativeAppSettingsScreen', () => {
+  const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS');
+
+  afterEach(() => {
+    if (originalPlatform) Object.defineProperty(Platform, 'OS', originalPlatform);
+  });
+
   beforeEach(() => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
     mockOfflineMode = false;
     mockChatAccess = true;
     mockDeniedPermissions = [];
@@ -96,6 +103,15 @@ describe('NativeAppSettingsScreen', () => {
       }
       return {};
     });
+  });
+
+  it('keeps offline settings accessible on iOS without querying the APK updater', async () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    const view = await render(<NativeAppSettingsScreen />);
+    expect(view.queryByTestId('native-settings-app-updates')).toBeNull();
+    await fireEvent.press(view.getByRole('button', { name: 'Офлайн-данные' }));
+    expect(mockExecute.mock.calls.map(([command]) => command)).toContain('offline.getState');
+    expect(mockExecute.mock.calls.map(([command]) => command)).not.toContain('update.getState');
   });
 
   it.each(['offline.getState', 'diagnostics.getState', 'network.getState', 'update.getState'])('keeps actions available while %s is pending', async (pendingCommand) => {

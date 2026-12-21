@@ -131,6 +131,13 @@ describe('native push lifecycle', () => {
     expect(Notifications.getDevicePushTokenAsync).not.toHaveBeenCalled();
   });
 
+  it('does not send an Apple device token to the Android FCM registration endpoint', async () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    await handlePushTokenRotation({ type: 'ios', data: 'test-apple-device' });
+    expect(getRuntimeStatus).not.toHaveBeenCalled();
+    expect(registerToken).not.toHaveBeenCalled();
+  });
+
   it('resolves a failed token rotation and logs only stage and status', async () => {
     jest.spyOn(tokenStore, 'getOrCreateClientDeviceId').mockResolvedValueOnce('mobile-device-9');
     registerToken.mockRejectedValueOnce(Object.assign(

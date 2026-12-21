@@ -66,7 +66,7 @@ if (!TaskManager.isTaskDefined(HUBIT_MOBILE_BACKGROUND_SYNC_TASK)) {
 }
 
 export async function ensureMobileBackgroundSyncRegistered(): Promise<boolean> {
-  if (Platform.OS !== 'android' || !await TaskManager.isAvailableAsync()) return false;
+  if (Platform.OS === 'web' || !await TaskManager.isAvailableAsync()) return false;
   const status = await BackgroundTask.getStatusAsync();
   if (status !== BackgroundTask.BackgroundTaskStatus.Available) return false;
   if (!await TaskManager.isTaskRegisteredAsync(HUBIT_MOBILE_BACKGROUND_SYNC_TASK)) {
@@ -78,7 +78,7 @@ export async function ensureMobileBackgroundSyncRegistered(): Promise<boolean> {
 }
 
 export async function unregisterMobileBackgroundSync(): Promise<void> {
-  if (Platform.OS !== 'android' || !await TaskManager.isAvailableAsync()) return;
+  if (Platform.OS === 'web' || !await TaskManager.isAvailableAsync()) return;
   if (await TaskManager.isTaskRegisteredAsync(HUBIT_MOBILE_BACKGROUND_SYNC_TASK)) {
     await BackgroundTask.unregisterTaskAsync(HUBIT_MOBILE_BACKGROUND_SYNC_TASK);
   }

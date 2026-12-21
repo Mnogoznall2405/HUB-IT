@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   DEFAULT_MOBILE_BOTTOM_NAV_ITEMS,
   normalizeMobileBottomNavItems,
@@ -95,14 +95,15 @@ export function NativeAppearanceSettingsScreen() {
       onBack={() => goBackOrReplace('/(shell)/menu/settings')}
     >
       <AccountStatusText tokens={tokens} error={status.error} message={status.message} />
-      <AccountSectionCard tokens={tokens} title="Шрифт" description="Приложение использует системный шрифт и масштаб Android — отдельной настройки шрифта в приложении нет.">
+      <AccountSectionCard tokens={tokens} title="Шрифт" description="Размер текста зависит от системных настроек экрана.">
         <AccountSecondaryButton
           tokens={tokens}
-          label="Настройки экрана Android"
+          label={Platform.OS === 'ios' ? 'Настройки приложения' : 'Настройки экрана Android'}
           onPress={() => {
-            void Linking.sendIntent('android.settings.DISPLAY_SETTINGS')
-              .catch(() => Linking.openSettings())
-              .catch(() => setStatus({ error: 'Не удалось открыть настройки экрана.', message: '' }));
+            const open = Platform.OS === 'android'
+              ? Linking.sendIntent('android.settings.DISPLAY_SETTINGS').catch(() => Linking.openSettings())
+              : Linking.openSettings();
+            void open.catch(() => setStatus({ error: 'Не удалось открыть настройки.', message: '' }));
           }}
         />
       </AccountSectionCard>

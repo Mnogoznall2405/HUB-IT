@@ -256,6 +256,8 @@ export async function syncNativePushToken(options: {
 }
 
 export async function handlePushTokenRotation(token: Notifications.DevicePushToken): Promise<void> {
+  // The current API registers FCM tokens. iOS returns an APNs token here.
+  if (Platform.OS !== 'android') return;
   let stage: PushStage = 'device-token';
   try {
     const state = await replaceStoredPushToken(String(token.data || ''), (next) => { stage = next; });

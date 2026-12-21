@@ -449,7 +449,8 @@ export async function downloadTrustedChatMedia(
 }
 
 export async function openNativeFile(file: File, mimeType?: string | null): Promise<void> {
-  if (Platform.OS !== 'android') throw new Error('Открытие файла поддерживается только на Android');
+  if (Platform.OS === 'ios') return shareNativeFile(file, file.name, mimeType);
+  if (Platform.OS !== 'android') throw new Error('Открытие файла доступно только в приложении');
   await IntentLauncher.startActivityAsync(ANDROID_VIEW_ACTION, {
     data: file.contentUri,
     type: String(mimeType || file.type || 'application/octet-stream'),
