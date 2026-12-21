@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   Alert,
   Box,
@@ -12,6 +12,7 @@ import {
   Typography,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
@@ -49,6 +50,30 @@ const FILES_PAGE_SIZE = 200;
 
 export default function SharedFolder() {
   const { token = '' } = useParams();
+  const navigate = useNavigate();
+  const closeFolder = useCallback(() => {
+    // Desktop opens trusted links in the same WebView, sometimes as a new document.
+    const navigation = window.navigation;
+    const index = navigation?.currentEntry?.index ?? -1;
+    const previous = index > 0 ? navigation.entries()[index - 1]?.url : null;
+    if (previous ? new URL(previous).origin === window.location.origin : window.history.state?.idx > 0) {
+      navigate(-1);
+    } else {
+      navigate('/', { replace: true });
+    }
+  }, [navigate]);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.repeat && !event.isComposing) {
+        event.preventDefault();
+        closeFolder();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeFolder]);
+
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -138,9 +163,16 @@ export default function SharedFolder() {
         <Typography component="div" sx={{ fontWeight: 800, letterSpacing: '0.08em', fontSize: 13 }}>
           HUB-IT
         </Typography>
-        <Typography variant="body2" sx={{ color: MUTED, fontWeight: 500 }}>
-          {payload?.is_selection ? 'Публичная ссылка' : 'Общая папка'}
-        </Typography>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <Typography variant="body2" sx={{ color: MUTED, fontWeight: 500 }}>
+            {payload?.is_selection ? 'Публичная ссылка' : 'Общая папка'}
+          </Typography>
+          <Tooltip title="Закрыть (Esc)">
+            <IconButton aria-label="Закрыть" onClick={closeFolder} sx={{ color: TEXT, width: 44, height: 44, '&:hover': { bgcolor: alpha(TEXT, 0.07) }, '&.Mui-focusVisible': { outline: `2px solid ${ACCENT}` } }}>
+              <CloseRoundedIcon />
+            </IconButton>
+          </Tooltip>
+        </Stack>
       </Box>
 
       <Box sx={{ flex: 1, px: { xs: 2, sm: 3 }, py: { xs: 3, sm: 4 }, maxWidth: 760, width: '100%', mx: 'auto' }}>
@@ -171,6 +203,7 @@ export default function SharedFolder() {
             sx={{
               borderRadius: '20px',
               bgcolor: PANEL_BG,
+              color: TEXT,
               border: `1px solid ${alpha(TEXT, 0.06)}`,
               boxShadow: `0 18px 48px ${alpha(TEXT, 0.1)}`,
               overflow: 'hidden',
