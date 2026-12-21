@@ -138,7 +138,7 @@ it.each(['search', 'summary'])('clears results on a 403 from %s even if the othe
   let finish!: () => void;
   const result = source === 'search' ? { total: 1, statuses: {} } : { items: [computer], total: 1 };
   pending.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(result); }));
-  denied.mockRejectedValueOnce({ response: { status: 403 } });
+  denied.mockRejectedValueOnce({ response: { status: 403, headers: { 'content-type': 'application/json' } } });
   await act(async () => { view.getByTestId('native-computers-list').props.onRefresh(); });
   expect(view.queryByText('PC-01')).toBeNull();
   await act(async () => { finish(); });
@@ -146,6 +146,17 @@ it.each(['search', 'summary'])('clears results on a 403 from %s even if the othe
   expect(view.queryByText(/Всего: 1/)).toBeNull();
   await fireEvent.press(view.getByTestId('native-computers-retry'));
   await view.findByText('PC-01');
+});
+
+it.each([401, 403])('keeps the loaded list when a network proxy returns HTML with status %i', async (status) => {
+  const view = await render(<NativeComputersScreen />);
+  await view.findByText('PC-01');
+  (computersApi.searchComputers as jest.Mock).mockRejectedValueOnce({
+    response: { status, headers: { 'Content-Type': 'text/html' } },
+  });
+  await act(async () => { view.getByTestId('native-computers-list').props.onRefresh(); });
+  expect(view.getByText('PC-01')).toBeTruthy();
+  expect(view.getByText('Не удалось загрузить список компьютеров.')).toBeTruthy();
 });
 
 it('shows and paginates results while summary is pending and ignores late statistics after search', async () => {
