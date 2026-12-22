@@ -94,6 +94,9 @@ const CONSUMABLE_CARTRIDGE_TOKENS = ['картридж', 'катридж', 'то
 export function isCartridgeLikeConsumable(item: ConsumableRecord | null | undefined): boolean {
   if (!item) return false;
   const text = `${item.type_name} ${item.model_name}`.toLocaleLowerCase('ru-RU');
+  // «Drum Cartridge» and waste toner containers are printer parts, even
+  // when the catalogue also uses the generic word cartridge or toner.
+  if (/фото[ -]?барабан|драм[ -]?картридж|photoconductor|\bdrum\b|waste[ _-]?toner|отработан\S* тонер/.test(text)) return false;
   return CONSUMABLE_CARTRIDGE_TOKENS.some((token) => text.includes(token));
 }
 
