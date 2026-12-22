@@ -96,13 +96,26 @@ def test_referenced_inline_content_ids_handles_cid_variants():
         '<p><img src="cid:Logo@Example"></p>'
         '<div style="background:url(cid:<bg-image>)"></div>'
         '<p><img src="cid:plain"></p>'
+        '<style>.logo{background:url("cid:sheet")}</style>'
     )
 
     assert referenced_inline_content_ids(body) == {
         "logo@example",
         "bg-image",
         "plain",
+        "sheet",
     }
+
+
+def test_quoted_text_cannot_reintroduce_a_deselected_attachment():
+    service = ForwardAttachmentService()
+    body = ('<blockquote>See cid:pdf-cid and &lt;img src=&quot;cid:inline-pdf&quot;&gt;</blockquote>'
+            '<img alt="cid:pdf-cid" src="cid:logo">')
+    for selection in ({"retain_attachment_ids": set()}, {"inline_only": True}):
+        attachments = service._collect_forwarded_attachments(
+            item=_forward_item(), account=object(), body_html=body, **selection,
+        )
+        assert _summary(attachments) == [("logo.png", b"png", "image/png", "logo", True)]
 
 
 def test_collect_forwarded_attachments_keeps_regular_files_and_skips_unused_inline_images():

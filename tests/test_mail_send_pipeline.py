@@ -235,7 +235,12 @@ def test_send_pipeline_rejects_invalid_forward_attachment_reference():
         )
 
 
-def test_send_pipeline_reply_loads_header_fields_only():
+@pytest.mark.parametrize(("body", "is_html"), [
+    ("<p>Hi</p>", True),
+    ('Example: <img src="cid:logo">', False),
+    ('<blockquote>See cid:report and &lt;img src=&quot;cid:logo&quot;&gt;</blockquote>', True),
+])
+def test_send_pipeline_reply_loads_header_fields_only(body, is_html):
     source = SimpleNamespace(message_id="<reply@example.com>", references="<prev@example.com>")
     located = {}
 
@@ -245,7 +250,7 @@ def test_send_pipeline_reply_loads_header_fields_only():
 
     msg = _pipeline().send(
         account=SimpleNamespace(sent="sent-folder"),
-        send_plan=_plan(reply_to_message_id="encoded-reply"),
+        send_plan=_plan(reply_to_message_id="encoded-reply", body=body, is_html=is_html),
         attachments=[],
         decode_message_id=lambda token: ("inbox", "reply-ex") if token == "encoded-reply" else ("inbox", "other"),
         resolve_folder=lambda *_args: (SimpleNamespace(), "inbox"),
