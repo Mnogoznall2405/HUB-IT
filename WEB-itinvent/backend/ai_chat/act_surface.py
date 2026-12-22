@@ -17,6 +17,7 @@ the same run_id, and the chat layer dedupes the stable ``client_message_id``.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import mimetypes
@@ -32,7 +33,7 @@ from backend.ai_chat.document_history import document_scope, pin_documents
 from backend.ai_chat.desktop_scope import SHARED_ACTION_GENERATION, desktop_run_id, desktop_run_prefix
 from backend.assistant_gateway.grants import shared_actions_enabled
 from backend.ai_chat.mail_forward import forward_identity, pin_forward_files
-from backend.ai_chat.mail_reply import reply_source, reply_targets
+from backend.ai_chat.mail_reply import mail_content_digest, mail_source_ref, reply_source, reply_targets
 from backend.ai_chat.schemas import DesktopMailDraftRequest
 from backend.ai_chat.tools.office import coerce_mail_recipients
 from backend.appdb.db import app_session
@@ -159,8 +160,12 @@ class DesktopMailSourceUnavailable(Exception):
     """The selected mailbox, original message or pending draft cannot be used."""
 
 
-def prepare_desktop_mail_draft(*, user_id: int, generation: int, request: DesktopMailDraftRequest) -> dict:
-    """Prepare, but never send, the reply or forward selected in the HUB host."""
+def prepare_source_mail(*, user_id: int, request: DesktopMailDraftRequest, expected_ref: str | None = None) -> dict:
+    """Open and pin the original for a server-owned reply/forward draft.
+
+    Shared preparation of the desktop host and the shared-actions tool path: same
+    fresh read, same validation, same payload. Never sends anything.
+    """
     lookup = dict(user_id=user_id, mailbox_id=request.mailbox_id, message_id=request.message_id)
     try:
         message = mail_service.get_message(**lookup, fresh=True)
@@ -169,6 +174,10 @@ def prepare_desktop_mail_draft(*, user_id: int, generation: int, request: Deskto
     if (not isinstance(message, dict) or message.get("id") != request.message_id
             or message.get("mailbox_id") != request.mailbox_id):
         raise DesktopMailSourceUnavailable("Исходное письмо или почтовый ящик изменились.")
+
+    if expected_ref is not None:
+        if not hmac.compare_digest(expected_ref, mail_source_ref(user_id, request.opencode_session_id, message)):
+            raise DesktopMailSourceUnavailable("Исходное письмо изменилось. Откройте его заново.")
 
     reply = request.kind == "reply"
     action_type = ACTION_OFFICE_MAIL_REPLY if reply else ACTION_OFFICE_MAIL_FORWARD
@@ -185,6 +194,8 @@ def prepare_desktop_mail_draft(*, user_id: int, generation: int, request: Deskto
         if not isinstance(context.get("to"), list) or not 1 <= len(context["to"]) <= 50:
             raise DesktopMailSourceUnavailable("У исходного письма нет проверенного адреса для ответа.")
         source = reply_source(message)
+        if expected_ref is not None:
+            source["content_sha256"] = mail_content_digest(message)
         recipients = reply_targets(source)
         try:
             # The normalizer can split composite addresses or strip surrounding prose.
@@ -204,13 +215,22 @@ def prepare_desktop_mail_draft(*, user_id: int, generation: int, request: Deskto
             raise DesktopMailSourceUnavailable(str(exc)) from exc
         payload.update(to=[str(request.recipient)], forward_message_id=request.message_id)
 
+
+    return dict(action_type=action_type, payload=payload, pin_delivery=True,
+                reply_source_pin=source if reply else None, forward_source_pin=None if reply else source)
+
+
+def prepare_desktop_mail_draft(*, user_id: int, generation: int, request: DesktopMailDraftRequest) -> dict:
+    """Prepare, but never send, the reply or forward selected in the HUB host."""
+    prepared = prepare_source_mail(user_id=user_id, request=request)
+    reply = request.kind == "reply"
+    action_type = prepared["action_type"]
     surface = ensure_act_surface(user_id=user_id)
     kind = DESKTOP_MAIL_RUN_PREFIX.rstrip("-")
     prefix = desktop_run_prefix(kind, generation, request.opencode_session_id)
     card = build_office_mail_draft(
-        action_type=action_type, conversation_id=surface["conversation_id"], run_id=desktop_run_id(kind, generation, request.opencode_session_id),
-        requester_user_id=user_id, payload=payload, pin_delivery=True,
-        reply_source_pin=source if reply else None, forward_source_pin=None if reply else source,
+        conversation_id=surface["conversation_id"], run_id=desktop_run_id(kind, generation, request.opencode_session_id),
+        requester_user_id=user_id, **prepared,
     )
     if card.get("dedupe_replayed"):
         # Dedupe spans the conversation. Never rebind or cancel a card from a different login.
