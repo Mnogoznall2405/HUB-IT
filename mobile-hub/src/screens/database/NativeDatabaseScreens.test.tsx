@@ -44,6 +44,7 @@ jest.mock('../../preferences/PreferencesContext', () => ({
 
 
 jest.mock('../../api/databaseApi', () => ({
+  EquipmentWorkValidationError: class extends Error {},
   getCurrentDatabase: jest.fn(),
   listEquipment: jest.fn(),
   listConsumables: jest.fn(),
@@ -3283,6 +3284,42 @@ it.each([
   expect(databaseApi.consumeConsumableStock).not.toHaveBeenCalled();
 });
 
+it('starts a new stock write-off after closing and rescanning an item with a lost response', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  const paper = { ...pairConsumable, type_name: 'Бумага', model_name: 'A4' };
+  (databaseApi.getConsumableById as jest.Mock).mockResolvedValue(paper);
+  const consume = databaseApi.consumeConsumableStock as jest.Mock;
+  consume.mockRejectedValueOnce(new Error('Нет ответа'));
+  const view = await render(<NativeDatabaseScreen />);
+  const scanAndConsume = async () => {
+    await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+    await scanQr(view, pairConsumableQr);
+    await fireEvent.press(await view.findByTestId('native-consumable-scan-consume'));
+  };
+  await scanAndConsume();
+  await fireEvent.press(await view.findByText('Закрыть'));
+  await scanAndConsume();
+  expect(consume).toHaveBeenCalledTimes(2);
+  expect(consume.mock.calls[1][3].operationId).not.toBe(consume.mock.calls[0][3].operationId);
+});
+
+it('allows correcting a printer selection after local work validation fails', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  (databaseApi.recordEquipmentWork as jest.Mock).mockRejectedValueOnce(
+    new databaseApi.EquipmentWorkValidationError('В карточке не указан серийный номер'),
+  );
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await fireEvent.press(await view.findByTestId('native-pair-mode-start'));
+  await scanQr(view, pairConsumableQr);
+  await scanQr(view, 'INV_NO: INV-9');
+  await fireEvent.press(await view.findByTestId('native-consumable-scan-consume'));
+  await view.findByText('В карточке не указан серийный номер');
+  await fireEvent.press(view.getByLabelText('Выбрать другую МФУ'));
+  expect(view.getByLabelText('Поиск МФУ')).toBeEnabled();
+});
+
 it('retries the same paired write-off when the response was lost and stock already changed', async () => {
   mockPermissions = ['database.read', 'database.write'];
   mockPairApi();
@@ -3299,6 +3336,8 @@ it('retries the same paired write-off when the response was lost and stock alrea
   await scanQr(view, 'INV_NO: INV-9');
   await fireEvent.press(await view.findByTestId('native-consumable-scan-consume'));
   await view.findByText('2 шт.');
+  expect(view.getByLabelText('Изменить тип расходника')).toBeDisabled();
+  expect(view.getByLabelText('Выбрать другую МФУ')).toBeDisabled();
   await fireEvent.press(view.getByTestId('native-consumable-scan-consume'));
   await waitFor(() => expect(recordWork).toHaveBeenCalledTimes(2));
   expect(recordWork.mock.calls[1][0].operationId).toBe(recordWork.mock.calls[0][0].operationId);

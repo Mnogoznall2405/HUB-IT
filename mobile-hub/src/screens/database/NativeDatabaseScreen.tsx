@@ -32,6 +32,7 @@ import {
   listEquipment,
   getEquipment,
   getEquipmentByInvNos,
+  EquipmentWorkValidationError,
   recordEquipmentWork,
   searchEquipment,
   searchEquipmentActs,
@@ -344,9 +345,12 @@ function DatabaseContent() {
   const [scanCardMfu, setScanCardMfu] = useState<EquipmentRecord | null>(null);
   const [supplyType, setSupplyType] = useState<PrinterSupplyType | null>(null);
   const [editingSupplyType, setEditingSupplyType] = useState(false);
-  const [consumeError, setConsumeError] = useState('');
+  const [consumeError, setConsumeError] = useState<{ message: string; retryId?: string } | null>(null);
+  const consumeInFlight = useRef(false);
+  const retryId = consumeError?.retryId;
+  const selectionLocked = scanCardBusy || Boolean(retryId);
   const requiresMfu = supplyType !== null;
-  const consumeDisabled = scanCardBusy || offlineMode || !scanCard || scanCard.qty <= 0
+  const consumeDisabled = scanCardBusy || offlineMode || !scanCard || (scanCard.qty <= 0 && !retryId)
     || (requiresMfu && !scanCardMfu);
   const [scanCardMfuSuggested, setScanCardMfuSuggested] = useState<EquipmentRecord[]>([]);
   const [scanCardMfuQuery, setScanCardMfuQuery] = useState('');
@@ -807,7 +811,7 @@ function DatabaseContent() {
     }
     const targetDatabaseId = payload.databaseId || currentDatabase?.id || '';
     setScanCardBusy(true);
-    setConsumeError('');
+    setConsumeError(null);
     setScanCardPrinters(null);
     setScanCardMfu(null);
     setScanCardMfuSuggested([]);
@@ -906,6 +910,7 @@ function DatabaseContent() {
   // Reset the MFU picker whenever the scan card closes or a new one opens.
   useEffect(() => {
     if (scanCard) return;
+    setConsumeError(null);
     setSupplyType(null);
     setEditingSupplyType(false);
     setScanCardMfu(null);
@@ -983,18 +988,14 @@ function DatabaseContent() {
   }, [canWrite, debouncedMfuQuery, offlineMode, requiresMfu, scanCard, scanCardDbId, currentDatabase?.id]);
 
   const consumeFromScanCard = useCallback(async () => {
-    if (!scanCard || consumeDisabled || !canWrite) return;
-    setConsumeError('');
+    if (!scanCard || consumeDisabled || !canWrite || consumeInFlight.current) return;
+    consumeInFlight.current = true;
+    setEditingSupplyType(false);
     setScanCardBusy(true);
     setError('');
     const targetDatabaseId = scanCardDbId || currentDatabase?.id;
-    // The refreshed stock may already include a deduction whose response was lost.
-    // Keep the id for this pair until the server confirms the operation.
-    const opKey = JSON.stringify([targetDatabaseId, scanCard.id, scanCardMfu?.inv_no, supplyType]);
-    if (consumeOpRef.current.key !== opKey) {
-      consumeOpRef.current = { key: opKey, id: `consume-${scanCard.id}-${scanCard.qty}-${Date.now().toString(36)}` };
-    }
-    const operationId = consumeOpRef.current.id;
+    // A retry belongs to the current card, even if the stock refresh shows a deduction.
+    const operationId = retryId || `consume-${scanCard.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     try {
       let nextQty: number;
       if (supplyType && scanCardMfu) {
@@ -1019,28 +1020,37 @@ function DatabaseContent() {
         nextQty = typeof result.qty_new === 'number' ? result.qty_new : Math.max(0, scanCard.qty - 1);
         setNotice(`Списано: ${scanCard.model_name || scanCard.type_name || 'расходник'}. Остаток: ${nextQty}.`);
       }
-      consumeOpRef.current = { key: '', id: '' };
+      setConsumeError(null);
       setScanCard((current) => (current ? { ...current, qty: nextQty } : current));
       if (targetDatabaseId === currentDatabase?.id) {
         setConsumables((current) => current.map((item) => (item.id === scanCard.id ? { ...item, qty: nextQty } : item)));
       }
     } catch (cause) {
-      setConsumeError(formatApiError(cause, 'Не удалось списать расходник.'));
+      const status = axios.isAxiosError(cause) ? cause.response?.status : undefined;
+      const rejected = cause instanceof EquipmentWorkValidationError
+        || status === 400 || status === 401 || status === 403 || status === 404 || status === 422;
+      setConsumeError({
+        message: formatApiError(cause, 'Не удалось списать расходник.'),
+        // Rejection of a later retry cannot rule out a successful first request.
+        retryId: retryId || (rejected ? undefined : operationId),
+      });
+      if (cause instanceof EquipmentWorkValidationError) return;
       // Stock may already have been deducted before a history-write failure —
       // resync the displayed qty so the card never shows a stale remainder.
       await getConsumableById(scanCard.id, targetDatabaseId || undefined)
         .then((fresh) => {
           if (!fresh) return;
-          setScanCard(current => current === scanCard ? fresh : current);
+          setScanCard(current => current === scanCard ? { ...current, qty: fresh.qty } : current);
           if (targetDatabaseId === currentDatabase?.id) {
             setConsumables((current) => current.map((item) => (item.id === fresh.id ? { ...item, qty: fresh.qty } : item)));
           }
         })
         .catch(() => undefined);
     } finally {
+      consumeInFlight.current = false;
       setScanCardBusy(false);
     }
-  }, [canWrite, consumeDisabled, currentDatabase?.id, scanCard, scanCardDbId, scanCardMfu, supplyType]);
+  }, [canWrite, consumeDisabled, currentDatabase?.id, retryId, scanCard, scanCardDbId, scanCardMfu, supplyType]);
 
   // Офлайн-поиск техники по инв. номеру. Каждый источник читается независимо:
   // сбой одного кэша не должен закрывать остальные — иначе рабочий снимок не найдётся.
@@ -1159,7 +1169,7 @@ function DatabaseContent() {
     setScanCardMfuQuery('');
     setScanCardMfuResults(null);
     setScanCardMfuSearching(false);
-    setConsumeError('');
+    setConsumeError(null);
   }, []);
 
   const finishPairScan = useCallback((consumable: ConsumableRecord, mfu: EquipmentRecord | null, targetDatabaseId: string) => {
@@ -1293,7 +1303,6 @@ function DatabaseContent() {
 
   // «Быстрые фото»: QR выбирает технику, затвор снимает кадр той же камерой,
   // отправка идёт фоновой очередью.
-  const consumeOpRef = useRef({ key: '', id: '' });
   const scanCameraRef = useRef<CameraView | null>(null);
   const [scanPhotoCapturing, setScanPhotoCapturing] = useState(false);
   // Кадр ждёт подтверждения, пока его не повернули/приняли/переснимут.
@@ -2424,7 +2433,7 @@ function DatabaseContent() {
                   </View>
                 ) : null}
                 {canWrite && !requiresMfu ? (
-                  <Pressable accessibilityRole="button" disabled={scanCardBusy || offlineMode} onPress={() => setSupplyType('printer_consumable')} style={styles.dialogButton}>
+                  <Pressable accessibilityRole="button" disabled={selectionLocked || offlineMode} onPress={() => setSupplyType('printer_consumable')} style={styles.dialogButton}>
                     <Text style={[styles.dialogButtonText, { color: accentColor }]}>Установить в МФУ</Text>
                   </Pressable>
                 ) : null}
@@ -2434,7 +2443,7 @@ function DatabaseContent() {
                       accessibilityRole="button"
                       accessibilityLabel="Изменить тип расходника"
                       accessibilityState={{ expanded: editingSupplyType }}
-                      disabled={scanCardBusy}
+                      disabled={selectionLocked}
                       onPress={() => setEditingSupplyType(value => !value)}
                       style={styles.scanCardMfuInputRow}
                     >
@@ -2449,7 +2458,7 @@ function DatabaseContent() {
                           const selected = supplyType === type;
                           return (
                             <Pressable key={type} accessibilityRole="radio" accessibilityState={{ checked: selected }}
-                              disabled={scanCardBusy} onPress={() => {
+                              disabled={selectionLocked} onPress={() => {
                                 setSupplyType(type);
                                 setEditingSupplyType(false);
                               }}
@@ -2474,7 +2483,7 @@ function DatabaseContent() {
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel="Выбрать другую МФУ"
-                          disabled={scanCardBusy}
+                          disabled={selectionLocked}
                           onPress={() => setScanCardMfu(null)}
                           style={styles.scanCardMfuClear}
                         >
@@ -2544,7 +2553,12 @@ function DatabaseContent() {
                     )}
                   </View>
                 ) : null}
-                {consumeError ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{consumeError}</Text> : null}
+                {consumeError ? (
+                  <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>
+                    {consumeError.message}
+                    {retryId ? ' Повторите запрос в этой карточке. Новое сканирование начнёт отдельное списание.' : ''}
+                  </Text>
+                ) : null}
                 <View style={styles.dialogActions}>
                   <Pressable disabled={scanCardBusy} accessibilityRole="button" onPress={() => { setScanCard(null); setScanCardDbId(''); }} style={styles.dialogButton}>
                     <Text style={[styles.dialogButtonText, { color: tokens.textSecondary }]}>Закрыть</Text>
@@ -2562,7 +2576,7 @@ function DatabaseContent() {
                   </Pressable>
                   {canWrite ? (
                     <Pressable
-                      disabled={scanCardBusy || offlineMode}
+                      disabled={selectionLocked || offlineMode}
                       accessibilityRole="button"
                       accessibilityLabel={`Установить остаток ${scanCard.model_name || 'расходника'}`}
                       onPress={() => {
@@ -2583,11 +2597,13 @@ function DatabaseContent() {
                       disabled={consumeDisabled}
                       accessibilityRole="button"
                       accessibilityState={{ disabled: consumeDisabled }}
-                      accessibilityLabel={`Списать 1 штуку ${scanCard.model_name || 'расходника'}`}
+                      accessibilityLabel={retryId ? 'Повторить запрос' : `Списать 1 штуку ${scanCard.model_name || 'расходника'}`}
                       onPress={() => { void consumeFromScanCard(); }}
                       style={[styles.dialogButton, { backgroundColor: tokens.primary, opacity: consumeDisabled ? 0.55 : 1 }]}
                     >
-                      {scanCardBusy ? <ActivityIndicator size="small" color="#fff" /> : <Text style={[styles.dialogButtonText, { color: '#fff' }]}>Списать 1</Text>}
+                      {scanCardBusy ? <ActivityIndicator size="small" color="#fff" /> : (
+                        <Text style={[styles.dialogButtonText, { color: '#fff' }]}>{retryId ? 'Повторить запрос' : 'Списать 1'}</Text>
+                      )}
                     </Pressable>
                   ) : null}
                 </View>
