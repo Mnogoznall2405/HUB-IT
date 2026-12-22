@@ -176,7 +176,10 @@ def execute_consume_with_work(
     work_kind: Optional[str] = None
     work_kwargs: Optional[dict[str, Any]] = None
     if work:
-        work_kind, work_kwargs = _validated_work_kwargs(work)
+        try:
+            work_kind, work_kwargs = _validated_work_kwargs(work)
+        except ValueError as exc:
+            raise ConsumableConsumeRejected(str(exc)) from exc
 
     canonical_payload = {
         "item_id": item_id,

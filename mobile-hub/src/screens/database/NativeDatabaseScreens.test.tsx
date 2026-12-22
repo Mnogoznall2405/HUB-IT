@@ -3303,19 +3303,23 @@ it('starts a new stock write-off after closing and rescanning an item with a los
   expect(consume.mock.calls[1][3].operationId).not.toBe(consume.mock.calls[0][3].operationId);
 });
 
-it('allows correcting a printer selection after local work validation fails', async () => {
+it.each([
+  ['local validation', new databaseApi.EquipmentWorkValidationError('В карточке не указан серийный номер')],
+  ['server rejection before deduction', {
+    isAxiosError: true,
+    response: { status: 400, headers: { 'x-consumable-outcome': 'rejected' } },
+  }],
+])('allows correcting a printer selection after %s', async (_, failure) => {
   mockPermissions = ['database.read', 'database.write'];
   mockPairApi();
-  (databaseApi.recordEquipmentWork as jest.Mock).mockRejectedValueOnce(
-    new databaseApi.EquipmentWorkValidationError('В карточке не указан серийный номер'),
-  );
+  (databaseApi.recordEquipmentWork as jest.Mock).mockRejectedValueOnce(failure);
   const view = await render(<NativeDatabaseScreen />);
   await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
   await fireEvent.press(await view.findByTestId('native-pair-mode-start'));
   await scanQr(view, pairConsumableQr);
   await scanQr(view, 'INV_NO: INV-9');
   await fireEvent.press(await view.findByTestId('native-consumable-scan-consume'));
-  await view.findByText('В карточке не указан серийный номер');
+  expect(view.getByLabelText('Изменить тип расходника')).toBeEnabled();
   await fireEvent.press(view.getByLabelText('Выбрать другую МФУ'));
   expect(view.getByLabelText('Поиск МФУ')).toBeEnabled();
 });

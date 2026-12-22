@@ -266,6 +266,7 @@ def test_pc_cartridge_target_rejected_before_stock_change(consume_env):
         response = consume_env["client"].post("/equipment/consumables/consume", json=payload)
         assert response.status_code == 400
         assert "ПК" in response.json()["detail"]
+        assert response.headers["X-Consumable-Outcome"] == "rejected"
     assert consume_env["state"] == {"qty": 5, "calls": 0}
 
     payload["work"]["payload"]["printer_model"] = "HP LaserJet M404"

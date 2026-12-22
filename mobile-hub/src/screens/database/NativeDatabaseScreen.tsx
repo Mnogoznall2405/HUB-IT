@@ -1026,9 +1026,11 @@ function DatabaseContent() {
         setConsumables((current) => current.map((item) => (item.id === scanCard.id ? { ...item, qty: nextQty } : item)));
       }
     } catch (cause) {
-      const status = axios.isAxiosError(cause) ? cause.response?.status : undefined;
+      const response = axios.isAxiosError(cause) ? cause.response : undefined;
+      const status = response?.status;
       // A server can return 400 while writing history after the stock checkpoint.
       const rejected = cause instanceof EquipmentWorkValidationError
+        || response?.headers?.['x-consumable-outcome'] === 'rejected'
         || status === 401 || status === 403 || status === 404 || status === 422;
       setConsumeError({
         message: formatApiError(cause, 'Не удалось списать расходник.'),

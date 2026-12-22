@@ -2367,11 +2367,17 @@ async def consume_consumable(
             )
         except consumable_work_service.ConsumableConsumeRejected as exc:
             message = exc.message
+            response_status = status.HTTP_400_BAD_REQUEST
             if message == "Consumable not found":
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=message)
-            if message == "Insufficient consumable quantity":
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=message)
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
+                response_status = status.HTTP_404_NOT_FOUND
+            elif message == "Insufficient consumable quantity":
+                response_status = status.HTTP_409_CONFLICT
+            # Other failures (including a ValueError during history write) can follow a deduction.
+            raise HTTPException(
+                status_code=response_status,
+                detail=message,
+                headers={"X-Consumable-Outcome": "rejected"},
+            ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
         await run_in_threadpool(invalidate_equipment_cache, db_id)
