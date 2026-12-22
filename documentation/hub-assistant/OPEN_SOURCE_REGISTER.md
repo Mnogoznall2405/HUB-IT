@@ -3,7 +3,7 @@
 | Компонент | Назначение | Лицензия | Где | Статус |
 |---|---|---|---|---|
 | OpenCode v2.4.2 (`fc31a485`) | агентное ядро и GUI | MIT | AppContainer / iframe | ИСПОЛЬЗУЕТСЯ |
-| Bun 1.4.4 | runtime | MIT | AppContainer | ИСПОЛЬЗУЕТСЯ |
+| Bun 1.5.0 | runtime | MIT | AppContainer | ИСПОЛЬЗУЕТСЯ |
 | OpenWork (`packages/workbook`, паттерны вложений) | идеи preview-first, detectOfficeKind, safe-URL | MIT (вне `ee/`) | заимствование паттернов | КАНДИДАТ |
 | Open XML SDK | DOCX/XLSX/PPTX низкоуровнево | MIT | Hub.AgentTools | КАНДИДАТ (основной) |
 | ClosedXML | Excel чтение/запись/сортировка/фильтры/группировка | MIT | Hub.AgentTools | КАНДИДАТ (основной) |

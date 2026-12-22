@@ -491,9 +491,10 @@ $bunRoot = Join-Path $buildRoot "bun-$($manifest.bun.version)"
 $bunExe = Join-Path $bunRoot "bun-windows-x64\bun.exe"
 if (-not (Test-Path -LiteralPath $bunExe -PathType Leaf)) {
     $downloadDir = Join-Path $artifactRoot "downloads"
-    $zipPath = Join-Path $downloadDir "bun-windows-x64.zip"
+    $zipPath = Join-Path $downloadDir "bun-windows-x64-$($manifest.bun.version).zip"
     New-Item -ItemType Directory -Force $downloadDir | Out-Null
     if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { Invoke-WebRequest -Uri $manifest.bun.downloadUrl -OutFile $zipPath }
+    if ((Get-Sha256Hex $zipPath) -ne $manifest.bun.archiveSha256) { throw "Unexpected Bun archive SHA256: $zipPath" }
     if (Test-Path $bunRoot) { Remove-Item -Recurse -Force $bunRoot }
     Expand-Archive -Path $zipPath -DestinationPath $bunRoot
 }
