@@ -324,9 +324,11 @@ class WorksManager:
 
             normalized_color = str(cartridge_color or "").strip().lower()
             normalized_model = str(cartridge_model or "").strip().lower()
+            # Printer parts share the cartridge journal. Legacy cartridges have no type.
             matches = [
                 rec for rec in data
-                if self._record_matches_db_scope(rec, db_name)
+                if str(rec.get("component_type") or "").strip().lower() not in self.PRINTER_COMPONENT_TYPES
+                and self._record_matches_db_scope(rec, db_name)
                 and self._record_matches_serial(rec, serial_number, hw_serial_number, inv_no) and (
                     not normalized_color or str(rec.get('cartridge_color') or '').strip().lower() == normalized_color
                 ) and (

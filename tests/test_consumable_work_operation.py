@@ -187,6 +187,17 @@ def test_catalog_supply_is_visible_in_printer_history_after_replay(consume_env, 
     assert records[0]["inv_no"] == "INV-1"
     assert records[0]["component_name"] == "Ролик подачи бумаги"
     assert records[0]["component_model"] == "QA-R42"
+    history = manager.get_cartridge_replacement_history(serial_number="SN-1", db_name="main")
+    assert history["count"] == 0
+    assert history["last_date"] is None
+
+    # Older records did not specify component_type for cartridges.
+    consume_env["works"].append_to_json(manager.CARTRIDGE_FILE, {
+        "serial_number": "SN-1", "db_name": "main", "timestamp": "2025-01-01T00:00:00",
+    })
+    history = manager.get_cartridge_replacement_history(serial_number="SN-1", db_name="main")
+    assert history["count"] == 1
+    assert str(history["last_date"]).startswith("2025-01-01")
 
 
 def test_failed_work_write_then_retry_does_not_double_consume(consume_env):
