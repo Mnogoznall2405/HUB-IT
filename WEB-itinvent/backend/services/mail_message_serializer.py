@@ -406,7 +406,8 @@ class MailMessageSerializer:
 
         resolved_mailbox_id = _normalize_text(mailbox_id)
         encoded_message_id = encode_message_id(folder_key, _normalize_text(getattr(item, "id", "")), resolved_mailbox_id)
-        referenced_content_ids = set() if is_text else referenced_inline_content_ids(body_html)
+        # Use the original EWS type, just as forward_attachments does on re-read.
+        referenced_content_ids = referenced_inline_content_ids(body)
 
         attachments = []
         remaining_inline_budget = inline_embed_budget

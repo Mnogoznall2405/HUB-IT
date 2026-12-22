@@ -319,6 +319,8 @@ _CID_REFERENCE_RE = re.compile(r"cid:\s*<?([^\"'\s>)]+)", re.IGNORECASE)
 
 def referenced_inline_content_ids(value: Any) -> set[str]:
     """Return normalized Content-IDs referenced by cid: links in an HTML body."""
+    if getattr(value, "body_type", None) == "Text":
+        return set()
     source = str(value or "")
     if not source:
         return set()
