@@ -1590,6 +1590,20 @@ describe('HUB Assistant shared runtime transport', () => {
     localStorage.removeItem('user');
   });
 
+  it('does not open a local Desktop history for an unavailable shared OpenCode link', async () => {
+    const host = installWebViewHost();
+    assistantApi.hasPermission.mockImplementation(permission => permission === 'chat.ai.sandbox');
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    try {
+      await renderSettledPage('/ai-agent?mode=opencode');
+      expect(await screen.findByText('OpenCode недоступен')).toBeInTheDocument();
+      expect(host.postMessage.mock.calls.some(([message]) => message?.type?.startsWith('opencode.'))).toBe(false);
+      expect(assistantApi.listAiBots).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem('user');
+    }
+  });
+
   it('modern desktop default shared posts nothing to the native host', async () => {
     const host = installWebViewHost();
     const emit = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
