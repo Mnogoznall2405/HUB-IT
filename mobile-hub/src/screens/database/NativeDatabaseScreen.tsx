@@ -83,7 +83,7 @@ import { openNativeFile } from '../../files/nativeAttachmentDownloads';
 import { downloadEquipmentAct } from '../../database/nativeDatabaseFiles';
 import { nativeEquipmentDestination } from '../../database/nativeDatabaseFeature';
 import { buildNativeConsumableQrPrintHtml, CONSUMABLE_QR_BATCH_LIMIT, type ConsumableQrPrintFormat } from '../../database/nativeConsumableQrPrint';
-import { equipmentTitle, filterConsumables, isCartridgeLikeConsumable, isPrinterLikeEquipment, parseInventoryQrPayload, type DatabaseViewMode, type InventoryQrPayload } from '../../database/nativeDatabaseModel';
+import { equipmentTitle, filterConsumables, isCartridgeLikeConsumable, isPrinterComponentConsumable, isPrinterLikeEquipment, parseInventoryQrPayload, type DatabaseViewMode, type InventoryQrPayload } from '../../database/nativeDatabaseModel';
 import { useNativeScanBatch } from '../../database/useNativeScanBatch';
 import { rotateLocalPhoto } from '../../database/photoRotate';
 import { logChatDevice } from '../../diagnostics/chatDeviceLog';
@@ -822,6 +822,8 @@ function DatabaseContent() {
         setError(`Расходник с ID ${payload.itemId} не найден.`);
         return;
       }
+      setComponentMode(isPrinterComponentConsumable(item));
+      setComponent(null);
       setScanCard(item);
       setScanCardDbId(targetDatabaseId);
     } catch (cause) {

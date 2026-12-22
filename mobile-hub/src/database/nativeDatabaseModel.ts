@@ -91,12 +91,17 @@ export function equipmentStatusTone(statusName: string | null | undefined): Equi
 
 const CONSUMABLE_CARTRIDGE_TOKENS = ['картридж', 'катридж', 'тонер', 'cartridge', 'toner'];
 
-export function isCartridgeLikeConsumable(item: ConsumableRecord | null | undefined): boolean {
-  if (!item) return false;
-  const text = `${item.type_name} ${item.model_name}`.toLocaleLowerCase('ru-RU');
+export function isPrinterComponentConsumable(item: ConsumableRecord): boolean {
+  const text = [item.type_name, item.model_name, item.part_no].join(' ').toLocaleLowerCase('ru-RU');
   // «Drum Cartridge» and waste toner containers are printer parts, even
   // when the catalogue also uses the generic word cartridge or toner.
-  if (/фото[ -]?барабан|драм[ -]?картридж|photoconductor|\bdrum\b|waste[ _-]?toner|отработан\S* тонер/.test(text)) return false;
+  // Some Xerox records contain only the part number of the drum.
+  return /фото[ -]?барабан|драм[ -]?картридж|photoconductor|\bdrum\b|\b013r00688\b|waste[ _-]?toner|отработан\S* тонер/.test(text);
+}
+
+export function isCartridgeLikeConsumable(item: ConsumableRecord | null | undefined): boolean {
+  if (!item || isPrinterComponentConsumable(item)) return false;
+  const text = [item.type_name, item.model_name].join(' ').toLocaleLowerCase('ru-RU');
   return CONSUMABLE_CARTRIDGE_TOKENS.some((token) => text.includes(token));
 }
 

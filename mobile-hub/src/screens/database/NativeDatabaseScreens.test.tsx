@@ -3220,6 +3220,29 @@ it('completes an MFU→consumable pair in the reversed order', async () => {
   expect(view.getByText('HP LaserJet M404')).toBeTruthy();
 });
 
+it.each(['Drum Cartridge', 'Расходник'])('requires a printer for a drum QR outside pair mode (%s)', async type_name => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  const drum = { ...pairConsumable, type_name, model_name: '013R00688' };
+  (databaseApi.getConsumableById as jest.Mock).mockResolvedValue(drum);
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await scanQr(view, pairConsumableQr);
+  const submit = await view.findByTestId('native-consumable-scan-consume');
+  expect(submit).toBeDisabled();
+  await fireEvent.press(view.getByText('Фотобарабан'));
+  expect(submit).toBeDisabled();
+  await fireEvent.press(view.getByTestId('native-scan-mfu-qr'));
+  mockQrScanData = 'INV_NO: INV-9';
+  await fireEvent.press(await view.findByTestId('native-database-qr-camera', { includeHiddenElements: true }));
+  await view.findByText(pairMfu.model_name);
+  await fireEvent.press(await view.findByTestId('native-consumable-scan-consume'));
+  expect(databaseApi.recordEquipmentWork).toHaveBeenCalledWith(expect.objectContaining({
+    kind: 'component', componentType: 'photoconductor', consumable: drum,
+  }));
+  expect(databaseApi.consumeConsumableStock).not.toHaveBeenCalled();
+});
+
 it('keeps stock-only consumption available for an ordinary supply outside pair mode', async () => {
   mockPermissions = ['database.read', 'database.write'];
   const paper = { ...pairConsumable, type_name: 'Бумага', model_name: 'A4' };
