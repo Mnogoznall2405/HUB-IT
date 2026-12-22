@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 
 from backend.ai_chat.mail_forward import forward_identity, pin_forward_files
 from backend.ai_chat.mail_reply import forward_requested, mail_source_ref, reply_source, reply_targets
+from backend.ai_chat.mail_send_review import review_mail_send
 from backend.ai_chat.tools.base import AiTool, AiToolResult, AiToolValidationError
 from backend.ai_chat.tools.context import (
     AiToolExecutionContext,
@@ -983,6 +984,26 @@ def _shared_source_draft(context: AiToolExecutionContext, args: "SharedReplyArgs
         prepared = prepare_source_mail(user_id=int(context.user_id), request=request, expected_ref=args.source_ref)
     except (DesktopMailSourceUnavailable, ValueError) as exc:
         raise AiToolValidationError(str(exc)) from exc
+    if isinstance(args, SharedForwardArgs):
+        def resolve_names(address: str) -> list[str]:
+            rows = mail_service.search_contacts(int(context.user_id), address) or []
+            return [str(row.get("name") or "") for row in rows
+                    if str(row.get("email") or "").strip().lower() == address.lower()]
+
+        # Only review the model's new comment, not instructions quoted from the original.
+        review = review_mail_send(
+            to=prepared["payload"]["to"], subject="", body=args.body,
+            input_text=context.tool_settings.get("input_observation"), resolve_names=resolve_names,
+        )
+        if review.get("refusal"):
+            # A tool-level refusal, not a protocol error: the injection signature is a
+            # business outcome of execution, so the model receives an isError tool result.
+            return AiToolResult(
+                tool_id=tool_id, ok=False,
+                data={"diagnostic": {"error_code": "mail_send_review_refused", "message": str(review["refusal"])}},
+                error=str(review["refusal"]),
+            )
+        prepared["review"] = review
     if context.cancellation_requested():
         raise AiToolValidationError("Подготовка письма отменена.")
     card = build_office_mail_draft(

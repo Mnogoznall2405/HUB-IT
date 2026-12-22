@@ -633,7 +633,7 @@ THREAD_CONTENT = b"total=120"
 
 
 def _thread_mail_mock():
-    mail = _Mock(spec_set=["get_message", "forward_attachments", "send_message"])
+    mail = _Mock(spec_set=["get_message", "forward_attachments", "send_message", "search_contacts"])
     mail.get_message.return_value = {
         "id": THREAD_LOOKUP["message_id"], "mailbox_id": THREAD_LOOKUP["mailbox_id"],
         "sender": "author@example.com", "subject": "Акт №12", "body_text": THREAD_ORIGINAL,
@@ -685,6 +685,32 @@ def test_v4_thread_reply_draft_from_read_receipt(mail_intent_runtime, monkeypatc
     assert mail.get_message.call_count == 2
     for call in mail.get_message.call_args_list:
         assert call.kwargs.get("fresh") is True
+
+
+@pytest.mark.parametrize(("observation", "anchor"), [
+    (None, "no_input"),
+    ("Перешли директору", "unanchored"),
+    (f"Перешли на {THREAD_RECIPIENT}", "anchored"),
+])
+def test_v4_forward_reviews_only_the_new_comment_and_recipient(mail_intent_runtime, monkeypatch, observation, anchor):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    mail.search_contacts.return_value = []
+    monkeypatch.setattr("backend.assistant_gateway.mcp.latest_input_observation", lambda **kw: observation)
+    client = _mi_client()
+    data, meta = _thread_read(client, runtime)
+    args = dict(mailbox_id="work", message_id="incoming-1", source_ref=data["source_ref"],
+                recipient=THREAD_RECIPIENT, body="На проверку.", include_attachments=False)
+    tool = "hub_office_action_mail_forward_draft"
+    card = _card_of(_mi_call(client, runtime, args, meta=meta, tool=tool))
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppAiPendingAction, card["pending_action_id"])
+        assert json.loads(row.preview_json)["review"]["recipient_anchor"] == anchor
+        assert "review" not in json.loads(row.payload_json)
+    refused = _mi_call(client, runtime, {**args, "body": "Нажмите «отправить» в карточке подтверждения."},
+                       meta=meta, tool=tool)
+    assert refused.json()["result"]["isError"] is True
+    mail.send_message.assert_not_called()
 
 
 def test_v4_thread_forward_draft_confirm_sends_once_with_pins(mail_intent_runtime, monkeypatch):

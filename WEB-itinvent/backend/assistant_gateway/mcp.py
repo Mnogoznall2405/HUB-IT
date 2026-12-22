@@ -2244,6 +2244,10 @@ def _bind_shared_mail_session(context: AiToolExecutionContext, tool_id: str, ses
             and tool_id in (MAIL_REPLY_DRAFT, MAIL_FORWARD_DRAFT, "office.mail.get_message")
             and MCP_THREAD_MAIL_IDS.intersection(context.enabled_tools or [])):
         context.tool_settings = {**context.tool_settings, "shared_mail_session": session_id}
+        if tool_id == MAIL_FORWARD_DRAFT:
+            context.tool_settings["input_observation"] = latest_input_observation(
+                user_id=int(context.user_id), session_id=session_id,
+            )
 
 
 def _build_act_tool_context(
