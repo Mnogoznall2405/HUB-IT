@@ -560,7 +560,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
             const inlineAllowed = shared ? data.shared_inline_actions === true : data.inline_actions === true;
             mailDraftEnabled = shared ? inlineAllowed && data.shared_mail_actions === true : data.mail_draft_intent === true;
             mailSendEnabled = mailDraftEnabled && (shared || data.mail_send_preview === true);
-            sourceEnabled = mailSendEnabled && inlineAllowed;
+            sourceEnabled = mailSendEnabled && inlineAllowed && !(shared && data.shared_mail_thread_drafts === true);
             webAllowed = !shared || data.shared_web_permissions === true;
             if (shared && !webAllowed) setPermissionState({ pending: [], reply: null, notice: '' });
             if (!sourceEnabled) {

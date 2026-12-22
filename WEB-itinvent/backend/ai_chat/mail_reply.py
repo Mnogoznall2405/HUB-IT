@@ -1,10 +1,14 @@
 """Server-owned message identity and reply/forward routing, independent of model-written text."""
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import re
 from email.utils import parseaddr
 from typing import Any
 
+from backend.config import config
 from backend.services.mail_message_listing import received_at_epoch
 
 
@@ -200,6 +204,37 @@ def reply_source(message: dict[str, Any]) -> dict[str, Any]:
     if message.get("internet_message_id"):
         source["internet_message_id"] = message["internet_message_id"]
     return source
+
+
+def mail_content_digest(message: dict) -> str:
+    """Digest of exactly the content fields a body-level recheck must cover."""
+    content = json.dumps([message.get("body_text"), message.get("body_html")], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def mail_source_ref(user_id: int, session_id: str, message: dict) -> str:
+    """Read receipt pinning the exact opened original to one account and one tab.
+
+    This is NOT an authorization or a grant: it only proves the model read this
+    precise message projection in this conversation, so a later draft request can
+    be rejected when the source changed underneath it.
+    """
+    key = str(config.jwt.secret_key or "").encode("utf-8")
+    if not key or not session_id:
+        raise ValueError("Нет контекста исходного письма.")
+    compose = message.get("compose_context")
+    if not isinstance(compose, dict):
+        compose = {}
+    subjects = []
+    for kind in ("reply", "forward"):
+        entry = compose.get(kind)
+        subjects.append(entry.get("subject") if isinstance(entry, dict) else None)
+    identity = [user_id, session_id, reply_source(message), message.get("received_at") or message.get("sent_at"),
+                mail_content_digest(message), subjects,
+                [[a.get(k) for k in ("id", "name", "size", "content_type", "is_inline", "downloadable")]
+                 for a in message.get("attachments") or [] if isinstance(a, dict)]]
+    payload = json.dumps(identity, ensure_ascii=False, separators=(",", ":"), sort_keys=True, default=str).encode("utf-8")
+    return hmac.new(key, b"hub-opencode-mail-source-v1\x00" + payload, hashlib.sha256).hexdigest()[:32]
 
 
 def reply_targets(source: dict[str, Any]) -> list[str]:

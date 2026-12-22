@@ -5,10 +5,11 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from backend.ai_chat.mail_forward import forward_identity, pin_forward_files
-from backend.ai_chat.mail_reply import forward_requested, reply_source, reply_targets
+from backend.ai_chat.mail_reply import forward_requested, mail_source_ref, reply_source, reply_targets
+from backend.ai_chat.mail_send_review import review_mail_send
 from backend.ai_chat.tools.base import AiTool, AiToolResult, AiToolValidationError
 from backend.ai_chat.tools.context import (
     AiToolExecutionContext,
@@ -402,6 +403,30 @@ class MailSendDraftArgs(MailDraftArgs):
         return self
 
 
+class SharedReplyArgs(BaseModel):
+    """Server-only shared-actions reply input: thread routing never comes from the model."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    mailbox_id: str = Field(min_length=1, max_length=128)
+    message_id: str = Field(min_length=1, max_length=2048)
+    source_ref: str = Field(pattern=r"^[0-9a-f]{32}$", description="Copy source_ref exactly from office.mail.get_message in this conversation.")
+    body: str = Field(min_length=1, max_length=12000)
+
+
+class SharedForwardArgs(SharedReplyArgs):
+    recipient: EmailStr
+    body: str = Field(default="", max_length=12000)
+    include_attachments: bool = Field(description="Include the original regular files only if requested. Use false for no attachments.")
+
+    @field_validator("recipient", mode="before")
+    @classmethod
+    def _plain_recipient(cls, value):
+        if isinstance(value, str) and any(ch in value for ch in "<>\r\n"):
+            raise ValueError("expected one plain email address")
+        return value
+
+
 class MailReplyDraftArgs(MailDraftArgs):
     reply_to_message_id: str = Field(..., min_length=1, max_length=2048)
 
@@ -575,12 +600,26 @@ class MailGetMessageTool(AiTool):
 
     def execute(self, *, context: AiToolExecutionContext, args: MailGetMessageArgs) -> AiToolResult:
         _require_permission(context, PERM_MAIL_ACCESS)
+        session = context.tool_settings.get("shared_mail_session")
         message = mail_service.get_message(
             user_id=int(context.user_id),
             mailbox_id=args.mailbox_id,
             message_id=args.message_id,
+            **({"fresh": True} if session else {}),
         )
-        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data=_mail_message_for_ai(message))
+        data = _mail_message_for_ai(message)
+        # A projection can never inherit a receipt, even if the store grew one.
+        data.pop("source_ref", None)
+        if (session and str(message.get("id") or "") == args.message_id
+                and message.get("mailbox_id")
+                and (not args.mailbox_id or str(message.get("mailbox_id") or "") == args.mailbox_id)):
+            try:
+                # Pin the RAW detail, before the HTML-stripping projection.
+                data["source_ref"] = mail_source_ref(int(context.user_id), session, message)
+            except ValueError:
+                # No signing context: the read stays valid, it just carries no receipt.
+                pass
+        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data=data)
 
 
 class ContactsResolveTool(AiTool):
@@ -925,6 +964,55 @@ class MailSendDraftTool(AiTool):
         return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
 
 
+def _shared_source_draft(context: AiToolExecutionContext, args: "SharedReplyArgs", tool_id: str) -> AiToolResult:
+    """Shared-actions (v4) thread draft: the original is re-read fresh server-side,
+    pinned by the exact read receipt, and the card is portal-confirmable only."""
+    from backend.ai_chat.act_surface import DesktopMailSourceUnavailable, prepare_source_mail
+    from backend.ai_chat.action_cards import build_office_mail_draft
+    from backend.ai_chat.schemas import DesktopMailDraftRequest
+
+    session = context.tool_settings.get("shared_mail_session")
+    if (not session or context.intent_mode != "act_draft" or not context.user_payload.get("_shared_actions")
+            or not context.run_id.startswith("mcpact-0-t")):
+        raise AiToolValidationError("Не удалось проверить диалог HUB.")
+    request = DesktopMailDraftRequest(
+        binding_id="shared", opencode_session_id=session, shared_opencode=True,
+        kind="forward" if tool_id == OFFICE_TOOL_ACTION_MAIL_FORWARD_DRAFT else "reply",
+        **args.model_dump(exclude={"source_ref"}),
+    )
+    try:
+        prepared = prepare_source_mail(user_id=int(context.user_id), request=request, expected_ref=args.source_ref)
+    except (DesktopMailSourceUnavailable, ValueError) as exc:
+        raise AiToolValidationError(str(exc)) from exc
+    if isinstance(args, SharedForwardArgs):
+        def resolve_names(address: str) -> list[str]:
+            rows = mail_service.search_contacts(int(context.user_id), address) or []
+            return [str(row.get("name") or "") for row in rows
+                    if str(row.get("email") or "").strip().lower() == address.lower()]
+
+        # Only review the model's new comment, not instructions quoted from the original.
+        review = review_mail_send(
+            to=prepared["payload"]["to"], subject="", body=args.body,
+            input_text=context.tool_settings.get("input_observation"), resolve_names=resolve_names,
+        )
+        if review.get("refusal"):
+            # A tool-level refusal, not a protocol error: the injection signature is a
+            # business outcome of execution, so the model receives an isError tool result.
+            return AiToolResult(
+                tool_id=tool_id, ok=False,
+                data={"diagnostic": {"error_code": "mail_send_review_refused", "message": str(review["refusal"])}},
+                error=str(review["refusal"]),
+            )
+        prepared["review"] = review
+    if context.cancellation_requested():
+        raise AiToolValidationError("Подготовка письма отменена.")
+    card = build_office_mail_draft(
+        conversation_id=context.conversation_id, run_id=context.run_id,
+        requester_user_id=int(context.user_id), **prepared,
+    )
+    return AiToolResult(tool_id=tool_id, ok=True, database_id=None, data={"action_card": card})
+
+
 class MailReplyDraftTool(AiTool):
     tool_id = OFFICE_TOOL_ACTION_MAIL_REPLY_DRAFT
     description = (
@@ -933,10 +1021,14 @@ class MailReplyDraftTool(AiTool):
         "Only include explicitly requested cc/bcc. Confirmation in HUB is required."
     )
     input_model = MailReplyDraftArgs
+    shared_draft_model = SharedReplyArgs
     stage = "checking_office"
+    timeout_sec = 180.0
 
-    def execute(self, *, context: AiToolExecutionContext, args: MailReplyDraftArgs) -> AiToolResult:
+    def execute(self, *, context: AiToolExecutionContext, args: MailReplyDraftArgs | SharedReplyArgs) -> AiToolResult:
         _require_permission(context, PERM_MAIL_ACCESS)
+        if isinstance(args, SharedReplyArgs):
+            return _shared_source_draft(context, args, self.tool_id)
         policy = context.draft_policy
         expected = policy.observed_mail.get(args.reply_to_message_id) if policy else None
         if args.replace_action_id and policy and policy.previous_action:
@@ -975,13 +1067,16 @@ class MailForwardDraftTool(AiTool):
         "The server supplies the original quote and regular files; never copy them into arguments."
     )
     input_model = MailForwardDraftArgs
+    shared_draft_model = SharedForwardArgs
     stage = "checking_office"
     timeout_sec = 180.0
 
-    def execute(self, *, context: AiToolExecutionContext, args: MailForwardDraftArgs) -> AiToolResult:
+    def execute(self, *, context: AiToolExecutionContext, args: MailForwardDraftArgs | SharedForwardArgs) -> AiToolResult:
         from backend.ai_chat.action_cards import build_office_mail_draft
 
         _require_permission(context, PERM_MAIL_ACCESS)
+        if isinstance(args, SharedReplyArgs):
+            return _shared_source_draft(context, args, self.tool_id)
         policy = context.draft_policy
         anchor = args.forward_message_id
         observed = policy.observed_mail.get(anchor) if policy else None

@@ -218,7 +218,11 @@ class AiToolRegistry:
                 f"требуется право {required or 'admin'} у сотрудника"
             )
         try:
-            args = tool.validate_args(raw_args)
+            shared_model = getattr(tool, "shared_draft_model", None)
+            if shared_model is not None and context.intent_mode == "act_draft" and context.user_payload.get("_shared_actions"):
+                args = shared_model.model_validate(raw_args)
+            else:
+                args = tool.validate_args(raw_args)
         except ValidationError as exc:
             detail_parts: list[str] = []
             field_path: str | None = None

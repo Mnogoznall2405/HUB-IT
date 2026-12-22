@@ -18,7 +18,7 @@ from sqlalchemy.exc import DBAPIError, DisconnectionError, IntegrityError, Timeo
 from backend.ai_chat.artifact_generator import GeneratedFileError, build_generated_uploads, normalize_generated_file_specs
 from backend.ai_chat.helpdesk import ROUTE_CHANGED, helpdesk_route
 from backend.ai_chat.mail_forward import forward_identity
-from backend.ai_chat.mail_reply import reply_source
+from backend.ai_chat.mail_reply import mail_content_digest, reply_source
 from backend.appdb.db import app_session
 from backend.appdb.models import AppAiPendingAction, AppAiUserMemory, AppMailSendIdempotency, AppUser
 from backend.database import queries
@@ -3226,6 +3226,8 @@ def _execute_office_mail(*, action_type: str, payload: dict[str, Any], current_u
                 mailbox_id=payload.get("mailbox_id"), message_id=payload["reply_to_message_id"], fresh=True,
             )
             actual = reply_source(original)
+            if "content_sha256" in expected:
+                actual["content_sha256"] = mail_content_digest(original)
         except Exception as exc:
             raise ValueError("Ответ не отправлен. Не удалось проверить исходное письмо.") from exc
         if expected != actual:
@@ -3463,7 +3465,10 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
                 # Shared chat cards are immutable end to end: no override path exists
                 # for them at all, before or after the CAS claim.
                 raise ValueError("Параметры сообщения нельзя изменять при подтверждении.")
-        desktop_mail = row.action_type in OFFICE_MAIL_ACTIONS and _normalize_text(row.run_id).startswith(DESKTOP_MAIL_RUN_PREFIX)
+        desktop_mail = row.action_type in OFFICE_MAIL_ACTIONS and (
+            _normalize_text(row.run_id).startswith(DESKTOP_MAIL_RUN_PREFIX)
+            or (shared_tagged and row.action_type in {ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD})
+        )
         if desktop_mail:
             # mail_intent imports the action builders. Recheck before returning even a replayed preview.
             from backend.assistant_gateway.mail_intent import mail_intent_enabled

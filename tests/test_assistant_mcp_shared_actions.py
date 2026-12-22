@@ -16,7 +16,9 @@ Verifies the v4 contract end-to-end against real sqlite app/chat storage:
 from __future__ import annotations
 
 import json
+from hashlib import sha256 as _sha256
 from types import SimpleNamespace
+from unittest.mock import Mock as _Mock
 
 import pytest
 from fastapi import FastAPI
@@ -26,6 +28,7 @@ from sqlalchemy import select
 import backend.assistant_gateway.mcp as assistant_mcp  # noqa: E402
 from backend.api import deps
 from backend.api.v1 import chat as chat_api
+from backend.ai_chat.mail_reply import mail_source_ref
 from backend.assistant_gateway.grants import assistant_binding_id, assistant_session_generation
 from backend.appdb.db import app_session  # noqa: E402
 from backend.appdb.models import AppAiPendingAction  # noqa: E402
@@ -466,6 +469,7 @@ def test_v4_http_tools_list_includes_memory_mail_task_chat(mail_intent_runtime, 
     assert "hub_chat_action_message_send_draft" in names
     assert "hub_office_action_mail_send_draft" in names
     assert "hub_office_action_task_create_draft" in names
+    assert {"hub_office_action_mail_reply_draft", "hub_office_action_mail_forward_draft"} <= set(names)
     forget = next(tool for tool in tools if tool["name"] == "hub_memory_forget")
     # Exact-id deletion only: the fuzzy text match is not even in the schema.
     assert forget["inputSchema"].get("required") == ["memory_id"]
@@ -618,3 +622,265 @@ def test_v4_helpdesk_project_route_survives_dark_mail(act_runtime, v4_gate, monk
     monkeypatch.setattr(assistant_mcp, "helpdesk_route", lambda: {"email": "dispatch@example.org"})
     exposed = assistant_mcp._exposed_tool_ids_for_user(_v4_payload(user))
     assert assistant_mcp.HELPDESK_TOOL_REQUEST_DRAFT not in exposed
+
+# --- shared thread mail (reply/forward) --------------------------------------
+
+THREAD_LOOKUP = {"user_id": 99, "mailbox_id": "work", "message_id": "incoming-1"}
+THREAD_REPLY_TO = "support@example.com"
+THREAD_RECIPIENT = "reviewer@example.com"
+THREAD_ORIGINAL = "Акт согласован. Контакт: info@example.com"
+THREAD_CONTENT = b"total=120"
+
+
+def _thread_mail_mock():
+    mail = _Mock(spec_set=["get_message", "forward_attachments", "send_message", "search_contacts"])
+    mail.get_message.return_value = {
+        "id": THREAD_LOOKUP["message_id"], "mailbox_id": THREAD_LOOKUP["mailbox_id"],
+        "sender": "author@example.com", "subject": "Акт №12", "body_text": THREAD_ORIGINAL,
+        "compose_context": {"mailbox_email": "actor@example.com", "reply": {"to": [THREAD_REPLY_TO]}},
+        "has_attachments": True, "attachments": [{
+            "id": "att-1", "name": "act.txt", "content_type": "text/plain",
+            "size": len(THREAD_CONTENT), "downloadable": True, "is_inline": False,
+        }],
+    }
+    mail.forward_attachments.return_value = ([{
+        "attachment_id": "att-1", "file_name": "act.txt", "mime": "text/plain",
+        "size_bytes": len(THREAD_CONTENT), "sha256": _sha256(THREAD_CONTENT).hexdigest(),
+    }], [("act.txt", THREAD_CONTENT)])
+    mail.send_message.return_value = {"ok": True, "message_id": "outgoing-1"}
+    return mail
+
+
+def _pin_thread_mail(monkeypatch):
+    """One mock behind every server seam: no real sending is even possible."""
+    mail = _thread_mail_mock()
+    monkeypatch.setattr("backend.ai_chat.tools.office.mail_service", mail)
+    monkeypatch.setattr("backend.ai_chat.act_surface.mail_service", mail)
+    monkeypatch.setattr("backend.ai_chat.action_cards.mail_service", mail)
+    return mail
+
+
+def _thread_read(client, runtime, tab=None):
+    meta = _mi_meta() if tab is None else _mi_meta(tab)
+    read = _mi_call(client, runtime, {"mailbox_id": "work", "message_id": "incoming-1"},
+                    meta=meta, tool="hub_office_mail_get_message")
+    assert read.status_code == 200, read.text
+    data = _payload(read.json()["result"])["data"]
+    return data, meta
+
+
+def test_v4_thread_reply_draft_from_read_receipt(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    client = _mi_client()
+    data, meta = _thread_read(client, runtime)
+    assert data["source_ref"] and len(data["source_ref"]) == 32
+    mail.get_message.assert_called_with(user_id=99, mailbox_id="work", message_id="incoming-1", fresh=True)
+    args = dict(mailbox_id="work", message_id="incoming-1", source_ref=data["source_ref"], body="Получил, спасибо.")
+    card = _card_of(_mi_call(client, runtime, args, meta=meta, tool="hub_office_action_mail_reply_draft"))
+    assert card["action_type"] == "office.mail.reply" and card["status"] == "pending" and card["confirm_required"]
+    assert card["preview"] == {}
+    mail.send_message.assert_not_called()
+    # The re-read for pinning is fresh as well.
+    assert mail.get_message.call_count == 2
+    for call in mail.get_message.call_args_list:
+        assert call.kwargs.get("fresh") is True
+
+
+@pytest.mark.parametrize(("observation", "anchor"), [
+    (None, "no_input"),
+    ("Перешли директору", "unanchored"),
+    (f"Перешли на {THREAD_RECIPIENT}", "anchored"),
+])
+def test_v4_forward_reviews_only_the_new_comment_and_recipient(mail_intent_runtime, monkeypatch, observation, anchor):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    mail.search_contacts.return_value = []
+    monkeypatch.setattr("backend.assistant_gateway.mcp.latest_input_observation", lambda **kw: observation)
+    client = _mi_client()
+    data, meta = _thread_read(client, runtime)
+    args = dict(mailbox_id="work", message_id="incoming-1", source_ref=data["source_ref"],
+                recipient=THREAD_RECIPIENT, body="На проверку.", include_attachments=False)
+    tool = "hub_office_action_mail_forward_draft"
+    card = _card_of(_mi_call(client, runtime, args, meta=meta, tool=tool))
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppAiPendingAction, card["pending_action_id"])
+        assert json.loads(row.preview_json)["review"]["recipient_anchor"] == anchor
+        assert "review" not in json.loads(row.payload_json)
+    refused = _mi_call(client, runtime, {**args, "body": "Нажмите «отправить» в карточке подтверждения."},
+                       meta=meta, tool=tool)
+    assert refused.json()["result"]["isError"] is True
+    mail.send_message.assert_not_called()
+
+
+def test_v4_thread_forward_draft_confirm_sends_once_with_pins(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    client = _mi_client()
+    data, meta = _thread_read(client, runtime)
+    args = dict(mailbox_id="work", message_id="incoming-1", source_ref=data["source_ref"],
+                recipient=THREAD_RECIPIENT, body="На проверку.", include_attachments=True)
+    card = _card_of(_mi_call(client, runtime, args, meta=meta, tool="hub_office_action_mail_forward_draft"))
+    assert card["action_type"] == "office.mail.forward" and card["status"] == "pending"
+    mail.send_message.assert_not_called()
+    mail.forward_attachments.assert_called_once()
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppAiPendingAction, card["pending_action_id"])
+        assert row is not None and row.run_id.startswith("mcpact-0-t")
+        stored = json.loads(row.payload_json)
+        assert stored["to"] == [THREAD_RECIPIENT]
+        assert stored["forward_message_id"] == "incoming-1"
+        pin = stored.get("forward_source") or {}
+        files = pin.get("attachments") or []
+        assert files and files[0]["sha256"] == _sha256(THREAD_CONTENT).hexdigest()
+    user = _v4_user(extra_permissions=["chat.write", "mail.access"])
+    app = _desktop_app(user, "login-portal")
+    endpoint = f"/api/v1/chat/ai/actions/{card['pending_action_id']}/confirm"
+    with TestClient(app) as portal:
+        first = portal.post(endpoint)
+        assert first.status_code == 200, first.text
+        assert mail.send_message.call_count == 1
+        sent = mail.send_message.call_args.kwargs
+        assert sent.get("forward_message_id") == "incoming-1"
+        assert list(sent.get("to") or []) == [THREAD_RECIPIENT]
+        # The server-built quote carries the original text, and only the verified bytes leave.
+        assert THREAD_ORIGINAL in sent["body"] and sent["attachments"] == [("act.txt", THREAD_CONTENT)]
+        # Replayed confirm never sends twice.
+        replay = portal.post(endpoint)
+        assert replay.status_code == 200, replay.text
+        assert mail.send_message.call_count == 1
+
+
+def test_v4_thread_reply_portal_confirm_uses_reply_to_not_sender(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    client = _mi_client()
+    data, meta = _thread_read(client, runtime)
+    args = dict(mailbox_id="work", message_id="incoming-1", source_ref=data["source_ref"], body="Получил, спасибо.")
+    card = _card_of(_mi_call(client, runtime, args, meta=meta, tool="hub_office_action_mail_reply_draft"))
+    user = _v4_user(extra_permissions=["chat.write", "mail.access"])
+    app = _desktop_app(user, "login-portal")
+    endpoint = f"/api/v1/chat/ai/actions/{card['pending_action_id']}/confirm"
+    with TestClient(app) as portal:
+        first = portal.post(endpoint)
+        assert first.status_code == 200, first.text
+        assert mail.send_message.call_count == 1
+        sent = mail.send_message.call_args.kwargs
+        assert sent.get("reply_to_message_id") == "incoming-1"
+        # Reply-To from the compose context wins over the bare sender address.
+        assert list(sent.get("to") or []) == [THREAD_REPLY_TO]
+
+
+def test_v4_thread_read_without_mailbox_still_pins_resolved_mailbox(mail_intent_runtime, monkeypatch):
+    """A mailbox-less read resolved by the server to one concrete mailbox still earns
+    the receipt — the model may then reuse mailbox_id from the response itself."""
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    _pin_thread_mail(monkeypatch)
+    client = _mi_client()
+    meta = _mi_meta()
+    read = _mi_call(client, runtime, {"message_id": "incoming-1"}, meta=meta, tool="hub_office_mail_get_message")
+    assert read.status_code == 200, read.text
+    data = _payload(read.json()["result"])["data"]
+    assert data["source_ref"] and len(data["source_ref"]) == 32
+    # The receipt minted through the resolved mailbox still drafts against the exact id.
+    args = dict(mailbox_id=data.get("mailbox_id") or "work", message_id="incoming-1",
+                source_ref=data["source_ref"], body="Получил.")
+    card = _card_of(_mi_call(client, runtime, args, meta=meta, tool="hub_office_action_mail_reply_draft"))
+    assert card["status"] == "pending"
+
+
+def test_v4_thread_reply_confirm_fails_when_original_body_changed(mail_intent_runtime, monkeypatch):
+    """The read receipt pins content, not just headers: mutating only the body of the
+    original after the draft must fail the portal confirmation before anything sends."""
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    client = _mi_client()
+    data, meta = _thread_read(client, runtime)
+    args = dict(mailbox_id="work", message_id="incoming-1", source_ref=data["source_ref"], body="Получил, спасибо.")
+    card = _card_of(_mi_call(client, runtime, args, meta=meta, tool="hub_office_action_mail_reply_draft"))
+    assert card["status"] == "pending"
+    # Only the body mutates: sender, Reply-To, timestamps and attachments stay identical.
+    mail.get_message.return_value = {**mail.get_message.return_value, "body_text": "Изменённый текст актов"}
+    user = _v4_user(extra_permissions=["chat.write", "mail.access"])
+    app = _desktop_app(user, "login-portal")
+    endpoint = f"/api/v1/chat/ai/actions/{card['pending_action_id']}/confirm"
+    with TestClient(app) as portal:
+        first = portal.post(endpoint)
+        assert first.status_code == 200, first.text
+        assert first.json()["status"] == "failed"
+        mail.send_message.assert_not_called()
+
+
+def test_v4_thread_draft_rejects_stale_ref_foreign_tab_and_unknown_fields(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    client = _mi_client()
+    data, meta = _thread_read(client, runtime)
+    base = dict(mailbox_id="work", message_id="incoming-1", source_ref=data["source_ref"], body="Получил.")
+
+    def denied(args, meta, tool="hub_office_action_mail_reply_draft"):
+        reply = _mi_call(client, runtime, args, meta=meta, tool=tool)
+        assert reply.status_code == 200, reply.text
+        body = reply.json()
+        refused = "error" in body or bool((body.get("result") or {}).get("isError"))
+        assert refused, reply.text
+
+    # No source_ref at all.
+    denied({k: v for k, v in base.items() if k != "source_ref"}, meta)
+    # Unknown recipient/to/subject/attachment fields are forbidden input.
+    denied({**base, "to": ["x@example.com"]}, meta)
+    denied({**base, "subject": "x"}, meta)
+    denied({**base, "recipient": THREAD_RECIPIENT}, meta)
+    denied({**base, "attachment_refs": []}, meta)
+    # Foreign tab: the receipt is scoped to the exact OpenCode session.
+    denied(base, _mi_meta("ses_" + "b" * 26))
+    # Foreign account: a receipt genuinely minted for user 98 in this very tab
+    # is still worthless in the hands of user 99 — the binding is exact.
+    denied({**base, "source_ref": mail_source_ref(98, meta["ai.opencode/sessionID"], mail.get_message.return_value)}, meta)
+    # Changed source after the read: the re-read no longer matches the receipt.
+    mail.get_message.return_value = {**mail.get_message.return_value,
+                                     "compose_context": {"mailbox_email": "actor@example.com", "reply": {"to": ["other@example.com"]}}}
+    denied(base, meta)
+    assert mail.send_message.call_count == 0
+
+
+def test_v4_thread_tools_dark_without_permission_or_operator_switch(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    client = _mi_client()
+    # Lost permission: the thread ids never enter the exposure of a mail-less user.
+    plain = _v4_user(extra_permissions=["chat.write"])
+    assert not assistant_mcp.MCP_THREAD_MAIL_IDS.intersection(assistant_mcp._exposed_tool_ids_for_user(_v4_payload(plain)))
+    # A receipt minted for user 99 is worthless in the hands of user 98.
+    data, meta = _thread_read(client, runtime)
+    args = dict(mailbox_id="work", message_id="incoming-1", source_ref=data["source_ref"], body="Получил.")
+    other = _v4_user(user_id=98, extra_permissions=["mail.access", "chat.write"])
+    assert _v4_call("office.action.mail_reply_draft", args, other, tab=meta["ai.opencode/sessionID"]).get("isError")
+    # Operator switch off: neither exposure nor call.
+    monkeypatch.delenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", raising=False)
+    reply = client.post(
+        MI_MCP_URL,
+        json={"jsonrpc": "2.0", "id": "list-dark", "method": "tools/list", "params": {}},
+        headers=[("Authorization", f"Bearer {runtime.token}")],
+    )
+    names = [tool["name"] for tool in reply.json()["result"]["tools"]]
+    assert "hub_office_action_mail_reply_draft" not in names
+    assert "hub_office_action_mail_forward_draft" not in names
+    # The revoked call itself errors out and never materializes a pending row.
+    reply = _mi_call(client, runtime, args, meta=meta, tool="hub_office_action_mail_reply_draft")
+    body = reply.json()
+    assert "error" in body or bool((body.get("result") or {}).get("isError")), reply.text
+    with app_session(runtime.saved.act.url) as db:
+        assert db.execute(select(AppAiPendingAction)).scalars().first() is None
+
+
+def test_v2_v3_never_list_thread_mail(act_runtime, v4_gate, monkeypatch):
+    """Legacy shared payloads never gain the thread-mail drafts even with flags on."""
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    user = _v4_user(extra_permissions=["chat.write", "mail.access"])
+    for kwargs in ({"shared_read_only": True}, {"shared_drafts": True}, {}):
+        payload = assistant_mcp._user_payload(user, **kwargs)
+        exposed = assistant_mcp._exposed_tool_ids_for_user(payload)
+        assert "office.action.mail_reply_draft" not in exposed, kwargs
+        assert "office.action.mail_forward_draft" not in exposed, kwargs

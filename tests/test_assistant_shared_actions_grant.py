@@ -140,6 +140,37 @@ def test_grant_flags_follow_relay_gate_and_rbac(assistant_runtime, monkeypatch):
     assert "shared_web_permissions" not in body
 
 
+def test_grant_flag_and_profile_thread_mail_guidance(assistant_runtime, monkeypatch):
+    """shared_mail_thread_drafts rides exactly the structured-mail capability, and the
+    v4 profile instructions teach reply/forward drafting only while mail is live."""
+    monkeypatch.setattr("backend.assistant_gateway.router._SHARED_RELAY_ENABLED", True)
+    monkeypatch.setenv("HUB_SHARED_OPENCODE_ACTIONS", "1")
+    monkeypatch.setenv("MCP_ACT_DRAFT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    runtime = _v4_user(assistant_runtime)
+    # Negative first: without mail.access neither the flag nor any thread tooling.
+    body = _grant_body(runtime)
+    assert "shared_mail_thread_drafts" not in body
+    # Positive: the exact mail capability user gets both flags together.
+    runtime.raw_user["custom_permissions"] = ["permissions.exact"] + PERMISSIONS_V4 + ["mail.access"]
+    body = _grant_body(runtime)
+    assert body["shared_mail_actions"] is True
+    assert body["shared_mail_thread_drafts"] is True
+    # Profile instructions for this v4 user teach thread drafting, never free-form resend.
+    token = _v4_token(runtime)
+    response = runtime.client.get("/api/v1/assistant/grant/profile", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200, response.text
+    markdown = response.json()["instructions"]["markdown"]
+    assert "hub_office_action_mail_reply_draft" in markdown
+    assert "hub_office_action_mail_forward_draft" in markdown
+    assert "source_ref" in markdown
+    # Relay off: the flag dies with the rest of the shared surface.
+    monkeypatch.setattr("backend.assistant_gateway.router._SHARED_RELAY_ENABLED", False)
+    body = _grant_body(runtime)
+    assert "shared_mail_thread_drafts" not in body
+
+
 def test_grant_flags_stay_dark_without_operator_gate(assistant_runtime, monkeypatch):
     monkeypatch.setattr("backend.assistant_gateway.router._SHARED_RELAY_ENABLED", True)
     monkeypatch.delenv("HUB_SHARED_OPENCODE_ACTIONS", raising=False)

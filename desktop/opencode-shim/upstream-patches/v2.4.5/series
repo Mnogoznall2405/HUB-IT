@@ -13,3 +13,4 @@
 0011-prune-stock-provider-plugins.patch
 0012-hub-session-prompt-automations.patch
 0013-hub-admitted-input-correlation.patch
+0014-await-managed-mcp-startup.patch

@@ -56,7 +56,7 @@ from fastapi.responses import JSONResponse
 from backend.ai_chat.tool_permissions import filter_tools_for_user, user_can_use_tool
 from backend.ai_chat.untrusted_context import UNTRUSTED_TOOL_RESULT, UntrustedContextSerializer
 from backend.ai_chat.desktop_scope import SHARED_ACTION_GENERATION, desktop_run_id, shared_action_run_prefix, source_session
-from backend.ai_chat.draft_policy import MAIL_DRAFT
+from backend.ai_chat.draft_policy import MAIL_DRAFT, MAIL_FORWARD_DRAFT, MAIL_REPLY_DRAFT
 from backend.ai_chat.tools.base import AiToolResult, AiToolValidationError
 from backend.ai_chat.helpdesk import helpdesk_route
 from backend.ai_chat.tools.context import (
@@ -298,21 +298,26 @@ MCP_MEMORY_WRITE_TOOL_IDS: frozenset[str] = frozenset({"memory.save", "memory.fo
 # actions once the blockers are resolved: server-computed dedupe_key (blocker 3, done),
 # working status/location executors (blocker 4, done), and the portal-visible surface
 # service in ai_chat/act_surface.py (blocker 1, done here). Communication drafts stay
-# hard-excluded until a trusted intent channel exists (blocker 2): even an operator
-# explicitly listing them in MCP_ACT_DRAFT_TOOL_IDS cannot enable them, because the
-# exclusion is enforced in code rather than configuration.
+# hard-excluded outside the two owner-approved carve-outs below: even an operator
+# explicitly listing them in MCP_ACT_DRAFT_TOOL_IDS cannot enable anything else,
+# because the exclusion is enforced in code rather than configuration.
 MCP_ACT_COMMUNICATION_TOOL_IDS: frozenset[str] = frozenset({
     "office.action.mail_send_draft",
     "office.action.mail_reply_draft",
     "office.action.mail_forward_draft",
     "chat.action.message_send_draft",
 })
-# The single owner-approved communication carve-out: a new single-recipient mail
+# The first owner-approved communication carve-out: a new single-recipient mail
 # draft through the structured tool call. The card itself is the authorization
 # object (frozen payload, portal-only confirm, RBAC recheck at confirm); the
-# structured arguments replace the retired plain-text preview contract. Reply,
-# forward and chat sends stay hard-excluded in this slice.
+# structured arguments replace the retired plain-text preview contract.
 MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID = "office.action.mail_send_draft"
+# The second carve-out, v4-only: server-routed thread replies/forwards gated on the
+# HMAC read receipt from office.mail.get_message in the same conversation. The model
+# supplies only the text (and one verified forward recipient); HUB owns subject,
+# Reply-To, quote and attachments, and the confirmation rechecks header AND content
+# digests of the original before anything is sent.
+MCP_THREAD_MAIL_IDS: frozenset[str] = frozenset({MAIL_REPLY_DRAFT, MAIL_FORWARD_DRAFT})
 # Portal-only confirmation card for Hub chat messages: exposable exclusively inside
 # the signed shared-actions (v4) scope, never in the native or draft scopes.
 CHAT_ACTION_MESSAGE_SEND_DRAFT_TOOL_ID = "chat.action.message_send_draft"
@@ -384,6 +389,10 @@ def _act_draft_exposable(tool_id: str, *, environ: Any = None, shared_actions: b
         # exposure exclusively inside the signed shared-actions scope, still pinned
         # to the ACTION classification. Memory mutations materialize as portal cards.
         return tool_effect(tool_id) == TOOL_EFFECT_ACTION
+    if shared_actions and tool_id in MCP_THREAD_MAIL_IDS:
+        # v4-only contextual thread drafts: same operator chain as the structured
+        # send, still pinned to the ACTION classification below.
+        return _act_mail_send_draft_enabled(environ) and tool_effect(tool_id) == TOOL_EFFECT_ACTION
     if tool_id in MCP_ACT_COMMUNICATION_TOOL_IDS:
         if tool_id != MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID or not _act_mail_send_draft_enabled(environ):
             return False
@@ -596,6 +605,13 @@ def _exposed_tool_ids_for_user(user_payload: dict[str, Any]) -> list[str]:
         exposable_acts = exposable_acts - {HELPDESK_TOOL_REQUEST_DRAFT}
     if MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID in exposable_acts and not _mail_intent_capability_allowed(user_payload):
         exposable_acts = exposable_acts - {MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID}
+    if shared_actions and MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID in exposable_acts:
+        # Thread drafts ride the exact same capability + operator gate as the
+        # structured send; valid v4 scope only, never v2/v3 or native adjustments.
+        exposable_acts = exposable_acts | {
+            tool_id for tool_id in MCP_THREAD_MAIL_IDS
+            if _act_draft_exposable(tool_id, shared_actions=True) and ai_tool_registry.get(tool_id) is not None
+        }
     if (
         shared_actions
         and _act_draft_exposable(CHAT_ACTION_MESSAGE_SEND_DRAFT_TOOL_ID, shared_actions=True)
@@ -1069,6 +1085,10 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any, *, shared_actions: bool = Fals
             return cached[1]
     spec = tool.to_prompt_spec()
     schema = spec.get("input_schema") if isinstance(spec.get("input_schema"), dict) else {}
+    if act_draft and tool_id in MCP_THREAD_MAIL_IDS:
+        # The wire schema IS the server-only shared input: no to/subject/quote/
+        # attachment fields exist for the model to fabricate.
+        schema = tool.shared_draft_model.model_json_schema()
     # MCP requires an object-typed input schema; pydantic models always are.
     schema = {**schema, "type": "object"}
     if "additionalProperties" not in schema:
@@ -1131,6 +1151,18 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any, *, shared_actions: bool = Fals
             "openWorldHint": False,
         }
     description = _MCP_DESCRIPTION_OVERRIDES.get(tool_id, str(spec.get("description") or ""))
+    if act_draft and tool_id in MCP_THREAD_MAIL_IDS:
+        description = (
+            "Draft a reply in the original thread. HUB supplies subject and Reply-To."
+            if tool_id == MAIL_REPLY_DRAFT else
+            "Forward one original message to one verified address. HUB supplies quote and files; body is only a new comment."
+        ) + (
+            " Use the exact mailbox_id, message_id and source_ref from office.mail.get_message in this conversation. "
+            "If the last summary covered multiple messages and the user did not select one, call question ONLY and wait. "
+            "Never draft for every message by default."
+        )
+    if shared_actions and tool_id == "office.mail.get_message":
+        description += " For replies and forwards reuse the returned id as message_id, mailbox_id and source_ref if present."
     if act_draft:
         description = (
             description
@@ -2140,13 +2172,13 @@ def _release_slot_off_event_loop(lease: _UserToolSlotLease) -> None:
     _MCP_SLOT_RELEASE_EXECUTOR.submit(lease.release)
 
 
-def _validate_mcp_arguments(tool_id: str, arguments: dict[str, Any]) -> str | None:
+def _validate_mcp_arguments(tool_id: str, arguments: dict[str, Any], *, shared_actions: bool = False) -> str | None:
     tool = ai_tool_registry.get(tool_id)
     if tool is None:
         return "Unknown tool"
     # Enrichment only adds descriptions, never tool fields, so the cached list-entry
     # schema carries exactly the same top-level property keys as a fresh prompt spec.
-    entry_schema = _mcp_tool_list_entry(tool_id, tool).get("inputSchema")
+    entry_schema = _mcp_tool_list_entry(tool_id, tool, shared_actions=shared_actions).get("inputSchema")
     schema = entry_schema if isinstance(entry_schema, dict) else {}
     properties = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
     unknown = sorted(str(key) for key in arguments if str(key) not in properties)
@@ -2203,6 +2235,19 @@ def _shape_tool_call_result(result, *, tool_id: str) -> dict[str, Any]:
             return call_result
 
     raise _ToolOutputLimitExceeded
+
+
+def _bind_shared_mail_session(context: AiToolExecutionContext, tool_id: str, session_id: str | None) -> None:
+    """Pin the host-verified OpenCode tab onto thread-mail reads/drafts so the
+    server can scope the read receipt and the draft re-read to this exact dialog."""
+    if (session_id and context.user_payload.get("_shared_actions")
+            and tool_id in (MAIL_REPLY_DRAFT, MAIL_FORWARD_DRAFT, "office.mail.get_message")
+            and MCP_THREAD_MAIL_IDS.intersection(context.enabled_tools or [])):
+        context.tool_settings = {**context.tool_settings, "shared_mail_session": session_id}
+        if tool_id == MAIL_FORWARD_DRAFT:
+            context.tool_settings["input_observation"] = latest_input_observation(
+                user_id=int(context.user_id), session_id=session_id,
+            )
 
 
 def _build_act_tool_context(
@@ -2280,7 +2325,7 @@ def _act_wire_card(card: dict[str, Any], *, message_id: str) -> dict[str, Any]:
     title = str(preview.get("title") or preview.get("summary") or "").strip()[:300]
     if not title:
         title = str(card.get("action_type") or "").strip()
-    if str(card.get("action_type") or "") in {"office.mail.send", "office.mail.reply"}:
+    if str(card.get("action_type") or "") in {"office.mail.send", "office.mail.reply", "office.mail.forward"}:
         # Intent-pinned mail: the model supplied the content itself, and the
         # encrypted payload must never round-trip — static summary, empty preview.
         title = "Черновик письма"
@@ -2437,6 +2482,7 @@ def _execute_tool_call(
             }
     else:
         context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
+    _bind_shared_mail_session(context, tool_id, opencode_session_id)
     requested_database_id = str(arguments.get("database_id") or "").strip()
     if requested_database_id and (
         normalize_database_id(requested_database_id) is None
@@ -2555,6 +2601,7 @@ async def _execute_tool_call_async(
         context_kwargs["surface"] = surface
         context_kwargs["opencode_session_id"] = opencode_session_id
     context = await run_in_threadpool(context_builder, **context_kwargs)
+    _bind_shared_mail_session(context, tool_id, opencode_session_id)
     if mail_intent_path:
         # The registry execution is constrained to exactly this one draft tool;
         # the capability itself never enters tool arguments or the context.
@@ -2769,7 +2816,7 @@ def _prepare_tools_call(
             False,
         )
     if not intent_candidate:
-        argument_error = _validate_mcp_arguments(tool_id, arguments)
+        argument_error = _validate_mcp_arguments(tool_id, arguments, shared_actions=bool(user_payload.get("_shared_actions")))
         if argument_error:
             raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, argument_error)
 
