@@ -112,6 +112,15 @@ export function getVisibleNavigationItems({
   return navigationItems.filter((item) => canAccessNavigationItem(item, { user, hasPermission }));
 }
 
+const assistantTab: MobileNavItem = {
+  path: '/ai-agent',
+  label: 'OpenCode',
+  shortLabel: 'ИИ',
+  icon: 'robot-outline',
+  permission: 'chat.ai.sandbox',
+  group: 'main',
+};
+
 export function resolveMobileNavigationItems({
   selectedPaths,
   user,
@@ -147,6 +156,7 @@ export function resolveMobileNavigationItems({
       .map((path) => itemByPath.get(path))
       .filter((item): item is MobileNavItem => Boolean(item))
       .slice(0, 4),
+    ...(canAccessNavigationItem(assistantTab, { user, hasPermission }) ? [assistantTab] : []),
     mobileMenuNavigationItem,
   ];
 }

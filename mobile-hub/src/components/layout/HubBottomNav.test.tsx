@@ -1,6 +1,9 @@
-import { render } from '@testing-library/react-native';
+import { fireEvent, render } from '@testing-library/react-native';
 import { HubBottomNav } from './HubBottomNav';
-import { StyleSheet } from 'react-native';
+import { Linking, StyleSheet } from 'react-native';
+import { openPortalPath } from '../../navigation/moduleRegistry';
+
+jest.mock('../../api/config', () => ({ HUB_WEB_ORIGIN: 'https://hub.example.test' }));
 
 let mockFontScale = 1;
 jest.mock('react-native/Libraries/Utilities/useWindowDimensions', () => ({
@@ -36,6 +39,11 @@ jest.mock('../../navigation/moduleRegistry', () => ({
 
 jest.mock('../../navigation/mobileNavItems', () => ({
   resolveMobileNavigationItems: () => [{
+    path: '/ai-agent',
+    shortLabel: 'ИИ',
+    label: 'OpenCode',
+    icon: 'robot-outline',
+  }, {
     path: '/menu',
     shortLabel: 'Меню',
     label: 'Меню',
@@ -51,6 +59,18 @@ jest.mock('../../updates/useMobileUpdater', () => ({
   hasPendingMobileUpdate: () => true,
   useMobileUpdater: () => ({ state: mockUpdateState }),
 }));
+
+it('opens the web OpenCode session directly and keeps the current native tab', async () => {
+  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
+  try {
+    const view = await render(<HubBottomNav currentPath="/menu" />);
+    await fireEvent.press(view.getByLabelText('OpenCode'));
+    expect(open).toHaveBeenCalledWith('https://hub.example.test/ai-agent?mode=opencode');
+    expect(openPortalPath).not.toHaveBeenCalled();
+  } finally {
+    open.mockRestore();
+  }
+});
 
 describe('HubBottomNav update badge', () => {
   beforeEach(() => {

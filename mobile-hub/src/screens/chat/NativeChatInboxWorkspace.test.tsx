@@ -125,7 +125,7 @@ it.each([undefined, 'ai'] as const)('ignores a saved AI tab and old workspace li
   expect(await view.findByText('Chat one')).toBeTruthy();
   expect(view.queryByText('Chat legacy')).toBeNull();
   expect(view.queryByLabelText('ИИ')).toBeNull();
-  expect(view.getAllByLabelText('Открыть HUB Ассистент')).toHaveLength(1);
+  expect(view.queryByLabelText('Открыть HUB Ассистент')).toBeNull();
 });
 
 it('excludes AI chats and message hits from local and server search without hiding regular results', async () => {
@@ -143,13 +143,11 @@ it('excludes AI chats and message hits from local and server search without hidi
   expect(view.queryByText(/Chat legacy|Chat remote|Old match|Bot match/)).toBeNull();
 });
 
-it('keeps regular chats accessible while the assistant is offline', async () => {
+it('keeps chat search accessible across reconnects', async () => {
   mockAuth.offlineMode = true;
   const view = await render(<NativeChatInboxScreen />);
-  expect(view.getByLabelText('Открыть HUB Ассистент')).toBeDisabled();
-  expect(view.getByText('Для открытия HUB Ассистента подключитесь к сети.')).toBeTruthy();
   expect(view.getByLabelText('Поиск чатов')).toBeTruthy();
   mockAuth.offlineMode = false;
   await view.rerender(<NativeChatInboxScreen />);
-  expect(view.getByLabelText('Открыть HUB Ассистент')).toBeEnabled();
+  expect(view.getByLabelText('Поиск чатов')).toBeEnabled();
 });

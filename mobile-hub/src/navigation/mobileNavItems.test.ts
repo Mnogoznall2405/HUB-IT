@@ -36,7 +36,7 @@ describe('resolveMobileNavigationItems', () => {
     }
   });
 
-  it('keeps four selected items and always appends Menu', () => {
+  it('keeps all four pinned items when the shared assistant is available', () => {
     const items = resolveMobileNavigationItems({
       selectedPaths: ['/dashboard', '/tasks', '/chat', '/mail'],
       user: admin,
@@ -47,6 +47,7 @@ describe('resolveMobileNavigationItems', () => {
       '/tasks',
       '/chat',
       '/mail',
+      '/ai-agent',
       '/menu',
     ]);
   });
@@ -57,7 +58,7 @@ describe('resolveMobileNavigationItems', () => {
       user: admin,
       hasPermission: allow,
     });
-    expect(items.map((item) => item.path)).toEqual(['/mail', '/dashboard', '/tasks', '/menu']);
+    expect(items.map((item) => item.path)).toEqual(['/mail', '/dashboard', '/tasks', '/ai-agent', '/menu']);
   });
 
   it('keeps a short saved selection instead of refilling it with defaults', () => {
@@ -66,7 +67,7 @@ describe('resolveMobileNavigationItems', () => {
       user: admin,
       hasPermission: allow,
     });
-    expect(items.map((item) => item.path)).toEqual(['/tasks', '/chat', '/menu']);
+    expect(items.map((item) => item.path)).toEqual(['/tasks', '/chat', '/ai-agent', '/menu']);
   });
 
   it('hides items without permission and still shows Menu', () => {
@@ -77,6 +78,7 @@ describe('resolveMobileNavigationItems', () => {
     });
     expect(items.map((item) => item.path)).toContain('/menu');
     expect(items.some((item) => item.path === '/tasks')).toBe(false);
+    expect(items.some((item) => item.path === '/ai-agent')).toBe(false);
     expect(items.some((item) => item.path === '/dashboard')).toBe(true);
   });
 });

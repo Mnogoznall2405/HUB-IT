@@ -1552,12 +1552,22 @@ describe('HUB Assistant shared runtime transport', () => {
     };
   };
 
-  it('web sandbox user defaults to the same-origin opaque shared frame, never the bot thread', async () => {
+  it.each([true, false])('keeps mobile OpenCode out of the corporate thread when unavailable (sandbox %s)', async (sandbox) => {
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    assistantApi.hasPermission.mockImplementation(permission => permission !== 'chat.ai.sandbox' || sandbox);
+    await renderSettledPage('/ai-agent?mode=opencode');
+    expect(await screen.findByText('OpenCode недоступен')).toBeInTheDocument();
+    expect(assistantApi.listAiBots).not.toHaveBeenCalled();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+    localStorage.removeItem('user');
+  });
+
+  it.each(['/ai-agent', '/ai-agent?mode=opencode'])('web sandbox opens the shared frame without the bot thread at %s', async (entry) => {
     // Plain browser: no WebView2 host at all. The shared runtime hint must still win.
     bindingState.sharedOpenCode = true;
     localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
     assistantApi.listAiBots.mockResolvedValue({ items: [{ id: 'one', slug: 'corp-assistant' }] });
-    await renderSettledPage('/ai-agent');
+    await renderSettledPage(entry);
 
     const frame = await screen.findByTitle('HUB Assistant');
     const url = new URL(frame.getAttribute('src'), window.location.origin);

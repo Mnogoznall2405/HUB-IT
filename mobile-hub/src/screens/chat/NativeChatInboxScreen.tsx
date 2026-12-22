@@ -61,7 +61,7 @@ type InboxListRow =
 const FOLDER_PREVIEW_ROWS = 12;
 const noop = () => undefined;
 
-// Legacy workspace=ai links return to chats too. Only an explicit tap opens the assistant.
+// Legacy workspace=ai links return to chats too.
 export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspaceKey } = {}) {
   useRenderTiming('inbox');
   const chatTokens = useChatTokens();
@@ -154,8 +154,6 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     newChatOpen,
     setNewChatOpen,
     users,
-    assistantStatus,
-    openAssistant,
     actionConversation,
     setActionConversation,
     applyConversationSettings,
@@ -326,12 +324,6 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     typingByConversation,
   ]);
 
-  const assistantOpening = assistantStatus === 'opening';
-  const assistantMessage = offlineMode
-    ? 'Для открытия HUB Ассистента подключитесь к сети.'
-    : assistantStatus === 'denied' ? 'Нет доступа к HUB Ассистенту.'
-    : assistantStatus === 'error' ? 'Не удалось открыть HUB Ассистент. Повторите попытку.'
-    : '';
   const emptyLabel = search.trim() || activeFolderKey !== DEFAULT_CHAT_FOLDER_KEY
     ? 'По заданным условиям диалогов нет'
     : 'Диалогов пока нет';
@@ -361,17 +353,6 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
       </View>
 
       <View style={styles.searchWrap}>
-        <Pressable
-          onPress={() => void openAssistant()}
-          disabled={offlineMode || assistantOpening}
-          style={({ pressed }) => [styles.retryButton, pressed && styles.pressed, offlineMode && styles.disabled]}
-          accessibilityRole="button"
-          accessibilityLabel="Открыть HUB Ассистент"
-          accessibilityState={{ disabled: offlineMode || assistantOpening, busy: assistantOpening }}
-        >
-          <Text style={styles.retryText}>{assistantOpening ? 'Открываем…' : 'HUB Ассистент'}</Text>
-        </Pressable>
-        {assistantMessage ? <Text accessibilityLiveRegion="polite" style={styles.stateText}>{assistantMessage}</Text> : null}
         <View style={styles.searchField}>
           <MaterialCommunityIcons name="magnify" size={21} color={chatTokens.textSecondary} />
           <TextInput
@@ -607,7 +588,6 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   errorScroll: { flex: 1 },
   errorContent: { flexGrow: 1 },
   errorCenter: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
-  disabled: { opacity: 0.55 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   errorTitle: { color: chatTokens.textPrimary, fontSize: 18, fontWeight: '700', textAlign: 'center' },
   stateText: { color: chatTokens.textSecondary, fontSize: 14, lineHeight: 20, textAlign: 'center' },

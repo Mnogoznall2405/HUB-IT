@@ -1614,12 +1614,19 @@ export default function AiAgent() {
   const nativeDefault = desktop && (sharedAssistantCapable || (!allowed && !workspaceWindow));
   const params = new URLSearchParams(search);
   const hasReplyLink = params.has('replyConversation') || params.has('replyMessage');
+  const openCodeOnly = params.get('mode') === 'opencode' && !hasReplyLink;
   // ?mode=local stays the explicit native-only compatibility path, never a chooser.
   const explicitLocal = params.get('mode') === 'local' && !hasReplyLink;
   // ?mode=shared, corporate cards and reply deep links keep the corporate web thread.
   const corporateLink = params.get('mode') === 'shared' || hasReplyLink;
   const archiveHistory = desktop && !workspaceWindow && hasPermission('chat.write');
-  const webThread = (
+  const webThread = openCodeOnly ? (
+    <AiAgentMessage
+      presentation={{ chip: 'OpenCode', description: 'Для этой вкладки нужен доступ к общему OpenCode.' }}
+      title="OpenCode недоступен"
+      detail={sandbox ? 'Общий OpenCode отключён на сервере.' : 'У текущей учётной записи нет доступа к OpenCode.'}
+    />
+  ) : (
     <WebAssistant
       key={`${userId}:${authEpoch}:${allowed}:${workspaceWindow}`}
       userId={userId}
