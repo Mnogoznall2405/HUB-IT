@@ -1,7 +1,8 @@
 /* global TextEncoder, TextDecoder, URL, Buffer, atob, btoa, clearTimeout, setTimeout */
 import {
-  DOCUMENT_HISTORY_LIMIT, documentMailSuggestion, mailSourceRequest, plainComposerInput,
+  DOCUMENT_HISTORY_LIMIT, documentMailSuggestion, mailSourceRequest, plainComposerInput, uploadedComposerInput,
 } from './opencodeMailPrompt';
+import { MAIL_MATCH_PENDING, createMailUploads, matchMailUploadTurn } from './opencodeMailUploads';
 import { createTemplatePrompt } from './opencodeTemplatePrompt';
 import { isLocalHistoryDocument } from '../api/assistantDocumentTransfer';
 
@@ -640,6 +641,7 @@ export const createOpencodeFrameBridgeController = ({
   onMailSourceRequest,
   onTemplateRequest,
   onPromptObserved,
+  onUploadTurnViewed,
   onSharedUploadRequest,
   getStagedAttachment,
   onStagedForwarded,
@@ -704,6 +706,10 @@ export const createOpencodeFrameBridgeController = ({
   let heldUpload = null;
   let uploadChain = null;
   let reportedSession;
+  let uploadRefreshSession = null;
+  // Ephemeral approved-upload memory for the structured mail surface: shared-runtime
+  // controllers only, never the local archive. Bytes are exactly the approved chunks.
+  const mailUploads = shared && !localHistoryOnly ? createMailUploads(now) : null;
 
   const status = (value, detail) => {
     if (typeof onBridgeStatusChange === 'function') onBridgeStatusChange(value, detail);
@@ -1279,6 +1285,12 @@ export const createOpencodeFrameBridgeController = ({
       if (last === '1') uploadChain = null;
       const entry = activeRequests.get(hostMessage.requestId);
       if (entry) entry.uploadChainId = uploadId;
+      if (entry && isMailSendEnabled?.() === true) {
+        entry.mailChunk = mailUploads?.start({
+          uploadId, extension, last, first: false,
+          bodyBase64: hostMessage.bodyBase64, sessionId: reportedSession,
+        });
+      }
       return false;
     }
     // An approved chain of a different id still in progress rejects the concurrent
@@ -1329,6 +1341,14 @@ export const createOpencodeFrameBridgeController = ({
     }
     const entry = activeRequests.get(held.hostMessage.requestId);
     if (entry) entry.uploadChainId = held.uploadId;
+    // Only now — after the trusted approval, inside the exact forward of the held chunk —
+    // may the approved bytes enter the ephemeral mail-upload memory of this controller.
+    if (entry && isMailSendEnabled?.() === true) {
+      entry.mailChunk = mailUploads?.start({
+        uploadId: held.uploadId, extension: held.extension, last: held.last, first: true,
+        bodyBase64: held.hostMessage.bodyBase64, sessionId: reportedSession,
+      });
+    }
     forwardRequest(held.hostMessage);
     return true;
   };
@@ -1339,6 +1359,7 @@ export const createOpencodeFrameBridgeController = ({
   const breakUploadChain = (requestId) => {
     const entry = activeRequests.get(requestId);
     if (entry?.uploadChainId && uploadChain?.id === entry.uploadChainId) uploadChain = null;
+    if (entry?.mailChunk) mailUploads?.cancel(entry.mailChunk);
   };
 
   const resetHeldPrompts = () => {
@@ -1346,6 +1367,8 @@ export const createOpencodeFrameBridgeController = ({
     templates.cancel();
     drainUploadGate();
     if (mailSourceSession) notifyMailSource(null);
+    mailUploads?.reset();
+    uploadRefreshSession = null;
   };
 
   const handleFrameRequest = (message) => {
@@ -1515,7 +1538,44 @@ export const createOpencodeFrameBridgeController = ({
         return;
       }
     }
-    forwardRequest(hostMessage);
+    // The document-carrying stock submission is observed only here, in the final
+    // forward path, only when the relay actually accepted it: binding never decides
+    // anything about the relay, and the observation feeds the exact same structured
+    // review memory as a plain prompt.
+    const upload = shared && mailEnabled ? uploadedComposerInput(message) : null;
+    const posted = forwardRequest(hostMessage);
+    // The GUI marks an idle turn viewed even when the portal chat socket missed
+    // the card event. Only invalidate: the portal still reloads and proves the card.
+    if (posted && uploadRefreshSession && message.method === 'POST'
+      && message.path === `/api/session/${uploadRefreshSession}/view`
+      && sessionStillLive(uploadRefreshSession)) {
+      const sessionId = uploadRefreshSession;
+      uploadRefreshSession = null;
+      onUploadTurnViewed?.(sessionId);
+    }
+    // An unscoped upload belongs only to the first session it is submitted into:
+    // once the frame reports a session, a prompt of any other never binds bytes.
+    if (posted && upload && (reportedSession == null || reportedSession === upload.sessionId)) {
+      try {
+        let boundAny = false;
+        for (const item of upload.attachments) {
+          if (mailUploads?.bind({
+            path: item.path,
+            name: item.name,
+            mime: item.mime,
+            sessionId: upload.sessionId,
+            inputId: upload.inputId,
+            text: upload.text,
+          })) boundAny = true;
+        }
+        if (boundAny) uploadRefreshSession = upload.sessionId;
+        // Exactly one observation per accepted submission, carrying only the display
+        // text the employee actually saw — never the serialized attachment lines.
+        if (boundAny && upload.text.trim() && typeof onPromptObserved === 'function') {
+          onPromptObserved({ sessionId: upload.sessionId, inputId: upload.inputId, text: upload.text });
+        }
+      } catch { /* binding is best-effort */ }
+    }
   };
 
   const handleFrameAbort = (message) => {
@@ -1545,6 +1605,7 @@ export const createOpencodeFrameBridgeController = ({
     active.phase = 'started';
     active.responseBytes = 0;
     active.eventStream = String(message.headers['content-type'] || '').toLowerCase().includes('text/event-stream');
+    if (active.mailChunk) active.mailChunk.status = message.status;
     if (active.hostOnly) return;
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
@@ -1585,6 +1646,11 @@ export const createOpencodeFrameBridgeController = ({
     }
 
     active.responseBytes = responseBytes;
+    if (active.mailChunk) {
+      try {
+        active.mailChunk.response = (active.mailChunk.response + atob(message.dataBase64)).slice(0, 512);
+      } catch { /* a mangled chunk never completes a candidate */ }
+    }
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
       type: 'opencode.responseData',
@@ -1596,6 +1662,7 @@ export const createOpencodeFrameBridgeController = ({
 
   const handleResponseEnd = (message) => {
     const active = activeRequests.get(message.requestId);
+    if (active?.mailChunk) mailUploads?.finish(active.mailChunk);
     if (!activeRequests.delete(message.requestId) || active.hostOnly) return;
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
@@ -1693,6 +1760,7 @@ export const createOpencodeFrameBridgeController = ({
     if (disposed) return;
     disposed = true;
     stopOcr(null);
+    mailUploads?.clear();
     resetHeldPrompts();
     clearHandshakeTimer();
     clearGrantRefreshTimer();
@@ -1700,6 +1768,52 @@ export const createOpencodeFrameBridgeController = ({
     activeRequests.clear();
 
     sendRevoke();
+  };
+
+
+  const CLAIM_RETRY_DELAYS = [0, 350, 900, 1800, 3000, 3500];
+
+  const sleep = (ms, signal) => new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+
+  // A claim scan lives only while the host, the session and the mail-send permission do.
+  const sessionStillLive = (sessionId) => !disposed && hostReady
+    && (reportedSession === undefined || reportedSession === sessionId)
+    && isMailSendEnabled?.() === true;
+
+  const validActionId = (id) => typeof id === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id);
+
+  /**
+   * Bounded best-effort exact-turn scan on behalf of one waiting card. Retries exist
+   * only for the materialization race while the turn may still be running; a
+   * conclusive scan ends immediately instead of polling. One successful claim marks
+   * the upload claimed — the same document can never ride two actions.
+   */
+  const claimMailUpload = async (sessionId, actionId, signal) => {
+    if (!shared || localHistoryOnly || disposed || !hostReady || !mailUploads) return null;
+    if (typeof sessionId !== 'string' || !/^ses_[A-Za-z0-9]{26}$/.test(sessionId)) return null;
+    if (!validActionId(actionId) || signal?.aborted) return null;
+    if (!sessionStillLive(sessionId)) return null;
+    const candidates = () => mailUploads.candidates(sessionId).filter((bound) => !bound.claimed);
+    if (!candidates().length) return null;
+    for (const delay of CLAIM_RETRY_DELAYS) {
+      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      if (delay) await sleep(delay, signal);
+      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      const data = await readLocalJson(`/api/session/${sessionId}/message?limit=${DOCUMENT_HISTORY_LIMIT}&order=desc`, (body) => body.data);
+      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      if (!Array.isArray(data)) return null;
+      const result = matchMailUploadTurn(data, actionId, candidates());
+      if (result === MAIL_MATCH_PENDING) continue;
+      if (!result) return null;
+      if (!mailUploads.claimOnce(result, actionId)) return null;
+      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      return result.file;
+    }
+    return null;
   };
 
   return {
@@ -1713,8 +1827,12 @@ export const createOpencodeFrameBridgeController = ({
 
       if (message.type === 'opencode.activeSession') {
         if (reportedSession !== message.sessionId) {
+          const previousSession = reportedSession;
           reportedSession = message.sessionId;
           drainUploadGate();
+          // Unbound approved bytes belong to the tab they were uploaded in; the initial
+          // null-to-session assignment is not a switch and must not clear them.
+          if (previousSession != null) { mailUploads?.reset(); uploadRefreshSession = null; }
         }
         onActiveSession?.(message.sessionId);
         return;
@@ -1849,6 +1967,15 @@ export const createOpencodeFrameBridgeController = ({
       ? readLocalJson(`/api/session/${id}/message?limit=32&order=desc`, (body) => body.data)
       : null),
     readSharedDocument: (doc, signal) => readSharedDocument(doc, signal),
+    // Portal-only mail-upload surface: safe session-scoped listing and the exact-turn
+    // auto-attach claim. Never serialized into postMessage — controller object only.
+    listMailUploads: (sessionId) => (shared && !localHistoryOnly && mailUploads
+      && typeof sessionId === 'string' && sessionStillLive(sessionId)
+      ? mailUploads.list(sessionId)
+      : []),
+    claimMailUpload: (sessionId, actionId, signal) => claimMailUpload(sessionId, actionId, signal),
+    claimSelectedMailUpload: (sessionId, actionId, row) => (mailUploads && validActionId(actionId) && sessionStillLive(sessionId)
+      ? mailUploads.claimSelected(sessionId, actionId, row) : null),
     decideTemplate: templates.decide,
     decideSharedUpload,
     activeRequestCount: () => activeRequests.size,

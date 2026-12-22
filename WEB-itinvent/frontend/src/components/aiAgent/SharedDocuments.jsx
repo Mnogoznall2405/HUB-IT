@@ -59,7 +59,7 @@ const curatedMessage = (error) => {
  * picks a path, a shell action or a filename. Reads happen exclusively on explicit
  * user clicks, guarded by the live account session.
  */
-export default function SharedDocuments({ getController, sessionId, userId, onChoose, disabled = false }) {
+export default function SharedDocuments({ getController, sessionId, userId, onChoose, disabled = false, uploads = [], onChooseUpload, onChooserOpen }) {
   const [open, setOpen] = useState(false);
   const [phase, setPhase] = useState('idle');
   const [rows, setRows] = useState([]);
@@ -111,6 +111,9 @@ export default function SharedDocuments({ getController, sessionId, userId, onCh
     controllersRef.current.get(key)?.controller.abort();
     const abort = new AbortController();
     controllersRef.current.set(key, { controller: abort, session: accountSession });
+    // Merely opening the chooser is already a manual interaction: the automatic
+    // pickup must never steal the decision the employee is about to make.
+    if (onChoose && typeof onChooserOpen === 'function') onChooserOpen();
     setOpen(true);
     setPhase('loading');
     setListError('');
@@ -133,7 +136,7 @@ export default function SharedDocuments({ getController, sessionId, userId, onCh
         setPhase('error');
         setListError(LOAD_ERROR);
       });
-  }, [getController, sessionId, accountMatches]);
+  }, [getController, sessionId, accountMatches, onChoose, onChooserOpen]);
 
   // Shared retrieval core: brokered export, exact byte count and digest verification
   // in the trusted document before anything is handed to the browser or «Мои файлы».
@@ -245,12 +248,41 @@ export default function SharedDocuments({ getController, sessionId, userId, onCh
             <Box sx={{ display: 'flex', justifyContent: 'center', py: 3 }}><CircularProgress size={28} /></Box>
           ) : null}
           {phase === 'error' ? <Alert severity="error">{listError}</Alert> : null}
-          {phase === 'ready' && rows.length === 0 ? (
+          {phase === 'ready' && rows.length === 0 && !(onChoose && uploads.length) ? (
             <Typography variant="body2" color="text.secondary">
               В последних 32 событиях диалога нет проверенных документов.
             </Typography>
           ) : null}
+          {phase !== 'idle' && onChoose && uploads.length > 0 ? (
+            <List dense disablePadding aria-label="Загруженные вами документы">
+              {uploads.map((row, order) => (
+                <ListItem key={row.key} disableGutters
+                  sx={{ display: 'block', py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
+                  <ListItemText
+                    primary={row.fileName}
+                    secondary={`Файл ${order + 1} · ${formatSize(row.size)} · Загружен вами в этом диалоге`}
+                    primaryTypographyProps={{ sx: { overflowWrap: 'anywhere' } }}
+                  />
+                  <Stack direction="row" spacing={1} sx={{ mt: 0.5, flexWrap: 'wrap' }} useFlexGap>
+                    <Button size="small" variant="contained" disabled={disabled}
+                      sx={{ minHeight: { xs: 44, sm: 36 }, '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 } }}
+                      aria-label={`Прикрепить к письму: ${row.fileName} · ${order + 1}`}
+                      onClick={(event) => {
+                        // Same trusted-click contract as the generated rows: only the exact
+                        // immutable approved bytes of this row reach the common upload flow.
+                        if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected || !accountMatches(captureBrowserAccountSession())) return;
+                        onChooseUpload?.(event, row, order);
+                        closeDialog();
+                      }}>
+                      Прикрепить к письму
+                    </Button>
+                  </Stack>
+                </ListItem>
+              ))}
+            </List>
+          ) : null}
           {phase === 'ready' && rows.length > 0 ? (
+          // Generated server documents stay exactly as they were.
             <List dense disablePadding>
               {rows.map((doc) => (
                 <ListItem key={doc.key} disableGutters

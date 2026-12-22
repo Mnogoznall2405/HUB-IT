@@ -7,6 +7,7 @@ from backend.api.v1.chat._shim import chat_api
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 
 from backend.api.deps import ensure_user_permission, get_current_session_id, require_permission
 from backend.ai_chat import desktop_templates
@@ -619,7 +620,7 @@ async def attach_desktop_mail_document(
     any tool surface: the model cannot invoke it, nothing is sent here, and the new
     card still requires the explicit portal confirmation."""
     from backend.ai_chat.act_surface import DesktopMailSourceUnavailable, prepare_desktop_mail_attachment
-    from backend.ai_chat.action_cards import SavedDocumentUnavailableError
+    from backend.ai_chat.action_cards import SavedDocumentPendingError, SavedDocumentUnavailableError
     from backend.assistant_gateway.mcp import _act_mail_send_draft_enabled
 
     generation = _desktop_generation(current_user, session_id, request.binding_id)
@@ -633,6 +634,10 @@ async def attach_desktop_mail_document(
             prepare_desktop_mail_attachment,
             current_user=current_user, generation=generation, action_id=action_id, request=request,
         )
+    except SavedDocumentPendingError as exc:
+        return JSONResponse(status_code=409, headers={'Cache-Control': 'private, no-store'}, content={
+            'detail': 'Файл ещё обрабатывается.', 'status': exc.status,
+        })
     except SavedDocumentUnavailableError as exc:
         raise HTTPException(
             status_code=409,

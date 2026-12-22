@@ -48,7 +48,7 @@ from backend.services.equipment_transfer_execution_service import (
 )
 from backend.services.hub_service import hub_service
 from backend.services.mail_service import mail_service
-from backend.services.my_files_service import my_files_service
+from backend.services.my_files_service import MyFilesDownloadPendingError, my_files_service
 from backend.services.transfer_service import get_act_record
 
 logger = logging.getLogger(__name__)
@@ -1813,6 +1813,12 @@ class SavedDocumentUnavailableError(Exception):
     """
 
 
+class SavedDocumentPendingError(SavedDocumentUnavailableError):
+    def __init__(self, status: str):
+        super().__init__('saved document is not ready')
+        self.status = status
+
+
 def _load_checked_saved_document(*, current_user: Any, ref: Any) -> tuple[str, bytes, dict[str, Any]]:
     """Read the owner-pinned file server-side and verify it against the pinned reference.
 
@@ -1832,6 +1838,8 @@ def _load_checked_saved_document(*, current_user: Any, ref: Any) -> tuple[str, b
     def saved_document_snapshot():
         try:
             return my_files_service.get_download(file_id=file_id, user_id=user_id, owner_only=True)
+        except MyFilesDownloadPendingError as exc:
+            raise SavedDocumentPendingError(exc.status) from exc
         except Exception as exc:
             raise SavedDocumentUnavailableError("saved document is unavailable") from exc
 
