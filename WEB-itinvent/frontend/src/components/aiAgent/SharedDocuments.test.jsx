@@ -300,4 +300,36 @@ describe('SharedDocuments', () => {
     expect(controller.listSharedDocuments).not.toHaveBeenCalled();
     expect(screen.queryByText('report.pdf')).toBeNull();
   });
+  it('shows composer uploads in choose mode and never the false empty message', async () => {
+    const controller = createController({ listSharedDocuments: vi.fn(async () => []) });
+    const onChoose = vi.fn();
+    const onChooseUpload = vi.fn();
+    const uploads = [{
+      key: 'input/abababababababababababababababab.pdf',
+      fileName: 'Отчёт QA.pdf',
+      size: 3,
+      extension: 'pdf',
+      mime: 'application/pdf',
+      file: new File([new Uint8Array([65, 66, 67])], 'Отчёт QA.pdf', { type: 'application/pdf' }),
+      inputId: 'msg_x',
+      sessionId: SESSION_ID,
+    }];
+    render(
+      <SharedDocuments getController={() => controller} sessionId={SESSION_ID} userId={USER_ID}
+        onChoose={onChoose} uploads={uploads} onChooseUpload={onChooseUpload} />,
+    );
+    trustedClick(screen.getByRole('button', { name: 'Выбрать документ диалога' }));
+    await flush();
+    expect(screen.queryByText(/нет проверенных документов/)).toBeNull();
+    expect(screen.getByText('Отчёт QA.pdf')).toBeTruthy();
+    expect(screen.queryByText(/input\//)).toBeNull();
+    const choose = await screen.findByRole('button', { name: 'Прикрепить к письму: Отчёт QA.pdf · 1' });
+    trustedClick(choose);
+    expect(onChooseUpload).toHaveBeenCalledTimes(1);
+    expect(onChooseUpload.mock.calls[0][1].fileName).toBe('Отчёт QA.pdf');
+    // The generated-document attach path never fires for an upload row.
+    expect(onChoose).not.toHaveBeenCalled();
+    await flush();
+  });
+
 });

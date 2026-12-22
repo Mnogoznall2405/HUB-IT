@@ -285,6 +285,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   const [sourceRequest, setSourceRequest] = useState(null);
   const [templateRequest, setTemplateRequest] = useState(null);
   const [preparedMail, setPreparedMail] = useState(null);
+  const [uploadView, setUploadView] = useState(null);
   const [transferDocuments, setTransferDocuments] = useState([]);
   // Shared-only surfaces: the held upload approval (frozen bridge info object) and the
   // archive file staged in the portal for the next plain composer submission.
@@ -538,7 +539,9 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
         setStagedHistory((current) => (current?.file === file ? null : current));
       } : undefined,
       isMailDraftEnabled: () => mailDraftEnabled,
-      isMailSendEnabled: () => mailSendEnabled,
+      // Mail-send automation (composer-upload pickup) lives only while this exact
+      // account holds an unaborted grant: anything less must never even scan.
+      isMailSendEnabled: () => mailSendEnabled && !grantRequest.signal.aborted && frameAccount.isCurrent() && frameAccount.userKey === String(userId),
       onMailSourceRequest: (request) => {
         if (grantRequest.signal.aborted) return;
         setSourceRequest(sourceEnabled && request ? request : null);
@@ -550,6 +553,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
         if (grantRequest.signal.aborted) return;
         apiClient.post('/assistant/input-observations', { session_id: sessionId, text }).catch(() => {});
       },
+      onUploadTurnViewed: (sessionId) => setUploadView({ sessionId }),
       getAssistantGrant: async () => {
         try {
           const { data } = await apiClient.post('/assistant/grant', { binding_id: bindingId }, { signal: grantRequest.signal });
@@ -869,6 +873,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       : ocrInstall?.stage === 'unsupported' ? 'Для установки OCR без закрытия чата обновите HUB Desktop.'
         : ocrInstall?.stage === 'failed' ? 'Не удалось установить OCR. Проверьте подключение и свободное место.'
           : 'Для сканов';
+  // Stable identity for the whole frame lifetime: DesktopActions effects must not
+  // restart on every render of this page.
+  const getSharedController = useCallback(() => controllerRef.current, []);
+
   // The upload approval decision is meaningful exactly once per held info object; a
   // synthetic or detached click never decides anything, and a stale dialog instance
   // simply finds no held request left in the controller.
@@ -1024,7 +1032,8 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
                 <Suspense fallback={null}>
                   <DesktopActions key={JSON.stringify([frameSession.token, activeSessionId])} userId={userId} bindingId={bindingId}
                     activeSessionId={activeSessionId} preferredId={preparedMailId}
-                    getSharedController={shared ? () => controllerRef.current : undefined}
+                    getSharedController={shared ? getSharedController : undefined}
+                    uploadView={uploadView?.sessionId === activeSessionId ? uploadView : null}
                     availableDocuments={transferDocuments.filter((document) => document.instanceId === frameSession.token
                       && document.sessionId === activeSessionId)} />
                   {sourceRequest && visibleInTab(sourceRequest) && !permission && (
@@ -1189,6 +1198,11 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
           <Typography variant="body2">
             {`Файл ${String(uploadApproval?.extension || '').toUpperCase()} будет загружен на сервер HUB и станет доступен в этом диалоге на других устройствах.`}
           </Typography>
+          {['pdf', 'docx', 'xlsx', 'pptx', 'txt', 'csv', 'tsv'].includes(String(uploadApproval?.extension || '').toLowerCase()) && (
+            <Typography variant="body2" sx={{ mt: 1 }}>
+              Если вы попросите отправить документ по почте, HUB сохранит копию в «Моих файлах» на 7 дней и прикрепит её к черновику. Отправку нужно подтвердить отдельно.
+            </Typography>
+          )}
         </DialogContent>
         <DialogActions>
           <Button onClick={(event) => decideUploadApproval(event, false)}>Отмена</Button>

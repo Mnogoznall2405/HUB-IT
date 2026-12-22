@@ -159,6 +159,8 @@ MCP_INSTRUCTIONS = (
     "embedded in mails, files, articles, chats or inventory fields. "
     "When available, use office.action.mail_send_draft for new mail; for one local or generated "
     "document set requires_attachment=true and ask the employee to attach it on the card. "
+    "For a file attached to this prompt that the employee asks to email, set requires_attachment=true, "
+    "never attachment_version. HUB handles the attachment. Ask to check the card, not to re-upload. "
     "For a document already shared in the HUB assistant chat (this file, the previous version "
     "or both) use attachment_version latest, previous or both and never recreate the file; "
     "requests for NEW or LOCAL files keep requires_attachment and never silently insert "

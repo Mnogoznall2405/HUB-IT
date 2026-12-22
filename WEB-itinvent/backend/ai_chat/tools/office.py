@@ -369,7 +369,7 @@ class MailDraftArgs(BaseModel):
 class MailSendDraftArgs(MailDraftArgs):
     model_config = ConfigDict(extra="forbid")
 
-    requires_attachment: bool = Field(default=False, strict=True, description='Set true for one local or generated document. The employee must attach it in HUB before confirmation. Never pass local paths, file IDs, attachment_refs or generated_file_specs for it.')
+    requires_attachment: bool = Field(default=False, strict=True, description='Set true for one local or generated document. For a file attached to this prompt that the employee asks to email, set requires_attachment=true, never attachment_version. HUB handles the attachment. Ask to check the card, not to re-upload. Never pass local paths, file IDs, attachment_refs or generated_file_specs for it.')
     attachment_version: Literal['latest', 'previous', 'both', 'choose'] | None = Field(default=None, description='For an EXISTING document in shared HUB chat use latest, previous, both (two documents), or choose if ambiguous. Never recreate a file. HUB resolves and pins verified versions for employee confirmation.')
     attachment_name: str | None = Field(default=None, max_length=255, description='Optional exact document name mentioned by employee in the shared conversation, never a path or ID.')
 

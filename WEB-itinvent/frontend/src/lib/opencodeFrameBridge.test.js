@@ -2440,3 +2440,507 @@ describe('shared document export mediation', () => {
     harness.controller.dispose();
   });
 });
+
+
+describe('shared mail upload memory', () => {
+  const SESSION = `ses_${'s'.repeat(26)}`;
+  const OTHER_SESSION = `ses_${'t'.repeat(26)}`;
+  const INPUT = `msg_${'u'.repeat(26)}`;
+  const UPLOAD_HEX = 'ab'.repeat(16);
+  const FILE_NAME = 'Отчёт QA.pdf';
+  const DISPLAY = 'Отправь это qa@example.org, прошу взять в работу.';
+  const ACTION_ID = '8fef68f5-1111-4222-8333-444444444444';
+
+  const utf8b64m = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+  const apiRequestsM = (postToHost) => hostMessages(postToHost, 'opencode.apiRequest');
+  const mailHarness = (extra = {}) => {
+    const onSharedUploadRequest = vi.fn();
+    const harness = createHarness({
+      shared: true,
+      onSharedUploadRequest,
+      onMailSourceRequest: vi.fn(),
+      isMailDraftEnabled: () => true,
+      isMailSendEnabled: () => true,
+      ...extra,
+    });
+    harness.controller.start();
+    harness.controller.handleFrameMessage({ source: harness.frameWindow, data: helloMessage() });
+    completeNativeBind(harness.controller, 'opencode.openResult', harness.postToHost);
+    harness.onSharedUploadRequest = onSharedUploadRequest;
+    return harness;
+  };
+  const frameRequestM = (harness, message) => harness.controller.handleFrameMessage({
+    source: harness.frameWindow, data: message,
+  });
+  const chunkRequest = (requestId, id, ext, last, content) => {
+    const path = `/api/hub-documents/upload?id=${id}&ext=${ext}&last=${last}`;
+    return requestMessage({
+      requestId, method: 'POST', path,
+      url: `https://hub-opencode.local${path}`, bodyBase64: utf8b64m(content),
+    });
+  };
+  let chunkCounter = 0;
+  const nextReq = () => `req_${String(chunkCounter += 1).padStart(32, '0')}`;
+
+  // Runs one full approved upload of `chunks` (last element final), answering each
+  // forwarded chunk with the exact stock response. Returns the apiRequest ids.
+  const runUpload = (harness, id, ext, chunks, { failIntermediate = false } = {}) => {
+    const ids = [];
+    chunks.forEach((content, index) => {
+      const last = index === chunks.length - 1 ? '1' : '0';
+      frameRequestM(harness, chunkRequest(nextReq(), id, ext, last, content));
+      if (index === 0) {
+        const info = harness.onSharedUploadRequest.mock.calls.at(-1)[0];
+        expect(harness.controller.decideSharedUpload(info, true)).toBe(true);
+      }
+      const sent = apiRequestsM(harness.postToHost).at(-1);
+      ids.push(sent.requestId);
+      if (last === '1') {
+        harness.controller.handleHostMessage(hostResponseStart(sent.requestId));
+        harness.controller.handleHostMessage({
+          version: 1, type: 'opencode.responseData', requestId: sent.requestId,
+          dataBase64: utf8b64m(JSON.stringify({ path: `input/${id}.${ext}` })),
+        });
+      } else {
+        harness.controller.handleHostMessage(hostResponseStart(sent.requestId, { status: failIntermediate ? 500 : 204 }));
+      }
+      harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: sent.requestId });
+    });
+    return ids;
+  };
+
+  const sendStockPrompt = (harness, { session = SESSION, input = INPUT, path = `input/${UPLOAD_HEX}.pdf`, display = DISPLAY, name = FILE_NAME } = {}) => {
+    const promptPath = `/api/session/${session}/prompt`;
+    frameRequestM(harness, requestMessage({
+      requestId: nextReq(), method: 'POST', path: promptPath,
+      url: `https://hub-opencode.local${promptPath}`,
+      bodyBase64: utf8b64m(JSON.stringify({
+        id: input,
+        text: `${display}
+Attached file: \`${path}\``,
+        metadata: { displayText: display, attachments: [{ name, mime: 'application/pdf', path }] },
+      })),
+    }));
+  };
+
+  it('assembles exact approved bytes across chunks and binds them to the stock prompt', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA', 'BBB']);
+    sendStockPrompt(harness);
+    const rows = harness.controller.listMailUploads(SESSION);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].fileName).toBe(FILE_NAME);
+    expect(rows[0].inputId).toBe(INPUT);
+    expect(rows[0].bytes).toBeUndefined();
+    expect(new TextDecoder().decode(new Uint8Array(await rows[0].file.arrayBuffer()))).toBe('AAABBB');
+    expect(harness.controller.listMailUploads(OTHER_SESSION)).toEqual([]);
+    harness.controller.dispose();
+  });
+
+  it('never tracks a rejected upload, a failed intermediate or a duplicate path', () => {
+    // Rejection: approval denied means no bytes are ever remembered.
+    const rejected = mailHarness();
+    frameRequestM(rejected, chunkRequest(nextReq(), UPLOAD_HEX, 'pdf', '1', 'AAA'));
+    const info = rejected.onSharedUploadRequest.mock.calls[0][0];
+    rejected.controller.decideSharedUpload(info, false);
+    sendStockPrompt(rejected);
+    expect(rejected.controller.listMailUploads(SESSION)).toEqual([]);
+    rejected.controller.dispose();
+
+    // A failed intermediate response invalidates the whole chain candidate.
+    const failed = mailHarness();
+    runUpload(failed, UPLOAD_HEX, 'pdf', ['AAA', 'BBB'], { failIntermediate: true });
+    sendStockPrompt(failed);
+    expect(failed.controller.listMailUploads(SESSION)).toEqual([]);
+    failed.controller.dispose();
+  });
+
+  it('never binds a cross-session prompt, a wrong path or an unapproved upload', () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA', 'BBB']);
+    // Wrong path reference in the prompt: no binding.
+    sendStockPrompt(harness, { input: `msg_${'v'.repeat(26)}`, path: 'input/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd.pdf' });
+    expect(harness.controller.listMailUploads(SESSION)).toEqual([]);
+    harness.controller.dispose();
+
+    // Upload performed after the session was already reported binds only to it:
+    // a prompt of another session can never claim these bytes.
+    const cross = mailHarness();
+    cross.controller.handleFrameMessage({
+      source: cross.frameWindow,
+      data: { version: 1, type: 'opencode.activeSession', token: TOKEN, sessionId: SESSION },
+    });
+    runUpload(cross, UPLOAD_HEX, 'pdf', ['AAA']);
+    sendStockPrompt(cross, { session: OTHER_SESSION });
+    expect(cross.controller.listMailUploads(OTHER_SESSION)).toEqual([]);
+    expect(cross.controller.listMailUploads(SESSION)).toEqual([]);
+    cross.controller.dispose();
+  });
+
+  const envelope = (actionId, nonce = 'abc12345') => {
+    const payload = JSON.stringify({
+      ok: true,
+      tool_id: 'office.action.mail_send_draft',
+      data: {
+        action_card: {
+          action_type: 'office.mail.send', status: 'pending',
+          confirm_required: true, pending_action_id: actionId,
+        },
+      },
+      mcp_trust: { nonce },
+    });
+    return `<<UNTRUSTED_tool_result nonce=${nonce} source=hub_mcp>>
+${payload}
+<<END_UNTRUSTED_tool_result nonce=${nonce}>>`;
+  };
+
+  const historyRows = ({ outcome = 'succeeded', userOverrides = {}, actionId = ACTION_ID } = {}) => ([
+    { id: 'row_idle_close', type: 'idle', outcome },
+    {
+      id: 'row_assistant', type: 'assistant',
+      content: [{
+        type: 'tool', executed: false, name: 'hub_hub_office_action_mail_send_draft',
+        state: { status: 'completed', content: [{ type: 'text', text: envelope(actionId) }] },
+      }],
+    },
+    {
+      id: INPUT, type: 'user',
+      metadata: {
+        displayText: DISPLAY, agent: '', model: '',
+        attachments: [{ name: FILE_NAME, mime: 'application/pdf', path: `input/${UPLOAD_HEX}.pdf` }],
+        ...userOverrides,
+      },
+    },
+  ]);
+
+  const answerFirstRead = (harness, rows) => {
+    const sent = apiRequestsM(harness.postToHost).at(-1);
+    expect(sent.method).toBe('GET');
+    expect(sent.path).toBe(`/api/session/${SESSION}/message?limit=32&order=desc`);
+    harness.controller.handleHostMessage(hostResponseStart(sent.requestId));
+    harness.controller.handleHostMessage({
+      version: 1, type: 'opencode.responseData', requestId: sent.requestId,
+      dataBase64: utf8b64m(JSON.stringify({ data: rows })),
+    });
+    harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: sent.requestId });
+  };
+
+  it('claims the exact-turn upload once with byte-identical content and never twice', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA', 'BBB']);
+    sendStockPrompt(harness);
+
+    const first = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, historyRows());
+    const file = await first;
+    expect(file).not.toBeNull();
+    expect(file.name).toBe(FILE_NAME);
+    expect(new TextDecoder().decode(new Uint8Array(await file.arrayBuffer()))).toBe('AAABBB');
+
+    // The very same action id never claims again, even with the history unchanged.
+    const second = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    expect(await second).toBeNull();
+    harness.controller.dispose();
+  });
+
+  it('never claims an interrupted turn, an automated row, a wrong action or a foreign session', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA', 'BBB']);
+    sendStockPrompt(harness);
+
+    // Wrong action id: the tool proof carries a different pending card.
+    const wrong = harness.controller.claimMailUpload(SESSION, 'aaaaaaaa-0000-4000-8000-000000000000', new AbortController().signal);
+    answerFirstRead(harness, historyRows());
+    expect(await wrong).toBeNull();
+
+    // Automation marker on the user row disqualifies the turn outright.
+    const automated = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, historyRows({ userOverrides: { automation: true } }));
+    expect(await automated).toBeNull();
+
+    // Interrupted close is never a successful turn.
+    const interrupted = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, historyRows({ outcome: 'interrupted' }));
+    expect(await interrupted).toBeNull();
+
+    // A different session sees no candidates at all and never reads.
+    const foreign = harness.controller.claimMailUpload(OTHER_SESSION, ACTION_ID, new AbortController().signal);
+    expect(await foreign).toBeNull();
+    harness.controller.dispose();
+  });
+
+  const sendStockPromptMulti = (harness, items, { session = SESSION, input = INPUT, display = DISPLAY } = {}) => {
+    const promptPath = `/api/session/${session}/prompt`;
+    const lines = [display, ...items.map((item) => `Attached file: \`${item.path}\``)];
+    frameRequestM(harness, requestMessage({
+      requestId: nextReq(), method: 'POST', path: promptPath,
+      url: `https://hub-opencode.local${promptPath}`,
+      bodyBase64: utf8b64m(JSON.stringify({
+        id: input,
+        text: lines.join('\n'),
+        metadata: {
+          displayText: display,
+          attachments: items.map((item) => ({ name: item.name, mime: 'application/pdf', path: item.path })),
+        },
+      })),
+    }));
+  };
+
+  it('two files in one prompt are both listed for the chooser but never auto-attach', async () => {
+    const harness = mailHarness();
+    const secondHex = 'cd'.repeat(16);
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    runUpload(harness, secondHex, 'pdf', ['CCC']);
+    sendStockPromptMulti(harness, [
+      { path: `input/${UPLOAD_HEX}.pdf`, name: FILE_NAME },
+      { path: `input/${secondHex}.pdf`, name: 'Второй.pdf' },
+    ]);
+    expect(harness.controller.listMailUploads(SESSION)).toHaveLength(2);
+    // Even with a perfectly formed waiting card in a successful turn, the ambiguity
+    // of two attachments in the one prompt is the employee's explicit decision.
+    const claim = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, historyRows({
+      userOverrides: {
+        attachments: [
+          { name: FILE_NAME, mime: 'application/pdf', path: `input/${UPLOAD_HEX}.pdf` },
+          { name: 'Второй.pdf', mime: 'application/pdf', path: `input/${secondHex}.pdf` },
+        ],
+      },
+    }));
+    expect(await claim).toBeNull();
+    harness.controller.dispose();
+  });
+
+  it('matches the exact second consecutive turn, never the older different document', async () => {
+    const harness = mailHarness();
+    const secondHex = 'cd'.repeat(16);
+    const input2 = `msg_${'w'.repeat(26)}`;
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    runUpload(harness, secondHex, 'pdf', ['CCC']);
+    sendStockPrompt(harness);
+    sendStockPrompt(harness, {
+      input: input2, path: `input/${secondHex}.pdf`, name: 'Второй.pdf', display: 'И это тоже.',
+    });
+    expect(harness.controller.listMailUploads(SESSION)).toHaveLength(2);
+
+    // Newest first: the card's own turn carries the SECOND pdf; the older turn with
+    // the first pdf is outside the proof-anchored boundaries and must never win.
+    const rows = [
+      { id: 'row_idle_2', type: 'idle', outcome: 'succeeded' },
+      {
+        id: 'row_assistant_2', type: 'assistant',
+        content: [{
+          type: 'tool', executed: false, name: 'hub_hub_office_action_mail_send_draft',
+          state: { status: 'completed', content: [{ type: 'text', text: envelope(ACTION_ID) }] },
+        }],
+      },
+      {
+        id: input2, type: 'user',
+        metadata: {
+          displayText: 'И это тоже.', agent: '', model: '',
+          attachments: [{ name: 'Второй.pdf', mime: 'application/pdf', path: `input/${secondHex}.pdf` }],
+        },
+      },
+      { id: 'row_idle_1', type: 'idle', outcome: 'succeeded' },
+      {
+        id: INPUT, type: 'user',
+        metadata: {
+          displayText: DISPLAY, agent: '', model: '',
+          attachments: [{ name: FILE_NAME, mime: 'application/pdf', path: `input/${UPLOAD_HEX}.pdf` }],
+        },
+      },
+    ];
+    const claim = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, rows);
+    const file = await claim;
+    expect(file).not.toBeNull();
+    expect(file.name).toBe('Второй.pdf');
+    expect(new TextDecoder().decode(new Uint8Array(await file.arrayBuffer()))).toBe('CCC');
+    harness.controller.dispose();
+  });
+
+  it('never auto-attaches when the same turn generated or edited a document', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    sendStockPrompt(harness);
+    const rows = historyRows();
+    rows[1].content.push({
+      type: 'tool', executed: false, name: 'docs_edit_document',
+      state: { status: 'completed', content: [{ type: 'text', text: '{}' }] },
+    });
+    const claim = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, rows);
+    expect(await claim).toBeNull();
+    harness.controller.dispose();
+  });
+
+  it('one upload never rides two actions, even when the second card matches', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    sendStockPrompt(harness);
+    const otherAction = 'aaaaaaaa-0000-4000-8000-000000000000';
+
+    const first = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, historyRows());
+    expect(await first).not.toBeNull();
+
+    // A second waiting card whose proof honestly matches the same turn still gets
+    // nothing: the exact immutable original was already consumed by the first claim.
+    const second = harness.controller.claimMailUpload(SESSION, otherAction, new AbortController().signal);
+    expect(await second).toBeNull();
+    const reads = apiRequestsM(harness.postToHost).filter((sent) => sent.method === 'GET');
+    expect(reads).toHaveLength(1);
+    harness.controller.dispose();
+  });
+
+  it('a session switch invalidates the in-flight chain and unbound documents', () => {
+    const harness = mailHarness();
+    // In-flight chain: first chunk acknowledged, then the tab switches away.
+    frameRequestM(harness, chunkRequest(nextReq(), UPLOAD_HEX, 'pdf', '0', 'AAA'));
+    const info = harness.onSharedUploadRequest.mock.calls.at(-1)[0];
+    expect(harness.controller.decideSharedUpload(info, true)).toBe(true);
+    const sent = apiRequestsM(harness.postToHost).at(-1);
+    harness.controller.handleHostMessage(hostResponseStart(sent.requestId, { status: 204 }));
+    harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: sent.requestId });
+    harness.controller.handleFrameMessage({
+      source: harness.frameWindow,
+      data: { version: 1, type: 'opencode.activeSession', token: TOKEN, sessionId: SESSION },
+    });
+    harness.controller.handleFrameMessage({
+      source: harness.frameWindow,
+      data: { version: 1, type: 'opencode.activeSession', token: TOKEN, sessionId: OTHER_SESSION },
+    });
+    // The final chunk after the switch can never complete the stale chain.
+    frameRequestM(harness, chunkRequest(nextReq(), UPLOAD_HEX, 'pdf', '1', 'BBB'));
+    sendStockPrompt(harness, { session: OTHER_SESSION });
+    expect(harness.controller.listMailUploads(OTHER_SESSION)).toEqual([]);
+    expect(harness.controller.listMailUploads(SESSION)).toEqual([]);
+    harness.controller.dispose();
+
+    // Completed but never bound documents likewise never cross the switch.
+    const unbound = mailHarness();
+    unbound.controller.handleFrameMessage({
+      source: unbound.frameWindow,
+      data: { version: 1, type: 'opencode.activeSession', token: TOKEN, sessionId: SESSION },
+    });
+    runUpload(unbound, UPLOAD_HEX, 'pdf', ['AAA']);
+    unbound.controller.handleFrameMessage({
+      source: unbound.frameWindow,
+      data: { version: 1, type: 'opencode.activeSession', token: TOKEN, sessionId: OTHER_SESSION },
+    });
+    sendStockPrompt(unbound, { session: OTHER_SESSION });
+    expect(unbound.controller.listMailUploads(OTHER_SESSION)).toEqual([]);
+    unbound.controller.dispose();
+  });
+
+  it('invalidates once on the matching viewed upload turn without taking a card from the frame', () => {
+    const onUploadTurnViewed = vi.fn();
+    const h = mailHarness({ onUploadTurnViewed });
+    const view = (session) => {
+      const path = `/api/session/${session}/view`;
+      frameRequestM(h, requestMessage({ requestId: nextReq(), method: 'POST', path,
+        url: `https://hub-opencode.local${path}`, bodyBase64: utf8b64m('{"idle":123}') }));
+    };
+    view(SESSION);
+    runUpload(h, UPLOAD_HEX, 'pdf', ['AAA']);
+    sendStockPrompt(h);
+    view(OTHER_SESSION);
+    expect(onUploadTurnViewed).not.toHaveBeenCalled();
+    view(SESSION);
+    view(SESSION);
+    expect(onUploadTurnViewed).toHaveBeenCalledExactlyOnceWith(SESSION);
+    expect(h.controller.listMailUploads(SESSION)).toHaveLength(1);
+    h.controller.dispose();
+  });
+
+  it('never matches a foreign row id even with exact name, path and text', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA', 'BBB']);
+    sendStockPrompt(harness);
+
+    const rows = historyRows();
+    rows[2].id = 'msg_wrong';
+    const foreign = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, rows);
+    expect(await foreign).toBeNull();
+
+    // The true echoed id of the same turn is still the exact match afterwards.
+    const exact = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, historyRows());
+    expect(await exact).not.toBeNull();
+    harness.controller.dispose();
+  });
+
+  it('manual pick claims the exact File object once and consumes it for every later path', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA', 'BBB']);
+    sendStockPrompt(harness);
+    const [row] = harness.controller.listMailUploads(SESSION);
+    expect(row).toBeTruthy();
+
+    // A stale row object — same key, different File object — never moves bytes.
+    const stale = { ...row, file: new File(['x'], FILE_NAME) };
+    expect(harness.controller.claimSelectedMailUpload(SESSION, ACTION_ID, stale)).toBeNull();
+    expect(harness.controller.listMailUploads(SESSION)).toHaveLength(1);
+
+    // The exact object is claimed once and disappears from every later listing.
+    const file = harness.controller.claimSelectedMailUpload(SESSION, ACTION_ID, row);
+    expect(file).toBe(row.file);
+    expect(harness.controller.listMailUploads(SESSION)).toEqual([]);
+    expect(harness.controller.claimSelectedMailUpload(SESSION, ACTION_ID, row)).toBeNull();
+
+    // The consumed upload is invisible to the automatic scan too — without one read.
+    const before = apiRequestsM(harness.postToHost).filter((sent) => sent.method === 'GET').length;
+    expect(await harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal)).toBeNull();
+    const after = apiRequestsM(harness.postToHost).filter((sent) => sent.method === 'GET').length;
+    expect(after).toBe(before);
+    harness.controller.dispose();
+  });
+
+  it('a session switch away and back never resurrects the bound file', () => {
+    const harness = mailHarness();
+    harness.controller.handleFrameMessage({
+      source: harness.frameWindow,
+      data: { version: 1, type: 'opencode.activeSession', token: TOKEN, sessionId: SESSION },
+    });
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    sendStockPrompt(harness);
+    expect(harness.controller.listMailUploads(SESSION)).toHaveLength(1);
+    for (const sessionId of [OTHER_SESSION, SESSION]) {
+      harness.controller.handleFrameMessage({
+        source: harness.frameWindow,
+        data: { version: 1, type: 'opencode.activeSession', token: TOKEN, sessionId },
+      });
+    }
+    expect(harness.controller.listMailUploads(SESSION)).toEqual([]);
+    harness.controller.dispose();
+  });
+
+  it('a duplicate completed path is forgotten instead of overwritten', () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['CCC']);
+    sendStockPrompt(harness);
+    expect(harness.controller.listMailUploads(SESSION)).toEqual([]);
+    harness.controller.dispose();
+  });
+
+  it('an out-of-order continuation chunk invalidates the chain outright', () => {
+    const harness = mailHarness();
+    // First chunk approved but never acknowledged before the next one starts.
+    frameRequestM(harness, chunkRequest(nextReq(), UPLOAD_HEX, 'pdf', '0', 'AAA'));
+    const info = harness.onSharedUploadRequest.mock.calls.at(-1)[0];
+    expect(harness.controller.decideSharedUpload(info, true)).toBe(true);
+    frameRequestM(harness, chunkRequest(nextReq(), UPLOAD_HEX, 'pdf', '1', 'BBB'));
+    const sent = apiRequestsM(harness.postToHost).at(-1);
+    harness.controller.handleHostMessage(hostResponseStart(sent.requestId));
+    harness.controller.handleHostMessage({
+      version: 1, type: 'opencode.responseData', requestId: sent.requestId,
+      dataBase64: utf8b64m(JSON.stringify({ path: `input/${UPLOAD_HEX}.pdf` })),
+    });
+    harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: sent.requestId });
+    sendStockPrompt(harness);
+    expect(harness.controller.listMailUploads(SESSION)).toEqual([]);
+    harness.controller.dispose();
+  });
+});

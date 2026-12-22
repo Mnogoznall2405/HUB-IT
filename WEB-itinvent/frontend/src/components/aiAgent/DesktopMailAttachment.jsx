@@ -40,7 +40,7 @@ const parseAttachReply = (data) => {
 };
 
 /**
- * Employee attach panel for a waiting structured mail card. Two explicit paths:
+ * In addition to exact-turn composer uploads, the employee can explicitly
  * attach an already saved «Мои файлы» document directly, or pick a local file that
  * is first uploaded as an exact digested snapshot (7-day retention) and only then
  * attached. Nothing here confirms or sends the mail: the new card still requires
@@ -59,6 +59,9 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
   const mountedRef = useRef(true);
   const inFlightRef = useRef(false);
   const controllerRef = useRef(null);
+  // Once the employee starts any manual path the automatic pickup never writes:
+  // the human choice always wins over the in-flight automation.
+  const manualStartedRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -136,10 +139,19 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
     patch({ busy: false, locked: true, detail: UNCERTAIN_TEXT });
   }, [patch]);
 
+  // The in-flight automatic scan itself: opening the chooser or touching the local
+  // picker cancels the scan, not just its result — the human decision always wins.
+  const scanRef = useRef(null);
+  const handleChooserOpen = useCallback(() => {
+    manualStartedRef.current = true;
+    scanRef.current?.abort();
+  }, []);
+
   const begin = useCallback((event) => {
     // The button lives in the trusted portal document: a synthetic click must never send.
     if (!event?.nativeEvent?.isTrusted || !event?.currentTarget?.isConnected) return null;
     if (inFlightRef.current) return null;
+    handleChooserOpen();
     inFlightRef.current = true;
     const controller = new AbortController();
     const session = captureBrowserAccountSession();
@@ -147,7 +159,7 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
     setBusy(true);
     setDetail('');
     return { controller, session };
-  }, []);
+  }, [handleChooserOpen]);
 
   const end = useCallback(() => {
     inFlightRef.current = false;
@@ -187,6 +199,7 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
   }, [handleSavedDocumentClick, uploaded]);
 
   const handlePickedFile = useCallback((event) => {
+    handleChooserOpen();
     const file = event.target.files?.[0] || null;
     if (!file) return;
     if (!validateAttachableDocumentFile(file)) {
@@ -199,7 +212,57 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
     setDetail('');
     setUploaded(null);
     setPickedFile(file);
-  }, []);
+  }, [handleChooserOpen]);
+
+  // The one verified upload+attach sequence, shared by the explicit click path and
+  // the automatic composer-upload pickup. Bytes are digested before the single My
+  // Files write; only the verified identity is ever attached. `retryConflict` bounds
+  // the attach repetition of the definite queued/processing 409 to the automatic
+  // flow — never a re-upload, never a retry of an uncertain write.
+  const uploadAndAttach = useCallback(async (file, { controller, session }, { retryConflict = false } = {}) => {
+    if (!accountUsable(session)) {
+      const error = new Error('Сессия изменилась. Повторите действие в своём аккаунте.');
+      error.code = ERR_UPLOAD_ABORTED_BEFORE_SEND;
+      throw error;
+    }
+    const bytes = await file.arrayBuffer();
+    const digest = await sha256Hex(bytes);
+    if (!accountUsable(session)) {
+      const error = new Error('Сессия изменилась. Повторите действие в своём аккаунте.');
+      error.code = ERR_UPLOAD_ABORTED_BEFORE_SEND;
+      throw error;
+    }
+    const data = await uploadDigestedAssistantDocument({
+      bytes,
+      fileName: file.name,
+      retentionDays: ATTACH_RETENTION_DAYS,
+      signal: controller.signal,
+      accountSession: session,
+      userId,
+    });
+    // The exact snapshot is server-side now: keep only its verified identity.
+    const identity = { fileId: data.id, sha256: digest, fileName: file.name, size: bytes.byteLength };
+    if (mountedRef.current) setUploaded(identity);
+    if (!mountedRef.current || controller.signal.aborted || !accountUsable(session)) return null;
+    const delays = retryConflict ? [0, 500, 1000, 2000, 3000, 4000, 5000] : [0];
+    let conflict = null;
+    for (const delay of delays) {
+      if (delay) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+      if (!mountedRef.current || controller.signal.aborted || !accountUsable(session)) return null;
+      try {
+        return await attachIdentity({ fileId: identity.fileId, sha256: identity.sha256, signal: controller.signal });
+      } catch (error) {
+        // The only retriable conflict is the server's explicit processing verdict in
+        // the attach response body: any other 409 — and any upload failure — is final.
+        if (error?.response?.status !== 409
+          || !['queued', 'processing'].includes(error.response.data?.status)) throw error;
+        conflict = error;
+      }
+    }
+    throw conflict;
+  }, [accountUsable, attachIdentity, userId]);
 
   const handleUploadAndAttach = useCallback((event) => {
     // An explicit retry after a definite 409 reuses the stored identity: the bytes are
@@ -213,33 +276,7 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
     const attempt = begin(event);
     if (!attempt) return;
     const { controller, session } = attempt;
-    void (async () => {
-      if (!accountUsable(session)) {
-        const error = new Error('Сессия изменилась. Повторите действие в своём аккаунте.');
-        error.code = ERR_UPLOAD_ABORTED_BEFORE_SEND;
-        throw error;
-      }
-      const bytes = await file.arrayBuffer();
-      const digest = await sha256Hex(bytes);
-      if (!accountUsable(session)) {
-        const error = new Error('Сессия изменилась. Повторите действие в своём аккаунте.');
-        error.code = ERR_UPLOAD_ABORTED_BEFORE_SEND;
-        throw error;
-      }
-      const data = await uploadDigestedAssistantDocument({
-        bytes,
-        fileName: file.name,
-        retentionDays: ATTACH_RETENTION_DAYS,
-        signal: controller.signal,
-        accountSession: session,
-        userId,
-      });
-      // The exact snapshot is server-side now: keep only its verified identity.
-      const identity = { fileId: data.id, sha256: digest, fileName: file.name, size: bytes.byteLength };
-      if (mountedRef.current) setUploaded(identity);
-      if (!mountedRef.current || controller.signal.aborted || !accountUsable(session)) return null;
-      return attachIdentity({ fileId: identity.fileId, sha256: identity.sha256, signal: controller.signal });
-    })().then((reply) => {
+    void uploadAndAttach(file, { controller, session }).then((reply) => {
       if (!reply) return;
       if (!mountedRef.current || controller.signal.aborted) return;
       if (!accountUsable(session)) return;
@@ -247,7 +284,76 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
     }).catch((error) => {
       fail(error);
     }).finally(end);
-  }, [begin, end, busy, locked, pickedFile, uploaded, accountUsable, attachIdentity, fail, finish, patch, userId, handleRetryClick]);
+  }, [begin, end, busy, locked, pickedFile, uploaded, accountUsable, uploadAndAttach, fail, finish, handleRetryClick]);
+
+  // Automatic pickup of the one immutable composer upload for exactly this waiting
+  // card. The controller's claim is the exact-turn matcher — nothing here decides
+  // which file belongs, and a human interaction always cancels the automation.
+  useEffect(() => {
+    const bridge = getSharedController?.();
+    const controller = new AbortController();
+    const session = captureBrowserAccountSession();
+    if (!bridge?.claimMailUpload || !accountUsable(session) || locked) return undefined;
+    if (manualStartedRef.current) return undefined;
+    scanRef.current = controller;
+    let cancelled = false;
+    void bridge.claimMailUpload(opencodeSessionId, actionId, controller.signal).then((file) => {
+      if (!file || cancelled || controller.signal.aborted || !mountedRef.current) return;
+      if (!accountUsable(session) || inFlightRef.current || manualStartedRef.current) return;
+      // The scan hand-off ends here: the upload itself is tracked by controllerRef,
+      // and reopening the chooser mid-write must not kill a write already in flight.
+      if (scanRef.current === controller) scanRef.current = null;
+      inFlightRef.current = true;
+      controllerRef.current = { controller, session };
+      setBusy(true);
+      setDetail('');
+      void uploadAndAttach(file, { controller, session }, { retryConflict: true }).then((reply) => {
+        if (!reply) return;
+        if (!mountedRef.current || controller.signal.aborted || !accountUsable(session)) return;
+        finish(reply);
+      }).catch((error) => {
+        fail(error);
+      }).finally(end);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      if (scanRef.current === controller) scanRef.current = null;
+      controller.abort();
+    };
+  }, [getSharedController, opencodeSessionId, actionId, locked, accountUsable, uploadAndAttach, finish, fail, end]);
+
+  // Employee pick of one composer-uploaded original inside the document chooser:
+  // an explicit trusted click through exactly the same verified flow as a local file.
+  const handleChooseUpload = useCallback((event, row) => {
+    if (busy || locked || typeof row?.key !== 'string') return;
+    const attempt = begin(event);
+    if (!attempt) return;
+    const { controller, session } = attempt;
+    // The exact same immutable File object the employee saw, claimed once through the
+    // controller: a stale, expired, switched or already-consumed row moves no bytes.
+    const file = accountUsable(session) && getSharedController?.()?.claimSelectedMailUpload?.(opencodeSessionId, actionId, row);
+    if (!file || file !== row.file) {
+      end();
+      patch({ busy: false, detail: 'Этот документ диалога больше недоступен. Загрузите файл заново.' });
+      return;
+    }
+    void uploadAndAttach(file, { controller, session }, { retryConflict: true }).then((reply) => {
+      if (!reply) return;
+      if (!mountedRef.current || controller.signal.aborted) return;
+      if (!accountUsable(session)) return;
+      finish(reply);
+    }).catch((error) => {
+      fail(error);
+    }).finally(end);
+  }, [begin, end, busy, locked, accountUsable, uploadAndAttach, fail, finish, getSharedController, opencodeSessionId, actionId, patch]);
+
+  const uploadRows = (() => {
+    try {
+      return getSharedController?.()?.listMailUploads?.(opencodeSessionId) ?? [];
+    } catch {
+      return [];
+    }
+  })();
 
   const ready = Array.isArray(documents) ? documents.filter((document) => document
     && typeof document.fileId === 'string' && document.fileId
@@ -272,7 +378,9 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
       ))}
       {getSharedController && (
         <SharedDocuments getController={getSharedController} sessionId={opencodeSessionId} userId={userId}
-          onChoose={handleSavedDocumentClick} disabled={!canInteract} />
+          onChoose={handleSavedDocumentClick} disabled={!canInteract}
+          uploads={uploadRows} onChooseUpload={handleChooseUpload}
+          onChooserOpen={handleChooserOpen} />
       )}
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
         <Box component="label" sx={{ display: 'flex', flexDirection: 'column', gap: 0.25, minWidth: 0, maxWidth: 260 }}>
@@ -285,6 +393,7 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
             accept=".docx,.xlsx,.pptx,.pdf,.txt,.csv,.tsv"
             aria-label="Выберите документ для прикрепления"
             data-testid="desktop-mail-attachment-input"
+            onClick={handleChooserOpen}
             onChange={canInteract ? handlePickedFile : undefined}
             disabled={!canInteract}
             style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}
