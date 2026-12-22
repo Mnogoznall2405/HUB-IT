@@ -42,9 +42,10 @@ const isLoopbackHostname = (hostname) => hostname === 'localhost'
  * @param {(data: object) => void} options.onMessage validated host message callback
  * @param {(reason: string) => void} options.onDisconnect fires exactly once per loss
  * @param {() => boolean} options.isCurrent host identity predicate (account eviction)
+ * @param {() => void} [options.onTransportLoss] remote close eligible for a fresh authenticated channel
  * @returns {{postMessage: (message: object) => boolean, dispose: () => void}}
  */
-export function createSharedOpenCodeChannel({ instanceId, onMessage, onDisconnect, isCurrent }) {
+export function createSharedOpenCodeChannel({ instanceId, onMessage, onDisconnect, isCurrent, onTransportLoss }) {
   let socket = null;
   let disposed = false;
   let disconnectFired = false;
@@ -134,9 +135,16 @@ export function createSharedOpenCodeChannel({ instanceId, onMessage, onDisconnec
   };
 
   const handleSocketClose = (event) => {
-    const reason = classifyClose(event);
+    const retryable = [1000, 1001, 1006, 1011, 1012].includes(event?.code)
+      || (event?.code === 1013 && event.reason === 'history-in-use');
     closeSocket();
-    fireDisconnect(reason);
+    if (disposed || disconnectFired) return;
+    if (retryable && onTransportLoss && (!isCurrent || isCurrent())) {
+      disconnectFired = true;
+      onTransportLoss();
+      return;
+    }
+    fireDisconnect(classifyClose(event));
   };
 
   const ensureSocket = () => {

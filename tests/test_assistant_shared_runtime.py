@@ -282,6 +282,38 @@ def test_shared_same_session_concurrent_sockets_independent_channels(shared_env)
             assert got2["type"] == "opencode.openResult" and got2["requestId"] == "o2"
 
 
+def test_shared_expired_socket_closes_1000_after_revalidation(shared_env, monkeypatch):
+    """Real revalidate loop: once the captured access token stops validating the
+    relay itself closes the socket 1000 — cookies refreshed elsewhere never help."""
+    monkeypatch.setattr(shared_runtime, "REVALIDATE_INTERVAL_SEC", 0.05)
+    expired = {"on": False}
+    calls = []
+
+    def fake_revalidate(token, user_id, session_id, grant_jti, grant_expires_at):
+        calls.append((token, user_id, session_id))
+        return not expired["on"]
+
+    monkeypatch.setattr(shared_runtime, "_revalidate_session", fake_revalidate)
+    with _connect(shared_env) as ws:
+        ws.send_text(_open_message(instance="d" * 32, request="o1"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        first = reader.read_json()
+        _write_helper_frame(proc, first["channel"], {
+            "type": "opencode.openResult", "version": 1, "requestId": "o1", "status": "bound", "workingDirectory": None,
+        })
+        got = json.loads(ws.receive_text())
+        assert got["type"] == "opencode.openResult" and got["requestId"] == "o1"
+        # The bind completed on a still-valid token; only now does access lapse.
+        expired["on"] = True
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            ws.receive_text()
+        assert excinfo.value.code == 1000
+    assert calls, "revalidation never ran"
+    assert all(call == ("tok", 1, "session-a") for call in calls)
+
+
 def test_shared_close_one_channel_keeps_peer(shared_env):
     with _connect(shared_env) as ws1:
         ws1.send_text(_open_message(instance="c" * 32, request="o1"))

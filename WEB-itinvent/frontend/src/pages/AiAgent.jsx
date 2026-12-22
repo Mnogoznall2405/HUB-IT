@@ -21,7 +21,7 @@ import {
 import AssistantStartupSurface, { PackageDownloadButton, STARTUP_FADE_MS } from '../components/aiAgent/AssistantStartupSurface';
 import SavedDocumentTransfer from '../components/aiAgent/SavedDocumentTransfer';
 import { AssistantButton as Button, AssistantPanel } from '../components/aiAgent/AssistantControls';
-import { captureBrowserAccountSession, getStoredUserKey } from '../lib/browserAccountSession';
+import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession, getStoredUserKey } from '../lib/browserAccountSession';
 import { invalidateSWRCacheByPrefix, setSWRCache } from '../lib/swrCache';
 import { buildChatAiBotsCacheKeyParts } from './chat/chatCacheKeys';
 import { canUseWebAssistant } from '../lib/assistantAccess';
@@ -303,6 +303,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   // exactly the way the embedded GUI would resolve it itself.
   const colorScheme = useTheme().palette.mode === 'dark' ? 'dark' : 'light';
   const [frameSession, setFrameSession] = useState(() => createFrameSession(1, colorScheme));
+  // Keep the opaque GUI (including its selected tab and unsent text), not its old transport.
+  const [resumeToken, setResumeToken] = useState(null);
+  const recovery = useRef({ attempts: 0, readyAt: 0 });
+  const resuming = resumeToken?.frame === frameSession.token && Boolean(resumeToken);
   const [bridgeStatus, setBridgeStatus] = useState(hostAvailable ? 'connecting' : 'unavailable');
   const [bridgeStatusDetail, setBridgeStatusDetail] = useState(null);
   const [permissionState, setPermissionState] = useState(emptyPermissionState);
@@ -369,6 +373,8 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     setStartup(createStartupState());
     // Click handlers pass their event instead of a scheme: only an explicit dark/light overrides.
     const scheme = nextColorScheme === 'dark' || nextColorScheme === 'light' ? nextColorScheme : undefined;
+    setResumeToken(null);
+    recovery.current = { attempts: 0, readyAt: 0 };
     setFrameSession((current) => createFrameSession(current.instance + 1, scheme ?? current.colorScheme, installPackage));
   }, [hostAvailable]);
 
@@ -407,6 +413,11 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     }
 
     const grantRequest = new AbortController();
+    if (shared && resuming && !resumeToken.account.isCurrent()) {
+      setBridgeStatus('unavailable');
+      setBridgeStatusDetail('shared-disconnected');
+      return undefined;
+    }
     // Presentation-only flag latch: the backend grant profile is the single source, the
     // bridge re-checks this closure at decision time, and a grant rotation clears any held
     // prompt before the new grant crosses the bridge.
@@ -416,12 +427,76 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     // Web consent is a v4 shared capability: native frames keep their existing host
     // pipeline, a shared frame processes web state only while the grant advertises it.
     let webAllowed = !shared;
-    // The shared transport owns exactly one lazy websocket per frame instance. Account
-    // eviction or a transport close is terminal for this controller: never replayed,
-    // rebound only through an explicit retry with a fresh token and fresh credentials.
+    // The shared transport owns exactly one lazy websocket per channel. A retryable
+    // remote close rebinds through a verified recovery onto the same opaque frame;
+    // anything else stays terminal: never replayed, never queued.
     const frameAccount = captureBrowserAccountSession();
     let controller = null;
+    let retryTimer = null;
+    let recovering = false;
+    let terminal = false;
+    const isCurrent = () => frameAccount.isCurrent() && frameAccount.userKey === String(userId);
+    const stopRecovery = () => {
+      recovering = false;
+      window.clearTimeout(retryTimer);
+      window.removeEventListener('storage', checkRecoveryAccount);
+      window.removeEventListener(BROWSER_ACCOUNT_EVENT, checkRecoveryAccount);
+    };
+    const checkRecoveryAccount = () => {
+      if (!recovering || isCurrent()) return;
+      stopRecovery();
+      controller?.disconnect('shared-disconnected');
+    };
+    const recoverTransport = () => {
+      if (grantRequest.signal.aborted || recovering || terminal) return;
+      const suspended = controller?.suspendSharedTransport();
+      const budget = recovery.current;
+      if (suspended && Date.now() - budget.readyAt >= 60000) budget.attempts = 0;
+      if ((!suspended && !resuming) || !isCurrent() || budget.attempts >= 3) {
+        controller?.disconnect('shared-disconnected');
+        return;
+      }
+      recovering = true;
+      sharedReplyRef.current = null;
+      setPermissionState(emptyPermissionState());
+      setStagedHistory(null);
+      setBridgeStatus('reconnecting');
+      setBridgeStatusDetail(null);
+      window.addEventListener('storage', checkRecoveryAccount);
+      window.addEventListener(BROWSER_ACCOUNT_EVENT, checkRecoveryAccount);
+      const retry = async () => {
+        if (grantRequest.signal.aborted || !recovering) return;
+        if (!isCurrent()) return checkRecoveryAccount();
+        try {
+          const { data } = await apiClient.get('/assistant/session-binding', { signal: grantRequest.signal, timeout: 10000 });
+          if (grantRequest.signal.aborted || !recovering) return;
+          if (!isCurrent()) return checkRecoveryAccount();
+          if (data?.sharedOpenCode !== true || data.hubUserId !== userId || data.bindingId !== bindingId
+            || data.sessionGeneration !== userBinding.sessionGeneration || data.hubUsername !== userBinding.hubUsername) {
+            stopRecovery();
+            controller?.disconnect('shared-disconnected');
+            return;
+          }
+          // Object identity starts a new controller. The frame URL never changes.
+          setResumeToken({ frame: frameSession.token, account: frameAccount, streams: suspended ?? resumeToken.streams });
+        } catch (error) {
+          if (grantRequest.signal.aborted || !recovering) return;
+          if (![401, 403, 409].includes(error?.response?.status) && budget.attempts < 3) {
+            schedule();
+            return;
+          }
+          stopRecovery();
+          controller?.disconnect('shared-disconnected');
+        }
+      };
+      const schedule = () => {
+        const delay = [1000, 2500, 5000][budget.attempts++];
+        retryTimer = window.setTimeout(retry, delay);
+      };
+      schedule();
+    };
     const handleHost = (data) => {
+      if (recovering) return;
       if (grantRequest.signal.aborted) return;
       if (webAllowed && data?.version === 1 && data.instanceId === frameSession.token
         && typeof data.sessionId === 'string' && /^ses_[A-Za-z0-9]{26}$/.test(data.sessionId)) {
@@ -482,8 +557,9 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     const channel = shared ? createSharedOpenCodeChannel({
       instanceId: frameSession.token,
       onMessage: (data) => handleHost(data),
-      onDisconnect: (reason) => controller?.disconnect(reason),
-      isCurrent: () => frameAccount.isCurrent() && frameAccount.userKey === String(userId),
+      onDisconnect: (reason) => { stopRecovery(); controller?.disconnect(reason); },
+      onTransportLoss: recoverTransport,
+      isCurrent,
     }) : null;
     sharedReplyRef.current = channel?.postMessage ?? null;
     controller = createOpencodeFrameBridgeController({
@@ -500,7 +576,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       onOcrInstall: (ocrInstall) => setStartup((current) => ({ ...current, ocrInstall })),
       onBridgeStatusChange: (value, detail) => {
         if (grantRequest.signal.aborted) return;
-        if (value === 'ready') markStartup('runtime-ready');
+        if (value === 'ready') {
+          markStartup('runtime-ready');
+          recovery.current.readyAt = Date.now();
+        }
         if (value === 'unavailable' && (detail === 'agent-package-ready' || detail === 'agent-package-failed')) {
           // Setup can fail even before the first progress report.
           handlePackageProgress(null);
@@ -514,6 +593,15 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
           setBridgeStatusDetail('agent-package-failed');
           return;
         }
+        if (value === 'unavailable') {
+          terminal = true;
+          stopRecovery();
+        }
+        if (shared && resuming && value === 'connecting') {
+          setBridgeStatus('reconnecting');
+          setBridgeStatusDetail(null);
+          return;
+        }
         setBridgeStatus(value);
         setBridgeStatusDetail(typeof detail === 'string' ? detail : null);
       },
@@ -525,6 +613,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       },
       onTemplateRequest: setTemplateRequest,
       shared,
+      resumedFrame: resuming ? { sessionId: activeSessionRef.current, streams: resumeToken.streams } : null,
       onSharedUploadRequest: shared ? setUploadApproval : undefined,
       getStagedAttachment: shared ? () => {
         const entry = stagedHistoryRef.current;
@@ -557,6 +646,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       getAssistantGrant: async () => {
         try {
           const { data } = await apiClient.post('/assistant/grant', { binding_id: bindingId }, { signal: grantRequest.signal });
+          if (grantRequest.signal.aborted || recovering || (shared && !isCurrent())) throw new Error('assistant grant superseded');
           if (!grantRequest.signal.aborted) {
             // Mailbox and draft actions are receipts of the respective scope: the shared
             // server runtime never mints a mailbox intent, its mail cards arrive through
@@ -580,7 +670,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
             ...(data.employee ? { employee: data.employee } : {}),
           };
         } catch (error) {
-          if (!grantRequest.signal.aborted && [401, 403, 409].includes(error?.response?.status)) onBindingInvalidated();
+          if (!grantRequest.signal.aborted && !recovering && !terminal && !resuming && [401, 403, 409].includes(error?.response?.status)) onBindingInvalidated();
           throw error;
         }
       },
@@ -607,6 +697,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
 
     return () => {
       grantRequest.abort();
+      stopRecovery();
       window.removeEventListener('message', frameListener);
       removeHostListener?.();
       // Dispose synchronously so a same-user reload/account switch cannot bind the replacement
@@ -625,7 +716,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       setUploadApproval(null);
       setStagedHistory(null);
     };
-  }, [frameSession.token, frameSession.installPackage, cancelled, userBinding, bindingId, onBindingInvalidated, handleFrameStartup, handlePackageProgress, reloadFrame, shared]);
+  }, [frameSession.token, frameSession.installPackage, cancelled, userBinding, bindingId, onBindingInvalidated, handleFrameStartup, handlePackageProgress, reloadFrame, shared, resuming, resumeToken]);
 
   const handleFrameLoad = useCallback(() => {
     const counts = frameLoadCountsRef.current;
@@ -669,11 +760,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   }, [frameSession.token, frameSession.colorScheme, hostAvailable, userBinding, shared]);
 
   const effectiveBridgeStatus = hostAvailable ? bridgeStatus : 'unavailable';
-  // A terminal shared transport loss is final for this frame instance: the iframe leaves
-  // the DOM entirely (no half-live opaque document behind an alert) and the only way back
-  // is an explicit retry re-binding with fresh credentials and a fresh token.
+  // A failed recovery or policy refusal destroys the opaque frame. Only a verified rebind keeps it.
   const sharedTerminal = shared && effectiveBridgeStatus === 'unavailable'
-    && (bridgeStatusDetail === 'shared-busy' || bridgeStatusDetail === 'shared-capacity' || bridgeStatusDetail === 'shared-disconnected');
+    && (resuming || bridgeStatusDetail === 'shared-busy' || bridgeStatusDetail === 'shared-capacity' || bridgeStatusDetail === 'shared-disconnected');
+  const reconnecting = shared && effectiveBridgeStatus === 'reconnecting';
   const { packageStatus } = startup;
   const agentMissing = packageStatus?.agentInstalled === false;
   const packageProgress = !cancelled && effectiveBridgeStatus === 'connecting' ? startup.packageProgress : null;
@@ -1139,9 +1229,14 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
                 onLoad={handleFrameLoad}
                 // While covered the frame keeps booting underneath but is inert: it cannot take focus or
                 // keystrokes from the startup draft. It becomes interactive when the handoff starts.
-                {...(covering && reveal === 'covered' ? { inert: '' } : {})}
+                {...(reconnecting || (covering && reveal === 'covered') ? { inert: '' } : {})}
                 style={{ display: 'block', width: '100%', height: '100%', border: 0 }}
               />
+            )}
+            {reconnecting && !covering && (
+              <Stack role="status" alignItems="center" justifyContent="center" sx={{ position: 'absolute', inset: 0, bgcolor: 'background.paper', color: 'text.primary' }}>
+                <Typography variant="body2">Восстанавливаем соединение с ассистентом…</Typography>
+              </Stack>
             )}
             {covering ? (
               <AssistantStartupSurface

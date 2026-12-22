@@ -1613,6 +1613,140 @@ describe('HUB Assistant shared runtime transport', () => {
     }
   });
 
+  const openSharedChat = async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    const view = await renderSettledPage('/ai-agent');
+    const frame = await screen.findByTitle('HUB Assistant');
+    const token = frameUrl(frame).searchParams.get('hubBridgeToken');
+    const fromFrame = (data) => act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { version: 1, token, ...data } })));
+    fromFrame({ type: 'opencode.hello', transport: 'bridge' });
+    await flushAssistantGrant();
+    const socket = socketState.instances[0];
+    socket.open();
+    act(() => socket.receive(openResultFor(socket.sent[0])));
+    await revealStockGui(frame, token);
+    fromFrame(activeSession(token, sessionA));
+    return { view, frame, socket, fromFrame };
+  };
+
+  it.each([1000, 1006])('rebinds an idle chat after close %i without replaying the old prompt', async (code) => {
+    const { view, frame, socket, fromFrame } = await openSharedChat();
+    const posted = vi.spyOn(frame.contentWindow, 'postMessage');
+    vi.useFakeTimers();
+    try {
+      const streamId = `req_${'d'.repeat(32)}`;
+      fromFrame({ type: 'opencode.request', requestId: streamId, method: 'GET', url: 'https://hub-opencode.local/api/event', path: '/api/event', headers: {}, bodyBase64: null });
+      act(() => socket.receive({ version: 1, type: 'opencode.responseStart', requestId: streamId, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' } }));
+      const ends = () => posted.mock.calls.filter(([m]) => m.type === 'opencode.responseEnd' && m.requestId === streamId);
+      const path = `/api/session/${sessionA}/prompt`;
+      const requestId = `req_${'b'.repeat(32)}`;
+      fromFrame({ type: 'opencode.request', requestId, method: 'POST', url: `https://hub-opencode.local${path}`, path, headers: { 'content-type': 'application/json' }, bodyBase64: btoa('{}') });
+      expect(socket.sent.map(JSON.parse).some((m) => m.requestId === requestId)).toBe(true);
+      assistantApi.get.mockClear();
+      assistantApi.post.mockClear();
+      act(() => socket.fail(code));
+      expect(screen.getByText('Восстанавливаем соединение с ассистентом…')).toBeVisible();
+      expect(posted.mock.calls.map(([m]) => m)).toContainEqual(expect.objectContaining({ type: 'opencode.responseEnd', requestId, error: expect.any(Object) }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+      await flushAssistantGrant();
+      expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything());
+      expect(assistantApi.post).toHaveBeenCalledWith('/assistant/grant', { binding_id: 'u7:g4' }, expect.anything());
+      const next = socketState.instances[1];
+      next.open();
+      expect(next.sent.map(JSON.parse).map((m) => m.type)).toEqual(['opencode.open']);
+      expect(JSON.parse(next.sent[0]).requestId).not.toBe(JSON.parse(socket.sent[0]).requestId);
+      expect(ends()).toHaveLength(0);
+      act(() => next.receive(openResultFor(next.sent[0])));
+      await flushAssistantGrant();
+      expect(ends()).toHaveLength(1);
+      expect(screen.getByTitle('HUB Assistant')).toBe(frame);
+      expect(screen.queryByText('Восстанавливаем соединение с ассистентом…')).toBeNull();
+      fromFrame({ type: 'opencode.request', requestId: `req_${'a'.repeat(32)}`, method: 'GET', url: 'https://hub-opencode.local/api/event', path: '/api/event', headers: {}, bodyBase64: null });
+      expect(next.sent.map(JSON.parse).map((m) => m.type)).toEqual(['opencode.open', 'opencode.apiRequest']);
+      await act(async () => { await vi.advanceTimersByTimeAsync(65000); });
+      expect(screen.getByTitle('HUB Assistant')).toBe(frame);
+      expect(screen.queryByText('Повторить подключение')).toBeNull();
+    } finally { vi.useRealTimers(); posted.mockRestore(); view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it('close 1008 stays terminal: no recovery, the frame leaves and no new channel opens', async () => {
+    const { view, socket } = await openSharedChat();
+    vi.useFakeTimers();
+    try {
+      act(() => socket.fail(1008));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      await flushAssistantGrant();
+      expect(socketState.instances.length).toBe(1);
+      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+    } finally { vi.useRealTimers(); view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it('account eviction during recovery never reopens and removes the frame', async () => {
+    const { view, socket } = await openSharedChat();
+    vi.useFakeTimers();
+    try {
+      act(() => socket.fail(1000));
+      expect(screen.getByText('Восстанавливаем соединение с ассистентом…')).toBeVisible();
+      act(() => {
+        localStorage.removeItem('user');
+        window.dispatchEvent(new StorageEvent('storage', { key: 'user' }));
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      await flushAssistantGrant();
+      expect(socketState.instances.length).toBe(1);
+      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+    } finally { vi.useRealTimers(); view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it('a session generation change during recovery rejects the rebind terminally', async () => {
+    const { view, socket } = await openSharedChat();
+    vi.useFakeTimers();
+    try {
+      act(() => socket.fail(1000));
+      bindingState.sessionGeneration = 5;
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+      await flushAssistantGrant();
+      expect(socketState.instances.length).toBe(1);
+      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+    } finally { vi.useRealTimers(); bindingState.sessionGeneration = 4; view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it('three failed pre-bind retries stay terminal without a fifth socket', async () => {
+    const { view, socket } = await openSharedChat();
+    vi.useFakeTimers();
+    try {
+      act(() => socket.fail(1006));
+      // Each retry passes the binding probe, starts a fresh channel and dies pre-bind.
+      for (const delay of [1000, 2500, 5000]) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(delay + 100); });
+        await flushAssistantGrant();
+        const retry = socketState.instances[socketState.instances.length - 1];
+        retry.open();
+        act(() => retry.fail(1006));
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+      await flushAssistantGrant();
+      expect(socketState.instances.length).toBe(4);
+      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+    } finally { vi.useRealTimers(); view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it('unmount before the retry timer never probes the binding or mints a grant', async () => {
+    const { view, socket } = await openSharedChat();
+    vi.useFakeTimers();
+    try {
+      act(() => socket.fail(1000));
+      assistantApi.get.mockClear();
+      assistantApi.post.mockClear();
+      view.unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      expect(assistantApi.get).not.toHaveBeenCalled();
+      expect(assistantApi.post).not.toHaveBeenCalled();
+      expect(socketState.instances.length).toBe(1);
+    } finally { vi.useRealTimers(); localStorage.removeItem('user'); }
+  });
+
   it('shared capacity close is terminal with fixed copy and retry rebinds with a fresh token', async () => {
     bindingState.sharedOpenCode = true;
     localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));

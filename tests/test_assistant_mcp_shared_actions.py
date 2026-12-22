@@ -38,9 +38,15 @@ from backend.chat.models import ChatMessage  # noqa: E402
 from test_assistant_mcp_act_draft import (  # noqa: E402
     TASK_DRAFT,
     MAIL_DRAFT,
+    MI_PERMS,
     act_runtime,  # noqa: F401  (fixture)
     task_directory,  # noqa: F401  (fixture)
+    _attach_body,
+    _attach_client,
     _claims,
+    _portal_user,
+    _send_with_attachment,
+    _stage_saved_file,
     _user,
     _mail_user,
     _task_args,
@@ -469,6 +475,10 @@ def test_v4_http_tools_list_includes_memory_mail_task_chat(mail_intent_runtime, 
     assert "hub_chat_action_message_send_draft" in names
     assert "hub_office_action_mail_send_draft" in names
     assert "hub_office_action_task_create_draft" in names
+    assert "hub_assistant_card_status" in names
+    entry = [tool for tool in tools if tool["name"] == "hub_assistant_card_status"][0]
+    assert entry["annotations"]["readOnlyHint"] is True
+    assert set(entry["inputSchema"].get("properties", {})) == {"pending_action_id"}
     assert {"hub_office_action_mail_reply_draft", "hub_office_action_mail_forward_draft"} <= set(names)
     forget = next(tool for tool in tools if tool["name"] == "hub_memory_forget")
     # Exact-id deletion only: the fuzzy text match is not even in the schema.
@@ -669,6 +679,173 @@ def _thread_read(client, runtime, tab=None):
     return data, meta
 
 
+@pytest.mark.parametrize("crowded", [False, True])
+def test_v4_long_mail_can_still_start_reply(mail_intent_runtime, monkeypatch, crowded):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    original = mail.get_message.return_value
+    original["id"] = "m" * 1550
+    original["body_text"] = "Ю" * 9000 + "Контрольный факт" + "Я" * 11000
+    if crowded:
+        original["to_people"] = [{"name": "Я" * 1000} for _ in range(40)]
+        original["to"] = ["a" * 200 + "@example.org"] * 40
+        original.update({f"field_{i}": "metadata" for i in range(45)})
+    client = _mi_client()
+    meta = _mi_meta()
+    response = _mi_call(client, runtime, {"message_id": original["id"], "mailbox_id": "work"},
+                        meta=meta, tool="hub_office_mail_get_message")
+    result = response.json()["result"]
+    payload = _payload(result)
+    data = payload["data"]
+    assert payload["mcp_output"]["truncated"] is True
+    assert assistant_mcp._serialized_json_bytes(result) <= assistant_mcp.MCP_DOCUMENT_TOOL_OUTPUT_BYTES
+    if not crowded:
+        assert "Контрольный факт" in data["body_text"]
+    assert data["id"] == original["id"]
+    args = dict(mailbox_id=data["mailbox_id"], message_id=data["id"], source_ref=data["source_ref"], body="Получил.")
+    card = _card_of(_mi_call(client, runtime, args, meta=meta, tool="hub_office_action_mail_reply_draft"))
+    assert card["action_type"] == "office.mail.reply" and card["status"] == "pending"
+    mail.send_message.assert_not_called()
+
+
+def test_v4_mail_search_preserves_exact_ids_and_next_offset(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _Mock(spec_set=["list_messages"])
+    items = [dict(id="x" * 1500 + str(i), mailbox_id="work", subject="Акт") for i in range(25)]
+    mail.list_messages.return_value = dict(items=items, total=25, offset=0, next_offset=None)
+    monkeypatch.setattr("backend.ai_chat.tools.office.mail_service", mail)
+    result = _mi_call(_mi_client(), runtime, {"limit": 25}, meta=_mi_meta(), tool="hub_office_mail_search").json()["result"]
+    data = _payload(result)["data"]
+    assert 0 < len(data["items"]) == data["next_offset"] < len(items)
+    assert [item["id"] for item in data["items"]] == [item["id"] for item in items[:data["next_offset"]]]
+    assert assistant_mcp._serialized_json_bytes(result) <= assistant_mcp.MCP_DEFAULT_TOOL_OUTPUT_BYTES
+
+
+STATUS = "assistant.card_status"
+
+
+def test_v4_card_status_task_followup(act_runtime, v4_gate, task_directory, monkeypatch):
+    user = _v4_user(extra_permissions=["chat.write"])
+    create = _Mock(return_value={"id": "task-42", "description": "private-details"})
+    monkeypatch.setattr("backend.ai_chat.action_cards.hub_service.create_task", create)
+    card = _payload(_v4_call(TASK_DRAFT, _task_args(), user))["data"]["action_card"]
+    args = {"pending_action_id": card["pending_action_id"]}
+
+    def read():
+        return _payload(_v4_call(STATUS, args, user))["data"]
+
+    assert read() == {"action_type": "office.task.create", "status": "pending", "success": False}
+    create.assert_not_called()
+    with TestClient(_desktop_app(user, "login-b")) as client:
+        assert client.post(f"/api/v1/chat/ai/actions/{card['pending_action_id']}/confirm").json()["status"] == "confirmed"
+    assert read() == {"action_type": "office.task.create", "status": "confirmed", "success": True, "task_id": "task-42"}
+    create.assert_called_once()
+    for bad in (None, TAB_B, "bad"):
+        assert _v4_call(STATUS, args, user, tab=bad)["isError"]
+    assert _v4_call(STATUS, args, _v4_user(199))["isError"]
+    assert _v4_call(STATUS, {**args, "confirm": True}, user)["isError"]
+    restricted = _v4_user()
+    restricted.permissions = restricted.custom_permissions = [*TRIPLET, "permissions.exact"]
+    assert _v4_call(STATUS, args, restricted)["isError"]
+    with chat_session() as db:
+        db.get(ChatMessage, card["surface_message_id"]).is_deleted = True
+    assert _v4_call(STATUS, args, user)["isError"]
+    create.assert_called_once()
+
+
+@pytest.mark.parametrize(("row_status", "result", "expected"), [
+    ("executing", {}, {"action_type": "office.task.create", "status": "executing", "success": False}),
+    ("cancelled", {}, {"action_type": "office.task.create", "status": "cancelled", "success": False}),
+    ("failed", {}, {"action_type": "office.task.create", "status": "failed", "success": False}),
+    ("failed", {"outcome": "unknown"}, {"action_type": "office.task.create", "status": "unknown", "success": False}),
+    ("confirmed", {}, {"action_type": "office.task.create", "status": "unknown", "success": False}),
+    ("confirmed", {"success": True, "send_outcome": "unknown"}, {"action_type": "office.task.create", "status": "unknown", "success": False}),
+])
+def test_v4_card_status_outcome_never_proves_unfinished_execution(act_runtime, v4_gate, task_directory, monkeypatch,
+                                                                  row_status, result, expected):
+    user = _v4_user(extra_permissions=["chat.write"])
+    monkeypatch.setattr("backend.ai_chat.action_cards.hub_service.create_task",
+                        _Mock(return_value={"id": "task-42"}))
+    card = _payload(_v4_call(TASK_DRAFT, _task_args(), user))["data"]["action_card"]
+    args = {"pending_action_id": card["pending_action_id"]}
+    with app_session(act_runtime.url) as db:
+        row = db.get(AppAiPendingAction, card["pending_action_id"])
+        row.status = row_status
+        row.result_json = json.dumps(result)
+        db.flush()
+    data = _payload(_v4_call(STATUS, args, user))["data"]
+    assert data == expected
+    assert "private" not in json.dumps(data) and "task_id" not in data
+    with app_session(act_runtime.url) as db:
+        assert db.get(AppAiPendingAction, card["pending_action_id"]).status == row_status
+
+
+def test_v4_card_status_pending_expiry_reads_expired_without_mutating(act_runtime, v4_gate, task_directory, monkeypatch):
+    user = _v4_user(extra_permissions=["chat.write"])
+    card = _payload(_v4_call(TASK_DRAFT, _task_args(), user))["data"]["action_card"]
+    with app_session(act_runtime.url) as db:
+        row = db.get(AppAiPendingAction, card["pending_action_id"])
+        row.expires_at = row.expires_at.replace(year=2000)
+        db.flush()
+    args = {"pending_action_id": card["pending_action_id"]}
+    assert _payload(_v4_call(STATUS, args, user))["data"] == {
+        "action_type": "office.task.create", "status": "expired", "success": False,
+    }
+    with app_session(act_runtime.url) as db:
+        assert db.get(AppAiPendingAction, card["pending_action_id"]).status == "pending"
+
+
+def test_v4_card_status_follows_attachment_replacement_chain(mail_intent_runtime, monkeypatch):
+    monkeypatch.setitem(globals(), "MEMORY_PERMS", MEMORY_PERMS + ["my_files.read"])
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    meta = _mi_meta()
+    created = _send_with_attachment(runtime, meta=meta)
+    card = _card_of(created)
+    original_id = card["pending_action_id"]
+
+    def read(read_meta=meta):
+        reply = _mi_call(client, runtime, {"pending_action_id": original_id}, meta=read_meta,
+                         tool="hub_assistant_card_status")
+        assert reply.status_code == 200, reply.text
+        result = reply.json()["result"]
+        assert result.get("isError") is not True, reply.text
+        return _payload(result)["data"]
+
+    assert read() == {"action_type": "office.mail.send", "status": "pending", "success": False}
+    content = b"chain-exact-bytes"
+    file_id = _stage_saved_file(runtime.saved.files, "report.docx", content)
+    portal = _attach_client(_portal_user(perms=MI_PERMS + ["chat.read"]))
+    attached = portal.post(f"/api/v1/chat/ai/actions/desktop/{original_id}/attach-document",
+                           json=_attach_body(file_id, _sha256(content).hexdigest()))
+    assert attached.status_code == 200, attached.text
+    # The original id now resolves through the superseded chain to the pending replacement.
+    assert read() == {"action_type": "office.mail.send", "status": "pending", "success": False}
+    # A foreign tab never reads the chain.
+    foreign = _mi_call(client, runtime, {"pending_action_id": original_id}, meta=_mi_meta("ses_" + "z" * 26),
+                       tool="hub_assistant_card_status")
+    assert foreign.status_code != 200 or foreign.json()["result"].get("isError"), foreign.text
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{attached.json()['id']}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert read() == {"action_type": "office.mail.send", "status": "confirmed", "success": True}
+    assert len(runtime.saved.sends) == 1
+
+
+def test_v4_card_status_not_exposed_outside_shared_actions(act_runtime, v4_gate):
+    user = _v4_user(extra_permissions=["chat.write"])
+    card = {"pending_action_id": "00000000-0000-0000-0000-000000000000"}
+    for kwargs in ({"shared_read_only": True}, {"shared_drafts": True}, {}):
+        payload = assistant_mcp._user_payload(user, **kwargs)
+        assert STATUS not in assistant_mcp._exposed_tool_ids_for_user(payload)
+        params = {"name": assistant_mcp.mcp_tool_name(STATUS), "arguments": card, "_meta": _meta()}
+        try:
+            result = assistant_mcp._handle_tools_call(claims=_claims(int(user.id)), user=user,
+                                                      user_payload=payload, params=params)
+            assert result.get("isError")
+        except assistant_mcp._JsonRpcFailure:
+            pass
+
+
 def test_v4_thread_reply_draft_from_read_receipt(mail_intent_runtime, monkeypatch):
     runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
     mail = _pin_thread_mail(monkeypatch)
@@ -769,6 +946,13 @@ def test_v4_thread_reply_portal_confirm_uses_reply_to_not_sender(mail_intent_run
         assert sent.get("reply_to_message_id") == "incoming-1"
         # Reply-To from the compose context wins over the bare sender address.
         assert list(sent.get("to") or []) == [THREAD_REPLY_TO]
+        status = _mi_call(client, runtime, {"pending_action_id": card["pending_action_id"]},
+                          meta=meta, tool="hub_assistant_card_status")
+        assert status.status_code == 200, status.text
+        assert _payload(status.json()["result"])["data"] == {
+            "action_type": "office.mail.reply", "status": "confirmed", "success": True,
+        }
+        assert mail.send_message.call_count == 1
 
 
 def test_v4_thread_read_without_mailbox_still_pins_resolved_mailbox(mail_intent_runtime, monkeypatch):
