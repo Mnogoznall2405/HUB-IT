@@ -29,7 +29,7 @@ internal static class Program
             || !TryValidateAbsolutePath(args[1], out var runtimeRoot)
             || !TryValidateAbsolutePath(args[2], out var manifest)
             || !TryValidateDataRoot(args[3], out var dataRoot)
-            || !TryValidateScope(args[4], out var sharedReadOnly))
+            || !TryValidateScope(args[4], out var sharedReadOnly, out var sharedActions))
         {
             return 2;
         }
@@ -49,7 +49,7 @@ internal static class Program
             }),
             new StructuredOpenCodeUserBindingIssuer(), "shared");
         // The broker owns the host and disposes it exactly once.
-        await using var broker = new SharedOpenCodeBroker(host) { SharedServerReadOnly = sharedReadOnly };
+        await using var broker = new SharedOpenCodeBroker(host) { AllowSharedEmployeeSessions = sharedReadOnly || sharedActions };
 
         var gate = new object();
         var clients = new Dictionary<string, Client>(StringComparer.Ordinal);
@@ -100,6 +100,9 @@ internal static class Program
                     DesktopInboundMessageType.OpenCodeGrant => msg.OpenCodeGrant?.InstanceId != client.InstanceId,
                     DesktopInboundMessageType.OpenCodeCancel => msg.OpenCodeCancel?.InstanceId != client.InstanceId,
                     DesktopInboundMessageType.OpenCodeRevoke or DesktopInboundMessageType.OpenCodeClose => msg.OpenCodeLifecycle?.InstanceId != client.InstanceId,
+                    // Web consent replies are actions-scope traffic only: any other scope
+                    // treats the type as foreign, and even there a wrong instance is fatal.
+                    DesktopInboundMessageType.OpenCodePermissionReply => !sharedActions || msg.OpenCodePermissionReply?.InstanceId != client.InstanceId,
                     // A second open on a live channel is never valid here; any other type is foreign.
                     _ => true,
                 };
@@ -346,10 +349,11 @@ internal static class Program
         return true;
     }
 
-    private static bool TryValidateScope(string value, out bool sharedReadOnly)
+    private static bool TryValidateScope(string value, out bool sharedReadOnly, out bool sharedActions)
     {
         sharedReadOnly = value == "shared-read";
-        return value is "shared-read" or "shared-drafts";
+        sharedActions = value == "shared-actions";
+        return value is "shared-read" or "shared-drafts" or "shared-actions";
     }
 
     private static bool TryValidateDataRoot(string value, out string path)

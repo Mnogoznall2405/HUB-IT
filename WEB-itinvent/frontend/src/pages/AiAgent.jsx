@@ -329,11 +329,15 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       return current;
     });
   }, [activeSessionId, frameSession.token]);
-  const visibleInTab = (item) => activeSessionId === undefined || (activeSessionId !== null && item?.sessionId === activeSessionId);
+  const visibleInTab = (item) => (!shared && activeSessionId === undefined) || (typeof activeSessionId === 'string' && item?.sessionId === activeSessionId);
   const preparedMailId = visibleInTab(preparedMail) ? preparedMail?.id ?? null : null;
   const [cancelled, setCancelled] = useState(false);
   const [orphanDraft, setOrphanDraft] = useState('');
   const controllerRef = useRef(null);
+  // Live shared-channel send slot for web consent replies: the reply must travel
+  // the same authenticated websocket the request arrived on, never the native host
+  // bridge and never the frame. Cleared synchronously with the effect cleanup.
+  const sharedReplyRef = useRef(null);
   const packageRestarted = useRef(false);
   const consumedInstallToken = useRef(null);
   const handoffRef = useRef(null);
@@ -408,17 +412,79 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     let mailDraftEnabled = false;
     let sourceEnabled = false;
     let mailSendEnabled = false;
+    // Web consent is a v4 shared capability: native frames keep their existing host
+    // pipeline, a shared frame processes web state only while the grant advertises it.
+    let webAllowed = !shared;
     // The shared transport owns exactly one lazy websocket per frame instance. Account
     // eviction or a transport close is terminal for this controller: never replayed,
     // rebound only through an explicit retry with a fresh token and fresh credentials.
     const frameAccount = captureBrowserAccountSession();
     let controller = null;
+    const handleHost = (data) => {
+      if (grantRequest.signal.aborted) return;
+      if (webAllowed && data?.version === 1 && data.instanceId === frameSession.token
+        && typeof data.sessionId === 'string' && /^ses_[A-Za-z0-9]{26}$/.test(data.sessionId)) {
+        if (data.type === 'opencode.webPermissionSnapshot' && Array.isArray(data.pending)
+          && data.pending.length <= 32 && data.pending.every(isPendingWebPermission)) {
+          const incoming = new Map(data.pending.map((item) => [
+            item.permissionRequestId, { ...item, sessionId: data.sessionId, instanceId: data.instanceId },
+          ]));
+          setPermissionState((current) => {
+            const pending = current.pending.flatMap((item) => {
+              if (item.sessionId !== data.sessionId) return [item];
+              const updated = incoming.get(item.permissionRequestId);
+              return updated ? [updated] : [];
+            });
+            const present = new Set(pending.filter((item) => item.sessionId === data.sessionId).map((item) => item.permissionRequestId));
+            pending.push(...[...incoming.values()].filter((item) => !present.has(item.permissionRequestId)));
+            return {
+              ...current,
+              pending: pending.slice(0, 32),
+              overflow: data.overflow === true || pending.length > 32,
+              overflowSessionId: data.sessionId,
+              notice: pending.length ? '' : current.notice,
+            };
+          });
+        } else if (data.type === 'opencode.webPermission') {
+          const validId = isWebPermissionId(data.permissionRequestId);
+          const isPending = isPendingWebPermission(data);
+          setPermissionState((current) => {
+            if (isPending) {
+              if (current.pending.some((item) => sameWebPermission(item, data))) return current;
+              if (current.pending.length >= 32) return { ...current, overflow: true, overflowSessionId: data.sessionId };
+              return { ...current, pending: [...current.pending, data], notice: '' };
+            }
+            if (!validId) return current;
+            const pending = current.pending.filter((item) => !sameWebPermission(item, data));
+            return pending.length === current.pending.length ? current : { ...current, pending };
+          });
+        }
+      }
+      if (webAllowed && data?.version === 1 && (data.type === 'opencode.responseStart' || data.type === 'opencode.error')) {
+        setPermissionState((current) => {
+          if (!current.reply || current.reply.requestId !== data.requestId) return current;
+          if (data.status !== 204 && data.status !== 404)
+            return { ...current, reply: { ...current.reply, failed: true } };
+          const remaining = current.pending.filter((item) => !sameWebPermission(item, current.reply));
+          return {
+            pending: remaining,
+            reply: null,
+            noticeSessionId: current.reply.sessionId,
+            notice: remaining.length ? ''
+              : data.status === 404 ? 'Веб-запрос больше не ожидает решения.'
+                : current.reply.decision === 'once' ? 'Веб-запрос разрешён. Результат появится в диалоге.' : '',
+          };
+        });
+      }
+      controller?.handleHostMessage(data);
+    };
     const channel = shared ? createSharedOpenCodeChannel({
       instanceId: frameSession.token,
-      onMessage: (data) => controller?.handleHostMessage(data),
+      onMessage: (data) => handleHost(data),
       onDisconnect: (reason) => controller?.disconnect(reason),
       isCurrent: () => frameAccount.isCurrent() && frameAccount.userKey === String(userId),
     }) : null;
+    sharedReplyRef.current = channel?.postMessage ?? null;
     controller = createOpencodeFrameBridgeController({
       token: frameSession.token,
       userBinding,
@@ -488,17 +554,19 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
         try {
           const { data } = await apiClient.post('/assistant/grant', { binding_id: bindingId }, { signal: grantRequest.signal });
           if (!grantRequest.signal.aborted) {
-            // Mailbox and draft actions are desktop-native receipts: never on the shared
-            // server runtime. Shared inline actions are a separately scoped capability
-            // and apply only while the frame's own active session is validated.
-            mailDraftEnabled = !shared && data.mail_draft_intent === true;
-            mailSendEnabled = mailDraftEnabled && data.mail_send_preview === true;
-            sourceEnabled = mailSendEnabled && data.inline_actions === true;
+            // Mailbox and draft actions are receipts of the respective scope: the shared
+            // server runtime never mints a mailbox intent, its mail cards arrive through
+            // the draft-only shared-actions channel and stay portal-confirmable only.
+            const inlineAllowed = shared ? data.shared_inline_actions === true : data.inline_actions === true;
+            mailDraftEnabled = shared ? inlineAllowed && data.shared_mail_actions === true : data.mail_draft_intent === true;
+            mailSendEnabled = mailDraftEnabled && (shared || data.mail_send_preview === true);
+            sourceEnabled = mailSendEnabled && inlineAllowed;
+            webAllowed = !shared || data.shared_web_permissions === true;
+            if (shared && !webAllowed) setPermissionState({ pending: [], reply: null, notice: '' });
             if (!sourceEnabled) {
               setSourceRequest(null);
               setPreparedMail(null);
             }
-            const inlineAllowed = shared ? data.shared_inline_actions === true : data.inline_actions === true;
             setInlineFrame(inlineAllowed ? frameSession.token : null);
           }
           return {
@@ -521,64 +589,9 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     const webview = window.chrome?.webview;
     let removeHostListener;
     if (!shared && typeof webview?.addEventListener === 'function') {
-      const hostListener = (event) => {
-        const data = event?.data;
-        if (data?.version === 1 && data.instanceId === frameSession.token
-          && typeof data.sessionId === 'string' && /^ses_[A-Za-z0-9]{26}$/.test(data.sessionId)) {
-          if (data.type === 'opencode.webPermissionSnapshot' && Array.isArray(data.pending)
-            && data.pending.length <= 32 && data.pending.every(isPendingWebPermission)) {
-            const incoming = new Map(data.pending.map((item) => [
-              item.permissionRequestId, { ...item, sessionId: data.sessionId, instanceId: data.instanceId },
-            ]));
-            setPermissionState((current) => {
-              const pending = current.pending.flatMap((item) => {
-                if (item.sessionId !== data.sessionId) return [item];
-                const updated = incoming.get(item.permissionRequestId);
-                return updated ? [updated] : [];
-              });
-              const present = new Set(pending.filter((item) => item.sessionId === data.sessionId).map((item) => item.permissionRequestId));
-              pending.push(...[...incoming.values()].filter((item) => !present.has(item.permissionRequestId)));
-              return {
-                ...current,
-                pending: pending.slice(0, 32),
-                overflow: data.overflow === true || pending.length > 32,
-                overflowSessionId: data.sessionId,
-                notice: pending.length ? '' : current.notice,
-              };
-            });
-          } else if (data.type === 'opencode.webPermission') {
-            const validId = isWebPermissionId(data.permissionRequestId);
-            const isPending = isPendingWebPermission(data);
-            setPermissionState((current) => {
-              if (isPending) {
-                if (current.pending.some((item) => sameWebPermission(item, data))) return current;
-                if (current.pending.length >= 32) return { ...current, overflow: true, overflowSessionId: data.sessionId };
-                return { ...current, pending: [...current.pending, data], notice: '' };
-              }
-              if (!validId) return current;
-              const pending = current.pending.filter((item) => !sameWebPermission(item, data));
-              return pending.length === current.pending.length ? current : { ...current, pending };
-            });
-          }
-        }
-        if (data?.version === 1 && (data.type === 'opencode.responseStart' || data.type === 'opencode.error')) {
-          setPermissionState((current) => {
-            if (!current.reply || current.reply.requestId !== data.requestId) return current;
-            if (data.status !== 204 && data.status !== 404)
-              return { ...current, reply: { ...current.reply, failed: true } };
-            const remaining = current.pending.filter((item) => !sameWebPermission(item, current.reply));
-            return {
-              pending: remaining,
-              reply: null,
-              noticeSessionId: current.reply.sessionId,
-              notice: remaining.length ? ''
-                : data.status === 404 ? 'Веб-запрос больше не ожидает решения.'
-                  : current.reply.decision === 'once' ? 'Веб-запрос разрешён. Результат появится в диалоге.' : '',
-            };
-          });
-        }
-        controller.handleHostMessage(data);
-      };
+      // Native and shared frames share exactly one host-message pipeline: the same
+      // validation, the same web-consent state machine, the same controller handoff.
+      const hostListener = (event) => handleHost(event?.data);
       webview.addEventListener('message', hostListener);
       removeHostListener = () => webview.removeEventListener('message', hostListener);
     }
@@ -597,6 +610,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       // this revoke idempotent, including React StrictMode cleanup/setup pairs.
       controller.dispose();
       channel?.dispose();
+      // The reply slot dies synchronously with its channel: a later decide on an
+      // unmounted or reloaded frame must find no live transport rather than post
+      // a consent into a replacement socket of another session generation.
+      if (sharedReplyRef.current === channel?.postMessage) sharedReplyRef.current = null;
       if (controllerRef.current === controller) controllerRef.current = null;
       setSourceRequest(null);
       setTemplateRequest(null);
@@ -785,9 +802,17 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   const decide = (event, decision) => {
     // The button is in the trusted top-level HUB document, not in the OpenCode frame.
     if (!event.nativeEvent.isTrusted || !pending || pending.instanceId !== frameSession.token || inFlightReply) return;
+    // Shared consent is strictly scoped to the tab the request arrived on: a stale
+    // or detached button never replies for another session.
+    if (shared && (!event.currentTarget.isConnected || activeSessionRef.current !== pending.sessionId)) return;
     const requestId = `permission_${generateOpencodeFrameToken()}`;
     const { instanceId, sessionId, permissionRequestId, action, target } = pending;
-    const sent = postOpenCodeHostMessage({
+    // The consent reply travels the exact transport the request arrived on: the live
+    // authenticated shared websocket for a shared frame, the native host bridge else.
+    // A dead channel never falls back to another transport — the reply simply dies.
+    const send = shared ? sharedReplyRef.current : postOpenCodeHostMessage;
+    if (!send) return;
+    const sent = send({
       version: 1, type: 'opencode.permissionReply', requestId, instanceId,
       sessionId, permissionRequestId, action, target, decision,
     });
@@ -999,11 +1024,12 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
                 <Suspense fallback={null}>
                   <DesktopActions key={JSON.stringify([frameSession.token, activeSessionId])} userId={userId} bindingId={bindingId}
                     activeSessionId={activeSessionId} preferredId={preparedMailId}
+                    getSharedController={shared ? () => controllerRef.current : undefined}
                     availableDocuments={transferDocuments.filter((document) => document.instanceId === frameSession.token
                       && document.sessionId === activeSessionId)} />
                   {sourceRequest && visibleInTab(sourceRequest) && !permission && (
                     <DesktopMailSource key={`${sourceRequest.sessionId}:${sourceRequest.inputId}`}
-                      request={sourceRequest} userId={userId} bindingId={bindingId} activeSessionId={activeSessionId}
+                      request={sourceRequest} userId={userId} bindingId={bindingId} activeSessionId={activeSessionId} shared={shared}
                       onClose={() => setSourceRequest(null)}
                       onPrepared={(link) => {
                         setSourceRequest(null);

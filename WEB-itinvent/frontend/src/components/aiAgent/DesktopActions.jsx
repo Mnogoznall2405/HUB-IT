@@ -61,7 +61,7 @@ async function loadCards(bindingId, signal, exact, preferredId, activeSessionId)
   }).filter(Boolean);
 }
 
-export default function DesktopActions({ bindingId, userId, pinned, preferredId, activeSessionId, availableDocuments = [] }) {
+export default function DesktopActions({ bindingId, userId, pinned, preferredId, activeSessionId, availableDocuments = [], getSharedController }) {
   const theme = useTheme();
   const compactMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const ui = useMemo(() => buildChatUiTokens(theme, { compactMobile }), [theme, compactMobile]);
@@ -207,7 +207,7 @@ export default function DesktopActions({ bindingId, userId, pinned, preferredId,
                   onConfirmAction={(target) => decide(target, true)} onCancelAction={(target) => decide(target, false)} />
                 {waitingAttachment && activeSessionId != null ? (
                   <DesktopMailAttachment actionId={card.id} bindingId={bindingId} opencodeSessionId={activeSessionId}
-                    userId={userId} documents={availableDocuments} onAttached={() => void refresh()} />
+                    userId={userId} documents={availableDocuments} getSharedController={getSharedController} onAttached={() => void refresh()} />
                 ) : null}
               </Stack>
             );

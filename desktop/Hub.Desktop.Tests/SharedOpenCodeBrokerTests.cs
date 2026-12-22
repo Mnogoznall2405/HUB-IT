@@ -228,6 +228,38 @@ public sealed class SharedOpenCodeBrokerTests
     }
 
     [Fact]
+    public async Task TrustedHelperJoinsSameEmployeeAcrossGenerationsButNeverAnotherIdentity()
+    {
+        var physical = new FakePhysicalHost();
+        await using var broker = new SharedOpenCodeBroker(physical) { AllowSharedEmployeeSessions = true };
+        var first = broker.CreateWindow();
+        Assert.True((await first.BindAsync(UserBinding, CreateRuntime())).IsSuccess);
+
+        // The whole point of the server-helper opt-in: a concurrent login of the SAME
+        // employee differs only in the session generation and joins the live runtime.
+        var peer = broker.CreateWindow();
+        Assert.True((await peer.BindAsync(UserBinding with { SessionGeneration = 8 }, CreateRuntime())).IsSuccess);
+        Assert.Equal(1, physical.BindCalls);
+
+        // Every other identity deviation stays fatal even for the trusted helper.
+        foreach (var binding in new[]
+        {
+            UserBinding with { HubUserId = 9999, SessionGeneration = 8 },
+            UserBinding with { WindowsUsername = "other-windows-user", SessionGeneration = 8 },
+        })
+        {
+            var intruder = broker.CreateWindow();
+            var result = await intruder.BindAsync(binding, CreateRuntime());
+            Assert.False(result.IsSuccess);
+            Assert.Equal("relay-session-conflict", result.ErrorCode);
+        }
+
+        Assert.Equal(1, physical.BindCalls);
+        Assert.Equal(OpenCodeBrokerHostState.Running, first.State);
+        Assert.Equal(OpenCodeBrokerHostState.Running, peer.State);
+    }
+
+    [Fact]
     public async Task OnlyTheLastLeaseRevokesExactlyOnce()
     {
         var physical = new FakePhysicalHost();

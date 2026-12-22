@@ -20,6 +20,7 @@ import pytest
 from fastapi import FastAPI, WebSocketDisconnect
 from fastapi.testclient import TestClient
 
+from backend.assistant_gateway import grants as grants_mod  # noqa: E402
 from backend.assistant_gateway import shared_runtime  # noqa: E402
 from backend.models.auth import User  # noqa: E402
 
@@ -185,9 +186,18 @@ def shared_env(monkeypatch):
 
     monkeypatch.setattr(shared_runtime, "_authenticate_message_grant", fake_authenticate)
     monkeypatch.setattr(shared_runtime, "_relay_grant", lambda claims, grant_user: "scoped-derivative")
-    monkeypatch.setattr(shared_runtime, "_scope_of_grant", lambda grant: state["read_only"])
+    monkeypatch.setattr(
+        shared_runtime,
+        "_grant_scope_pair",
+        lambda grant: (state["read_only"], state.get("actions", False) and not state["read_only"]),
+    )
     monkeypatch.setattr(shared_runtime, "_shared_profile", lambda: {})
     monkeypatch.setattr(shared_runtime, "_revalidate_session", lambda *a, **k: state["revalidate"])
+    monkeypatch.setattr(
+        shared_runtime,
+        "_revalidate_session_user",
+        lambda *a, **k: ({"permissions": list(state.get("revalidate_permissions") or [])} if state["revalidate"] else None),
+    )
 
     for key in list(shared_runtime._workers):
         del shared_runtime._workers[key]
@@ -821,3 +831,302 @@ def test_slow_channel_overflow_sentinel_revoke_peer_ordered(shared_env):
                     pass
 
     asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# v4 shared-actions scope
+# ---------------------------------------------------------------------------
+
+ACTIONS_TRIPLET = ["chat.read", "chat.ai.use", "chat.ai.sandbox"]
+
+
+def _actions_env(shared_env, monkeypatch):
+    """Arrange the fixture so the scope discriminator reports the v4 actions scope."""
+    shared_env.state["read_only"] = False
+    shared_env.state["actions"] = True
+    shared_env.state["revalidate_permissions"] = list(ACTIONS_TRIPLET)
+    monkeypatch.setenv("HUB_SHARED_OPENCODE_ACTIONS", "1")
+
+
+def _reply(request, instance, session="ses_" + "s" * 26, permission="per_" + "p" * 26,
+           action="websearch", decision="once", target="https://example.org/", extra=None):
+    message = {
+        "type": "opencode.permissionReply", "version": 1, "requestId": request,
+        "instanceId": instance, "sessionId": session, "permissionRequestId": permission,
+        "action": action, "target": target, "decision": decision,
+    }
+    if extra:
+        message.update(extra)
+    return json.dumps(message)
+
+
+def test_actions_scope_spawns_actions_helper_and_joins_cross_session(shared_env, monkeypatch):
+    """Two concurrent logins of one employee share a single actions-scoped helper."""
+    _actions_env(shared_env, monkeypatch)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="a" * 32, request="act-o1"))
+        _wait_spawn(shared_env)
+        assert shared_env.spawns[0][1] == "shared-actions", shared_env.spawns[0][1]
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        shared_env.state["session_id"] = "session-b"
+        with _connect(shared_env) as ws2:
+            ws2.send_text(_open_message(session_id="session-b", instance="b" * 32, request="act-o2"))
+            second = reader.read_json()
+            assert second["message"]["type"] == "opencode.open"
+            assert len(shared_env.spawns) == 1, "actions sessions of one user share the single runtime"
+
+
+def test_actions_and_read_only_crossover_refused(shared_env, monkeypatch):
+    """A v2 worker and a v4 grant of one user never coexist (same owner key)."""
+    _actions_env(shared_env, monkeypatch)
+    shared_env.state["actions"] = False
+    shared_env.state["read_only"] = True
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="c" * 32, request="x-o1"))
+        _wait_spawn(shared_env)
+        assert shared_env.spawns[0][1] == "shared-read"
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        shared_env.state["session_id"] = "session-b"
+        shared_env.state["read_only"] = False
+        shared_env.state["actions"] = True
+        with pytest.raises(WebSocketDisconnect):
+            with _connect(shared_env) as ws2:
+                ws2.send_text(_open_message(session_id="session-b", instance="d" * 32, request="x-o2"))
+                ws2.receive_text()
+        assert len(shared_env.spawns) == 1
+
+
+def test_drafts_worker_rejects_actions_attach(shared_env, monkeypatch):
+    """A v3 drafts worker never accepts a v4 actions attach of the same user."""
+    _actions_env(shared_env, monkeypatch)
+    shared_env.state["actions"] = False
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="e" * 32, request="x3-o1"))
+        _wait_spawn(shared_env)
+        assert shared_env.spawns[0][1] == "shared-drafts"
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        shared_env.state["session_id"] = "session-b"
+        shared_env.state["actions"] = True
+        with pytest.raises(WebSocketDisconnect):
+            with _connect(shared_env) as ws2:
+                ws2.send_text(_open_message(session_id="session-b", instance="f" * 32, request="x3-o2"))
+                ws2.receive_text()
+
+
+def test_actions_worker_rejects_drafts_attach(shared_env, monkeypatch):
+    """The reverse order is refused identically: actions worker, drafts attach."""
+    _actions_env(shared_env, monkeypatch)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="1" * 32, request="x4-o1"))
+        _wait_spawn(shared_env)
+        assert shared_env.spawns[0][1] == "shared-actions"
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        shared_env.state["session_id"] = "session-b"
+        shared_env.state["actions"] = False
+        with pytest.raises(WebSocketDisconnect):
+            with _connect(shared_env) as ws2:
+                ws2.send_text(_open_message(session_id="session-b", instance="2" * 32, request="x4-o2"))
+                ws2.receive_text()
+
+
+def test_permission_reply_denied_outside_actions_scope(shared_env):
+    """Consent replies never reach a read-only or drafts helper: socket dies first."""
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="a" * 32, request="pr-o1"))
+        _wait_spawn(shared_env)
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        ws1.send_text(_reply("pr-1", "a" * 32))
+        with pytest.raises(WebSocketDisconnect):
+            ws1.receive_text()
+        _assert_no_replay_on_pipe(reader, "pr-1")
+
+
+def test_permission_reply_forwarded_rebuilt_on_actions_scope(shared_env, monkeypatch):
+    """On the actions scope a closed-shape consent reply is revalidated, rebuilt
+    server-side and forwarded exactly once."""
+    _actions_env(shared_env, monkeypatch)
+    counted = []
+
+    def counting(*a, **k):
+        counted.append(1)
+        return {"permissions": list(ACTIONS_TRIPLET) + ["chat.ai.websearch", "chat.ai.webfetch"]}
+
+    monkeypatch.setattr(shared_runtime, "_revalidate_session_user", counting)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="b" * 32, request="pr-o2"))
+        _wait_spawn(shared_env)
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        first = reader.read_json()
+        channel = first["channel"]
+        # An approving once-consent requires the exact current web right.
+        ws1.send_text(_reply("pr-2", "b" * 32))
+        frame = reader.read_json()
+        message = frame["message"]
+        assert frame["channel"] == channel
+        assert message["type"] == "opencode.permissionReply"
+        assert message["requestId"] == "pr-2"
+        assert set(message) == {
+            "type", "version", "requestId", "instanceId", "sessionId",
+            "permissionRequestId", "action", "target", "decision",
+        }
+        assert counted, "consent reply without a fresh revalidation must never forward"
+
+
+def test_permission_reply_once_requires_current_web_right(shared_env, monkeypatch):
+    """A once-approval without the matching revalidated web right never forwards;
+    the reject decision stays forwardable because refusal is never a privilege."""
+    _actions_env(shared_env, monkeypatch)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="b" * 32, request="pw-o1"))
+        _wait_spawn(shared_env)
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        # Triplet intact for the gate but no chat.ai.websearch: approval dies here.
+        ws1.send_text(_reply("pw-1", "b" * 32, action="websearch", decision="once"))
+        with pytest.raises(WebSocketDisconnect):
+            ws1.receive_text()
+        _assert_no_replay_on_pipe(reader, "pw-1")
+
+
+def test_permission_reply_once_with_web_right_forwards(shared_env, monkeypatch):
+    """The synthetic approved case: gate triplet plus the exact websearch right."""
+    _actions_env(shared_env, monkeypatch)
+    shared_env.state["revalidate_permissions"] = list(ACTIONS_TRIPLET) + ["chat.ai.websearch", "chat.ai.webfetch"]
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="b" * 32, request="pw-o2"))
+        _wait_spawn(shared_env)
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        ws1.send_text(_reply("pw-2", "b" * 32, action="websearch", decision="once"))
+        frame = reader.read_json()
+        assert frame["message"]["type"] == "opencode.permissionReply"
+        assert frame["message"]["requestId"] == "pw-2"
+        # webfetch approval without the webfetch right is refused even now.
+        shared_env.state["revalidate_permissions"] = list(ACTIONS_TRIPLET) + ["chat.ai.websearch"]
+        ws1.send_text(_reply("pw-3", "b" * 32, action="webfetch", decision="once"))
+        with pytest.raises(WebSocketDisconnect):
+            ws1.receive_text()
+        _assert_no_replay_on_pipe(reader, "pw-3")
+
+
+def test_permission_reply_reject_never_needs_web_right(shared_env, monkeypatch):
+    _actions_env(shared_env, monkeypatch)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="b" * 32, request="pw-o3"))
+        _wait_spawn(shared_env)
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        ws1.send_text(_reply("pw-4", "b" * 32, action="websearch", decision="reject"))
+        frame = reader.read_json()
+        assert frame["message"]["type"] == "opencode.permissionReply"
+        assert frame["message"]["decision"] == "reject"
+
+
+def test_permission_reply_shape_violations_close_socket(shared_env, monkeypatch):
+    """Every deviation from the closed consent shape is fatal before forwarding."""
+    _actions_env(shared_env, monkeypatch)
+    violations = [
+        _reply("v-extra1", "b" * 32, extra={"hidden": True}),
+        _reply("v-action", "b" * 32, action="execute"),
+        _reply("v-decisn", "b" * 32, decision="always"),
+        _reply("v-target", "b" * 32, target="  "),
+        _reply("v-targct", "b" * 32, target="https://x/\x00ctl"),
+        _reply("v-sessid", "b" * 32, session="session-not-prefixed"),
+        _reply("v-permid", "b" * 32, permission="arbitrary-permission"),
+    ]
+    for violation in violations:
+        del shared_env.spawns[:]
+        with _connect(shared_env) as ws1:
+            ws1.send_text(_open_message(instance="b" * 32, request="pv-open"))
+            _wait_spawn(shared_env)
+            reader = PipeReader(shared_env.spawns[0][0].test_read)
+            reader.read_json()
+            ws1.send_text(violation)
+            with pytest.raises(WebSocketDisconnect):
+                ws1.receive_text()
+
+
+def test_permission_reply_revoked_auth_never_forwards(shared_env, monkeypatch):
+    """A killed session flag or missing revalidation blocks the consent reply."""
+    _actions_env(shared_env, monkeypatch)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="c" * 32, request="pr-o3"))
+        _wait_spawn(shared_env)
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        shared_env.state["revalidate"] = False
+        ws1.send_text(_reply("pr-3", "c" * 32))
+        with pytest.raises(WebSocketDisconnect):
+            ws1.receive_text()
+        _assert_no_replay_on_pipe(reader, "pr-3")
+
+
+def test_actions_write_revalidates_even_owner_session(shared_env, monkeypatch):
+    """On v4 EVERY write revalidates — the runtime owner's writes included — and a
+    revoked operator gate closes the channel before the write reaches the helper."""
+    _actions_env(shared_env, monkeypatch)
+    counted = []
+
+    def counting(*a, **k):
+        counted.append(list(shared_env.state.get("revalidate_permissions") or []))
+        return {"permissions": list(shared_env.state.get("revalidate_permissions") or [])}
+
+    monkeypatch.setattr(shared_runtime, "_revalidate_session_user", counting)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="d" * 32, request="aw-o1"))
+        _wait_spawn(shared_env)
+        reader = PipeReader(shared_env.spawns[0][0].test_read)
+        reader.read_json()
+        baseline = len(counted)
+        ws1.send_text(_api("aw-1", "d" * 32))
+        written = reader.read_json()
+        assert written["message"]["requestId"] == "aw-1"
+        assert len(counted) > baseline, "owner write on actions scope must revalidate"
+        # Revoke the operator rights: the very next write dies with the socket.
+        shared_env.state["revalidate_permissions"] = []
+        ws1.send_text(_api("aw-2", "d" * 32))
+        with pytest.raises(WebSocketDisconnect):
+            ws1.receive_text()
+        _assert_no_replay_on_pipe(reader, "aw-2")
+
+
+def test_actions_rotation_into_legacy_scope_refused(shared_env, monkeypatch):
+    """A rotation flipping an actions worker into a legacy scope is refused."""
+    _actions_env(shared_env, monkeypatch)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="e" * 32, request="ar-open"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        first = reader.read_json()
+        channel = first["channel"]
+        _write_helper_frame(proc, channel, _open_result(channel, "ar-open"))
+        assert json.loads(ws1.receive_text())["type"] == "opencode.openResult"
+        shared_env.state["actions"] = False  # rotation now verifies as drafts
+        ws1.send_text(json.dumps({
+            "type": "opencode.grant", "version": 1, "requestId": "ar-rot",
+            "instanceId": "e" * 32, "grant": "grant-1-session-a",
+        }))
+        with pytest.raises(WebSocketDisconnect):
+            ws1.receive_text()
+        leaked = []
+        time.sleep(0.4)
+        while not reader.lines.empty():
+            leaked.append(json.loads(reader.lines.get_nowait().decode("utf-8")))
+        types = [frame["message"]["type"] for frame in leaked]
+        assert "opencode.grant" not in types, "cross-scope rotation leaked into the helper"
+
+
+def test_shared_draft_grant_never_rescopes_actions_claims():
+    """shared_draft_grant refuses claims already carrying any shared scope — v4 included."""
+    claims = SimpleNamespace(
+        jti="jti-x", user_id=1, session_id="sess-x", expires_at=None,
+        is_shared=True, shared_actions=True,
+    )
+    with pytest.raises(grants_mod.AssistantGrantError):
+        grants_mod.shared_draft_grant(claims)

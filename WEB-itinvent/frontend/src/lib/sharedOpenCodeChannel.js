@@ -20,6 +20,8 @@ const SHARED_HOST_TYPES = new Set([
   'opencode.responseEnd',
   'opencode.revokeResult',
   'opencode.cancelResult',
+  'opencode.webPermission',
+  'opencode.webPermissionSnapshot',
 ]);
 
 const textEncoder = new TextEncoder();

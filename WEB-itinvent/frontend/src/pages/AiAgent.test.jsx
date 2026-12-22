@@ -1687,6 +1687,92 @@ describe('HUB Assistant shared runtime transport', () => {
     expect(screen.queryByTitle('HUB Assistant')).toBeNull();
     view.unmount();
   });
+
+  it('web consent from the shared socket follows only the active tab and the grant flag', async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    assistantApi.post.mockResolvedValueOnce({ data: { ...assistantGrant, shared_web_permissions: true } });
+    const view = await renderSettledPage('/ai-agent');
+    try {
+      const frame = await screen.findByTitle('HUB Assistant');
+      const token = frameUrl(frame).searchParams.get('hubBridgeToken');
+      const fromFrame = (data) => act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data })));
+      await act(async () => {
+        for (let index = 0; index < 8; index += 1) await Promise.resolve();
+      });
+      const socket = socketState.instances[0];
+      socket.open();
+      act(() => socket.receive(openResultFor(socket.sent[0])));
+      await flushAssistantGrant();
+      fromFrame(activeSession(token, sessionA));
+      await flushAssistantGrant();
+
+      const request = {
+        version: 1, type: 'opencode.webPermission', instanceId: token,
+        sessionId: sessionA, permissionRequestId: 'per_0123456789abcdefghijklmnop',
+        action: 'websearch', target: 'official .NET documentation',
+      };
+      // A request correlated to another tab never surfaces in the active one.
+      act(() => socket.receive({ ...request, sessionId: sessionB }));
+      await flushAssistantGrant();
+      expect(screen.queryByRole('region', { name: 'Подтверждение веб-запроса' })).not.toBeInTheDocument();
+      // The active-tab request arrives strictly through the websocket, never the frame.
+      fromFrame(request);
+      await flushAssistantGrant();
+      expect(screen.queryByRole('region', { name: 'Подтверждение веб-запроса' })).not.toBeInTheDocument();
+      act(() => socket.receive(request));
+      expect(await screen.findByText(request.target)).toBeInTheDocument();
+      // The reply travels the live socket exactly once for a trusted click.
+      trustedClick(screen.getByRole('button', { name: 'Разрешить один раз' }));
+      const replies = socket.sent.filter((line) => JSON.parse(line).type === 'opencode.permissionReply');
+      expect(replies.length).toBe(1);
+      const reply = JSON.parse(replies[0]);
+      expect(reply.sessionId).toBe(sessionA);
+      expect(reply.instanceId).toBe(token);
+      expect(reply.decision).toBe('once');
+      act(() => socket.receive({
+        version: 1, type: 'opencode.responseStart', instanceId: token,
+        requestId: reply.requestId, status: 204,
+      }));
+      await flushAssistantGrant();
+    } finally {
+      view.unmount();
+      localStorage.removeItem('user');
+    }
+  }, 15000);
+
+  it('a grant without shared web permissions never surfaces consent even when events arrive', async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    assistantApi.post.mockResolvedValueOnce({ data: { ...assistantGrant } });
+    const view = await renderSettledPage('/ai-agent');
+    try {
+      const frame = await screen.findByTitle('HUB Assistant');
+      const token = frameUrl(frame).searchParams.get('hubBridgeToken');
+      const fromFrame = (data) => act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data })));
+      await act(async () => {
+        for (let index = 0; index < 8; index += 1) await Promise.resolve();
+      });
+      const socket = socketState.instances[0];
+      socket.open();
+      act(() => socket.receive(openResultFor(socket.sent[0])));
+      await flushAssistantGrant();
+      fromFrame(activeSession(token, sessionA));
+      await flushAssistantGrant();
+      act(() => socket.receive({
+        version: 1, type: 'opencode.webPermission', instanceId: token,
+        sessionId: sessionA, permissionRequestId: 'per_0123456789abcdefghijklmnop',
+        action: 'websearch', target: 'official .NET documentation',
+      }));
+      await flushAssistantGrant();
+      expect(screen.queryByRole('region', { name: 'Подтверждение веб-запроса' })).not.toBeInTheDocument();
+      // No reply may leave through the socket either: nothing was ever pending here.
+      expect(socket.sent.filter((line) => JSON.parse(line).type === 'opencode.permissionReply')).toEqual([]);
+    } finally {
+      view.unmount();
+      localStorage.removeItem('user');
+    }
+  }, 15000);
 });
 
 });

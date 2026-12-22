@@ -10,8 +10,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 
 from backend.api.deps import ensure_user_permission, get_current_session_id, require_permission
 from backend.ai_chat import desktop_templates
-from backend.ai_chat.desktop_scope import OPENCODE_SESSION
-from backend.assistant_gateway.grants import assistant_binding_id, assistant_session_generation
+from backend.ai_chat.desktop_scope import OPENCODE_SESSION, SHARED_ACTION_GENERATION
+from backend.assistant_gateway.grants import assistant_binding_id, assistant_session_generation, shared_actions_enabled
 from backend.ai_chat.schemas import (
     ActionDocumentsRequest,
     AiBotListResponse,
@@ -588,6 +588,14 @@ async def create_desktop_mail_draft(
     ensure_user_permission(current_user, PERM_MAIL_ACCESS)
     if not mail_intent_enabled():
         raise HTTPException(status_code=403, detail="Подготовка писем в Desktop отключена.")
+    if request.shared_opencode:
+        # Scope correlation only: the binding, session and permission checks above
+        # already ran against the real login — a spoofed flag can never skip them.
+        from backend.assistant_gateway.mcp import _act_mail_send_draft_enabled
+
+        if not shared_actions_enabled(current_user.permissions) or not _act_mail_send_draft_enabled():
+            raise HTTPException(status_code=403, detail="Shared mail unavailable")
+        generation = SHARED_ACTION_GENERATION
     response.headers["Cache-Control"] = "private, no-store"
     try:
         return await chat_api()._run_chat_call(
