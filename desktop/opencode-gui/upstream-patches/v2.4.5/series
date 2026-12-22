@@ -20,3 +20,5 @@
 0020-hub-reminder-origin.patch
 0021-rearm-persistence-after-transition.patch
 0022-sync-employee-plugin-guide.patch
+0023-markdown-worker-fallback.patch
+0024-hub-reply-footer.patch

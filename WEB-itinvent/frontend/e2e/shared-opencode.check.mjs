@@ -157,6 +157,16 @@ async function main() {
       .catch(() => note('A sees C without refresh', false));
 
     await a.page.waitForTimeout(1500);
+    const frame = a.page.frameLocator(FRAME);
+    const footer = frame.locator('[data-slot="text-part-copy-wrapper"]').last();
+    await footer.waitFor({ state: 'attached', timeout: 10000 }).catch(() => {});
+    const copy = footer.locator('button[aria-label]').first();
+    note('reply keeps a named copy control', Boolean((await copy.getAttribute('aria-label', { timeout: 2000 }).catch(() => ''))?.trim()));
+    const meta = frame.locator('[data-slot="text-part-meta"], [data-slot="user-message-meta"]');
+    const labels = await meta.allTextContents();
+    note('reply and prompt omit internal model and throughput metadata',
+      labels.length > 0 && !labels.some((label) => /\b(?:build|auto)\b/i.test(label))
+        && await frame.locator('[data-slot="text-part-meta-speed"], [data-slot="user-message-meta-label"]').count() === 0);
     const countA = await userTurnCount(a.page, TURN_A);
     const countB = await userTurnCount(a.page, TURN_B);
     const countC = await userTurnCount(a.page, TURN_C);
