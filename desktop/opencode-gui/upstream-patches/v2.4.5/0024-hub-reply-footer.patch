@@ -1,0 +1,170 @@
+--- a/packages/session-ui/src/message/message-content.tsx
++++ b/packages/session-ui/src/message/message-content.tsx
+@@ -14,7 +14,6 @@
+   type ComponentProps,
+   type JSX,
+ } from "solid-js"
+-import { createMediaQuery } from "@solid-primitives/media"
+ import { isRecord } from "@opencode/util/record"
+ import { Predicate } from "effect"
+ import { useData } from "../context"
+@@ -58,7 +57,6 @@
+   SessionMessageUser,
+ } from "@opencode/client/promise"
+ import type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
+-import { agentLabel } from "./agent-label"
+ import { relativeAge, useNow } from "./relative-time"
+ import { isInterruptedError } from "../timeline/turn-phase-machine"
+ import { attached, typeLabel } from "../components/message-file"
+@@ -92,18 +90,6 @@
+ 
+ type MetaItem = { label: string; variant?: boolean; tooltip?: () => JSX.Element }
+ 
+-// The variant follows the model name without a separator, so the model leads.
+-function modelItems(data: ReturnType<typeof useData>, model: SessionMessageAssistant["model"]): MetaItem[] {
+-  const name = data.store.provider?.all?.get(model.providerID)?.models?.[model.id]?.name ?? model.id
+-
+-  // A prompt held for its Location's catalog names no model yet.
+-  if (!name) return []
+-
+-  if (!model.variant || model.variant === "default") return [{ label: name }]
+-
+-  return [{ label: name }, { label: model.variant[0]?.toUpperCase() + model.variant.slice(1), variant: true }]
+-}
+-
+ function MetaItems(props: { items: MetaItem[]; slot: "user-message" | "text-part" }) {
+   return (
+     <For each={props.items}>
+@@ -332,15 +318,6 @@
+   const bubble = createMemo(() => !!props.text || comments().length > 0)
+   const copyText = () => (props.voice ? props.text : props.message.text)
+ 
+-  // Mobile shows the current agent and model in the composer and switch notices, so repeating them per message is noise.
+-  const mobile = createMediaQuery("(max-width: 767px)")
+-
+-  const agentItems = createMemo<MetaItem[]>(() => {
+-    const agent = agentLabel(props.agent, data.agents)
+-
+-    return agent ? [{ label: agent }] : []
+-  })
+-
+   // The menu names the day relatively: Today and Yesterday, then the date this year, then the date with its year.
+   // A plain function, not a memo, so each menu open compares against the current day.
+   const sent = () => {
+@@ -366,9 +343,6 @@
+ 
+     return new Intl.DateTimeFormat(i18n.locale(), { dateStyle: "medium", timeStyle: "short" }).format(created)
+   }
+-
+-  // A waiting steer reads agent · model · Pending; mobile shows the agent and model in the composer instead.
+-  const metaLabels = createMemo(() => (mobile() ? [] : [...agentItems(), ...modelItems(data, props.model)]))
+ 
+   // In a run, only the last message keeps the meta line; every bubble offers its actions from its own chevron.
+   // Bubble corners tighten where two bubbles meet, as in the iOS app's grouped corners.
+@@ -701,18 +675,7 @@
+         <div data-slot="user-message-copy-wrapper">
+           <span data-slot="user-message-meta-wrap">
+             <span data-slot="user-message-meta">
+-              <Show when={metaLabels().length > 0}>
+-                <span data-slot="user-message-meta-label">
+-                  <MetaItems items={metaLabels()} slot="user-message" />
+-                </span>
+-              </Show>
+-              {/* Pending closes the line and stays in view; the agent and model before it show on hover. */}
+               <UserMessageTransition active={waiting()}>
+-                <Show when={metaLabels().length > 0}>
+-                  <span data-slot="user-message-pending-separator" aria-hidden="true">
+-                    {"\u00B7"}
+-                  </span>
+-                </Show>
+                 <span data-slot="user-message-pending">{i18n.t("ui.message.pending")}</span>
+               </UserMessageTransition>
+             </span>
+@@ -1147,7 +1110,6 @@
+   sources?: TurnSources
+   onOpenSources?: () => void
+ }) {
+-  const data = useData()
+   const i18n = useI18n()
+   const sourcesHost = useSources()
+   const numfmt = createMemo(() => new Intl.NumberFormat(i18n.locale()))
+@@ -1158,25 +1120,12 @@
+ 
+   const interrupted = () => isInterruptedError(props.message.error)
+ 
+-  const labels = createMemo<MetaItem[]>(() => {
+-    const agent = agentLabel(props.message.agent, data.agents)
+-
+-    return [...(agent ? [{ label: agent }] : []), ...modelItems(data, props.message.model)]
+-  })
+-
+   const duration = createMemo(() => {
+     const completed = props.message.time.completed
+ 
+-    const ms =
+-      props.turnDurationMs === null
+-        ? -1
+-        : props.turnDurationMs !== undefined
+-          ? props.turnDurationMs
+-          : completed !== undefined
+-            ? completed - props.message.time.created
+-            : -1
+-
+-    if (!(ms >= 0)) return ""
++    if (completed === undefined || !Number.isFinite(completed)) return ""
++    const ms = props.turnDurationMs === undefined ? completed - props.message.time.created : props.turnDurationMs
++    if (ms === null || !Number.isFinite(ms) || ms < 0) return ""
+     const total = Math.round(ms / 1000)
+ 
+     if (total < 60) return i18n.t("ui.message.duration.seconds", { count: numfmt().format(total) })
+@@ -1187,9 +1136,6 @@
+     })
+   })
+ 
+-  // Mobile omits the per-response agent and model; see CurrentUserMessageDisplay.
+-  const mobile = createMediaQuery("(max-width: 767px)")
+-
+   const sentAt = createMemo(() => {
+     const at = props.message.time.completed ?? props.message.time.created
+ 
+@@ -1201,7 +1147,6 @@
+     const at = sentAt()
+ 
+     return [
+-      ...(mobile() ? [] : labels()),
+       ...(dur
+         ? [
+             {
+@@ -1212,17 +1157,6 @@
+         : []),
+       ...(interrupted() ? [{ label: i18n.t("ui.message.interrupted") }] : []),
+     ]
+-  })
+-
+-  const speed = createMemo(() => {
+-    if (props.turnTokensPerSecond === undefined) return undefined
+-
+-    return i18n.t("ui.message.tokensPerSecond", {
+-      value: new Intl.NumberFormat(i18n.locale(), {
+-        minimumFractionDigits: 1,
+-        maximumFractionDigits: 1,
+-      }).format(props.turnTokensPerSecond),
+-    })
+   })
+ 
+   const copy = createCopyFeedback()
+@@ -1267,14 +1201,6 @@
+         <Show when={meta().length > 0}>
+           <span data-slot="text-part-meta">
+             <MetaItems items={meta()} slot="text-part" />
+-            <Show when={speed()}>
+-              {(label) => (
+-                <span data-slot="text-part-meta-speed">
+-                  <span aria-hidden="true">{"\u00B7"}</span>
+-                  <span dir="auto">{label()}</span>
+-                </span>
+-              )}
+-            </Show>
+           </span>
+         </Show>
+       </div>

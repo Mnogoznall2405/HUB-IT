@@ -147,6 +147,18 @@
       "appliesTo": "packages/gui-plugins/README.md",
       "sha256": "8B89CA2A9A4C3D45F2CE28996B483276A9AEDCDBF93AD3BE581ADF165ADAF871",
       "sizeBytes": 1623
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0023-markdown-worker-fallback.patch",
+      "appliesTo": "packages/session-ui/src/components/markdown-cache.tsx, packages/session-ui/src/components/markdown.tsx",
+      "sha256": "111DBB80F4B814A111532250B298C4C0604022F01940E3F55FAB03420DEF1880",
+      "sizeBytes": 2154
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0024-hub-reply-footer.patch",
+      "appliesTo": "packages/session-ui/src/message/message-content.tsx",
+      "sha256": "41FB9F8EB726BAA3129F00E352E803BFF48AEE75BA3879A0F1BB7667ED5DA396",
+      "sizeBytes": 6694
     }
   ],
   "packageOverlay": "upstream-package/v2.4.5",
