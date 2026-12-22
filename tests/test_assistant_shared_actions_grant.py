@@ -210,6 +210,31 @@ def test_grant_profile_v4_keeps_web_rbac_and_never_mail_intent(assistant_runtime
     assert body["web"]["webfetch_enabled"] is False
 
 
+def test_grant_profile_v4_advertises_card_status_but_v2_never(assistant_runtime, monkeypatch):
+    monkeypatch.setenv("HUB_SHARED_OPENCODE_ACTIONS", "1")
+    monkeypatch.setenv("MCP_ACT_DRAFT_ENABLED", "1")
+    runtime = _v4_user(assistant_runtime)
+    token = _v4_token(runtime)
+    response = runtime.client.get("/api/v1/assistant/grant/profile", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200, response.text
+    markdown = response.json()["instructions"]["markdown"]
+    assert "hub_assistant_card_status" in markdown
+    assert "task_id" in markdown
+    # v2 read-only shared profile: no status tool, no continuation guidance at all.
+    v2 = grants_mod.shared_read_grant(AssistantGrantClaims(
+        user_id=int(runtime.raw_user["id"]),
+        session_id=runtime.session_id,
+        session_generation=grants_mod.assistant_session_generation(runtime.session_id),
+        binding_id=grants_mod.assistant_binding_id(int(runtime.raw_user["id"]), grants_mod.assistant_session_generation(runtime.session_id)),
+        jti="jti-profile-v2-cs",
+        issued_at=int(time.time()),
+        expires_at=int(time.time()) + 600,
+    ))
+    response = runtime.client.get("/api/v1/assistant/grant/profile", headers={"Authorization": f"Bearer {v2}"})
+    assert response.status_code == 200, response.text
+    assert "hub_assistant_card_status" not in response.json()["instructions"]["markdown"]
+
+
 def test_grant_profile_v4_denied_once_gate_revoked(assistant_runtime, monkeypatch):
     monkeypatch.delenv("HUB_SHARED_OPENCODE_ACTIONS", raising=False)
     runtime = _v4_user(assistant_runtime)

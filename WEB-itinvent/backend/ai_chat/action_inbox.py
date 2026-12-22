@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import timezone
 
 from sqlalchemy import and_, case, select, tuple_
 from sqlalchemy.orm import aliased
@@ -78,6 +79,93 @@ def _visible_messages(user_id: int, message_ids: list[str]) -> set[tuple[str, st
                 ChatMember.user_id == user_id, ChatMember.left_at.is_(None),
             )
         ).tuples())
+
+
+_CARD_DRAFTS = {
+    cards.ACTION_OFFICE_MAIL_SEND: 'office.action.mail_send_draft',
+    cards.ACTION_OFFICE_MAIL_REPLY: 'office.action.mail_reply_draft',
+    cards.ACTION_OFFICE_MAIL_FORWARD: 'office.action.mail_forward_draft',
+    cards.ACTION_OFFICE_TASK_CREATE: 'office.action.task_create_draft',
+    cards.ACTION_OFFICE_TASK_COMMENT: 'office.action.task_comment_draft',
+    cards.ACTION_OFFICE_TASK_STATUS: 'office.action.task_status_draft',
+    cards.ACTION_OFFICE_TASK_UPDATE: 'office.action.task_update_draft',
+    cards.ACTION_CHAT_MESSAGE_SEND: 'chat.action.message_send_draft',
+    cards.ACTION_HELPDESK_REQUEST_CREATE: 'helpdesk.request_draft',
+    cards.ACTION_MEMORY_SAVE: 'memory.save', cards.ACTION_MEMORY_FORGET: 'memory.forget',
+    cards.ACTION_TRANSFER: 'itinvent.action.transfer_draft',
+    cards.ACTION_LOCATION_CHANGE: 'itinvent.action.location_change_draft',
+    cards.ACTION_STATUS_CHANGE: 'itinvent.action.status_change_draft',
+    cards.ACTION_CONSUMABLE_CONSUME: 'itinvent.action.consumable_consume_draft',
+    cards.ACTION_CONSUMABLE_QTY: 'itinvent.action.consumable_qty_draft',
+    cards.ACTION_WORKS_CARTRIDGE: 'itinvent.action.cartridge_replacement_draft',
+    cards.ACTION_WORKS_BATTERY: 'itinvent.action.battery_replacement_draft',
+    cards.ACTION_WORKS_COMPONENT: 'itinvent.action.component_replacement_draft',
+    cards.ACTION_WORKS_PC_CLEANING: 'itinvent.action.pc_cleaning_draft',
+    cards.ACTION_AD_UNLOCK: 'ad.action.unlock_draft', cards.ACTION_NETWORK_WOL: 'network.action.wol_draft',
+}
+
+
+def shared_card_status(*, user_id: int, session_id: str, action_id: str, enabled_tools: list[str],
+                       database_id: str | None) -> dict | None:
+    """Return only a verified outcome. Reading must not reconcile or mutate a card."""
+    if not session_id:
+        return None
+    prefix = shared_action_run_prefix(session_id)
+    attached = desktop_run_prefix(cards.DESKTOP_MAIL_RUN_PREFIX.rstrip('-'), SHARED_ACTION_GENERATION, session_id)
+    action = AppAiPendingAction
+    mapping = AppAiBotConversation
+    bot = AppAiBot
+    conversation = None
+    # Adding a document replaces a waiting send card rather than changing it in place.
+    for _ in range(8):
+        with app_session() as db:
+            row = db.execute(
+                select(action.conversation_id, action.message_id, action.action_type, action.status, action.result_json,
+                       action.run_id, action.database_id, action.expires_at, bot.slug, bot.surface, bot.required_permission)
+                .join(mapping, mapping.conversation_id == action.conversation_id)
+                .join(bot, bot.id == mapping.bot_id)
+                .where(action.id == action_id, action.requester_user_id == user_id, mapping.user_id == user_id,
+                       action.message_id.is_not(None), bot.slug == MAIN_ASSISTANT_BOT_SLUG, bot.is_enabled.is_(True))
+            ).one_or_none()
+            if row is None or not bot_access_without_grant(db.get(AppUser, user_id), row):
+                return None
+        if _CARD_DRAFTS.get(row.action_type) not in enabled_tools:
+            return None
+        if row.action_type in cards.INVENTORY_ACTION_TYPES and (not database_id or row.database_id != database_id):
+            return None
+        if conversation is None:
+            if not row.run_id.startswith(prefix):
+                return None
+        elif (row.conversation_id != conversation or row.action_type != cards.ACTION_OFFICE_MAIL_SEND
+              or not row.run_id.startswith((prefix, attached))):
+            return None
+        if (row.conversation_id, row.message_id) not in _visible_messages(user_id, [row.message_id]):
+            return None
+        result = cards._json_loads(row.result_json, {})
+        if not isinstance(result, dict):
+            return None
+        status = row.status
+        if status == cards.ACTION_STATUS_CANCELLED and result.get('superseded_by'):
+            if row.action_type != cards.ACTION_OFFICE_MAIL_SEND or not isinstance(result['superseded_by'], str):
+                return None
+            conversation = row.conversation_id
+            action_id = result['superseded_by']
+            continue
+        if status == cards.ACTION_STATUS_PENDING and row.expires_at is not None:
+            expiry = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=timezone.utc)
+            if expiry <= cards._utc_now():
+                status = cards.ACTION_STATUS_EXPIRED
+        if (result.get('send_outcome') == 'unknown' or result.get('outcome') == 'unknown'
+                or status == cards.ACTION_STATUS_CONFIRMED and (result.get('success') is not True
+                    or row.action_type in cards.OFFICE_MAIL_ACTIONS and result.get('ok') is not True)):
+            status = 'unknown'
+        data = {'action_type': row.action_type, 'status': status, 'success': status == cards.ACTION_STATUS_CONFIRMED}
+        task_id = result.get('task_id')
+        if (data['success'] and 'office.tasks.get' in enabled_tools and row.action_type.startswith('office.task.')
+                and isinstance(task_id, str) and 0 < len(task_id) <= 80):
+            data['task_id'] = task_id
+        return data
+    return None
 
 
 def list_pending_action_links(*, current_user, limit: int, cursor: str | None,

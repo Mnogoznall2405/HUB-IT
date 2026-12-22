@@ -646,6 +646,7 @@ export const createOpencodeFrameBridgeController = ({
   getStagedAttachment,
   onStagedForwarded,
   shared = false,
+  resumedFrame = null,
   localHistoryOnly = false,
   now = () => Date.now(),
 }) => {
@@ -685,7 +686,7 @@ export const createOpencodeFrameBridgeController = ({
   // Eager-open state: the handshake may settle before the frame has booted far enough to post
   // its hello, and postMessage never queues for future listeners. The terminal handshake state
   // is latched so a late hello can be answered with an exact replay.
-  let frameHelloSeen = false;
+  let frameHelloSeen = Boolean(shared && resumedFrame);
   let frameHelloTimer = null;
   let latchedHandshakeFrameState = null;
   const activeRequests = new Map();
@@ -705,7 +706,7 @@ export const createOpencodeFrameBridgeController = ({
   const uploadGateEnabled = typeof onSharedUploadRequest === 'function';
   let heldUpload = null;
   let uploadChain = null;
-  let reportedSession;
+  let reportedSession = shared ? resumedFrame?.sessionId : undefined;
   let uploadRefreshSession = null;
   // Ephemeral approved-upload memory for the structured mail surface: shared-runtime
   // controllers only, never the local archive. Bytes are exactly the approved chunks.
@@ -1732,6 +1733,11 @@ export const createOpencodeFrameBridgeController = ({
       };
       status('ready');
       sendFrame(latchedHandshakeFrameState);
+      if (shared && resumedFrame) {
+        for (const requestId of resumedFrame.streams || []) {
+          sendFrame({ version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.responseEnd', token, requestId, error: null });
+        }
+      }
       if (!localHistoryOnly) armFrameHelloWatchdog();
       return;
     }
@@ -1914,6 +1920,25 @@ export const createOpencodeFrameBridgeController = ({
       }
 
       handleResponseEnd(message);
+    },
+
+    suspendSharedTransport() {
+      if (disposed || !shared || localHistoryOnly || !hostReady || !frameHelloSeen) return null;
+      hostReady = false;
+      latchedHandshakeFrameState = null;
+      clearGrantRefreshTimer();
+      clearFrameHelloTimer();
+      resetHeldPrompts();
+      // Ending an event stream starts OpenCode's catalog resync. Signal that boundary only
+      // once the new channel is usable. Never carry input or API requests across a bind.
+      const streams = [];
+      for (const [requestId, request] of activeRequests) {
+        if (request.hostOnly) continue;
+        if (request.eventStream) streams.push(requestId);
+        else handleHostError({ requestId, code: 'hub.bridge.disconnected', message: 'Соединение с ассистентом прервано. Перед повтором проверьте результат.' });
+      }
+      activeRequests.clear();
+      return streams;
     },
 
     disconnect(reason) {

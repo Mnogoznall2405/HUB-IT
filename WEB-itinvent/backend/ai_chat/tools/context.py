@@ -38,6 +38,7 @@ ITINVENT_TOOL_ACTION_CONSUMABLE_QTY_DRAFT = "itinvent.action.consumable_qty_draf
 AI_TOOL_FILES_CREATE = "ai.files.create"
 AI_TOOL_FILES_REPORT = "ai.files.report"
 AI_TOOL_FILES_CONVERT_DOCUMENT = "ai.files.convert_document"
+ASSISTANT_CARD_STATUS = "assistant.card_status"
 OFFICE_TOOL_MAIL_SEARCH = "office.mail.search"
 OFFICE_TOOL_MAIL_GET_MESSAGE = "office.mail.get_message"
 OFFICE_TOOL_MAIL_CONTACTS_RESOLVE = "office.mail.contacts.resolve"
@@ -165,6 +166,7 @@ _TOOL_EFFECT_OVERRIDES: dict[str, str] = {
 # or `directory.people.modify` to read; only an id present HERE is read.
 _TOOL_READ_TOOLS: frozenset[str] = frozenset({
     "ad.mailbox.password_status", "ad.mailboxes.expiring_soon",
+    ASSISTANT_CARD_STATUS,
     "ad.user.groups", "ad.user.lockout_status", "ad.user.logon_history",
     "ad.user.password_status", "ad.users.expiring_soon",
     "chat.users.search", "chat.conversations.search",

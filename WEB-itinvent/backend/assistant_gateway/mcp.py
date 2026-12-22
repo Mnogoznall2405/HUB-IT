@@ -60,6 +60,7 @@ from backend.ai_chat.draft_policy import MAIL_DRAFT, MAIL_FORWARD_DRAFT, MAIL_RE
 from backend.ai_chat.tools.base import AiToolResult, AiToolValidationError
 from backend.ai_chat.helpdesk import helpdesk_route
 from backend.ai_chat.tools.context import (
+    ASSISTANT_CARD_STATUS,
     HELPDESK_TOOL_REQUEST_DRAFT,
     TOOL_EFFECT_ACTION,
     TOOL_EFFECT_READ,
@@ -144,12 +145,12 @@ _MCP_USER_SLOT_LEASES: dict[str, object] = {}
 # amplified by batching or duplicated into structuredContent.
 MCP_MAX_TOOL_OUTPUT_BYTES = 256 * 1024
 MCP_INSTRUCTIONS = (
-    "Corporate read-only tools of the HUB portal for the calling user. "
+    "Corporate tools of the HUB portal for the calling user. Use only the tools actually listed. Drafts are not completed actions and require separate employee confirmation. "
     "Use search/resolve tools before opening details: directory people and departments, "
     "Hub tasks and announcements, mail, chat conversations, personal files, knowledge base, "
     "voice meetings, IT-invent inventory/computers/MFU, 1C warehouse, network inventory and AD status. "
     "For read tools use exact identifiers explicitly provided by the employee or returned by search; "
-    "never invent internal ids. If search already gives the answer, skip details. "
+    "never invent internal ids. If search already answers a lookup, skip redundant details, not other requested steps. "
     "Task status values: new, in_progress, review, done; use due_state 'overdue' for overdue tasks. "
     "List results may be paginated or bounded by the tool; when mcp_output.truncated is true, "
     "narrow the query or use a detail tool instead of repeatedly requesting broad lists. "
@@ -622,6 +623,10 @@ def _exposed_tool_ids_for_user(user_payload: dict[str, Any]) -> list[str]:
         exposable_acts = exposable_acts | {CHAT_ACTION_MESSAGE_SEND_DRAFT_TOOL_ID}
     act_allowed = filter_tools_for_user(sorted(exposable_acts), user_payload)
     exposed.extend(tool_id for tool_id in act_allowed if tool_id not in exposed)
+    if (shared_actions and _act_draft_enabled() and tool_effect(ASSISTANT_CARD_STATUS) == TOOL_EFFECT_READ
+            and user_can_use_tool(ASSISTANT_CARD_STATUS, user_payload)
+            and any(tool_effect(item) == TOOL_EFFECT_ACTION for item in exposed)):
+        exposed.append(ASSISTANT_CARD_STATUS)
     return exposed
 
 
@@ -738,7 +743,7 @@ MCP_DOCUMENT_OUTPUT_TOOL_IDS = frozenset({
     "voice.meeting.get",
 })
 
-_MCP_LONG_TEXT_KEYS = frozenset({"text", "body", "content", "html", "transcript", "extracted_text"})
+_MCP_LONG_TEXT_KEYS = frozenset({"text", "body", "body_text", "content", "html", "transcript", "extracted_text"})
 _MCP_MEDIUM_TEXT_KEYS = frozenset({"description", "summary", "preview", "comment", "message"})
 _MCP_LIST_CAPS = {
     "items": 25,
@@ -784,6 +789,7 @@ def _shape_mcp_output_value(
     depth: int = 0,
     scale: float,
     notes: list[str],
+    tool_id: str = "",
 ) -> Any:
     if isinstance(value, str):
         cap = _mcp_string_cap(key, scale)
@@ -807,6 +813,7 @@ def _shape_mcp_output_value(
                 depth=depth + 1,
                 scale=scale,
                 notes=notes,
+                tool_id=tool_id,
             )
             for index, item in enumerate(items[:cap])
         ]
@@ -817,12 +824,20 @@ def _shape_mcp_output_value(
             return None
         key_cap = max(12, int(80 * scale))
         entries = list(value.items())
+        mail_detail = tool_id == "office.mail.get_message" and path == "$.data"
+        mail_hit = tool_id == "office.mail.search" and depth == 2 and path.startswith("$.data.items[")
+        pins = ("id", "mailbox_id", "source_ref", "body_text") if mail_detail else ("id", "mailbox_id") if mail_hit else ()
+        if pins:
+            entries.sort(key=lambda entry: entry[0] not in pins)
         omitted = max(0, len(entries) - key_cap)
         if omitted and len(notes) < 12:
             notes.append(f"{path}: object truncated {len(entries)}->{key_cap} keys")
         shaped: dict[str, Any] = {}
         for child_key, child_value in entries[:key_cap]:
             child_name = str(child_key)
+            if child_name in pins and child_name != "body_text" and isinstance(child_value, str):
+                shaped[child_name] = child_value
+                continue
             shaped[child_name] = _shape_mcp_output_value(
                 child_value,
                 key=child_name,
@@ -830,6 +845,7 @@ def _shape_mcp_output_value(
                 depth=depth + 1,
                 scale=scale,
                 notes=notes,
+                tool_id=tool_id,
             )
         return shaped
     if value is None or isinstance(value, (bool, int, float)):
@@ -843,9 +859,9 @@ def _shape_mcp_output_value(
     return value
 
 
-def _shape_mcp_payload_output(*, data: Any, sources: Any, scale: float) -> tuple[Any, Any, list[str]]:
+def _shape_mcp_payload_output(*, data: Any, sources: Any, scale: float, tool_id: str = "") -> tuple[Any, Any, list[str]]:
     notes: list[str] = []
-    shaped_data = _shape_mcp_output_value(data, key="data", path="$.data", scale=scale, notes=notes)
+    shaped_data = _shape_mcp_output_value(data, key="data", path="$.data", scale=scale, notes=notes, tool_id=tool_id)
     shaped_sources = _shape_mcp_output_value(sources, key="sources", path="$.sources", scale=scale, notes=notes)
     return shaped_data, shaped_sources, notes
 
@@ -1049,7 +1065,7 @@ _MCP_DESCRIPTION_OVERRIDES = {
     "office.mail.search": (
         "Search the user's mailboxes by sender, recipient, subject, body, folder, unread state or attachments. "
         "Results include sender, subject, received_at and body_preview. For a sender address already in sender, "
-        "answer directly; get_message is only for details missing from this result."
+        "answer a sender-only question directly. For a reply or forward, get_message provides the required source_ref."
     ),
     "office.action.task_comment_draft": (
         "Prepare a confirmation card for a comment. With an explicit task id and comment, call directly: "
@@ -2216,6 +2232,7 @@ def _shape_tool_call_result(result, *, tool_id: str) -> dict[str, Any]:
             data=original_data,
             sources=original_sources,
             scale=scale,
+            tool_id=tool_id,
         )
         output_meta = {
             "truncated": True,
@@ -2239,9 +2256,11 @@ def _shape_tool_call_result(result, *, tool_id: str) -> dict[str, Any]:
     raise _ToolOutputLimitExceeded
 
 
-def _bind_shared_mail_session(context: AiToolExecutionContext, tool_id: str, session_id: str | None) -> None:
-    """Pin the host-verified OpenCode tab onto thread-mail reads/drafts so the
-    server can scope the read receipt and the draft re-read to this exact dialog."""
+def _bind_shared_tool_session(context: AiToolExecutionContext, tool_id: str, session_id: str | None) -> None:
+    """Bind card status and mail receipts to the host-verified OpenCode tab."""
+    if tool_id == ASSISTANT_CARD_STATUS and session_id and tool_id in context.enabled_tools:
+        context.tool_settings = {**context.tool_settings, "shared_card_session": session_id}
+        return
     if (session_id and context.user_payload.get("_shared_actions")
             and tool_id in (MAIL_REPLY_DRAFT, MAIL_FORWARD_DRAFT, "office.mail.get_message")
             and MCP_THREAD_MAIL_IDS.intersection(context.enabled_tools or [])):
@@ -2484,7 +2503,7 @@ def _execute_tool_call(
             }
     else:
         context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
-    _bind_shared_mail_session(context, tool_id, opencode_session_id)
+    _bind_shared_tool_session(context, tool_id, opencode_session_id)
     requested_database_id = str(arguments.get("database_id") or "").strip()
     if requested_database_id and (
         normalize_database_id(requested_database_id) is None
@@ -2603,7 +2622,7 @@ async def _execute_tool_call_async(
         context_kwargs["surface"] = surface
         context_kwargs["opencode_session_id"] = opencode_session_id
     context = await run_in_threadpool(context_builder, **context_kwargs)
-    _bind_shared_mail_session(context, tool_id, opencode_session_id)
+    _bind_shared_tool_session(context, tool_id, opencode_session_id)
     if mail_intent_path:
         # The registry execution is constrained to exactly this one draft tool;
         # the capability itself never enters tool arguments or the context.
@@ -2788,7 +2807,10 @@ def _prepare_tools_call(
         and effect == TOOL_EFFECT_ACTION
         and _mail_intent_capability_allowed(user_payload)
     )
-    if tool_id not in MCP_EXPOSED_TOOL_IDS and not act_draft and not intent_candidate:
+    card_status = (tool_id == ASSISTANT_CARD_STATUS and _shared_actions_payload_valid(user_payload)
+                   and source_session(params) is not None and tool_id in _exposed_tool_ids_for_user(user_payload)
+                   and not mail_handle)
+    if tool_id not in MCP_EXPOSED_TOOL_IDS and not act_draft and not intent_candidate and not card_status:
         if effect == TOOL_EFFECT_ACTION:
             return _PreparedToolCall(None, arguments, _tool_error_result(_ACT_UNAVAILABLE_TEXT), False)
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, f"Unknown tool: {name.strip()}")
