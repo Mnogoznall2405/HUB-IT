@@ -1027,8 +1027,9 @@ function DatabaseContent() {
       }
     } catch (cause) {
       const status = axios.isAxiosError(cause) ? cause.response?.status : undefined;
+      // A server can return 400 while writing history after the stock checkpoint.
       const rejected = cause instanceof EquipmentWorkValidationError
-        || status === 400 || status === 401 || status === 403 || status === 404 || status === 422;
+        || status === 401 || status === 403 || status === 404 || status === 422;
       setConsumeError({
         message: formatApiError(cause, 'Не удалось списать расходник.'),
         // Rejection of a later retry cannot rule out a successful first request.

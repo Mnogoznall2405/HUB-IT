@@ -46,21 +46,12 @@ class _FakeWorksDataManager:
         self.files.setdefault(filename, []).append(dict(record))
 
 
-class _FakeWorksManager:
-    COMPONENT_FILE = "component_replacements.json"
-    CARTRIDGE_FILE = "cartridge_replacements.json"
-
+class _FakeWorksManager(WorksManager):
     _shared_manager = _FakeWorksDataManager()
     fail_next_component = False
 
     def __init__(self, data_manager=None):
-        self.data_manager = _FakeWorksManager._shared_manager
-
-    def add_cartridge_replacement(self, **kwargs):
-        record = {"kind": "cartridge", **kwargs}
-        record["timestamp"] = "2026-01-01T00:00:00"
-        self.data_manager.append_to_json(self.CARTRIDGE_FILE, record)
-        return record
+        super().__init__(data_manager=_FakeWorksManager._shared_manager)
 
     def add_component_replacement(self, **kwargs):
         if _FakeWorksManager.fail_next_component:
@@ -258,6 +249,30 @@ def test_replayed_done_operation_returns_stored_result(consume_env):
     assert second.json()["qty_new"] == first.json()["qty_new"]
     assert consume_env["state"]["calls"] == 1
     assert len(consume_env["works"].files["component_replacements.json"]) == 1
+
+
+def test_pc_cartridge_target_rejected_before_stock_change(consume_env):
+    payload = {
+        "item_id": 4821, "qty": 1, "reason": "cartridge", "operation_id": _op_id(),
+        "work": {
+            "kind": "cartridge",
+            "payload": {
+                "printer_model": "QA PC 123", "cartridge_color": "black",
+                "branch": "ЦО", "location": "101", "inv_no": "INV-1",
+            },
+        },
+    }
+    for _ in range(2):
+        response = consume_env["client"].post("/equipment/consumables/consume", json=payload)
+        assert response.status_code == 400
+        assert "ПК" in response.json()["detail"]
+    assert consume_env["state"] == {"qty": 5, "calls": 0}
+
+    payload["work"]["payload"]["printer_model"] = "HP LaserJet M404"
+    response = consume_env["client"].post("/equipment/consumables/consume", json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["work_status"] == "recorded"
+    assert consume_env["state"] == {"qty": 4, "calls": 1}
 
 
 def test_invalid_work_payload_rejected_before_consume(consume_env):

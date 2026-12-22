@@ -129,6 +129,13 @@ class WorksManager:
         if saved is False:
             raise WorkJournalWriteError(f"Failed to persist record to {file_name}")
 
+    @classmethod
+    def validate_cartridge_target(cls, printer_model: str, manufacturer: Optional[str]) -> None:
+        if cls._is_pc_record({"model_name": printer_model.strip(), "vendor_name": manufacturer}):
+            raise ValueError(
+                "Операция картриджа не может быть записана для ПК/рабочей станции."
+            )
+
     def add_cartridge_replacement(
         self,
         printer_model: str,
@@ -173,17 +180,7 @@ class WorksManager:
         normalized_component_type = (component_type or "cartridge").strip() or "cartridge"
         normalized_component_color = (component_color or normalized_color).strip()
 
-        # Protect against accidental writes of PC/workstation operations into MFU history.
-        if self._is_pc_record(
-            {
-                "type_name": "",
-                "model_name": normalized_printer_model,
-                "vendor_name": (manufacturer or ""),
-            }
-        ):
-            raise ValueError(
-                "Операция картриджа не может быть записана для ПК/рабочей станции."
-            )
+        self.validate_cartridge_target(normalized_printer_model, manufacturer)
 
         resolved_detection_source = (detection_source or "").strip().lower()
         resolved_cartridge_model = (cartridge_model or "").strip()
@@ -1672,7 +1669,8 @@ class WorksManager:
             logger.error(f"Error loading inventory for statistics: {e}")
             return []
 
-    def _is_pc_record(self, row: Dict[str, Any]) -> bool:
+    @classmethod
+    def _is_pc_record(cls, row: Dict[str, Any]) -> bool:
         """Check if SQL record belongs to PC-like equipment by keywords."""
         type_name = str(row.get("type_name") or "").lower()
         model_name = str(row.get("model_name") or "").lower()
@@ -1681,7 +1679,7 @@ class WorksManager:
         if not full_text:
             return False
 
-        for keyword in self.PC_KEYWORDS:
+        for keyword in cls.PC_KEYWORDS:
             if keyword in ("pc", "пк"):
                 if re.search(rf"(?<!\w){re.escape(keyword)}(?!\w)", full_text):
                     return True

@@ -3320,15 +3320,18 @@ it('allows correcting a printer selection after local work validation fails', as
   expect(view.getByLabelText('Поиск МФУ')).toBeEnabled();
 });
 
-it('retries the same paired write-off when the response was lost and stock already changed', async () => {
+it.each([
+  ['lost response', new Error('Нет ответа')],
+  ['HTTP 400 during history write', { isAxiosError: true, response: { status: 400 } }],
+])('retries the same paired write-off after a deduction and %s', async (_, failure) => {
   mockPermissions = ['database.read', 'database.write'];
   mockPairApi();
-  const item = { ...pairConsumable, type_name: 'Ролик подачи', model_name: 'R42', qty: 3 };
+  const item = { ...pairConsumable, qty: 3 };
   (databaseApi.getConsumableById as jest.Mock)
     .mockResolvedValueOnce(item)
     .mockResolvedValueOnce({ ...item, qty: 2 });
   const recordWork = databaseApi.recordEquipmentWork as jest.Mock;
-  recordWork.mockRejectedValueOnce(new Error('Нет ответа')).mockResolvedValueOnce({ qty_new: 2 });
+  recordWork.mockRejectedValueOnce(failure).mockResolvedValueOnce({ qty_new: 2 });
   const view = await render(<NativeDatabaseScreen />);
   await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
   await fireEvent.press(await view.findByTestId('native-pair-mode-start'));

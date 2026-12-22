@@ -53,9 +53,11 @@ def _validated_work_kwargs(work: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
         model = ComponentReplacementCreate.model_validate(payload)
     else:
+        from backend.json_db.works import WorksManager
         from backend.models.json_operations import CartridgeReplacementCreate
 
         model = CartridgeReplacementCreate.model_validate(payload)
+        WorksManager.validate_cartridge_target(model.printer_model, model.manufacturer)
     return kind, model.model_dump()
 
 
