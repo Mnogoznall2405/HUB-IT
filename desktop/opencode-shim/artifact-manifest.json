@@ -10,10 +10,11 @@
     "license": "MIT"
   },
   "bun": {
-    "version": "1.4.4",
-    "downloadUrl": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip",
-    "executableSha256": "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244",
-    "executableSizeBytes": 115281496
+    "version": "1.5.0",
+    "downloadUrl": "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-windows-x64.zip",
+    "archiveSha256": "A0D14CDAC6A3B97CB232FA0786FD371F2634241067E3E6B7F0ED73DCB3054511",
+    "executableSha256": "19C7F6A954E07AF88D7BD7DBDBEF6FC8F77A361A2DBD0D11D96F45CB45D0734E",
+    "executableSizeBytes": 162563160
   },
   "patches": [
     {
@@ -130,7 +131,7 @@
       "pipe": 2
     },
     "dependencies": {
-      "bun": "1.4.4",
+      "bun": "1.5.0",
       "dotnet": "8.0",
       "opencode": "2.4.5"
     }
@@ -138,13 +139,13 @@
   "runtimeFiles": [
     {
       "path": "bun.exe",
-      "sha256": "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244",
-      "sizeBytes": 115281496
+      "sha256": "19C7F6A954E07AF88D7BD7DBDBEF6FC8F77A361A2DBD0D11D96F45CB45D0734E",
+      "sizeBytes": 162563160
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "029ABE1A70A27559AEC486D5991D75A9C7E1BBA5C8CD4A93EC4C1569F511F56D",
-      "sizeBytes": 7190435
+      "sha256": "C0E3BE9ACA9F7D95294C455B91693BD4E580884DF7780AF2B79FD487C719BE7F",
+      "sizeBytes": 7190937
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -213,8 +214,8 @@
     },
     {
       "path": "photon-worker.js",
-      "sha256": "3E5C1CFC8440CCDCFFEC94BF744731AB411DF279D594A4E52FA9827D4CB4587D",
-      "sizeBytes": 25630
+      "sha256": "A0492B9970339D61985E424C2A1A7B8EA5B839C919C0FB7EEB573E7D2CF00BC2",
+      "sizeBytes": 25897
     },
     {
       "path": "skills/hub-web-research.md",

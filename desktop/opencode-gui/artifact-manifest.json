@@ -10,10 +10,11 @@
     "license": "MIT"
   },
   "bun": {
-    "version": "1.4.4",
-    "downloadUrl": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip",
-    "executableSha256": "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244",
-    "executableSizeBytes": 115281496
+    "version": "1.5.0",
+    "downloadUrl": "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-windows-x64.zip",
+    "archiveSha256": "A0D14CDAC6A3B97CB232FA0786FD371F2634241067E3E6B7F0ED73DCB3054511",
+    "executableSha256": "19C7F6A954E07AF88D7BD7DBDBEF6FC8F77A361A2DBD0D11D96F45CB45D0734E",
+    "executableSizeBytes": 162563160
   },
   "patches": [
     {
