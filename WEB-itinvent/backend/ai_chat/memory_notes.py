@@ -16,6 +16,7 @@ neither surface imports the giant service module:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -299,7 +300,7 @@ def _delete_note_row(session, *, user_id: int, row: AppAiUserMemory) -> None:
     session.delete(row)
 
 
-def forget_note_by_id(*, user_id: int, memory_id: object) -> dict:
+def forget_note_by_id(*, user_id: int, memory_id: object, expected_digest: str | None = None) -> dict:
     normalized_id = str(memory_id or "").strip()
     if not normalized_id:
         raise ValueError("memory id is empty")
@@ -308,6 +309,13 @@ def forget_note_by_id(*, user_id: int, memory_id: object) -> dict:
         row = session.get(AppAiUserMemory, normalized_id)
         if row is None or int(row.user_id) != int(user_id):
             raise LookupError("memory item not found")
+        if expected_digest is not None:
+            # Card-pinned deletion: the note the employee confirmed must be exactly
+            # the note that disappears — a concurrent edit invalidates the card.
+            if not personal_memory_enabled(session, int(user_id)):
+                raise PermissionError("Личная память отключена.")
+            if not row.is_active or hashlib.sha256(str(row.content or "").encode()).hexdigest() != str(expected_digest):
+                raise ValueError("Заметка изменилась. Обновите карточку.")
         forgotten_content = str(row.content or "")
         _delete_note_row(session, user_id=int(user_id), row=row)
     return {"outcome": "forgotten", "id": normalized_id, "content": forgotten_content}

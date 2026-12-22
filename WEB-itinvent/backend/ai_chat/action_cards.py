@@ -12,14 +12,15 @@ from uuid import uuid4
 
 from fastapi import UploadFile
 from sqlalchemy import select, update
+from sqlalchemy.orm import object_session
 from sqlalchemy.exc import DBAPIError, DisconnectionError, IntegrityError, TimeoutError as DatabaseTimeoutError
 
 from backend.ai_chat.artifact_generator import GeneratedFileError, build_generated_uploads, normalize_generated_file_specs
 from backend.ai_chat.helpdesk import ROUTE_CHANGED, helpdesk_route
 from backend.ai_chat.mail_forward import forward_identity
-from backend.ai_chat.mail_reply import reply_source
+from backend.ai_chat.mail_reply import mail_content_digest, reply_source
 from backend.appdb.db import app_session
-from backend.appdb.models import AppAiPendingAction, AppMailSendIdempotency, AppUser
+from backend.appdb.models import AppAiPendingAction, AppAiUserMemory, AppMailSendIdempotency, AppUser
 from backend.database import queries
 from backend.database.equipment_db import invalidate_equipment_cache
 from backend.json_db.works import WorkJournalWriteError
@@ -47,7 +48,7 @@ from backend.services.equipment_transfer_execution_service import (
 )
 from backend.services.hub_service import hub_service
 from backend.services.mail_service import mail_service
-from backend.services.my_files_service import my_files_service
+from backend.services.my_files_service import MyFilesDownloadPendingError, my_files_service
 from backend.services.transfer_service import get_act_record
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,9 @@ ACTION_WORKS_BATTERY = "itinvent.works.battery"
 ACTION_WORKS_COMPONENT = "itinvent.works.component"
 ACTION_WORKS_PC_CLEANING = "itinvent.works.pc_cleaning"
 ACTION_CHAT_MESSAGE_SEND = "chat.message.send"
+ACTION_MEMORY_SAVE = "memory.save"
+ACTION_MEMORY_FORGET = "memory.forget"
+MEMORY_ACTIONS = frozenset({ACTION_MEMORY_SAVE, ACTION_MEMORY_FORGET})
 ACTION_HELPDESK_REQUEST_CREATE = "helpdesk.request.create"
 ACTION_AD_UNLOCK = "ad.unlock"
 ACTION_NETWORK_WOL = "network.wol"
@@ -238,6 +242,25 @@ def _action_to_card(row: AppAiPendingAction) -> dict[str, Any]:
     # Older pending cards stored shortened previews. Review the exact frozen
     # text without returning the rest of the execution payload.
     if row.status == ACTION_STATUS_PENDING:
+        if row.action_type in MEMORY_ACTIONS:
+            # The confirmation text is rendered from the frozen payload while the
+            # card is pending only; nothing of it persists past the terminal scrub.
+            frozen = _json_loads(row.payload_json, {}) or {}
+            if row.action_type == ACTION_MEMORY_SAVE:
+                if frozen.get("content"):
+                    preview["summary"] = frozen["content"]
+            else:
+                db = object_session(row)
+                note = db.get(AppAiUserMemory, frozen.get("memory_id")) if db is not None and frozen.get("memory_id") else None
+                if (
+                    note is not None
+                    and int(note.user_id) == int(row.requester_user_id or 0)
+                    and note.is_active
+                    and hashlib.sha256(str(note.content or "").encode()).hexdigest() == frozen.get("expected_digest")
+                ):
+                    preview["summary"] = note.content
+                else:
+                    preview["summary"] = "Заметка изменилась или недоступна. Отмените карточку."
         if row.action_type == ACTION_CHAT_MESSAGE_SEND:
             payload = _json_loads(row.payload_json, {}) or {}
             preview["text_preview"] = _normalize_text(payload.get("text"))
@@ -1790,6 +1813,12 @@ class SavedDocumentUnavailableError(Exception):
     """
 
 
+class SavedDocumentPendingError(SavedDocumentUnavailableError):
+    def __init__(self, status: str):
+        super().__init__('saved document is not ready')
+        self.status = status
+
+
 def _load_checked_saved_document(*, current_user: Any, ref: Any) -> tuple[str, bytes, dict[str, Any]]:
     """Read the owner-pinned file server-side and verify it against the pinned reference.
 
@@ -1809,6 +1838,8 @@ def _load_checked_saved_document(*, current_user: Any, ref: Any) -> tuple[str, b
     def saved_document_snapshot():
         try:
             return my_files_service.get_download(file_id=file_id, user_id=user_id, owner_only=True)
+        except MyFilesDownloadPendingError as exc:
+            raise SavedDocumentPendingError(exc.status) from exc
         except Exception as exc:
             raise SavedDocumentUnavailableError("saved document is unavailable") from exc
 
@@ -3203,6 +3234,8 @@ def _execute_office_mail(*, action_type: str, payload: dict[str, Any], current_u
                 mailbox_id=payload.get("mailbox_id"), message_id=payload["reply_to_message_id"], fresh=True,
             )
             actual = reply_source(original)
+            if "content_sha256" in expected:
+                actual["content_sha256"] = mail_content_digest(original)
         except Exception as exc:
             raise ValueError("Ответ не отправлен. Не удалось проверить исходное письмо.") from exc
         if expected != actual:
@@ -3420,7 +3453,30 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
             raise LookupError("Action was not found")
         if int(row.requester_user_id or 0) != current_user_id:
             raise PermissionError("Only the action initiator can confirm it")
-        desktop_mail = row.action_type in OFFICE_MAIL_ACTIONS and _normalize_text(row.run_id).startswith(DESKTOP_MAIL_RUN_PREFIX)
+        shared_tagged = _normalize_text(row.run_id).startswith(("mcpact-0-t", "desktopmail-0-t"))
+        if shared_tagged:
+            # Generation-zero cards of the shared-actions runtime: every confirm —
+            # replayed or fresh — re-verifies the operator gates and the permission
+            # triplet, and the card must be anchored to a materialized chat message.
+            from backend.assistant_gateway.grants import shared_actions_enabled
+            from backend.assistant_gateway.mcp import _act_draft_enabled, _act_mail_send_draft_enabled
+
+            if not shared_actions_enabled(getattr(current_user, "permissions", None)):
+                raise PermissionError("Общие действия в Desktop отключены.")
+            if not _act_draft_enabled():
+                raise PermissionError("Подготовка действий в Desktop отключена.")
+            if row.action_type in OFFICE_MAIL_ACTIONS and not _act_mail_send_draft_enabled():
+                raise PermissionError("Подготовка писем в Desktop отключена.")
+            if not _normalize_text(row.message_id):
+                raise ValueError("Действие недоступно. Обновите карточку.")
+            if row.action_type == ACTION_CHAT_MESSAGE_SEND and payload_overrides:
+                # Shared chat cards are immutable end to end: no override path exists
+                # for them at all, before or after the CAS claim.
+                raise ValueError("Параметры сообщения нельзя изменять при подтверждении.")
+        desktop_mail = row.action_type in OFFICE_MAIL_ACTIONS and (
+            _normalize_text(row.run_id).startswith(DESKTOP_MAIL_RUN_PREFIX)
+            or (shared_tagged and row.action_type in {ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD})
+        )
         if desktop_mail:
             # mail_intent imports the action builders. Recheck before returning even a replayed preview.
             from backend.assistant_gateway.mail_intent import mail_intent_enabled
@@ -3443,6 +3499,13 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
             raise ValueError("Параметры задачи нельзя изменять при подтверждении.")
         if row.action_type in INVENTORY_ACTION_TYPES and payload_overrides:
             raise ValueError("Параметры ITinvent нельзя изменять при подтверждении.")
+        if row.action_type in MEMORY_ACTIONS:
+            if payload_overrides:
+                # Memory cards are immutable end to end, exactly like shared chat.
+                raise ValueError("Параметры памяти нельзя изменять при подтверждении.")
+            if not _normalize_text(row.run_id).startswith("mcpact-0-t"):
+                # Memory writes exist exclusively as shared-actions portal cards.
+                raise ValueError("Действие недоступно. Обновите карточку.")
         if row.action_type == ACTION_CHAT_MESSAGE_SEND and payload_overrides:
             stored_payload = _json_loads(row.payload_json, {}) or {}
             if stored_payload.get("saved_document") is not None:
@@ -3635,6 +3698,16 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
                 # Nonempty overrides on pinned cards are rejected before the CAS
                 # claim in confirm_action; nothing pinned reaches this dispatch.
                 result = _execute_chat_message_send(payload=payload, current_user=current_user, action_id=row.id)
+            elif row.action_type in MEMORY_ACTIONS:
+                # The digest-pinned payload is consumed here and scrubbed before the
+                # terminal flush; neither execution path echoes note text anywhere.
+                from backend.ai_chat import memory_notes
+
+                if row.action_type == ACTION_MEMORY_SAVE:
+                    memory_notes.save_note(user_id=current_user_id, **payload)
+                else:
+                    memory_notes.forget_note_by_id(user_id=current_user_id, **payload)
+                result = {"success": True}
             elif row.action_type == ACTION_HELPDESK_REQUEST_CREATE:
                 result = _execute_helpdesk_request_create(payload=payload, current_user=current_user)
             elif row.action_type == ACTION_AD_UNLOCK:
@@ -3722,6 +3795,10 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
         current.result_json = _json_dumps(result)
         current.executed_by_user_id = current_user_id or None
         current.updated_at = _utc_now()
+        if current.action_type in MEMORY_ACTIONS and current.status in (ACTION_STATUS_CONFIRMED, ACTION_STATUS_FAILED):
+            # The note text never persists beyond the decision: payload scrubbed at
+            # the terminal transition; the static preview carries no content either.
+            current.payload_json = "{}"
         session.flush()
         return _action_to_card(current)
 
@@ -3750,13 +3827,15 @@ def cancel_action(*, action_id: str, current_user: Any) -> dict[str, Any]:
                 if not sandbox_permission_id:
                     raise ValueError("Sandbox permission id is missing")
             else:
-                row = _transition_pending(
-                    session,
-                    row,
-                    status=ACTION_STATUS_CANCELLED,
-                    executed_by_user_id=int(_user_attr(current_user, "id", 0) or 0) or None,
-                    updated_at=_utc_now(),
-                )
+                cancel_values = {
+                    "status": ACTION_STATUS_CANCELLED,
+                    "executed_by_user_id": int(_user_attr(current_user, "id", 0) or 0) or None,
+                    "updated_at": _utc_now(),
+                }
+                if row.action_type in MEMORY_ACTIONS:
+                    # Same terminal scrub as the confirm path.
+                    cancel_values["payload_json"] = "{}"
+                row = _transition_pending(session, row, **cancel_values)
         session.flush()
         if not sandbox_permission_id:
             return _action_to_card(row)

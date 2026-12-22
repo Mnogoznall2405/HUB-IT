@@ -6,6 +6,8 @@
  * re-validates the same shape independently.
  */
 
+import { ATTACHABLE_FILE_NAME } from '../api/assistantDocumentTransfer';
+
 const PROMPT_PATH = /^\/api\/session\/(ses_[A-Za-z0-9]{26})\/prompt$/;
 const INPUT_ID = /^msg_[A-Za-z0-9]{1,60}$/;
 const STRICT_MAILBOX = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/;
@@ -151,6 +153,77 @@ const documentMailFields = (user, fileName) => {
       || /(?:^|\n)\s*(?:кому|тема|копия|скрытая копия|cc|bcc|to):/iu.test(body)) return null;
   }
   return to ? { to, subject, body } : { surname, subject, body };
+};
+
+
+const ATTACHMENT_PATH = /^input\/[a-f0-9]{32}\.(pdf|docx|xlsx|pptx|txt|csv|tsv)$/;
+
+/**
+ * Narrow parser for exactly one shape: the stock composer submission carrying one or
+ * more broker-uploaded documents (bounded, each verified independently). Same hard guards as plainComposerInput (which stays untouched
+ * and keeps rejecting attachments outright) - no automation, no agents/skills/files,
+ * no comments, no queue, no resume:false. The result is only ever a binding hint for
+ * the trusted upload memory: it never decides anything about the relay itself.
+ */
+export const uploadedComposerInput = (message) => {
+  if (!message || message.method !== 'POST' || typeof message.path !== 'string') return null;
+  const queryIndex = message.path.indexOf('?');
+  const pathOnly = queryIndex === -1 ? message.path : message.path.slice(0, queryIndex);
+  const target = PROMPT_PATH.exec(pathOnly);
+  if (!target) return null;
+
+  const body = decodePromptBody(message);
+  if (!body) return null;
+  if (typeof body.id !== 'string' || !INPUT_ID.test(body.id)) return null;
+  if (typeof body.text !== 'string' || body.text.length === 0 || body.text.length > 16_500) return null;
+  if (hasForbiddenTextCharacters(body.text)) return null;
+  if (hasOwn(body, 'delivery') && body.delivery !== null && body.delivery !== 'steer') return null;
+  if (body.resume === false) return null;
+  if (!isEmptyArrayOrAbsent(body, 'files') || !isEmptyArrayOrAbsent(body, 'agents') || !isEmptyArrayOrAbsent(body, 'skills')) {
+    return null;
+  }
+
+  const metadata = body.metadata;
+  if (!isPlainObject(metadata)) return null;
+  if (hasOwn(metadata, 'automation')) return null;
+  if (!isEmptyArrayOrAbsent(metadata, 'comments')) return null;
+  // A file-only submission carries an empty displayText; it never produces a prompt
+  // observation text but the documents remain available for the trusted chooser.
+  if (typeof metadata.displayText !== 'string' || metadata.displayText.length > 16_000) return null;
+  if (hasForbiddenTextCharacters(metadata.displayText)) return null;
+  if (!Array.isArray(metadata.attachments) || metadata.attachments.length < 1
+    || metadata.attachments.length > 12) return null;
+
+  const attachments = [];
+  const seen = new Set();
+  for (const attachment of metadata.attachments) {
+    if (!isPlainObject(attachment)) return null;
+    const { name, mime, path } = attachment;
+    if (typeof path !== 'string' || !ATTACHMENT_PATH.test(path) || seen.has(path)) return null;
+    if (typeof mime !== 'string' || mime.length > 120 || hasForbiddenTextCharacters(mime)) return null;
+    if (typeof name !== 'string' || !name || name.length > 150) return null;
+    // The displayed name obeys exactly the attachable-document contract: no control,
+    // format or bidi characters, and its suffix must agree with the immutable path.
+    if (!ATTACHABLE_FILE_NAME.test(name) || /\p{Cf}/u.test(name)) return null;
+    if (!name.toLowerCase().endsWith(`.${path.split('.').pop()}`)) return null;
+    seen.add(path);
+    attachments.push({ path, name, mime });
+  }
+
+  // The exact stock serialization: displayText (when nonempty) followed by one
+  // attachment reference line per file, in order, nothing more, nothing reordered.
+  const lines = [
+    ...(metadata.displayText.trim() ? [metadata.displayText] : []),
+    ...attachments.map((item) => `Attached file: \`${item.path}\``),
+  ];
+  if (body.text !== lines.join('\n')) return null;
+
+  return Object.freeze({
+    sessionId: target[1],
+    inputId: body.id,
+    text: metadata.displayText,
+    attachments: Object.freeze(attachments.map((item) => Object.freeze({ ...item }))),
+  });
 };
 
 export const DOCUMENT_HISTORY_LIMIT = 32;

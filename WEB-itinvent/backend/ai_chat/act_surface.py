@@ -17,6 +17,7 @@ the same run_id, and the chat layer dedupes the stable ``client_message_id``.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import mimetypes
@@ -29,9 +30,10 @@ from backend.ai_chat.action_cards import (
     attach_run_actions_to_message, build_office_mail_draft,
 )
 from backend.ai_chat.document_history import document_scope, pin_documents
-from backend.ai_chat.desktop_scope import desktop_run_id, desktop_run_prefix
+from backend.ai_chat.desktop_scope import SHARED_ACTION_GENERATION, desktop_run_id, desktop_run_prefix
+from backend.assistant_gateway.grants import shared_actions_enabled
 from backend.ai_chat.mail_forward import forward_identity, pin_forward_files
-from backend.ai_chat.mail_reply import reply_source, reply_targets
+from backend.ai_chat.mail_reply import mail_content_digest, mail_source_ref, reply_source, reply_targets
 from backend.ai_chat.schemas import DesktopMailDraftRequest
 from backend.ai_chat.tools.office import coerce_mail_recipients
 from backend.appdb.db import app_session
@@ -114,6 +116,25 @@ def materialize_draft_card_message(
     return message_id
 
 
+def shared_replayed_card_matches(*, action_id: str, expected_prefix: str) -> bool:
+    """Cross-tab dedupe-replay guard for shared-actions (v4) cards.
+
+    The dedupe scope is the employee's single main-assistant conversation, so a
+    repeated call from another tab — or a native login — can collide with a card
+    this tab must never echo. Only a still-pending, already-materialized row of
+    the exact same tab's shared run prefix may be replayed to the caller.
+    """
+    with app_session() as session:
+        row = session.get(AppAiPendingAction, _normalize_text(action_id))
+        if row is None:
+            return False
+        return (
+            _normalize_text(row.run_id).startswith(_normalize_text(expected_prefix))
+            and _normalize_text(row.status) == "pending"
+            and bool(_normalize_text(row.message_id))
+        )
+
+
 def cancel_orphaned_draft(*, action_id: str, reason: str) -> None:
     """Best-effort cancellation when materialization failed after creation.
 
@@ -139,8 +160,12 @@ class DesktopMailSourceUnavailable(Exception):
     """The selected mailbox, original message or pending draft cannot be used."""
 
 
-def prepare_desktop_mail_draft(*, user_id: int, generation: int, request: DesktopMailDraftRequest) -> dict:
-    """Prepare, but never send, the reply or forward selected in the HUB host."""
+def prepare_source_mail(*, user_id: int, request: DesktopMailDraftRequest, expected_ref: str | None = None) -> dict:
+    """Open and pin the original for a server-owned reply/forward draft.
+
+    Shared preparation of the desktop host and the shared-actions tool path: same
+    fresh read, same validation, same payload. Never sends anything.
+    """
     lookup = dict(user_id=user_id, mailbox_id=request.mailbox_id, message_id=request.message_id)
     try:
         message = mail_service.get_message(**lookup, fresh=True)
@@ -149,6 +174,10 @@ def prepare_desktop_mail_draft(*, user_id: int, generation: int, request: Deskto
     if (not isinstance(message, dict) or message.get("id") != request.message_id
             or message.get("mailbox_id") != request.mailbox_id):
         raise DesktopMailSourceUnavailable("Исходное письмо или почтовый ящик изменились.")
+
+    if expected_ref is not None:
+        if not hmac.compare_digest(expected_ref, mail_source_ref(user_id, request.opencode_session_id, message)):
+            raise DesktopMailSourceUnavailable("Исходное письмо изменилось. Откройте его заново.")
 
     reply = request.kind == "reply"
     action_type = ACTION_OFFICE_MAIL_REPLY if reply else ACTION_OFFICE_MAIL_FORWARD
@@ -165,6 +194,8 @@ def prepare_desktop_mail_draft(*, user_id: int, generation: int, request: Deskto
         if not isinstance(context.get("to"), list) or not 1 <= len(context["to"]) <= 50:
             raise DesktopMailSourceUnavailable("У исходного письма нет проверенного адреса для ответа.")
         source = reply_source(message)
+        if expected_ref is not None:
+            source["content_sha256"] = mail_content_digest(message)
         recipients = reply_targets(source)
         try:
             # The normalizer can split composite addresses or strip surrounding prose.
@@ -184,13 +215,22 @@ def prepare_desktop_mail_draft(*, user_id: int, generation: int, request: Deskto
             raise DesktopMailSourceUnavailable(str(exc)) from exc
         payload.update(to=[str(request.recipient)], forward_message_id=request.message_id)
 
+
+    return dict(action_type=action_type, payload=payload, pin_delivery=True,
+                reply_source_pin=source if reply else None, forward_source_pin=None if reply else source)
+
+
+def prepare_desktop_mail_draft(*, user_id: int, generation: int, request: DesktopMailDraftRequest) -> dict:
+    """Prepare, but never send, the reply or forward selected in the HUB host."""
+    prepared = prepare_source_mail(user_id=user_id, request=request)
+    reply = request.kind == "reply"
+    action_type = prepared["action_type"]
     surface = ensure_act_surface(user_id=user_id)
     kind = DESKTOP_MAIL_RUN_PREFIX.rstrip("-")
     prefix = desktop_run_prefix(kind, generation, request.opencode_session_id)
     card = build_office_mail_draft(
-        action_type=action_type, conversation_id=surface["conversation_id"], run_id=desktop_run_id(kind, generation, request.opencode_session_id),
-        requester_user_id=user_id, payload=payload, pin_delivery=True,
-        reply_source_pin=source if reply else None, forward_source_pin=None if reply else source,
+        conversation_id=surface["conversation_id"], run_id=desktop_run_id(kind, generation, request.opencode_session_id),
+        requester_user_id=user_id, **prepared,
     )
     if card.get("dedupe_replayed"):
         # Dedupe spans the conversation. Never rebind or cancel a card from a different login.
@@ -456,7 +496,17 @@ def prepare_history_documents_update(*, current_user: Any, generation: int | Non
             _require_permission(current_user, PERM_CHAT_AI_SANDBOX)
             _require_permission(current_user, PERM_CHAT_READ)
             prefix = desktop_run_prefix("mcpact", generation, request.opencode_session_id)
-            if not _normalize_text(row.run_id).startswith(prefix) or payload.get("attachment_scope") != prefix:
+            shared_prefix = desktop_run_prefix("mcpact", SHARED_ACTION_GENERATION, request.opencode_session_id)
+            run_id_text = _normalize_text(row.run_id)
+            # The shared-actions correlation tag is a valid alternative only while the
+            # operator gate and the permission triplet are still effective; generation
+            # zero is retained on the replacement card below exactly in that case.
+            shared_scoped = (
+                run_id_text.startswith(shared_prefix)
+                and payload.get("attachment_scope") == shared_prefix
+                and shared_actions_enabled(getattr(current_user, "permissions", None))
+            )
+            if not shared_scoped and (not run_id_text.startswith(prefix) or payload.get("attachment_scope") != prefix):
                 raise DesktopMailSourceUnavailable("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
         conversation_id = _normalize_text(row.conversation_id)
         require_conversation_access(conversation_id, user_id, db=session, lock=True, require_mapping=True)
@@ -490,7 +540,11 @@ def prepare_history_documents_update(*, current_user: Any, generation: int | Non
         if anchor:
             original_review["recipient_anchor"] = anchor
     if mcp_scoped:
-        run_id = desktop_run_id("mcpact", generation, request.opencode_session_id)
+        run_id = desktop_run_id(
+            "mcpact",
+            SHARED_ACTION_GENERATION if shared_scoped else generation,
+            request.opencode_session_id,
+        )
     else:
         run_id = f"dochist-{uuid4().hex}"
     try:
@@ -537,6 +591,7 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
     if not normalized_action_id:
         raise DesktopMailSourceUnavailable("Черновик недоступен. Обновите карточку.")
     prefix = desktop_run_prefix("mcpact", generation, request.opencode_session_id)
+    shared_prefix = desktop_run_prefix("mcpact", SHARED_ACTION_GENERATION, request.opencode_session_id)
 
     with app_session() as session:
         row = session.get(AppAiPendingAction, normalized_action_id)
@@ -549,12 +604,21 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
         payload = json.loads(row.payload_json or "{}") if row.payload_json else {}
         if not isinstance(payload, dict):
             payload = {}
+        run_id_text = _normalize_text(row.run_id)
+        # Same shared-actions alternative as the history lookup: generation zero is a
+        # correlation tag valid only while the operator gate and the permission
+        # triplet are effective, and the replacement retains it below.
+        shared_scoped = (
+            run_id_text.startswith(shared_prefix)
+            and payload.get("attachment_scope") == shared_prefix
+            and shared_actions_enabled(getattr(current_user, "permissions", None))
+        )
+        login_scoped = run_id_text.startswith(prefix) and payload.get("attachment_scope") == prefix
         invalid = (
             row.action_type != ACTION_OFFICE_MAIL_SEND
             or not _normalize_text(row.message_id)
             or row.status != "pending"
-            or not _normalize_text(row.run_id).startswith(prefix)
-            or payload.get("attachment_scope") != prefix
+            or not (shared_scoped or login_scoped)
             or payload.get("pin_delivery") is not True
             or payload.get("requires_attachment") is not True
             or isinstance(payload.get("history_documents"), list)
@@ -598,7 +662,11 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
         card = build_office_mail_draft(
             action_type=ACTION_OFFICE_MAIL_SEND,
             conversation_id=conversation_id,
-            run_id=desktop_run_id(DESKTOP_MAIL_RUN_PREFIX.rstrip("-"), generation, request.opencode_session_id),
+            run_id=desktop_run_id(
+                DESKTOP_MAIL_RUN_PREFIX.rstrip("-"),
+                SHARED_ACTION_GENERATION if shared_scoped else generation,
+                request.opencode_session_id,
+            ),
             requester_user_id=user_id,
             payload=new_payload,
             pin_delivery=True,

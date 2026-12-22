@@ -72,7 +72,7 @@ const attachReply = {
   },
 };
 
-const conflictError = () => Object.assign(new Error('conflict'), { response: { status: 409, data: { detail: 'Файл ещё не готов.' } } });
+const conflictError = () => Object.assign(new Error('conflict'), { response: { status: 409, data: { detail: 'Файл ещё не готов, изменён или недоступен. Проверьте его в Моих файлах.' } } });
 
 const renderPanel = (onAttached = vi.fn(), documents = [savedDocument]) => {
   const view = render(
@@ -281,4 +281,123 @@ describe('DesktopMailAttachment', () => {
     await flush();
     expect(attachPosts()).toHaveLength(1);
   });
+  it('auto-attaches the exact composer-uploaded bytes once with no click and no confirm', async () => {
+    const file = new File([CONTENT], 'Отчёт QA.pdf', { type: 'application/pdf' });
+    const controller = {
+      claimMailUpload: vi.fn(async () => file),
+      listMailUploads: vi.fn(() => []),
+    };
+    const onAttached = vi.fn();
+    render(
+      <DesktopMailAttachment
+        actionId={ACTION_ID}
+        bindingId={BINDING}
+        opencodeSessionId={OC_SESSION}
+        userId={USER_ID}
+        documents={[savedDocument]}
+        getSharedController={() => controller}
+        onAttached={onAttached}
+      />,
+    );
+    await flush();
+
+    expect(controller.claimMailUpload).toHaveBeenCalledTimes(1);
+    expect(controller.claimMailUpload.mock.calls[0][0]).toBe(OC_SESSION);
+    expect(controller.claimMailUpload.mock.calls[0][1]).toBe(ACTION_ID);
+    const sessionPosts = assistantApi.post.mock.calls.filter(([url]) => url === SESSIONS);
+    expect(sessionPosts).toHaveLength(1);
+    expect(sessionPosts[0][1]).toMatchObject({ file_name: 'Отчёт QA.pdf', file_size: CONTENT.length, retention_days: 7 });
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1]).toMatchObject({ file_id: 'file-1', sha256: contentSha });
+    expect(onAttached).toHaveBeenCalledWith('act-bound-2');
+    // Automation never confirms the card.
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it('never starts the automatic write once the employee began a manual attach', async () => {
+    let release = null;
+    const claimed = new Promise((resolve) => { release = resolve; });
+    const controller = {
+      claimMailUpload: vi.fn(() => claimed),
+      listMailUploads: vi.fn(() => []),
+    };
+    render(
+      <DesktopMailAttachment
+        actionId={ACTION_ID}
+        bindingId={BINDING}
+        opencodeSessionId={OC_SESSION}
+        userId={USER_ID}
+        documents={[savedDocument]}
+        getSharedController={() => controller}
+        onAttached={vi.fn()}
+      />,
+    );
+    // The employee acts first: the manual saved-document attach owns the flight.
+    trustedClick(screen.getByRole('button', { name: 'Прикрепить приказ.docx' }));
+    release(new File([CONTENT], 'Отчёт QA.pdf', { type: 'application/pdf' }));
+    await flush();
+
+    // Exactly one attach happened — the manual one. No upload of the claimed bytes.
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1].file_id).toBe(savedDocument.fileId);
+    expect(uploadPosts()).toHaveLength(0);
+  });
+
+  it.each([['queued', 2], ['processing', 2], [undefined, 1]])('retries only an explicit processing conflict (%s)', async (status, expected) => {
+    let attempts = 0;
+    assistantApi.post.mockImplementation(async (url, body) => {
+      if (url === ATTACH_URL) {
+        attempts += 1;
+        if (attempts === 1) {
+          const error = conflictError();
+          error.response.data.status = status;
+          throw error;
+        }
+        return attachReply;
+      }
+      if (url === SESSIONS) {
+        return {
+          data: {
+            file_id: 'file-1', exclusive: true, file_size_bytes: body.file_size, chunk_size_bytes: 1024,
+            uploaded_bytes: 0, ranges: [], complete: false, retention_days: 7,
+          },
+        };
+      }
+      if (url === `${SESSIONS}/file-1/complete`) {
+        // /complete always reports queued here: retriability must come from the
+        // attach verdict alone, never inferred from the upload receipt.
+        return { data: { id: 'file-1', original_file_name: 'Отчёт QA.pdf', original_size_bytes: CONTENT.length, retention_days: 7, status: 'queued' } };
+      }
+      throw new Error(`unexpected POST ${url}`);
+    });
+    const controller = {
+      claimMailUpload: vi.fn(async () => new File([CONTENT], 'Отчёт QA.pdf', { type: 'application/pdf' })),
+      listMailUploads: vi.fn(() => []),
+    };
+    const onAttached = vi.fn();
+    render(
+      <DesktopMailAttachment
+        actionId={ACTION_ID}
+        bindingId={BINDING}
+        opencodeSessionId={OC_SESSION}
+        userId={USER_ID}
+        documents={[]}
+        getSharedController={() => controller}
+        onAttached={onAttached}
+      />,
+    );
+    await flush();
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 700); }); });
+    await flush();
+    expect(attachPosts()).toHaveLength(expected);
+    if (expected > 1) {
+      expect(attachPosts()[1][1]).toEqual(attachPosts()[0][1]);
+      expect(onAttached).toHaveBeenCalledWith('act-bound-2');
+    } else {
+      expect(onAttached).not.toHaveBeenCalled();
+    }
+    expect(uploadPosts()).toHaveLength(2);
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
 });

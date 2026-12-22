@@ -562,6 +562,34 @@ public sealed class OpenCodeMailIntentTests
         Assert.False(intents.ObservePrompt(Prompt(SessionA, "msg_overflow", "текст"), approved: true));
         Assert.True(intents.ObservePrompt(Prompt(SessionA, "msg_overflow2", "текст"), approved: false));
     }
+
+    [Fact]
+    public async Task CancelOwnerDropsOnlyThatOwnersPendingsAndKeepsTheSeenSet()
+    {
+        var headers = Headers();
+        var handler = new FakeIssuerHandler();
+        var intents = CreateIntents(headers, handler);
+        var ownerA = new object();
+        var ownerB = new object();
+
+        Assert.True(intents.ObservePrompt(Prompt(SessionA, "msg_alpha1", "Подготовь письмо на x@y.z: a"), approved: true, ownerA));
+        Assert.True(intents.ObservePrompt(Prompt(SessionA, "msg_beta2", "Подготовь письмо на x@y.z: b"), approved: true, ownerB));
+
+        intents.CancelOwner(ownerA);
+
+        // The cancelled window's pending never mints authority, and no issuer round trip happens.
+        var boundA = await intents.BindAsync(McpMetadata(), Permit(), McpCallBody(SessionA, "msg_alpha1"), CancellationToken.None);
+        Assert.False(boundA.InjectedHeaders.ContainsKey("x-hub-mail-intent"));
+        Assert.Equal(0, handler.Calls);
+
+        // The seen-set survives owner cancellation: the same input id never re-mints fresh authority.
+        Assert.False(intents.ObservePrompt(Prompt(SessionA, "msg_alpha1", "Подготовь письмо на x@y.z: a"), approved: true, ownerA));
+
+        // The peer window's approval is completely unaffected.
+        var boundB = await intents.BindAsync(McpMetadata(), Permit(), McpCallBody(SessionA, "msg_beta2"), CancellationToken.None);
+        Assert.Equal(ValidHandle, boundB.InjectedHeaders["x-hub-mail-intent"]);
+        Assert.Equal(1, handler.Calls);
+    }
 }
 
 /// <summary>Top-level envelope parsing for the trusted approve marker.</summary>

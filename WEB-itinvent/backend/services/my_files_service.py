@@ -275,6 +275,12 @@ class MyFilesNotFoundError(MyFilesError):
     """Raised when a file or public token does not resolve to a downloadable file."""
 
 
+class MyFilesDownloadPendingError(MyFilesNotFoundError):
+    def __init__(self, status: str):
+        super().__init__('File not found')
+        self.status = status
+
+
 class MyFilesValidationError(MyFilesError):
     """Raised when user input cannot be accepted."""
 
@@ -6609,6 +6615,10 @@ class MyFilesService:
                 raise MyFilesNotFoundError("File not found")
             if row.owner_user_id != int(user_id) and (owner_only or not self.effective_role_locked(session, row, user_id)):
                 raise MyFilesNotFoundError("File not found")
+            if (owner_only and row.deleted_at is None
+                    and row.status in {STATUS_QUEUED, STATUS_SCANNING, STATUS_PROCESSING}
+                    and (_coerce_utc(row.expires_at) or _utc_now()) > _utc_now()):
+                raise MyFilesDownloadPendingError(STATUS_QUEUED if row.status == STATUS_QUEUED else STATUS_PROCESSING)
             return self._download_payload_for_row_locked(session, row)
 
     def _download_grant_ttl_seconds(self) -> int:

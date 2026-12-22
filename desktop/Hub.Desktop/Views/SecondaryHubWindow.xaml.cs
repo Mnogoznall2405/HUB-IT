@@ -16,6 +16,7 @@ using Hub.Desktop.Downloads;
 using Hub.Desktop.Interop;
 using Hub.Desktop.Lifecycle;
 using Hub.Desktop.Notifications;
+using Hub.Desktop.OpenCode;
 using Hub.Desktop.Printing;
 using Hub.Desktop.Remote;
 using Hub.Desktop.Security;
@@ -32,6 +33,7 @@ public partial class SecondaryHubWindow : Window, IDesktopHubWindow
 {
     private const string DefaultWindowTitle = "HUB Desktop — окно 2";
 
+    private readonly SharedOpenCodeBroker _assistant;
     private readonly DesktopOptions _options;
     private readonly IDesktopNotificationService _notifications;
     private readonly DesktopWindowManager _windowManager;
@@ -78,8 +80,10 @@ public partial class SecondaryHubWindow : Window, IDesktopHubWindow
         DesktopPolicy policy,
         DesktopWebViewEnvironmentProvider environmentProvider,
         DesktopWindowPlacement initialPlacement,
-        string? initialRoute)
+        string? initialRoute,
+        SharedOpenCodeBroker assistant)
     {
+        _assistant = assistant ?? throw new ArgumentNullException(nameof(assistant));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _notifications = notifications ?? throw new ArgumentNullException(nameof(notifications));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
@@ -333,6 +337,7 @@ public partial class SecondaryHubWindow : Window, IDesktopHubWindow
         core.Settings.IsBuiltInErrorPageEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
         core.Settings.IsWebMessageEnabled = true;
+        OpenCodeGuiVirtualHost.Attach(core);
 
 #if DEBUG
         core.Settings.AreDevToolsEnabled = true;
@@ -360,7 +365,9 @@ public partial class SecondaryHubWindow : Window, IDesktopHubWindow
             Environment.UserName,
             new DesktopVncHandlerProbe(),
             _options.BaseUri,
-            workspaceChrome: true);
+            workspaceChrome: true,
+            openCodeBrokerHost: _assistant.CreateWindow(),
+            openCodeValidation: MainWindow.CreateOpenCodeApiPolicyOptions());
         _desktopBridge.Ready += DesktopBridge_Ready;
         _desktopBridge.ThemeChanged += DesktopBridge_ThemeChanged;
         _desktopBridge.OpenDownloadedFileRequested += DesktopBridge_OpenDownloadedFileRequested;

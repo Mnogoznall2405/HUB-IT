@@ -2,6 +2,10 @@
 
 Снимок P0/P2 для ветки `feat/oc3-server-read-mcp`. Источник истины для регистрации и RBAC — код `backend/ai_chat/tools/` и `backend/ai_chat/tool_permissions.py`; этот каталог не заменяет код.
 
+## Общий OpenCode (v4) — уточнение к историческому снимку
+
+Наличие инструмента в реестре не означает доступность для сотрудника. Проверять нужно `tools/list` с соответствующим профилем и `tools/call`. При включённых общих действиях, структурированной почте и `mail.access` доступны `office.action.mail_send_draft` (новое письмо), `office.action.mail_reply_draft` и `office.action.mail_forward_draft`. Для двух последних `office.mail.get_message` возвращает `id`, `mailbox_id` и `source_ref`. В пределах того же диалога передайте их как `message_id`, `mailbox_id`, `source_ref` и добавьте `body`; для пересылки также нужны `recipient` и `include_attachments`. При неоднозначности сначала уточните письмо через `question`. Создаётся только карточка. Подтверждение, изменение текста и отмена остаются в HUB. У профилей v2/v3 и локального MCP этих двух команд нет.
+
 ## Сводка
 
 - Всего зарегистрированных инструментов: **100**.
@@ -90,7 +94,7 @@
 | `me.equipment` | подключён | read | chat.ai.use | — | List equipment registered in ITinvent to the employee who asks (only their own; no arguments). Use for 'что за мной числится', 'какая у меня техника', 'мой инвентарный н… | низкая/средняя: корпоративные рабочие данные по профильному праву; pure read | 3 |
 | `me.files.attach` | не подключён: artifact/delivery, не pure READ | delivery | my_files.read | file_id | Attach one of the asking employee's own 'My files' (file_id from me.files.search) to your answer in this chat. The file is delivered right after the text answer; call it… | высокая: содержимое/файлы, только владелец или ACL сервиса; delivery: изменяет/готовит изменение или доставку | 3 |
 | `me.files.search` | подключён | read | my_files.read | query | Search the asking employee's own 'My files' storage by file or folder name. Returns file ids, names, folders, sizes and dates; attach one to the answer with me.files.att… | высокая: содержимое/файлы, только владелец или ACL сервиса; pure read | 1 |
-| `me.it_requests` | подключён | read | chat.ai.use | — | The asking employee's own 1C IT purchase requests (no arguments): requests where they are the initiator, with stage, progress and required date. Use for 'где моя заявка … | низкая/средняя: корпоративные рабочие данные по профильному праву; pure read | 1 |
+| `me.it_requests` | не подключён с 7caa50bf6: ФИО не идентифицирует инициатора однозначно | read | chat.ai.use | — | The asking employee's own 1C IT purchase requests (no arguments): requests where they are the initiator, with stage, progress and required date. Use for 'где моя заявка … | низкая/средняя: корпоративные рабочие данные по профильному праву; pure read | 1 |
 | `me.mailbox.quota` | подключён | read | chat.ai.use | — | How full the asking employee's own Exchange mailbox is (no arguments): used, quota, free space and percent from the latest quota snapshot. Use for 'почему не уходят/не п… | низкая/средняя: корпоративные рабочие данные по профильному праву; pure read | 1 |
 | `mfu.device.status` | подключён | read | mfu.read | — | Get runtime SNMP/ping status for a specific MFU/printer device. Provide inv_no or ip_address to identify the device. Returns ping status, supplies (toner/drum levels), p… | средняя: корпоративные inventory/infra данные по профильному праву; pure read | 0 |
 | `mfu.devices.list` | подключён | read | mfu.read | — | List MFU/printer devices from the ITinvent equipment database with their ping status (online/offline) from the monitoring. To count or list ALL printers/MFUs call it WIT… | средняя: корпоративные inventory/infra данные по профильному праву; pure read | 5 |

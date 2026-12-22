@@ -48,6 +48,8 @@ internal sealed class OpenCodeMailIntents
         public string? Handle;
         public string Authorization = string.Empty;
         public bool Issuing;
+        /// <summary>Optional host-side owner token; one window's cleanup never cancels a peer's prompts.</summary>
+        public object? Owner { get; init; }
         // SHA-256 of the exact approved prompt text. Immutable and content-comparable even
         // after issuance clears the raw text, so retry comparisons never need the plaintext.
         public required byte[] Fingerprint { get; init; }
@@ -187,7 +189,7 @@ internal sealed class OpenCodeMailIntents
     /// Non-approved prompts always pass: authority is additive, never a new restriction
     /// on the ordinary relay path.
     /// </summary>
-    internal bool ObservePrompt(OpenCodeValidatedApiRequest request, bool approved)
+    internal bool ObservePrompt(OpenCodeValidatedApiRequest request, bool approved, object? owner = null)
     {
         // Authority attaches only to validated prompt submissions; on any other endpoint
         // kind an approved marker is meaningless and rejected, ordinary traffic passes.
@@ -372,6 +374,7 @@ internal sealed class OpenCodeMailIntents
                 Text = text,
                 Authorization = CurrentAuthorization(),
                 Fingerprint = fingerprint,
+                Owner = owner,
             };
             _pruneTimer ??= new System.Threading.Timer(_ => PruneExpired(), null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15));
             return true;
@@ -414,6 +417,24 @@ internal sealed class OpenCodeMailIntents
             {
                 _pending.Remove(key);
             }
+        }
+    }
+
+    /// <summary>
+    /// Cancels only the pendings registered by one owner token (one GUI window).
+    /// The seen-set is deliberately kept: a repeated input id never mints fresh authority.
+    /// </summary>
+    internal void CancelOwner(object owner)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        lock (_sync)
+        {
+            foreach (var key in _pending.Where(p => ReferenceEquals(p.Value.Owner, owner)).Select(p => p.Key).ToList())
+            {
+                _pending.Remove(key);
+            }
+
+            StopTimerIfIdleLocked();
         }
     }
 

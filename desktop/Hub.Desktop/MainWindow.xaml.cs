@@ -42,6 +42,7 @@ namespace Hub.Desktop;
 
 public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActions
 {
+    private readonly SharedOpenCodeBroker _assistant;
     private readonly DesktopOptions _options;
     private readonly IDesktopNotificationService _notifications;
     private readonly IAutostartService _autostart;
@@ -153,8 +154,10 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
         DesktopWindowManager windowManager,
         DesktopWebViewEnvironmentProvider webViewEnvironmentProvider,
         DesktopDownloadCoordinator downloads,
+        SharedOpenCodeBroker assistant,
         bool startHidden = false)
     {
+        _assistant = assistant ?? throw new ArgumentNullException(nameof(assistant));
         _options = options;
         _notifications = notifications;
         _autostart = autostart;
@@ -1415,7 +1418,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
             new DesktopVncHandlerProbe(),
             _options.BaseUri,
             workspaceChrome: false,
-            openCodeBrokerHost: CreateOpenCodeBrokerHost(),
+            openCodeBrokerHost: _assistant.CreateWindow(),
             openCodeValidation: CreateOpenCodeApiPolicyOptions());
         _desktopBridge.Ready += DesktopBridge_Ready;
         _desktopBridge.ThemeChanged += DesktopBridge_ThemeChanged;
@@ -1864,7 +1867,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
         _desktopBridge?.TryPostMailComposeWindowCompleted();
     }
 
-    private static IOpenCodeBrokerHost CreateOpenCodeBrokerHost()
+    internal static IOpenCodeAssistantBrokerHost CreateOpenCodeBrokerHost()
     {
         var developmentEnabled = DesktopPerfBench.IsEnabled && string.Equals(
             Environment.GetEnvironmentVariable("HUB_DESKTOP_ENABLE_OPENCODE_DEV"),
@@ -1887,7 +1890,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
             Environment.UserName);
     }
 
-    private static OpenCodeApiPolicyOptions CreateOpenCodeApiPolicyOptions()
+    internal static OpenCodeApiPolicyOptions CreateOpenCodeApiPolicyOptions()
     {
         return new OpenCodeApiPolicyOptions
         {

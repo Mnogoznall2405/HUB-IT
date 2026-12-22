@@ -362,6 +362,8 @@ public sealed class OpenCodeAssistantVisionRuntimeTests
 
         Assert.Contains("## Новое письмо через HUB", runtime.InstructionsMarkdown);
         Assert.Contains("hub_office_action_mail_send_draft", runtime.InstructionsMarkdown);
+        Assert.Contains("requires_attachment", runtime.InstructionsMarkdown);
         Assert.DoesNotContain("не вызывай инструмент черновика", runtime.InstructionsMarkdown);
+        Assert.DoesNotContain("offer the message text instead", runtime.InstructionsMarkdown);
     }
 }

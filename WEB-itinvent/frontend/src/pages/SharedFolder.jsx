@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   Alert,
   Box,
@@ -12,6 +12,7 @@ import {
   Typography,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
@@ -20,11 +21,14 @@ import { myFilesAPI } from '../api/myFiles';
 import { formatFileSize } from '../lib/myFilesPreview';
 
 const TEXT = '#0f172a';
-const MUTED = '#64748b';
-const ACCENT = '#0b70d7';
+const MUTED = '#334155';
+const ACCENT = '#075cad';
 const PANEL_BG = '#ffffff';
 const PAGE_TOP = '#f4f7fb';
 const PAGE_BOTTOM = '#e8eef5';
+
+const labelSize = 'max(14px, 0.875rem)';
+const labelSx = { color: MUTED, fontSize: labelSize, fontWeight: 500, lineHeight: 1.5, overflowWrap: 'anywhere' };
 
 const resolveError = (error) => {
   if (Number(error?.response?.status) === 429) {
@@ -49,6 +53,30 @@ const FILES_PAGE_SIZE = 200;
 
 export default function SharedFolder() {
   const { token = '' } = useParams();
+  const navigate = useNavigate();
+  const closeFolder = useCallback(() => {
+    // Desktop opens trusted links in the same WebView, sometimes as a new document.
+    const navigation = window.navigation;
+    const index = navigation?.currentEntry?.index ?? -1;
+    const previous = index > 0 ? navigation.entries()[index - 1]?.url : null;
+    if (previous ? new URL(previous).origin === window.location.origin : window.history.state?.idx > 0) {
+      navigate(-1);
+    } else {
+      navigate('/', { replace: true });
+    }
+  }, [navigate]);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.repeat && !event.isComposing) {
+        event.preventDefault();
+        closeFolder();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeFolder]);
+
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -131,16 +159,22 @@ export default function SharedFolder() {
           gap: 1.5,
           borderBottom: '1px solid',
           borderColor: alpha(TEXT, 0.06),
-          bgcolor: alpha(PANEL_BG, 0.82),
-          backdropFilter: 'blur(10px)',
+          bgcolor: PANEL_BG,
         }}
       >
-        <Typography component="div" sx={{ fontWeight: 800, letterSpacing: '0.08em', fontSize: 13 }}>
+        <Typography component="div" sx={{ fontWeight: 800, letterSpacing: '0.08em', fontSize: 'max(15px, 0.9375rem)', color: TEXT }}>
           HUB-IT
         </Typography>
-        <Typography variant="body2" sx={{ color: MUTED, fontWeight: 500 }}>
-          {payload?.is_selection ? 'Публичная ссылка' : 'Общая папка'}
-        </Typography>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <Typography variant="body2" sx={{ ...labelSx, fontWeight: 600 }}>
+            {payload?.is_selection ? 'Публичная ссылка' : 'Общая папка'}
+          </Typography>
+          <Tooltip title="Закрыть (Esc)">
+            <IconButton aria-label="Закрыть" onClick={closeFolder} sx={{ color: TEXT, width: 44, height: 44, '&:hover': { bgcolor: alpha(TEXT, 0.07) }, '&.Mui-focusVisible': { outline: `2px solid ${ACCENT}` } }}>
+              <CloseRoundedIcon />
+            </IconButton>
+          </Tooltip>
+        </Stack>
       </Box>
 
       <Box sx={{ flex: 1, px: { xs: 2, sm: 3 }, py: { xs: 3, sm: 4 }, maxWidth: 760, width: '100%', mx: 'auto' }}>
@@ -171,12 +205,13 @@ export default function SharedFolder() {
             sx={{
               borderRadius: '20px',
               bgcolor: PANEL_BG,
-              border: `1px solid ${alpha(TEXT, 0.06)}`,
+              color: TEXT,
+              border: `1px solid ${alpha(TEXT, 0.14)}`,
               boxShadow: `0 18px 48px ${alpha(TEXT, 0.1)}`,
               overflow: 'hidden',
             }}
           >
-            <Stack direction="row" spacing={1.5} alignItems="center" sx={{ px: { xs: 2, sm: 3 }, py: 2, borderBottom: `1px solid ${alpha(TEXT, 0.06)}` }}>
+            <Stack direction="row" spacing={1.5} useFlexGap flexWrap="wrap" alignItems="center" sx={{ px: { xs: 2, sm: 3 }, py: 2, borderBottom: `1px solid ${alpha(TEXT, 0.14)}` }}>
               <Box
                 sx={{
                   width: 44,
@@ -184,17 +219,18 @@ export default function SharedFolder() {
                   borderRadius: '12px',
                   display: 'grid',
                   placeItems: 'center',
+                  flexShrink: 0,
                   bgcolor: alpha('#ed6c02', 0.12),
-                  color: '#ed6c02',
+                  color: '#b45309',
                 }}
               >
                 <FolderOutlinedIcon />
               </Box>
-              <Box sx={{ minWidth: 0, flex: 1 }}>
-                <Typography component="h1" sx={{ fontWeight: 800, fontSize: '1.1rem', wordBreak: 'break-word' }}>
+              <Box sx={{ minWidth: 0, flex: '1 1 140px' }}>
+                <Typography component="h1" sx={{ color: TEXT, fontWeight: 750, fontSize: 'max(20px, 1.25rem)', lineHeight: 1.35, overflowWrap: 'anywhere' }}>
                   {payload.folder_name || 'Папка'}
                 </Typography>
-                <Typography variant="body2" sx={{ color: MUTED }}>
+                <Typography variant="body2" sx={labelSx}>
                   {items.length > 0 ? `Файлов: ${items.length}` : 'Нет доступных файлов'}
                 </Typography>
               </Box>
@@ -208,7 +244,16 @@ export default function SharedFolder() {
                     startIcon={<DownloadOutlinedIcon />}
                     onClick={() => void handleDownloadAll()}
                     data-testid="shared-folder-download-all"
-                    sx={{ textTransform: 'none', fontWeight: 700, flexShrink: 0 }}
+                    sx={{
+                      textTransform: 'none',
+                      fontWeight: 700,
+                      fontSize: labelSize,
+                      width: { xs: '100%', sm: 'auto' },
+                      minHeight: { xs: 44, sm: 36 },
+                      bgcolor: ACCENT,
+                      color: PANEL_BG,
+                      '&:hover': { bgcolor: '#064989' },
+                    }}
                   >
                     Скачать всё (.zip)
                   </Button>
@@ -242,16 +287,17 @@ export default function SharedFolder() {
                   sx={{
                     px: { xs: 2, sm: 3 },
                     py: 1.25,
-                    borderBottom: `1px solid ${alpha(TEXT, 0.05)}`,
+                    borderBottom: `1px solid ${alpha(TEXT, 0.12)}`,
                   }}
                 >
                   <InsertDriveFileOutlinedIcon sx={{ color: MUTED, fontSize: 20 }} />
                   <Box sx={{ minWidth: 0, flex: 1 }}>
-                    <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word' }}>
+                    <Typography variant="body1" sx={{ color: TEXT, fontWeight: 650, fontSize: 'max(16px, 1rem)', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
                       {file.file_name}
                     </Typography>
-                    <Typography variant="caption" sx={{ color: MUTED }}>
-                      {[file.relative_path, formatFileSize(file.size_bytes)].filter(Boolean).join(' · ')}
+                    <Typography variant="body2" sx={labelSx}>
+                      {file.relative_path ? `${file.relative_path} · ` : null}
+                      <Box component="span" sx={{ whiteSpace: 'nowrap' }}>{formatFileSize(file.size_bytes)}</Box>
                     </Typography>
                   </Box>
                   {file.preview_available ? (
@@ -262,8 +308,9 @@ export default function SharedFolder() {
                         href={myFilesAPI.buildPublicFolderPreviewUrl(token, file.id)}
                         target="_blank"
                         rel="noopener noreferrer"
+                        aria-label="Просмотреть"
                         data-testid={`shared-folder-preview-${file.id}`}
-                        sx={{ color: ACCENT }}
+                        sx={{ color: ACCENT, width: { xs: 44, sm: 36 }, height: { xs: 44, sm: 36 } }}
                       >
                         <VisibilityOutlinedIcon fontSize="small" />
                       </IconButton>
@@ -276,8 +323,9 @@ export default function SharedFolder() {
                       <IconButton
                         size="small"
                         onClick={() => void handleDownload(file)}
+                        aria-label="Скачать"
                         data-testid={`shared-folder-download-${file.id}`}
-                        sx={{ color: ACCENT }}
+                        sx={{ color: ACCENT, width: { xs: 44, sm: 36 }, height: { xs: 44, sm: 36 } }}
                       >
                         <DownloadOutlinedIcon fontSize="small" />
                       </IconButton>
@@ -290,7 +338,7 @@ export default function SharedFolder() {
                   <Button
                     size="small"
                     onClick={() => setVisibleCount((count) => count + FILES_PAGE_SIZE)}
-                    sx={{ textTransform: 'none', fontWeight: 700 }}
+                    sx={{ textTransform: 'none', fontWeight: 700, fontSize: labelSize, color: ACCENT }}
                   >
                     Показать ещё {Math.min(hiddenCount, FILES_PAGE_SIZE)} из {hiddenCount}
                   </Button>

@@ -1,8 +1,10 @@
 /* global TextEncoder, TextDecoder, URL, Buffer, atob, btoa, clearTimeout, setTimeout */
 import {
-  DOCUMENT_HISTORY_LIMIT, documentMailSuggestion, mailSourceRequest, plainComposerInput,
+  DOCUMENT_HISTORY_LIMIT, documentMailSuggestion, mailSourceRequest, plainComposerInput, uploadedComposerInput,
 } from './opencodeMailPrompt';
+import { MAIL_MATCH_PENDING, createMailUploads, matchMailUploadTurn } from './opencodeMailUploads';
 import { createTemplatePrompt } from './opencodeTemplatePrompt';
+import { isLocalHistoryDocument } from '../api/assistantDocumentTransfer';
 
 export { isWebView2OpenCodeHostAvailable } from './assistantAccess';
 
@@ -589,6 +591,26 @@ const encodeUtf8Base64 = (value) => {
 
 const cancelRequestId = (targetRequestId) => `cancel_${targetRequestId}`;
 
+// Shared-runtime upload gate: exact literal chunk shape of the stock GUI's brokered
+// document upload. Detection is case-insensitive so an alternative spelling can never
+// slip past the approval, but only the byte-exact literal is ever forwarded.
+const SHARED_UPLOAD_PATH = '/api/hub-documents/upload';
+const SHARED_UPLOAD_CHUNK_PATTERN = /^\/api\/hub-documents\/upload\?id=([a-f0-9]{32})&ext=([a-z]{1,10})&last=([01])$/;
+const SHARED_UPLOAD_TOTAL_BYTES = 8 * 1024 * 1024;
+const SHARED_UPLOAD_HELD_MS = 45_000;
+const SHARED_UPLOAD_CHAIN_MS = 120_000;
+
+// Shared-runtime host actions are brokered only by this trusted document, never by
+// the frame: any frame-originated spelling of the document/mail host surface is a
+// hard deny with no outbound traffic. The exact-case upload literal is excluded here
+// because the approval gate below owns its spelling validation.
+const isSharedHostActionPath = (path) => {
+  const pathOnly = String(path).split('?')[0];
+  const lowered = pathOnly.toLowerCase();
+  if (lowered.endsWith('/hub-export') || lowered.endsWith('/hub-document')) return true;
+  return lowered.startsWith('/api/hub-documents/') && pathOnly !== SHARED_UPLOAD_PATH;
+};
+
 /**
  * Validates and mediates the exact postMessage contract between the opaque OpenCode iframe,
  * this trusted React document, and the narrow WebView2 host channel. The frame is treated as
@@ -619,6 +641,12 @@ export const createOpencodeFrameBridgeController = ({
   onMailSourceRequest,
   onTemplateRequest,
   onPromptObserved,
+  onUploadTurnViewed,
+  onSharedUploadRequest,
+  getStagedAttachment,
+  onStagedForwarded,
+  shared = false,
+  localHistoryOnly = false,
   now = () => Date.now(),
 }) => {
   if (!isValidOpencodeFrameToken(token)) throw new Error('A valid 128-bit OpenCode frame token is required');
@@ -670,6 +698,18 @@ export const createOpencodeFrameBridgeController = ({
   let requestTimestamps = [];
   let uploadChunkRequestTimestamps = [];
   let totalRequestTimestamps = [];
+  // Shared upload approval: the first chunk of a frame-initiated document upload is
+  // held inside activeRequests without a single byte reaching the host until the
+  // trusted portal decision. The approved chain is then bounded to the same id+ext,
+  // two minutes and 8 MiB in total, and forgotten when its last chunk is forwarded.
+  const uploadGateEnabled = typeof onSharedUploadRequest === 'function';
+  let heldUpload = null;
+  let uploadChain = null;
+  let reportedSession;
+  let uploadRefreshSession = null;
+  // Ephemeral approved-upload memory for the structured mail surface: shared-runtime
+  // controllers only, never the local archive. Bytes are exactly the approved chunks.
+  const mailUploads = shared && !localHistoryOnly ? createMailUploads(now) : null;
 
   const status = (value, detail) => {
     if (typeof onBridgeStatusChange === 'function') onBridgeStatusChange(value, detail);
@@ -712,6 +752,22 @@ export const createOpencodeFrameBridgeController = ({
     clearGrantRefreshTimer();
     const expiresAtMs = Date.parse(assistantGrant.expiresAt);
     const remainingMs = expiresAtMs - now();
+
+    // A bounded read-only archive lookup never rotates the grant: the interaction ends
+    // at the earlier of the grant expiry and a two-minute ceiling, with a revoke. An
+    // already expired grant ends it immediately — a sleeping tab must never keep
+    // displaying archive content past the boundary.
+    if (localHistoryOnly) {
+      const ceiling = Number.isFinite(remainingMs) ? Math.floor(remainingMs) : 0;
+      grantRefreshTimer = setTimeout(() => {
+        grantRefreshTimer = null;
+        if (disposed) return;
+        status('unavailable', 'assistant-grant-expired');
+        disposeController();
+      }, Math.max(1, Math.min(ceiling, 2 * 60 * 1000)));
+      return;
+    }
+
     if (!Number.isFinite(remainingMs) || remainingMs <= 0) return;
 
     grantRefreshTimer = setTimeout(() => {
@@ -920,6 +976,7 @@ export const createOpencodeFrameBridgeController = ({
     const posted = sendHost(hostMessage);
 
     if (!posted) {
+      breakUploadChain(hostMessage.requestId);
       activeRequests.delete(hostMessage.requestId);
       sendSyntheticErrorResponse(
         hostMessage.requestId,
@@ -1012,7 +1069,7 @@ export const createOpencodeFrameBridgeController = ({
   };
 
   const templates = createTemplatePrompt({
-    instanceId, notify: onTemplateRequest, now,
+    instanceId, notify: onTemplateRequest, now, onStagedForwarded,
     ready: () => hostReady && !disposed,
     randomId: generateOpencodeFrameToken,
     accept: (request) => activeRequests.size < maxActiveRequests && acceptRateLimitedRequest(request),
@@ -1023,15 +1080,16 @@ export const createOpencodeFrameBridgeController = ({
     },
   });
 
-  // Only the portal can initiate this bounded local lookup. Do not forward
-  // history to the frame, cache it, or issue another model request.
-  const readDocumentMail = async (receipt) => {
-    if (disposed || !hostReady || receipt?.instanceId !== instanceId || !receipt.receiptId
-      || !/^ses_[A-Za-z0-9]{26}$/.test(receipt.sessionId) || activeRequests.size >= maxActiveRequests) return null;
+  // Only the portal can initiate these bounded local lookups. Do not forward
+  // history to the frame, cache it, or issue another model request. The reader is
+  // strictly GET-only JSON projection: no arbitrary method, path construction is the
+  // caller's bounded template literal over already validated ids, never frame input.
+  const readLocalJson = async (path, project) => {
+    if (disposed || !hostReady || activeRequests.size >= maxActiveRequests) return null;
     const requestId = createLifecycleRequestId('req');
     const request = {
       version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.apiRequest', requestId, instanceId,
-      method: 'GET', path: `/api/session/${receipt.sessionId}/message?limit=${DOCUMENT_HISTORY_LIMIT}&order=desc`,
+      method: 'GET', path,
     };
     if (activeRequests.has(requestId) || !acceptRateLimitedRequest(request)) return null;
     return new Promise((resolve) => {
@@ -1060,9 +1118,9 @@ export const createOpencodeFrameBridgeController = ({
             return;
           }
           if (message.type === 'opencode.responseEnd' && started) {
-            return finish(documentMailSuggestion(JSON.parse(text + decoder.decode()), receipt));
+            return finish(project(JSON.parse(text + decoder.decode())));
           }
-        } catch { /* Optional suggestion: an invalid or incomplete reply leaves the form empty. */ }
+        } catch { /* Optional lookup: an invalid or incomplete reply yields no result. */ }
         finish(null, message.type !== 'opencode.error' && message.type !== 'opencode.responseEnd');
       };
       activeRequests.set(requestId, { hostOnly: true, consumeHistory, cancelHistory: () => finish(null, true) });
@@ -1070,10 +1128,247 @@ export const createOpencodeFrameBridgeController = ({
     });
   };
 
+  // Host-only shared document retrieval: the single server-side verified export path.
+  // The portal supplies exactly the receipt ids and the save verb — never a path or a
+  // filename — and the bytes are assembled strictly in this trusted document. Nothing
+  // of the response is ever forwarded to the frame: the hostOnly flag short-circuits
+  // every frame-directed fan-out before the chunk consumer even runs.
+  const readSharedDocument = (doc, signal) => {
+    if (!shared || localHistoryOnly || disposed || !hostReady || !isLocalHistoryDocument(doc)) {
+      return Promise.resolve(null);
+    }
+    if (signal?.aborted || activeRequests.size >= maxActiveRequests) return Promise.resolve(null);
+    const requestId = createLifecycleRequestId('req');
+    const request = {
+      version: OPENCODE_FRAME_PROTOCOL_VERSION,
+      type: 'opencode.apiRequest',
+      requestId,
+      instanceId,
+      method: 'POST',
+      path: `/api/session/${doc.sessionId}/hub-export`,
+      headers: { 'content-type': 'application/json' },
+      bodyBase64: encodeUtf8Base64(JSON.stringify({
+        messageId: doc.messageId,
+        toolId: doc.toolId,
+        action: 'save',
+      })),
+    };
+    if (activeRequests.has(requestId) || !acceptRateLimitedRequest(request)) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const chunks = [];
+      let bytes = 0;
+      let started = false;
+      let finished = false;
+      const finish = (value, cancel = false) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        signal?.removeEventListener?.('abort', onAbort);
+        activeRequests.delete(requestId);
+        if (cancel) sendHostCancel(requestId);
+        resolve(value);
+      };
+      const onAbort = () => finish(null, true);
+      // The server-side verified export is bounded at 30s; the client deadline leaves
+      // a small margin for the relay, then cancels the orphaned stream.
+      const timer = setTimeout(() => finish(null, true), 35_000);
+      const consumeHistory = (message) => {
+        try {
+          if (message.type === 'opencode.responseStart' && !started) {
+            const headers = message.headers && typeof message.headers === 'object' ? message.headers : {};
+            const contentTypeKey = Object.keys(headers).find((key) => key.toLowerCase() === 'content-type');
+            const contentType = contentTypeKey ? String(headers[contentTypeKey]).toLowerCase().trim() : '';
+            if (message.status === 200 && contentType === 'application/octet-stream') {
+              started = true;
+              return;
+            }
+            finish(null, false);
+            return;
+          }
+          if (message.type === 'opencode.responseData' && started) {
+            const chunk = atob(message.dataBase64);
+            bytes += chunk.length;
+            // The byte count is pinned to the verified receipt exactly: an undersized
+            // transfer fails at end, an oversized one fails immediately.
+            if (bytes > doc.size || bytes > SHARED_UPLOAD_TOTAL_BYTES) return finish(null, true);
+            chunks.push(Uint8Array.from(chunk, (c) => c.charCodeAt(0)));
+            return;
+          }
+          if (message.type === 'opencode.responseEnd' && started && bytes === doc.size) {
+            const assembled = new Uint8Array(bytes);
+            let offset = 0;
+            for (const part of chunks) {
+              assembled.set(part, offset);
+              offset += part.length;
+            }
+            return finish(assembled);
+          }
+        } catch { /* An invalid or incomplete reply yields no document. */ }
+        finish(null, message.type !== 'opencode.error' && message.type !== 'opencode.responseEnd');
+      };
+      activeRequests.set(requestId, { hostOnly: true, consumeHistory, cancelHistory: () => finish(null, true) });
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+      if (!sendHost(request)) finish(null);
+    });
+  };
+
+  const readDocumentMail = async (receipt) => {
+    if (receipt?.instanceId !== instanceId || !receipt.receiptId
+      || !/^ses_[A-Za-z0-9]{26}$/.test(receipt.sessionId)) return null;
+    return readLocalJson(
+      `/api/session/${receipt.sessionId}/message?limit=${DOCUMENT_HISTORY_LIMIT}&order=desc`,
+      (body) => documentMailSuggestion(body, receipt),
+    );
+  };
+
+  const rejectUploadChunk = (requestId, message) => {
+    activeRequests.delete(requestId);
+    if (!disposed) sendSyntheticErrorResponse(requestId, 409, 'hub.bridge.upload-rejected', message);
+  };
+
+  const forgetHeldUpload = () => {
+    if (!heldUpload) return;
+    clearTimeout(heldUpload.timer);
+    activeRequests.delete(heldUpload.hostMessage.requestId);
+    heldUpload = null;
+  };
+
+  // Every teardown path — grant rotation, account loss, transport disconnect, session
+  // switch, dispose — drains the held prompt and the chain authorization without
+  // posting anything. Bytes only ever cross the bridge after the trusted approval.
+  const drainUploadGate = () => {
+    const held = heldUpload;
+    if (held) {
+      clearTimeout(held.timer);
+      heldUpload = null;
+      rejectUploadChunk(held.hostMessage.requestId, 'Передача файла отменена.');
+      try {
+        onSharedUploadRequest?.(null);
+      } catch { /* notification is best-effort */ }
+    }
+    uploadChain = null;
+  };
+
+  const expireHeldUpload = () => {
+    const held = heldUpload;
+    if (!held) return;
+    heldUpload = null;
+    rejectUploadChunk(held.hostMessage.requestId, 'Время подтверждения передачи файла истекло.');
+    try {
+      onSharedUploadRequest?.(null);
+    } catch { /* notification is best-effort */ }
+  };
+
+  // Returns true when the message was consumed by the gate (held, authorized or
+  // rejected); false when it is not an upload attempt and must flow normally.
+  const gateSharedUpload = (hostMessage) => {
+    if (!uploadGateEnabled || hostMessage.method !== 'POST') return false;
+    const pathOnly = hostMessage.path.split('?')[0].toLowerCase();
+    if (!pathOnly.startsWith(SHARED_UPLOAD_PATH)) return false;
+    const match = SHARED_UPLOAD_CHUNK_PATTERN.exec(hostMessage.path);
+    const chunkBytes = hostMessage.bodyBase64 == null ? 0 : base64ByteLength(hostMessage.bodyBase64) ?? 0;
+    if (!match || chunkBytes <= 0) {
+      // A nonliteral or bodyless alternative spelling is never forwarded: the exact
+      // stock chunk shape is the only thing the approval can mean.
+      rejectUploadChunk(hostMessage.requestId, 'Запрос передачи файла отклонён.');
+      return true;
+    }
+    const [, uploadId, extension, last] = match;
+    const current = now();
+    if (uploadChain && uploadChain.id === uploadId && uploadChain.extension === extension) {
+      if (current >= uploadChain.expiresAt || uploadChain.bytes + chunkBytes > SHARED_UPLOAD_TOTAL_BYTES) {
+        uploadChain = null;
+        rejectUploadChunk(hostMessage.requestId, 'Передача файла превысила ограничение и отклонена.');
+        return true;
+      }
+      uploadChain.bytes += chunkBytes;
+      if (last === '1') uploadChain = null;
+      const entry = activeRequests.get(hostMessage.requestId);
+      if (entry) entry.uploadChainId = uploadId;
+      if (entry && isMailSendEnabled?.() === true) {
+        entry.mailChunk = mailUploads?.start({
+          uploadId, extension, last, first: false,
+          bodyBase64: hostMessage.bodyBase64, sessionId: reportedSession,
+        });
+      }
+      return false;
+    }
+    // An approved chain of a different id still in progress rejects the concurrent
+    // file outright; only an expired authorization is revoked so a genuinely new file
+    // may be held for its own approval.
+    if (uploadChain) {
+      if (current < uploadChain.expiresAt) {
+        rejectUploadChunk(hostMessage.requestId, 'Другой файл уже передаётся.');
+        return true;
+      }
+      uploadChain = null;
+    }
+    // A held or approved upload never races a second id: the concurrent one is
+    // rejected instead of overwriting the pending approval.
+    if (heldUpload) {
+      rejectUploadChunk(hostMessage.requestId, 'Другой файл уже ожидает подтверждения передачи.');
+      return true;
+    }
+    const info = Object.freeze({ requestId: hostMessage.requestId, extension });
+    heldUpload = {
+      info, hostMessage, uploadId, extension, last,
+      deadline: now() + SHARED_UPLOAD_HELD_MS,
+      timer: setTimeout(expireHeldUpload, SHARED_UPLOAD_HELD_MS),
+    };
+    try {
+      onSharedUploadRequest(info);
+    } catch { /* a UI failure must not corrupt the relay */ }
+    return true;
+  };
+
+  const decideSharedUpload = (info, approved) => {
+    if (!heldUpload || info !== heldUpload.info) return false;
+    const held = heldUpload;
+    clearTimeout(held.timer);
+    heldUpload = null;
+    if (!approved || disposed || !hostReady || now() >= held.deadline) {
+      rejectUploadChunk(held.hostMessage.requestId, 'Передача файла отменена.');
+      return true;
+    }
+    const chunkBytes = base64ByteLength(held.hostMessage.bodyBase64) ?? 0;
+    if (held.last !== '1') {
+      uploadChain = {
+        id: held.uploadId,
+        extension: held.extension,
+        bytes: chunkBytes,
+        expiresAt: now() + SHARED_UPLOAD_CHAIN_MS,
+      };
+    }
+    const entry = activeRequests.get(held.hostMessage.requestId);
+    if (entry) entry.uploadChainId = held.uploadId;
+    // Only now — after the trusted approval, inside the exact forward of the held chunk —
+    // may the approved bytes enter the ephemeral mail-upload memory of this controller.
+    if (entry && isMailSendEnabled?.() === true) {
+      entry.mailChunk = mailUploads?.start({
+        uploadId: held.uploadId, extension: held.extension, last: held.last, first: true,
+        bodyBase64: held.hostMessage.bodyBase64, sessionId: reportedSession,
+      });
+    }
+    forwardRequest(held.hostMessage);
+    return true;
+  };
+
+  // A cancelled or failed chunk of an approved stream revokes the whole chain
+  // authorization: the approval covered one contiguous transfer, never a retried
+  // leftover with missing bytes.
+  const breakUploadChain = (requestId) => {
+    const entry = activeRequests.get(requestId);
+    if (entry?.uploadChainId && uploadChain?.id === entry.uploadChainId) uploadChain = null;
+    if (entry?.mailChunk) mailUploads?.cancel(entry.mailChunk);
+  };
+
   const resetHeldPrompts = () => {
     for (const request of activeRequests.values()) request.cancelHistory?.();
     templates.cancel();
+    drainUploadGate();
     if (mailSourceSession) notifyMailSource(null);
+    mailUploads?.reset();
+    uploadRefreshSession = null;
   };
 
   const handleFrameRequest = (message) => {
@@ -1142,6 +1437,41 @@ export const createOpencodeFrameBridgeController = ({
     if (Object.keys(message.headers).length > 0) hostMessage.headers = { ...message.headers };
     if (message.bodyBase64 !== null) hostMessage.bodyBase64 = message.bodyBase64;
 
+    // Frame-originated host actions have no legitimate shared spelling at all: the
+    // retrieval/export surface is host-only, so this never reaches the wire.
+    if (shared && isSharedHostActionPath(hostMessage.path)) {
+      activeRequests.delete(hostMessage.requestId);
+      if (!disposed) {
+        sendSyntheticErrorResponse(
+          hostMessage.requestId,
+          403,
+          'hub.bridge.host-action-denied',
+          'This action is not available in the shared OpenCode dialog.',
+        );
+      }
+      return;
+    }
+
+    // Without the consent surface there is no legitimate shared upload at all: fail
+    // closed with a synthetic 403 rather than forwarding bytes nobody approved.
+    if (shared && !uploadGateEnabled && hostMessage.method === 'POST'
+        && hostMessage.path.split('?')[0].toLowerCase().startsWith(SHARED_UPLOAD_PATH)) {
+      activeRequests.delete(hostMessage.requestId);
+      if (!disposed) {
+        sendSyntheticErrorResponse(
+          hostMessage.requestId,
+          403,
+          'hub.bridge.upload-unavailable',
+          'File transfer is not available in this dialog.',
+        );
+      }
+      return;
+    }
+
+    // The shared upload gate runs before every trusted-host consumer: frame bytes of
+    // an unapproved document upload never leave the browser, not even as a template.
+    if (gateSharedUpload(hostMessage)) return;
+
     // A direct interrupt for the same session clears the held submission synchronously:
     // the SSE terminal event may be delayed or absent while the user's escape is final.
     if (message.method === 'POST') {
@@ -1152,13 +1482,38 @@ export const createOpencodeFrameBridgeController = ({
 
     const mailEnabled = canOfferSource && isMailDraftEnabled?.() === true;
     const composer = (onTemplateRequest || mailEnabled || onPromptObserved) ? plainComposerInput(message) : null;
-    if (templates.offer(composer, hostMessage)) {
+    // The staged local-history archive is read for every prompt submission, plain or
+    // not: only the plain composer template flow can carry it, anything else must be
+    // rejected instead of silently going out fileless.
+    let staged = null;
+    if (message.method === 'POST' && /\/prompt(?:\?|$)/.test(message.path)
+        && typeof getStagedAttachment === 'function') {
+      try { staged = getStagedAttachment() ?? null; } catch { staged = null; }
+    }
+    if (templates.offer(composer, hostMessage, composer && staged ? staged : null)) {
       if (mailSourceSession) notifyMailSource(null);
+      return;
+    }
+    // A staged file must never silently turn into a fileless prompt: when the template
+    // flow cannot carry it the submission is rejected and the staging stays put.
+    if (staged) {
+      activeRequests.delete(hostMessage.requestId);
+      if (!disposed) {
+        sendSyntheticErrorResponse(
+          hostMessage.requestId,
+          409,
+          'hub.bridge.staged-unsupported',
+          'Файл не может быть передан с этим сообщением. Отправьте новое сообщение.',
+        );
+      }
       return;
     }
     const source = mailEnabled && mailSourceRequest(composer);
     if (message.method === 'POST' && /\/prompt(?:\?|$)/.test(message.path)) {
-      if (typeof onPromptObserved === 'function') {
+      // Prompt observations are structured-send review data: native frames always
+      // produce them; on the shared runtime they exist only while the mail draft
+      // capability they annotate is actually live for this employee.
+      if ((!shared || mailEnabled) && typeof onPromptObserved === 'function') {
         try {
           // Structured-send review data: the strict composer shape means only genuine
           // human turns (never automation, queue or file-carrying submissions) become
@@ -1183,16 +1538,61 @@ export const createOpencodeFrameBridgeController = ({
         return;
       }
     }
-    forwardRequest(hostMessage);
+    // The document-carrying stock submission is observed only here, in the final
+    // forward path, only when the relay actually accepted it: binding never decides
+    // anything about the relay, and the observation feeds the exact same structured
+    // review memory as a plain prompt.
+    const upload = shared && mailEnabled ? uploadedComposerInput(message) : null;
+    const posted = forwardRequest(hostMessage);
+    // The GUI marks an idle turn viewed even when the portal chat socket missed
+    // the card event. Only invalidate: the portal still reloads and proves the card.
+    if (posted && uploadRefreshSession && message.method === 'POST'
+      && message.path === `/api/session/${uploadRefreshSession}/view`
+      && sessionStillLive(uploadRefreshSession)) {
+      const sessionId = uploadRefreshSession;
+      uploadRefreshSession = null;
+      onUploadTurnViewed?.(sessionId);
+    }
+    // An unscoped upload belongs only to the first session it is submitted into:
+    // once the frame reports a session, a prompt of any other never binds bytes.
+    if (posted && upload && (reportedSession == null || reportedSession === upload.sessionId)) {
+      try {
+        let boundAny = false;
+        for (const item of upload.attachments) {
+          if (mailUploads?.bind({
+            path: item.path,
+            name: item.name,
+            mime: item.mime,
+            sessionId: upload.sessionId,
+            inputId: upload.inputId,
+            text: upload.text,
+          })) boundAny = true;
+        }
+        if (boundAny) uploadRefreshSession = upload.sessionId;
+        // Exactly one observation per accepted submission, carrying only the display
+        // text the employee actually saw — never the serialized attachment lines.
+        if (boundAny && upload.text.trim() && typeof onPromptObserved === 'function') {
+          onPromptObserved({ sessionId: upload.sessionId, inputId: upload.inputId, text: upload.text });
+        }
+      } catch { /* binding is best-effort */ }
+    }
   };
 
   const handleFrameAbort = (message) => {
+    if (heldUpload?.hostMessage.requestId === message.requestId) {
+      forgetHeldUpload();
+      try {
+        onSharedUploadRequest?.(null);
+      } catch { /* notification is best-effort */ }
+      return;
+    }
     if (templates.owns(message.requestId)) {
       templates.cancel();
       return;
     }
     const active = activeRequests.get(message.requestId);
     if (active?.hostOnly) return;
+    breakUploadChain(message.requestId);
     if (!activeRequests.delete(message.requestId)) return;
     sendHostCancel(message.requestId);
   };
@@ -1201,9 +1601,11 @@ export const createOpencodeFrameBridgeController = ({
     const active = activeRequests.get(message.requestId);
     if (!active || active.phase !== 'requested') return;
 
+    if (typeof message.status === 'number' && message.status >= 400) breakUploadChain(message.requestId);
     active.phase = 'started';
     active.responseBytes = 0;
     active.eventStream = String(message.headers['content-type'] || '').toLowerCase().includes('text/event-stream');
+    if (active.mailChunk) active.mailChunk.status = message.status;
     if (active.hostOnly) return;
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
@@ -1244,6 +1646,11 @@ export const createOpencodeFrameBridgeController = ({
     }
 
     active.responseBytes = responseBytes;
+    if (active.mailChunk) {
+      try {
+        active.mailChunk.response = (active.mailChunk.response + atob(message.dataBase64)).slice(0, 512);
+      } catch { /* a mangled chunk never completes a candidate */ }
+    }
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
       type: 'opencode.responseData',
@@ -1255,6 +1662,7 @@ export const createOpencodeFrameBridgeController = ({
 
   const handleResponseEnd = (message) => {
     const active = activeRequests.get(message.requestId);
+    if (active?.mailChunk) mailUploads?.finish(active.mailChunk);
     if (!activeRequests.delete(message.requestId) || active.hostOnly) return;
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
@@ -1324,7 +1732,7 @@ export const createOpencodeFrameBridgeController = ({
       };
       status('ready');
       sendFrame(latchedHandshakeFrameState);
-      armFrameHelloWatchdog();
+      if (!localHistoryOnly) armFrameHelloWatchdog();
       return;
     }
 
@@ -1333,6 +1741,7 @@ export const createOpencodeFrameBridgeController = ({
 
   const handleHostError = (message) => {
     const active = activeRequests.get(message.requestId);
+    breakUploadChain(message.requestId);
     if (!activeRequests.delete(message.requestId) || active.hostOnly) return;
 
     sendFrame({
@@ -1347,9 +1756,69 @@ export const createOpencodeFrameBridgeController = ({
     });
   };
 
+  const disposeController = () => {
+    if (disposed) return;
+    disposed = true;
+    stopOcr(null);
+    mailUploads?.clear();
+    resetHeldPrompts();
+    clearHandshakeTimer();
+    clearGrantRefreshTimer();
+    clearFrameHelloTimer();
+    activeRequests.clear();
+
+    sendRevoke();
+  };
+
+
+  const CLAIM_RETRY_DELAYS = [0, 350, 900, 1800, 3000, 3500];
+
+  const sleep = (ms, signal) => new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+
+  // A claim scan lives only while the host, the session and the mail-send permission do.
+  const sessionStillLive = (sessionId) => !disposed && hostReady
+    && (reportedSession === undefined || reportedSession === sessionId)
+    && isMailSendEnabled?.() === true;
+
+  const validActionId = (id) => typeof id === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id);
+
+  /**
+   * Bounded best-effort exact-turn scan on behalf of one waiting card. Retries exist
+   * only for the materialization race while the turn may still be running; a
+   * conclusive scan ends immediately instead of polling. One successful claim marks
+   * the upload claimed — the same document can never ride two actions.
+   */
+  const claimMailUpload = async (sessionId, actionId, signal) => {
+    if (!shared || localHistoryOnly || disposed || !hostReady || !mailUploads) return null;
+    if (typeof sessionId !== 'string' || !/^ses_[A-Za-z0-9]{26}$/.test(sessionId)) return null;
+    if (!validActionId(actionId) || signal?.aborted) return null;
+    if (!sessionStillLive(sessionId)) return null;
+    const candidates = () => mailUploads.candidates(sessionId).filter((bound) => !bound.claimed);
+    if (!candidates().length) return null;
+    for (const delay of CLAIM_RETRY_DELAYS) {
+      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      if (delay) await sleep(delay, signal);
+      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      const data = await readLocalJson(`/api/session/${sessionId}/message?limit=${DOCUMENT_HISTORY_LIMIT}&order=desc`, (body) => body.data);
+      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      if (!Array.isArray(data)) return null;
+      const result = matchMailUploadTurn(data, actionId, candidates());
+      if (result === MAIL_MATCH_PENDING) continue;
+      if (!result) return null;
+      if (!mailUploads.claimOnce(result, actionId)) return null;
+      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      return result.file;
+    }
+    return null;
+  };
+
   return {
     handleFrameMessage(event) {
-      if (disposed || !event) return;
+      if (disposed || !event || localHistoryOnly) return;
       const frameWindow = getFrameWindow();
       if (!frameWindow || event.source !== frameWindow) return;
 
@@ -1357,6 +1826,14 @@ export const createOpencodeFrameBridgeController = ({
       if (!message) return;
 
       if (message.type === 'opencode.activeSession') {
+        if (reportedSession !== message.sessionId) {
+          const previousSession = reportedSession;
+          reportedSession = message.sessionId;
+          drainUploadGate();
+          // Unbound approved bytes belong to the tab they were uploaded in; the initial
+          // null-to-session assignment is not a switch and must not clear them.
+          if (previousSession != null) { mailUploads?.reset(); uploadRefreshSession = null; }
+        }
         onActiveSession?.(message.sessionId);
         return;
       }
@@ -1439,6 +1916,15 @@ export const createOpencodeFrameBridgeController = ({
       handleResponseEnd(message);
     },
 
+    disconnect(reason) {
+      // Terminal transport loss (shared relay socket closed, evicted, or refused): the
+      // latched unavailable state reaches even a late-booting frame, every active request
+      // is dropped with the controller and the lifecycle revoke is the only thing still sent.
+      if (disposed) return;
+      emitTerminalUnavailable(reason);
+      disposeController();
+    },
+
     start() {
       // Eager open: the grant fetch and native bind do not depend on anything the frame
       // produces, so waiting for the frame hello only serializes multi-second iframe boot
@@ -1447,18 +1933,7 @@ export const createOpencodeFrameBridgeController = ({
       startHandshake();
     },
 
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      stopOcr(null);
-      resetHeldPrompts();
-      clearHandshakeTimer();
-      clearGrantRefreshTimer();
-      clearFrameHelloTimer();
-      activeRequests.clear();
-
-      sendRevoke();
-    },
+    dispose: disposeController,
 
     // The draft typed into the host startup surface, handed to the stock composer once it is painted.
     sendStartupHandoff({ handoffId, text, focus }) {
@@ -1477,7 +1952,32 @@ export const createOpencodeFrameBridgeController = ({
     installOcr,
     cancelOcr: () => stopOcr(null, true),
     readDocumentMail,
+    // Archive-only readers: present solely on a bounded read-only controller, never
+    // on the frame-serving one. Both are exact template GETs over validated ids.
+    listLocalHistory: () => (localHistoryOnly
+      ? readLocalJson('/api/session?limit=32&order=desc&parentID=null', (body) => body.data)
+      : null),
+    readLocalHistory: (id) => (localHistoryOnly && typeof id === 'string' && /^ses_[A-Za-z0-9]{26}$/.test(id)
+      ? readLocalJson(`/api/session/${id}/message?limit=32&order=desc`, (body) => body.data)
+      : null),
+    // Shared-only host-mediated readers: present but inert (null) on any non-shared
+    // controller, so a local desktop frame surface can never reach the export path.
+    listSharedDocuments: (id) => (shared && !localHistoryOnly && typeof id === 'string'
+      && /^ses_[A-Za-z0-9]{26}$/.test(id)
+      ? readLocalJson(`/api/session/${id}/message?limit=32&order=desc`, (body) => body.data)
+      : null),
+    readSharedDocument: (doc, signal) => readSharedDocument(doc, signal),
+    // Portal-only mail-upload surface: safe session-scoped listing and the exact-turn
+    // auto-attach claim. Never serialized into postMessage — controller object only.
+    listMailUploads: (sessionId) => (shared && !localHistoryOnly && mailUploads
+      && typeof sessionId === 'string' && sessionStillLive(sessionId)
+      ? mailUploads.list(sessionId)
+      : []),
+    claimMailUpload: (sessionId, actionId, signal) => claimMailUpload(sessionId, actionId, signal),
+    claimSelectedMailUpload: (sessionId, actionId, row) => (mailUploads && validActionId(actionId) && sessionStillLive(sessionId)
+      ? mailUploads.claimSelected(sessionId, actionId, row) : null),
     decideTemplate: templates.decide,
+    decideSharedUpload,
     activeRequestCount: () => activeRequests.size,
     isHostReady: () => !disposed && hostReady,
   };

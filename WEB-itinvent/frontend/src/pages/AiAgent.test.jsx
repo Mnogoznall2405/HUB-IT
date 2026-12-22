@@ -40,7 +40,51 @@ const assistantGrant = Object.freeze({
 
 const bindingState = vi.hoisted(() => ({
   sessionGeneration: 4,
+  sharedOpenCode: false,
 }));
+
+const socketState = vi.hoisted(() => ({ instances: [] }));
+
+class FakeWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+
+  constructor(url) {
+    this.url = String(url);
+    this.readyState = FakeWebSocket.CONNECTING;
+    this.bufferedAmount = 0;
+    this.sent = [];
+    this.closeCalls = 0;
+    socketState.instances.push(this);
+  }
+
+  send(data) {
+    this.sent.push(String(data));
+  }
+
+  close() {
+    this.closeCalls += 1;
+    if (this.readyState === FakeWebSocket.CLOSED) return;
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code: 1000, reason: '' });
+  }
+
+  open() {
+    this.readyState = FakeWebSocket.OPEN;
+    this.onopen?.();
+  }
+
+  receive(payload) {
+    this.onmessage?.({ data: JSON.stringify(payload) });
+  }
+
+  fail(code, reason = '') {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code, reason });
+  }
+}
 
 const assistantApi = vi.hoisted(() => ({
   get: vi.fn(),
@@ -52,10 +96,13 @@ const assistantApi = vi.hoisted(() => ({
 
 vi.mock('../api/chatDirectory', () => ({ chatDirectoryAPI: assistantApi }));
 vi.mock('../lib/chatFeature', () => ({ CHAT_FEATURE_ENABLED: true }));
+const chatPageContentProps = vi.hoisted(() => ({ last: null }));
+
 vi.mock('./chat/ChatPageContent', () => ({
-  ChatPageContent: ({ embeddedAssistant, embeddedConversationId }) => (
-    embeddedAssistant ? <div role="log">{embeddedConversationId}</div> : null
-  ),
+  ChatPageContent: (props) => {
+    chatPageContentProps.last = props;
+    return props.embeddedAssistant ? <div role="log">{props.embeddedConversationId}</div> : null;
+  },
 }));
 vi.mock('../api/http', () => ({
   default: assistantApi,
@@ -135,24 +182,32 @@ async function revealStockGui(frame, token, { text = '' } = {}) {
   }
 }
 
+// The desktop bridge is a module-level singleton that subscribes exactly once to the
+// first transport it finds. Replacing the webview object per test would strand that
+// subscription on a dead object and silently void every later hostReady/capabilities
+// emit, so all tests share one transport object and only the postMessage spy is fresh.
+const webviewHost = (() => {
+  const listeners = new Set();
+  const webview = {
+    postMessage: vi.fn(),
+    addEventListener: vi.fn((type, listener) => {
+      if (type === 'message') listeners.add(listener);
+    }),
+    removeEventListener: vi.fn((type, listener) => {
+      listeners.delete(listener);
+    }),
+  };
+  return { listeners, webview };
+})();
+
 function installWebViewHost() {
   const postMessage = vi.fn();
-  const listeners = new Set();
+  webviewHost.webview.postMessage = postMessage;
   Object.defineProperty(window, 'chrome', {
     configurable: true,
-    value: {
-      webview: {
-        postMessage,
-        addEventListener: vi.fn((type, listener) => {
-          if (type === 'message') listeners.add(listener);
-        }),
-        removeEventListener: vi.fn((type, listener) => {
-          listeners.delete(listener);
-        }),
-      },
-    },
+    value: { webview: webviewHost.webview },
   });
-  return { postMessage, listeners };
+  return { postMessage, listeners: webviewHost.listeners };
 }
 
 describe('HUB Assistant host', () => {
@@ -160,6 +215,9 @@ describe('HUB Assistant host', () => {
     authState.user = { id: 7, username: 'admin' };
     authState.loading = false;
     bindingState.sessionGeneration = 4;
+    bindingState.sharedOpenCode = false;
+    socketState.instances.length = 0;
+    vi.stubGlobal('WebSocket', FakeWebSocket);
     assistantApi.get.mockReset();
     assistantApi.get.mockImplementation(() => Promise.resolve({
       data: {
@@ -167,6 +225,7 @@ describe('HUB Assistant host', () => {
         hubUsername: authState.user?.username,
         sessionGeneration: bindingState.sessionGeneration,
         bindingId: `u${Number(authState.user?.id)}:g${bindingState.sessionGeneration}`,
+        ...(bindingState.sharedOpenCode ? { sharedOpenCode: true } : {}),
       },
     }));
     assistantApi.post.mockReset();
@@ -406,7 +465,10 @@ describe('HUB Assistant host', () => {
     assistantApi.get.mockImplementation((url, options) => {
       if (url === '/chat/ai/actions/desktop') {
         expect(options.params.binding_id).toBe('u7:g4');
-        return { data: { items: pending ? [link] : [] } };
+        // A session-scoped request is answered with the backend scope attestation header,
+        // exactly as production does; the API layer refuses unscoped replies otherwise.
+        const headers = options.params.opencode_session_id !== undefined ? { 'x-hub-action-scope': 'opencode' } : {};
+        return { data: { items: pending ? [link] : [] }, headers };
       }
       if (url === '/chat/conversations/corp/messages/hydrate') {
         return { data: { items: [{ message_id: 'm', action_card: card }] } };
@@ -417,6 +479,9 @@ describe('HUB Assistant host', () => {
       version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null,
     } })));
     await revealStockGui(frame, token);
+    // Inline actions are scoped to a validated active session only: the frame must
+    // report one before any draft surface can render (spec'd unscoped-fallback ban).
+    fromFrame(activeSession(token, `ses_${'a'.repeat(26)}`));
     pending = true;
     window.dispatchEvent(new CustomEvent('chat-ws-snapshot'));
     window.dispatchEvent(new CustomEvent('chat-ws-message-created', { detail: { payload: { action_card: { id: 'fake' } } } }));
@@ -1361,15 +1426,20 @@ describe('HUB Assistant host', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Открыть общий чат' }));
       expect(await screen.findByRole('log')).toHaveTextContent('same-thread');
       expect(screen.queryByRole('button', { name: 'Локальные инструменты' })).toBeNull();
-      expect(assistantApi.get).not.toHaveBeenCalled();
+      // The way back is the default route: one binding probe decides the corporate
+      // fallback for the pre-sharing secondary, and no grant is ever requested for it.
+      expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything());
       expect(assistantApi.post).not.toHaveBeenCalled();
       view.unmount();
 
-      assistantApi.hasPermission.mockImplementation((id) => id === 'chat.ai.sandbox');
+      // The default route is never the warning: the pre-sharing secondary falls back to
+      // the corporate thread after one binding probe, and never requests a grant for it.
+      assistantApi.hasPermission.mockImplementation((id) => ['chat.ai.sandbox', 'chat.ai.use', 'chat.read'].includes(id));
       const restricted = await renderSettledPage('/ai-agent');
-      expect(screen.getByRole('heading', { name: /доступны в главном окне/ })).toBeVisible();
-      expect(screen.queryByRole('button', { name: 'Открыть общий чат' })).toBeNull();
+      expect(await screen.findByRole('log')).toHaveTextContent('same-thread');
+      expect(screen.queryByRole('heading', { name: /доступны в главном окне/ })).toBeNull();
       expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+      expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything());
       expect(assistantApi.post).not.toHaveBeenCalled();
       restricted.unmount();
     } finally {
@@ -1379,6 +1449,332 @@ describe('HUB Assistant host', () => {
       localStorage.removeItem('user');
     }
   });
+
+  it('modern shared-capability secondary: one server thread by default, explicit local deep link with a way back', async () => {
+    const host = installWebViewHost();
+    const emit = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
+    try {
+      const init = initializeDesktopBridge();
+      emit({ type: 'desktop.hostReady', version: 1, capabilities: { notifications: false } });
+      await init;
+      emit({
+        type: 'desktop.capabilities',
+        version: 1,
+        capabilities: ['workspace-window', 'workspace-chrome', 'workspace-chrome-status', 'shared-local-assistant'],
+      });
+      localStorage.setItem('user', JSON.stringify(authState.user));
+      assistantApi.listAiBots.mockResolvedValue({ items: [{ id: 'one', slug: 'corp-assistant' }] });
+      assistantApi.openAiBotConversation.mockResolvedValue({ kind: 'ai', id: 'same-thread' });
+
+      // Default navigation without a shared-runtime hint: the capable secondary window
+      // opens native OpenCode itself — one binding probe, then the grant for the frame.
+      const modern = await renderSettledPage('/ai-agent');
+      expect(await screen.findByTitle('HUB Assistant')).toBeTruthy();
+      expect(screen.queryByRole('log')).toBeNull();
+      expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything());
+      expect(assistantApi.post).toHaveBeenCalledWith('/assistant/grant', expect.anything(), expect.anything());
+      modern.unmount();
+
+      // The corporate thread with its archive opener is the explicit ?mode=shared surface:
+      // no binding probe and no grant ever reach it.
+      assistantApi.get.mockClear();
+      assistantApi.post.mockClear();
+      chatPageContentProps.last = null;
+      const corporate = await renderSettledPage('/ai-agent?mode=shared');
+      expect(await screen.findByRole('log')).toHaveTextContent('same-thread');
+      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+      expect(assistantApi.get).not.toHaveBeenCalled();
+      expect(assistantApi.post).not.toHaveBeenCalled();
+      expect(typeof chatPageContentProps.last?.onOpenDesktopHistory).toBe('function');
+      corporate.unmount();
+      chatPageContentProps.last = null;
+
+      // The explicit compatibility deep link still starts local tooling in the modern
+      // secondary window, with a single back button to the same server thread.
+      assistantApi.get.mockClear();
+      assistantApi.post.mockClear();
+      chatPageContentProps.last = null;
+      await renderSettledPage('/ai-agent?mode=local');
+      expect(await screen.findByTitle('HUB Assistant')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Вернуться к переписке' }));
+      // Back is the default route, never a chooser: without a shared-runtime hint the
+      // capable secondary's default IS native OpenCode, so the frame returns.
+      expect(await screen.findByTitle('HUB Assistant')).toBeTruthy();
+      expect(screen.queryByRole('log')).toBeNull();
+    } finally {
+      act(() => host.listeners.forEach((handler) => handler({
+        data: { type: 'desktop.capabilities', version: 1, capabilities: [] },
+      })));
+      localStorage.removeItem('user');
+    }
+  });
+
+  it('passes no archive opener to the thread without chat.write even in the shared-capability window', async () => {
+    const host = installWebViewHost();
+    const emit = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
+    try {
+      const init = initializeDesktopBridge();
+      emit({ type: 'desktop.hostReady', version: 1, capabilities: { notifications: false } });
+      await init;
+      emit({
+        type: 'desktop.capabilities',
+        version: 1,
+        capabilities: ['workspace-window', 'workspace-chrome', 'workspace-chrome-status', 'shared-local-assistant'],
+      });
+      localStorage.setItem('user', JSON.stringify(authState.user));
+      assistantApi.hasPermission.mockImplementation((permission) => permission !== 'chat.write');
+      assistantApi.listAiBots.mockResolvedValue({ items: [{ id: 'one', slug: 'corp-assistant' }] });
+      assistantApi.openAiBotConversation.mockResolvedValue({ kind: 'ai', id: 'same-thread' });
+      chatPageContentProps.last = null;
+
+      await renderSettledPage('/ai-agent?mode=shared');
+      expect(await screen.findByRole('log')).toHaveTextContent('same-thread');
+      expect(chatPageContentProps.last?.onOpenDesktopHistory).toBeUndefined();
+      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+    } finally {
+      act(() => host.listeners.forEach((handler) => handler({
+        data: { type: 'desktop.capabilities', version: 1, capabilities: [] },
+      })));
+      localStorage.removeItem('user');
+    }
+  });
+describe('HUB Assistant shared runtime transport', () => {
+  // The exact envelope the server relay forwards: five fields, no instanceId —
+  // correlation is by request id alone, exactly like the real helper does it.
+  const openResultFor = (openLine) => {
+    const open = JSON.parse(openLine);
+    return {
+      version: 1,
+      type: 'opencode.openResult',
+      requestId: open.requestId,
+      status: 'bound',
+      workingDirectory: null,
+    };
+  };
+
+  it('web sandbox user defaults to the same-origin opaque shared frame, never the bot thread', async () => {
+    // Plain browser: no WebView2 host at all. The shared runtime hint must still win.
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    assistantApi.listAiBots.mockResolvedValue({ items: [{ id: 'one', slug: 'corp-assistant' }] });
+    await renderSettledPage('/ai-agent');
+
+    const frame = await screen.findByTitle('HUB Assistant');
+    const url = new URL(frame.getAttribute('src'), window.location.origin);
+    expect(url.origin).toBe(window.location.origin);
+    expect(url.pathname).toBe('/opencode-gui/');
+    expect(url.searchParams.get('hubShared')).toBe('1');
+    expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
+    expect(url.searchParams.get('hubUserKey')).toBe('u7');
+    // Opaque exactly like the canonical desktop frame: scripts only, never same-origin.
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+    // No grant, credential or binding secret rides in the frame URL.
+    expect(frame.getAttribute('src')).not.toContain('hubag1');
+    expect(frame.getAttribute('src')).not.toContain('grant');
+    // The corporate thread is never opened and no native post happens on the shared surface.
+    expect(assistantApi.listAiBots).not.toHaveBeenCalled();
+    expect(screen.queryByRole('log')).toBeNull();
+    // The binding probe ran exactly for the shared decision, and the grant issued normally.
+    expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything());
+    expect(assistantApi.post).toHaveBeenCalledWith('/assistant/grant', expect.anything(), expect.anything());
+    localStorage.removeItem('user');
+  });
+
+  it('modern desktop default shared posts nothing to the native host', async () => {
+    const host = installWebViewHost();
+    const emit = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
+    try {
+      const init = initializeDesktopBridge();
+      emit({ type: 'desktop.hostReady', version: 1, capabilities: { notifications: false } });
+      await init;
+      emit({
+        type: 'desktop.capabilities',
+        version: 1,
+        capabilities: ['workspace-window', 'workspace-chrome', 'workspace-chrome-status', 'shared-local-assistant'],
+      });
+      bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+      await renderSettledPage('/ai-agent');
+
+      const frame = await screen.findByTitle('HUB Assistant');
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+      const url = new URL(frame.getAttribute('src'), window.location.origin);
+      expect(url.origin).toBe(window.location.origin);
+      expect(url.searchParams.get('hubShared')).toBe('1');
+      // Even inside WebView2 the shared frame is server-transport only: the native
+      // bridge never carries an open, never a permission probe, nothing at all.
+      const nativeOpens = host.postMessage.mock.calls.filter(([message]) => message?.type?.startsWith('opencode.'));
+      expect(nativeOpens).toEqual([]);
+    } finally {
+      act(() => host.listeners.forEach((handler) => handler({
+        data: { type: 'desktop.capabilities', version: 1, capabilities: [] },
+      })));
+      localStorage.removeItem('user');
+    }
+  });
+
+  it('shared capacity close is terminal with fixed copy and retry rebinds with a fresh token', async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    const view = await renderSettledPage('/ai-agent');
+    await screen.findByTitle('HUB Assistant');
+
+    // The lazy socket exists only after the grant resolved and the open was posted.
+    await act(async () => {
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+    expect(socketState.instances.length).toBe(1);
+    const socket = socketState.instances[0];
+    expect(socket.url).toBe(`${(window.location.protocol === 'https:' ? 'wss' : 'ws')}://${window.location.host}/api/v1/assistant/shared/ws`);
+    socket.open();
+    expect(socket.sent.length).toBe(1);
+    const open = JSON.parse(socket.sent[0]);
+    expect(open.type).toBe('opencode.open');
+    expect(open.assistantGrant.grant).toBe(assistantGrant.grant);
+    act(() => socket.receive(openResultFor(socket.sent[0])));
+    await flushAssistantGrant();
+
+    const firstToken = open.instanceId;
+    act(() => socket.fail(1013, 'capacity'));
+    await flushAssistantGrant();
+    expect(await screen.findByText('Сервер ассистента перегружен. Повторите подключение через несколько минут.')).toBeVisible();
+
+    // Explicit retry rebinds through invalidation: fresh binding probe, fresh frame token.
+    assistantApi.get.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить подключение' }));
+    await flushAssistantGrant();
+    expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything());
+    await act(async () => {
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+    expect(socketState.instances.length).toBe(2);
+    const rebinding = socketState.instances[1];
+    rebinding.open();
+    const reopen = JSON.parse(rebinding.sent[0]);
+    expect(reopen.instanceId).not.toBe(firstToken);
+    view.unmount();
+    localStorage.removeItem('user');
+  });
+
+  it('account eviction closes the shared socket and hides the frame surface', async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    const view = await renderSettledPage('/ai-agent');
+    await screen.findByTitle('HUB Assistant');
+    await act(async () => {
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+    expect(socketState.instances.length).toBe(1);
+    const socket = socketState.instances[0];
+    socket.open();
+    expect(socket.sent.length).toBe(1);
+    // Bind with the real exact 5-field envelope before the eviction: the terminal
+    // surface afterwards must be the post-ready one, not a handshake failure.
+    act(() => socket.receive(openResultFor(socket.sent[0])));
+    await flushAssistantGrant();
+    expect(screen.getByTitle('HUB Assistant')).toBeTruthy();
+
+    act(() => {
+      localStorage.removeItem('user');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'user' }));
+    });
+    await flushAssistantGrant();
+    expect(socket.closeCalls).toBeGreaterThan(0);
+    // The channel is dead: nothing further can be posted through it after eviction.
+    expect(socket.sent.filter((line) => JSON.parse(line).type === 'opencode.revoke').length)
+      .toBeLessThanOrEqual(1);
+    // Terminal shared loss removes the opaque document itself, not just an overlay.
+    expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+    view.unmount();
+  });
+
+  it('web consent from the shared socket follows only the active tab and the grant flag', async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    assistantApi.post.mockResolvedValueOnce({ data: { ...assistantGrant, shared_web_permissions: true } });
+    const view = await renderSettledPage('/ai-agent');
+    try {
+      const frame = await screen.findByTitle('HUB Assistant');
+      const token = frameUrl(frame).searchParams.get('hubBridgeToken');
+      const fromFrame = (data) => act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data })));
+      await act(async () => {
+        for (let index = 0; index < 8; index += 1) await Promise.resolve();
+      });
+      const socket = socketState.instances[0];
+      socket.open();
+      act(() => socket.receive(openResultFor(socket.sent[0])));
+      await flushAssistantGrant();
+      fromFrame(activeSession(token, sessionA));
+      await flushAssistantGrant();
+
+      const request = {
+        version: 1, type: 'opencode.webPermission', instanceId: token,
+        sessionId: sessionA, permissionRequestId: 'per_0123456789abcdefghijklmnop',
+        action: 'websearch', target: 'official .NET documentation',
+      };
+      // A request correlated to another tab never surfaces in the active one.
+      act(() => socket.receive({ ...request, sessionId: sessionB }));
+      await flushAssistantGrant();
+      expect(screen.queryByRole('region', { name: 'Подтверждение веб-запроса' })).not.toBeInTheDocument();
+      // The active-tab request arrives strictly through the websocket, never the frame.
+      fromFrame(request);
+      await flushAssistantGrant();
+      expect(screen.queryByRole('region', { name: 'Подтверждение веб-запроса' })).not.toBeInTheDocument();
+      act(() => socket.receive(request));
+      expect(await screen.findByText(request.target)).toBeInTheDocument();
+      // The reply travels the live socket exactly once for a trusted click.
+      trustedClick(screen.getByRole('button', { name: 'Разрешить один раз' }));
+      const replies = socket.sent.filter((line) => JSON.parse(line).type === 'opencode.permissionReply');
+      expect(replies.length).toBe(1);
+      const reply = JSON.parse(replies[0]);
+      expect(reply.sessionId).toBe(sessionA);
+      expect(reply.instanceId).toBe(token);
+      expect(reply.decision).toBe('once');
+      act(() => socket.receive({
+        version: 1, type: 'opencode.responseStart', instanceId: token,
+        requestId: reply.requestId, status: 204,
+      }));
+      await flushAssistantGrant();
+    } finally {
+      view.unmount();
+      localStorage.removeItem('user');
+    }
+  }, 15000);
+
+  it('a grant without shared web permissions never surfaces consent even when events arrive', async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    assistantApi.post.mockResolvedValueOnce({ data: { ...assistantGrant } });
+    const view = await renderSettledPage('/ai-agent');
+    try {
+      const frame = await screen.findByTitle('HUB Assistant');
+      const token = frameUrl(frame).searchParams.get('hubBridgeToken');
+      const fromFrame = (data) => act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data })));
+      await act(async () => {
+        for (let index = 0; index < 8; index += 1) await Promise.resolve();
+      });
+      const socket = socketState.instances[0];
+      socket.open();
+      act(() => socket.receive(openResultFor(socket.sent[0])));
+      await flushAssistantGrant();
+      fromFrame(activeSession(token, sessionA));
+      await flushAssistantGrant();
+      act(() => socket.receive({
+        version: 1, type: 'opencode.webPermission', instanceId: token,
+        sessionId: sessionA, permissionRequestId: 'per_0123456789abcdefghijklmnop',
+        action: 'websearch', target: 'official .NET documentation',
+      }));
+      await flushAssistantGrant();
+      expect(screen.queryByRole('region', { name: 'Подтверждение веб-запроса' })).not.toBeInTheDocument();
+      // No reply may leave through the socket either: nothing was ever pending here.
+      expect(socket.sent.filter((line) => JSON.parse(line).type === 'opencode.permissionReply')).toEqual([]);
+    } finally {
+      view.unmount();
+      localStorage.removeItem('user');
+    }
+  }, 15000);
+});
+
 });
 
 describe('HUB Assistant mail requests', () => {
@@ -1393,6 +1789,9 @@ describe('HUB Assistant mail requests', () => {
     authState.user = { id: 7, username: 'admin' };
     authState.loading = false;
     bindingState.sessionGeneration = 4;
+    bindingState.sharedOpenCode = false;
+    socketState.instances.length = 0;
+    vi.stubGlobal('WebSocket', FakeWebSocket);
     assistantApi.get.mockReset();
     assistantApi.get.mockImplementation(() => Promise.resolve({
       data: {
@@ -1400,6 +1799,7 @@ describe('HUB Assistant mail requests', () => {
         hubUsername: authState.user?.username,
         sessionGeneration: bindingState.sessionGeneration,
         bindingId: `u${Number(authState.user?.id)}:g${bindingState.sessionGeneration}`,
+        ...(bindingState.sharedOpenCode ? { sharedOpenCode: true } : {}),
       },
     }));
     assistantApi.post.mockReset();

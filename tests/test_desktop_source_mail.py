@@ -305,3 +305,19 @@ def test_unavailable_or_mismatched_source_cannot_create_a_card(desktop, case):
     for kind in ("reply", "forward"):
         desktop.mail.get_message.reset_mock()
         _assert_denied(desktop, _draft(kind), 409, source_read=True)
+@pytest.mark.parametrize("kind", ["reply", "forward"])
+def test_shared_source_across_logins(desktop, monkeypatch, kind):
+    monkeypatch.setenv("HUB_SHARED_OPENCODE_ACTIONS", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    tab = "ses_" + "a" * 26
+    data = dict(_draft(kind), shared_opencode=True, opencode_session_id=tab)
+    if kind == "forward":
+        data["include_attachments"] = True
+    card = _create(desktop, data)
+    desktop.session = "second-login"
+    assert [i["id"] for i in _links(desktop, opencode_session_id=tab)] == [card["id"]]
+    assert not _links(desktop, opencode_session_id="ses_" + "b" * 26)
+    endpoint = f"{ACTIONS}/{card['id']}/confirm"
+    for _ in range(2):
+        assert desktop.client.post(endpoint).json()["status"] == "confirmed"
+    desktop.mail.send_message.assert_called_once()

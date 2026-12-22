@@ -32,6 +32,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Hub.Assistant.Server\SharedProjectLocation.cs" Link="SharedProjectLocation.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Hub.AgentIsolation\Hub.AgentIsolation.csproj" />
     <ProjectReference Include="..\Hub.AgentIsolation.TestHost\Hub.AgentIsolation.TestHost.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\Hub.Desktop\Hub.Desktop.csproj" />

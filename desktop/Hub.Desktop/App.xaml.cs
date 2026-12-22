@@ -9,6 +9,7 @@ using Hub.Desktop.Interop;
 using Hub.Desktop.Downloads;
 using Hub.Desktop.Lifecycle;
 using Hub.Desktop.Notifications;
+using Hub.Desktop.OpenCode;
 using Hub.Desktop.Security;
 using Hub.Desktop.Shell;
 using Hub.Desktop.UpdateCore;
@@ -35,6 +36,7 @@ public partial class App : Application
     private DesktopUpdateCoordinator? _updates;
     private DesktopWindowManager? _windowManager;
     private DesktopSystemLifecycleService? _systemLifecycle;
+    private SharedOpenCodeBroker? _assistant;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -204,6 +206,8 @@ public partial class App : Application
                 });
             _systemLifecycle.Coalesced += SystemLifecycle_Coalesced;
             var runtime = CreateRuntimeSnapshot(notificationFallbackEnabled);
+            // One physical OpenCode relay per application; both HUB windows hold disposable leases.
+            _assistant = new SharedOpenCodeBroker(global::Hub.Desktop.MainWindow.CreateOpenCodeBrokerHost());
             var window = new MainWindow(
                 options,
                 notifications,
@@ -214,6 +218,7 @@ public partial class App : Application
                 windowManager,
                 webViewEnvironmentProvider,
                 downloads,
+                _assistant,
                 startInBackground);
             MainWindow = window;
 
@@ -228,7 +233,8 @@ public partial class App : Application
                     policy,
                     webViewEnvironmentProvider,
                     window.CreateSecondaryWindowPlacement(),
-                    route));
+                    route,
+                    _assistant));
             windowManager.ConfigureMailComposeFactory(route =>
                 new MailComposeWindow(
                     options,
@@ -308,6 +314,23 @@ public partial class App : Application
             _systemLifecycle.Coalesced -= SystemLifecycle_Coalesced;
             _systemLifecycle.Dispose();
             _systemLifecycle = null;
+        }
+
+        if (_assistant is not null)
+        {
+            try
+            {
+                var disposal = _assistant.DisposeAsync().AsTask();
+                if (!disposal.Wait(TimeSpan.FromSeconds(2)))
+                {
+                    DesktopLog.Warning("Shared OpenCode broker disposal exceeded the bounded desktop shutdown wait");
+                }
+            }
+            catch (Exception exception)
+            {
+                // Shutdown is best-effort and must never make application exit fail.
+                DesktopLog.Error("Shared OpenCode broker disposal failed during application exit", exception);
+            }
         }
 
         _singleInstance?.Dispose();

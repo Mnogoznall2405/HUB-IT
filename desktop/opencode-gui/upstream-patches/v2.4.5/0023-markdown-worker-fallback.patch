@@ -1,0 +1,48 @@
+--- a/packages/session-ui/src/components/markdown-cache.tsx
++++ b/packages/session-ui/src/components/markdown-cache.tsx
+@@ -1,5 +1,5 @@
+ import { checksum } from "@opencode/util/encode"
+-import { parseSmallMarkdown } from "@opencode/ui/context/marked-base"
++import { createMarkdownBase, parseSmallMarkdown } from "@opencode/ui/context/marked-base"
+ import DOMPurify from "dompurify"
+ import {
+   INITIAL_MARKDOWN_CACHE_STATE,
+@@ -405,6 +405,16 @@
+   }
+ }
+ 
++// A WebView2 worker can fail asynchronously in the sandbox. Keep long, completed
++// replies readable through the same sanitizer, without parsing each live delta.
++const fallbackParser = createMarkdownBase()
++
++export function renderCompletedFallback(block: { raw: string; src: string }, error: unknown): MarkdownCacheEntry {
++  if (error === markdownWorkerDisposed || block.src.length > 32_768 || !purifier.isSupported) throw error
++  const html = fallbackParser.parse(block.src, { async: false })
++  return { raw: block.raw, src: block.src, hash: checksum(block.src) ?? "", html: sanitizeMarkdown(html) }
++}
++
+ /** Joins a running parse of the same key and source; a hit costs no new promise beyond `Promise.resolve`. */
+ export function renderCachedMarkdown(
+   block: { raw: string; src: string },
+--- a/packages/session-ui/src/components/markdown.tsx
++++ b/packages/session-ui/src/components/markdown.tsx
+@@ -37,6 +37,7 @@
+   enableMarkdownAppLinks,
+   getReadyMarkdown,
+   renderCachedMarkdown,
++  renderCompletedFallback,
+   touchCachedMarkdown,
+   type MarkdownCacheEntry,
+ } from "./markdown-cache"
+@@ -1088,7 +1089,10 @@
+         }
+ 
+         const ready = block.mode === "full" ? getReadyMarkdown(block, key) : undefined
+-        const entry = ready ?? (await renderCachedMarkdown(block, key, lifetime.signal))
++        const entry = ready ?? (await renderCachedMarkdown(block, key, lifetime.signal).catch((error) => {
++          if (block.mode !== "full" || lifetime.signal.aborted || error instanceof MarkdownWorkerSupersededError) throw error
++          return renderCompletedFallback(block, error)
++        }))
+ 
+         if (block.mode === "full") {
+           const settled = {

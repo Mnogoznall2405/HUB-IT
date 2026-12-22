@@ -3022,9 +3022,20 @@ def test_structured_send_requires_attachment_lifecycle(mail_intent_runtime, monk
     file_id = _stage_saved_file(runtime.saved.files, "отчёт.docx", content)
     url = f"/api/v1/chat/ai/actions/desktop/{waiting.id}/attach-document"
 
+    # A still-queued upload is the server's explicit processing verdict, distinct
+    # from every generic conflict: only it carries the machine-readable status.
+    queued_id = _stage_saved_file(runtime.saved.files, "pending.txt", content, process=False)
+    queued = portal.post(url, json=_attach_body(queued_id, sha))
+    assert queued.status_code == 409
+    assert queued.json()["status"] == "queued"
+
     # Missing, forged or changed file: conflict, no state change, no send.
-    assert portal.post(url, json=_attach_body("no-such-file", sha)).status_code == 409
-    assert portal.post(url, json=_attach_body(file_id, hashlib.sha256(b"other").hexdigest())).status_code == 409
+    missing = portal.post(url, json=_attach_body("no-such-file", sha))
+    assert missing.status_code == 409
+    assert "status" not in missing.json()
+    forged = portal.post(url, json=_attach_body(file_id, hashlib.sha256(b"other").hexdigest()))
+    assert forged.status_code == 409
+    assert "status" not in forged.json()
     # Wrong binding and wrong OpenCode tab are conflicts before any file IO.
     assert portal.post(url, json={**_attach_body(file_id, sha), "binding_id": "wrong"}).status_code == 409
     assert portal.post(url, json=_attach_body(file_id, sha, action_session="ses_" + "b2" * 13)).status_code == 409
