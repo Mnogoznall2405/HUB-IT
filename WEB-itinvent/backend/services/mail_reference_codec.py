@@ -6,6 +6,7 @@ Exchange objects. Keep compatibility for old v1 message ids and att1 tokens.
 """
 from __future__ import annotations
 
+from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import quote
 import base64
@@ -314,20 +315,64 @@ def normalize_attachment_content_id(value: Any) -> str:
     return normalized.lower()
 
 
-_CID_REFERENCE_RE = re.compile(r"cid:\s*<?([^\"'\s>)]+)", re.IGNORECASE)
+_CID_REFERENCE_RE = re.compile(r"""cid:\s*<?([^"'\s>)]+)""", re.IGNORECASE)
+_CSS_CID_RE = re.compile(r"""url\(\s*["']?\s*cid:\s*<?([^"'\s>)]+)""", re.IGNORECASE)
+
+
+class _InlineReferences(HTMLParser):
+    """Quoted text may mention cid: without referencing a file."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ids: set[str] = set()
+        self.in_style = False
+
+    def _add(self, value: str) -> None:
+        normalized = normalize_attachment_content_id(value)
+        if normalized:
+            self.ids.add(normalized)
+
+    def _css(self, value: str) -> None:
+        for match in _CSS_CID_RE.finditer(value):
+            self._add(match.group(1))
+
+    def handle_starttag(self, tag, attrs):
+        self.in_style = tag == "style"
+        for key, value in attrs:
+            if not value:
+                continue
+            if key == "style":
+                self._css(value)
+            elif key in {"src", "href", "background", "poster", "xlink:href", "data", "srcset"}:
+                for url in value.split(",") if key == "srcset" else (value,):
+                    match = _CID_REFERENCE_RE.match(url.lstrip())
+                    if match:
+                        self._add(match.group(1))
+
+    def handle_endtag(self, tag):
+        if tag == "style":
+            self.in_style = False
+
+    def handle_data(self, data):
+        if self.in_style:
+            self._css(data)
 
 
 def referenced_inline_content_ids(value: Any) -> set[str]:
-    """Return normalized Content-IDs referenced by cid: links in an HTML body."""
-    source = str(value or "")
-    if not source:
+    """Return Content-IDs from HTML references, never literal email text."""
+    if getattr(value, "body_type", None) == "Text":
         return set()
-    result: set[str] = set()
-    for match in _CID_REFERENCE_RE.finditer(source):
-        normalized = normalize_attachment_content_id(match.group(1))
-        if normalized:
-            result.add(normalized)
-    return result
+    source = str(value or "")
+    if not _CID_REFERENCE_RE.search(source):
+        return set()
+    parser = _InlineReferences()
+    try:
+        parser.feed(source)
+        parser.close()
+    except AssertionError:
+        # HTMLParser rejects malformed marked sections in some Outlook messages.
+        pass
+    return parser.ids
 
 
 def build_inline_attachment_src(*, message_id: str, attachment_ref: str) -> str | None:

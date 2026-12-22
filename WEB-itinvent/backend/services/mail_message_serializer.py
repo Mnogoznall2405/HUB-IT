@@ -31,6 +31,13 @@ def _normalize_text(value: Any, default: str = "") -> str:
     return text or default
 
 
+def _message_body_html(body: Any) -> str:
+    # EWS Body and HTMLBody both inherit str. Read the type before converting
+    # to str so literal tags and newlines stay intact in the reader and quotes.
+    value = _normalize_text(body)
+    return plain_text_to_html(value) if getattr(body, "body_type", None) == "Text" else value
+
+
 def _resolve_person_avatar_url(email: Any) -> str | None:
     try:
         from backend.services.employee_photo_service import employee_photo_resolver
@@ -241,7 +248,7 @@ class MailMessageSerializer:
         subject = _normalize_text(getattr(item, "subject", "")) or "(без темы)"
         received = getattr(item, "datetime_received", None) or getattr(item, "datetime_created", None)
         received_label = received.strftime("%d.%m.%Y %H:%M") if received else "-"
-        body_html = _normalize_text(getattr(item, "body", None))
+        body_html = _message_body_html(getattr(item, "body", None))
         if not body_html:
             body_html = plain_text_to_html(_normalize_text(getattr(item, "text_body", None)))
         header = (
@@ -387,15 +394,20 @@ class MailMessageSerializer:
     ) -> dict[str, Any]:
         received = getattr(item, "datetime_received", None) or getattr(item, "datetime_created", None)
         received_iso = received.isoformat() if received else None
-        body_html = _normalize_text(getattr(item, "body", None))
+        body = getattr(item, "body", None)
+        is_text = getattr(body, "body_type", None) == "Text"
+        body_html = _message_body_html(body)
         body_text = _normalize_text(getattr(item, "text_body", None))
+        if is_text and not body_text:
+            body_text = _normalize_text(body)
         body_text_from_html = bool(not body_text and body_html)
         if not body_text and body_html:
             body_text = _normalize_text(re.sub(r"<[^>]+>", " ", body_html))
 
         resolved_mailbox_id = _normalize_text(mailbox_id)
         encoded_message_id = encode_message_id(folder_key, _normalize_text(getattr(item, "id", "")), resolved_mailbox_id)
-        referenced_content_ids = referenced_inline_content_ids(body_html)
+        # Use the original EWS type, just as forward_attachments does on re-read.
+        referenced_content_ids = referenced_inline_content_ids(body)
 
         attachments = []
         remaining_inline_budget = inline_embed_budget

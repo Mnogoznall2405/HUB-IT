@@ -6,6 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from exchangelib import Body, HTMLBody
+
 from backend.services.mail_service import MailPayloadTooLargeError, MailServiceError, mail_service
 
 
@@ -45,6 +47,21 @@ def source(monkeypatch):
         return mail_service.forward_attachments(**request, message=detail)
 
     return SimpleNamespace(item=item, profile=profile, read=read, snapshot=snapshot, fetch=fetch, request=request)
+
+
+def test_literal_cid_in_text_keeps_regular_forwarded_file_but_not_explicit_inline(source):
+    source.item.body = Body("Example:\n<img src=\"cid:report\">")
+    source.item.attachments = [file("report", content_id="<report>"), file("inline", is_inline=True)]
+    detail = source.read()
+    pins, pairs = source.snapshot(detail)
+    assert pairs == [("report.pdf", b"abc")]
+    assert [pin["attachment_id"] for pin in pins] == ["report"]
+
+    # A real HTML reference now changes the classification; a stale pin must fail.
+    source.item.body = HTMLBody(str(source.item.body))
+    with pytest.raises(MailServiceError, match="metadata changed"):
+        source.snapshot(detail)
+    assert source.snapshot(source.read()) == ([], [])
 
 
 def test_fresh_bytes_bound_by_id_not_name_or_position(source):

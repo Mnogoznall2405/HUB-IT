@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import re
 from typing import Any, Callable
 
 from backend.services.mail_compose_orchestration import build_reply_forward_reference_headers
+from backend.services.mail_reference_codec import referenced_inline_content_ids
 from backend.services.mail_outgoing_html import extract_reply_new_body_html
 from backend.services.mail_outgoing_attachment import exchange_attachment_kwargs
 
@@ -67,13 +67,6 @@ REPLY_SOURCE_FIELDS = ("message_id", "references")
 REPLY_INLINE_SOURCE_FIELDS = (*REPLY_SOURCE_FIELDS, "attachments")
 FORWARD_SOURCE_FIELDS = ("message_id", "attachments")
 DRAFT_SOURCE_FIELDS = ("attachments",)
-
-_CID_REFERENCE_RE = re.compile(r"cid:\s*<?([^\"'\s>)]+)", re.IGNORECASE)
-
-
-def body_references_inline_content(value: Any) -> bool:
-    return bool(_CID_REFERENCE_RE.search(str(value or "")))
-
 
 def _attachment_content_ids(attachments: list[Any] | None) -> set[str]:
     return {
@@ -201,7 +194,7 @@ class MailSendPipeline:
 
         if send_plan.reply_to_message_id:
             reply_folder_key, reply_exchange_id = decode_message_id(send_plan.reply_to_message_id)[:2]
-            reply_has_inline_references = body_references_inline_content(send_plan.body)
+            reply_has_inline_references = send_plan.is_html and bool(referenced_inline_content_ids(send_plan.body))
             reply_source_fields = REPLY_INLINE_SOURCE_FIELDS if reply_has_inline_references else REPLY_SOURCE_FIELDS
             try:
                 _reply_folder, _reply_key, reply_item = locate_message_item(
