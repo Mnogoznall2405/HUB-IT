@@ -1156,7 +1156,11 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any, *, shared_actions: bool = Fals
             "Draft a reply in the original thread. HUB supplies subject and Reply-To."
             if tool_id == MAIL_REPLY_DRAFT else
             "Forward one original message to one verified address. HUB supplies quote and files; body is only a new comment."
-        ) + " Use the exact mailbox_id, message_id and source_ref from office.mail.get_message in this conversation. If ambiguous ask which message first."
+        ) + (
+            " Use the exact mailbox_id, message_id and source_ref from office.mail.get_message in this conversation. "
+            "If the last summary covered multiple messages and the user did not select one, call question ONLY and wait. "
+            "Never draft for every message by default."
+        )
     if shared_actions and tool_id == "office.mail.get_message":
         description += " For replies and forwards reuse the returned id as message_id, mailbox_id and source_ref if present."
     if act_draft:

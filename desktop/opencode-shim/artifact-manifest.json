@@ -105,6 +105,12 @@
       "appliesTo": "packages/core/src/hub/input-correlation.ts;packages/core/src/session/inbox.ts;packages/core/src/session/runner/llm.ts;packages/core/src/tool/mcp.ts;packages/core/src/mcp/index.ts;packages/core/src/mcp/client.ts;packages/core/test/session-runner.test.ts;packages/core/test/mcp/tool.test.ts;packages/core/test/mcp/fixture/server.ts",
       "sha256": "3C75CF4038183733333FA44E9ED08E932616615D61E642AD97D43520BC2100FD",
       "sizeBytes": 37844
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0014-await-managed-mcp-startup.patch",
+      "appliesTo": "packages/core/src/mcp/index.ts;packages/core/test/mcp/config.test.ts",
+      "sha256": "92D4AC4790E3519B68BD097E3FDC94FB0DF00C93EE4C7815B4C0CF6AF760F835",
+      "sizeBytes": 3527
     }
   ],
   "pty": {
@@ -143,8 +149,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "029ABE1A70A27559AEC486D5991D75A9C7E1BBA5C8CD4A93EC4C1569F511F56D",
-      "sizeBytes": 7190435
+      "sha256": "D3F3CBF520F330888573E174CB8762778ECF3C03B4B5AA8B73B9D36F502F57EB",
+      "sizeBytes": 7190519
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",

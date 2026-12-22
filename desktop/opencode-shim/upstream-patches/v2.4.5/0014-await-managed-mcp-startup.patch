@@ -1,0 +1,68 @@
+diff --git a/packages/core/src/mcp/index.ts b/packages/core/src/mcp/index.ts
+index 470a025ff..956c3d768 100644
+--- a/packages/core/src/mcp/index.ts
++++ b/packages/core/src/mcp/index.ts
+@@ -1349,7 +1349,12 @@ export const layer = (options?: Options) =>
+           yield* Effect.all(
+-            Array.from(entries.values()).flatMap((entry) => {
++            Array.from(entries).flatMap(([name, entry]) => {
+               const attempt = McpLifecycle.starting(entry.phase)
+               // Background retries never hold a step; only a first start or a manual reconnect does.
+-              if (!attempt || attempt.retained || attempt.retry) return []
+-              const remaining = attempt.started + STARTUP_GRACE_MS - now
++              if (!attempt || attempt.retry) return []
++              // HUB's two broker-configured catalogs must finish discovery before the first tool snapshot.
++              // Even a retained list can predate a grant change. Share one deadline from connection start.
++              const managed = name === "hub" || name === "docs"
++              if (attempt.retained && !managed) return []
++              const grace = managed ? (entry.config.timeout?.startup ?? STARTUP_GRACE_MS) : STARTUP_GRACE_MS
++              const remaining = attempt.started + grace - now
+               return remaining > 0 ? [attempt.settled.await.pipe(Effect.raceFirst(Effect.sleep(remaining)))] : []
+diff --git a/packages/core/test/mcp/config.test.ts b/packages/core/test/mcp/config.test.ts
+index c85d5d90c..bbcf1b717 100644
+--- a/packages/core/test/mcp/config.test.ts
++++ b/packages/core/test/mcp/config.test.ts
+@@ -289,2 +289,43 @@ describe("MCP lifecycle races", () => {
+ describe("MCP startup", () => {
++  for (const name of ["hub", "docs"]) {
++    it.effect(`includes ${name} tools when the first catalog takes longer than the stock grace`, () =>
++      Effect.gen(function* () {
++        const server = yield* serve({ era: "modern" })
++        const gate = yield* hold(server, handshake)
++        const place = yield* (yield* world).open({
++          timeout: { startup: 20_000, catalog: 10_000 },
++          servers: { [name]: remote(server.url, { codemode: false }) },
++        })
++        yield* gate.started
++        const flush = yield* place.mcpTool.flush.pipe(Effect.forkChild({ startImmediately: true }))
++        yield* TestClock.adjust("4 seconds")
++        const pending = flush.pollUnsafe() === undefined
++        yield* gate.release
++        yield* Fiber.join(flush)
++        expect(pending).toBe(true)
++        expect((yield* place.tools.list()).map((tool) => tool.id)).toContain(`${name}_echo`)
++      }),
++    )
++  }
++
++  it.effect("does not restart the HUB wait budget on another step", () =>
++    Effect.gen(function* () {
++      const server = yield* serve({ era: "modern" })
++      const gate = yield* hold(server, handshake)
++      const place = yield* (yield* world).open({
++        timeout: { startup: 20_000 },
++        servers: { hub: remote(server.url) },
++      })
++      yield* gate.started
++      const flush = yield* place.mcpTool.flush.pipe(Effect.forkChild({ startImmediately: true }))
++      yield* TestClock.adjust("19999 millis")
++      const pending = flush.pollUnsafe() === undefined
++      yield* TestClock.adjust("1 millis")
++      yield* Fiber.join(flush)
++      yield* place.mcpTool.flush
++      yield* gate.release
++      expect(pending).toBe(true)
++    }),
++  )
++
+   it.effect("lets a model call wait for a server still connecting, within its startup window", () =>
