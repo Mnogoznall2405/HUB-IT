@@ -14,6 +14,7 @@ import {
   HUBIT_CHAT_REPLY_ACTION,
   HUBIT_CHAT_RETRY_REPLY_ACTION,
   HUBIT_MAIL_MARK_READ_ACTION,
+  HUBIT_MAIL_REPLY_ACTION,
   syncNativePushToken,
 } from '../notifications/nativePush';
 import { clearNativeBadge, reconcileNativeBadge } from '../notifications/notificationBadge';
@@ -107,6 +108,7 @@ function notificationActionRunsWithoutNavigation(
     HUBIT_CHAT_MARK_READ_ACTION,
     HUBIT_CHAT_RETRY_REPLY_ACTION,
     HUBIT_MAIL_MARK_READ_ACTION,
+    HUBIT_MAIL_REPLY_ACTION,
   ].includes(action);
 }
 
@@ -198,7 +200,7 @@ export function AppLifecycle() {
 
   useEffect(() => {
     if (Platform.OS === 'web') return undefined;
-    void ensureAndroidNotificationChannels();
+    void ensureAndroidNotificationChannels().catch(() => undefined);
 
     const deliverResponse = (response: Notifications.NotificationResponse) => {
       if (!userRef.current) {

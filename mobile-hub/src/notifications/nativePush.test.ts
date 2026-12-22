@@ -9,6 +9,7 @@ import {
   handlePushTokenRotation,
   HUBIT_NOTIFICATION_CHANNEL_GROUP,
   HUBIT_MAIL_MARK_READ_ACTION,
+  HUBIT_MAIL_REPLY_ACTION,
   HUBIT_MAIL_MESSAGE_CATEGORY,
   openAndroidNotificationChannelSettings,
   revokeNativePushToken,
@@ -80,7 +81,14 @@ describe('native push lifecycle', () => {
     }
     expect(Notifications.setNotificationCategoryAsync).toHaveBeenCalledWith(
       HUBIT_MAIL_MESSAGE_CATEGORY,
-      [expect.objectContaining({ identifier: HUBIT_MAIL_MARK_READ_ACTION })],
+      [
+        expect.objectContaining({
+          identifier: HUBIT_MAIL_REPLY_ACTION,
+          textInput: expect.objectContaining({ submitButtonTitle: 'Отправить' }),
+          options: expect.objectContaining({ opensAppToForeground: false }),
+        }),
+        expect.objectContaining({ identifier: HUBIT_MAIL_MARK_READ_ACTION }),
+      ],
     );
   });
 

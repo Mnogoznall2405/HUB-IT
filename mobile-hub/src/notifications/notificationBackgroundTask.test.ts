@@ -5,7 +5,8 @@ import * as mailApi from '../api/mailApi';
 import * as tokenStore from '../auth/tokenStore';
 import { reconcileNativeBadge } from './notificationBadge';
 import { clearPendingChatReplies, getPendingChatReplyCount, queuePendingChatReply } from './pendingNotificationReplies';
-import { HUBIT_CHAT_REPLY_ACTION, HUBIT_MAIL_MARK_READ_ACTION } from './nativePush';
+import { HUBIT_CHAT_REPLY_ACTION, HUBIT_MAIL_MARK_READ_ACTION, HUBIT_MAIL_REPLY_ACTION } from './nativePush';
+import { clearMailQuickReplyDrafts, createMailQuickReplyDraftSession } from '../mail/mailQuickReplyDrafts';
 import { clearOfflineCommandQueue, getOfflineCommandCount } from '../offline/offlineCommandQueue';
 import { clearAllNativeChatDrafts, getNativeChatDraft, setNativeChatDraft } from '../chat/chatDrafts';
 import { handleNotificationBackgroundTask } from './notificationBackgroundTask';
@@ -14,7 +15,11 @@ jest.mock('../api/chatApi', () => ({
   sendTextMessage: jest.fn(),
   markConversationRead: jest.fn(async () => undefined),
 }));
-jest.mock('../api/mailApi', () => ({ markMailMessageRead: jest.fn(async () => undefined) }));
+jest.mock('../api/mailApi', () => ({
+  markMailMessageRead: jest.fn(async () => undefined),
+  getMailMessage: jest.fn(),
+  sendMailMessage: jest.fn(),
+}));
 jest.mock('expo-crypto', () => ({
   CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
   digestStringAsync: jest.fn(async () => 'a'.repeat(64)),
@@ -53,6 +58,95 @@ describe('notification background action task', () => {
     jest.mocked(Notifications.scheduleNotificationAsync).mockReset().mockResolvedValue('feedback');
     jest.mocked(Notifications.clearLastNotificationResponseAsync).mockReset().mockResolvedValue(undefined);
     (mailApi.markMailMessageRead as jest.Mock).mockReset().mockResolvedValue(undefined);
+  });
+
+  describe('mail inline reply', () => {
+    const draft = () => createMailQuickReplyDraftSession({
+      userId: 7, mailboxId: 'box', entityId: 'm', kind: 'message',
+    });
+    function mailReply() {
+      const action = response();
+      action.actionIdentifier = HUBIT_MAIL_REPLY_ACTION;
+      action.notification.request.identifier = 'mail:m';
+      action.notification.request.content.data = {
+        channel: 'mail', recipient_user_id: '7', mailbox_id: 'box', message_id: 'm',
+        sender: 'wrong@example.org', route: '/mail?message=m&mailbox_id=box',
+      };
+      return action;
+    }
+    beforeEach(async () => {
+      await clearMailQuickReplyDrafts();
+      jest.mocked(mailApi.getMailMessage).mockResolvedValue({
+        id: 'm', mailbox_id: 'box',
+        compose_context: { reply: { to: ['reply@example.org'], subject: 'Re: Вопрос' } },
+      });
+      jest.mocked(mailApi.sendMailMessage).mockResolvedValue({});
+    });
+
+    it('coalesces concurrent callbacks and uses the server reply target and original mailbox', async () => {
+      await Promise.all([handleNotificationBackgroundTask(mailReply()), handleNotificationBackgroundTask(mailReply())]);
+      expect(mailApi.sendMailMessage).toHaveBeenCalledTimes(1);
+      expect(mailApi.sendMailMessage).toHaveBeenCalledWith(expect.objectContaining({
+        fromMailboxId: 'box', replyToMessageId: 'm', to: ['reply@example.org'],
+        body: expect.stringContaining('Ответ из уведомления'),
+      }), expect.objectContaining({ idempotencyKey: expect.any(String) }));
+      expect(await draft().read()).toBe('');
+      expect(await draft().readPendingKey()).toBe('');
+      expect(chatApi.sendTextMessage).not.toHaveBeenCalled();
+    });
+
+    it('keeps an uncertain send in the source message and never sends it automatically again', async () => {
+      jest.mocked(mailApi.sendMailMessage).mockRejectedValueOnce(new Error('timeout'));
+      await handleNotificationBackgroundTask(mailReply());
+      await handleNotificationBackgroundTask(mailReply());
+      expect(await draft().read()).toBe('Ответ из уведомления');
+      expect(await draft().readPendingKey()).toBeTruthy();
+      expect(mailApi.sendMailMessage).toHaveBeenCalledTimes(1);
+      expect(await getPendingChatReplyCount(7)).toBe(0);
+    });
+
+    it('preserves another draft and rejects mismatched accounts and mailboxes', async () => {
+      const wrong = mailReply();
+      wrong.notification.request.content.data = { ...wrong.notification.request.content.data, recipient_user_id: '8' };
+      await handleNotificationBackgroundTask(wrong);
+      expect(mailApi.getMailMessage).not.toHaveBeenCalled();
+      jest.mocked(mailApi.getMailMessage).mockResolvedValueOnce({ id: 'm', mailbox_id: 'other' });
+      await handleNotificationBackgroundTask(mailReply());
+      await draft().write('Другой черновик');
+      await handleNotificationBackgroundTask(mailReply());
+      expect(mailApi.sendMailMessage).not.toHaveBeenCalled();
+      expect(await draft().read()).toBe('Другой черновик');
+    });
+
+    it('does not send to the display sender when the server reply address is blank', async () => {
+      jest.mocked(mailApi.getMailMessage).mockResolvedValueOnce({
+        id: 'm', mailbox_id: 'box', sender_email: 'other@example.org', compose_context: { reply: { to: [''] } },
+      });
+      await handleNotificationBackgroundTask(mailReply());
+      expect(mailApi.sendMailMessage).not.toHaveBeenCalled();
+      expect(await draft().read()).toBe('Ответ из уведомления');
+    });
+
+    it('leaves an editable reply when offline before loading the sender', async () => {
+      jest.mocked(mailApi.getMailMessage).mockRejectedValueOnce(new Error('offline'));
+      await handleNotificationBackgroundTask(mailReply());
+      expect(await draft().read()).toBe('Ответ из уведомления');
+      expect(await draft().readPendingKey()).toBe('');
+      expect(mailApi.sendMailMessage).not.toHaveBeenCalled();
+    });
+
+    it('stops a reply if the user changes while the source is loading', async () => {
+      jest.mocked(tokenStore.getSessionUserId).mockResolvedValueOnce(7).mockResolvedValueOnce(8);
+      await handleNotificationBackgroundTask(mailReply());
+      expect(mailApi.sendMailMessage).not.toHaveBeenCalled();
+      expect(await draft().readPendingKey()).toBe('');
+    });
+  });
+
+  it('sends one chat reply when the foreground listener and background task overlap', async () => {
+    await Promise.all([handleNotificationBackgroundTask(response()), handleNotificationBackgroundTask(response())]);
+    expect(chatApi.sendTextMessage).toHaveBeenCalledTimes(1);
+    expect(chatApi.markConversationRead).toHaveBeenCalledTimes(1);
   });
 
   it('sends a quick reply without opening the app and shows delivery state', async () => {

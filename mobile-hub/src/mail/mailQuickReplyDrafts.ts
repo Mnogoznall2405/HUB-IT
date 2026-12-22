@@ -65,6 +65,18 @@ export function createMailQuickReplyDraftSession(scope: MailQuickReplyScope) {
     if (lease !== generation) throw new Error('Сессия черновика завершена.');
   };
   return {
+    // Serialize the notification with editor writes. An existing editor draft or
+    // uncertain attempt must never be replaced by text from the system drawer.
+    reserveNotificationReply: (text: string, attemptKey: string) => enqueue(async () => {
+      assertCurrent();
+      const drafts = await readAll();
+      assertCurrent();
+      const previous = drafts.find((entry) => entry.key === key);
+      if (previous?.attempt?.key === attemptKey) return previous.attempt.status;
+      if (previous?.attempt?.status === 'pending' || previous?.text) return 'occupied';
+      await save([...drafts.filter((entry) => entry.key !== key), { key, text }]);
+      return 'reserved';
+    }),
     readPendingKey: () => enqueue(async () => {
       assertCurrent();
       const drafts = await readAll();
@@ -72,11 +84,14 @@ export function createMailQuickReplyDraftSession(scope: MailQuickReplyScope) {
       const attempt = drafts.find((entry) => entry.key === key)?.attempt;
       return attempt?.status === 'pending' ? attempt.key : '';
     }),
-    prepareSend: (text: string, payload: unknown, makeKey: () => string, expectedKey?: string) => enqueue(async () => {
+    prepareSend: (text: string, payload: unknown, makeKey: () => string, expectedKey?: string, fromNotification = false) => enqueue(async () => {
       assertCurrent();
       const drafts = await readAll();
       assertCurrent();
       const previous = drafts.find((entry) => entry.key === key);
+      if (fromNotification && (previous?.text !== text || previous.attempt)) {
+        throw new Error('Черновик изменился во время отправки.');
+      }
       const hash = fingerprint(JSON.stringify(payload));
       const pending = previous?.attempt?.status === 'pending' ? previous.attempt : undefined;
       if (expectedKey && pending?.key !== expectedKey) throw new Error('Эта попытка отправки уже завершена.');

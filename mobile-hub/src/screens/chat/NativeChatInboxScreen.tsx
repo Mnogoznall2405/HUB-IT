@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -170,6 +170,12 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     searchNewChatUsers,
   } = actions;
 
+  const [searchOpen, setSearchOpen] = useState(false);
+  const closeSearch = useCallback(() => {
+    setSearch('');
+    setSearchOpen(false);
+  }, [setSearch]);
+
   useEffect(() => {
     if (!canCreateChat && newChatOpen) setNewChatOpen(false);
   }, [canCreateChat, newChatOpen, setNewChatOpen]);
@@ -187,10 +193,14 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
       setNewChatOpen(false);
       return true;
     }
+    if (searchOpen) {
+      closeSearch();
+      return true;
+    }
     router.replace('/(shell)/dashboard');
     return true;
   }, [assignConversation, folderManagerOpen, newChatOpen, setAssignConversation,
-    setFolderManagerOpen, setNewChatOpen]);
+    setFolderManagerOpen, setNewChatOpen, searchOpen, closeSearch]);
 
   useAndroidBackHandler(leaveInbox);
 
@@ -245,7 +255,10 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     return rows;
   }, [filtered, items, search, searchItems, searchMessages]);
 
-  const listContentStyle = useMemo(() => ({ paddingBottom: bottomInset }), [bottomInset]);
+  const showCompose = !searchOpen;
+  const listContentStyle = useMemo(() => ({
+    paddingBottom: bottomInset + (showCompose ? 80 : 0),
+  }), [bottomInset, showCompose]);
 
   // Folder pager: which folders lie beside the active one, and what they look like
   // while a swipe is in progress (only the first screenful, drawn on demand).
@@ -331,31 +344,11 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <ChatKeyboardAvoiding style={styles.keyboard}>
-      <View style={styles.header}>
-        <IconButton
-          icon="arrow-left"
-          onPress={() => router.replace('/(shell)/dashboard')}
-          accessibilityLabel="Вернуться в HUB-IT"
-        />
-        <Pressable style={styles.headerTitleBlock} accessibilityRole="button" accessibilityLabel="Управление папками" onPress={() => setFolderManagerOpen(true)}>
-          <Text style={styles.headerTitle} accessibilityRole="header">Чат ▾</Text>
-          <HubConnectionInline showHub />
-        </Pressable>
-
-        <IconButton icon="tray-arrow-up" accessibilityLabel="Очередь отправки" onPress={() => router.push('/(shell)/chat/outbox')} />
-        <IconButton
-          icon="message-plus-outline"
-          disabled={!canCreateChat}
-          iconColor={chatTokens.composerActionBg}
-          onPress={() => offlineMode ? setNewChatOpen(true) : void openNewChat()}
-          accessibilityLabel={offlineMode ? 'Черновик группы' : 'Создать диалог'}
-        />
-      </View>
-
-      <View style={styles.searchWrap}>
-        <View style={styles.searchField}>
-          <MaterialCommunityIcons name="magnify" size={21} color={chatTokens.textSecondary} />
+      {searchOpen ? (
+        <View style={styles.header}>
+          <IconButton icon="arrow-left" accessibilityLabel="Закрыть поиск чатов" onPress={closeSearch} />
           <TextInput
+            autoFocus
             value={search}
             onChangeText={setSearch}
             placeholder="Поиск диалогов и сообщений"
@@ -367,17 +360,25 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
             returnKeyType="search"
           />
           {search ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Очистить поиск"
-              onPress={() => setSearch('')}
-              style={styles.clearSearch}
-            >
-              <MaterialCommunityIcons name="close-circle" size={20} color={chatTokens.textSecondary} />
-            </Pressable>
+            <IconButton icon="close" accessibilityLabel="Очистить поиск" onPress={() => setSearch('')} />
           ) : null}
         </View>
-      </View>
+      ) : (
+        <View style={styles.header}>
+          <IconButton
+            icon="arrow-left"
+            onPress={() => router.replace('/(shell)/dashboard')}
+            accessibilityLabel="Вернуться в HUB-IT"
+          />
+          <Pressable style={styles.headerTitleBlock} accessibilityRole="button" accessibilityLabel="Управление папками" onPress={() => setFolderManagerOpen(true)}>
+            <Text style={styles.headerTitle} accessibilityRole="header">Чат ▾</Text>
+            <HubConnectionInline showHub />
+          </Pressable>
+
+          <IconButton icon="tray-arrow-up" accessibilityLabel="Очередь отправки" onPress={() => router.push('/(shell)/chat/outbox')} />
+          <IconButton icon="magnify" accessibilityLabel="Открыть поиск чатов" onPress={() => setSearchOpen(true)} />
+        </View>
+      )}
       <ChatFolderTabs
         activeFolderKey={activeFolderKey}
         customFolders={customFolders}
@@ -458,6 +459,18 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
         </FolderSwipeHost>
       )}
 
+      {showCompose ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={offlineMode ? 'Черновик группы' : 'Создать диалог'}
+          disabled={!canCreateChat}
+          accessibilityState={{ disabled: !canCreateChat }}
+          onPress={() => offlineMode ? setNewChatOpen(true) : void openNewChat()}
+          style={({ pressed }) => [styles.compose, { bottom: bottomInset + 14 }, (pressed || !canCreateChat) && styles.pressed]}
+        >
+          <MaterialCommunityIcons name="pencil" size={24} color="#fff" />
+        </Pressable>
+      ) : null}
       <ChatFolderManagerSheet
         visible={folderManagerOpen}
         folders={customFolders}
@@ -554,15 +567,20 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   },
   headerTitleBlock: { flex: 1, minWidth: 0, justifyContent: 'center' },
   headerTitle: { fontSize: 20, lineHeight: 24, fontWeight: '700', color: chatTokens.textPrimary },
-  searchWrap: { paddingHorizontal: 12, paddingTop: 10, paddingBottom: 2, gap: 8 },
-  searchField: {
-    minHeight: 46,
-    borderRadius: 14,
-    backgroundColor: chatTokens.sidebarSearchBg,
-    paddingLeft: 12,
-    flexDirection: 'row',
+  compose: {
+    position: 'absolute',
+    right: 16,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: chatTokens.composerActionBg,
     alignItems: 'center',
-    gap: 8,
+    justifyContent: 'center',
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.18,
+    shadowRadius: 4,
   },
   search: {
     flex: 1,
@@ -573,7 +591,6 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     fontSize: 16,
     color: chatTokens.textPrimary,
   },
-  clearSearch: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   notice: {
     marginHorizontal: 12,
     marginVertical: 6,

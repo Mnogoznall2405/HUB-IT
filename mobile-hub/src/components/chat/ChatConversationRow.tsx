@@ -37,7 +37,7 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
   const time = formatShortTime(item.last_message_at);
   const kindLabel = shouldShowConversationKindChip(item.kind) ? conversationKindLabel(item.kind) : '';
   const pinned = Boolean(item.is_pinned);
-  const hasMetadata = Boolean(kindLabel || pinned || muted || (stacked && (time || mentions || unread)));
+  const hasMetadata = Boolean(kindLabel || (stacked && (time || mentions || unread || pinned || muted)));
   const activeText = active ? '#fff' : chatTokens.textPrimary;
   const activeSecondary = active ? 'rgba(255,255,255,0.78)' : chatTokens.textSecondary;
   const accent = active ? '#fff' : chatTokens.accentText;
@@ -76,7 +76,7 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
         accessibilityLabel={`${title}${kindLabel ? `. ${kindLabel}` : ''}. ${preview}${unread ? `. Непрочитанных: ${unread}` : ''}${mentions ? `. Упоминаний: ${mentions}` : ''}${pinned ? '. Закреплено' : ''}${muted ? '. Звук отключён' : ''}${time ? `. ${time}` : ''}`}
         accessibilityState={{ selected: Boolean(active) }}
       >
-        <PresenceAvatar label={title} avatarUrl={item.avatar_url} size={44} />
+        <PresenceAvatar label={title} avatarUrl={item.avatar_url} size={stacked ? 44 : 52} />
         <View style={styles.body}>
           <View style={styles.top}>
             <Text
@@ -85,6 +85,7 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
             >
               {title}
             </Text>
+            {!stacked && muted ? <MaterialCommunityIcons name="bell-off-outline" size={15} color={activeSecondary} /> : null}
             {!stacked && time ? (
               <Text style={[styles.time, { color: unread && !muted ? accent : activeSecondary }]}>{time}</Text>
             ) : null}
@@ -97,10 +98,11 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
                 !active && typingText ? { color: chatTokens.accentText } : undefined,
                 !active && !typingText && draftText ? { color: chatTokens.dangerText } : undefined,
               ]}
-              numberOfLines={2}
+              numberOfLines={stacked ? 2 : 1}
             >
               {preview}
             </Text>
+            {!stacked && pinned ? <MaterialCommunityIcons name="pin" size={15} color={activeSecondary} /> : null}
             {!stacked ? badges : null}
           </View>
           {hasMetadata ? (
@@ -110,8 +112,8 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
                   <Text style={[styles.kindText, active && styles.kindTextActive]}>{kindLabel}</Text>
                 </View>
               ) : null}
-              {pinned ? <MaterialCommunityIcons name="pin" size={15} color={activeSecondary} /> : null}
-              {muted ? <MaterialCommunityIcons name="bell-off-outline" size={15} color={activeSecondary} /> : null}
+              {stacked && pinned ? <MaterialCommunityIcons name="pin" size={15} color={activeSecondary} /> : null}
+              {stacked && muted ? <MaterialCommunityIcons name="bell-off-outline" size={15} color={activeSecondary} /> : null}
               {stacked ? <View style={styles.metadataSpace} /> : null}
               {stacked && time ? (
                 <Text style={[styles.time, { color: unread && !muted ? accent : activeSecondary }]}>{time}</Text>
@@ -141,7 +143,7 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   row: {
-    minHeight: 76,
+    minHeight: 70,
     flexDirection: 'row',
     alignItems: 'center',
     paddingRight: 4,
@@ -151,16 +153,16 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   open: {
     flex: 1,
     minWidth: 0,
-    minHeight: 76,
+    minHeight: 70,
     paddingLeft: 12,
-    paddingVertical: 10,
+    paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
   },
   body: { flex: 1, minWidth: 0 },
   actions: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
-  top: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  top: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   title: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 21 },
   kind: {
     paddingHorizontal: 6,
@@ -172,8 +174,8 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   kindText: { color: chatTokens.accentText, fontSize: 11, lineHeight: 15, fontWeight: '700' },
   kindTextActive: { color: '#fff' },
   time: { fontSize: 12, lineHeight: 17, fontVariant: ['tabular-nums'], flexShrink: 0 },
-  bottom: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, marginTop: 2 },
-  preview: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19 },
+  bottom: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 },
+  preview: { flex: 1, minWidth: 0, fontSize: 15, lineHeight: 20 },
   metadata: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 4 },
   metadataSpace: { flex: 1 },
   badge: {

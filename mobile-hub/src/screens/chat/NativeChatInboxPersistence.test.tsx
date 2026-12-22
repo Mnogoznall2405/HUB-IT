@@ -107,6 +107,7 @@ it('still submits a debounced search when a realtime message updates the inbox',
   const view = await render(<NativeChatInboxScreen />);
   await waitFor(() => expect(view.getByText('Chat one')).toBeTruthy());
   api.searchMessagesGlobal.mockResolvedValue([]);
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
   await fireEvent.changeText(view.getByPlaceholderText('Поиск диалогов и сообщений'), 'needle');
   await act(async () => emit('chat.message.created', { payload: { message: {
     id: 'm-search', conversation_id: 'c1', sender_user_id: 2, body_text: 'Update', conversation_seq: 2,
@@ -122,6 +123,7 @@ it('does not show remote search results from the previous account', async () => 
   api.getConversationPage.mockImplementation((options) => options?.query
     ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve(page));
   api.searchMessagesGlobal.mockResolvedValue([]);
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
   await fireEvent.changeText(view.getByPlaceholderText('Поиск диалогов и сообщений'), 'needle');
   await waitFor(() => expect(api.searchMessagesGlobal).toHaveBeenCalled());
   mockAuth.user.id = 2;
@@ -135,6 +137,7 @@ it('keeps a fresh realtime conversation title over the older remote search hit',
   await waitFor(() => expect(view.getByText('Chat one')).toBeTruthy());
   api.getConversationPage.mockResolvedValue({ ...page, items: [{ ...page.items[0], title: 'needle stale' }] });
   api.searchMessagesGlobal.mockResolvedValue([]);
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
   await fireEvent.changeText(view.getByPlaceholderText('Поиск диалогов и сообщений'), 'needle');
   await waitFor(() => expect(view.getByText('needle stale')).toBeTruthy());
   await act(async () => emit('chat.conversation.updated', { payload: { conversation: { ...page.items[0], title: 'needle fresh' } } }));
@@ -175,6 +178,7 @@ it('searches only saved conversations offline and restores them when cleared', a
   const view = await render(<NativeChatInboxScreen />);
   expect(await view.findByText('Chat one')).toBeTruthy();
 
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
   await fireEvent.changeText(view.getByPlaceholderText('Поиск диалогов и сообщений'), 'one');
   expect(view.getByText('Chat one')).toBeTruthy();
   expect(view.queryByText('Chat two')).toBeNull();
@@ -197,6 +201,7 @@ it.each([true, false])('clears a scoped online search error with existing items:
   api.listAllConversations.mockRejectedValue(new Error());
   api.searchMessagesGlobal.mockResolvedValue([]);
 
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
   await fireEvent.changeText(view.getByPlaceholderText('Поиск диалогов и сообщений'), 'nothing-matches');
   expect(await view.findByText('Не удалось найти диалоги', {}, { timeout: 2500 })).toBeTruthy();
   expect(view.queryByText('По заданным условиям диалогов нет')).toBeNull();
@@ -339,4 +344,3 @@ it('loads the next account while the previous inbox HTTP request is still pendin
   expect(view.queryByText('Chat one')).toBeNull();
   expect(view.getByText('New account chat')).toBeTruthy();
 });
-

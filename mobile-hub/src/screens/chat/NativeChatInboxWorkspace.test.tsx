@@ -1,10 +1,15 @@
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
 import * as chatApi from '../../api/chatApi';
 import { setChatActiveWorkspace } from '../../chat/chatActiveWorkspace';
 import { NativeChatInboxScreen } from './NativeChatInboxScreen';
 
 const mockFolderTabs = jest.fn();
-const mockAuth = { user: { id: 1, username: 'mobile-user', role: 'user' }, offlineMode: false };
+const mockAuth = {
+  user: { id: 1, username: 'mobile-user', role: 'user' },
+  offlineMode: false,
+  hasPermission: (permission: string) => permission === 'chat.write',
+};
 
 jest.mock('expo-router', () => {
   const React = require('react');
@@ -137,6 +142,7 @@ it('excludes AI chats and message hits from local and server search without hidi
   ]);
   const view = await render(<NativeChatInboxScreen />);
   expect(await view.findByText('Chat one')).toBeTruthy();
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
   await fireEvent.changeText(view.getByLabelText('Поиск чатов'), 'Chat');
   expect(view.queryByText('Chat legacy')).toBeNull();
   expect(await view.findByText(/Regular match/)).toBeTruthy();
@@ -146,8 +152,19 @@ it('excludes AI chats and message hits from local and server search without hidi
 it('keeps chat search accessible across reconnects', async () => {
   mockAuth.offlineMode = true;
   const view = await render(<NativeChatInboxScreen />);
-  expect(view.getByLabelText('Поиск чатов')).toBeTruthy();
+  expect(view.queryByLabelText('Поиск чатов')).toBeNull();
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
   mockAuth.offlineMode = false;
   await view.rerender(<NativeChatInboxScreen />);
   expect(view.getByLabelText('Поиск чатов')).toBeEnabled();
+  await fireEvent.press(view.getByLabelText('Закрыть поиск чатов'));
+  expect(view.queryByLabelText('Поиск чатов')).toBeNull();
+  expect(view.getByLabelText('Открыть поиск чатов')).toBeEnabled();
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
+  await fireEvent.changeText(view.getByLabelText('Поиск чатов'), 'query');
+  const back = jest.mocked(useAndroidBackHandler).mock.lastCall![0];
+  await act(async () => { expect(back()).toBe(true); });
+  expect(view.getByLabelText('Создать диалог')).toBeEnabled();
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
+  expect(view.getByLabelText('Поиск чатов').props.value).toBe('');
 });

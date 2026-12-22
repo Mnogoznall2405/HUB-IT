@@ -102,6 +102,27 @@ async function replaceFeedback(
   }
 }
 
+export async function showMailReplyFeedback(
+  identifier: string,
+  route: string,
+  title: string,
+  body: string,
+  sent: boolean,
+): Promise<void> {
+  const channelId = HUBIT_NOTIFICATION_CHANNELS.mail;
+  const presented = await settleNotificationOperation(() => Notifications.scheduleNotificationAsync({
+    identifier,
+    content: { title, body, sound: false, data: { route, channel: 'mail', channelId } },
+    trigger: { channelId },
+  }));
+  if (presented && sent) {
+    await new Promise<void>((resolve) => setTimeout(resolve, SENT_CONFIRMATION_VISIBLE_MS));
+  }
+  if (!presented || sent) {
+    await settleNotificationOperation(() => Notifications.dismissNotificationAsync(identifier));
+  }
+}
+
 export async function showReplySending(item: PendingChatReply): Promise<void> {
   await replaceFeedback(
     item,

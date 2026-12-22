@@ -36,7 +36,7 @@ import {
 } from '../../mail/nativeMailAttachments';
 import { useMailAttachmentActions } from '../../mail/useMailAttachmentActions';
 import { nativeMailComposeDestination } from '../../mail/nativeMailFeature';
-import { buildNativeMailOutgoingHtml, composeVariantForMode, mailDateLabel, mailPreviewSender, mailSubject } from '../../mail/nativeMailModel';
+import { buildMailQuickReply, mailDateLabel, mailPreviewSender, mailSubject } from '../../mail/nativeMailModel';
 import { publishNativeMailUnreadDelta } from '../../mail/nativeMailUnreadEvents';
 import { stageNativeMailUnreadDelta } from '../../mail/nativeMailUnreadPending';
 import { usePreferences } from '../../preferences/PreferencesContext';
@@ -358,11 +358,8 @@ function NativeMailConversationContent() {
   const sendQuickReply = useCallback(async (retryKey?: string): Promise<void> => {
     const body = quickReply.trim();
     if (!latest || !body || quickReplyInFlightRef.current || quickReplyBusy || offlineMode) return;
-    const { variant, quoteHtml } = composeVariantForMode(latest, 'reply');
-    const to = (variant.to || []).map(String).filter(Boolean);
-    const fallbackRecipient = String(latest.sender_email || latest.sender || '').trim();
-    if (!to.length && fallbackRecipient) to.push(fallbackRecipient);
-    if (!to.length) {
+    const sendPayload = buildMailQuickReply(latest, mailboxId, body);
+    if (!sendPayload.to.length) {
       setError('Не удалось определить получателя быстрого ответа. Откройте полный редактор.');
       return;
     }
@@ -370,16 +367,6 @@ function NativeMailConversationContent() {
     setQuickReplyBusy(true);
     setError('');
     try {
-      const sendPayload = {
-        fromMailboxId: String(latest.compose_context?.mailbox_id || latest.mailbox_id || mailboxId),
-        composeMode: 'reply' as const,
-        to,
-        cc: (variant.cc || []).map(String).filter(Boolean),
-        subject: String(variant.subject || latest.subject || ''),
-        body: buildNativeMailOutgoingHtml(body, quoteHtml),
-        isHtml: true,
-        replyToMessageId: latest.id,
-      };
       const attempt = await prepareQuickReply(sendPayload, quickReplyIdempotencyKey, retryKey);
       if (attempt.retry && !retryKey) {
         Alert.alert('Повторить отправку?', 'Проверьте папку «Отправленные» перед повтором: письмо могло быть доставлено. Повтор может создать второе письмо.', [

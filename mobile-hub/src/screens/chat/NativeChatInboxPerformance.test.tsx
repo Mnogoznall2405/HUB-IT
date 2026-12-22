@@ -116,6 +116,7 @@ it('does not rerender mounted conversation rows for a search keystroke or refres
   await waitFor(() => expect(view.getByText('Conversation 29')).toBeTruthy());
   mockConversationRowRender.mockClear();
 
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
   await fireEvent.changeText(view.getByLabelText('Поиск чатов'), 'c');
   const draftTypingRenders = mockConversationRowRender.mock.calls.length;
   mockConversationRowRender.mockClear();

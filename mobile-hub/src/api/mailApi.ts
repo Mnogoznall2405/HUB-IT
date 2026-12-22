@@ -335,10 +335,11 @@ export async function getMailMessages(filters: MailListFilters = {}): Promise<Ma
   return data;
 }
 
-export async function getMailMessage(messageId: string, mailboxId = ''): Promise<MailMessageDetail> {
+export async function getMailMessage(messageId: string, mailboxId = '', signal?: AbortSignal): Promise<MailMessageDetail> {
   const id = normalizeId(messageId, 'Не указан идентификатор письма', 8_192);
   const { data } = await apiClient.get<MailMessageDetail>(`/mail/messages/${encodeURIComponent(id)}`, {
     params: mailboxParams(mailboxId),
+    signal,
   });
   return data;
 }

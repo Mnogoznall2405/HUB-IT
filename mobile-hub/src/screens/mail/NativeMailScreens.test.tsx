@@ -6,7 +6,7 @@ import * as quickReplyDraftStore from '../../mail/mailQuickReplyDrafts';
 import { clearMailQuickReplyDrafts, createMailQuickReplyDraftSession } from '../../mail/mailQuickReplyDrafts';
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { router, useGlobalSearchParams, useLocalSearchParams, usePathname } from 'expo-router';
-import { Alert, AppState, type AppStateStatus, Linking, StyleSheet } from 'react-native';
+import { Alert, AppState, type AppStateStatus, Dimensions, Linking, StyleSheet } from 'react-native';
 import * as mailApi from '../../api/mailApi';
 import { readNativeAddressBookSnapshot } from '../../cache/nativeAddressBookSnapshot';
 import * as mailConfigApi from '../../api/mailConfigApi';
@@ -859,8 +859,16 @@ it('renders a compact unified header, a collapsible horizontal filter row and co
   expect(view.getByTestId('native-mail-account-menu')).toBeTruthy();
   expect(view.queryByText('Цепочки')).toBeNull();
 
-  fireEvent.press(view.getByTestId('native-mail-compose-fab'));
-  expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/mail/compose', params: { mode: 'new', mailboxId: 'box-1' } });
+  const original = Dimensions.get('window');
+  try {
+    await act(async () => { Dimensions.set({ window: { ...original, width: 320, height: 640, fontScale: 1.3 } }); });
+    expect(view.getByTestId('native-mail-search').props.placeholder).toBe('Поиск');
+    expect(view.queryByText('Написать')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Написать письмо'));
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/mail/compose', params: { mode: 'new', mailboxId: 'box-1' } });
+  } finally {
+    await act(async () => { Dimensions.set({ window: original }); });
+  }
 });
 
 it('switches delegated mailboxes through the avatar account sheet', async () => {

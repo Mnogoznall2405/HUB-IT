@@ -24,6 +24,7 @@ export const HUBIT_CHAT_REPLY_ACTION = 'hubit_chat_reply';
 export const HUBIT_CHAT_MARK_READ_ACTION = 'hubit_chat_mark_read';
 export const HUBIT_CHAT_RETRY_REPLY_ACTION = 'hubit_chat_retry_reply';
 export const HUBIT_MAIL_MESSAGE_CATEGORY = 'hubit_mail_message';
+export const HUBIT_MAIL_REPLY_ACTION = 'hubit_mail_reply';
 export const HUBIT_MAIL_MARK_READ_ACTION = 'hubit_mail_mark_read';
 
 export type NativePushState =
@@ -74,6 +75,7 @@ function trackPushRegistrationState(
 }
 
 export async function ensureAndroidNotificationChannels(): Promise<void> {
+  if (Platform.OS === 'ios') return registerNotificationActions();
   if (Platform.OS !== 'android') return;
   const privateVisibility = Notifications.AndroidNotificationVisibility.PRIVATE;
   await Notifications.setNotificationChannelGroupAsync(HUBIT_NOTIFICATION_CHANNEL_GROUP, {
@@ -134,6 +136,10 @@ export async function ensureAndroidNotificationChannels(): Promise<void> {
       groupId: HUBIT_NOTIFICATION_CHANNEL_GROUP,
     }),
   ]);
+  await registerNotificationActions();
+}
+
+async function registerNotificationActions(): Promise<void> {
   await Notifications.setNotificationCategoryAsync(HUBIT_CHAT_MESSAGE_CATEGORY, [
     {
       identifier: HUBIT_CHAT_REPLY_ACTION,
@@ -158,6 +164,12 @@ export async function ensureAndroidNotificationChannels(): Promise<void> {
     },
   ]);
   await Notifications.setNotificationCategoryAsync(HUBIT_MAIL_MESSAGE_CATEGORY, [
+    {
+      identifier: HUBIT_MAIL_REPLY_ACTION,
+      buttonTitle: 'Ответить',
+      textInput: { submitButtonTitle: 'Отправить', placeholder: 'Ответ на письмо' },
+      options: { opensAppToForeground: false, isAuthenticationRequired: true },
+    },
     {
       identifier: HUBIT_MAIL_MARK_READ_ACTION,
       buttonTitle: 'Прочитано',

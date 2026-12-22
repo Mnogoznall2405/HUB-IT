@@ -2977,6 +2977,7 @@ describe('native Chat screens', () => {
     });
     const view = await render(<NativeChatInboxScreen />);
     await waitFor(() => expect(view.getByText('Мария Иванова')).toBeTruthy());
+    await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
     await fireEvent.changeText(view.getByLabelText('Поиск чатов'), 'склад');
 
     await waitFor(() => expect(mockedChatApi.getConversationPage).toHaveBeenCalledWith({
@@ -2997,6 +2998,7 @@ describe('native Chat screens', () => {
     }]);
     const view = await render(<NativeChatInboxScreen />);
     await waitFor(() => expect(view.getByText('Мария Иванова')).toBeTruthy());
+    await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
     await fireEvent.changeText(view.getByLabelText('Поиск чатов'), 'коробки');
     await waitFor(() => expect(view.getByText('Мария: коробки на полке')).toBeTruthy());
     await fireEvent.press(view.getByLabelText('Сообщение в Складской чат'));
@@ -3325,6 +3327,7 @@ describe('native Chat screens', () => {
     const view = await render(<NativeChatInboxScreen />);
     await waitFor(() => expect(view.getByText('Мария Иванова')).toBeTruthy());
     await fireEvent.press(view.getByLabelText(/Папка Личные/));
+    await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
     await fireEvent.changeText(view.getByLabelText('Поиск чатов'), 'склад');
 
     await waitFor(() => expect(view.getByText('Складская беседа')).toBeTruthy());

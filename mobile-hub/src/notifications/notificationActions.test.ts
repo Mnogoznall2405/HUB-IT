@@ -57,6 +57,15 @@ it('sends an idempotent Chat reply and marks the source message read', async () 
   expect(Notifications.dismissNotificationAsync).not.toHaveBeenCalledWith('chat:msg:message-7');
 });
 
+it('confirms delivery even when the read receipt never completes', async () => {
+  jest.mocked(chatApi.markConversationRead).mockReturnValueOnce(new Promise(() => undefined));
+  const result = await Promise.race([
+    processNotificationAction(response(HUBIT_CHAT_REPLY_ACTION, 'Ответ')),
+    new Promise((resolve) => setTimeout(() => resolve('stalled'), 100)),
+  ]);
+  expect(result).toMatchObject({ kind: 'reply' });
+});
+
 it('finishes a Chat reply even when Android notification dismissal stalls', async () => {
   jest.mocked(Notifications.dismissNotificationAsync).mockImplementationOnce(
     () => new Promise<void>(() => undefined),
