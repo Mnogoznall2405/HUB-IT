@@ -354,10 +354,11 @@ function DatabaseContent() {
     || (requiresMfu && !scanCardMfu);
   const [scanCardMfuSuggested, setScanCardMfuSuggested] = useState<EquipmentRecord[]>([]);
   const [scanCardMfuQuery, setScanCardMfuQuery] = useState('');
-  const [scanCardMfuResults, setScanCardMfuResults] = useState<EquipmentRecord[] | null>(null);
-  const [scanCardMfuSearching, setScanCardMfuSearching] = useState(false);
-  const scanCardMfuSearchSeq = useRef(0);
-  const debouncedMfuQuery = useDebouncedValue(scanCardMfuQuery);
+  const [scanCardMfuResults, setScanCardMfuResults] = useState<EquipmentRecord[] | 'error' | null>(null);
+  const [mfuSearchAttempt, setMfuSearchAttempt] = useState(0);
+  const mfuQuery = scanCardMfuQuery.trim();
+  const debouncedMfuQuery = useDebouncedValue(mfuQuery);
+  const choosingMfu = Boolean(scanCard && canWrite && requiresMfu && !offlineMode && !scanCardMfu);
   const [scanCardDbId, setScanCardDbId] = useState('');
   const [selectedConsumableIds, setSelectedConsumableIds] = useState<Set<number>>(() => new Set());
   const [consumableSelectionOpen, setConsumableSelectionOpen] = useState(false);
@@ -817,7 +818,6 @@ function DatabaseContent() {
     setScanCardMfuSuggested([]);
     setScanCardMfuQuery('');
     setScanCardMfuResults(null);
-    setScanCardMfuSearching(false);
     try {
       const item = await getConsumableById(payload.itemId, targetDatabaseId || undefined);
       if (!item) {
@@ -917,25 +917,25 @@ function DatabaseContent() {
     setScanCardMfuSuggested([]);
     setScanCardMfuQuery('');
     setScanCardMfuResults(null);
-    setScanCardMfuSearching(false);
   }, [scanCard]);
 
   // Compatible printer models -> concrete inventory units the user picks from.
+  const cartridgeModel = supplyType === 'cartridge' ? scanCard?.model_name : null;
   useEffect(() => {
-    if (supplyType !== 'cartridge' || !scanCard?.model_name) {
+    if (!cartridgeModel) {
       setScanCardPrinters(null);
       setScanCardMfuSuggested([]);
       return;
     }
     let cancelled = false;
-    void listCompatiblePrinterModels(scanCard.model_name, scanCardDbId || undefined)
+    void listCompatiblePrinterModels(cartridgeModel, scanCardDbId || undefined)
       .then(models => { if (!cancelled) setScanCardPrinters(models); })
       .catch(() => { if (!cancelled) setScanCardPrinters([]); });
     return () => { cancelled = true; };
-  }, [scanCard, scanCardDbId, supplyType]);
+  }, [cartridgeModel, scanCardDbId]);
 
   useEffect(() => {
-    if (!scanCard || supplyType !== 'cartridge' || !Array.isArray(scanCardPrinters)) return undefined;
+    if (!choosingMfu || !scanCard || !cartridgeModel || !Array.isArray(scanCardPrinters)) return undefined;
     if (!scanCardPrinters.length) {
       setScanCardMfuSuggested([]);
       return undefined;
@@ -958,34 +958,25 @@ function DatabaseContent() {
       setScanCardMfuSuggested(rows.slice(0, MFU_SUGGESTED_LIMIT));
     });
     return () => { cancelled = true; };
-  }, [scanCard, scanCardDbId, scanCardPrinters, currentDatabase?.id, supplyType]);
+  }, [choosingMfu, scanCard, scanCardDbId, scanCardPrinters, currentDatabase?.id, cartridgeModel]);
 
   // Free search covers model / inv_no / serial / branch / location so an
   // incomplete compatibility table never blocks a legitimate write-off.
   useEffect(() => {
-    const query = debouncedMfuQuery.trim();
-    if (!scanCard || offlineMode || !canWrite || !requiresMfu || !query) {
-      scanCardMfuSearchSeq.current += 1;
-      setScanCardMfuResults(null);
-      setScanCardMfuSearching(false);
-      return undefined;
-    }
-    const seq = ++scanCardMfuSearchSeq.current;
-    setScanCardMfuSearching(true);
-    void searchEquipment(query, 1, MFU_SEARCH_LIMIT, scanCardDbId || currentDatabase?.id)
+    setScanCardMfuResults(null);
+    if (!choosingMfu || !mfuQuery || mfuQuery !== debouncedMfuQuery) return;
+    let cancelled = false;
+    void searchEquipment(mfuQuery, 1, MFU_SEARCH_LIMIT, scanCardDbId || currentDatabase?.id)
       .then((page) => {
-        if (seq === scanCardMfuSearchSeq.current) {
+        if (!cancelled) {
           setScanCardMfuResults(dedupeMfu(page.equipment).filter(isPrinterLikeEquipment));
         }
       })
       .catch(() => {
-        if (seq === scanCardMfuSearchSeq.current) setScanCardMfuResults([]);
-      })
-      .finally(() => {
-        if (seq === scanCardMfuSearchSeq.current) setScanCardMfuSearching(false);
+        if (!cancelled) setScanCardMfuResults('error');
       });
-    return undefined;
-  }, [canWrite, debouncedMfuQuery, offlineMode, requiresMfu, scanCard, scanCardDbId, currentDatabase?.id]);
+    return () => { cancelled = true; };
+  }, [choosingMfu, mfuQuery, debouncedMfuQuery, mfuSearchAttempt, scanCardDbId, currentDatabase?.id]);
 
   const consumeFromScanCard = useCallback(async () => {
     if (!scanCard || consumeDisabled || !canWrite || consumeInFlight.current) return;
@@ -1171,7 +1162,6 @@ function DatabaseContent() {
     setScanCardMfuSuggested([]);
     setScanCardMfuQuery('');
     setScanCardMfuResults(null);
-    setScanCardMfuSearching(false);
     setConsumeError(null);
   }, []);
 
@@ -2516,22 +2506,42 @@ function DatabaseContent() {
                             <MaterialCommunityIcons name="qrcode-scan" size={20} color={accentColor} />
                           </Pressable>
                         </View>
-                        {scanCardMfuSearching ? <ActivityIndicator color={accentColor} size="small" style={{ alignSelf: 'flex-start', marginTop: 4 }} /> : null}
                         {(() => {
-                          const freeSearchActive = Boolean(debouncedMfuQuery.trim());
-                          const rows = freeSearchActive ? (scanCardMfuResults ?? []) : scanCardMfuSuggested;
+                          if (offlineMode) {
+                            return <Text style={[styles.deleteHint, { color: tokens.textSecondary }]}>Для поиска МФУ нужна сеть.</Text>;
+                          }
+                          const rows = mfuQuery ? scanCardMfuResults : scanCardMfuSuggested;
+                          if (rows === null || (mfuQuery && mfuQuery !== debouncedMfuQuery)) {
+                            return <Text style={[styles.deleteHint, { color: tokens.textSecondary }]}>Ищем МФУ…</Text>;
+                          }
+                          if (rows === 'error') {
+                            return (
+                              <View>
+                                <Text accessibilityRole="alert" style={[styles.deleteHint, { color: tokens.error }]}>
+                                  Не удалось загрузить список МФУ.
+                                </Text>
+                                <Pressable
+                                  accessibilityLabel="Повторить поиск МФУ"
+                                  accessibilityRole="button"
+                                  style={styles.dialogButton}
+                                  onPress={() => setMfuSearchAttempt(attempt => attempt + 1)}>
+                                  <Text style={[styles.dialogButtonText, { color: accentColor }]}>Повторить поиск МФУ</Text>
+                                </Pressable>
+                              </View>
+                            );
+                          }
                           if (!rows.length) {
                             return (
                               <Text style={[styles.deleteHint, { color: tokens.textTertiary }]}>
-                                {freeSearchActive
-                                  ? (scanCardMfuSearching ? 'Ищем МФУ…' : 'МФУ не найдены — уточните запрос.')
+                                {mfuQuery
+                                  ? 'МФУ не найдены — уточните запрос.'
                                   : 'Выберите МФУ через поиск — без неё списание недоступно.'}
                               </Text>
                             );
                           }
                           return (
                             <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={styles.scanCardMfuList}>
-                              {!freeSearchActive ? (
+                              {!mfuQuery ? (
                                 <Text style={[styles.deleteHint, { color: tokens.textTertiary, marginBottom: 4 }]}>Подходящие МФУ:</Text>
                               ) : null}
                               {rows.map((mfu) => (

@@ -3284,6 +3284,56 @@ it.each([
   expect(databaseApi.consumeConsumableStock).not.toHaveBeenCalled();
 });
 
+it('hides stale printer matches and retries a failed search without losing the consumable', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await scanQr(view, pairConsumableQr);
+  const input = await view.findByLabelText('Поиск МФУ');
+  const search = databaseApi.searchEquipment as jest.Mock;
+  let resolveLate!: (page: { equipment: typeof pairMfu[] }) => void;
+  const late = new Promise(resolve => { resolveLate = resolve; });
+  const lastMfu = { ...pairMfu, inv_no: 'INV-11', model_name: 'HP LaserJet M405' };
+  search.mockResolvedValueOnce({ equipment: [pairMfu] })
+    .mockReturnValueOnce(late)
+    .mockRejectedValueOnce(new Error('Сеть недоступна'))
+    .mockResolvedValueOnce({ equipment: [lastMfu] });
+  await fireEvent.changeText(input, 'INV-9');
+  await view.findByText(pairMfu.model_name);
+  await fireEvent.changeText(input, 'INV-10');
+  expect(view.queryByText(pairMfu.model_name)).toBeNull();
+  await waitFor(() => expect(search).toHaveBeenCalledWith('INV-10', 1, expect.any(Number), 'ITINVENT'));
+  await fireEvent.changeText(input, 'INV-11');
+  const retry = await view.findByLabelText('Повторить поиск МФУ');
+  expect(view.queryByText(/МФУ не найдены/)).toBeNull();
+  await fireEvent.press(retry);
+  await view.findByText(lastMfu.model_name);
+  await act(async () => { resolveLate({ equipment: [pairMfu] }); });
+  expect(view.queryByText(pairMfu.model_name)).toBeNull();
+  await fireEvent.press(view.getByText(lastMfu.model_name));
+  expect(databaseApi.recordEquipmentWork).not.toHaveBeenCalled();
+  await fireEvent.press(view.getByTestId('native-consumable-scan-consume'));
+  expect(databaseApi.recordEquipmentWork).toHaveBeenCalledWith(expect.objectContaining({
+    equipment: lastMfu, consumable: pairConsumable,
+  }));
+});
+
+it('skips inventory suggestions when the printer QR already completed the pair', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  (databaseApi.listCompatiblePrinterModels as jest.Mock).mockResolvedValue(['LaserJet', 'WorkCentre']);
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await fireEvent.press(await view.findByTestId('native-pair-mode-start'));
+  await scanQr(view, pairConsumableQr);
+  await scanQr(view, 'INV_NO: INV-9');
+  await view.findByText('LaserJet, WorkCentre');
+  expect(databaseApi.searchEquipment).not.toHaveBeenCalled();
+  await fireEvent.press(view.getByLabelText('Выбрать другую МФУ'));
+  await waitFor(() => expect(databaseApi.searchEquipment).toHaveBeenCalledTimes(2));
+});
+
 it('starts a new stock write-off after closing and rescanning an item with a lost response', async () => {
   mockPermissions = ['database.read', 'database.write'];
   const paper = { ...pairConsumable, type_name: 'Бумага', model_name: 'A4' };
