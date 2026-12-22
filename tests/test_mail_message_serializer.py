@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+from exchangelib import Body, HTMLBody
+
 from backend.services.mail_message_serializer import (
     MailMessageSerializer,
     draft_sender_person_fallback,
@@ -22,6 +24,43 @@ def _serializer() -> MailMessageSerializer:
         inline_attachment_embed_max_size=1024,
         is_downloadable_attachment=lambda attachment: True,
     )
+
+
+def test_text_message_preserves_forward_and_signature_lines_in_reader_and_quotes():
+    text = ("Please check.\r\n\r\n---------- Пересланное сообщение ----------\r\n"
+            "От: sender@example.org\nДата: 22.12.2026\rТема: Test\n\n"
+            "A & B <b>literal</b>\n\nRegards,\nSupport")
+    item = SimpleNamespace(id="forward", body=Body(text), text_body=text, attachments=[])
+    detail = _serializer().serialize_message_detail(item=item, folder_key="sent", mailbox_email="")
+    expected = ("Please check.<br><br>---------- Пересланное сообщение ----------<br>"
+                "От: sender@example.org<br>Дата: 22.12.2026<br>Тема: Test<br><br>"
+                "A &amp; B &lt;b&gt;literal&lt;/b&gt;<br><br>Regards,<br>Support")
+    assert detail["body_html"] == expected
+    assert detail["body_text"] == text
+    for action in ("reply", "reply_all", "forward"):
+        assert f"<blockquote>{expected}</blockquote>" in detail["compose_context"][action]["quote_html"]
+
+
+def test_text_reply_without_text_body_is_not_an_html_preview_or_inline_reference():
+    text = "Received.\n\nRegards,\nQA <qa@example.org>\nExample: <img src=\"cid:doc\">"
+    attachment = SimpleNamespace(attachment_id=SimpleNamespace(id="att"), content_id="doc", is_inline=False,
+                                 name="file.pdf", content_type="application/pdf", size=42)
+    item = SimpleNamespace(id="reply", body=Body(text), text_body=None, attachments=[attachment])
+    detail = _serializer().serialize_message_detail(item=item, folder_key="inbox", mailbox_email="")
+    assert detail["body_text"] == text
+    assert not detail.get("body_text_from_html")
+    assert "Received.<br><br>Regards,<br>QA &lt;qa@example.org&gt;" in detail["body_html"]
+    assert "<img" not in detail["body_html"]
+    assert not detail["attachments"][0]["is_inline"]
+
+
+def test_html_reply_keeps_its_markup_and_html_only_provenance():
+    markup = "<p>Reply</p>\n<p>A &amp; B<br>Signature</p>"
+    item = SimpleNamespace(id="html", body=HTMLBody(markup), text_body=None, attachments=[])
+    detail = _serializer().serialize_message_detail(item=item, folder_key="inbox", mailbox_email="")
+    assert detail["body_html"] == markup
+    assert detail["body_text_from_html"] is True
+    assert f"<blockquote>{markup}</blockquote>" in detail["compose_context"]["reply"]["quote_html"]
 
 
 def test_mail_message_serializer_normalizes_sender_recipients_and_subject():
