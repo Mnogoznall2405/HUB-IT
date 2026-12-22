@@ -83,7 +83,10 @@ import { openNativeFile } from '../../files/nativeAttachmentDownloads';
 import { downloadEquipmentAct } from '../../database/nativeDatabaseFiles';
 import { nativeEquipmentDestination } from '../../database/nativeDatabaseFeature';
 import { buildNativeConsumableQrPrintHtml, CONSUMABLE_QR_BATCH_LIMIT, type ConsumableQrPrintFormat } from '../../database/nativeConsumableQrPrint';
-import { equipmentTitle, filterConsumables, isCartridgeLikeConsumable, isPrinterComponentConsumable, isPrinterLikeEquipment, parseInventoryQrPayload, type DatabaseViewMode, type InventoryQrPayload } from '../../database/nativeDatabaseModel';
+import {
+  detectPrinterSupply, equipmentTitle, filterConsumables, isPrinterLikeEquipment, parseInventoryQrPayload,
+  PRINTER_SUPPLY_LABELS, type DatabaseViewMode, type InventoryQrPayload, type PrinterSupplyType,
+} from '../../database/nativeDatabaseModel';
 import { useNativeScanBatch } from '../../database/useNativeScanBatch';
 import { rotateLocalPhoto } from '../../database/photoRotate';
 import { logChatDevice } from '../../diagnostics/chatDeviceLog';
@@ -133,12 +136,7 @@ type PairScanState = {
 
 const EMPTY_PAIR_SCAN: PairScanState = { active: false, consumable: null, mfu: null, busy: false, databaseId: '' };
 
-const PRINTER_COMPONENTS = [
-  { type: 'photoconductor', label: 'Фотобарабан' },
-  { type: 'fuser', label: 'Фьюзер' },
-  { type: 'waste_toner', label: 'Отработанный тонер' },
-  { type: 'transfer_belt', label: 'Трансферный ролик' },
-] as const;
+const PRINTER_SUPPLY_TYPES = Object.keys(PRINTER_SUPPLY_LABELS) as PrinterSupplyType[];
 
 const SEARCH_DEBOUNCE_MS = 500;
 const SEARCH_LIMIT = 50;
@@ -344,12 +342,12 @@ function DatabaseContent() {
   const [scanCardBusy, setScanCardBusy] = useState(false);
   const [scanCardPrinters, setScanCardPrinters] = useState<string[] | null>(null);
   const [scanCardMfu, setScanCardMfu] = useState<EquipmentRecord | null>(null);
-  const [componentMode, setComponentMode] = useState(false);
+  const [supplyType, setSupplyType] = useState<PrinterSupplyType | null>(null);
+  const [editingSupplyType, setEditingSupplyType] = useState(false);
   const [consumeError, setConsumeError] = useState('');
-  const [component, setComponent] = useState<typeof PRINTER_COMPONENTS[number] | null>(null);
-  const requiresMfu = componentMode || isCartridgeLikeConsumable(scanCard);
+  const requiresMfu = supplyType !== null;
   const consumeDisabled = scanCardBusy || offlineMode || !scanCard || scanCard.qty <= 0
-    || (requiresMfu && !scanCardMfu) || (componentMode && !component);
+    || (requiresMfu && !scanCardMfu);
   const [scanCardMfuSuggested, setScanCardMfuSuggested] = useState<EquipmentRecord[]>([]);
   const [scanCardMfuQuery, setScanCardMfuQuery] = useState('');
   const [scanCardMfuResults, setScanCardMfuResults] = useState<EquipmentRecord[] | null>(null);
@@ -822,8 +820,8 @@ function DatabaseContent() {
         setError(`Расходник с ID ${payload.itemId} не найден.`);
         return;
       }
-      setComponentMode(isPrinterComponentConsumable(item));
-      setComponent(null);
+      setSupplyType(detectPrinterSupply(item));
+      setEditingSupplyType(false);
       setScanCard(item);
       setScanCardDbId(targetDatabaseId);
     } catch (cause) {
@@ -908,8 +906,8 @@ function DatabaseContent() {
   // Reset the MFU picker whenever the scan card closes or a new one opens.
   useEffect(() => {
     if (scanCard) return;
-    setComponentMode(false);
-    setComponent(null);
+    setSupplyType(null);
+    setEditingSupplyType(false);
     setScanCardMfu(null);
     setScanCardMfuSuggested([]);
     setScanCardMfuQuery('');
@@ -919,16 +917,20 @@ function DatabaseContent() {
 
   // Compatible printer models -> concrete inventory units the user picks from.
   useEffect(() => {
-    if (!scanCard?.model_name || !isCartridgeLikeConsumable(scanCard)) return;
+    if (supplyType !== 'cartridge' || !scanCard?.model_name) {
+      setScanCardPrinters(null);
+      setScanCardMfuSuggested([]);
+      return;
+    }
     let cancelled = false;
     void listCompatiblePrinterModels(scanCard.model_name, scanCardDbId || undefined)
       .then(models => { if (!cancelled) setScanCardPrinters(models); })
       .catch(() => { if (!cancelled) setScanCardPrinters([]); });
     return () => { cancelled = true; };
-  }, [scanCard, scanCardDbId]);
+  }, [scanCard, scanCardDbId, supplyType]);
 
   useEffect(() => {
-    if (!scanCard || !isCartridgeLikeConsumable(scanCard) || !Array.isArray(scanCardPrinters)) return undefined;
+    if (!scanCard || supplyType !== 'cartridge' || !Array.isArray(scanCardPrinters)) return undefined;
     if (!scanCardPrinters.length) {
       setScanCardMfuSuggested([]);
       return undefined;
@@ -951,7 +953,7 @@ function DatabaseContent() {
       setScanCardMfuSuggested(rows.slice(0, MFU_SUGGESTED_LIMIT));
     });
     return () => { cancelled = true; };
-  }, [scanCard, scanCardDbId, scanCardPrinters, currentDatabase?.id]);
+  }, [scanCard, scanCardDbId, scanCardPrinters, currentDatabase?.id, supplyType]);
 
   // Free search covers model / inv_no / serial / branch / location so an
   // incomplete compatibility table never blocks a legitimate write-off.
@@ -986,23 +988,25 @@ function DatabaseContent() {
     setScanCardBusy(true);
     setError('');
     const targetDatabaseId = scanCardDbId || currentDatabase?.id;
-    // One consume intent = one operation_id for as long as the card shows the
-    // same stock level: a retry after a lost response hits the durable-job
-    // idempotency instead of decrementing the stock a second time. A
-    // successful consume changes the displayed qty, so the next tap gets a
-    // fresh id and is a real second write-off.
-    const opKey = JSON.stringify([targetDatabaseId, scanCard.id, scanCard.qty, scanCardMfu?.inv_no, component?.type]);
+    // The refreshed stock may already include a deduction whose response was lost.
+    // Keep the id for this pair until the server confirms the operation.
+    const opKey = JSON.stringify([targetDatabaseId, scanCard.id, scanCardMfu?.inv_no, supplyType]);
     if (consumeOpRef.current.key !== opKey) {
       consumeOpRef.current = { key: opKey, id: `consume-${scanCard.id}-${scanCard.qty}-${Date.now().toString(36)}` };
     }
     const operationId = consumeOpRef.current.id;
     try {
       let nextQty: number;
-      if (requiresMfu && scanCardMfu) {
+      if (supplyType && scanCardMfu) {
+        const supplyModel = scanCard.model_name?.trim() || scanCard.part_no?.trim() || scanCard.inv_no || `ID ${scanCard.id}`;
+        const supplyName = supplyType === 'printer_consumable'
+          ? scanCard.type_name?.trim() || PRINTER_SUPPLY_LABELS[supplyType]
+          : PRINTER_SUPPLY_LABELS[supplyType];
         const result = await recordEquipmentWork({
-          kind: component ? 'component' : 'cartridge',
-          componentType: component?.type,
-          componentName: component?.label,
+          kind: supplyType === 'cartridge' ? 'cartridge' : 'component',
+          componentType: supplyType,
+          componentName: supplyName,
+          componentModel: supplyModel,
           equipment: scanCardMfu,
           consumable: scanCard,
           databaseId: targetDatabaseId,
@@ -1015,6 +1019,7 @@ function DatabaseContent() {
         nextQty = typeof result.qty_new === 'number' ? result.qty_new : Math.max(0, scanCard.qty - 1);
         setNotice(`Списано: ${scanCard.model_name || scanCard.type_name || 'расходник'}. Остаток: ${nextQty}.`);
       }
+      consumeOpRef.current = { key: '', id: '' };
       setScanCard((current) => (current ? { ...current, qty: nextQty } : current));
       if (targetDatabaseId === currentDatabase?.id) {
         setConsumables((current) => current.map((item) => (item.id === scanCard.id ? { ...item, qty: nextQty } : item)));
@@ -1035,7 +1040,7 @@ function DatabaseContent() {
     } finally {
       setScanCardBusy(false);
     }
-  }, [canWrite, component, consumeDisabled, currentDatabase?.id, requiresMfu, scanCard, scanCardDbId, scanCardMfu]);
+  }, [canWrite, consumeDisabled, currentDatabase?.id, scanCard, scanCardDbId, scanCardMfu, supplyType]);
 
   // Офлайн-поиск техники по инв. номеру. Каждый источник читается независимо:
   // сбой одного кэша не должен закрывать остальные — иначе рабочий снимок не найдётся.
@@ -1165,8 +1170,8 @@ function DatabaseContent() {
       setScanCardMfu(mfu);
       return;
     }
-    setComponentMode(!isCartridgeLikeConsumable(consumable));
-    setComponent(null);
+    setSupplyType(detectPrinterSupply(consumable) ?? 'printer_consumable');
+    setEditingSupplyType(false);
     presentConsumableCard(consumable, targetDatabaseId, mfu);
   }, [presentConsumableCard, scanCard, setPairScanTracked]);
 
@@ -2390,7 +2395,7 @@ function DatabaseContent() {
             {scanCard ? (
               <>
                 <Text accessibilityRole="header" style={[styles.quantityTitle, { color: tokens.textPrimary }]}>
-                  {scanCard.model_name || scanCard.type_name || 'Расходник'}
+                  {scanCard.model_name || scanCard.part_no || scanCard.type_name || 'Расходник'}
                 </Text>
                 <Text style={[styles.quantityDescription, { color: tokens.textSecondary }]}>
                   {[scanCard.type_name, [scanCard.branch_name, scanCard.location_name].filter(Boolean).join(' · ')]
@@ -2404,7 +2409,7 @@ function DatabaseContent() {
                     {[scanCard.inv_no ? `Инв. № ${scanCard.inv_no}` : '', `ID ${scanCard.id}`].filter(Boolean).join(' · ')}
                   </Text>
                 ) : null}
-                {isCartridgeLikeConsumable(scanCard) ? (
+                {supplyType === 'cartridge' && scanCard.model_name ? (
                   <View style={styles.scanCardCompat}>
                     <Text style={[styles.quantityDescription, { color: tokens.textSecondary }]}>Подходит к:</Text>
                     {scanCardPrinters === null ? (
@@ -2419,25 +2424,42 @@ function DatabaseContent() {
                   </View>
                 ) : null}
                 {canWrite && !requiresMfu ? (
-                  <Pressable accessibilityRole="button" disabled={scanCardBusy || offlineMode} onPress={() => setComponentMode(true)} style={styles.dialogButton}>
+                  <Pressable accessibilityRole="button" disabled={scanCardBusy || offlineMode} onPress={() => setSupplyType('printer_consumable')} style={styles.dialogButton}>
                     <Text style={[styles.dialogButtonText, { color: accentColor }]}>Установить в МФУ</Text>
                   </Pressable>
                 ) : null}
-                {canWrite && componentMode ? (
+                {canWrite && supplyType ? (
                   <View style={styles.scanCardMfu}>
-                    <Text style={[styles.scanCardCompatTitle, { color: tokens.textSecondary }]}>Выберите тип компонента</Text>
-                    <View style={styles.componentOptions}>
-                      {PRINTER_COMPONENTS.map(option => {
-                        const selected = component === option;
-                        return (
-                          <Pressable key={option.type} accessibilityRole="radio" accessibilityState={{ checked: selected }}
-                            disabled={scanCardBusy} onPress={() => setComponent(option)}
-                            style={[styles.dialogButton, { backgroundColor: selected ? accentColor : tokens.panelInset }]}>
-                            <Text style={[styles.dialogButtonText, { color: selected ? '#fff' : tokens.textPrimary }]}>{option.label}</Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Изменить тип расходника"
+                      accessibilityState={{ expanded: editingSupplyType }}
+                      disabled={scanCardBusy}
+                      onPress={() => setEditingSupplyType(value => !value)}
+                      style={styles.scanCardMfuInputRow}
+                    >
+                      <Text style={[styles.scanCardCompatText, { flex: 1, color: tokens.textPrimary }]}>
+                        {PRINTER_SUPPLY_LABELS[supplyType]}
+                      </Text>
+                      <Text style={[styles.dialogButtonText, { color: accentColor }]}>{editingSupplyType ? 'Свернуть' : 'Изменить'}</Text>
+                    </Pressable>
+                    {editingSupplyType ? (
+                      <View style={styles.componentOptions}>
+                        {PRINTER_SUPPLY_TYPES.map(type => {
+                          const selected = supplyType === type;
+                          return (
+                            <Pressable key={type} accessibilityRole="radio" accessibilityState={{ checked: selected }}
+                              disabled={scanCardBusy} onPress={() => {
+                                setSupplyType(type);
+                                setEditingSupplyType(false);
+                              }}
+                              style={[styles.dialogButton, { backgroundColor: selected ? accentColor : tokens.panelInset }]}>
+                              <Text style={[styles.dialogButtonText, { color: selected ? '#fff' : tokens.textPrimary }]}>{PRINTER_SUPPLY_LABELS[type]}</Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    ) : null}
                   </View>
                 ) : null}
                 {canWrite && requiresMfu ? (

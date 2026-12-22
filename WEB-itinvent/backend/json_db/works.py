@@ -91,6 +91,7 @@ class WorksManager:
         "drum",
         "waste_toner",
         "transfer_belt",
+        "printer_consumable",
     )
     PC_COMPONENT_TYPES = (
         "ram",
@@ -649,6 +650,7 @@ class WorksManager:
                 'location': location.strip(),
                 'printer_model': printer_model_name,
                 'component_type': normalized_component_type,
+                'component_name': resolved_component_name,
                 'component_color': component_color_value,
                 'cartridge_model': normalized_component_model or resolved_component_name,
                 'detection_source': 'manual',
@@ -886,6 +888,7 @@ class WorksManager:
             "photoconductor": "фотобарабана",
             "waste_toner": "контейнера отработанного тонера",
             "transfer_belt": "трансферного ролика",
+            "printer_consumable": "расходника МФУ",
             "ram": "оперативной памяти",
             "ssd": "SSD",
             "hdd": "HDD",
@@ -1768,6 +1771,7 @@ class WorksManager:
             "drum": "Барабан",
             "waste_toner": "Бункер отработки",
             "transfer_belt": "Трансфер",
+            "printer_consumable": "Расходник МФУ",
         }
         return labels.get(normalized, normalized or "Не указано")
 

@@ -17,6 +17,7 @@ if str(WEB_ROOT) not in sys.path:
 from backend.api import deps  # noqa: E402
 from backend.api.v1 import equipment as equipment_api  # noqa: E402
 from backend.database import queries as db_queries  # noqa: E402
+from backend.json_db.works import WorksManager  # noqa: E402
 from backend.models.auth import User  # noqa: E402
 from backend.services import consumable_work_service  # noqa: E402
 
@@ -159,6 +160,33 @@ def test_consume_with_work_writes_record_and_reports_id(consume_env):
     written = consume_env["works"].files["component_replacements.json"]
     assert len(written) == 1
     assert written[0]["additional_data"]["operation_id"] == body["operation_id"]
+
+
+def test_catalog_supply_is_visible_in_printer_history_after_replay(consume_env, monkeypatch):
+    manager = WorksManager(data_manager=consume_env["works"])
+    monkeypatch.setattr("backend.json_db.works.WorksManager", lambda: manager)
+    work = _component_work()
+    work["payload"].update(
+        equipment_kind="printer",
+        component_type="printer_consumable",
+        component_name="Ролик подачи бумаги",
+        component_model="QA-R42",
+    )
+    payload = {
+        "item_id": 4821, "qty": 1, "reason": "component",
+        "operation_id": _op_id(), "work": work,
+    }
+    for _ in range(2):
+        response = consume_env["client"].post("/equipment/consumables/consume", json=payload)
+        assert response.status_code == 200, response.text
+        assert response.json()["qty_new"] == 4
+
+    assert consume_env["state"]["calls"] == 1
+    records = manager.get_component_replacements(db_name="main", serial_number="SN-1")
+    assert len(records) == 1
+    assert records[0]["inv_no"] == "INV-1"
+    assert records[0]["component_name"] == "Ролик подачи бумаги"
+    assert records[0]["component_model"] == "QA-R42"
 
 
 def test_failed_work_write_then_retry_does_not_double_consume(consume_env):

@@ -91,18 +91,26 @@ export function equipmentStatusTone(statusName: string | null | undefined): Equi
 
 const CONSUMABLE_CARTRIDGE_TOKENS = ['картридж', 'катридж', 'тонер', 'cartridge', 'toner'];
 
-export function isPrinterComponentConsumable(item: ConsumableRecord): boolean {
-  const text = [item.type_name, item.model_name, item.part_no].join(' ').toLocaleLowerCase('ru-RU');
-  // «Drum Cartridge» and waste toner containers are printer parts, even
-  // when the catalogue also uses the generic word cartridge or toner.
-  // Some Xerox records contain only the part number of the drum.
-  return /фото[ -]?барабан|драм[ -]?картридж|photoconductor|\bdrum\b|\b013r00688\b|waste[ _-]?toner|отработан\S* тонер/.test(text);
-}
+export const PRINTER_SUPPLY_LABELS = {
+  cartridge: 'Картридж',
+  photoconductor: 'Фотобарабан',
+  fuser: 'Фьюзер',
+  waste_toner: 'Отработанный тонер',
+  transfer_belt: 'Трансферный ролик',
+  printer_consumable: 'Другой расходник',
+} as const;
 
-export function isCartridgeLikeConsumable(item: ConsumableRecord | null | undefined): boolean {
-  if (!item || isPrinterComponentConsumable(item)) return false;
-  const text = [item.type_name, item.model_name].join(' ').toLocaleLowerCase('ru-RU');
-  return CONSUMABLE_CARTRIDGE_TOKENS.some((token) => text.includes(token));
+export type PrinterSupplyType = keyof typeof PRINTER_SUPPLY_LABELS;
+
+export function detectPrinterSupply(item: ConsumableRecord): PrinterSupplyType | null {
+  const text = [item.type_name, item.model_name, item.part_no].join(' ').toLocaleLowerCase('ru-RU');
+  // Check specific parts before generic words such as "cartridge" and "toner".
+  if (/waste[ _-]?toner|отработан\S* тонер|бункер отработ/.test(text)) return 'waste_toner';
+  if (/фото[ -]?барабан|драм[ -]?картридж|photoconductor|\bdrum\b|\b013r00688\b/.test(text)) return 'photoconductor';
+  if (/фьюзер|фьюзёр|термоблок|\bfuser\b/.test(text)) return 'fuser';
+  if (/трансферн\S* ролик|(?:лента|ремень) переноса|transfer[ _-]?belt/.test(text)) return 'transfer_belt';
+  if (CONSUMABLE_CARTRIDGE_TOKENS.some(token => text.includes(token))) return 'cartridge';
+  return null;
 }
 
 export function filterConsumables(items: ConsumableRecord[], query: string): ConsumableRecord[] {

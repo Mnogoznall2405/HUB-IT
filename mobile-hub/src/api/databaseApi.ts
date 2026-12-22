@@ -1366,7 +1366,7 @@ export async function recordEquipmentWork({
       cartridge_color: 'black',
       component_type: 'cartridge',
       component_color: 'black',
-      cartridge_model: consumable.model_name || undefined,
+      cartridge_model: consumable.model_name || asText(componentModel) || undefined,
       detection_source: 'sql-consumables',
       additional_data,
     };
