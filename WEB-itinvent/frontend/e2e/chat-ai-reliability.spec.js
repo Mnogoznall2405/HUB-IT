@@ -1761,7 +1761,18 @@ test('shared assistant history: Desktop to web and back', async ({ page, browser
 
     // Confirmation happens in the web session only; exactly one delivery with the
     // latest bytes reaches the fake sink.
+    await page.evaluate(() => {
+      window.addEventListener('chat-ws-message-updated', ({ detail }) => {
+        const card = detail?.payload?.action_card;
+        if (card?.status === 'confirmed') window.__confirmedHistoryCard = card.id;
+      });
+    });
+    const confirmResponse = other.waitForResponse((response) => response.request().method() === 'POST'
+      && /\/ai\/actions\/[^/]+\/confirm$/.test(new URL(response.url()).pathname));
     await pinnedNew.getByRole('button', { name: 'Подтвердить и отправить' }).click();
+    const confirmed = await (await confirmResponse).json();
+    expect(confirmed.status).toBe('confirmed');
+    await expect.poll(() => page.evaluate(() => window.__confirmedHistoryCard), { timeout: 7000 }).toBe(confirmed.id);
     await expect(pinnedNew).toContainText('Письмо отправлено');
     const sent = (await mailLog()).map((item, i) => ({ ...item, index: i + 1 })).filter((item) => item.subject === subject);
     expect(sent).toHaveLength(1);

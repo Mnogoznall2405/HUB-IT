@@ -19,7 +19,9 @@ class CardStatusTool(AiTool):
     description = (
         'Check a previous HUB confirmation card by exact pending_action_id from a draft in this conversation. '
         'Read only. Only status=confirmed with success=true proves execution, not delivery to a recipient. '
-        'Use task_id, never pending_action_id, for task follow-ups. Never retry an unknown outcome or poll in a loop.'
+        'Use task_id, never pending_action_id, for task follow-ups. Never retry an unknown outcome or poll in a loop. '
+        'For a pending new letter the response may carry edit_ref: copy it exactly into office.action.mail_send_draft '
+        'only when the employee explicitly asks to correct that letter.'
     )
 
     def execute(self, *, context: AiToolExecutionContext, args: CardStatusArgs) -> AiToolResult:

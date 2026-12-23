@@ -270,14 +270,14 @@ def test_other_communication_drafts_stay_blocked_with_mail_intent_flag(act_runti
 
 
 
-def _record_input(session_id="ses_test00000000000000000000ab", text="привет, отправь письмо пахотину что он молодец", user_id=99):
+def _record_input(session_id="ses_test00000000000000000000ab", text="привет, отправь письмо пахотину что он молодец", user_id=99, input_id="msg_miinput001"):
     from backend.assistant_gateway.input_observations import record_input_observation, reset_input_observations
     reset_input_observations()
-    record_input_observation(user_id=user_id, session_id=session_id, text=text)
+    record_input_observation(user_id=user_id, session_id=session_id, input_id=input_id, text=text)
     return session_id
 
 
-def _call_mail_with_session(user, session_id, args=None):
+def _call_mail_with_session(user, session_id, args=None, input_id="msg_miinput001"):
     return assistant_mcp._handle_tools_call(
         claims=_claims(int(user.id)),
         user=user,
@@ -285,7 +285,7 @@ def _call_mail_with_session(user, session_id, args=None):
         params={
             "name": assistant_mcp.mcp_tool_name(MAIL_DRAFT),
             "arguments": args or _mail_args(),
-            "_meta": {"ai.opencode/sessionID": session_id},
+            "_meta": {"ai.opencode/sessionID": session_id, "hub/admittedInputID": input_id},
         },
     )
 
@@ -320,6 +320,46 @@ def test_mail_draft_without_observed_input_marks_no_input(act_runtime, monkeypat
         row = db.execute(select(AppAiPendingAction)).scalar_one()
         preview = json.loads(row.preview_json)
     assert preview["review"]["recipient_anchor"] == "no_input"
+
+
+@pytest.mark.parametrize("variant", ["exact", "missing", "mismatch", "conflict"])
+def test_mail_draft_observation_end_to_end_exact_input_only(mail_intent_runtime, variant):
+    """HTTP-posted observations anchor the review only through the exact admitted
+    input id: noise under other ids never leaks in, a missing or mismatched id is
+    no input at all, and a conflicting duplicate invalidates the key outright."""
+    from backend.assistant_gateway.input_observations import reset_input_observations
+    reset_input_observations()
+    tail = " ivanov@corp.local"
+    text = "x" * (16_000 - len(tail)) + tail
+    user = _portal_user(perms=MI_PERMS)
+    client = _obs_client(user)
+    url = "/api/v1/assistant/input-observations"
+    exact = {"session_id": MI_OC_SESSION, "input_id": MI_INPUT, "text": text}
+    response = client.post(url, json=exact)
+    assert response.status_code == 200, response.text
+    if variant == "conflict":
+        conflict = client.post(url, json={**exact, "text": "y" * 100 + " petrov@corp.local"})
+        assert conflict.status_code == 200, conflict.text
+    # Noise under a different id of the same session must never anchor this input.
+    noise = client.post(url, json={"session_id": MI_OC_SESSION, "input_id": "msg_noise00001",
+                                   "text": "отправь petrov@corp.local"})
+    assert noise.status_code == 200, noise.text
+    metas = {
+        "exact": _mi_meta(),
+        "missing": {"ai.opencode/sessionID": MI_OC_SESSION},
+        "mismatch": _mi_meta(input_id="msg_never_seen1"),
+        "conflict": _mi_meta(),
+    }
+    reply = _mi_call(_mi_client(), mail_intent_runtime, dict(MI_ARGS), meta=metas[variant])
+    assert reply.status_code == 200, reply.text
+    result = reply.json().get("result") or {}
+    assert result.get("isError") is not True, reply.text
+    rows = _mi_rows(mail_intent_runtime)
+    assert len(rows) == 1
+    preview = json.loads(rows[-1].preview_json)
+    expected = "anchored" if variant == "exact" else "no_input"
+    assert preview["review"]["recipient_anchor"] == expected
+    reset_input_observations()
 
 
 def test_mail_draft_unanchored_recipient_still_created_with_marker(act_runtime, monkeypatch):
@@ -2615,7 +2655,7 @@ def test_structured_send_async_http_path_carries_anchor_annotation(mail_intent_r
         "backend.services.mail_service.mail_service.search_contacts",
         lambda *a, **kw: [{"name": "Иванов Иван Иванович", "email": "ivanov@corp.local"}],
     )
-    record_input_observation(user_id=99, session_id=MI_OC_SESSION, text="отправь письмо иванову что он молодец")
+    record_input_observation(user_id=99, session_id=MI_OC_SESSION, input_id=MI_INPUT, text="отправь письмо иванову что он молодец")
     client = _mi_client()
     response = _mi_call(client, mail_intent_runtime, MI_ARGS, meta=_mi_meta())
     assert response.status_code == 200, response.text
@@ -2654,18 +2694,76 @@ def _obs_client(user):
 
 
 def test_input_observations_route_end_to_end(mail_intent_runtime):
-    """Portal-authenticated POST -> in-memory store -> lookup used by the review layer."""
+    """Portal-authenticated POST -> in-memory store -> exact input-id lookup used by the review layer."""
     from backend.assistant_gateway.input_observations import latest_input_observation, reset_input_observations
     reset_input_observations()
     user = _portal_user(perms=["chat.ai.use", "chat.ai.sandbox"])
     client = _obs_client(user)
     response = client.post(
         "/api/v1/assistant/input-observations",
-        json={"session_id": "ses_test00000000000000000000ab", "text": "\u043e\u0442\u043f\u0440\u0430\u0432\u044c \u043f\u0438\u0441\u044c\u043c\u043e \u043f\u0430\u0445\u043e\u0442\u0438\u043d\u0443"},
+        json={"session_id": "ses_test00000000000000000000ab", "input_id": "msg_route001", "text": "\u043e\u0442\u043f\u0440\u0430\u0432\u044c \u043f\u0438\u0441\u044c\u043c\u043e \u043f\u0430\u0445\u043e\u0442\u0438\u043d\u0443"},
     )
     assert response.status_code == 200, response.text
-    stored = latest_input_observation(user_id=int(user.id), session_id="ses_test00000000000000000000ab")
+    stored = latest_input_observation(user_id=int(user.id), session_id="ses_test00000000000000000000ab", input_id="msg_route001")
     assert stored and "\u043f\u0430\u0445\u043e\u0442\u0438\u043d\u0443" in stored
+    reset_input_observations()
+
+
+def test_input_observations_route_rejects_malformed_input_id_and_oversize_text(mail_intent_runtime):
+    user = _portal_user(perms=["chat.ai.use", "chat.ai.sandbox"])
+    client = _obs_client(user)
+    base = {"session_id": "ses_test00000000000000000000ab", "text": "hi"}
+    for bad in (
+        {**base, "input_id": "msg_bad shape!"},
+        {**base, "input_id": "notmsg_abc"},
+        {**base, "input_id": "msg_" + "a" * 61},
+        {**base, "input_id": "msg_ok1", "text": "x" * 16_001},
+    ):
+        response = client.post("/api/v1/assistant/input-observations", json=bad)
+        assert response.status_code == 422, (bad.get("input_id"), response.status_code)
+
+
+def test_input_observations_route_legacy_missing_input_id_is_noop(mail_intent_runtime):
+    """Legacy pre-correlation posts are accepted but never stored: uncorrelated
+    text must not anchor any review."""
+    from backend.assistant_gateway.input_observations import latest_input_observation, reset_input_observations
+    reset_input_observations()
+    user = _portal_user(perms=["chat.ai.use", "chat.ai.sandbox"])
+    client = _obs_client(user)
+    response = client.post(
+        "/api/v1/assistant/input-observations",
+        json={"session_id": "ses_test00000000000000000000ab", "text": "legacy uncorrelated text"},
+    )
+    assert response.status_code == 200, response.text
+    assert latest_input_observation(user_id=int(user.id), session_id="ses_test00000000000000000000ab", input_id="msg_any0001") is None
+    reset_input_observations()
+
+
+def test_input_observations_conflict_and_foreign_isolation(mail_intent_runtime):
+    from backend.assistant_gateway.input_observations import (
+        latest_input_observation,
+        record_input_observation,
+        reset_input_observations,
+    )
+    reset_input_observations()
+    session = "ses_test00000000000000000000ab"
+    # conflicting duplicate id with different text invalidates the key for the TTL.
+    record_input_observation(user_id=99, session_id=session, input_id="msg_dup001", text="first text")
+    record_input_observation(user_id=99, session_id=session, input_id="msg_dup001", text="different text")
+    assert latest_input_observation(user_id=99, session_id=session, input_id="msg_dup001") is None
+    # identical replay is a no-op that does not invalidate.
+    record_input_observation(user_id=99, session_id=session, input_id="msg_dup002", text="same text")
+    record_input_observation(user_id=99, session_id=session, input_id="msg_dup002", text="same text")
+    assert latest_input_observation(user_id=99, session_id=session, input_id="msg_dup002") == "same text"
+    # foreign user and foreign session never see the observation.
+    assert latest_input_observation(user_id=100, session_id=session, input_id="msg_dup002") is None
+    assert latest_input_observation(user_id=99, session_id="ses_test00000000000000000000cd", input_id="msg_dup002") is None
+    # invalid or missing ids are rejected, never a fallback.
+    assert latest_input_observation(user_id=99, session_id=session, input_id=None) is None
+    assert latest_input_observation(user_id=99, session_id="not-a-session", input_id="msg_dup002") is None
+    record_input_observation(user_id=99, session_id=session, input_id=None, text="uncorrelated")
+    record_input_observation(user_id=99, session_id=session, input_id="msg_oversize1", text="y" * 16_001)
+    assert latest_input_observation(user_id=99, session_id=session, input_id="msg_oversize1") is None
     reset_input_observations()
 
 
