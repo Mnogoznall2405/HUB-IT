@@ -160,12 +160,49 @@ def shared_card_status(*, user_id: int, session_id: str, action_id: str, enabled
                     or row.action_type in cards.OFFICE_MAIL_ACTIONS and result.get('ok') is not True)):
             status = 'unknown'
         data = {'action_type': row.action_type, 'status': status, 'success': status == cards.ACTION_STATUS_CONFIRMED}
+        if status == cards.ACTION_STATUS_PENDING and row.action_type == cards.ACTION_OFFICE_MAIL_SEND:
+            # Per-version correction locator for exactly this pending new letter:
+            # the urlsafe entropy suffix of its scoped run id. It correlates one
+            # explicit edit with one exact server re-read — never authorization.
+            run = str(row.run_id or '')
+            suffix = run[-16:]
+            if run[:-16] in (prefix, attached) and re.fullmatch(r'[A-Za-z0-9_-]{16}', suffix):
+                data['edit_ref'] = suffix
         task_id = result.get('task_id')
         if (data['success'] and 'office.tasks.get' in enabled_tools and row.action_type.startswith('office.task.')
                 and isinstance(task_id, str) and 0 < len(task_id) <= 80):
             data['task_id'] = task_id
         return data
     return None
+
+
+def resolve_shared_mail_edit_target(*, user_id: int, conversation_id: str, session_id: str, edit_ref: str) -> dict | None:
+    """Server-side re-read of the one pending new-letter card an edit_ref points at.
+
+    Exactly the parameterized ORM shape: same employee, same conversation, run id in
+    the two exact tab-correlated prefixes ending at this edit_ref, pending and
+    unexpired, already attached to a visible message. Anything else — zero rows,
+    ambiguity, a stale or foreign ref — is None, never a guess."""
+    if not isinstance(edit_ref, str) or re.fullmatch(r"[A-Za-z0-9_-]{16}", edit_ref) is None:
+        return None
+    prefix = shared_action_run_prefix(session_id)
+    attached = desktop_run_prefix(cards.DESKTOP_MAIL_RUN_PREFIX.rstrip('-'), SHARED_ACTION_GENERATION, session_id)
+    action = AppAiPendingAction
+    with app_session() as db:
+        rows = db.execute(select(action.id, action.run_id, action.message_id, action.payload_json).where(
+            action.requester_user_id == user_id, action.conversation_id == conversation_id,
+            action.run_id.in_([prefix + edit_ref, attached + edit_ref]),
+            action.action_type == cards.ACTION_OFFICE_MAIL_SEND, action.status == cards.ACTION_STATUS_PENDING,
+            action.expires_at > cards._utc_now(), action.message_id.is_not(None)).limit(2)).all()
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    if (str(conversation_id), str(row.message_id)) not in _visible_messages(user_id, [row.message_id]):
+        return None
+    payload = cards._json_loads(row.payload_json, {})
+    if not isinstance(payload, dict):
+        return None
+    return {"id": row.id, "run_id": row.run_id, "message_id": row.message_id, "payload": payload}
 
 
 def list_pending_action_links(*, current_user, limit: int, cursor: str | None,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
 import logging
@@ -77,6 +78,12 @@ ACTION_OFFICE_MAIL_REPLY = "office.mail.reply"
 ACTION_OFFICE_MAIL_FORWARD = "office.mail.forward"
 OFFICE_MAIL_ACTIONS = (ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD)
 DESKTOP_MAIL_RUN_PREFIX = "desktopmail-"
+
+# Server-owned attachment pins copied forward byte-exact by a verified edit_ref
+# correction — never anything the model supplied.
+_MAIL_REVISION_PINS = ("saved_document", "attachment_parent_id", "history_documents", "history_parent_id", "requires_attachment", "attachment_scope")
+_MAIL_REVISION_CONFLICT = "Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку."
+
 ACTION_OFFICE_TASK_CREATE = "office.task.create"
 ACTION_OFFICE_TASK_COMMENT = "office.task.comment"
 ACTION_OFFICE_TASK_STATUS = "office.task.status"
@@ -1198,13 +1205,37 @@ def create_pending_action(
     payload: dict[str, Any],
     preview: dict[str, Any],
     replace_action_id: str | None = None,
+    revision: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if revision is not None and not replace_action_id:
+        raise ValueError(_MAIL_REVISION_CONFLICT)
     now = _utc_now()
     with app_session() as session:
         from backend.ai_chat.access import require_conversation_access
-        require_conversation_access(conversation_id, requester_user_id, db=session, lock=True)
+        require_conversation_access(conversation_id, requester_user_id, db=session, lock=True, require_mapping=revision is not None)
         new_action_id = str(uuid4())
         if replace_action_id:
+            revision_payload = None
+            revision_run_id = ""
+            revision_message_id = ""
+            if revision is not None:
+                # Server-resolved correction of one pending new letter: the exact
+                # target row, re-read inside this transaction, must be byte-identical
+                # to what the resolver validated — anything else is a stale ref and
+                # the edit is refused with the same generic conflict as the CAS.
+                if (not isinstance(revision, dict) or action_type != ACTION_OFFICE_MAIL_SEND
+                        or _normalize_text(revision.get("id")) != _normalize_text(replace_action_id)
+                        or not isinstance(revision.get("payload"), dict)
+                        or not _normalize_text(revision.get("run_id"))
+                        or not _normalize_text(revision.get("message_id"))):
+                    raise ValueError(_MAIL_REVISION_CONFLICT)
+                scoped = re.fullmatch(r"mcpact-0-t([0-9a-f]{16})-[A-Za-z0-9_-]{16}", _normalize_text(run_id))
+                tab = scoped.group(1) if scoped else ""
+                if not tab or not _normalize_text(revision.get("run_id")).startswith((f"mcpact-0-t{tab}-", f"desktopmail-0-t{tab}-")):
+                    raise ValueError(_MAIL_REVISION_CONFLICT)
+                revision_payload = revision["payload"]
+                revision_run_id = _normalize_text(revision.get("run_id"))
+                revision_message_id = _normalize_text(revision.get("message_id"))
             target_json = session.scalar(
                 select(AppAiPendingAction.payload_json).where(
                     AppAiPendingAction.id == replace_action_id,
@@ -1215,6 +1246,16 @@ def create_pending_action(
             )
             if target_json is not None:
                 target_payload = _json_loads(target_json, {}) or {}
+                if revision is not None:
+                    # Both the full target payload and the exact pin dict — key
+                    # presence included — must match what the server re-read;
+                    # anything less is a stale or forged edit, never a bypass.
+                    if target_payload != revision_payload:
+                        raise ValueError(_MAIL_REVISION_CONFLICT)
+                    def _pin_dict(document):
+                        return {key: document[key] for key in _MAIL_REVISION_PINS if key in document}
+                    if _pin_dict(target_payload) != _pin_dict(payload or {}):
+                        raise ValueError(_MAIL_REVISION_CONFLICT)
                 target_ref = target_payload.get("saved_document") if isinstance(target_payload.get("saved_document"), dict) else {}
                 target_needs_file = bool(target_payload.get("requires_attachment")) or bool(_normalize_text((target_ref or {}).get("file_id")))
                 new_ref = payload.get("saved_document") if isinstance(payload, dict) and isinstance(payload.get("saved_document"), dict) else {}
@@ -1223,7 +1264,7 @@ def create_pending_action(
                     and _normalize_text(payload.get("attachment_parent_id")) == _normalize_text(replace_action_id)
                     and bool(target_payload.get("requires_attachment"))
                 )
-                if "history_documents" in target_payload:
+                if revision is None and "history_documents" in target_payload:
                     # Waiting and bound history cards alike are protected from ANY
                     # replacement except the server attach/remove flow superseding
                     # the exact parent — tool edits can never drop or substitute
@@ -1235,21 +1276,33 @@ def create_pending_action(
                     )
                     if not server_history_attach:
                         raise ValueError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
-                elif target_needs_file and not (server_attach and _normalize_text((new_ref or {}).get("file_id"))):
+                elif revision is None and target_needs_file and not (server_attach and _normalize_text((new_ref or {}).get("file_id"))):
                     # A replacement that cannot carry the verified file forward would
                     # silently drop the required or already attached document. Only the
                     # server-side attach flow (which re-pins the checked file onto a
                     # still-waiting target) may supersede such a card; model-driven
                     # edits are refused with the same generic conflict as the CAS.
                     raise ValueError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
+            replace_filters = [
+                AppAiPendingAction.id == replace_action_id,
+                AppAiPendingAction.conversation_id == conversation_id,
+                AppAiPendingAction.requester_user_id == requester_user_id,
+                AppAiPendingAction.action_type.in_((*OFFICE_MAIL_ACTIONS, ACTION_CHAT_MESSAGE_SEND)),
+                AppAiPendingAction.status == ACTION_STATUS_PENDING,
+                AppAiPendingAction.expires_at > now,
+            ]
+            if revision is not None:
+                # A correction cancels exactly the server-resolved row: the scoped
+                # run id, the send action type and the attached message all match,
+                # so a stale or foreign ref can never supersede the wrong card.
+                replace_filters.extend([
+                    AppAiPendingAction.run_id == revision_run_id,
+                    AppAiPendingAction.action_type == ACTION_OFFICE_MAIL_SEND,
+                    AppAiPendingAction.message_id == revision_message_id,
+                ])
             replaced = session.execute(
                 update(AppAiPendingAction).where(
-                    AppAiPendingAction.id == replace_action_id,
-                    AppAiPendingAction.conversation_id == conversation_id,
-                    AppAiPendingAction.requester_user_id == requester_user_id,
-                    AppAiPendingAction.action_type.in_((*OFFICE_MAIL_ACTIONS, ACTION_CHAT_MESSAGE_SEND)),
-                    AppAiPendingAction.status == ACTION_STATUS_PENDING,
-                    AppAiPendingAction.expires_at > now,
+                    *replace_filters,
                 ).values(
                     status=ACTION_STATUS_CANCELLED,
                     result_json=_json_dumps({"superseded_by": new_action_id}),
@@ -1281,6 +1334,8 @@ def create_pending_action(
             dedupe_key=dedupe_key,
         )
         if existing is not None:
+            if revision is not None:
+                raise ValueError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
             # Idempotent replay: a timeout/retry of the same draft creation returns the
             # surviving card instead of inserting a duplicate. The original run/message
             # linkage is preserved; within-run retries re-attach naturally because the
@@ -1321,6 +1376,8 @@ def create_pending_action(
                 dedupe_key=dedupe_key,
             )
             if winner is not None and winner.id != new_action_id:
+                if revision is not None:
+                    raise ValueError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
                 return _card_with_dedupe_replay_marker(winner)
             raise
         return _action_to_card(row)
@@ -1913,9 +1970,16 @@ def build_office_mail_draft(
     attachment_parent_id: str | None = None,
     history_documents: list[dict[str, Any]] | None = None,
     history_parent_id: str | None = None,
+    revision: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if action_type not in OFFICE_MAIL_ACTIONS:
         raise ValueError(f"Unsupported office mail action_type: {action_type}")
+    if revision is not None and (
+        action_type != ACTION_OFFICE_MAIL_SEND or not pin_delivery or helpdesk_mail
+        or saved_document is not None or requires_attachment or attachment_parent_id is not None
+        or history_documents is not None or history_parent_id is not None
+    ):
+        raise ValueError("revision edits are only supported for a delivery-pinned new-mail draft")
     payload = dict(payload or {})
     # The attachment requirement and its session scope are server-owned state:
     # the tool arguments always carry the raw flag (model_dump), so it is popped
@@ -2048,6 +2112,15 @@ def build_office_mail_draft(
         normalized_payload["attachment_scope"] = run_id[:-16] if scoped else "shared"
         if history_parent_id is not None:
             normalized_payload["history_parent_id"] = _normalize_text(history_parent_id)
+    if revision is not None:
+        # Copy forward ONLY the server-owned pins of the exact target payload —
+        # including an empty waiting history list — never anything the model sent.
+        target_payload = revision.get("payload") if isinstance(revision, dict) else None
+        if not isinstance(target_payload, dict) or not target_payload.get("pin_delivery"):
+            raise ValueError("revision target is not a delivery-pinned new letter")
+        for pin_key in _MAIL_REVISION_PINS:
+            if pin_key in target_payload:
+                normalized_payload[pin_key] = deepcopy(target_payload[pin_key])
     preview = _build_office_mail_preview_v2(action_type=action_type, payload=normalized_payload)
     if isinstance(review, dict):
         # Display annotations for the decision point: conflict warnings join the
@@ -2071,7 +2144,8 @@ def build_office_mail_draft(
         database_id=None,
         payload=normalized_payload,
         preview=preview,
-        replace_action_id=_normalize_text(payload.get("replace_action_id")) or None,
+        replace_action_id=(_normalize_text(revision.get("id")) if revision is not None else (_normalize_text(payload.get("replace_action_id")) or None)),
+        revision=revision,
     )
 
 
@@ -3476,6 +3550,8 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
         desktop_mail = row.action_type in OFFICE_MAIL_ACTIONS and (
             _normalize_text(row.run_id).startswith(DESKTOP_MAIL_RUN_PREFIX)
             or (shared_tagged and row.action_type in {ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD})
+            or (shared_tagged and row.action_type == ACTION_OFFICE_MAIL_SEND
+                and bool((_json_loads(row.payload_json, {}) or {}).get('attachment_parent_id')))
         )
         if desktop_mail:
             # mail_intent imports the action builders. Recheck before returning even a replayed preview.

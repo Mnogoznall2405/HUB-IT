@@ -472,10 +472,11 @@ async def create_input_observation(
     current_user: User = Depends(_assistant_permission),
 ):
     """The portal frame bridge mirrors each submitted composer prompt here so the
-    structured send review can anchor the model-chosen recipient and letter in what
-    the user actually typed. Portal-session authenticated (this is a browser-facing
+    structured send review can anchor the model-chosen recipient, letter and exact
+    document name in what the user actually typed. Portal-session authenticated (this is a browser-facing
     route, unlike the host-side grant-authorized MCP surface). In-memory, short-TTL,
-    own-cards-only; the observation never becomes authority — it only shapes display
+    own-cards-only; the observation can narrow which file matches the requested
+    document name, never any permission — and otherwise only shapes display
     annotations on the user's own confirmation cards."""
     from .mcp import _act_mail_send_draft_enabled
 
@@ -496,6 +497,7 @@ async def create_input_observation(
         record_input_observation,
         user_id=int(current_user.id),
         session_id=payload.session_id,
+        input_id=payload.input_id,
         text=payload.text,
     )
     return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})

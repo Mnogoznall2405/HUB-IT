@@ -635,12 +635,14 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
         if (grantRequest.signal.aborted) return;
         setSourceRequest(sourceEnabled && request ? request : null);
       },
-      onPromptObserved: ({ sessionId, text }) => {
+      onPromptObserved: ({ sessionId, inputId, text }) => {
         // Fire-and-forget mirror for the server-side send review (recipient anchor /
         // content-conflict annotations on confirmation cards). In-memory and short-TTL
         // on the server; a failure only degrades annotations, never the prompt itself.
-        if (grantRequest.signal.aborted) return;
-        apiClient.post('/assistant/input-observations', { session_id: sessionId, text }).catch(() => {});
+        // Only while this exact account holds the unaborted grant: the observation is
+        // correlated to the exact admitted input id, never to a foreign session.
+        if (grantRequest.signal.aborted || !isCurrent()) return;
+        apiClient.post('/assistant/input-observations', { session_id: sessionId, input_id: inputId, text }, { signal: grantRequest.signal }).catch(() => {});
       },
       onUploadTurnViewed: (sessionId) => setUploadView({ sessionId }),
       getAssistantGrant: async () => {

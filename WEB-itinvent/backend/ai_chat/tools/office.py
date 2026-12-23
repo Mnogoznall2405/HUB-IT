@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
@@ -216,6 +218,8 @@ class MailSearchArgs(BaseModel):
 class MailGetMessageArgs(BaseModel):
     message_id: str = Field(..., min_length=1, max_length=2048)
     mailbox_id: Optional[str] = Field(default=None, max_length=128)
+    body_offset: int = Field(default=0, ge=0, strict=True, description="For a continuation copy next_body_offset with body_revision from the previous page.")
+    body_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @field_validator("message_id", "mailbox_id", mode="before")
     @classmethod
@@ -353,10 +357,12 @@ class MailDraftArgs(BaseModel):
     @model_validator(mode="after")
     def _drop_duplicate_recipients(self):
         # An address listed in "to" is not repeated in cc/bcc, and one in cc not in bcc.
+        # Slice assignment mutates in place: a reassignment would mark the field as
+        # explicitly supplied in model_fields_set even when the model never sent it.
         seen = {item.lower() for item in self.to}
-        self.cc = [item for item in self.cc if item.lower() not in seen]
+        self.cc[:] = [item for item in self.cc if item.lower() not in seen]
         seen |= {item.lower() for item in self.cc}
-        self.bcc = [item for item in self.bcc if item.lower() not in seen]
+        self.bcc[:] = [item for item in self.bcc if item.lower() not in seen]
         return self
 
     @field_validator("subject", "body", "mailbox_id", mode="before")
@@ -400,6 +406,27 @@ class MailSendDraftArgs(MailDraftArgs):
                 raise ValueError("use either requires_attachment or attachment_version, not both")
             if self.attachment_version == "both" and self.attachment_name:
                 raise ValueError("both selects the two shared documents without a name")
+        return self
+
+
+class SharedMailSendArgs(MailSendDraftArgs):
+    """Shared-actions (v4) send input: raw replacement ids and file mixing never come
+    from the model. The one correction channel is edit_ref copied exactly from
+    assistant.card_status of the pending new letter."""
+
+    edit_ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{16}$", description="For an explicit correction only: copy edit_ref from assistant.card_status for this pending new letter. Supply complete updated recipients, subject and body; omit all attachment options. Never retry as a new draft.")
+
+    @model_validator(mode="after")
+    def _validate_shared_send_contract(self):
+        if "edit_ref" in self.model_fields_set and self.edit_ref is None:
+            raise ValueError("edit_ref must be copied exactly from assistant.card_status, never null")
+        for raw in ("replace_action_id", "attachment_refs", "generated_file_specs"):
+            if raw in self.model_fields_set:
+                raise ValueError(f"{raw} is never accepted on the shared send")
+        if self.edit_ref is not None and (
+            {"requires_attachment", "attachment_version", "attachment_name"} & self.model_fields_set
+        ):
+            raise ValueError("an edit carries complete updated recipients, subject and body; omit all attachment options")
         return self
 
 
@@ -593,7 +620,11 @@ class MailSearchTool(AiTool):
 
 class MailGetMessageTool(AiTool):
     tool_id = OFFICE_TOOL_MAIL_GET_MESSAGE
-    description = "Open one mail message for the current user. Use after office.mail.search when the user needs full message details."
+    description = (
+        "Open one mail message for the current user. Use after office.mail.search when the user needs full message details. "
+        "When body_text ends cut off and next_body_offset is set, follow it with body_offset plus the unchanged body_revision, "
+        "same mailbox_id and message_id, until next_body_offset is null."
+    )
     input_model = MailGetMessageArgs
     stage = "checking_office"
     timeout_sec = 180.0
@@ -601,15 +632,49 @@ class MailGetMessageTool(AiTool):
     def execute(self, *, context: AiToolExecutionContext, args: MailGetMessageArgs) -> AiToolResult:
         _require_permission(context, PERM_MAIL_ACCESS)
         session = context.tool_settings.get("shared_mail_session")
+        continuation = args.body_offset > 0
+        if continuation and not args.body_revision:
+            raise AiToolValidationError(
+                "body_offset continuation requires body_revision copied from the previous page."
+            )
         message = mail_service.get_message(
             user_id=int(context.user_id),
             mailbox_id=args.mailbox_id,
             message_id=args.message_id,
-            **({"fresh": True} if session else {}),
+            **({"fresh": True} if session or continuation else {}),
         )
         data = _mail_message_for_ai(message)
         # A projection can never inherit a receipt, even if the store grew one.
         data.pop("source_ref", None)
+        # Pagination cursors are owned by this layer alone: anything the store or
+        # the metadata carried under these keys is dropped, never trusted.
+        for cursor_key in ("body_offset", "body_revision", "next_body_offset"):
+            data.pop(cursor_key, None)
+        body = data.get("body_text")
+        revision = hashlib.sha256(
+            json.dumps([data.get("mailbox_id"), data.get("id"), body], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        if args.body_revision is not None and args.body_revision != revision:
+            raise AiToolValidationError(
+                "body_revision does not match the current message body; restart pagination from offset 0."
+            )
+        if continuation:
+            if not isinstance(body, str):
+                raise AiToolValidationError(
+                    "body_offset continuation needs a plain-text body; this message body is unavailable for paging."
+                )
+            if args.body_offset >= len(body):
+                raise AiToolValidationError(
+                    "body_offset is past the end of the message body; nothing left to page."
+                )
+        if isinstance(body, str):
+            data["body_text"] = body[args.body_offset:]
+        # Cursor metadata belongs to the MCP paging contract or an explicit
+        # continuation request — other callers get the plain projection only.
+        if context.bot_id == "hub-assistant-mcp" or continuation or args.body_revision is not None:
+            data["body_offset"] = args.body_offset
+            data["body_revision"] = revision
+            data["next_body_offset"] = None
         if (session and str(message.get("id") or "") == args.message_id
                 and message.get("mailbox_id")
                 and (not args.mailbox_id or str(message.get("mailbox_id") or "") == args.mailbox_id)):
@@ -841,6 +906,7 @@ class MailSendDraftTool(AiTool):
         "resolve names with office.mail.contacts.resolve first."
     )
     input_model = MailSendDraftArgs
+    shared_draft_model = SharedMailSendArgs
     stage = "checking_office"
 
     def execute(self, *, context: AiToolExecutionContext, args: MailSendDraftArgs) -> AiToolResult:
@@ -850,6 +916,9 @@ class MailSendDraftTool(AiTool):
         review = (context.tool_settings or {}).get("mail_review")
         if context.bot_id == "hub-assistant-mcp" and (args.attachment_refs or args.generated_file_specs):
             raise AiToolValidationError("Для вложения используйте requires_attachment и карточку ассистента.")
+        edit_ref = getattr(args, "edit_ref", None)
+        if edit_ref is not None:
+            return self._execute_shared_edit(context=context, args=args, review=review, edit_ref=edit_ref)
         requires_attachment = bool(args.requires_attachment)
         selector = args.attachment_version
         if requires_attachment and selector is None and context.bot_id != "hub-assistant-mcp":
@@ -870,13 +939,17 @@ class MailSendDraftTool(AiTool):
             _require_permission(context, PERM_MY_FILES_READ)
             if args.replace_action_id or args.attachment_refs or args.generated_file_specs:
                 raise AiToolValidationError("Для письма с обязательным вложением не передавайте файлы или замену черновика.")
+        payload = args.model_dump(mode="json")
+        # The correction locator is a call-scoped keyword, never payload state:
+        # only the dedicated revision channel carries it server-side.
+        payload.pop("edit_ref", None)
         try:
             card = build_office_mail_draft(
                 action_type="office.mail.send",
                 conversation_id=context.conversation_id,
                 run_id=context.run_id,
                 requester_user_id=int(context.user_id),
-                payload=args.model_dump(mode="json"),
+                payload=payload,
                 pin_delivery=context.bot_id == "hub-assistant-mcp",
                 review=review if isinstance(review, dict) else None,
                 requires_attachment=requires_attachment,
@@ -885,6 +958,105 @@ class MailSendDraftTool(AiTool):
             # Build-time refusals (missing recipients, stale or attachment-protected
             # replace targets) are model-correctable input problems, not internal
             # errors: surface them through the validation boundary.
+            raise AiToolValidationError(str(exc)) from exc
+        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
+
+    def _execute_shared_edit(self, *, context: AiToolExecutionContext, args: MailSendDraftArgs, review, edit_ref: str) -> AiToolResult:
+        """Shared-only correction of one pending delivery-pinned new letter.
+
+        The edit_ref is a per-version locator, never authorization: ownership, scope
+        and permission checks run in full, the target is re-read server-side by its
+        exact run id, and server-owned attachment pins are copied forward by the
+        builder alone — the model only supplies recipients, subject and body."""
+        from backend.ai_chat.action_cards import build_office_mail_draft
+        from backend.ai_chat.action_inbox import resolve_shared_mail_edit_target
+        from backend.ai_chat.desktop_scope import shared_action_run_prefix
+
+        edit_unavailable = "Исправление черновика недоступно в этом контексте. Сообщите об ограничении."
+        if (context.bot_id != "hub-assistant-mcp" or context.intent_mode != "act_draft"
+                or not context.user_payload.get("_shared_actions")):
+            raise AiToolValidationError("Исправление черновика письма недоступно в этом контексте. Сообщите об ограничении.")
+        if not isinstance(review, dict):
+            raise AiToolValidationError(edit_unavailable)
+        _require_permission(context, PERM_MAIL_ACCESS)
+        session = _normalize_text((context.tool_settings or {}).get("shared_mail_session"))
+        run_id = _normalize_text(context.run_id)
+        scoped = re.fullmatch(r"mcpact-0-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}", run_id) is not None
+        if not session or not scoped or not run_id.startswith(shared_action_run_prefix(session)):
+            raise AiToolValidationError(edit_unavailable)
+        target = resolve_shared_mail_edit_target(
+            user_id=int(context.user_id),
+            conversation_id=str(context.conversation_id),
+            session_id=session,
+            edit_ref=edit_ref,
+        )
+        if target is None:
+            raise AiToolValidationError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
+        target_payload = target["payload"]
+        edit_refusal = "Этот черновик нельзя исправить через edit_ref. Обновите карточку."
+        if not target_payload.get("pin_delivery") or target_payload.get("helpdesk_mail"):
+            raise AiToolValidationError(edit_refusal)
+        if (target_payload.get("reply_to_message_id") or target_payload.get("forward_message_id")
+                or target_payload.get("attachment_refs") or target_payload.get("generated_file_specs")):
+            raise AiToolValidationError(edit_refusal)
+        if str(target.get("run_id") or "").startswith("desktopmail-") and not (
+            target_payload.get("saved_document") and target_payload.get("attachment_parent_id")
+        ):
+            raise AiToolValidationError(edit_refusal)
+        scope = target_payload.get("attachment_scope")
+        if scope and scope != run_id[:-16]:
+            raise AiToolValidationError(edit_refusal)
+        if ("history_documents" in target_payload or target_payload.get("requires_attachment")) and scope != run_id[:-16]:
+            raise AiToolValidationError(edit_refusal)
+        # A waiting card with an empty history is bound through chat permissions:
+        # the file arrives attached in the conversation, never through my_files.
+        waiting_empty_history = isinstance(target_payload.get("history_documents"), list) and not target_payload["history_documents"]
+        if (target_payload.get("saved_document") or target_payload.get("requires_attachment")) and not waiting_empty_history:
+            _require_permission(context, PERM_MY_FILES_READ)
+        mailbox = target_payload.get("mailbox_id") or None
+        if "mailbox_id" in args.model_fields_set and (args.mailbox_id or None) != mailbox:
+            raise AiToolValidationError("Нельзя менять ящик черновика. Создайте новое письмо.")
+        if "is_html" in args.model_fields_set and bool(args.is_html) != bool(target_payload.get("is_html", True)):
+            raise AiToolValidationError("Нельзя менять формат черновика. Создайте новое письмо.")
+        cc = list(args.cc) if "cc" in args.model_fields_set else list(target_payload.get("cc") or [])
+        bcc = list(args.bcc) if "bcc" in args.model_fields_set else list(target_payload.get("bcc") or [])
+        # Inherited copies predate the new primary list: re-run the dedupe across
+        # all three so a recipient moved into `to` never stays duplicated behind.
+        seen = {address.lower() for address in args.to}
+        cc = [a for a in cc if a.lower() not in seen]
+        seen.update(a.lower() for a in cc)
+        bcc = [a for a in bcc if a.lower() not in seen]
+
+        def _sorted_lower(items):
+            return sorted(str(item).strip().lower() for item in items)
+
+        if (_sorted_lower(args.to) == _sorted_lower(target_payload.get("to") or [])
+                and _sorted_lower(cc) == _sorted_lower(target_payload.get("cc") or [])
+                and _sorted_lower(bcc) == _sorted_lower(target_payload.get("bcc") or [])
+                and _normalize_text(args.subject) == _normalize_text(target_payload.get("subject"))
+                and _normalize_text(args.body) == _normalize_text(target_payload.get("body"))):
+            raise AiToolValidationError("Нет изменений: черновик уже содержит этот текст и получателей.")
+        payload = {
+            "to": list(args.to),
+            "cc": cc,
+            "bcc": bcc,
+            "subject": args.subject,
+            "body": args.body,
+            "mailbox_id": mailbox,
+            "is_html": bool(target_payload.get("is_html", True)),
+        }
+        try:
+            card = build_office_mail_draft(
+                action_type="office.mail.send",
+                conversation_id=context.conversation_id,
+                run_id=context.run_id,
+                requester_user_id=int(context.user_id),
+                payload=payload,
+                pin_delivery=True,
+                review=review if isinstance(review, dict) else None,
+                revision=target,
+            )
+        except ValueError as exc:
             raise AiToolValidationError(str(exc)) from exc
         return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
 
@@ -954,7 +1126,7 @@ class MailSendDraftTool(AiTool):
                 conversation_id=context.conversation_id,
                 run_id=context.run_id,
                 requester_user_id=int(context.user_id),
-                payload=args.model_dump(mode="json"),
+                payload={key: value for key, value in args.model_dump(mode="json").items() if key != "edit_ref"},
                 pin_delivery=True,
                 review=review if isinstance(review, dict) else None,
                 history_documents=pins,

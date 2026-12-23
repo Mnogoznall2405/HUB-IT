@@ -335,6 +335,24 @@ def _after_choice_reply(card: dict[str, Any], current_user: User) -> None:
     )
 
 
+def _publish_mail_card_update(card: dict[str, Any], current_user: User) -> None:
+    from backend.ai_chat.action_cards import OFFICE_MAIL_ACTIONS
+
+    if (not isinstance(card, dict) or card.get('action_type') not in OFFICE_MAIL_ACTIONS
+            or not card.get('conversation_id') or not card.get('message_id')
+            or not {PERM_CHAT_READ, PERM_MAIL_ACCESS}.issubset(current_user.permissions or ())):
+        return
+    # Only the initiator's other sessions need this update. The existing publisher
+    # rechecks membership and serializes the persisted message, not the HTTP body.
+    chat_api()._schedule_chat_background_task(
+        chat_api()._publish_message_updated(
+            conversation_id=card['conversation_id'], message_id=card['message_id'],
+            member_user_ids=[int(current_user.id)], refresh_unread=False,
+        ),
+        label='publish_mail_card_update',
+    )
+
+
 @router.get("/ai/conversations/{conversation_id}/documents")
 async def list_ai_conversation_documents(
     conversation_id: str,
@@ -702,6 +720,7 @@ async def confirm_ai_action(
             timeout=ai_action_confirm_timeout_sec(),
         )
         _after_choice_reply(card, current_user)
+        _publish_mail_card_update(card, current_user)
         return card
     except asyncio.TimeoutError:
         raise HTTPException(
@@ -725,11 +744,13 @@ async def cancel_ai_action(
     from backend.ai_chat.action_cards import cancel_action
 
     try:
-        return await chat_api()._run_chat_call(
+        card = await chat_api()._run_chat_call(
             cancel_action,
             action_id=action_id,
             current_user=current_user,
         )
+        _publish_mail_card_update(card, current_user)
+        return card
     except LookupError:
         raise HTTPException(status_code=404, detail="Action was not found")
     except Exception as exc:

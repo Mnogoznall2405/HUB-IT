@@ -16,6 +16,10 @@ Verifies the v4 contract end-to-end against real sqlite app/chat storage:
 from __future__ import annotations
 
 import json
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256 as _sha256
 from types import SimpleNamespace
 from unittest.mock import Mock as _Mock
@@ -26,6 +30,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 import backend.assistant_gateway.mcp as assistant_mcp  # noqa: E402
+from backend.ai_chat import action_inbox  # noqa: E402
 from backend.api import deps
 from backend.api.v1 import chat as chat_api
 from backend.ai_chat.mail_reply import mail_source_ref
@@ -708,6 +713,91 @@ def test_v4_long_mail_can_still_start_reply(mail_intent_runtime, monkeypatch, cr
     mail.send_message.assert_not_called()
 
 
+def _page_call(client, runtime, original, *, offset=0, revision=None, meta=None):
+    args = {"message_id": original["id"], "mailbox_id": "work"}
+    if offset:
+        args["body_offset"] = offset
+    if revision is not None:
+        args["body_revision"] = revision
+    response = _mi_call(client, runtime, args, meta=meta or _mi_meta(), tool="hub_office_mail_get_message")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize("crowded", [False, True])
+def test_v4_mail_body_pagination_joins_exactly(mail_intent_runtime, monkeypatch, crowded):
+    """45k chars of Cyrillic/emoji/quotes/backslashes page losslessly: joining every
+    returned page in cursor order reproduces the exact original body, no gaps, no
+    marker bytes, each page inside the output budget with the same id and receipt."""
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    original = mail.get_message.return_value
+    unit = "\u0422\u0435\u043b\u043e \u00ab\u0446\u0438\u0442\u0430\u0442\u0430\u00bb \\ \u201equote\u201c \U0001f600\U0001f525 \u0439\u0446\u0443\u043a\u0435\u043d 0123456789\n"
+    body = (unit * (45_000 // len(unit) + 1))[:45_000]
+    assert len(body) == 45_000
+    original["body_text"] = body
+    if crowded:
+        original["to_people"] = [{"name": "\u042f" * 1000} for _ in range(40)]
+        original["to"] = ["a" * 200 + "@example.org"] * 40
+        original.update({f"field_{i}": "metadata" for i in range(45)})
+    client = _mi_client()
+    pages = []
+    offset = 0
+    revision = None
+    first_receipt = None
+    for _step in range(60):
+        result = _page_call(client, runtime, original, offset=offset, revision=revision)["result"]
+        payload = _payload(result)
+        data = payload["data"]
+        assert assistant_mcp._serialized_json_bytes(result) <= assistant_mcp.MCP_DOCUMENT_TOOL_OUTPUT_BYTES
+        assert data["id"] == original["id"]
+        assert data["body_offset"] == offset
+        if first_receipt is None:
+            first_receipt = data["source_ref"]
+        assert data["source_ref"] == first_receipt
+        pages.append(data["body_text"])
+        if data["next_body_offset"] is None:
+            break
+        # the cursor advances by exactly the emitted character count
+        assert data["next_body_offset"] == offset + len(data["body_text"])
+        assert len(data["body_text"]) > 0
+        revision = data["body_revision"]
+        offset = data["next_body_offset"]
+    else:
+        raise AssertionError("pagination did not terminate")
+    assert len(pages) > 1, "the 45k body must actually paginate"
+    joined = "".join(pages)
+    assert joined == body
+    assert "\u2026[mcp truncated" not in joined
+    mail.send_message.assert_not_called()
+
+
+def test_v4_mail_body_pagination_refuses_stale_or_missing_revision(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    original = mail.get_message.return_value
+    original["body_text"] = "\u0414\u043b\u0438\u043d\u043d\u043e\u0435 \u0442\u0435\u043b\u043e " * 3000
+    client = _mi_client()
+    first = _payload(_page_call(client, runtime, original)["result"])["data"]
+    assert first["next_body_offset"], first.get("next_body_offset")
+
+    def refused(reply):
+        return "error" in reply or (reply.get("result") or {}).get("isError") is True
+
+    # missing revision on a continuation is refused
+    assert refused(_page_call(client, runtime, original, offset=first["next_body_offset"]))
+    # a wrong revision is refused
+    assert refused(_page_call(client, runtime, original, offset=first["next_body_offset"], revision="0" * 64))
+    # changing the body invalidates the honest revision too
+    original["body_text"] = original["body_text"] + "!"
+    assert refused(_page_call(client, runtime, original, offset=first["next_body_offset"], revision=first["body_revision"]))
+    # offset past the end is refused even with the honest current revision
+    original["body_text"] = "short"
+    current = _payload(_page_call(client, runtime, original)["result"])["data"]
+    assert refused(_page_call(client, runtime, original, offset=len("short"), revision=current["body_revision"]))
+    mail.send_message.assert_not_called()
+
+
 def test_v4_mail_search_preserves_exact_ids_and_next_offset(mail_intent_runtime, monkeypatch):
     runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
     mail = _Mock(spec_set=["list_messages"])
@@ -795,6 +885,298 @@ def test_v4_card_status_pending_expiry_reads_expired_without_mutating(act_runtim
         assert db.get(AppAiPendingAction, card["pending_action_id"]).status == "pending"
 
 
+EDIT_SUBJECT = "\u041f\u0435\u0440\u0432\u0430\u044f \u0442\u0435\u043c\u0430"
+EDIT_BODY_ONE = "\u0422\u0435\u043a\u0441\u0442 \u043f\u0435\u0440\u0432\u043e\u0439 \u0432\u0435\u0440\u0441\u0438\u0438 \u043f\u0438\u0441\u044c\u043c\u0430."
+EDIT_BODY_TWO = "\u0418\u0441\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u043d\u044b\u0439 \u0442\u0435\u043a\u0441\u0442 \u043f\u0438\u0441\u044c\u043c\u0430."
+
+
+def _v4_send(client, runtime, args, meta=None):
+    return _mi_call(client, runtime, args, meta=meta or _mi_meta(), tool="hub_office_action_mail_send_draft")
+
+
+def _status_read(client, runtime, action_id, meta=None):
+    reply = _mi_call(client, runtime, {"pending_action_id": action_id}, meta=meta or _mi_meta(),
+                     tool="hub_assistant_card_status")
+    assert reply.status_code == 200, reply.text
+    result = reply.json()["result"]
+    assert result.get("isError") is not True, reply.text
+    return _payload(result)["data"]
+
+
+def _plain_send_card(client, runtime, meta=None, **overrides):
+    args = {"to": ["first@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_ONE}
+    args.update(overrides)
+    card = _card_of(_v4_send(client, runtime, args, meta))
+    return card
+
+
+def test_v4_shared_send_wire_schema_edit_ref_without_raw_fields(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    reply = client.post(
+        MI_MCP_URL,
+        json={"jsonrpc": "2.0", "id": "list-edit", "method": "tools/list", "params": {}},
+        headers=[("Authorization", f"Bearer {runtime.token}")],
+    )
+    assert reply.status_code == 200, reply.text
+    entry = next(tool for tool in reply.json()["result"]["tools"] if tool["name"] == "hub_office_action_mail_send_draft")
+    properties = entry["inputSchema"]["properties"]
+    assert "edit_ref" in properties
+    for raw in ("replace_action_id", "attachment_refs", "generated_file_specs"):
+        assert raw not in properties, raw
+    assert "edit_ref" in entry["description"]
+    assert "replace_action_id" not in entry["description"]
+
+
+def test_v4_mail_send_edit_ref_correction_replaces_pending_card(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    meta = _mi_meta()
+    card = _plain_send_card(client, runtime, meta, cc=["copy@example.org"])
+    first_id = card["pending_action_id"]
+    data = _status_read(client, runtime, first_id, meta)
+    assert data["status"] == "pending"
+    edit_ref = data["edit_ref"]
+    edited = _v4_send(client, runtime,
+                      {"to": ["second@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_TWO, "edit_ref": edit_ref},
+                      meta)
+    new_card = _card_of(edited)
+    new_id = new_card["pending_action_id"]
+    assert new_id != first_id
+    with app_session(runtime.saved.act.url) as db:
+        rows = {row.id: row for row in db.execute(select(AppAiPendingAction)).scalars()}
+    old_row, new_row = rows[first_id], rows[new_id]
+    assert old_row.status == "cancelled"
+    assert json.loads(old_row.result_json)["superseded_by"] == new_id
+    payload = json.loads(new_row.payload_json)
+    assert payload["to"] == ["second@example.org"]
+    assert payload["body"] == EDIT_BODY_TWO
+    # unmentioned cc is preserved from the exact target; the envelope never moved
+    assert payload["cc"] == ["copy@example.org"]
+    assert payload["pin_delivery"] is True
+    assert "edit_ref" not in payload
+    assert json.loads(new_row.preview_json)["review"]["recipient_anchor"] in {"anchored", "unanchored", "no_input"}
+    # the chain resolves to the replacement with a rotated locator
+    rotated = _status_read(client, runtime, first_id, meta)
+    assert rotated["status"] == "pending"
+    assert rotated["edit_ref"] != edit_ref
+    # the cancelled original cannot confirm; the replacement confirms and sends once
+    portal = _attach_client(_portal_user(perms=MI_PERMS + ["chat.read"]))
+    stale = portal.post(f"/api/v1/chat/ai/actions/{first_id}/confirm")
+    assert stale.status_code != 200 or stale.json().get("status") not in {"confirmed", "executing"}, stale.text
+    assert len(runtime.saved.sends) == 0
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{new_id}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert len(runtime.saved.sends) == 1
+    assert runtime.saved.sends[0]["to"] == ["second@example.org"]
+
+
+def test_v4_mail_send_edit_ref_rejection_matrix(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    meta = _mi_meta()
+    card = _plain_send_card(client, runtime, meta)
+    first_id = card["pending_action_id"]
+    edit_ref = _status_read(client, runtime, first_id, meta)["edit_ref"]
+    base = {"to": ["second@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_TWO}
+
+    def rows():
+        with app_session(runtime.saved.act.url) as db:
+            return db.execute(select(AppAiPendingAction)).scalars().all()
+
+    before = len(rows())
+    hostile_cases = [
+        # raw replacement ids never come from the model, even alongside a valid edit
+        {**base, "replace_action_id": first_id},
+        {**base, "replace_action_id": None},
+        {**base, "edit_ref": edit_ref, "replace_action_id": first_id},
+        # attachment options never mix with an edit
+        {**base, "edit_ref": edit_ref, "requires_attachment": True},
+        {**base, "edit_ref": edit_ref, "attachment_version": "latest"},
+        {**base, "edit_ref": edit_ref, "attachment_refs": [{"message_id": "m", "attachment_id": "a"}]},
+        {**base, "edit_ref": edit_ref, "generated_file_specs": [{"name": "x.txt"}]},
+        # an explicit null locator is as invalid as a forged one
+        {**base, "edit_ref": None},
+        {**base, "edit_ref": "x" * 16},
+    ]
+    for hostile in hostile_cases:
+        reply = _v4_send(client, runtime, hostile, meta)
+        body = reply.json()
+        assert "error" in body or body["result"].get("isError") is True, (hostile, reply.text)
+    # a foreign tab never resolves the locator either
+    foreign = _v4_send(client, runtime, {**base, "edit_ref": edit_ref}, meta=_mi_meta("ses_" + "z" * 26))
+    foreign_body = foreign.json()
+    assert "error" in foreign_body or foreign_body["result"].get("isError") is True, foreign.text
+    assert len(rows()) == before
+    assert all(row.status == "pending" for row in rows())
+    assert len(runtime.saved.sends) == 0
+
+
+def test_v4_mail_send_edit_ref_replay_after_first_edit(mail_intent_runtime, monkeypatch):
+    """A replayed edit_ref yields exactly one new card: the replay is refused
+    with no side effects and the surviving draft is never lost."""
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    meta = _mi_meta()
+    card = _plain_send_card(client, runtime, meta)
+    first_id = card["pending_action_id"]
+    edit_ref = _status_read(client, runtime, first_id, meta)["edit_ref"]
+    base = {"to": ["second@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_TWO, "edit_ref": edit_ref}
+    first = _card_of(_v4_send(client, runtime, base, meta))
+    replay = _v4_send(client, runtime, base, meta)
+    replay_body = replay.json()
+    assert "error" in replay_body or replay_body["result"].get("isError") is True, replay.text
+    with app_session(runtime.saved.act.url) as db:
+        rows = db.execute(select(AppAiPendingAction)).scalars().all()
+    pending = [row for row in rows if row.status == "pending"]
+    assert len(pending) == 1
+    assert pending[0].id == first["pending_action_id"]
+    cancelled = [row for row in rows if row.status == "cancelled"]
+    assert len(cancelled) == 1 and cancelled[0].id == first_id
+    assert len(runtime.saved.sends) == 0
+
+
+def test_v4_mail_send_edit_ref_concurrent_race_exactly_one_wins(mail_intent_runtime, monkeypatch):
+    """Two simultaneous HTTP edits of the same edit_ref: exactly one survives, the
+    loser is a controlled validation conflict — never an internal error — and the
+    original draft is never lost without a confirmed replacement."""
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    original = _plain_send_card(client, runtime)["pending_action_id"]
+    ref = _status_read(client, runtime, original)["edit_ref"]
+    barrier = threading.Barrier(2, timeout=15)
+    real = action_inbox.resolve_shared_mail_edit_target
+
+    def both_read(**kwargs):
+        row = real(**kwargs)
+        assert row is not None
+        barrier.wait()
+        return row
+
+    monkeypatch.setattr(action_inbox, "resolve_shared_mail_edit_target", both_read)
+
+    def submit(subject):
+        return _v4_send(_mi_client(), runtime, dict(to=["first@example.org"], subject=subject, body=EDIT_BODY_TWO, edit_ref=ref)).json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(submit, ["first change", "second change"]))
+
+    def succeeded(body):
+        return "error" not in body and (body.get("result") or {}).get("isError") is not True
+
+    winners = [body for body in responses if succeeded(body)]
+    losers = [body for body in responses if not succeeded(body)]
+    assert len(winners) == 1, responses
+    assert len(losers) == 1, responses
+    loser = losers[0]
+    # Controlled validation conflict, never the internal-error boundary.
+    assert "tool_internal_error" not in json.dumps(loser, ensure_ascii=False)
+    assert "error" in loser or (loser.get("result") or {}).get("isError") is True
+    with app_session(runtime.saved.act.url) as db:
+        rows = db.execute(select(AppAiPendingAction)).scalars().all()
+    cancelled = [row for row in rows if row.status == "cancelled"]
+    pending = [row for row in rows if row.status == "pending"]
+    assert len(cancelled) == 1 and cancelled[0].id == original
+    assert json.loads(cancelled[0].result_json)["superseded_by"] == pending[0].id
+    assert len(pending) == 1
+    assert len(rows) == 2
+    assert len(runtime.saved.sends) == 0
+
+
+def test_v4_mail_send_edit_into_existing_payload_collision_refused(mail_intent_runtime, monkeypatch):
+    """Editing one pending draft into the exact payload of another pending draft
+    collides on the dedupe key: the edit is refused and BOTH drafts survive."""
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    meta = _mi_meta()
+    first = _plain_send_card(client, runtime, meta, subject="first subject")["pending_action_id"]
+    second_args = {"to": ["first@example.org"], "subject": "second subject", "body": EDIT_BODY_TWO}
+    second = _plain_send_card(client, runtime, meta, subject="second subject", body=EDIT_BODY_TWO)["pending_action_id"]
+    ref = _status_read(client, runtime, first, meta)["edit_ref"]
+    collision = _v4_send(client, runtime, {**second_args, "edit_ref": ref}, meta)
+    body = collision.json()
+    assert "error" in body or (body.get("result") or {}).get("isError") is True, collision.text
+    assert "tool_internal_error" not in json.dumps(body, ensure_ascii=False)
+    with app_session(runtime.saved.act.url) as db:
+        rows = db.execute(select(AppAiPendingAction)).scalars().all()
+    statuses = {row.id: row.status for row in rows}
+    assert statuses.get(first) == "pending" and statuses.get(second) == "pending"
+    assert len(rows) == 2
+    assert len(runtime.saved.sends) == 0
+
+
+def test_v4_mail_send_edit_ref_expired_target_rejected(mail_intent_runtime, monkeypatch):
+    """An edit_ref whose target expired is stale: the edit is refused and no new
+    rows appear."""
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    meta = _mi_meta()
+    first_id = _plain_send_card(client, runtime, meta)["pending_action_id"]
+    ref = _status_read(client, runtime, first_id, meta)["edit_ref"]
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppAiPendingAction, first_id)
+        row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        db.flush()
+    reply = _v4_send(client, runtime,
+                     {"to": ["second@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_TWO, "edit_ref": ref},
+                     meta)
+    body = reply.json()
+    assert "error" in body or (body.get("result") or {}).get("isError") is True, reply.text
+    with app_session(runtime.saved.act.url) as db:
+        rows = db.execute(select(AppAiPendingAction)).scalars().all()
+    assert len(rows) == 1 and rows[0].id == first_id
+    assert len(runtime.saved.sends) == 0
+
+
+def test_v4_mail_send_edit_moves_copy_to_primary_without_duplicates(mail_intent_runtime, monkeypatch):
+    """A recipient moved from the inherited cc into the new `to` never stays
+    duplicated in the copy list; an untouched bcc carries forward as-is."""
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    meta = _mi_meta()
+    card = _plain_send_card(client, runtime, meta, cc=["moved@example.org", "stays@example.org"], bcc=["blind@example.org"])
+    first_id = card["pending_action_id"]
+    ref = _status_read(client, runtime, first_id, meta)["edit_ref"]
+    edited = _v4_send(client, runtime,
+                      {"to": ["first@example.org", "moved@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_TWO, "edit_ref": ref},
+                      meta)
+    new_card = _card_of(edited)
+    with app_session(runtime.saved.act.url) as db:
+        payload = json.loads(db.get(AppAiPendingAction, new_card["pending_action_id"]).payload_json)
+    assert payload["to"] == ["first@example.org", "moved@example.org"]
+    assert payload["cc"] == ["stays@example.org"]
+    assert payload["bcc"] == ["blind@example.org"]
+    assert len(runtime.saved.sends) == 0
+
+
+def test_v4_mail_send_edit_waiting_attachment_cannot_confirm_without_file(mail_intent_runtime, monkeypatch):
+    monkeypatch.setitem(globals(), "MEMORY_PERMS", MEMORY_PERMS + ["my_files.read"])
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    meta = _mi_meta()
+    created = _send_with_attachment(runtime, meta=meta)
+    card = _card_of(created)
+    first_id = card["pending_action_id"]
+    edit_ref = _status_read(client, runtime, first_id, meta)["edit_ref"]
+    edited = _v4_send(client, runtime,
+                      {"to": ["ivanov@corp.local"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_TWO, "edit_ref": edit_ref},
+                      meta)
+    new_card = _card_of(edited)
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppAiPendingAction, new_card["pending_action_id"])
+        payload = json.loads(row.payload_json)
+        old = db.get(AppAiPendingAction, first_id)
+        old_payload = json.loads(old.payload_json)
+    # the empty waiting pins carry forward exactly: still impossible to confirm without the file
+    assert payload["requires_attachment"] is True
+    assert payload["attachment_scope"] == old_payload["attachment_scope"]
+    assert "saved_document" not in payload
+    portal = _attach_client(_portal_user(perms=MI_PERMS + ["chat.read"]))
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{new_card['pending_action_id']}/confirm")
+    assert confirm.status_code != 200 or confirm.json().get("status") not in {"confirmed", "executing"}, confirm.text
+    assert len(runtime.saved.sends) == 0
+
+
 def test_v4_card_status_follows_attachment_replacement_chain(mail_intent_runtime, monkeypatch):
     monkeypatch.setitem(globals(), "MEMORY_PERMS", MEMORY_PERMS + ["my_files.read"])
     runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
@@ -812,7 +1194,11 @@ def test_v4_card_status_follows_attachment_replacement_chain(mail_intent_runtime
         assert result.get("isError") is not True, reply.text
         return _payload(result)["data"]
 
-    assert read() == {"action_type": "office.mail.send", "status": "pending", "success": False}
+    first_read = read()
+    first_ref = first_read.pop("edit_ref")
+    assert first_read == {"action_type": "office.mail.send", "status": "pending", "success": False}
+    import re as _re
+    assert _re.fullmatch(r"[A-Za-z0-9_-]{16}", first_ref)
     content = b"chain-exact-bytes"
     file_id = _stage_saved_file(runtime.saved.files, "report.docx", content)
     portal = _attach_client(_portal_user(perms=MI_PERMS + ["chat.read"]))
@@ -820,12 +1206,55 @@ def test_v4_card_status_follows_attachment_replacement_chain(mail_intent_runtime
                            json=_attach_body(file_id, _sha256(content).hexdigest()))
     assert attached.status_code == 200, attached.text
     # The original id now resolves through the superseded chain to the pending replacement.
-    assert read() == {"action_type": "office.mail.send", "status": "pending", "success": False}
+    attached_read = read()
+    attached_ref = attached_read.pop("edit_ref")
+    assert attached_read == {"action_type": "office.mail.send", "status": "pending", "success": False}
+    # The locator rotates per version: the attached successor is a new run.
+    assert attached_ref != first_ref
     # A foreign tab never reads the chain.
     foreign = _mi_call(client, runtime, {"pending_action_id": original_id}, meta=_mi_meta("ses_" + "z" * 26),
                        tool="hub_assistant_card_status")
     assert foreign.status_code != 200 or foreign.json()["result"].get("isError"), foreign.text
-    confirm = portal.post(f"/api/v1/chat/ai/actions/{attached.json()['id']}/confirm")
+    # An explicit correction after the real portal attach: the file pins carry forward
+    # byte-exact, the ref rotates again and only the confirmed replacement sends.
+    attached_id = attached.json()["id"]
+    with app_session(runtime.saved.act.url) as db:
+        attached_payload = json.loads(db.get(AppAiPendingAction, attached_id).payload_json)
+    edited = _mi_call(client, runtime,
+                      {"to": ["corrected@example.org"], "subject": "\u0418\u0441\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u043d\u0430\u044f \u0442\u0435\u043c\u0430", "body": "\u041d\u043e\u0432\u044b\u0439 \u0442\u0435\u043a\u0441\u0442 \u0441 \u0444\u0430\u0439\u043b\u043e\u043c.", "edit_ref": attached_ref},
+                      meta=meta, tool="hub_office_action_mail_send_draft")
+    edited_card = _card_of(edited)
+    edited_id = edited_card["pending_action_id"]
+    assert edited_id not in {original_id, attached_id}
+    with app_session(runtime.saved.act.url) as db:
+        rows = {row.id: row for row in db.execute(select(AppAiPendingAction)).scalars()}
+    edited_payload = json.loads(rows[edited_id].payload_json)
+    assert edited_payload["to"] == ["corrected@example.org"]
+    assert edited_payload["saved_document"] == attached_payload["saved_document"]
+    assert edited_payload["attachment_parent_id"] == attached_payload["attachment_parent_id"]
+    assert edited_payload["pin_delivery"] is True
+    assert "edit_ref" not in edited_payload
+    assert rows[attached_id].status == "cancelled"
+    assert json.loads(rows[attached_id].result_json)["superseded_by"] == edited_id
+    rotated = read()
+    rotated_ref = rotated.pop("edit_ref")
+    assert rotated == {"action_type": "office.mail.send", "status": "pending", "success": False}
+    assert rotated_ref not in {first_ref, attached_ref}
+    # The superseded versions cannot confirm; only the exact replacement sends, once.
+    stale = portal.post(f"/api/v1/chat/ai/actions/{attached_id}/confirm")
+    assert stale.status_code != 200 or stale.json().get("status") not in {"confirmed", "executing"}, stale.text
+    assert len(runtime.saved.sends) == 0
+    # Even an innocuous override equal to the corrected recipients is refused on a
+    # file-carrying revision: the desktop-mail gates never lift for it.
+    from backend.ai_chat.action_cards import confirm_action
+    try:
+        confirm_action(action_id=edited_id, current_user=_portal_user(perms=MI_PERMS + ["chat.read"]),
+                       payload_overrides={"to": ["corrected@example.org"]})
+        raise AssertionError("payload override on an attached revision must be refused")
+    except ValueError:
+        pass
+    assert len(runtime.saved.sends) == 0
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{edited_id}/confirm")
     assert confirm.status_code == 200, confirm.text
     assert read() == {"action_type": "office.mail.send", "status": "confirmed", "success": True}
     assert len(runtime.saved.sends) == 1
