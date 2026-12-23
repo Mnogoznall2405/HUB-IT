@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 
-import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
+import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
 
 export const CHAT_PAGE_THREAD_POLL_MS = 6_000;
 
@@ -14,7 +14,7 @@ export function bootLoadAiBots({ loadAiBots } = {}) {
 }
 
 export function buildChatInitDebugPayload({
-  chatFeatureEnabled = CHAT_FEATURE_ENABLED,
+  chatFeatureEnabled = true,
   chatWsEnabled = CHAT_WS_ENABLED,
   threadPollMs = CHAT_PAGE_THREAD_POLL_MS,
 } = {}) {

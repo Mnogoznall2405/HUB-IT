@@ -1,7 +1,7 @@
 import { useCallback, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+
 import {
   applyChatPushDiagnostic,
   getChatNotificationState,
@@ -25,9 +25,7 @@ export const AppPushBootstrap = () => {
   const { user, hasPermission } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
-  const hasAppPushPermission = hasAnyAppPushPermission(hasPermission, {
-    chatFeatureEnabled: CHAT_FEATURE_ENABLED,
-  });
+  const hasAppPushPermission = hasAnyAppPushPermission(hasPermission);
   const isChatRoute = String(location?.pathname || '').startsWith('/chat');
 
   const runPushSync = useCallback((force = false) => {

@@ -2,7 +2,6 @@ import { useEffect, useRef } from 'react';
 
 import { chatAPI } from '../../api/client';
 import { sortSidebarConversations } from '../../components/chat/chatHelpers';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
 
 export default function useChatNotesConversationBootstrap({
   conversationsLoading,
@@ -14,7 +13,7 @@ export default function useChatNotesConversationBootstrap({
 
   useEffect(() => {
     // Обсуждение задачи (embedded) не показывает список бесед — «Заметки» там не нужны, лишний POST только тормозит открытие.
-    if (!enabled || !CHAT_FEATURE_ENABLED || notesEnsuredRef.current || conversationsLoading) return;
+    if (!enabled || notesEnsuredRef.current || conversationsLoading) return;
     notesEnsuredRef.current = true;
     void chatAPI.ensureNotesConversation()
       .then((notes) => {

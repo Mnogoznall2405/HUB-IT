@@ -116,6 +116,7 @@ export default function TasksDetailWorkspace({
   selectedTaskTab = 'comments',
   selectedTaskView = 'overview',
   taskDiscussionChatEnabled = false,
+  archiveComments = taskDiscussionChatEnabled,
   discussionOpening = false,
   discussionError = '',
   discussionConversationId = '',
@@ -296,7 +297,7 @@ export default function TasksDetailWorkspace({
       isMobile={isMobile}
       compactHeader={fillSelected}
       contentMode={fillSelected ? 'fill' : 'scroll'}
-      archiveComments={taskDiscussionChatEnabled}
+      archiveComments={archiveComments}
       onOpenParent={onOpenTask}
       actionMenuItems={actionMenuItems}
       onActionMenuSelect={(key) => {
@@ -462,7 +463,7 @@ export default function TasksDetailWorkspace({
                   statusMeta={statusMeta}
                   ui={ui}
                   theme={theme}
-                  taskDiscussionEnabled={taskDiscussionChatEnabled}
+                  taskDiscussionEnabled={archiveComments}
                 />
               </Stack>
 

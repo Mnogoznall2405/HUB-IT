@@ -534,9 +534,9 @@
 
 | Флаг | Что включает | Значение по умолчанию |
 |---|---|---|
-| `CHAT_FEATURE_ENABLED` (`VITE_CHAT_ENABLED`) | маршруты `/chat`, `/chat/open`, пункт меню, chat-бейджи, блоки чата на главной | включён на проде |
-| `CHAT_WS_ENABLED` (`VITE_CHAT_WS_ENABLED ?? VITE_CHAT_ENABLED`) | realtime-доставка чата | следует за чатом |
-| `TASK_DISCUSSION_CHAT_ENABLED` | обсуждение-чат в задаче | по конфигу |
+| чат (без флага) | маршруты `/chat`, `/chat/open`, пункт меню, chat-бейджи, блоки чата на главной | всегда в сборке; доступ по праву `chat.read` |
+| `CHAT_WS_ENABLED` (поддержка `WebSocket` в браузере) | realtime-доставка чата, иначе HTTP/polling | определяется браузером |
+| `TASK_DISCUSSION_CHAT_ENABLED` (backend) | обсуждение-чат в задаче | по конфигу backend; frontend читает `meta.task_discussion_enabled` и `capabilities.can_open_discussion` |
 | `VITE_HUB_REALTIME_ENABLED` / `VITE_HUB_REALTIME_RELAX_POLLING` | realtime-обновления hub | по конфигу |
 | `VITE_SCAN_SSE_ENABLED` | SSE Scan Center | по конфигу |
 | `VITE_CANONICAL_HOST` | принудительный канонический хост при входе | по конфигу |

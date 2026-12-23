@@ -3,12 +3,11 @@ import {
   isTransferActUploadTask,
 } from '../../lib/hubTaskIntegrations';
 import TasksDetailWorkspace from '../../components/hub/tasks/TasksDetailWorkspace';
-import { useTasksDetailSlice, useTasksFiltersSlice, useTasksUiSlice } from './TasksPageContext';
+import { useTasksDetailSlice, useTasksUiSlice } from './TasksPageContext';
 
 export default function TasksDetailPanel() {
   const ui = useTasksUiSlice();
   const detail = useTasksDetailSlice();
-  const filters = useTasksFiltersSlice();
 
   return (
     <TasksDetailWorkspace
@@ -20,7 +19,8 @@ export default function TasksDetailPanel() {
       selectedMobileTaskView={detail.selectedMobileTaskView}
       selectedTaskTab={detail.selectedTaskTab}
       selectedTaskView={detail.selectedTaskView}
-      taskDiscussionChatEnabled={filters.taskDiscussionChatEnabled}
+      taskDiscussionChatEnabled={detail.detailDiscussionEnabled}
+      archiveComments={detail.detailArchiveComments}
       discussionOpening={detail.discussionOpening}
       discussionError={detail.discussionError}
       discussionConversationId={detail.discussionConversationId}

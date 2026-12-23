@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 
-import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
+import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
 import { emitAgentDebugLog } from '../../lib/debugClientLog';
 import {
   CHAT_SWR_STALE_TIME_MS,
@@ -55,7 +55,7 @@ export default function useChatActiveThreadPolling({
   }, [socketStatus]);
 
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || !conversationBootstrapComplete) return undefined;
+    if (!conversationBootstrapComplete) return undefined;
 
     const shouldReconcileOnVisible = () => {
       const now = Date.now();
@@ -121,19 +121,30 @@ export default function useChatActiveThreadPolling({
     socketStatus,
   ]);
 
+  // Reconnect attempts must not restart the fallback timer before its first tick.
+  const pollList = conversationBootstrapComplete && !sidebarSearchActive
+    && (!CHAT_WS_ENABLED || socketStatus !== 'connected');
+  const listPollInFlightRef = useRef(false);
+  const listLoaderRef = useRef(loadConversations);
+  useEffect(() => { listLoaderRef.current = loadConversations; }, [loadConversations]);
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || CHAT_WS_ENABLED) return undefined;
-    const intervalId = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (!sidebarSearchActive) {
-        void Promise.resolve(loadConversations({ silent: true, force: true })).catch(() => {});
+    if (!pollList) return undefined;
+    const intervalId = window.setInterval(async () => {
+      if (listPollInFlightRef.current || document.visibilityState === 'hidden' || navigator.onLine === false) return;
+      listPollInFlightRef.current = true;
+      try {
+        await listLoaderRef.current({ silent: true, force: true });
+      } catch {
+        // A failed background read can retry on the next tick.
+      } finally {
+        listPollInFlightRef.current = false;
       }
     }, listPollMs);
     return () => window.clearInterval(intervalId);
-  }, [listPollMs, loadConversations, sidebarSearchActive]);
+  }, [listPollMs, pollList]);
 
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || CHAT_WS_ENABLED || !activeConversationId) return undefined;
+    if (CHAT_WS_ENABLED || !activeConversationId) return undefined;
     const intervalId = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void Promise.resolve(

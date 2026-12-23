@@ -78,11 +78,6 @@ vi.mock('../../api/departments', () => ({
   },
 }));
 
-vi.mock('../../lib/chatFeature', () => ({
-  CHAT_FEATURE_ENABLED: false,
-  TASK_DISCUSSION_CHAT_ENABLED: false,
-}));
-
 vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({
     user: { id: 1, role: 'admin', username: 'admin' },
@@ -131,6 +126,34 @@ describe('useTasksPageController', () => {
     expect(result.current.taskItems).toEqual([]);
     expect(result.current.boardFiltersPanelProps).toBeDefined();
     expect(result.current.mobileNavigationDrawerProps).toBeNull();
+  });
+
+  it('derives the list discussion labels from the server meta flag', async () => {
+    hubTasksAPI.getTasks.mockResolvedValue({ items: [], total: 0, meta: { task_discussion_enabled: true } });
+    const { result } = renderHook(() => useTasksPageController(), {
+      wrapper: ({ children }) => (
+        <MemoryRouter initialEntries={['/tasks']}>{children}</MemoryRouter>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(result.current.taskDiscussionChatEnabled).toBe(true);
+    });
+    expect(result.current.boardFiltersPanelProps.taskDiscussionChatEnabled).toBe(true);
+  });
+
+  it('keeps the list discussion labels off without the server meta flag', async () => {
+    const { result } = renderHook(() => useTasksPageController(), {
+      wrapper: ({ children }) => (
+        <MemoryRouter initialEntries={['/tasks']}>{children}</MemoryRouter>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(hubTasksAPI.getTasks).toHaveBeenCalled();
+    });
+    expect(result.current.taskDiscussionChatEnabled).toBe(false);
+    expect(result.current.boardFiltersPanelProps.taskDiscussionChatEnabled).toBe(false);
   });
 
   it('loads the list with the date sort direction from the URL', async () => {

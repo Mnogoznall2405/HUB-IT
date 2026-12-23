@@ -1166,6 +1166,7 @@ export default function Feed() {
         notifyError={notifyApiError}
       />
       <FeedShareDialog
+        canShareInChat={hasPermission('chat.read') && hasPermission('chat.write')}
         open={Boolean(sharePost)}
         post={sharePost}
         url={shareUrl}

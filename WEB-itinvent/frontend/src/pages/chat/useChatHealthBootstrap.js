@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { chatAPI } from '../../api/client';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+
 import { getOrFetchSWR, peekSWRCache } from '../../lib/swrCache';
 
 const MAX_DEFER_MS = 5000;
@@ -19,7 +19,6 @@ export default function useChatHealthBootstrap({
   const [settled, setSettled] = useState(false);
   const [overdue, setOverdue] = useState(false);
   const loadHealth = useCallback(async () => {
-    if (!CHAT_FEATURE_ENABLED) return;
     try {
       if (taskViewerId) {
         const key = ['chat', 'task-health', taskViewerId];
@@ -40,7 +39,7 @@ export default function useChatHealthBootstrap({
 
   // One deadline from mount, including a stalled inbox or health request.
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || settled) return undefined;
+    if (settled) return undefined;
     const timer = setTimeout(() => setOverdue(true), MAX_DEFER_MS);
     return () => clearTimeout(timer);
   }, [settled]);
@@ -48,7 +47,7 @@ export default function useChatHealthBootstrap({
   // Switching threads toggles readiness again, even while the first read is pending.
   const started = useRef(false);
   useEffect(() => {
-    if (started.current || (!inboxReady && !overdue) || !CHAT_FEATURE_ENABLED) return;
+    if (started.current || (!inboxReady && !overdue)) return;
     started.current = true;
     void loadHealth();
   }, [inboxReady, overdue, loadHealth]);

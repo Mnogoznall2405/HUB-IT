@@ -99,7 +99,7 @@ import { syncChatPageCollectionRefs } from './syncChatPageCollectionRefs';
 import { persistChatRightPanelWidth, readStoredChatRightPanelWidth } from './chatRightPanelLayout';
 import { resolveActiveThreadRenderState } from './chatThreadMessages';
 import { buildTaskDetailPath } from '../../lib/taskNavigation';
-import { CHAT_FEATURE_ENABLED, TASK_DISCUSSION_CHAT_ENABLED } from '../../lib/chatFeature';
+
 import ChatPageConversationActionDialog from './ChatPageConversationActionDialog';
 import ChatPageDialogsLayer from './ChatPageDialogsLayer';
 import ChatReportMessageHost from '../../components/chat/ChatReportMessageHost';
@@ -1109,7 +1109,7 @@ export function ChatPageContent({
     loadChatFolders: taskDiscussion ? null : core.loadChatFolders,
     // Keep cold AI startup off the inbox path. Explicit navigation and
     // clearing the list on permission loss must not wait for diagnostics.
-    loadAiBots: !taskDiscussion && CHAT_FEATURE_ENABLED && (readyForBackgroundReads || !canUseAiChat)
+    loadAiBots: !taskDiscussion && (readyForBackgroundReads || !canUseAiChat)
       ? loadAiBots : null,
     logChatDebug,
     threadPollMs: CHAT_THREAD_POLL_MS,
@@ -1324,8 +1324,9 @@ export function ChatPageContent({
     const normalizedTaskId = String(taskId || '').trim();
     if (!normalizedTaskId) return;
     navigate(buildTaskDetailPath(normalizedTaskId, {
-      view: TASK_DISCUSSION_CHAT_ENABLED ? 'discussion' : 'overview',
-      message: TASK_DISCUSSION_CHAT_ENABLED ? messageId : '',
+      view: 'discussion',
+      message: messageId,
+      taskDiscussionEnabled: true,
     }), {
       replace,
       state: {

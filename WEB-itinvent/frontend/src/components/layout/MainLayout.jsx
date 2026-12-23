@@ -51,7 +51,7 @@ import { usePreferences } from '../../contexts/PreferencesContext';
 import apiClient, { chatAPI, mailAPI, settingsAPI } from '../../api/client';
 import { databaseAPI } from '../../api/database';
 import { safeLocalGetItem, safeLocalSetItem } from '../../lib/safeStorage';
-import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
+import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
 import { canUseWebAssistant } from '../../lib/assistantAccess';
 import { buildOfficeUiTokens, getOfficeEmptyStateSx, getOfficePanelSx, getOfficeQuietActionSx } from '../../theme/officeUiTokens';
 import BrandedRouteLoader from './BrandedRouteLoader';
@@ -336,7 +336,7 @@ export function MainLayoutInner({
   const notificationPreferencesRef = useRef(normalizeNotificationPreferences());
   const hasDashboardPermission = hasPermission('dashboard.read');
   const hasTasksPermission = hasPermission('tasks.read');
-  const hasChatPermission = CHAT_FEATURE_ENABLED && hasPermission('chat.read');
+  const hasChatPermission = hasPermission('chat.read');
   const webAssistantAllowed = canUseWebAssistant(hasPermission);
   const hasMailPermission = hasPermission('mail.access');
   const hasHubNotificationPermission = hasDashboardPermission || hasTasksPermission || hasChatPermission;

@@ -2192,6 +2192,27 @@ def test_task_observer_can_view_list_and_chat_capabilities(task_env):
     assert start_denied.status_code == 403
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_task_discussion_enabled_meta_matches_detail_capability(task_env, monkeypatch, enabled):
+    client = task_env["client"]
+    set_user = task_env["set_user"]
+
+    set_user(1)
+    created = _create_task(client, title="Discussion Meta Task")
+    task_id = created["id"]
+    monkeypatch.setattr("backend.api.v1.hub.is_task_discussion_chat_enabled", lambda: enabled)
+
+    listing = client.get("/hub/tasks")
+    assert listing.status_code == 200, listing.text
+    payload = listing.json()
+    assert payload.get("items"), listing.text
+    assert payload["meta"]["task_discussion_enabled"] is enabled
+
+    detail = client.get(f"/hub/tasks/{task_id}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["capabilities"]["can_open_discussion"] is enabled
+
+
 def test_observer_membership_clause_uses_postgresql_json_array_elements(monkeypatch):
     service = hub_service_module.HubService()
     monkeypatch.setattr(service, "_uses_postgresql", lambda: True)

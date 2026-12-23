@@ -1,5 +1,3 @@
-import { CHAT_FEATURE_ENABLED } from './chatFeature';
-
 export const isWebView2OpenCodeHostAvailable = (targetWindow) => {
   const candidate = targetWindow ?? (typeof window !== 'undefined' ? window : undefined);
   try {
@@ -10,7 +8,7 @@ export const isWebView2OpenCodeHostAvailable = (targetWindow) => {
 };
 
 export const canUseWebAssistant = (hasPermission) => (
-  CHAT_FEATURE_ENABLED && hasPermission('chat.read') && hasPermission('chat.ai.use')
+  hasPermission('chat.read') && hasPermission('chat.ai.use')
 );
 
 export const canOpenAssistant = (hasPermission) => (
