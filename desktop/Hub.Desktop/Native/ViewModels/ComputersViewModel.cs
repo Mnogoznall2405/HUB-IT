@@ -272,9 +272,14 @@ public sealed class ComputerNetworkItemViewModel
 /// </summary>
 public sealed class ComputerDetailViewModel
 {
-    public ComputerDetailViewModel(HubComputer computer)
+    public ComputerDetailViewModel(HubComputer computer, bool canManage = false)
     {
         ArgumentNullException.ThrowIfNull(computer);
+        // Отчёт об учётных записях — только носителям computers.manage; сервер его
+        // не отдаёт остальным, а клиент дополнительно не материализует секцию.
+        Accounts = canManage
+            ? new ComputerAccountsViewModel(computer.WindowsAccounts, computer.WindowsAccountsSkipped)
+            : null;
         MacAddress = computer.MacAddress?.Trim() ?? string.Empty;
         Title = !string.IsNullOrWhiteSpace(computer.Hostname)
             ? computer.Hostname!.Trim()
@@ -375,6 +380,8 @@ public sealed class ComputerDetailViewModel
     public ObservableCollection<ComputerDiskItemViewModel> Disks { get; } = [];
     public bool HasDisks => Disks.Count > 0;
     public int DiskWarningCount { get; }
+    /// <summary>Секция «Учётные записи»; null — пользователь без computers.manage.</summary>
+    public ComputerAccountsViewModel? Accounts { get; }
     public string OutlookStatusText { get; }
     public string OutlookSizeText { get; }
     public string OutlookArchivesText { get; }
@@ -424,8 +431,14 @@ public sealed class ComputersViewModel : ObservableObject
     /// <summary>Право чтения всех баз — scope=all (как в вебе/мобайле).</summary>
     private const string ReadAllPermission = "computers.read_all";
 
+    /// <summary>Право управления компьютерами — отчёт об учётных записях и quick-фильтры account_*.</summary>
+    private const string ManagePermission = "computers.manage";
+
     /// <summary>«Все статусы» — первый пункт меню фильтра (status= не шлём).</summary>
     internal static readonly ComputerStatusFilterItem AllStatuses = new(null, "Все");
+
+    /// <summary>«Все компьютеры» — quick-фильтр учётных записей выключен.</summary>
+    internal static readonly ComputerStatusFilterItem AllAccountsFilter = new(null, "Все компьютеры");
 
     private readonly IHubApiClient _api;
     private CancellationTokenSource? _detailLoadCancellation;
@@ -437,6 +450,9 @@ public sealed class ComputersViewModel : ObservableObject
 
     /// <summary>computers.read_all из /auth/me: определяет видимость scope-переключателя.</summary>
     private bool _canReadAll;
+
+    /// <summary>computers.manage из /auth/me: определяет quick-фильтр учётных записей и секцию в карточке.</summary>
+    private bool _canManage;
     private bool _permissionsLoaded;
 
     /// <summary>Offset следующей порции (next_offset ответа; fallback — items.Count).</summary>
@@ -448,6 +464,7 @@ public sealed class ComputersViewModel : ObservableObject
     private string? _detailErrorText;
     private string _searchText = string.Empty;
     private ComputerStatusFilterItem _selectedStatusFilter = AllStatuses;
+    private ComputerStatusFilterItem _selectedAccountFilter = AllAccountsFilter;
     private bool _allDatabases;
     private bool _changedOnly;
     private bool _hideVm172 = true;
@@ -586,6 +603,39 @@ public sealed class ComputersViewModel : ObservableObject
     /// <summary>Подпись кнопки-меню статуса («Статус: В сети ▾»).</summary>
     public string SelectedStatusFilterText => _selectedStatusFilter.Label;
 
+    /// <summary>
+    /// Опции quick-фильтра учётных записей — ключи и подписи FLEET_EXTRA_FILTERS
+    /// из FleetWorkspace.jsx; сервер вычисляет флаги, клиент только выбирает.
+    /// </summary>
+    public ObservableCollection<ComputerStatusFilterItem> AccountFilterOptions { get; } =
+    [
+        AllAccountsFilter,
+        new("account_optional", "Пароль необязателен"),
+        new("account_admin_optional", "Администратор без требования пароля"),
+        new("account_old", "Пароль не менялся более 180 дней"),
+        new("account_never_expires", "Бессрочный пароль"),
+        new("account_no_date", "Нет даты смены пароля"),
+        new("account_locked", "Заблокированная учётная запись"),
+        new("account_auto_logon", "Включён автоматический вход"),
+    ];
+
+    /// <summary>Фильтр quick=account_* («Все компьютеры» — без параметра): смена перечитывает список.</summary>
+    public ComputerStatusFilterItem SelectedAccountFilter
+    {
+        get => _selectedAccountFilter;
+        set
+        {
+            if (SetProperty(ref _selectedAccountFilter, value ?? AllAccountsFilter))
+            {
+                OnPropertyChanged(nameof(HasActiveFilters));
+                ReloadFromFilterChange();
+            }
+        }
+    }
+
+    /// <summary>Quick-фильтр учётных записей виден только с правом computers.manage.</summary>
+    public bool ShowAccountFilter => _canManage;
+
     /// <summary>Переключатель scope=all — виден только при computers.read_all.</summary>
     public bool AllDatabases
     {
@@ -636,6 +686,7 @@ public sealed class ComputersViewModel : ObservableObject
     /// <summary>Есть активные фильтры — показывать «Сбросить».</summary>
     public bool HasActiveFilters
         => _selectedStatusFilter.Value is not null
+            || _selectedAccountFilter.Value is not null
             || _allDatabases
             || _changedOnly
             || !string.IsNullOrWhiteSpace(_searchText);
@@ -759,6 +810,7 @@ public sealed class ComputersViewModel : ObservableObject
         {
             var user = await _api.GetCurrentUserAsync(cancellationToken);
             _canReadAll = user.Permissions?.Contains(ReadAllPermission) == true;
+            _canManage = user.Permissions?.Contains(ManagePermission) == true;
         }
         catch (OperationCanceledException)
         {
@@ -767,9 +819,18 @@ public sealed class ComputersViewModel : ObservableObject
         catch (Exception)
         {
             _canReadAll = false;
+            _canManage = false;
         }
 
         OnPropertyChanged(nameof(ShowScopeFilter));
+        OnPropertyChanged(nameof(ShowAccountFilter));
+        if (!_canManage && _selectedAccountFilter.Value is not null)
+        {
+            _selectedAccountFilter = AllAccountsFilter;
+            OnPropertyChanged(nameof(SelectedAccountFilter));
+            OnPropertyChanged(nameof(HasActiveFilters));
+        }
+
         if (!_canReadAll && _allDatabases)
         {
             _allDatabases = false;
@@ -785,6 +846,7 @@ public sealed class ComputersViewModel : ObservableObject
             Search = NormalizeQuery(_searchText) is { Length: >= MinSearchLength } query ? query : null,
             SearchFields = SearchFields,
             Status = _selectedStatusFilter.Value,
+            Quick = _canManage ? _selectedAccountFilter.Value : null,
             ChangedOnly = _changedOnly,
             HideVm172 = _hideVm172,
             SortBy = "hostname",
@@ -960,6 +1022,7 @@ public sealed class ComputersViewModel : ObservableObject
         {
             SearchText = string.Empty;
             SelectedStatusFilter = AllStatuses;
+            SelectedAccountFilter = AllAccountsFilter;
             AllDatabases = false;
             ChangedOnly = false;
         }
@@ -991,7 +1054,7 @@ public sealed class ComputersViewModel : ObservableObject
                 return;
             }
 
-            Detail = new ComputerDetailViewModel(computer);
+            Detail = new ComputerDetailViewModel(computer, _canManage);
         }
         catch (OperationCanceledException)
         {
@@ -1046,8 +1109,12 @@ public sealed class ComputersViewModel : ObservableObject
         _hideVm172 = true;
         OnPropertyChanged(nameof(HideVm172));
         _canReadAll = false;
+        _canManage = false;
         _permissionsLoaded = false;
         OnPropertyChanged(nameof(ShowScopeFilter));
+        OnPropertyChanged(nameof(ShowAccountFilter));
+        _selectedAccountFilter = AllAccountsFilter;
+        OnPropertyChanged(nameof(SelectedAccountFilter));
         _suppressFilterEvents = false;
         OnPropertyChanged(nameof(HasActiveFilters));
         _nextOffset = 0;

@@ -112,6 +112,19 @@ def test_account_policy_report_visibility_filters_and_lifecycle(fleet):
     accounts = fleet.client.get(detail, params={"section": "security"}).json()["windows_accounts"]
     assert accounts["partial"] and accounts["items"][0]["password_required"] is False
     assert accounts["items"][1].get("password_required") is None
+    native = {"mobile_safe": True, "include_windows_accounts": True}
+    plain = fleet.client.get(detail, params={"section": "security", "mobile_safe": True}).json()
+    assert "windows_accounts" not in plain and "windows_accounts_skipped" not in plain
+    opted = fleet.client.get(detail, params={"section": "security", **native}).json()
+    assert opted["windows_accounts"]["items"][0]["name"] == "policy-fixture"
+    assert opted["windows_accounts"]["items"][0]["password_required"] is False
+    assert "not-for-storage" not in json.dumps(opted)
+    assert "agent_runtime" not in opted
+    assert fleet.client.get(detail, params=native).json()["windows_accounts"] == opted["windows_accounts"]
+    assert "windows_accounts" not in fleet.client.get(detail, params={"section": "files", **native}).json()
+    listing = fleet.client.get(f"{API}/computers/search", params={**workspace_params(quick="account_optional"), "mobile_safe": True}).json()
+    assert listing["total"] == 1 and listing["items"][0]["hostname"] == host
+    assert "windows_accounts" not in json.dumps(listing)
     assert "windows_accounts" not in fleet.client.get(detail, params={"section": "files"}).json()
     assert fleet.client.get(f"{API}/computers/{other}", params={"section": "security"}).status_code == 404
     summary = f"{API}/computers/summary"
@@ -125,6 +138,8 @@ def test_account_policy_report_visibility_filters_and_lifecycle(fleet):
     fleet.user.permissions = fleet.user.custom_permissions = ["computers.read"]
     for section in ("full", "security"):
         assert "windows_accounts" not in fleet.client.get(detail, params={"section": section}).json()
+    assert "windows_accounts" not in fleet.client.get(detail, params={"section": "security", **native}).json()
+    assert "windows_accounts" not in fleet.client.get(detail, params=native).json()
     assert "account_optional" not in fleet.client.get(summary, params=workspace_params()).json()["counts"]
     assert fleet.client.get(search, params=workspace_params(quick="account_optional")).status_code == 403
     fleet.user.permissions = fleet.user.custom_permissions = ["computers.read", "computers.manage"]

@@ -99,8 +99,8 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Grid VerticalAlignment="Center">
+                <WrapPanel VerticalAlignment="Center">
+                    <Grid VerticalAlignment="Center" Margin="0,0,0,6">
                         <TextBox x:Name="SearchInput"
                                  Width="300"
                                  HorizontalAlignment="Left"
@@ -124,7 +124,7 @@
                             </TextBlock.Style>
                         </TextBlock>
                     </Grid>
-                    <Button Margin="10,0,0,0"
+                    <Button Margin="10,0,0,6"
                             VerticalAlignment="Center"
                             Style="{StaticResource HubGhostButtonStyle}"
                             Tag="{Binding SelectStatusFilterCommand}"
@@ -143,21 +143,31 @@
                                          Data="{x:Static local:VectorIcons.ArrowDown}" />
                         </StackPanel>
                     </Button>
-                    <ToggleButton Margin="6,0,0,0"
+                    <ComboBox Margin="6,0,0,6"
+                              VerticalAlignment="Center"
+                              MaxWidth="230"
+                              MinWidth="180"
+                              ItemsSource="{Binding AccountFilterOptions}"
+                              SelectedItem="{Binding SelectedAccountFilter, Mode=TwoWay}"
+                              DisplayMemberPath="Label"
+                              IsEditable="False"
+                              Visibility="{Binding ShowAccountFilter, Converter={StaticResource BoolToVisibility}}"
+                              AutomationProperties.Name="Фильтр по учётным записям" />
+                    <ToggleButton Margin="6,0,0,6"
                                   VerticalAlignment="Center"
                                   Style="{StaticResource HubChipToggleStyle}"
                                   IsChecked="{Binding ChangedOnly}"
                                   Content="Изменения"
                                   ToolTip="Только ПК с изменениями железа за 30 дней"
                                   AutomationProperties.Name="Только компьютеры с изменениями" />
-                    <ToggleButton Margin="6,0,0,0"
+                    <ToggleButton Margin="6,0,0,6"
                                   VerticalAlignment="Center"
                                   Style="{StaticResource HubChipToggleStyle}"
                                   IsChecked="{Binding HideVm172}"
                                   Content="Скрыть ВМ 172.*"
                                   ToolTip="Отсекать компьютеры, у которых все IP из 172.16.0.0/12"
                                   AutomationProperties.Name="Скрыть виртуальные машины 172" />
-                    <ToggleButton Margin="6,0,0,0"
+                    <ToggleButton Margin="6,0,0,6"
                                   VerticalAlignment="Center"
                                   Style="{StaticResource HubChipToggleStyle}"
                                   IsChecked="{Binding AllDatabases}"
@@ -165,14 +175,14 @@
                                   ToolTip="Искать по всем базам инвентаря"
                                   Visibility="{Binding ShowScopeFilter, Converter={StaticResource BoolToVisibility}}"
                                   AutomationProperties.Name="Искать по всем базам" />
-                    <Button Margin="6,0,0,0"
+                    <Button Margin="6,0,0,6"
                             VerticalAlignment="Center"
                             Style="{StaticResource HubGhostButtonStyle}"
                             Command="{Binding ClearFiltersCommand}"
                             Content="Сбросить"
                             Visibility="{Binding HasActiveFilters, Converter={StaticResource BoolToVisibility}}"
                             AutomationProperties.Name="Сбросить фильтры компьютеров" />
-                    <ProgressBar Margin="8,0,0,0"
+                    <ProgressBar Margin="8,0,0,6"
                                  Width="80"
                                  Height="3"
                                  VerticalAlignment="Center"
@@ -181,7 +191,7 @@
                                  Background="{DynamicResource HubSurfaceRaisedBrush}"
                                  Visibility="{Binding IsLoading, Converter={StaticResource BoolToVisibility}}"
                                  AutomationProperties.Name="Индикатор загрузки компьютеров" />
-                </StackPanel>
+                </WrapPanel>
                 <Button Grid.Column="1"
                         Style="{StaticResource HubGhostButtonStyle}"
                         Command="{Binding RefreshCommand}"
@@ -503,6 +513,88 @@
                                                Foreground="{DynamicResource HubWarningBrush}"
                                                Text="{Binding AssignmentText}"
                                                Visibility="{Binding HasAssignmentText, Converter={StaticResource BoolToVisibility}}" />
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Учётные записи Windows: только с правом computers.manage (Detail.Accounts != null) -->
+                            <Border>
+                                <Border.Style>
+                                    <Style TargetType="Border" BasedOn="{StaticResource SectionPanelStyle}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Accounts}" Value="{x:Null}">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <StackPanel DataContext="{Binding Accounts}">
+                                    <TextBlock Style="{StaticResource SectionHeaderStyle}"
+                                               Text="Учётные записи" />
+                                    <TextBlock FontSize="12"
+                                               Foreground="{DynamicResource HubTextSecondaryBrush}"
+                                               Text="{Binding StatusText}"
+                                               TextWrapping="Wrap"
+                                               AutomationProperties.LiveSetting="Polite" />
+                                    <Expander Margin="0,8,0,0"
+                                              Header="Политика паролей"
+                                              Visibility="{Binding HasPolicy, Converter={StaticResource BoolToVisibility}}"
+                                              AutomationProperties.Name="Политика паролей">
+                                        <TextBlock Margin="4,4,0,2"
+                                                   FontSize="12"
+                                                   Foreground="{DynamicResource HubTextSecondaryBrush}"
+                                                   Text="{Binding PolicyText}"
+                                                   TextWrapping="Wrap" />
+                                    </Expander>
+                                    <WrapPanel Margin="0,8,0,0"
+                                               Visibility="{Binding HasAccounts, Converter={StaticResource BoolToVisibility}}">
+                                        <StackPanel Margin="0,0,8,6">
+                                            <TextBlock FontSize="12"
+                                                       Foreground="{DynamicResource HubTextSecondaryBrush}"
+                                                       Text="Поиск по имени" />
+                                            <TextBox Width="180"
+                                                     Style="{StaticResource HubTextBoxStyle}"
+                                                     Text="{Binding Search, UpdateSourceTrigger=PropertyChanged}"
+                                                     AutomationProperties.Name="Поиск по имени учётной записи" />
+                                        </StackPanel>
+                                        <StackPanel Margin="0,0,0,6">
+                                            <TextBlock FontSize="12"
+                                                       Foreground="{DynamicResource HubTextSecondaryBrush}"
+                                                       Text="Фильтр записей" />
+                                            <ComboBox Width="170"
+                                                      ItemsSource="{Binding Filters}"
+                                                      SelectedItem="{Binding SelectedFilter, Mode=TwoWay}"
+                                                      DisplayMemberPath="Label"
+                                                      IsEditable="False"
+                                                      AutomationProperties.Name="Фильтр учётных записей" />
+                                        </StackPanel>
+                                    </WrapPanel>
+                                    <ItemsControl Margin="0,6,0,0"
+                                                  ItemsSource="{Binding Visible}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Expander Margin="0,4,0,0"
+                                                          AutomationProperties.Name="{Binding Title}">
+                                                    <Expander.Header>
+                                                        <StackPanel>
+                                                            <TextBlock FontSize="13"
+                                                                       FontWeight="SemiBold"
+                                                                       Text="{Binding Title}"
+                                                                       TextWrapping="Wrap" />
+                                                            <TextBlock FontSize="12"
+                                                                       Foreground="{DynamicResource HubTextSecondaryBrush}"
+                                                                       TextWrapping="Wrap"
+                                                                       Text="{Binding SummaryText}" />
+                                                        </StackPanel>
+                                                    </Expander.Header>
+                                                    <TextBlock Margin="4,4,0,2"
+                                                               FontSize="12"
+                                                               Foreground="{DynamicResource HubTextSecondaryBrush}"
+                                                               Text="{Binding DetailsText}"
+                                                               TextWrapping="Wrap" />
+                                                </Expander>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
                                 </StackPanel>
                             </Border>
 

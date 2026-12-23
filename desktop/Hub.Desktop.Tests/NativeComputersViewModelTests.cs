@@ -614,6 +614,227 @@ public sealed class NativeComputersViewModelTests
         Assert.NotEqual("Нет данных", ComputerCatalog.FormatTimestamp(1_700_000_000));
     }
 
+
+    // ---- Учётные записи (quick-фильтр и секция карточки) ----
+
+    [Fact]
+    public async Task AccountQuickFilterFlowsIntoSearchQueryOnlyWithManagePermission()
+    {
+        var api = new FakeHubApiClient
+        {
+            CurrentUser = new HubUser { Id = 1, Permissions = ["computers.manage"] },
+        };
+        var model = new ComputersViewModel(api);
+        await model.LoadAsync();
+
+        Assert.True(model.ShowAccountFilter);
+        model.SelectedAccountFilter = model.AccountFilterOptions.Single(o => o.Value == "account_optional");
+        await WaitFor(() => api.ComputersCallCount == 2);
+
+        Assert.Equal("account_optional", api.ComputersQueries[^1].Quick);
+        Assert.True(model.HasActiveFilters);
+
+        // Без computers.manage фильтр скрыт и даже программно выбранный не уходит в запрос.
+        var plainApi = new FakeHubApiClient();
+        var plain = new ComputersViewModel(plainApi);
+        await plain.LoadAsync();
+
+        Assert.False(plain.ShowAccountFilter);
+        plain.SelectedAccountFilter = plain.AccountFilterOptions.Single(o => o.Value == "account_locked");
+        await WaitFor(() => plainApi.ComputersCallCount == 2);
+
+        Assert.Null(plainApi.ComputersQueries[^1].Quick);
+    }
+
+    [Fact]
+    public async Task ResetClearsAccountFilterAndManagePermission()
+    {
+        var api = new FakeHubApiClient
+        {
+            CurrentUser = new HubUser { Id = 1, Permissions = ["computers.manage"] },
+        };
+        var model = new ComputersViewModel(api);
+        await model.LoadAsync();
+        model.SelectedAccountFilter = model.AccountFilterOptions[1];
+        await WaitFor(() => api.ComputersCallCount == 2);
+
+        model.Reset();
+
+        Assert.False(model.ShowAccountFilter);
+        Assert.Null(model.SelectedAccountFilter.Value);
+        Assert.False(model.HasActiveFilters);
+    }
+
+    [Fact]
+    public async Task DetailAccountsHiddenWithoutManagePermission()
+    {
+        var api = new FakeHubApiClient
+        {
+            ComputersPage = PageOf(Computer("MAC-1", "WS-01")),
+            ComputerDetail = DetailWithAccounts(),
+        };
+        var model = new ComputersViewModel(api);
+        await model.LoadAsync();
+
+        model.SelectedItem = model.Items[0];
+        await WaitFor(() => model.Detail is not null && !model.IsDetailLoading);
+
+        // Отчёт есть в контракте, но без computers.manage секция не материализуется.
+        Assert.Null(model.Detail!.Accounts);
+    }
+
+    [Fact]
+    public async Task DetailAccountsShownWithManagePermission()
+    {
+        var api = new FakeHubApiClient
+        {
+            CurrentUser = new HubUser { Id = 1, Permissions = ["computers.manage"] },
+            ComputersPage = PageOf(Computer("MAC-1", "WS-01")),
+            ComputerDetail = DetailWithAccounts(),
+        };
+        var model = new ComputersViewModel(api);
+        await model.LoadAsync();
+
+        model.SelectedItem = model.Items[0];
+        await WaitFor(() => model.Detail is not null && !model.IsDetailLoading);
+
+        var accounts = model.Detail!.Accounts;
+        Assert.NotNull(accounts);
+        Assert.True(accounts!.HasPolicy);
+        Assert.True(accounts.HasAccounts);
+        Assert.Equal(3, accounts.TotalCount);
+        Assert.Contains("Часть сведений получить не удалось.", accounts.StatusText);
+        Assert.Contains("Минимальная длина: 0 симв.", accounts.PolicyText);
+        Assert.Contains("Сложность: Нет", accounts.PolicyText);
+    }
+
+    [Fact]
+    public void AccountsViewModelFiltersAndSearchCombine()
+    {
+        var vm = new ComputerAccountsViewModel(AccountsReport(), false);
+        Assert.Equal(3, vm.Visible.Count);
+
+        vm.SelectedFilter = vm.Filters.Single(f => f.Value == "active");
+        Assert.Equal(2, vm.Visible.Count);
+
+        // Поиск и фильтр совмещаются по И: активный admin1c есть, доменный ivanov — нет.
+        vm.Search = "ADMIN";
+        Assert.Single(vm.Visible);
+        Assert.Equal("admin1c", vm.Visible[0].Title);
+
+        vm.Search = "ivanov";
+        Assert.Empty(vm.Visible);
+        Assert.True(vm.HasNoMatches);
+        Assert.Contains("Показано: 0 из 3", vm.StatusText);
+
+        vm.Search = string.Empty;
+        vm.SelectedFilter = vm.Filters.Single(f => f.Value == "no_date");
+        var missingDate = Assert.Single(vm.Visible);
+        Assert.Equal("operator", missingDate.Title);
+        Assert.True(missingDate.MissingChangeDate);
+
+        vm.SelectedFilter = vm.Filters[0];
+        var domain = vm.Visible.Single(v => v.Title == "ivanov");
+        Assert.Equal("Политика домена", domain.RuleText);
+        var optional = vm.Visible.Single(v => v.Title == "admin1c");
+        Assert.Contains("Пароль необязателен", optional.RuleText);
+        Assert.Contains("бессрочный", optional.RuleText);
+        // Неизвестное требование никогда не трактуется как «пароль необязателен».
+        var unknown = vm.Visible.Single(v => v.Title == "operator");
+        Assert.Equal("Требование неизвестно", unknown.RuleText);
+    }
+
+    [Fact]
+    public void AccountsViewModelPreservesZeroAndFalsePolicyValues()
+    {
+        var vm = new ComputerAccountsViewModel(AccountsReport(), false);
+
+        Assert.Contains("Минимальная длина: 0 симв.", vm.PolicyText);
+        Assert.Contains("Сложность: Нет", vm.PolicyText);
+        Assert.Contains("Срок: Без ограничения", vm.PolicyText);
+        Assert.Contains("Автовход: Нет", vm.PolicyText);
+        Assert.Contains("Порог блокировки: Отключён", vm.PolicyText);
+        Assert.Contains("Проверена только часть журнала.", vm.PolicyText);
+        Assert.Contains("Журнал LAPS недоступен.", vm.PolicyText);
+        Assert.Contains("Минимальная длина, Максимальный срок", vm.PolicyText);
+    }
+
+    [Fact]
+    public void AccountsViewModelEmptyAndSkippedStates()
+    {
+        var empty = new ComputerAccountsViewModel(new HubWindowsAccounts { Items = [] }, false);
+        Assert.False(empty.HasAccounts);
+        Assert.Contains("Учётных записей не найдено.", empty.StatusText);
+        Assert.False(empty.HasPolicy);
+
+        var skipped = new ComputerAccountsViewModel(null, true);
+        Assert.Contains("не смог собрать сведения об учётных записях", skipped.StatusText);
+        Assert.Empty(skipped.Visible);
+        Assert.False(skipped.HasAccounts);
+
+        var missing = new ComputerAccountsViewModel(null, false);
+        Assert.Contains("1.4.45", missing.StatusText);
+        Assert.False(missing.HasNoMatches);
+    }
+
+    private static HubWindowsAccounts AccountsReport() => new()
+    {
+        Partial = true,
+        Items =
+        [
+            new HubWindowsAccount
+            {
+                Name = "admin1c",
+                Kind = "local",
+                Enabled = true,
+                DirectAdmin = true,
+                PasswordRequired = false,
+                PasswordExpires = false,
+                PasswordLastSet = 1_690_000_000,
+                Locked = false,
+            },
+            new HubWindowsAccount
+            {
+                Name = "ivanov",
+                Kind = "domain",
+                Enabled = true,
+                PasswordRequired = true,
+            },
+            new HubWindowsAccount
+            {
+                Name = "operator",
+                Kind = "local",
+                Enabled = true,
+                DirectAdmin = false,
+            },
+        ],
+        Policy = new HubWindowsAccountPolicy
+        {
+            DomainJoined = true,
+            AutoLogon = false,
+            MinLength = 0,
+            Complexity = false,
+            MaxAgeDays = 0,
+            LockoutThreshold = 0,
+            SecurityLog = "limited",
+            LapsLog = "unavailable",
+            PasswordChanges =
+            [
+                new HubPasswordPolicyChange
+                {
+                    At = 1_695_000_000,
+                    Fields = ["MinPasswordLength", "MaxPasswordAge"],
+                },
+            ],
+        },
+    };
+
+    private static HubComputer DetailWithAccounts()
+    {
+        var detail = Detail();
+        return detail with { WindowsAccounts = AccountsReport() };
+    }
+
     private static HubComputer Computer(string mac, string hostname) => new()
     {
         MacAddress = mac,

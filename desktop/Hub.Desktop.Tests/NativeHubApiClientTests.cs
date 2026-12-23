@@ -745,6 +745,7 @@ public sealed class NativeHubApiClientTests
                 ChangedOnly = true,
                 HiddenOnly = true,
                 HideVm172 = true,
+                Quick = "account_optional",
                 SortBy = "hostname",
                 SortDir = "asc",
                 Limit = 50,
@@ -774,6 +775,8 @@ public sealed class NativeHubApiClientTests
         Assert.Contains("changed_only=true", query);
         Assert.Contains("hidden_only=true", query);
         Assert.Contains("hide_vm_172=true", query);
+        Assert.Contains("view=workspace", query);
+        Assert.Contains("quick=account_optional", query);
         Assert.Contains("sort_by=hostname", query);
         Assert.Contains("sort_dir=asc", query);
         Assert.Contains("include_summary=false", query);
@@ -827,7 +830,7 @@ public sealed class NativeHubApiClientTests
             {
                 "/api/v1/auth/login" => Json(LoginPayload(access, "refresh-old")),
                 "/api/v1/inventory/computers/AA%3ABB%3ACC%3A00%3A00%3A01" => Json(
-                    """{"mac_address":"AA:BB:CC:00:00:01","hostname":"WS-01","status":"online","last_seen_at":1700000000,"user_full_name":"Петров Пётр","database_name":"ITINVENT","inventory_inv_no":"100234","inventory_model_name":"ThinkCentre M70","ip_primary":"10.0.0.5","ip_list":["10.0.0.5","10.0.0.6"],"cpu_model":"Intel i7-10700","ram_gb":16,"cpu_load_percent":25,"ram_used_percent":61,"system_serial":"SN-7788","uptime_seconds":190800,"last_reboot_at":1699000000,"outlook_status":"ok","outlook_total_size_bytes":1610612736,"outlook_archives_count":3,"has_hardware_changes":true,"changes_count_30d":4,"logical_disks":[{"name":"C:","mountpoint":"C:","total_gb":200,"free_gb":150,"health_status":"ok"}],"storage":[{"device":"SSD1","media_type":"ssd","size_gb":476,"health_status":"warning"}],"network":{"devices":[{"name":"Ethernet0","connection_status":"connected","link_speed":"1 Гбит/с","ipv4":["10.0.0.5"]}]}}"""),
+                    """{"mac_address":"AA:BB:CC:00:00:01","hostname":"WS-01","status":"online","last_seen_at":1700000000,"user_full_name":"Петров Пётр","database_name":"ITINVENT","inventory_inv_no":"100234","inventory_model_name":"ThinkCentre M70","ip_primary":"10.0.0.5","ip_list":["10.0.0.5","10.0.0.6"],"cpu_model":"Intel i7-10700","ram_gb":16,"cpu_load_percent":25,"ram_used_percent":61,"system_serial":"SN-7788","uptime_seconds":190800,"last_reboot_at":1699000000,"outlook_status":"ok","outlook_total_size_bytes":1610612736,"outlook_archives_count":3,"has_hardware_changes":true,"changes_count_30d":4,"logical_disks":[{"name":"C:","mountpoint":"C:","total_gb":200,"free_gb":150,"health_status":"ok"}],"storage":[{"device":"SSD1","media_type":"ssd","size_gb":476,"health_status":"warning"}],"network":{"devices":[{"name":"Ethernet0","connection_status":"connected","link_speed":"1 Гбит/с","ipv4":["10.0.0.5"]}]},"windows_accounts":{"items":[{"name":"admin1c","kind":"local","enabled":true,"direct_admin":true,"password_required":false,"password_expires":false,"password_last_set":1690000000,"locked":false},{"name":"ivanov","kind":"domain","enabled":true,"password_required":true}],"partial":true,"policy":{"domain_joined":true,"auto_logon":false,"min_length":0,"complexity":false,"max_age_days":0,"lockout_threshold":0,"security_log":"limited","laps_log":"unavailable","password_changes":[{"at":1695000000,"fields":["MinPasswordLength","MaxPasswordAge"]}]}},"windows_accounts_skipped":false}"""),
                 _ => new HttpResponseMessage(HttpStatusCode.NotFound),
             }));
         using var client = CreateClient(store, handler);
@@ -857,9 +860,32 @@ public sealed class NativeHubApiClientTests
         var device = Assert.Single(computer.Network?.Devices ?? []);
         Assert.Equal("Ethernet0", device.Name);
         Assert.Equal(["10.0.0.5"], device.Ipv4);
+        var accounts = computer.WindowsAccounts;
+        Assert.NotNull(accounts);
+        Assert.True(accounts!.Partial);
+        Assert.False(computer.WindowsAccountsSkipped);
+        Assert.Equal(2, accounts.Items?.Count);
+        var localAccount = Assert.Single(accounts.Items ?? [], a => a.Name == "admin1c");
+        Assert.Equal("local", localAccount.Kind);
+        Assert.False(localAccount.PasswordRequired);
+        Assert.False(localAccount.PasswordExpires);
+        Assert.True(localAccount.DirectAdmin);
+        var domainAccount = Assert.Single(accounts.Items ?? [], a => a.Name == "ivanov");
+        Assert.Equal("domain", domainAccount.Kind);
+        Assert.True(domainAccount.PasswordRequired);
+        var policy = accounts.Policy;
+        Assert.NotNull(policy);
+        Assert.Equal(0, policy!.MinLength);
+        Assert.False(policy.Complexity);
+        Assert.False(policy.AutoLogon);
+        Assert.Equal(0, policy.MaxAgeDays);
+        Assert.Equal("limited", policy.SecurityLog);
+        var change = Assert.Single(policy.PasswordChanges ?? []);
+        Assert.Equal(1_695_000_000, change.At);
+        Assert.Equal(["MinPasswordLength", "MaxPasswordAge"], change.Fields);
         var request = handler.Requests.Single(request =>
             request.Path == "/api/v1/inventory/computers/AA%3ABB%3ACC%3A00%3A00%3A01");
-        Assert.Equal("?scope=all&mobile_safe=true", request.Query);
+        Assert.Equal("?scope=all&mobile_safe=true&include_windows_accounts=true", request.Query);
     }
 
     [Fact]

@@ -4797,6 +4797,72 @@ public sealed record HubComputer
     [JsonPropertyName("logical_disks")] public IReadOnlyList<HubComputerDisk>? LogicalDisks { get; init; }
     [JsonPropertyName("storage")] public IReadOnlyList<HubComputerDisk>? Storage { get; init; }
     [JsonPropertyName("network")] public HubComputerNetwork? Network { get; init; }
+    /// <summary>Ограниченный отчёт об учётных записях Windows; присутствует только при opt-in detail-запросе и праве computers.manage.</summary>
+    [JsonPropertyName("windows_accounts")] public HubWindowsAccounts? WindowsAccounts { get; init; }
+    /// <summary>Агент не смог собрать сведения об учётных записях (collector skipped или повреждённый отчёт).</summary>
+    [JsonPropertyName("windows_accounts_skipped")] public bool WindowsAccountsSkipped { get; init; }
+}
+
+// ---- Учётные записи Windows (opt-in detail; зеркало inventory_runtime.py WindowsAccounts) ----
+
+/// <summary>Одно изменение политики паролей из журнала безопасности.</summary>
+public sealed record HubPasswordPolicyChange
+{
+    [JsonPropertyName("at")] public long At { get; init; }
+    [JsonPropertyName("fields")] public IReadOnlyList<string>? Fields { get; init; }
+}
+
+/// <summary>Политика паролей и состояние LAPS; null-поля — сведения недоступны.</summary>
+public sealed record HubWindowsAccountPolicy
+{
+    [JsonPropertyName("domain_joined")] public bool? DomainJoined { get; init; }
+    [JsonPropertyName("auto_logon")] public bool? AutoLogon { get; init; }
+    [JsonPropertyName("min_length")] public int? MinLength { get; init; }
+    [JsonPropertyName("complexity")] public bool? Complexity { get; init; }
+    [JsonPropertyName("min_age_days")] public int? MinAgeDays { get; init; }
+    [JsonPropertyName("max_age_days")] public int? MaxAgeDays { get; init; }
+    [JsonPropertyName("history_length")] public int? HistoryLength { get; init; }
+    [JsonPropertyName("lockout_threshold")] public int? LockoutThreshold { get; init; }
+    [JsonPropertyName("lockout_minutes")] public int? LockoutMinutes { get; init; }
+    [JsonPropertyName("reset_minutes")] public int? ResetMinutes { get; init; }
+    /// <summary>read|limited|unavailable — полнота чтения журнала безопасности.</summary>
+    [JsonPropertyName("security_log")] public string? SecurityLog { get; init; }
+    [JsonPropertyName("password_changes")] public IReadOnlyList<HubPasswordPolicyChange>? PasswordChanges { get; init; }
+    /// <summary>read|unavailable — доступность журнала LAPS.</summary>
+    [JsonPropertyName("laps_log")] public string? LapsLog { get; init; }
+    [JsonPropertyName("laps_cycle_at")] public long? LapsCycleAt { get; init; }
+    [JsonPropertyName("laps_cycle_ok")] public bool? LapsCycleOk { get; init; }
+    [JsonPropertyName("laps_rotation_at")] public long? LapsRotationAt { get; init; }
+}
+
+/// <summary>Учётная запись Windows; null-поля — сведения недоступны, не трактуются как выключенные.</summary>
+public sealed record HubWindowsAccount
+{
+    [JsonPropertyName("name")] public string? Name { get; init; }
+    /// <summary>local|domain.</summary>
+    [JsonPropertyName("kind")] public string? Kind { get; init; }
+    [JsonPropertyName("enabled")] public bool? Enabled { get; init; }
+    [JsonPropertyName("direct_admin")] public bool? DirectAdmin { get; init; }
+    [JsonPropertyName("password_required")] public bool? PasswordRequired { get; init; }
+    [JsonPropertyName("password_expires")] public bool? PasswordExpires { get; init; }
+    [JsonPropertyName("password_last_set")] public long? PasswordLastSet { get; init; }
+    [JsonPropertyName("password_expires_at")] public long? PasswordExpiresAt { get; init; }
+    [JsonPropertyName("created_at")] public long? CreatedAt { get; init; }
+    [JsonPropertyName("last_logon_at")] public long? LastLogonAt { get; init; }
+    [JsonPropertyName("locked")] public bool? Locked { get; init; }
+    [JsonPropertyName("may_change_password")] public bool? MayChangePassword { get; init; }
+    [JsonPropertyName("password_changeable_at")] public long? PasswordChangeableAt { get; init; }
+    [JsonPropertyName("account_expires_at")] public long? AccountExpiresAt { get; init; }
+    [JsonPropertyName("profile_used_at")] public long? ProfileUsedAt { get; init; }
+    [JsonPropertyName("account_changes")] public IReadOnlyList<long>? AccountChanges { get; init; }
+}
+
+/// <summary>Отчёт об учётных записях хоста; partial=true — часть сведений собрать не удалось.</summary>
+public sealed record HubWindowsAccounts
+{
+    [JsonPropertyName("items")] public IReadOnlyList<HubWindowsAccount>? Items { get; init; }
+    [JsonPropertyName("partial")] public bool Partial { get; init; }
+    [JsonPropertyName("policy")] public HubWindowsAccountPolicy? Policy { get; init; }
 }
 
 /// <summary>
@@ -4839,6 +4905,8 @@ public sealed record HubComputersQuery
     public bool HiddenOnly { get; init; }
     /// <summary>hide_vm_172=true — отсекать ПК, у которых все IP в 172.16.0.0/12 (ВМ).</summary>
     public bool HideVm172 { get; init; }
+    /// <summary>quick: серверный флаг-фильтр рабочего стола (account_* и пр.); null — без фильтра.</summary>
+    public string? Quick { get; init; }
     public string? SortBy { get; init; }
     public string? SortDir { get; init; }
     public int Limit { get; init; } = 50;

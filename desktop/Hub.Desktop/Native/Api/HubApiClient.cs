@@ -3173,6 +3173,11 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
             builder.Append("&sort_dir=").Append(Uri.EscapeDataString(query.SortDir.Trim()));
         }
 
+        if (!string.IsNullOrWhiteSpace(query.Quick))
+        {
+            builder.Append("&view=workspace&quick=").Append(Uri.EscapeDataString(query.Quick.Trim()));
+        }
+
         builder.Append("&include_summary=false&mobile_safe=true");
         using var response = await SendAuthenticatedAsync(
             token => CreateRequest(HttpMethod.Get, builder.ToString(), token, deviceId),
@@ -3192,7 +3197,7 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
             + "?scope=" + (string.Equals(scope, "all", StringComparison.OrdinalIgnoreCase)
                 ? "all"
                 : "selected")
-            + "&mobile_safe=true";
+            + "&mobile_safe=true&include_windows_accounts=true";
         using var response = await SendAuthenticatedAsync(
             token => CreateRequest(HttpMethod.Get, relative, token, deviceId),
             cancellationToken);
