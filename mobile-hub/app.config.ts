@@ -22,6 +22,13 @@ const config: ExpoConfig = {
   scheme: 'hubit',
   userInterfaceStyle: 'automatic',
   icon: './assets/icon.png',
+  ios: {
+    bundleIdentifier: 'ru.zsgp.hubit.mobile',
+    buildNumber: String(mobileVersion.versionCode),
+    infoPlist: {
+      NSContactsUsageDescription: 'Разрешить HUB-IT выбрать контакт для отправки в чат.',
+    },
+  },
   android: {
     package: 'ru.zsgp.hubit.mobile',
     versionCode: mobileVersion.versionCode,
@@ -126,6 +133,7 @@ const config: ExpoConfig = {
       },
     ],
     './plugins/withHubitAndroidSecurity',
+    './plugins/withAndroidSplashExit',
   ],
   extra: {
     apiUrl: process.env.EXPO_PUBLIC_API_URL || 'https://hubit.zsgp.ru/api/v1',

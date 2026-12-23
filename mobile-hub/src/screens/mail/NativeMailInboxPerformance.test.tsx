@@ -1,4 +1,4 @@
-import { act, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { useLocalSearchParams } from 'expo-router';
 import * as mailApi from '../../api/mailApi';
 import type { MailMessagePreview } from '../../api/mailApi';
@@ -7,6 +7,7 @@ import * as mailboxApi from '../../api/mailMailboxesApi';
 import { NativeMailInboxScreen } from './NativeMailInboxScreen';
 
 const mockMailMessageRowRender = jest.fn();
+const mockConversationRowRender = jest.fn();
 
 jest.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({
@@ -28,7 +29,10 @@ jest.mock('../../components/mail/NativeMailInboxRow', () => {
       mockMailMessageRowRender(item.id);
       return React.createElement(Text, null, item.subject);
     }),
-    NativeMailInboxConversationRow: React.memo(() => React.createElement(View)),
+    NativeMailInboxConversationRow: React.memo(({ item }: { item: mailApi.MailConversationPreview }) => {
+      mockConversationRowRender(item.conversation_id);
+      return React.createElement(Text, null, item.subject);
+    }),
     NativeMailInboxDivider: () => React.createElement(View),
   };
 });
@@ -116,6 +120,22 @@ beforeEach(() => {
     show_preview_snippets: true,
     show_favorites_first: true,
   });
+});
+
+it('does not rerender mounted conversations when refreshing 30 mail threads', async () => {
+  mockedMailApi.getMailConversations.mockResolvedValue({
+    items: messages.map((item) => ({ conversation_id: item.id, subject: 'Thread ' + item.id })),
+    folder: 'inbox', limit: 50, offset: 0, total: messages.length, has_more: false,
+  });
+  const view = await render(<NativeMailInboxScreen />);
+  await view.findByText('Mail 09');
+  await fireEvent.press(view.getByTestId('native-mail-view-menu'));
+  await fireEvent.press(view.getByText('Цепочки'));
+  await view.findByText('Thread mail-9');
+  mockConversationRowRender.mockClear();
+  mockedMailApi.getMailConversations.mockReturnValueOnce(new Promise(() => undefined));
+  await act(async () => { view.getByTestId('native-mail-list').props.onRefresh(); });
+  expect(mockConversationRowRender).toHaveBeenCalledTimes(0);
 });
 
 it('does not rerender mounted mail rows for the refresh spinner', async () => {

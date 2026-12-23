@@ -99,6 +99,7 @@ function ChatMediaViewerPage({
   const transitioning = useRef(false);
   const offsetY = useRef(new Animated.Value(0)).current;
   const scale = useRef(new Animated.Value(1)).current;
+  const pageX = useRef(new Animated.Value(0)).current;
   const translateX = useRef(new Animated.Value(0)).current;
   const translateY = useRef(new Animated.Value(0)).current;
   const scaleValue = useRef(1);
@@ -150,7 +151,8 @@ function ChatMediaViewerPage({
   }, [translateX, translateY]);
 
   const resetTransforms = useCallback(() => {
-    [scale, translateX, translateY, offsetY].forEach((value) => value.stopAnimation());
+    [pageX, scale, translateX, translateY, offsetY].forEach((value) => value.stopAnimation());
+    pageX.setValue(0);
     scaleValue.current = 1;
     setZoomed(false);
     scale.setValue(1);
@@ -158,7 +160,7 @@ function ChatMediaViewerPage({
     offsetY.setValue(0);
     dragAxis.current = null;
     pinching.current = false;
-  }, [offsetY, scale, setTranslation, translateX, translateY]);
+  }, [offsetY, pageX, scale, setTranslation, translateX, translateY]);
 
   useLayoutEffect(() => {
     transitionGeneration.current += 1;
@@ -177,8 +179,8 @@ function ChatMediaViewerPage({
   useLayoutEffect(() => () => {
     transitionGeneration.current += 1;
     if (singleTapTimer.current) clearTimeout(singleTapTimer.current);
-    [offsetY, scale, translateX, translateY].forEach((value) => value.stopAnimation());
-  }, [offsetY, scale, translateX, translateY]);
+    [offsetY, pageX, scale, translateX, translateY].forEach((value) => value.stopAnimation());
+  }, [offsetY, pageX, scale, translateX, translateY]);
 
   const animateTransform = useCallback((nextScale: number, x: number, y: number) => {
     scaleValue.current = nextScale;
@@ -258,15 +260,15 @@ function ChatMediaViewerPage({
 
   const settlePage = useCallback(() => {
     if (reduceMotion) {
-      translateX.setValue(0);
+      pageX.setValue(0);
       offsetY.setValue(0);
       return;
     }
     Animated.parallel([
       Animated.spring(offsetY, { toValue: 0, useNativeDriver: true, speed: 28, bounciness: 3 }),
-      Animated.spring(translateX, { toValue: 0, useNativeDriver: true, speed: 28, bounciness: 3 }),
+      Animated.spring(pageX, { toValue: 0, useNativeDriver: true, speed: 28, bounciness: 3 }),
     ]).start();
-  }, [offsetY, reduceMotion, translateX]);
+  }, [offsetY, pageX, reduceMotion]);
 
   const completePage = useCallback((direction: 'next' | 'prev') => {
     if (transitioning.current || !onChange) return;
@@ -277,21 +279,22 @@ function ChatMediaViewerPage({
       return;
     }
     const target = direction === 'next' ? -stageSize.width : stageSize.width;
-    Animated.timing(translateX, { toValue: target, duration: 180, useNativeDriver: true })
+    if (scaleValue.current > 1) resetTransforms();
+    Animated.timing(pageX, { toValue: target, duration: 180, useNativeDriver: true })
       .start(({ finished }) => {
         if (generation !== transitionGeneration.current) return;
         if (finished) goPage(direction);
         else { transitioning.current = false; settlePage(); }
       });
-  }, [goPage, onChange, reduceMotion, settlePage, stageSize.width, translateX]);
+  }, [goPage, onChange, pageX, reduceMotion, resetTransforms, settlePage, stageSize.width]);
 
   const requestClose = useCallback(() => {
     transitionGeneration.current += 1;
     transitioning.current = true;
-    [translateX, offsetY, scale, translateY].forEach((value) => value.stopAnimation());
+    [pageX, translateX, offsetY, scale, translateY].forEach((value) => value.stopAnimation());
     if (singleTapTimer.current) clearTimeout(singleTapTimer.current);
     onClose();
-  }, [offsetY, onClose, scale, translateX, translateY]);
+  }, [offsetY, onClose, pageX, scale, translateX, translateY]);
 
   useLayoutEffect(() => {
     closeRequestRef.current = requestClose;
@@ -338,6 +341,8 @@ function ChatMediaViewerPage({
   const beginPinch = useCallback((event: GestureResponderEvent) => {
     const metrics = pinchMetrics(event);
     if (!metrics || metrics.distance <= 8) return false;
+    pageX.setValue(0);
+    offsetY.setValue(0);
     pinching.current = true;
     dragAxis.current = 'zoom';
     pinchStart.current = {
@@ -347,7 +352,7 @@ function ChatMediaViewerPage({
       translation: { ...translateValue.current },
     };
     return true;
-  }, []);
+  }, [offsetY, pageX]);
 
   const panResponder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => !isVideo && !transitioning.current,
@@ -431,7 +436,7 @@ function ChatMediaViewerPage({
           : gesture.dx > 0 && !canPrev
             ? gesture.dx / 3
             : gesture.dx;
-        translateX.setValue(rubber);
+        pageX.setValue(rubber);
         offsetY.setValue(0);
       } else if (dragAxis.current === 'dismiss' && gesture.dy > 0) {
         offsetY.setValue(reduceMotion ? 0 : gesture.dy);
@@ -492,7 +497,7 @@ function ChatMediaViewerPage({
     settleZoom,
     stageSize.height,
     stageSize.width,
-    translateX,
+    pageX,
   ]);
 
   const handleImageLoad = (event: ChatImageLoadEvent) => {
@@ -581,7 +586,7 @@ function ChatMediaViewerPage({
               styles.currentSlot,
               {
                 transform: [
-                  { translateX: active ? translateX : Animated.add(translateX, pageOffset) },
+                  { translateX: Animated.add(pageX, active ? translateX : pageOffset) },
                   { translateY: active ? Animated.add(offsetY, translateY) : 0 },
                   { scale: active ? scale : 1 },
                 ],
@@ -634,6 +639,7 @@ function MediaSlotContent({ item, active, onLoad, reduceMotion }: {
   const previewUrl = resolveMediaUri(localPhoto || pickChatAttachmentPreviewUrl(item.attachment));
   const originalUrl = resolveMediaUri(localPhoto || pickChatAttachmentOriginalUrl(item.attachment));
   const originalOpacity = useRef(new Animated.Value(0)).current;
+  const [originalAttempt, setOriginalAttempt] = useState(0);
   const dimensions = useRef<ChatImageLoadEvent | null>(null);
   const latest = useRef({ active, onLoad });
   latest.current = { active, onLoad };
@@ -650,9 +656,10 @@ function MediaSlotContent({ item, active, onLoad, reduceMotion }: {
   if (video && active) return <View style={styles.videoHitbox}><ChatVideoPlayer attachment={item.attachment} /></View>;
   if (!previewUrl) return <Text style={styles.placeholder}>{video ? 'Видео' : item.attachment.file_name || 'Вложение'}</Text>;
   return <View style={styles.imageHitbox} pointerEvents="box-none">
-    <ChatAuthenticatedImage uri={previewUrl} style={styles.image} resizeMode="contain" accessible={false} onLoad={loaded} />
+    <ChatAuthenticatedImage uri={previewUrl} style={styles.image} resizeMode="contain" accessible={false}
+      onLoad={loaded} onRetry={() => setOriginalAttempt(attempt => attempt + 1)} />
     {active && !video && originalUrl && originalUrl !== previewUrl ? (
-      <Animated.View style={[styles.progressiveOriginal, { opacity: originalOpacity }]}>
+      <Animated.View key={originalAttempt} pointerEvents="box-none" style={[styles.progressiveOriginal, { opacity: originalOpacity }]}>
         <ChatAuthenticatedImage uri={originalUrl} style={styles.image} resizeMode="contain" accessible={false}
           loadingFallback={null} errorFallback={null} onLoad={(event) => {
             if (!latest.current.active) return;

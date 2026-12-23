@@ -6,9 +6,9 @@ import { ChatMediaViewer } from './ChatMediaViewer';
 
 const mockImageMount = jest.fn();
 const mockImageUnmount = jest.fn();
-jest.mock('./ChatAuthenticatedImage', () => ({ ChatAuthenticatedImage: ({ uri }: { uri: string }) => {
+jest.mock('./ChatAuthenticatedImage', () => ({ ChatAuthenticatedImage: ({ uri, onLoad }: { uri: string; onLoad: (event: unknown) => void }) => {
   require('react').useEffect(() => { mockImageMount(uri); return () => mockImageUnmount(uri); }, [uri]);
-  return null;
+  return require('react').createElement(require('react-native').View, { testID: uri, onLoad });
 } }));
 jest.mock('./ChatVideoPlayer', () => ({ ChatVideoPlayer: () => null }));
 const mockReduced = jest.fn(() => false);
@@ -29,6 +29,29 @@ it('updates the visible zoom action and resets zoom on a second activation', asy
   expect(view.getByLabelText('Уменьшить фото')).toBeTruthy();
   await fireEvent.press(view.getByLabelText('Уменьшить фото'));
   expect(view.getByLabelText('Увеличить фото')).toBeTruthy();
+});
+
+it('keeps neighbouring previews off screen while panning a zoomed photo', async () => {
+  mockReduced.mockReturnValue(true);
+  const responder = jest.spyOn(PanResponder, 'create');
+  const onChange = jest.fn();
+  const view = await render(<ChatMediaViewer {...actions} item={items[1]} items={items} onChange={onChange} />);
+  const stage = view.getByTestId('chat-media-viewer-stage');
+  await fireEvent(stage, 'layout', { nativeEvent: { layout: { width: 320, height: 600 } } });
+  await fireEvent(view.getByTestId(/preview-b.jpg$/), 'load', { nativeEvent: { source: { width: 640, height: 480 } } });
+  await fireEvent.press(view.getByLabelText('Увеличить фото'));
+  const config = responder.mock.calls[responder.mock.calls.length - 1][0];
+  const event = { nativeEvent: { touches: [{}] } } as never;
+  const gesture = { dx: -90, dy: 0, vx: -1, vy: 0 } as never;
+  await act(async () => {
+    config.onPanResponderGrant?.(event, gesture);
+    config.onPanResponderMove?.(event, gesture);
+    config.onPanResponderRelease?.(event, gesture);
+  });
+  const positions = stage.children.map(slot => typeof slot === 'string' ? null
+    : StyleSheet.flatten(slot.props.style).transform[0].translateX);
+  expect(positions).toEqual([-320, -90, 320]);
+  expect(onChange).not.toHaveBeenCalled();
 });
 
 it('does not steal the video scrub gesture and keeps explicit navigation available', async () => {

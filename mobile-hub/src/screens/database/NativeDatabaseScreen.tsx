@@ -32,6 +32,7 @@ import {
   listEquipment,
   getEquipment,
   getEquipmentByInvNos,
+  EquipmentWorkValidationError,
   recordEquipmentWork,
   searchEquipment,
   searchEquipmentActs,
@@ -83,7 +84,10 @@ import { openNativeFile } from '../../files/nativeAttachmentDownloads';
 import { downloadEquipmentAct } from '../../database/nativeDatabaseFiles';
 import { nativeEquipmentDestination } from '../../database/nativeDatabaseFeature';
 import { buildNativeConsumableQrPrintHtml, CONSUMABLE_QR_BATCH_LIMIT, type ConsumableQrPrintFormat } from '../../database/nativeConsumableQrPrint';
-import { equipmentTitle, filterConsumables, isCartridgeLikeConsumable, isPrinterLikeEquipment, parseInventoryQrPayload, type DatabaseViewMode, type InventoryQrPayload } from '../../database/nativeDatabaseModel';
+import {
+  detectPrinterSupply, equipmentTitle, filterConsumables, isPrinterLikeEquipment, parseInventoryQrPayload,
+  PRINTER_SUPPLY_LABELS, type DatabaseViewMode, type InventoryQrPayload, type PrinterSupplyType,
+} from '../../database/nativeDatabaseModel';
 import { useNativeScanBatch } from '../../database/useNativeScanBatch';
 import { rotateLocalPhoto } from '../../database/photoRotate';
 import { logChatDevice } from '../../diagnostics/chatDeviceLog';
@@ -132,6 +136,8 @@ type PairScanState = {
 };
 
 const EMPTY_PAIR_SCAN: PairScanState = { active: false, consumable: null, mfu: null, busy: false, databaseId: '' };
+
+const PRINTER_SUPPLY_TYPES = Object.keys(PRINTER_SUPPLY_LABELS) as PrinterSupplyType[];
 
 const SEARCH_DEBOUNCE_MS = 500;
 const SEARCH_LIMIT = 50;
@@ -337,12 +343,22 @@ function DatabaseContent() {
   const [scanCardBusy, setScanCardBusy] = useState(false);
   const [scanCardPrinters, setScanCardPrinters] = useState<string[] | null>(null);
   const [scanCardMfu, setScanCardMfu] = useState<EquipmentRecord | null>(null);
+  const [supplyType, setSupplyType] = useState<PrinterSupplyType | null>(null);
+  const [editingSupplyType, setEditingSupplyType] = useState(false);
+  const [consumeError, setConsumeError] = useState<{ message: string; retryId?: string } | null>(null);
+  const consumeInFlight = useRef(false);
+  const retryId = consumeError?.retryId;
+  const selectionLocked = scanCardBusy || Boolean(retryId);
+  const requiresMfu = supplyType !== null;
+  const consumeDisabled = scanCardBusy || offlineMode || !scanCard || (scanCard.qty <= 0 && !retryId)
+    || (requiresMfu && !scanCardMfu);
   const [scanCardMfuSuggested, setScanCardMfuSuggested] = useState<EquipmentRecord[]>([]);
   const [scanCardMfuQuery, setScanCardMfuQuery] = useState('');
-  const [scanCardMfuResults, setScanCardMfuResults] = useState<EquipmentRecord[] | null>(null);
-  const [scanCardMfuSearching, setScanCardMfuSearching] = useState(false);
-  const scanCardMfuSearchSeq = useRef(0);
-  const debouncedMfuQuery = useDebouncedValue(scanCardMfuQuery);
+  const [scanCardMfuResults, setScanCardMfuResults] = useState<EquipmentRecord[] | 'error' | null>(null);
+  const [mfuSearchAttempt, setMfuSearchAttempt] = useState(0);
+  const mfuQuery = scanCardMfuQuery.trim();
+  const debouncedMfuQuery = useDebouncedValue(mfuQuery);
+  const choosingMfu = Boolean(scanCard && canWrite && requiresMfu && !offlineMode && !scanCardMfu);
   const [scanCardDbId, setScanCardDbId] = useState('');
   const [selectedConsumableIds, setSelectedConsumableIds] = useState<Set<number>>(() => new Set());
   const [consumableSelectionOpen, setConsumableSelectionOpen] = useState(false);
@@ -796,25 +812,22 @@ function DatabaseContent() {
     }
     const targetDatabaseId = payload.databaseId || currentDatabase?.id || '';
     setScanCardBusy(true);
+    setConsumeError(null);
     setScanCardPrinters(null);
     setScanCardMfu(null);
     setScanCardMfuSuggested([]);
     setScanCardMfuQuery('');
     setScanCardMfuResults(null);
-    setScanCardMfuSearching(false);
     try {
       const item = await getConsumableById(payload.itemId, targetDatabaseId || undefined);
       if (!item) {
         setError(`Расходник с ID ${payload.itemId} не найден.`);
         return;
       }
+      setSupplyType(detectPrinterSupply(item));
+      setEditingSupplyType(false);
       setScanCard(item);
       setScanCardDbId(targetDatabaseId);
-      if (isCartridgeLikeConsumable(item) && item.model_name) {
-        void listCompatiblePrinterModels(item.model_name, targetDatabaseId || undefined)
-          .then(setScanCardPrinters)
-          .catch(() => setScanCardPrinters([]));
-      }
     } catch (cause) {
       setError(formatApiError(cause, `Не удалось открыть расходник с ID ${payload.itemId}.`));
     } finally {
@@ -897,16 +910,32 @@ function DatabaseContent() {
   // Reset the MFU picker whenever the scan card closes or a new one opens.
   useEffect(() => {
     if (scanCard) return;
+    setConsumeError(null);
+    setSupplyType(null);
+    setEditingSupplyType(false);
     setScanCardMfu(null);
     setScanCardMfuSuggested([]);
     setScanCardMfuQuery('');
     setScanCardMfuResults(null);
-    setScanCardMfuSearching(false);
   }, [scanCard]);
 
   // Compatible printer models -> concrete inventory units the user picks from.
+  const cartridgeModel = supplyType === 'cartridge' ? scanCard?.model_name : null;
   useEffect(() => {
-    if (!scanCard || !isCartridgeLikeConsumable(scanCard) || !Array.isArray(scanCardPrinters)) return undefined;
+    if (!cartridgeModel) {
+      setScanCardPrinters(null);
+      setScanCardMfuSuggested([]);
+      return;
+    }
+    let cancelled = false;
+    void listCompatiblePrinterModels(cartridgeModel, scanCardDbId || undefined)
+      .then(models => { if (!cancelled) setScanCardPrinters(models); })
+      .catch(() => { if (!cancelled) setScanCardPrinters([]); });
+    return () => { cancelled = true; };
+  }, [cartridgeModel, scanCardDbId]);
+
+  useEffect(() => {
+    if (!choosingMfu || !scanCard || !cartridgeModel || !Array.isArray(scanCardPrinters)) return undefined;
     if (!scanCardPrinters.length) {
       setScanCardMfuSuggested([]);
       return undefined;
@@ -929,60 +958,47 @@ function DatabaseContent() {
       setScanCardMfuSuggested(rows.slice(0, MFU_SUGGESTED_LIMIT));
     });
     return () => { cancelled = true; };
-  }, [scanCard, scanCardDbId, scanCardPrinters, currentDatabase?.id]);
+  }, [choosingMfu, scanCard, scanCardDbId, scanCardPrinters, currentDatabase?.id, cartridgeModel]);
 
   // Free search covers model / inv_no / serial / branch / location so an
   // incomplete compatibility table never blocks a legitimate write-off.
   useEffect(() => {
-    const query = debouncedMfuQuery.trim();
-    if (!scanCard || !isCartridgeLikeConsumable(scanCard) || !query) {
-      scanCardMfuSearchSeq.current += 1;
-      setScanCardMfuResults(null);
-      setScanCardMfuSearching(false);
-      return undefined;
-    }
-    const seq = ++scanCardMfuSearchSeq.current;
-    setScanCardMfuSearching(true);
-    void searchEquipment(query, 1, MFU_SEARCH_LIMIT, scanCardDbId || currentDatabase?.id)
+    setScanCardMfuResults(null);
+    if (!choosingMfu || !mfuQuery || mfuQuery !== debouncedMfuQuery) return;
+    let cancelled = false;
+    void searchEquipment(mfuQuery, 1, MFU_SEARCH_LIMIT, scanCardDbId || currentDatabase?.id)
       .then((page) => {
-        if (seq === scanCardMfuSearchSeq.current) {
+        if (!cancelled) {
           setScanCardMfuResults(dedupeMfu(page.equipment).filter(isPrinterLikeEquipment));
         }
       })
       .catch(() => {
-        if (seq === scanCardMfuSearchSeq.current) setScanCardMfuResults([]);
-      })
-      .finally(() => {
-        if (seq === scanCardMfuSearchSeq.current) setScanCardMfuSearching(false);
+        if (!cancelled) setScanCardMfuResults('error');
       });
-    return undefined;
-  }, [debouncedMfuQuery, scanCard, scanCardDbId, currentDatabase?.id]);
+    return () => { cancelled = true; };
+  }, [choosingMfu, mfuQuery, debouncedMfuQuery, mfuSearchAttempt, scanCardDbId, currentDatabase?.id]);
 
   const consumeFromScanCard = useCallback(async () => {
-    if (!scanCard || scanCardBusy || offlineMode || !canWrite) return;
-    const cartridgeLike = isCartridgeLikeConsumable(scanCard);
-    if (cartridgeLike && !scanCardMfu) {
-      setError('Выберите МФУ, в которую устанавливается расходник.');
-      return;
-    }
+    if (!scanCard || consumeDisabled || !canWrite || consumeInFlight.current) return;
+    consumeInFlight.current = true;
+    setEditingSupplyType(false);
     setScanCardBusy(true);
     setError('');
     const targetDatabaseId = scanCardDbId || currentDatabase?.id;
-    // One consume intent = one operation_id for as long as the card shows the
-    // same stock level: a retry after a lost response hits the durable-job
-    // idempotency instead of decrementing the stock a second time. A
-    // successful consume changes the displayed qty, so the next tap gets a
-    // fresh id and is a real second write-off.
-    const opKey = `${scanCard.id}:${scanCard.qty}`;
-    if (consumeOpRef.current.key !== opKey) {
-      consumeOpRef.current = { key: opKey, id: `consume-${scanCard.id}-${scanCard.qty}-${Date.now().toString(36)}` };
-    }
-    const operationId = consumeOpRef.current.id;
+    // A retry belongs to the current card, even if the stock refresh shows a deduction.
+    const operationId = retryId || `consume-${scanCard.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     try {
       let nextQty: number;
-      if (cartridgeLike && scanCardMfu) {
+      if (supplyType && scanCardMfu) {
+        const supplyModel = scanCard.model_name?.trim() || scanCard.part_no?.trim() || scanCard.inv_no || `ID ${scanCard.id}`;
+        const supplyName = supplyType === 'printer_consumable'
+          ? scanCard.type_name?.trim() || PRINTER_SUPPLY_LABELS[supplyType]
+          : PRINTER_SUPPLY_LABELS[supplyType];
         const result = await recordEquipmentWork({
-          kind: 'cartridge',
+          kind: supplyType === 'cartridge' ? 'cartridge' : 'component',
+          componentType: supplyType,
+          componentName: supplyName,
+          componentModel: supplyModel,
           equipment: scanCardMfu,
           consumable: scanCard,
           databaseId: targetDatabaseId,
@@ -995,23 +1011,40 @@ function DatabaseContent() {
         nextQty = typeof result.qty_new === 'number' ? result.qty_new : Math.max(0, scanCard.qty - 1);
         setNotice(`Списано: ${scanCard.model_name || scanCard.type_name || 'расходник'}. Остаток: ${nextQty}.`);
       }
+      setConsumeError(null);
       setScanCard((current) => (current ? { ...current, qty: nextQty } : current));
-      setConsumables((current) => current.map((item) => (item.id === scanCard.id ? { ...item, qty: nextQty } : item)));
+      if (targetDatabaseId === currentDatabase?.id) {
+        setConsumables((current) => current.map((item) => (item.id === scanCard.id ? { ...item, qty: nextQty } : item)));
+      }
     } catch (cause) {
-      setError(formatApiError(cause, 'Не удалось списать расходник.'));
+      const response = axios.isAxiosError(cause) ? cause.response : undefined;
+      const status = response?.status;
+      // A server can return 400 while writing history after the stock checkpoint.
+      const rejected = cause instanceof EquipmentWorkValidationError
+        || response?.headers?.['x-consumable-outcome'] === 'rejected'
+        || status === 401 || status === 403 || status === 404 || status === 422;
+      setConsumeError({
+        message: formatApiError(cause, 'Не удалось списать расходник.'),
+        // Rejection of a later retry cannot rule out a successful first request.
+        retryId: retryId || (rejected ? undefined : operationId),
+      });
+      if (cause instanceof EquipmentWorkValidationError) return;
       // Stock may already have been deducted before a history-write failure —
       // resync the displayed qty so the card never shows a stale remainder.
-      void getConsumableById(scanCard.id, targetDatabaseId || undefined)
+      await getConsumableById(scanCard.id, targetDatabaseId || undefined)
         .then((fresh) => {
           if (!fresh) return;
-          setScanCard(fresh);
-          setConsumables((current) => current.map((item) => (item.id === fresh.id ? { ...item, qty: fresh.qty } : item)));
+          setScanCard(current => current === scanCard ? { ...current, qty: fresh.qty } : current);
+          if (targetDatabaseId === currentDatabase?.id) {
+            setConsumables((current) => current.map((item) => (item.id === fresh.id ? { ...item, qty: fresh.qty } : item)));
+          }
         })
         .catch(() => undefined);
     } finally {
+      consumeInFlight.current = false;
       setScanCardBusy(false);
     }
-  }, [canWrite, currentDatabase?.id, offlineMode, scanCard, scanCardBusy, scanCardDbId, scanCardMfu]);
+  }, [canWrite, consumeDisabled, currentDatabase?.id, retryId, scanCard, scanCardDbId, scanCardMfu, supplyType]);
 
   // Офлайн-поиск техники по инв. номеру. Каждый источник читается независимо:
   // сбой одного кэша не должен закрывать остальные — иначе рабочий снимок не найдётся.
@@ -1129,15 +1162,10 @@ function DatabaseContent() {
     setScanCardMfuSuggested([]);
     setScanCardMfuQuery('');
     setScanCardMfuResults(null);
-    setScanCardMfuSearching(false);
-    if (isCartridgeLikeConsumable(item) && item.model_name) {
-      void listCompatiblePrinterModels(item.model_name, targetDatabaseId || undefined)
-        .then(setScanCardPrinters)
-        .catch(() => setScanCardPrinters([]));
-    }
+    setConsumeError(null);
   }, []);
 
-  const finishPairScan = useCallback((consumable: ConsumableRecord, mfu: EquipmentRecord, targetDatabaseId: string) => {
+  const finishPairScan = useCallback((consumable: ConsumableRecord, mfu: EquipmentRecord | null, targetDatabaseId: string) => {
     setPairScanTracked(EMPTY_PAIR_SCAN);
     setQrScannerOpen(false);
     // Пара начата из открытой карточки — просто подставляем МФУ в неё.
@@ -1145,6 +1173,8 @@ function DatabaseContent() {
       setScanCardMfu(mfu);
       return;
     }
+    setSupplyType(detectPrinterSupply(consumable) ?? 'printer_consumable');
+    setEditingSupplyType(false);
     presentConsumableCard(consumable, targetDatabaseId, mfu);
   }, [presentConsumableCard, scanCard, setPairScanTracked]);
 
@@ -1158,6 +1188,7 @@ function DatabaseContent() {
 
   const handlePairScan = useCallback(async (payload: InventoryQrPayload) => {
     if (!pairScanRef.current.active) return;
+    if (!canWrite || offlineMode) return;
     const pending = pendingPair.current;
     const slot = payload.kind === 'consumable' ? 'consumable' : 'mfu';
     if (pending.has(slot)) return;
@@ -1180,16 +1211,12 @@ function DatabaseContent() {
         return;
       }
       pending.add('consumable');
-      setPairScanTracked((prev) => ({ ...prev, busy: true }));
+      setPairScanTracked((prev) => ({ ...prev, busy: true, databaseId: targetDatabaseId }));
       try {
         const item = await getConsumableById(payload.itemId, targetDatabaseId || undefined);
         if (!current()) return;
         if (!item) {
           showNativeToast('Расходник не найден в этой базе');
-          return;
-        }
-        if (!isCartridgeLikeConsumable(item)) {
-          showNativeToast(`${item.model_name || item.type_name || 'Позиция'} — списывается без привязки к МФУ`);
           return;
         }
         const mfuAlreadySet = Boolean(pairScanRef.current.mfu);
@@ -1212,7 +1239,7 @@ function DatabaseContent() {
       return;
     }
     pending.add('mfu');
-    setPairScanTracked((prev) => ({ ...prev, busy: true }));
+    setPairScanTracked((prev) => ({ ...prev, busy: true, databaseId: targetDatabaseId }));
     try {
       const record = await resolveEquipmentForScan(payload.inventoryNumber, targetDatabaseId);
       if (!current()) return;
@@ -1237,7 +1264,7 @@ function DatabaseContent() {
       pending.delete('mfu');
       if (current()) setPairScanTracked(prev => ({ ...prev, busy: pending.size > 0 }));
     }
-  }, [currentDatabase?.id, databases, resolveEquipmentForScan, scanCardDbId, setPairScanTracked]);
+  }, [canWrite, currentDatabase?.id, databases, offlineMode, resolveEquipmentForScan, scanCardDbId, setPairScanTracked]);
 
   // Закрытие сканера сбрасывает незавершённую пару. Переход open→closed
   // определяем по qrScannerWasOpenRef — иначе сброс сработал бы на маунте и
@@ -1269,7 +1296,6 @@ function DatabaseContent() {
 
   // «Быстрые фото»: QR выбирает технику, затвор снимает кадр той же камерой,
   // отправка идёт фоновой очередью.
-  const consumeOpRef = useRef({ key: '', id: '' });
   const scanCameraRef = useRef<CameraView | null>(null);
   const [scanPhotoCapturing, setScanPhotoCapturing] = useState(false);
   // Кадр ждёт подтверждения, пока его не повернули/приняли/переснимут.
@@ -2362,11 +2388,16 @@ function DatabaseContent() {
         accessibilityViewIsModal
       >
         <View style={styles.modalBackdrop}>
-          <View style={[styles.quantityDialog, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
+          <ScrollView
+            style={[styles.quantityDialog, styles.scanDialog, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}
+            contentContainerStyle={{ padding: 18 }}
+            automaticallyAdjustKeyboardInsets
+            keyboardShouldPersistTaps="handled"
+          >
             {scanCard ? (
               <>
                 <Text accessibilityRole="header" style={[styles.quantityTitle, { color: tokens.textPrimary }]}>
-                  {scanCard.model_name || scanCard.type_name || 'Расходник'}
+                  {scanCard.model_name || scanCard.part_no || scanCard.type_name || 'Расходник'}
                 </Text>
                 <Text style={[styles.quantityDescription, { color: tokens.textSecondary }]}>
                   {[scanCard.type_name, [scanCard.branch_name, scanCard.location_name].filter(Boolean).join(' · ')]
@@ -2380,7 +2411,7 @@ function DatabaseContent() {
                     {[scanCard.inv_no ? `Инв. № ${scanCard.inv_no}` : '', `ID ${scanCard.id}`].filter(Boolean).join(' · ')}
                   </Text>
                 ) : null}
-                {isCartridgeLikeConsumable(scanCard) ? (
+                {supplyType === 'cartridge' && scanCard.model_name ? (
                   <View style={styles.scanCardCompat}>
                     <Text style={[styles.quantityDescription, { color: tokens.textSecondary }]}>Подходит к:</Text>
                     {scanCardPrinters === null ? (
@@ -2394,7 +2425,46 @@ function DatabaseContent() {
                     )}
                   </View>
                 ) : null}
-                {canWrite && isCartridgeLikeConsumable(scanCard) ? (
+                {canWrite && !requiresMfu ? (
+                  <Pressable accessibilityRole="button" disabled={selectionLocked || offlineMode} onPress={() => setSupplyType('printer_consumable')} style={styles.dialogButton}>
+                    <Text style={[styles.dialogButtonText, { color: accentColor }]}>Установить в МФУ</Text>
+                  </Pressable>
+                ) : null}
+                {canWrite && supplyType ? (
+                  <View style={styles.scanCardMfu}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Изменить тип расходника"
+                      accessibilityState={{ expanded: editingSupplyType }}
+                      disabled={selectionLocked}
+                      onPress={() => setEditingSupplyType(value => !value)}
+                      style={styles.scanCardMfuInputRow}
+                    >
+                      <Text style={[styles.scanCardCompatText, { flex: 1, color: tokens.textPrimary }]}>
+                        {PRINTER_SUPPLY_LABELS[supplyType]}
+                      </Text>
+                      <Text style={[styles.dialogButtonText, { color: accentColor }]}>{editingSupplyType ? 'Свернуть' : 'Изменить'}</Text>
+                    </Pressable>
+                    {editingSupplyType ? (
+                      <View style={styles.componentOptions}>
+                        {PRINTER_SUPPLY_TYPES.map(type => {
+                          const selected = supplyType === type;
+                          return (
+                            <Pressable key={type} accessibilityRole="radio" accessibilityState={{ checked: selected }}
+                              disabled={selectionLocked} onPress={() => {
+                                setSupplyType(type);
+                                setEditingSupplyType(false);
+                              }}
+                              style={[styles.dialogButton, { backgroundColor: selected ? accentColor : tokens.panelInset }]}>
+                              <Text style={[styles.dialogButtonText, { color: selected ? '#fff' : tokens.textPrimary }]}>{PRINTER_SUPPLY_LABELS[type]}</Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+                {canWrite && requiresMfu ? (
                   <View style={styles.scanCardMfu}>
                     <Text style={[styles.scanCardCompatTitle, { color: tokens.textSecondary }]}>МФУ для списания</Text>
                     {scanCardMfu ? (
@@ -2406,7 +2476,7 @@ function DatabaseContent() {
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel="Выбрать другую МФУ"
-                          disabled={scanCardBusy}
+                          disabled={selectionLocked}
                           onPress={() => setScanCardMfu(null)}
                           style={styles.scanCardMfuClear}
                         >
@@ -2436,22 +2506,42 @@ function DatabaseContent() {
                             <MaterialCommunityIcons name="qrcode-scan" size={20} color={accentColor} />
                           </Pressable>
                         </View>
-                        {scanCardMfuSearching ? <ActivityIndicator color={accentColor} size="small" style={{ alignSelf: 'flex-start', marginTop: 4 }} /> : null}
                         {(() => {
-                          const freeSearchActive = Boolean(debouncedMfuQuery.trim());
-                          const rows = freeSearchActive ? (scanCardMfuResults ?? []) : scanCardMfuSuggested;
+                          if (offlineMode) {
+                            return <Text style={[styles.deleteHint, { color: tokens.textSecondary }]}>Для поиска МФУ нужна сеть.</Text>;
+                          }
+                          const rows = mfuQuery ? scanCardMfuResults : scanCardMfuSuggested;
+                          if (rows === null || (mfuQuery && mfuQuery !== debouncedMfuQuery)) {
+                            return <Text style={[styles.deleteHint, { color: tokens.textSecondary }]}>Ищем МФУ…</Text>;
+                          }
+                          if (rows === 'error') {
+                            return (
+                              <View>
+                                <Text accessibilityRole="alert" style={[styles.deleteHint, { color: tokens.error }]}>
+                                  Не удалось загрузить список МФУ.
+                                </Text>
+                                <Pressable
+                                  accessibilityLabel="Повторить поиск МФУ"
+                                  accessibilityRole="button"
+                                  style={styles.dialogButton}
+                                  onPress={() => setMfuSearchAttempt(attempt => attempt + 1)}>
+                                  <Text style={[styles.dialogButtonText, { color: accentColor }]}>Повторить поиск МФУ</Text>
+                                </Pressable>
+                              </View>
+                            );
+                          }
                           if (!rows.length) {
                             return (
                               <Text style={[styles.deleteHint, { color: tokens.textTertiary }]}>
-                                {freeSearchActive
-                                  ? (scanCardMfuSearching ? 'Ищем МФУ…' : 'МФУ не найдены — уточните запрос.')
+                                {mfuQuery
+                                  ? 'МФУ не найдены — уточните запрос.'
                                   : 'Выберите МФУ через поиск — без неё списание недоступно.'}
                               </Text>
                             );
                           }
                           return (
                             <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={styles.scanCardMfuList}>
-                              {!freeSearchActive ? (
+                              {!mfuQuery ? (
                                 <Text style={[styles.deleteHint, { color: tokens.textTertiary, marginBottom: 4 }]}>Подходящие МФУ:</Text>
                               ) : null}
                               {rows.map((mfu) => (
@@ -2476,6 +2566,12 @@ function DatabaseContent() {
                     )}
                   </View>
                 ) : null}
+                {consumeError ? (
+                  <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>
+                    {consumeError.message}
+                    {retryId ? ' Повторите запрос в этой карточке. Новое сканирование начнёт отдельное списание.' : ''}
+                  </Text>
+                ) : null}
                 <View style={styles.dialogActions}>
                   <Pressable disabled={scanCardBusy} accessibilityRole="button" onPress={() => { setScanCard(null); setScanCardDbId(''); }} style={styles.dialogButton}>
                     <Text style={[styles.dialogButtonText, { color: tokens.textSecondary }]}>Закрыть</Text>
@@ -2493,7 +2589,7 @@ function DatabaseContent() {
                   </Pressable>
                   {canWrite ? (
                     <Pressable
-                      disabled={scanCardBusy || offlineMode}
+                      disabled={selectionLocked || offlineMode}
                       accessibilityRole="button"
                       accessibilityLabel={`Установить остаток ${scanCard.model_name || 'расходника'}`}
                       onPress={() => {
@@ -2511,14 +2607,16 @@ function DatabaseContent() {
                   {canWrite ? (
                     <Pressable
                       testID="native-consumable-scan-consume"
-                      disabled={scanCardBusy || offlineMode || scanCard.qty <= 0 || (isCartridgeLikeConsumable(scanCard) && !scanCardMfu)}
+                      disabled={consumeDisabled}
                       accessibilityRole="button"
-                      accessibilityState={{ disabled: scanCardBusy || offlineMode || scanCard.qty <= 0 || (isCartridgeLikeConsumable(scanCard) && !scanCardMfu) }}
-                      accessibilityLabel={`Списать 1 штуку ${scanCard.model_name || 'расходника'}`}
+                      accessibilityState={{ disabled: consumeDisabled }}
+                      accessibilityLabel={retryId ? 'Повторить запрос' : `Списать 1 штуку ${scanCard.model_name || 'расходника'}`}
                       onPress={() => { void consumeFromScanCard(); }}
-                      style={[styles.dialogButton, { backgroundColor: tokens.primary }]}
+                      style={[styles.dialogButton, { backgroundColor: tokens.primary, opacity: consumeDisabled ? 0.55 : 1 }]}
                     >
-                      {scanCardBusy ? <ActivityIndicator size="small" color="#fff" /> : <Text style={[styles.dialogButtonText, { color: '#fff' }]}>Списать 1</Text>}
+                      {scanCardBusy ? <ActivityIndicator size="small" color="#fff" /> : (
+                        <Text style={[styles.dialogButtonText, { color: '#fff' }]}>{retryId ? 'Повторить запрос' : 'Списать 1'}</Text>
+                      )}
                     </Pressable>
                   ) : null}
                 </View>
@@ -2528,7 +2626,7 @@ function DatabaseContent() {
                 <ActivityIndicator color={accentColor} />
               </View>
             )}
-          </View>
+          </ScrollView>
         </View>
       </Modal>
       <NativeDatabaseCreateModal
@@ -2686,6 +2784,9 @@ function DatabaseContent() {
               mfu={pairScan.mfu}
               busy={pairScan.busy}
               expanded={pairScanExpanded}
+              onChooseMfu={() => {
+                if (pairScan.consumable) finishPairScan(pairScan.consumable, null, pairScan.databaseId);
+              }}
               onToggleExpanded={() => setPairScanExpanded((value) => !value)}
               onCancel={() => setPairScanTracked(EMPTY_PAIR_SCAN)}
             />
@@ -2825,7 +2926,9 @@ const styles = StyleSheet.create({
   scanCardMfuRow: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, marginBottom: 6 },
   scanCardMfuSelected: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1.5, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   scanCardMfuClear: { minWidth: 40, minHeight: 40, alignItems: 'center', justifyContent: 'center' },
-  dialogActions: { marginTop: 18, flexDirection: 'row', justifyContent: 'flex-end', gap: 9 },
+  scanDialog: { flexGrow: 0, maxHeight: '100%', padding: 0 },
+  componentOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  dialogActions: { marginTop: 18, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 9 },
   dialogButton: { minWidth: 104, minHeight: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14 },
   dialogButtonText: { fontSize: 13, fontWeight: '900' },
 });

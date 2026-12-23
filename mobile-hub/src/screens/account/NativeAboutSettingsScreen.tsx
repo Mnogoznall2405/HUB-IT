@@ -1,5 +1,5 @@
 import * as Application from 'expo-application';
-import { Text } from 'react-native';
+import { Platform, Text } from 'react-native';
 import { MOBILE_UPDATE_PACKAGE_NAME } from '../../updates/mobileUpdate';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useFluentTokens } from '../../theme/fluentTokens';
@@ -19,13 +19,12 @@ export function NativeAboutSettingsScreen() {
       tokens={tokens}
       onBack={() => goBackOrReplace('/(shell)/menu/settings')}
     >
-      <AccountSectionCard tokens={tokens} title="Мобильное приложение" description="Канал preview для внутренней установки APK.">
+      <AccountSectionCard tokens={tokens} title="Мобильное приложение">
         <AccountField tokens={tokens} label="Версия" value={version} />
         <AccountField tokens={tokens} label="Сборка" value={build} />
-        <AccountField tokens={tokens} label="Package" value={packageName} />
-        <AccountField tokens={tokens} label="Канал" value="preview" />
+        <AccountField tokens={tokens} label="Идентификатор" value={packageName} />
         <Text style={{ color: tokens.textSecondary, marginTop: 4, lineHeight: 18 }}>
-          Нативное приложение HUB-IT для Android. Доступные разделы работают без перехода в браузер.
+          HUB-IT для {Platform.OS === 'ios' ? 'iOS' : 'Android'}
         </Text>
       </AccountSectionCard>
     </AccountScreenScaffold>

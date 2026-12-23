@@ -80,7 +80,7 @@ it('loads a native paginated list and opens its internal MAC detail', async () =
   const view = await render(<NativeComputersScreen />);
   await waitFor(() => expect(view.getByText('PC-01')).toBeTruthy());
   expect(computersApi.searchComputers).toHaveBeenCalledWith(expect.objectContaining({ q: 'PC-01', scope: 'selected', limit: 50, offset: 0, signal: expect.anything() }));
-  fireEvent.press(view.getByTestId(`native-computer-${computer.mac_address}`));
+  await fireEvent.press(view.getByTestId(`native-computer-${computer.mac_address}`));
   expect(router.push).toHaveBeenCalledWith({
     pathname: '/(shell)/computers/[macAddress]',
     params: { macAddress: computer.mac_address, scope: 'selected', q: computer.hostname },
@@ -107,7 +107,7 @@ it('shows a retry instead of presenting a failed request as an empty list', asyn
     .mockResolvedValueOnce({ items: [], total: 0, limit: 50, offset: 0, has_more: false, next_offset: null });
   const view = await render(<NativeComputersScreen />);
   await waitFor(() => expect(view.getByTestId('native-computers-retry')).toBeTruthy());
-  fireEvent.press(view.getByTestId('native-computers-retry'));
+  await fireEvent.press(view.getByTestId('native-computers-retry'));
   await waitFor(() => expect(computersApi.searchComputers).toHaveBeenCalledTimes(2));
 });
 
@@ -129,6 +129,80 @@ it('loads a read-only detail without exposing hide or change-history actions', a
   expect(view.queryByTestId('native-computer-detail-open-web')).toBeNull();
 });
 
+it.each(['search', 'summary'])('clears results on a 403 from %s even if the other request finishes late', async (source) => {
+  const view = await render(<NativeComputersScreen />);
+  await view.findByText('PC-01');
+  const search = computersApi.searchComputers as jest.Mock;
+  const summary = computersApi.getComputersSummary as jest.Mock;
+  const [denied, pending] = source === 'search' ? [search, summary] : [summary, search];
+  let finish!: () => void;
+  const result = source === 'search' ? { total: 1, statuses: {} } : { items: [computer], total: 1 };
+  pending.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(result); }));
+  denied.mockRejectedValueOnce({ response: { status: 403, headers: { 'content-type': 'application/json' } } });
+  await act(async () => { view.getByTestId('native-computers-list').props.onRefresh(); });
+  expect(view.queryByText('PC-01')).toBeNull();
+  await act(async () => { finish(); });
+  expect(view.queryByText('PC-01')).toBeNull();
+  expect(view.queryByText(/Всего: 1/)).toBeNull();
+  await fireEvent.press(view.getByTestId('native-computers-retry'));
+  await view.findByText('PC-01');
+});
+
+it.each([401, 403])('keeps the loaded list when a network proxy returns HTML with status %i', async (status) => {
+  const view = await render(<NativeComputersScreen />);
+  await view.findByText('PC-01');
+  (computersApi.searchComputers as jest.Mock).mockRejectedValueOnce({
+    response: { status, headers: { 'Content-Type': 'text/html' } },
+  });
+  await act(async () => { view.getByTestId('native-computers-list').props.onRefresh(); });
+  expect(view.getByText('PC-01')).toBeTruthy();
+  expect(view.getByText('Не удалось загрузить список компьютеров.')).toBeTruthy();
+});
+
+it('skips intermediate searches while typing and cancels the pending query on clear', async () => {
+  jest.useFakeTimers();
+  try {
+    const view = await render(<NativeComputersScreen />);
+    const input = view.getByTestId('native-computers-search');
+    const search = computersApi.searchComputers as jest.Mock;
+    await fireEvent.changeText(input, 'or');
+    await act(async () => { jest.advanceTimersByTime(300); });
+    await fireEvent.changeText(input, 'orchid');
+    await act(async () => { jest.advanceTimersByTime(500); });
+    expect(search.mock.calls.map(([request]) => request.q)).toEqual(['', 'orchid']);
+
+    await fireEvent.changeText(input, 'orchid2');
+    await fireEvent.press(view.getByLabelText('Очистить поиск'));
+    await act(async () => { jest.advanceTimersByTime(500); });
+    expect(search.mock.calls.map(([request]) => request.q)).toEqual(['', 'orchid', '']);
+    expect(computersApi.getComputersSummary).toHaveBeenCalledTimes(3);
+    await view.unmount();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('shows and paginates results while summary is pending and ignores late statistics after search', async () => {
+  let finish!: (value: computersApi.ComputersSummary) => void;
+  (computersApi.getComputersSummary as jest.Mock).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const second = { ...computer, hostname: 'PC-02', mac_address: 'AA:BB:CC:DD:EE:01' };
+  (computersApi.searchComputers as jest.Mock)
+    .mockResolvedValueOnce({ items: [computer], total: 2, has_more: true })
+    .mockResolvedValueOnce({ items: [second], total: 2, has_more: false })
+    .mockResolvedValueOnce({ items: [second], total: 1, has_more: false });
+  const view = await render(<NativeComputersScreen />);
+  await view.findByText('PC-01');
+  await act(async () => { view.getByTestId('native-computers-list').props.onEndReached(); });
+  await view.findByText('PC-02');
+  const input = view.getByTestId('native-computers-search');
+  await fireEvent.changeText(input, 'PC-02');
+  await fireEvent(input, 'submitEditing');
+  await waitFor(() => expect(view.queryByText('PC-01')).toBeNull());
+  await act(async () => { finish({ total: 2, unassigned: 0, statuses: {}, branches: {}, outlook: {} }); });
+  expect(view.getByText(/Всего: 1/)).toBeTruthy();
+  expect(view.getByText('PC-02')).toBeTruthy();
+});
+
 it('refreshes the full loaded window without dropping the second page', async () => {
   jest.useFakeTimers();
   const initialState = AppState.currentState;
@@ -139,13 +213,23 @@ it('refreshes the full loaded window without dropping the second page', async ()
     search.mockImplementation(async ({ limit, offset }) => ({ items: records.slice(offset, offset + limit), total: 100, has_more: offset + limit < 100 }));
     const view = await render(<NativeComputersScreen />);
     await waitFor(() => expect(view.getByTestId('native-computers-list').props.data).toHaveLength(50));
-    await act(async () => { fireEvent(view.getByTestId('native-computers-list'), 'onEndReached'); });
+    await act(async () => { view.getByTestId('native-computers-list').props.onEndReached(); });
     await waitFor(() => expect(view.getByTestId('native-computers-list').props.data).toHaveLength(100));
     records[60] = { ...records[60], status: 'offline' };
     await act(async () => { jest.advanceTimersByTime(60_000); });
     expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 0, limit: 100 }));
     expect(view.getByTestId('native-computers-list').props.data).toHaveLength(100);
     expect(view.getByTestId('native-computers-list').props.data[60].status).toBe('offline');
+    search.mockRejectedValueOnce(new Error('network unavailable'));
+    await act(async () => { jest.advanceTimersByTime(60_000); });
+    expect(view.getByTestId('native-computers-list').props.data).toHaveLength(100);
+    mockOfflineMode = true;
+    await view.rerender(<NativeComputersScreen />);
+    records[60] = { ...records[60], status: 'online' };
+    mockOfflineMode = false;
+    await view.rerender(<NativeComputersScreen />);
+    expect(view.getByTestId('native-computers-list').props.data).toHaveLength(100);
+    expect(view.getByTestId('native-computers-list').props.data[60].status).toBe('online');
     await view.unmount();
   } finally { AppState.currentState = initialState; jest.useRealTimers(); }
 });

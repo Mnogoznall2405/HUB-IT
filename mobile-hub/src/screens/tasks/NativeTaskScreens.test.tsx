@@ -342,8 +342,8 @@ describe('Native Tasks screens', () => {
       fireEvent.press(view.getByTestId('native-task-list-filters-toggle'));
     });
     await waitFor(() => expect(view.getByTestId('native-task-department-selector')).toBeTruthy());
-    expect(view.queryByTestId('native-task-view-assignee')).toBeNull();
-    expect(view.queryByTestId('native-task-view-creator')).toBeNull();
+    expect(view.getByTestId('native-task-view-assignee')).toBeTruthy();
+    expect(view.getByTestId('native-task-view-creator')).toBeTruthy();
     await act(async () => {
       fireEvent.press(view.getByTestId('native-task-view-department'));
       fireEvent.press(view.getByTestId('native-task-due-overdue'));
@@ -1210,11 +1210,13 @@ describe('Native Tasks screens', () => {
     await waitFor(() => expect(view.getByText('Настроить сервер')).toBeTruthy());
     expect(view.getByTestId('native-task-sort-due')).toBeTruthy();
     (taskApi.getTasksPage as jest.Mock).mockClear();
-    await act(async () => { fireEvent.press(view.getByTestId('native-task-page-mode-board')); });
+    await fireEvent.press(view.getByTestId('native-task-page-mode-current'));
+    await fireEvent.press(view.getByTestId('native-task-page-mode-board'));
     await waitFor(() => expect(view.getByTestId('native-tasks-board')).toBeTruthy());
     expect(taskApi.getTasksPage).toHaveBeenCalledWith(expect.objectContaining({ sort_by: 'status', sort_dir: 'asc' }));
     expect(view.queryByTestId('native-task-sort-due')).toBeNull();
-    await act(async () => { fireEvent.press(view.getByTestId('native-task-page-mode-list')); });
+    await fireEvent.press(view.getByTestId('native-task-page-mode-current'));
+    await fireEvent.press(view.getByTestId('native-task-page-mode-list'));
     await waitFor(() => expect(view.getByTestId('native-tasks-list')).toBeTruthy());
   });
 
@@ -1235,6 +1237,39 @@ describe('Native Tasks screens', () => {
     expect(getPage).toHaveBeenCalledTimes(2);
     await act(async () => { finish({ ...page, items: [{ ...listTask, title: 'Обновлённая задача' }] }); });
     expect(view.getByText('Обновлённая задача')).toBeTruthy();
+    getPage.mockResolvedValueOnce({
+      ...page, offset: 1, items: [{ ...listTask, id: 'task-2', title: 'Вторая задача' }],
+    });
+    await act(async () => { view.getByTestId('native-tasks-list').props.onEndReached(); });
+    expect(view.getByText('Вторая задача')).toBeTruthy();
+    expect(view.getByText('Обновлённая задача')).toBeTruthy();
+  });
+
+  it('refreshes all visible pages on reconnect even when the server caps each page', async () => {
+    const tasks = Array.from({ length: 42 }, (_, i) => ({
+      ...listTask, id: String(i), title: `Задача ${i}`,
+    }));
+    const getPage = taskApi.getTasksPage as jest.Mock;
+    const first = { items: tasks.slice(0, 40), total: 42, limit: 40, offset: 0 };
+    const second = { ...first, items: tasks.slice(40), offset: 40 };
+    getPage.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    jest.useFakeTimers();
+    try {
+      const view = await render(<NativeTasksInboxScreen />);
+      const list = () => view.getByTestId('native-tasks-list');
+      await view.findByText('Задача 0');
+      await act(async () => { list().props.onEndReached(); });
+      mockAuth.offlineMode = true;
+      await view.rerender(<NativeTasksInboxScreen />);
+      getPage.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+      mockAuth.offlineMode = false;
+      await view.rerender(<NativeTasksInboxScreen />);
+      expect(getPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 40, limit: 2 }));
+      expect(list().props.data).toContainEqual(expect.objectContaining({ task: tasks[41] }));
+      await view.unmount();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('warns about a partial board page and loads the next page only on demand', async () => {

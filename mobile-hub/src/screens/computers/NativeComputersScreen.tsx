@@ -25,11 +25,12 @@ import { useAuth } from '../../auth/AuthContext';
 import { NativeComputerCard } from '../../components/computers/NativeComputerCard';
 import {
   COMPUTER_STATUS_OPTIONS,
+  isComputerAccessDenied,
   mergeComputerPage,
 } from '../../computers/nativeComputersModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { type FluentTokens, useFluentTokens } from '../../theme/fluentTokens';
 import { NativeFilterButton } from '../../components/ui/NativeFilterControls';
 import { NativeFilterSheet } from '../../components/ui/NativeFilterSheet';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
@@ -53,6 +54,51 @@ function firstParam(value: string | string[] | undefined): string {
 export function NativeComputersScreen() {
   const params = useLocalSearchParams<{ q?: string | string[] }>();
   const initialQuery = firstParam(params.q);
+  const { user, hasPermission } = useAuth();
+  const key = `${user?.id}:${hasPermission('computers.read')}:${hasPermission('computers.read_all')}:${initialQuery}`;
+  return <ComputersContent key={key} initialQuery={initialQuery} />;
+}
+
+function ComputerSearch({ query, onSearch, offline, tokens }: {
+  query: string;
+  onSearch: (value: string) => void;
+  offline: boolean;
+  tokens: FluentTokens;
+}) {
+  const [draft, setDraft] = useState(query);
+  const term = draft.trim().slice(0, 200);
+  useEffect(() => {
+    if (term === query) return;
+    const timer = setTimeout(() => onSearch(term), 450);
+    return () => clearTimeout(timer);
+  }, [term, query, onSearch]);
+
+  return (
+    <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
+      <MaterialCommunityIcons name="magnify" size={21} color={tokens.iconMuted} />
+      <TextInput
+        testID="native-computers-search"
+        value={draft}
+        onChangeText={setDraft}
+        editable={!offline}
+        autoCorrect={false}
+        placeholder="Имя, IP, MAC или сотрудник"
+        placeholderTextColor={tokens.textTertiary}
+        accessibilityLabel="Поиск компьютеров"
+        returnKeyType="search"
+        onSubmitEditing={() => onSearch(term)}
+        style={[styles.searchInput, { color: tokens.textPrimary }]}
+      />
+      {draft ? (
+        <Pressable onPress={() => { setDraft(''); onSearch(''); }} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.iconButton}>
+          <MaterialCommunityIcons name="close" size={19} color={tokens.iconMuted} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function ComputersContent({ initialQuery }: { initialQuery: string }) {
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
@@ -61,7 +107,6 @@ export function NativeComputersScreen() {
   const canReadAll = hasPermission('computers.read_all');
   const [items, setItems] = useState<ComputerRecord[]>([]);
   const [summary, setSummary] = useState<ComputersSummary | null>(null);
-  const [queryDraft, setQueryDraft] = useState(initialQuery);
   const [query, setQuery] = useState(initialQuery);
   const [scope, setScope] = useState<ComputerScope>('selected');
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -74,8 +119,10 @@ export function NativeComputersScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
-  const mountedRef = useRef(true);
-  const requestRef = useRef(0);
+  const [summaryError, setSummaryError] = useState('');
+  const filters = useMemo(() => ({ scope, q: query, status, changedOnly, hideVm172 }),
+    [scope, query, status, changedOnly, hideVm172]);
+  const loadedFilters = useRef<typeof filters | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
   const focusedRef = useRef(false);
@@ -83,88 +130,93 @@ export function NativeComputersScreen() {
   const itemCountRef = useRef(0);
   itemCountRef.current = items.length;
 
+  const clearResults = useCallback(() => {
+    setItems([]);
+    setTotal(0);
+    setHasMore(false);
+    setSummary(null);
+    setSummaryError('');
+    loadedFilters.current = null;
+  }, []);
+
+  const finishLoading = useCallback(() => {
+    busyRef.current = false;
+    setLoading(false);
+    setRefreshing(false);
+    setLoadingMore(false);
+  }, []);
+
   const load = useCallback(async ({ reset = true, refresh = false, silent = false } = {}) => {
     if (!canRead || offlineMode) {
-      requestRef.current += 1;
       abortRef.current?.abort();
-      busyRef.current = false;
-      if (mountedRef.current) {
-        setLoading(false);
-        setRefreshing(false);
-        setLoadingMore(false);
-      }
+      finishLoading();
       return;
     }
     if (busyRef.current && !reset) return;
-    const requestId = ++requestRef.current;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+    const sameFilters = loadedFilters.current === filters;
+    // Pagination shares the current query's signal so it can proceed while
+    // statistics are pending. A new query cancels both requests.
+    if (reset) {
+      abortRef.current?.abort();
+      abortRef.current = new AbortController();
+      if (!sameFilters) clearResults();
+    }
+    const signal = abortRef.current?.signal;
+    if (!signal || signal.aborted || (!reset && !sameFilters)) return;
+    const denyAccess = () => {
+      // Invalidate both requests before a late response can repopulate the screen.
+      abortRef.current?.abort();
+      clearResults();
+      finishLoading();
+      setError('Нет доступа к компьютерам выбранной базы.');
+    };
     busyRef.current = true;
     const offset = reset ? 0 : itemCountRef.current;
     if (refresh) setRefreshing(true);
     else if (!silent && reset) setLoading(true);
     else if (!reset) setLoadingMore(true);
     if (!silent) setError('');
-    const filters = { scope, q: query, status, changedOnly, hideVm172, signal: controller.signal };
-    // A background refresh covers the loaded window, not just its first page.
-    const refreshCount = reset && silent ? Math.max(PAGE_SIZE, itemCountRef.current) : PAGE_SIZE;
-    const loadPage = async () => {
-      let page = await searchComputers({ ...filters, limit: Math.min(500, refreshCount), offset });
-      while (reset && silent && page.has_more && page.items.length < refreshCount) {
-        const next = await searchComputers({ ...filters, limit: Math.min(500, refreshCount - page.items.length), offset: page.items.length });
+    if (reset) {
+      setSummaryError('');
+      void getComputersSummary({ ...filters, signal }).then((result) => {
+        if (!signal.aborted) setSummary(result);
+      }, (cause) => {
+        if (signal.aborted) return;
+        if (isComputerAccessDenied(cause)) return denyAccess();
+        setSummary(null);
+        setSummaryError(formatApiError(cause, 'Сводка компьютеров недоступна.'));
+      });
+    }
+    const refreshCount = reset && sameFilters && !refresh ? itemCountRef.current : 0;
+    try {
+      const limit = Math.min(500, Math.max(PAGE_SIZE, refreshCount));
+      let page = await searchComputers({ ...filters, signal, limit, offset });
+      while (!signal.aborted && page.has_more && page.items.length < refreshCount) {
+        const next = await searchComputers({ ...filters, signal, limit: Math.min(500, refreshCount - page.items.length), offset: page.items.length });
         if (!next.items.length) break;
         page = { ...next, items: [...page.items, ...next.items] };
       }
-      return page;
-    };
-    const results = await Promise.allSettled([
-      loadPage(),
-      ...(reset ? [getComputersSummary(filters)] : []),
-    ]);
-    if (requestId !== requestRef.current || controller.signal.aborted || !mountedRef.current) return;
-    const pageResult = results[0];
-    const messages: string[] = [];
-    if (pageResult.status === 'fulfilled') {
-      setItems((current) => (reset ? pageResult.value.items : mergeComputerPage(current, pageResult.value.items)));
-      setTotal(pageResult.value.total);
-      setHasMore(pageResult.value.has_more && pageResult.value.items.length > 0);
-    } else {
-      messages.push(formatApiError(pageResult.reason, 'Не удалось загрузить список компьютеров.'));
-      if (reset) {
-        // A failed filter change must not keep the previous list and its
-        // pagination — they describe a different query.
-        setItems([]);
-        setTotal(0);
-        setHasMore(false);
-      }
+      if (signal.aborted) return;
+      loadedFilters.current = filters;
+      setItems((current) => (reset ? page.items : mergeComputerPage(current, page.items)));
+      setTotal(page.total);
+      setHasMore(page.has_more && page.items.length > 0);
+      setError('');
+    } catch (cause) {
+      if (signal.aborted) return;
+      if (isComputerAccessDenied(cause)) return denyAccess();
+      setError(formatApiError(cause, 'Не удалось загрузить список компьютеров.'));
+    } finally {
+      if (!signal.aborted) finishLoading();
     }
-    const summaryResult = results[1];
-    if (summaryResult) {
-      if (summaryResult.status === 'fulfilled') setSummary(summaryResult.value);
-      else messages.push(formatApiError(summaryResult.reason, 'Сводка компьютеров недоступна.'));
-    }
-    setError(messages.join(' '));
-    setLoading(false);
-    setRefreshing(false);
-    setLoadingMore(false);
-    busyRef.current = false;
-  }, [canRead, changedOnly, hideVm172, offlineMode, query, scope, status]);
+  }, [canRead, clearResults, filters, finishLoading, offlineMode]);
 
   useEffect(() => {
-    mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
-      requestRef.current += 1;
       busyRef.current = false;
       abortRef.current?.abort();
     };
   }, []);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setQuery(queryDraft.trim().slice(0, 200)), 250);
-    return () => clearTimeout(timer);
-  }, [queryDraft]);
 
   useEffect(() => {
     if (!canRead) {
@@ -196,10 +248,6 @@ export function NativeComputersScreen() {
     });
     return () => subscription.remove();
   }, [load, offlineMode]);
-
-  useEffect(() => {
-    if (!canReadAll && scope === 'all') setScope('selected');
-  }, [canReadAll, scope]);
 
   const openDetail = useCallback((computer: ComputerRecord) => {
     if (!computer.mac_address) {
@@ -243,26 +291,7 @@ export function NativeComputersScreen() {
     <View style={styles.headerContent}>
       {offlineMode ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Автономный режим: уже загруженный список остаётся на экране, обновление недоступно.</Text> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{error}</Text> : null}
-      <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
-        <MaterialCommunityIcons name="magnify" size={21} color={tokens.iconMuted} />
-        <TextInput
-          testID="native-computers-search"
-          value={queryDraft}
-          onChangeText={setQueryDraft}
-          editable={!offlineMode}
-          placeholder="Имя, IP, MAC или сотрудник"
-          placeholderTextColor={tokens.textTertiary}
-          accessibilityLabel="Поиск компьютеров"
-          returnKeyType="search"
-          onSubmitEditing={() => setQuery(queryDraft.trim().slice(0, 200))}
-          style={[styles.searchInput, { color: tokens.textPrimary }]}
-        />
-        {queryDraft ? (
-          <Pressable onPress={() => { setQueryDraft(''); setQuery(''); }} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.iconButton}>
-            <MaterialCommunityIcons name="close" size={19} color={tokens.iconMuted} />
-          </Pressable>
-        ) : null}
-      </View>
+      <ComputerSearch query={query} onSearch={setQuery} offline={offlineMode} tokens={tokens} />
       <NativeTabPicker
         options={COMPUTER_STATUS_OPTIONS.map((option) => ({
           value: option.id || 'all',
@@ -275,7 +304,11 @@ export function NativeComputersScreen() {
         testIDPrefix="native-computers-status"
         title="Статус компьютера"
       />
-      <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>{summaryCards.map((card) => `${card.label}: ${card.value}`).join(' · ')}</Text>
+      {summary ? (
+        <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>{summaryCards.map((card) => `${card.label}: ${card.value}`).join(' · ')}</Text>
+      ) : summaryError && !error ? (
+        <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>{summaryError}</Text>
+      ) : null}
       <View>
         <NativeFilterButton
           testID="native-computers-filters"
@@ -314,9 +347,9 @@ export function NativeComputersScreen() {
       contentUnderNav
     >
       <FlatList
-        initialNumToRender={12}
-        maxToRenderPerBatch={10}
-        windowSize={7}
+        initialNumToRender={4}
+        maxToRenderPerBatch={3}
+        windowSize={5}
         testID="native-computers-list"
         data={items}
         keyExtractor={(item) => item.mac_address || item.hostname}

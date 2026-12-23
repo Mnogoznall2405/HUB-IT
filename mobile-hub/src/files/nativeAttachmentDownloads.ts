@@ -2,6 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
+import filePreview from '../../modules/hubit-file-preview';
 import type { ChatAttachment } from '../api/types';
 import { getSessionGeneration, getSessionUserId } from '../auth/tokenStore';
 import { isNativeOfflineReadOnly } from '../offline/nativeOfflinePolicy';
@@ -449,7 +450,12 @@ export async function downloadTrustedChatMedia(
 }
 
 export async function openNativeFile(file: File, mimeType?: string | null): Promise<void> {
-  if (Platform.OS !== 'android') throw new Error('Открытие файла поддерживается только на Android');
+  if (Platform.OS === 'ios') {
+    if (await filePreview?.previewAsync(file.uri)) return;
+    // Expo Go has no local Quick Look module. Keep the system file handoff available.
+    return shareNativeFile(file, file.name, mimeType);
+  }
+  if (Platform.OS !== 'android') throw new Error('Открытие файла доступно только в приложении');
   await IntentLauncher.startActivityAsync(ANDROID_VIEW_ACTION, {
     data: file.contentUri,
     type: String(mimeType || file.type || 'application/octet-stream'),

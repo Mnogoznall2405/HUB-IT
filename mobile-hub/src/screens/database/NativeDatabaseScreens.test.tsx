@@ -44,6 +44,7 @@ jest.mock('../../preferences/PreferencesContext', () => ({
 
 
 jest.mock('../../api/databaseApi', () => ({
+  EquipmentWorkValidationError: class extends Error {},
   getCurrentDatabase: jest.fn(),
   listEquipment: jest.fn(),
   listConsumables: jest.fn(),
@@ -3218,6 +3219,240 @@ it('completes an MFU→consumable pair in the reversed order', async () => {
   await waitFor(() => expect(view.queryByTestId('native-database-qr-camera')).toBeNull());
   await waitFor(() => expect(view.getByText('HP 12A')).toBeTruthy());
   expect(view.getByText('HP LaserJet M404')).toBeTruthy();
+});
+
+it.each(['Drum Cartridge', 'Расходник'])('requires a printer for a drum QR outside pair mode (%s)', async type_name => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  const drum = { ...pairConsumable, type_name, model_name: '013R00688' };
+  (databaseApi.getConsumableById as jest.Mock).mockResolvedValue(drum);
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await scanQr(view, pairConsumableQr);
+  const submit = await view.findByTestId('native-consumable-scan-consume');
+  expect(view.getByText('Фотобарабан')).toBeTruthy();
+  expect(submit).toBeDisabled();
+  await fireEvent.press(view.getByTestId('native-scan-mfu-qr'));
+  mockQrScanData = 'INV_NO: INV-9';
+  await fireEvent.press(await view.findByTestId('native-database-qr-camera', { includeHiddenElements: true }));
+  await view.findByText(pairMfu.model_name);
+  await fireEvent.press(await view.findByTestId('native-consumable-scan-consume'));
+  expect(databaseApi.recordEquipmentWork).toHaveBeenCalledWith(expect.objectContaining({
+    kind: 'component', componentType: 'photoconductor', consumable: drum,
+  }));
+  expect(databaseApi.consumeConsumableStock).not.toHaveBeenCalled();
+});
+
+it('keeps stock-only consumption available for an ordinary supply outside pair mode', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  const paper = { ...pairConsumable, type_name: 'Бумага', model_name: 'A4' };
+  (databaseApi.getConsumableById as jest.Mock).mockResolvedValue(paper);
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await scanQr(view, pairConsumableQr);
+  await fireEvent.press(await view.findByTestId('native-consumable-scan-consume'));
+  expect(databaseApi.consumeConsumableStock).toHaveBeenCalledWith(paper, 1, 'ITINVENT', expect.objectContaining({ operationId: expect.any(String) }));
+  expect(databaseApi.recordEquipmentWork).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['Ролик подачи бумаги', 'QA-R42', 'printer_consumable'],
+  ['Расходник', 'Fuser Kit', 'fuser'],
+  ['Тонер', 'Waste Toner Container', 'waste_toner'],
+  ['Расходник', 'Transfer Belt', 'transfer_belt'],
+  ['Драм-картридж', 'DR-100', 'photoconductor'],
+  ['Комплект обслуживания', '', 'printer_consumable'],
+])('pairs any supply with a printer and waits for confirmation (%s %s)', async (type_name, model_name, expectedType) => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  const item = { ...pairConsumable, type_name, model_name, part_no: 'PART-42' };
+  (databaseApi.getConsumableById as jest.Mock).mockResolvedValue(item);
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await fireEvent.press(await view.findByTestId('native-pair-mode-start'));
+  await scanQr(view, pairConsumableQr);
+  await scanQr(view, 'INV_NO: INV-9');
+  const submit = await view.findByTestId('native-consumable-scan-consume');
+  expect(databaseApi.recordEquipmentWork).not.toHaveBeenCalled();
+  expect(submit).toBeEnabled();
+  await fireEvent.press(submit);
+  expect(databaseApi.recordEquipmentWork).toHaveBeenCalledWith(expect.objectContaining({
+    kind: 'component', componentType: expectedType, componentModel: model_name || item.part_no,
+    equipment: expect.objectContaining({ inv_no: 'INV-9' }), consumable: item,
+    ...(expectedType === 'printer_consumable' ? { componentName: type_name } : {}),
+  }));
+  expect(databaseApi.consumeConsumableStock).not.toHaveBeenCalled();
+});
+
+it('hides stale printer matches and retries a failed search without losing the consumable', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await scanQr(view, pairConsumableQr);
+  const input = await view.findByLabelText('Поиск МФУ');
+  const search = databaseApi.searchEquipment as jest.Mock;
+  let resolveLate!: (page: { equipment: typeof pairMfu[] }) => void;
+  const late = new Promise(resolve => { resolveLate = resolve; });
+  const lastMfu = { ...pairMfu, inv_no: 'INV-11', model_name: 'HP LaserJet M405' };
+  search.mockResolvedValueOnce({ equipment: [pairMfu] })
+    .mockReturnValueOnce(late)
+    .mockRejectedValueOnce(new Error('Сеть недоступна'))
+    .mockResolvedValueOnce({ equipment: [lastMfu] });
+  await fireEvent.changeText(input, 'INV-9');
+  await view.findByText(pairMfu.model_name);
+  await fireEvent.changeText(input, 'INV-10');
+  expect(view.queryByText(pairMfu.model_name)).toBeNull();
+  await waitFor(() => expect(search).toHaveBeenCalledWith('INV-10', 1, expect.any(Number), 'ITINVENT'));
+  await fireEvent.changeText(input, 'INV-11');
+  const retry = await view.findByLabelText('Повторить поиск МФУ');
+  expect(view.queryByText(/МФУ не найдены/)).toBeNull();
+  await fireEvent.press(retry);
+  await view.findByText(lastMfu.model_name);
+  await act(async () => { resolveLate({ equipment: [pairMfu] }); });
+  expect(view.queryByText(pairMfu.model_name)).toBeNull();
+  await fireEvent.press(view.getByText(lastMfu.model_name));
+  expect(databaseApi.recordEquipmentWork).not.toHaveBeenCalled();
+  await fireEvent.press(view.getByTestId('native-consumable-scan-consume'));
+  expect(databaseApi.recordEquipmentWork).toHaveBeenCalledWith(expect.objectContaining({
+    equipment: lastMfu, consumable: pairConsumable,
+  }));
+});
+
+it('skips inventory suggestions when the printer QR already completed the pair', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  (databaseApi.listCompatiblePrinterModels as jest.Mock).mockResolvedValue(['LaserJet', 'WorkCentre']);
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await fireEvent.press(await view.findByTestId('native-pair-mode-start'));
+  await scanQr(view, pairConsumableQr);
+  await scanQr(view, 'INV_NO: INV-9');
+  await view.findByText('LaserJet, WorkCentre');
+  expect(databaseApi.searchEquipment).not.toHaveBeenCalled();
+  await fireEvent.press(view.getByLabelText('Выбрать другую МФУ'));
+  await waitFor(() => expect(databaseApi.searchEquipment).toHaveBeenCalledTimes(2));
+});
+
+it('starts a new stock write-off after closing and rescanning an item with a lost response', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  const paper = { ...pairConsumable, type_name: 'Бумага', model_name: 'A4' };
+  (databaseApi.getConsumableById as jest.Mock).mockResolvedValue(paper);
+  const consume = databaseApi.consumeConsumableStock as jest.Mock;
+  consume.mockRejectedValueOnce(new Error('Нет ответа'));
+  const view = await render(<NativeDatabaseScreen />);
+  const scanAndConsume = async () => {
+    await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+    await scanQr(view, pairConsumableQr);
+    await fireEvent.press(await view.findByTestId('native-consumable-scan-consume'));
+  };
+  await scanAndConsume();
+  await fireEvent.press(await view.findByText('Закрыть'));
+  await scanAndConsume();
+  expect(consume).toHaveBeenCalledTimes(2);
+  expect(consume.mock.calls[1][3].operationId).not.toBe(consume.mock.calls[0][3].operationId);
+});
+
+it.each([
+  ['local validation', new databaseApi.EquipmentWorkValidationError('В карточке не указан серийный номер')],
+  ['server rejection before deduction', {
+    isAxiosError: true,
+    response: { status: 400, headers: { 'x-consumable-outcome': 'rejected' } },
+  }],
+])('allows correcting a printer selection after %s', async (_, failure) => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  (databaseApi.recordEquipmentWork as jest.Mock).mockRejectedValueOnce(failure);
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await fireEvent.press(await view.findByTestId('native-pair-mode-start'));
+  await scanQr(view, pairConsumableQr);
+  await scanQr(view, 'INV_NO: INV-9');
+  await fireEvent.press(await view.findByTestId('native-consumable-scan-consume'));
+  expect(view.getByLabelText('Изменить тип расходника')).toBeEnabled();
+  await fireEvent.press(view.getByLabelText('Выбрать другую МФУ'));
+  expect(view.getByLabelText('Поиск МФУ')).toBeEnabled();
+});
+
+it.each([
+  ['lost response', new Error('Нет ответа')],
+  ['HTTP 400 during history write', { isAxiosError: true, response: { status: 400 } }],
+])('retries the same paired write-off after a deduction and %s', async (_, failure) => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  const item = { ...pairConsumable, qty: 3 };
+  (databaseApi.getConsumableById as jest.Mock)
+    .mockResolvedValueOnce(item)
+    .mockResolvedValueOnce({ ...item, qty: 2 });
+  const recordWork = databaseApi.recordEquipmentWork as jest.Mock;
+  recordWork.mockRejectedValueOnce(failure).mockResolvedValueOnce({ qty_new: 2 });
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await fireEvent.press(await view.findByTestId('native-pair-mode-start'));
+  await scanQr(view, pairConsumableQr);
+  await scanQr(view, 'INV_NO: INV-9');
+  await fireEvent.press(await view.findByTestId('native-consumable-scan-consume'));
+  await view.findByText('2 шт.');
+  expect(view.getByLabelText('Изменить тип расходника')).toBeDisabled();
+  expect(view.getByLabelText('Выбрать другую МФУ')).toBeDisabled();
+  await fireEvent.press(view.getByTestId('native-consumable-scan-consume'));
+  await waitFor(() => expect(recordWork).toHaveBeenCalledTimes(2));
+  expect(recordWork.mock.calls[1][0].operationId).toBe(recordWork.mock.calls[0][0].operationId);
+  await fireEvent.press(view.getByTestId('native-consumable-scan-consume'));
+  await waitFor(() => expect(recordWork).toHaveBeenCalledTimes(3));
+  expect(recordWork.mock.calls[2][0].operationId).not.toBe(recordWork.mock.calls[0][0].operationId);
+});
+
+it('allows correcting a numeric catalog item to a cartridge after scanning the printer first', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  const item = { ...pairConsumable, type_name: 'Расходник', model_name: '012345' };
+  (databaseApi.getConsumableById as jest.Mock).mockResolvedValue(item);
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await fireEvent.press(await view.findByTestId('native-pair-mode-start'));
+  await scanQr(view, 'INV_NO: INV-9');
+  await scanQr(view, pairConsumableQr);
+  await fireEvent.press(await view.findByLabelText('Изменить тип расходника'));
+  await fireEvent.press(view.getByText('Картридж'));
+  expect(databaseApi.recordEquipmentWork).not.toHaveBeenCalled();
+  await fireEvent.press(view.getByTestId('native-consumable-scan-consume'));
+  expect(databaseApi.recordEquipmentWork).toHaveBeenCalledWith(expect.objectContaining({
+    kind: 'cartridge', consumable: item, equipment: expect.objectContaining({ inv_no: 'INV-9' }),
+  }));
+});
+
+it.each(['printer-first', 'drum-first', 'manual'])('records a scanned drum as a component only after selection and confirmation (%s)', async order => {
+  mockPermissions = ['database.read', 'database.write'];
+  mockPairApi();
+  const drum = { ...pairConsumable, type_name: order === 'manual' ? 'Drum Cartridge' : 'Расходник', model_name: '013R00688' };
+  (databaseApi.getConsumableById as jest.Mock).mockResolvedValue(drum);
+  const view = await render(<NativeDatabaseScreen />);
+  await fireEvent.press(await view.findByTestId('native-database-scan-qr'));
+  await fireEvent.press(await view.findByTestId('native-pair-mode-start'));
+  if (order === 'printer-first') await scanQr(view, 'INV_NO: INV-9');
+  await scanQr(view, pairConsumableQr);
+  if (order === 'drum-first') await scanQr(view, 'INV_NO: INV-9');
+  if (order === 'manual') {
+    await fireEvent.press(await view.findByText('Выбрать МФУ вручную'));
+    (databaseApi.searchEquipment as jest.Mock).mockResolvedValue({ equipment: [pairMfu] });
+    await fireEvent.changeText(view.getByLabelText('Поиск МФУ'), 'INV-9');
+    await fireEvent.press(await view.findByText(pairMfu.model_name));
+  }
+  const submit = await view.findByTestId('native-consumable-scan-consume');
+  expect(view.getByText('Фотобарабан')).toBeTruthy();
+  expect(submit).toBeEnabled();
+  expect(databaseApi.recordEquipmentWork).not.toHaveBeenCalled();
+  await fireEvent.press(submit);
+  expect(databaseApi.recordEquipmentWork).toHaveBeenCalledWith(expect.objectContaining({
+    kind: 'component',
+    componentType: 'photoconductor',
+    componentName: 'Фотобарабан',
+    databaseId: 'ITINVENT',
+    equipment: expect.objectContaining({ inv_no: 'INV-9' }),
+    consumable: expect.objectContaining({ model_name: '013R00688' }),
+  }));
+  expect(databaseApi.consumeConsumableStock).not.toHaveBeenCalled();
 });
 
 it('rejects a non-printer QR in the MFU slot and keeps pair mode', async () => {

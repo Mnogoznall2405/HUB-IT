@@ -17,15 +17,26 @@ describe('resolveMobileNavigationItems', () => {
     expect(paths).toEqual(expect.arrayContaining([
       '/dashboard', '/feed', '/tasks', '/chat', '/mail', '/docflow',
       '/address-book', '/company-structure', '/my-files', '/database',
-      '/passwords', '/mfu', '/statistics', '/monitoring',
+      '/passwords', '/mfu', '/statistics', '/monitoring', '/computers',
     ]));
     [
       '/tickets', '/networks', '/vcs', '/dlp', '/kb', '/file-egress',
-      '/scan-center', '/computers', '/groups-access', '/warehouse-1c',
+      '/scan-center', '/groups-access', '/warehouse-1c',
     ].forEach((path) => expect(paths).not.toContain(path));
   });
 
-  it('keeps four selected items and always appends Menu', () => {
+  it('requires computers.read to show Computers in the menu and saved tabs', () => {
+    for (const allowed of [true, false]) {
+      const hasPermission = (permission: string) => permission !== 'computers.read' || allowed;
+      const menu = getVisibleNavigationItems({ hasPermission });
+      const tabs = resolveMobileNavigationItems({ hasPermission, selectedPaths: ['/computers'] });
+      for (const items of [menu, tabs]) {
+        expect(items.some(item => item.path === '/computers')).toBe(allowed);
+      }
+    }
+  });
+
+  it('keeps all four pinned items when the shared assistant is available', () => {
     const items = resolveMobileNavigationItems({
       selectedPaths: ['/dashboard', '/tasks', '/chat', '/mail'],
       user: admin,
@@ -36,6 +47,7 @@ describe('resolveMobileNavigationItems', () => {
       '/tasks',
       '/chat',
       '/mail',
+      '/ai-agent',
       '/menu',
     ]);
   });
@@ -46,7 +58,7 @@ describe('resolveMobileNavigationItems', () => {
       user: admin,
       hasPermission: allow,
     });
-    expect(items.map((item) => item.path)).toEqual(['/mail', '/dashboard', '/tasks', '/menu']);
+    expect(items.map((item) => item.path)).toEqual(['/mail', '/dashboard', '/tasks', '/ai-agent', '/menu']);
   });
 
   it('keeps a short saved selection instead of refilling it with defaults', () => {
@@ -55,7 +67,7 @@ describe('resolveMobileNavigationItems', () => {
       user: admin,
       hasPermission: allow,
     });
-    expect(items.map((item) => item.path)).toEqual(['/tasks', '/chat', '/menu']);
+    expect(items.map((item) => item.path)).toEqual(['/tasks', '/chat', '/ai-agent', '/menu']);
   });
 
   it('hides items without permission and still shows Menu', () => {
@@ -66,6 +78,7 @@ describe('resolveMobileNavigationItems', () => {
     });
     expect(items.map((item) => item.path)).toContain('/menu');
     expect(items.some((item) => item.path === '/tasks')).toBe(false);
+    expect(items.some((item) => item.path === '/ai-agent')).toBe(false);
     expect(items.some((item) => item.path === '/dashboard')).toBe(true);
   });
 });

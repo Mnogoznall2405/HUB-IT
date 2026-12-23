@@ -53,6 +53,27 @@ it('batches separate keystrokes even on fast storage and flushes on background a
   }
 });
 
+it('protects a notification reply from a stale open editor until restored', async () => {
+  const editor = createMailQuickReplyDraftSession(scope);
+  expect(await editor.read()).toBe('');
+  await createMailQuickReplyDraftSession(scope).reserveNotificationReply('from drawer', 'notification-1');
+  await expect(createMailQuickReplyDraftSession(scope).write('unseen')).rejects.toThrow();
+  await expect(editor.write('new')).rejects.toThrow();
+  await expect(editor.prepareSend('new', {}, () => 'editor-key')).rejects.toThrow();
+  expect(await editor.read()).toBe('from drawer');
+  await editor.write('updated');
+  expect(await createMailQuickReplyDraftSession(scope).read()).toBe('updated');
+});
+
+it('restores a notification draft on foreground in an empty open editor', async () => {
+  const listener = jest.spyOn(AppState, 'addEventListener');
+  const view = await renderHook(useMailQuickReplyDraft, { initialProps: scope });
+  const change = listener.mock.calls.find(([type]) => type === 'change')?.[1];
+  await createMailQuickReplyDraftSession(scope).reserveNotificationReply('from drawer', 'notification-2');
+  await act(async () => { change?.('active'); });
+  expect(view.result.current.text).toBe('from drawer');
+});
+
 it('reports failure for the latest merged edit until a subsequent save succeeds', async () => {
   const { result } = await renderHook(useMailQuickReplyDraft, { initialProps: scope });
   jest.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('Synthetic failure'));

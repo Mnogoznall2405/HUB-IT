@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import * as chatApi from '../../api/chatApi';
 import type {
   ChatConversationSummary,
@@ -14,7 +14,7 @@ import { showNativeToast } from '../../components/nativeToast';
 
 const NO_MESSAGES: ChatGlobalMessageSearchHit[] = [];
 
-/** Inbox actions: search, assistant, new chat, settings and navigation. */
+/** Inbox actions: search, new chat, settings and navigation. */
 export function useInboxActions({
   userId,
   offlineMode,
@@ -52,8 +52,6 @@ export function useInboxActions({
   const [users, setUsers] = useState<ChatUserSummary[]>([]);
   const [actionConversation, setActionConversation] = useState<ChatConversationSummary | null>(null);
   const searchRequestRef = useRef(0);
-  const [assistantStatus, setAssistantStatus] = useState<'idle' | 'opening' | 'denied' | 'error'>('idle');
-  const assistantRequest = useRef<symbol | null>(null);
 
   useEffect(() => {
     setNewChatOwner(null);
@@ -206,39 +204,6 @@ export function useInboxActions({
     if (!searchItems) void loadMore();
   }, [loadMore, searchItems]);
 
-  // A late list response must not open a conversation after leaving the inbox or changing accounts.
-  useFocusEffect(useCallback(() => {
-    setAssistantStatus('idle');
-    return () => { assistantRequest.current = null; };
-  }, [userId, offlineMode]));
-
-  const openAssistant = useCallback(async () => {
-    if (assistantRequest.current || offlineMode || !userId) return;
-    const request = Symbol();
-    assistantRequest.current = request;
-    const current = () => assistantRequest.current === request && mountedRef.current && ownerRef.current === userId;
-    setAssistantStatus('opening');
-    try {
-      const bots = await chatApi.getAiBots();
-      if (!current()) return;
-      const assistant = bots.find((bot) => bot.slug === 'corp-assistant');
-      if (!assistant?.id) {
-        setAssistantStatus('denied');
-        return;
-      }
-      const conversation = await chatApi.openAiBot(assistant.id);
-      if (!current()) return;
-      setAssistantStatus('idle');
-      goConversation(conversation.id);
-    } catch (cause) {
-      if (!current()) return;
-      const status = (cause as { response?: { status?: number } })?.response?.status;
-      setAssistantStatus(status === 403 ? 'denied' : 'error');
-    } finally {
-      if (assistantRequest.current === request) assistantRequest.current = null;
-    }
-  }, [goConversation, mountedRef, offlineMode, ownerRef, userId]);
-
   const openNewChat = useCallback(async () => {
     if (offlineMode) return;
     try {
@@ -269,8 +234,6 @@ export function useInboxActions({
     newChatOpen,
     setNewChatOpen,
     users,
-    assistantStatus,
-    openAssistant,
     actionConversation,
     setActionConversation,
     applyConversationSettings,

@@ -21,6 +21,7 @@ export function NativeConsumablePairPanel({
   expanded = false,
   tokens,
   onToggleExpanded,
+  onChooseMfu,
   onCancel,
 }: {
   consumable: ConsumableRecord | null;
@@ -29,6 +30,7 @@ export function NativeConsumablePairPanel({
   expanded?: boolean;
   tokens: FluentTokens;
   onToggleExpanded?: () => void;
+  onChooseMfu?: () => void;
   onCancel: () => void;
 }) {
   const waiting = consumable ? 'МФУ' : 'расходника';
@@ -75,6 +77,11 @@ export function NativeConsumablePairPanel({
               {mfu ? equipmentLabel(mfu) : 'Сканируйте QR МФУ'}
             </Text>
           </View>
+          {consumable && !mfu && onChooseMfu ? (
+            <Pressable accessibilityRole="button" disabled={busy} onPress={onChooseMfu} style={styles.chooseMfu}>
+              <Text style={[styles.slotText, { color: tokens.primary }]}>Выбрать МФУ вручную</Text>
+            </Pressable>
+          ) : null}
           <Text style={[styles.hint, { color: tokens.textSecondary }]}>
             {consumable || mfu
               ? `Осталось отсканировать QR ${waiting}.`
@@ -103,6 +110,7 @@ const styles = StyleSheet.create({
   },
   title: { flex: 1, fontSize: 14, fontWeight: '800' },
   cancel: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  chooseMfu: { minHeight: 44, flexDirection: 'row', alignItems: 'center' },
   slots: { paddingHorizontal: 14, paddingBottom: 12, gap: 8 },
   slotRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   slotText: { flex: 1, fontSize: 13, fontWeight: '700' },

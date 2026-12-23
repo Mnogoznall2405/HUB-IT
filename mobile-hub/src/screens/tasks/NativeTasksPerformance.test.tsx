@@ -84,7 +84,9 @@ it('clears the previous scope when the offline filter has no saved snapshot', as
   const view = await render(<NativeTasksInboxScreen />);
   await view.findByText('Task 00');
   mockOfflineMode = true; await view.rerender(<NativeTasksInboxScreen />);
-  await fireEvent.press(view.getByText('Созданные'));
+  await fireEvent.press(view.getByTestId('native-task-list-filters-toggle'));
+  await fireEvent.press(view.getByTestId('native-task-view-creator'));
+  await fireEvent.press(view.getByTestId('native-task-apply-filters'));
   await waitFor(() => expect(view.queryByText('Task 00')).toBeNull());
   expect(mockedApi.getTasksPage).toHaveBeenCalledTimes(1);
 });
@@ -98,6 +100,7 @@ it('does not rerender mounted task rows for a draft keystroke or refresh spinner
   await waitFor(() => expect(view.getByText('Task 00')).toBeTruthy());
   mockTaskRowRender.mockClear();
 
+  await fireEvent.press(view.getByTestId('native-task-search-toggle'));
   await fireEvent.changeText(view.getByTestId('native-tasks-search'), 't');
   const draftTypingRenders = mockTaskRowRender.mock.calls.length;
   mockTaskRowRender.mockClear();

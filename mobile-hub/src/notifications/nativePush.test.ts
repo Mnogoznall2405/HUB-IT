@@ -9,6 +9,7 @@ import {
   handlePushTokenRotation,
   HUBIT_NOTIFICATION_CHANNEL_GROUP,
   HUBIT_MAIL_MARK_READ_ACTION,
+  HUBIT_MAIL_REPLY_ACTION,
   HUBIT_MAIL_MESSAGE_CATEGORY,
   openAndroidNotificationChannelSettings,
   revokeNativePushToken,
@@ -80,7 +81,14 @@ describe('native push lifecycle', () => {
     }
     expect(Notifications.setNotificationCategoryAsync).toHaveBeenCalledWith(
       HUBIT_MAIL_MESSAGE_CATEGORY,
-      [expect.objectContaining({ identifier: HUBIT_MAIL_MARK_READ_ACTION })],
+      [
+        expect.objectContaining({
+          identifier: HUBIT_MAIL_REPLY_ACTION,
+          textInput: expect.objectContaining({ submitButtonTitle: 'Отправить' }),
+          options: expect.objectContaining({ opensAppToForeground: false }),
+        }),
+        expect.objectContaining({ identifier: HUBIT_MAIL_MARK_READ_ACTION }),
+      ],
     );
   });
 
@@ -129,6 +137,13 @@ describe('native push lifecycle', () => {
       message: 'Разрешение на уведомления не выдано',
     });
     expect(Notifications.getDevicePushTokenAsync).not.toHaveBeenCalled();
+  });
+
+  it('does not send an Apple device token to the Android FCM registration endpoint', async () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    await handlePushTokenRotation({ type: 'ios', data: 'test-apple-device' });
+    expect(getRuntimeStatus).not.toHaveBeenCalled();
+    expect(registerToken).not.toHaveBeenCalled();
   });
 
   it('resolves a failed token rotation and logs only stage and status', async () => {

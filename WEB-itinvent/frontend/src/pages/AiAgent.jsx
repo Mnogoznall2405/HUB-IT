@@ -1711,12 +1711,19 @@ export default function AiAgent() {
   const nativeDefault = desktop && (sharedAssistantCapable || (!allowed && !workspaceWindow));
   const params = new URLSearchParams(search);
   const hasReplyLink = params.has('replyConversation') || params.has('replyMessage');
+  const openCodeOnly = params.get('mode') === 'opencode' && !hasReplyLink;
   // ?mode=local stays the explicit native-only compatibility path, never a chooser.
   const explicitLocal = params.get('mode') === 'local' && !hasReplyLink;
   // ?mode=shared, corporate cards and reply deep links keep the corporate web thread.
   const corporateLink = params.get('mode') === 'shared' || hasReplyLink;
   const archiveHistory = desktop && !workspaceWindow && hasPermission('chat.write');
-  const webThread = (
+  const fallbackSurface = openCodeOnly ? (
+    <AiAgentMessage
+      presentation={{ chip: 'OpenCode', description: 'Для этой вкладки нужен доступ к общему OpenCode.' }}
+      title="OpenCode недоступен"
+      detail={sandbox ? 'Общий OpenCode отключён на сервере.' : 'У текущей учётной записи нет доступа к OpenCode.'}
+    />
+  ) : (
     <WebAssistant
       key={`${userId}:${authEpoch}:${allowed}:${workspaceWindow}`}
       userId={userId}
@@ -1737,13 +1744,13 @@ export default function AiAgent() {
   let local = false;
   let surface;
   if (!sandbox) {
-    // Web-only roles go straight to the corporate thread and never request a grant.
-    surface = webThread;
+    // Users without sandbox access never request a grant.
+    surface = fallbackSurface;
   } else if (corporateLink) {
-    surface = webThread;
+    surface = fallbackSurface;
   } else if (explicitLocal && !desktop) {
     // Explicit local in a plain browser has no native host to offer.
-    surface = webThread;
+    surface = fallbackSurface;
   } else if (explicitLocal) {
     local = true;
     surface = <AiAgentBoundSession key={boundKey} userId={userId} onBindingInvalidated={invalidateBinding} />;
@@ -1770,6 +1777,7 @@ export default function AiAgent() {
               />
             );
           }
+          if (openCodeOnly) return fallbackSurface;
           if (nativeDefault) {
             return (
               <AiAgentFrameSession
@@ -1783,7 +1791,7 @@ export default function AiAgent() {
           // A pre-sharing secondary whose user has no corporate thread would otherwise
           // land on a dead fallback: keep the explicit main-window warning instead.
           if (desktop && workspaceWindow && !allowed) return legacyWorkspaceWarning;
-          return webThread;
+          return fallbackSurface;
         }}
       />
     );

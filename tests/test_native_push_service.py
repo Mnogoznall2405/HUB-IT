@@ -341,6 +341,30 @@ def test_native_docflow_push_reuses_the_work_tasks_android_channel(monkeypatch):
     assert message["android"]["ttl"] == "604800s"
 
 
+def test_mail_reply_uses_expo_delivery_in_background(monkeypatch):
+    service = native_push.NativePushService()
+    captured = {}
+
+    def capture(request, timeout):
+        captured.update(json.loads(request.data.decode("utf-8"))["message"])
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(service, "_get_access_token", lambda _: "access-token")
+    monkeypatch.setattr(native_push.urllib.request, "urlopen", capture)
+    service._send_fcm_message(
+        service_account={}, project_id="hubit-test", token="test", title="Письмо", body="Текст",
+        data={"channel": "mail", "message_id": "m", "mailbox_id": "b", "recipient_user_id": 7},
+        tag="mail:m", notification_count=12,
+    )
+    # Android would render a notification payload itself, without Expo's RemoteInput.
+    assert "notification" not in captured
+    assert "notification" not in captured["android"]
+    assert captured["data"]["badge"] == "12"
+    assert captured["data"]["categoryId"] == "hubit_mail_message"
+    assert captured["data"]["message"] == "Текст"
+    assert captured["data"]["mailbox_id"] == "b"
+
+
 def test_native_mail_push_forwards_launcher_notification_count(monkeypatch):
     service = native_push.NativePushService()
     captured = {}
@@ -376,7 +400,7 @@ def test_native_mail_push_forwards_launcher_notification_count(monkeypatch):
     notification = captured["payload"]["message"]["android"]["notification"]
     assert notification["tag"] == "mail:mail-9"
     assert notification["notification_count"] == 12
-    assert captured["payload"]["message"]["data"]["categoryId"] == "hubit_mail_message"
+    assert "categoryId" not in captured["payload"]["message"]["data"]
 
 
 def test_native_push_oauth_failure_keeps_tokens_and_only_unregistered_token_is_disabled(tmp_path, monkeypatch):

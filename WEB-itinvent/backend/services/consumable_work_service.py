@@ -53,9 +53,11 @@ def _validated_work_kwargs(work: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
         model = ComponentReplacementCreate.model_validate(payload)
     else:
+        from backend.json_db.works import WorksManager
         from backend.models.json_operations import CartridgeReplacementCreate
 
         model = CartridgeReplacementCreate.model_validate(payload)
+        WorksManager.validate_cartridge_target(model.printer_model, model.manufacturer)
     return kind, model.model_dump()
 
 
@@ -174,7 +176,10 @@ def execute_consume_with_work(
     work_kind: Optional[str] = None
     work_kwargs: Optional[dict[str, Any]] = None
     if work:
-        work_kind, work_kwargs = _validated_work_kwargs(work)
+        try:
+            work_kind, work_kwargs = _validated_work_kwargs(work)
+        except ValueError as exc:
+            raise ConsumableConsumeRejected(str(exc)) from exc
 
     canonical_payload = {
         "item_id": item_id,

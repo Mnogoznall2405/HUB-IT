@@ -524,14 +524,16 @@ function DocflowDetailContent({ taskRef }: { taskRef: string }) {
       ) : (
         <>
           <View style={[styles.hero, { backgroundColor: tokens.panelSolid, borderColor: isDocflowTaskOverdue(task) ? tokens.error : tokens.borderSoft }]}>
-            <View style={[styles.heroIcon, { backgroundColor: task.completed ? tokens.selected : tokens.accentSoft }]}>
-              <MaterialCommunityIcons name={task.completed ? 'check-circle-outline' : 'file-document-outline'} size={25} color={task.completed ? tokens.success : accent} />
-            </View>
-            <View style={styles.heroBody}>
+            <View style={styles.heroHeading}>
+              <MaterialCommunityIcons name={task.completed ? 'check-circle-outline' : 'file-document-outline'} size={18} color={task.completed ? tokens.success : accent} />
               <Text style={[styles.overline, { color: tokens.textSecondary }]}>{task.process_type_label || task.task_type_label || 'Задание 1С'}</Text>
-              <Text selectable style={[styles.title, { color: tokens.textPrimary }]}>{task.title}</Text>
-              <Text style={{ color: isDocflowTaskOverdue(task) ? tokens.error : tokens.textSecondary }}>Срок: {formatDocflowDate(task.due_at)}</Text>
-              <Text style={[styles.status, { color: task.completed ? tokens.success : accent }]}>{docflowTaskStatus(task)}</Text>
+            </View>
+            <Text selectable style={[styles.title, { color: tokens.textPrimary }]}>{task.title}</Text>
+            <View style={[styles.heroMeta, { borderTopColor: tokens.borderSoft }]}>
+              <Text style={[styles.status, { backgroundColor: tokens.accentSoft, color: task.completed ? tokens.success : accent }]}>{docflowTaskStatus(task)}</Text>
+              <Text style={[styles.deadline, { color: isDocflowTaskOverdue(task) ? tokens.error : tokens.textSecondary }]}>
+                {isDocflowTaskOverdue(task) ? 'Просрочено' : 'Срок'}: {formatDocflowDate(task.due_at) || 'не указан'}
+              </Text>
             </View>
           </View>
 
@@ -685,12 +687,13 @@ const styles = StyleSheet.create({
   correlation: { fontSize: 10 },
   retry: { minHeight: 44, marginTop: 10, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   retryText: { fontSize: 13, fontWeight: '800' },
-  hero: { borderRadius: 17, borderWidth: 1, padding: 13, flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
-  heroIcon: { width: 46, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  heroBody: { flex: 1, minWidth: 0 },
-  overline: { fontSize: 10, lineHeight: 14, fontWeight: '800', textTransform: 'uppercase' },
-  title: { marginTop: 3, fontSize: 16, lineHeight: 22, fontWeight: '800' },
-  status: { marginTop: 6, fontSize: 11, lineHeight: 15, fontWeight: '800' },
+  hero: { borderRadius: 17, borderWidth: 1, padding: 13, gap: 9 },
+  heroHeading: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  overline: { flex: 1, minWidth: 0, fontSize: 12, fontWeight: '600' },
+  title: { fontSize: 16, lineHeight: 22, fontWeight: '700' },
+  heroMeta: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 9, alignItems: 'flex-start', gap: 7 },
+  status: { maxWidth: '100%', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 7, fontSize: 12, fontWeight: '700' },
+  deadline: { fontSize: 13, fontWeight: '600' },
   enriching: { fontSize: 11, textAlign: 'center' },
   // Keep native line metrics scalable; fixed lineHeight clipped compact font-scale text.
   paragraph: { fontSize: 13, marginBottom: 9 },

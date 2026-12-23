@@ -818,8 +818,8 @@ export function NativeMailInboxScreen() {
         { backgroundColor: tokens.primary, opacity: pressed ? 0.82 : 1 },
       ]}
     >
-      <MaterialCommunityIcons name="square-edit-outline" size={22} color="#fff" />
-      <Text style={styles.fabText}>Написать</Text>
+      <MaterialCommunityIcons name="pencil-outline" size={23} color="#fff" />
+      {inlineCompose || width / fontScale >= 360 ? <Text style={styles.fabText}>Написать</Text> : null}
     </Pressable>
   ) : null;
 
@@ -839,12 +839,11 @@ export function NativeMailInboxScreen() {
         </View>
       ) : (
         <View style={styles.searchHeaderColumn}>
-          <View style={[styles.searchHeader, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
+          <View style={[styles.searchHeader, { backgroundColor: tokens.panelInset }]}>
             <Pressable testID="native-mail-folder-menu" accessibilityRole="button" accessibilityLabel="Открыть папки" onPress={() => setFolderMenuOpen(true)} style={styles.headerButton}>
               <MaterialCommunityIcons name="menu" size={24} color={tokens.iconMuted} />
             </Pressable>
             <View style={styles.searchCenter}>
-              <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
               <TextInput
                 testID="native-mail-search"
                 value={query}
@@ -1014,7 +1013,20 @@ export function NativeMailInboxScreen() {
               onToggleSelected={toggleSelected}
               onAction={runSwipeAction}
             />
-          ) : <NativeMailInboxConversationRow selected={selected.has(item.value.conversation_id)} selectionMode={selectionMode} onToggleSelected={toggleSelected} item={item.value} tokens={tokens} showPreview={mailViewPreferences.show_preview_snippets} compact={mailViewPreferences.density === 'compact'} onOpen={openConversation} onFlag={(value) => { void toggleConversationFlag(value); }} flagDisabled={offlineMode || Boolean(swipeBusyId)} />}
+          ) : (
+            <NativeMailInboxConversationRow
+              selected={selected.has(item.value.conversation_id)}
+              selectionMode={selectionMode}
+              onToggleSelected={toggleSelected}
+              item={item.value}
+              tokens={tokens}
+              showPreview={mailViewPreferences.show_preview_snippets}
+              compact={mailViewPreferences.density === 'compact'}
+              onOpen={openConversation}
+              onFlag={toggleConversationFlag}
+              flagDisabled={offlineMode || Boolean(swipeBusyId)}
+            />
+          )}
         />
       )}
       {!inlineCompose ? composeButton : null}
@@ -1319,7 +1331,7 @@ function AdvancedField({ testID, label, value, placeholder, tokens, onChangeText
 const styles = StyleSheet.create({
   safe: { flex: 1 },
   searchHeaderColumn: { marginTop: 8 },
-  searchHeader: { minHeight: 56, marginHorizontal: 12, borderWidth: 1, borderRadius: 16, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center' },
+  searchHeader: { minHeight: 52, marginHorizontal: 12, borderRadius: 26, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center' },
   headerButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   searchCenter: { flex: 1, minWidth: 0, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 7 },
   searchInput: { flex: 1, minWidth: 0, minHeight: 48, fontSize: 16, paddingVertical: 8 },
@@ -1339,7 +1351,7 @@ const styles = StyleSheet.create({
   folderHeader: { minHeight: 44, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   folderHeaderActions: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
   folderTitleRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  folderTitle: { flexShrink: 1, minWidth: 0, fontSize: 18, lineHeight: 24, fontWeight: '900' },
+  folderTitle: { flexShrink: 1, minWidth: 0, fontSize: 15, lineHeight: 20, fontWeight: '600' },
   unreadBadge: { minWidth: 25, minHeight: 22, borderRadius: 11, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center' },
   unreadBadgeText: { fontSize: 11, lineHeight: 15, fontWeight: '900' },
   filterRow: { flexGrow: 0, flexShrink: 0, minHeight: 48 },
@@ -1367,7 +1379,7 @@ const styles = StyleSheet.create({
   skeletonLineShort: { width: '62%', height: 10, borderRadius: 5 },
   fab: { zIndex: 8, elevation: 8, minHeight: 56, borderRadius: 18, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9 },
   inlineCompose: { alignSelf: 'flex-end', marginRight: 16 },
-  fabText: { color: '#fff', fontSize: 14, fontWeight: '900' },
+  fabText: { color: '#fff', fontSize: 15, fontWeight: '600' },
   undoBar: { position: 'absolute', left: 12, right: 12, zIndex: 10, minHeight: 56, borderWidth: 1, borderRadius: 14, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8, elevation: 10 },
   undoText: { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   undoAction: { minWidth: 88, minHeight: 52, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },

@@ -369,6 +369,23 @@ export function composeVariantForMode(
   return { variant, body: '', quoteHtml, quotePreview };
 }
 
+export function buildMailQuickReply(source: MailMessageDetail, mailboxId: string, body: string) {
+  const { variant, quoteHtml } = composeVariantForMode(source, 'reply');
+  const to = (variant.to || []).map(String).filter(Boolean);
+  const fallback = String(source.sender_email || source.sender_person?.email || source.sender || '').trim();
+  if (!to.length && fallback) to.push(fallback);
+  return {
+    fromMailboxId: String(source.compose_context?.mailbox_id || source.mailbox_id || mailboxId),
+    composeMode: 'reply' as const,
+    to,
+    cc: (variant.cc || []).map(String).filter(Boolean),
+    subject: String(variant.subject || source.subject || ''),
+    body: buildNativeMailOutgoingHtml(body, quoteHtml),
+    isHtml: true,
+    replyToMessageId: source.id,
+  };
+}
+
 export function draftRecipients(detail: MailMessageDetail, field: 'to' | 'cc' | 'bcc'): string[] {
   const values = detail[field];
   return Array.isArray(values) ? values.map(String).filter(Boolean) : [];

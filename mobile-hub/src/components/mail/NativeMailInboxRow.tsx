@@ -29,6 +29,14 @@ type MessageRowProps = {
   onAction: (item: MailMessagePreview, action: Exclude<NativeMailSwipeAction, null>) => void | Promise<void>;
 };
 
+const avatarColors = ['#3367a8', '#00796b', '#7b4e9a', '#ae453f', '#526298', '#8a582d'];
+
+function senderColor(label: string) {
+  let index = 0;
+  for (const letter of label.slice(0, 24)) index = (index * 31 + letter.charCodeAt(0)) % avatarColors.length;
+  return avatarColors[index];
+}
+
 function MailRowHeading({
   sender,
   date,
@@ -55,7 +63,7 @@ function MailRowHeading({
   const senderText = (
     <View style={[styles.senderLine, stacked && { flex: 0, alignSelf: 'stretch' }]}>
       {unread ? <View accessibilityLabel="Непрочитанное" style={[styles.unreadDot, { backgroundColor: tokens.primary }]} /> : null}
-      <Text numberOfLines={stacked ? 2 : 1} maxFontSizeMultiplier={2} style={[styles.sender, { color: tokens.textPrimary, fontWeight: unread ? '700' : '600' }]}>{sender}</Text>
+      <Text numberOfLines={stacked ? 2 : 1} maxFontSizeMultiplier={2} style={[styles.sender, { color: tokens.textPrimary, fontWeight: unread ? '700' : '400' }]}>{sender}</Text>
     </View>
   );
   if (stacked) {
@@ -121,11 +129,8 @@ export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow
       onAction={(action) => onAction(item, action)}
     >
       <View style={[styles.row, compact && styles.rowCompact, { backgroundColor: tokens.panelSolid }]}>
-        {selected || unread ? (
-          <View
-            pointerEvents="none"
-            style={[StyleSheet.absoluteFill, { backgroundColor: selected ? tokens.selected : tokens.accentSoft }]}
-          />
+        {selected ? (
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: tokens.selected }]} />
         ) : null}
         <Pressable
           testID={`native-mail-avatar-${item.id}`}
@@ -134,13 +139,13 @@ export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow
           accessibilityRole="checkbox"
           accessibilityLabel={`Выбрать письмо: ${subject}`}
           accessibilityState={{ checked: selected, disabled: busy }}
-          style={[styles.avatar, { backgroundColor: selected || unread ? tokens.primary : tokens.panelInset, opacity: busy ? 0.7 : 1 }]}
+          style={[styles.avatar, { backgroundColor: selected ? tokens.primary : senderColor(sender), opacity: busy ? 0.7 : 1 }]}
         >
-          {busy ? <ActivityIndicator testID={`native-mail-busy-${item.id}`} color={selected || unread ? '#fff' : tokens.primary} /> : selected ? (
+          {busy ? <ActivityIndicator testID={`native-mail-busy-${item.id}`} color="#fff" /> : selected ? (
             <MaterialCommunityIcons name="check" size={21} color="#fff" />
           ) : (
-            <Text maxFontSizeMultiplier={1.18} style={[styles.avatarText, { color: unread ? '#fff' : tokens.textSecondary }]}>
-              {(mailPersonDisplay(correspondent.person) || sender).slice(0, 1).toUpperCase() || 'П'}
+            <Text maxFontSizeMultiplier={1.18} style={styles.avatarText}>
+              {Array.from(mailPersonDisplay(correspondent.person) || sender)[0]?.toUpperCase() || 'П'}
             </Text>
           )}
         </Pressable>
@@ -223,15 +228,16 @@ export const NativeMailInboxConversationRow = memo(function NativeMailInboxConve
   const subject = mailSubject(item);
   const count = Number(item.messages_count || 0);
   const date = mailDateLabel(item.last_received_at);
-  const checkbox = (
-    <>
-      <MaterialCommunityIcons name={selected ? 'check' : 'email-multiple-outline'} size={20} color={unread ? '#fff' : tokens.iconMuted} />
-    </>
+  const avatarStyle = [styles.avatar, { backgroundColor: selected ? tokens.primary : senderColor(people) }];
+  const checkbox = selected ? (
+    <MaterialCommunityIcons name="check" size={21} color="#fff" />
+  ) : (
+    <Text maxFontSizeMultiplier={1.18} style={styles.avatarText}>{Array.from(people)[0]?.toUpperCase()}</Text>
   );
   return (
     <View style={[styles.row, compact && styles.rowCompact, { backgroundColor: tokens.panelSolid }]}>
-      {selected || unread ? (
-        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: selected ? tokens.selected : tokens.accentSoft }]} />
+      {selected ? (
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: tokens.selected }]} />
       ) : null}
       {onToggleSelected ? (
         <Pressable
@@ -239,12 +245,12 @@ export const NativeMailInboxConversationRow = memo(function NativeMailInboxConve
           accessibilityState={{ checked: selected }}
           accessibilityLabel={`Выбрать цепочку: ${subject}`}
           onPress={(event) => { event.stopPropagation(); onToggleSelected(item.conversation_id); }}
-          style={[styles.avatar, { backgroundColor: unread ? tokens.primary : tokens.panelInset }]}
+          style={avatarStyle}
         >
           {checkbox}
         </Pressable>
       ) : (
-        <View testID={`native-mail-avatar-${item.conversation_id}`} style={[styles.avatar, { backgroundColor: unread ? tokens.primary : tokens.panelInset }]}>{checkbox}</View>
+        <View testID={`native-mail-avatar-${item.conversation_id}`} style={avatarStyle}>{checkbox}</View>
       )}
       <Pressable
         testID={`native-mail-conversation-${item.conversation_id}`}
@@ -284,25 +290,25 @@ export function NativeMailInboxDivider({ tokens }: { tokens: FluentTokens }) {
 }
 
 const styles = StyleSheet.create({
-  row: { minHeight: 84, paddingLeft: 12, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  rowCompact: { minHeight: 70 },
-  openRow: { flex: 1, minWidth: 0, minHeight: 60, paddingVertical: 9 },
-  openRowCompact: { paddingVertical: 7 },
+  row: { minHeight: 78, paddingLeft: 12, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  rowCompact: { minHeight: 64 },
+  openRow: { flex: 1, minWidth: 0, minHeight: 60, paddingVertical: 8 },
+  openRowCompact: { paddingVertical: 5 },
   avatar: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  avatarText: { fontSize: 16, fontWeight: '800' },
+  avatarText: { color: '#fff', fontSize: 19, fontWeight: '500' },
   body: { flex: 1, minWidth: 0 },
   headingStacked: { gap: 1 },
   topLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   dateRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flexShrink: 0 },
   senderLine: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
   unreadDot: { width: 6, height: 6, borderRadius: 3, flexShrink: 0 },
-  sender: { flex: 1, minWidth: 0, fontSize: 15, lineHeight: 20 },
+  sender: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 20 },
   date: { flexShrink: 0, textAlign: 'right', fontSize: 12, lineHeight: 17, fontWeight: '700', fontVariant: ['tabular-nums'] },
   countBadge: { minWidth: 22, minHeight: 20, borderRadius: 10, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
   subjectLine: { marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 5 },
   subject: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19 },
   preview: { marginTop: 2, fontSize: 13, lineHeight: 18 },
-  star: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', flexShrink: 0, borderRadius: 22 },
+  star: { width: 44, height: 44, alignSelf: 'flex-end', alignItems: 'center', justifyContent: 'center', flexShrink: 0, borderRadius: 22 },
   count: { fontSize: 11, lineHeight: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
   divider: { height: StyleSheet.hairlineWidth, marginLeft: 70 },
 });

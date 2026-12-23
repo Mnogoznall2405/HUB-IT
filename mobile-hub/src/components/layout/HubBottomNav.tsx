@@ -1,6 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Easing, Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, Animated, Easing, Keyboard, Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { HUB_WEB_ORIGIN } from '../../api/config';
 import { bottomNavMetrics } from '../../navigation/bottomNavMetrics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthContext';
@@ -42,17 +43,21 @@ export function HubBottomNav({
   useEffect(() => setKeyboardVisible(false), [currentPath]);
   const isHidden = hidden || keyboardVisible;
   const metrics = bottomNavMetrics(fontScale);
-  const { user, hasPermission } = useAuth();
+  const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
   const unreadCounts = useNavUnreadCounts();
   const { state: updateState } = useMobileUpdater();
   const navOffset = useRef(new Animated.Value(isHidden ? 1 : 0)).current;
+  const wasHidden = useRef(isHidden);
   useEffect(() => {
+    const changed = wasHidden.current !== isHidden;
+    wasHidden.current = isHidden;
     if (reduceMotion) {
       navOffset.setValue(isHidden ? 1 : 0);
       return;
     }
+    if (!changed) return;
     Animated.timing(navOffset, {
       toValue: isHidden ? 1 : 0,
       duration: 180,
@@ -100,8 +105,10 @@ export function HubBottomNav({
           <NavAction
             key={item.path}
             item={item}
-            labelLines={metrics.lines}
+            labelLines={items.length > 5 ? 1 : metrics.lines}
+            offline={Boolean(offlineMode)}
             active={activePath === item.path}
+            reduceMotion={reduceMotion}
             unreadCounts={unreadCounts}
             updateState={updateState}
             tokens={tokens}
@@ -115,14 +122,18 @@ export function HubBottomNav({
 const NavAction = memo(function NavAction({
   item,
   labelLines,
+  offline,
   active,
+  reduceMotion,
   unreadCounts,
   updateState,
   tokens,
 }: {
   item: MobileNavItem;
   labelLines: number;
+  offline: boolean;
   active: boolean;
+  reduceMotion: boolean;
   unreadCounts: Record<string, unknown>;
   updateState: ReturnType<typeof useMobileUpdater>['state'];
   tokens: ReturnType<typeof useFluentTokens>;
@@ -142,24 +153,8 @@ const NavAction = memo(function NavAction({
     || updateState.status === 'verifying'
     || updateState.status === 'installing';
 
-  const reduceMotion = useReducedMotion();
-  const activeProgress = useRef(new Animated.Value(active ? 1 : 0)).current;
-  const pressScale = useRef(new Animated.Value(1)).current;
   const badgeScale = useRef(new Animated.Value(1)).current;
   const lastBadgeKeyRef = useRef('');
-
-  useEffect(() => {
-    if (reduceMotion) {
-      activeProgress.setValue(active ? 1 : 0);
-      return;
-    }
-    Animated.spring(activeProgress, {
-      toValue: active ? 1 : 0,
-      useNativeDriver: true,
-      speed: 32,
-      bounciness: 5,
-    }).start();
-  }, [active, activeProgress, reduceMotion]);
 
   const badgeKey = showBadge || showUpdateBadge ? `${showBadge}:${badgeContent}:${updateState.status}` : '';
   useEffect(() => {
@@ -177,38 +172,36 @@ const NavAction = memo(function NavAction({
     lastBadgeKeyRef.current = badgeKey;
   }, [badgeKey, badgeScale, reduceMotion]);
 
-  const handlePressIn = () => {
-    if (reduceMotion) return;
-    pressScale.stopAnimation();
-    Animated.spring(pressScale, {
-      toValue: 0.82,
-      useNativeDriver: true,
-      speed: 60,
-      bounciness: 0,
-    }).start();
-  };
-
-  const handlePressOut = () => {
-    if (reduceMotion) return;
-    pressScale.stopAnimation();
-    Animated.spring(pressScale, {
-      toValue: 1,
-      useNativeDriver: true,
-      speed: 22,
-      bounciness: 10,
-    }).start();
-  };
-
-  const handlePress = () => {
+  const opening = useRef(false);
+  const handlePress = async () => {
     if (!active) void hapticSelection();
-    openPortalPath(item.path);
+    if (item.path !== '/ai-agent') {
+      openPortalPath(item.path);
+      return;
+    }
+    if (opening.current) return;
+    if (offline) {
+      Alert.alert('OpenCode', 'Для открытия OpenCode подключитесь к сети.');
+      return;
+    }
+    opening.current = true;
+    try {
+      const url = new URL('/ai-agent?mode=opencode', HUB_WEB_ORIGIN);
+      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+      if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
+        throw new Error('Invalid HUB origin');
+      }
+      await Linking.openURL(url.origin + url.pathname + url.search);
+    } catch {
+      Alert.alert('OpenCode', 'Не удалось открыть OpenCode в браузере.');
+    } finally {
+      opening.current = false;
+    }
   };
 
   return (
     <Pressable
       onPress={handlePress}
-      onPressIn={handlePressIn}
-      onPressOut={handlePressOut}
       android_ripple={{ color: tokens.actionHover, borderless: false }}
       style={({ pressed }) => [styles.action, pressed && { opacity: 0.9 }]}
       accessibilityRole="tab"
@@ -216,23 +209,15 @@ const NavAction = memo(function NavAction({
       accessibilityLabel={`${item.label}${showUpdateBadge ? '. Доступно обновление приложения' : ''}`}
       testID={`hub-bottom-nav-${item.path.replace(/^\//, '')}`}
     >
-      <Animated.View style={[styles.iconShell, { transform: [{ scale: pressScale }] }]}>
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            styles.activePill,
-            {
-              backgroundColor: tokens.scheme === 'dark'
-                ? 'rgba(15, 108, 189, 0.24)'
-                : 'rgba(15, 108, 189, 0.13)',
-              opacity: activeProgress,
-              transform: [{
-                scale: activeProgress.interpolate({ inputRange: [0, 1], outputRange: [0.72, 1] }),
-              }],
-            },
-          ]}
-        />
+      <View style={styles.iconShell}>
+        {active ? (
+          <View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFill, styles.activePill, {
+              backgroundColor: tokens.scheme === 'dark' ? 'rgba(15, 108, 189, 0.24)' : 'rgba(15, 108, 189, 0.13)',
+            }]}
+          />
+        ) : null}
         <MaterialCommunityIcons
           name={item.icon}
           size={24}
@@ -258,9 +243,11 @@ const NavAction = memo(function NavAction({
             </Text>
           </Animated.View>
         ) : null}
-      </Animated.View>
+      </View>
       <Text
         numberOfLines={labelLines}
+        adjustsFontSizeToFit={labelLines === 1}
+        minimumFontScale={0.7}
         style={[
           styles.label,
           {
@@ -306,8 +293,8 @@ const styles = StyleSheet.create({
   },
   iconShell: {
     width: 58,
+    maxWidth: '100%',
     height: 34,
-    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -62,8 +62,9 @@ export async function getNotificationActionDetails(
 
 export async function processNotificationAction(
   response: Notifications.NotificationResponse,
+  prepared?: NotificationActionDetails,
 ): Promise<NotificationActionResult> {
-  const details = await getNotificationActionDetails(response);
+  const details = prepared ?? await getNotificationActionDetails(response);
   const { action, route, conversationId, messageId, mailboxId, body } = details;
   if (action === HUBIT_MAIL_MARK_READ_ACTION) {
     await mailApi.markMailMessageRead(messageId, mailboxId);
@@ -86,12 +87,11 @@ export async function processNotificationAction(
   if (body.length > 12000) throw new Error('Ответ превышает 12 000 символов');
   // The read receipt does not depend on the reply: send both at once instead of
   // making the notification wait for two round trips in a row.
-  const markRead = chatApi.markConversationRead(conversationId, messageId || undefined).catch(() => undefined);
+  void chatApi.markConversationRead(conversationId, messageId || undefined).catch(() => undefined);
   await chatApi.sendTextMessage(conversationId, body, {
     clientMessageId: details.clientMessageId,
     replyToMessageId: messageId || undefined,
   });
-  await markRead;
   // The background feedback layer updates this exact notification identifier.
   // Dismissing here races with the final "sent" update and can leave Android's
   // RemoteInput UI spinning or remove the confirmation after it is posted.

@@ -496,10 +496,17 @@ class NativePushService:
         string_data["title"] = title_text
         # Expo data-only notifications read the visible body from `message`, not `body`.
         string_data["message"] = body_text
+        # A mixed FCM payload is rendered by Android in the background, bypassing
+        # Expo's actions. Only offer inline mail reply for a fully scoped message.
+        actionable_mail = logical_channel == "mail" and all(
+            string_data.get(key) for key in ("recipient_user_id", "mailbox_id", "message_id")
+        )
         if logical_channel == "chat":
             string_data["categoryId"] = FCM_CHAT_CATEGORY_ID
-        elif logical_channel == "mail":
+        elif actionable_mail:
             string_data["categoryId"] = FCM_MAIL_CATEGORY_ID
+            if notification_count is not None:
+                string_data["badge"] = str(min(999, max(0, int(notification_count))))
         android_config = {
             "priority": "HIGH",
             "ttl": f"{ttl_seconds}s",
@@ -511,7 +518,7 @@ class NativePushService:
             "data": string_data,
             "android": android_config,
         }
-        if logical_channel != "chat":
+        if logical_channel != "chat" and not actionable_mail:
             android_notification = {
                 "channel_id": channel_id,
                 "visibility": "PRIVATE",

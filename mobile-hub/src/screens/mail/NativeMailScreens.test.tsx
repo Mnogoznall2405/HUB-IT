@@ -6,7 +6,7 @@ import * as quickReplyDraftStore from '../../mail/mailQuickReplyDrafts';
 import { clearMailQuickReplyDrafts, createMailQuickReplyDraftSession } from '../../mail/mailQuickReplyDrafts';
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { router, useGlobalSearchParams, useLocalSearchParams, usePathname } from 'expo-router';
-import { Alert, AppState, type AppStateStatus, Linking, StyleSheet } from 'react-native';
+import { Alert, AppState, type AppStateStatus, Dimensions, Linking, StyleSheet } from 'react-native';
 import * as mailApi from '../../api/mailApi';
 import { readNativeAddressBookSnapshot } from '../../cache/nativeAddressBookSnapshot';
 import * as mailConfigApi from '../../api/mailConfigApi';
@@ -511,6 +511,53 @@ it('autosaves text and attachments once without uploading the file again on the 
   }
 });
 
+it('keeps the image open across an autosave acknowledgement and reopens the saved copy', async () => {
+  jest.useFakeTimers();
+  try {
+    mockedParams.mockReturnValue({ mailboxId: 'box-1' });
+    const saved = { id: 'server-image', name: 'Фото.png', size: 10, content_type: 'image/png' };
+    (mailboxApi.listMailboxes as jest.Mock).mockResolvedValue([
+      { id: 'box-1', is_primary: true }, { id: 'box-2', label: 'Проекты' },
+    ]);
+    const pending = deferred<{ draft_id: string; attachments: typeof saved[] }>();
+    (mailApi.saveMailDraft as jest.Mock).mockReturnValueOnce(pending.promise);
+    (pickMailAttachments as jest.Mock).mockResolvedValueOnce([
+      { uri: 'file:///picked.png', name: saved.name, size: 10, mimeType: saved.content_type },
+    ]);
+    const filesModule = jest.requireMock('../../mail/nativeMailFiles') as { downloadMailAttachment: jest.Mock };
+    filesModule.downloadMailAttachment.mockResolvedValue({ uri: 'file:///cache/saved.png' });
+    const view = await render(<NativeMailComposeScreen />);
+    await fireEvent.changeText(await view.findByTestId('native-mail-body'), 'Фото');
+    await fireEvent.press(view.getByTestId('native-mail-add-files'));
+    await act(async () => { jest.advanceTimersByTime(2500); });
+    expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(1);
+    const open = () => fireEvent.press(view.getByLabelText('Посмотреть изображение Фото.png'));
+    await open();
+    expect(view.getByTestId('native-mail-image-viewer-bitmap')).toBeTruthy();
+    await act(async () => { pending.resolve({ draft_id: 'draft-1', attachments: [saved] }); });
+    expect(view.getByTestId('native-mail-image-viewer-bitmap').props.source.uri).toBe('file:///cache/saved.png');
+    await fireEvent.press(view.getByLabelText('Закрыть просмотр изображений'));
+    await open();
+    expect(view.getByTestId('native-mail-image-viewer-bitmap').props.source.uri).toBe('file:///cache/saved.png');
+    expect(mailApi.saveMailDraft).toHaveBeenCalledTimes(1);
+    await fireEvent.press(view.getByLabelText('Закрыть просмотр изображений'));
+    await fireEvent.press(view.getByTestId('native-mail-sender-picker'));
+    await fireEvent.press(view.getByTestId('native-mail-sender-option-box-2'));
+    expect(view.queryByLabelText('Посмотреть изображение Фото.png')).toBeNull();
+    const transferred = { ...saved, id: 'new-image' };
+    (mailApi.saveMailDraft as jest.Mock).mockResolvedValueOnce({ draft_id: 'draft-2', attachments: [transferred] });
+    await fireEvent.changeText(view.getByTestId('native-mail-body'), 'Фото для проекта');
+    await act(async () => { jest.advanceTimersByTime(2500); });
+    await open();
+    expect(filesModule.downloadMailAttachment).toHaveBeenLastCalledWith(
+      'draft-2', 'box-2', transferred, expect.anything(),
+    );
+    await view.unmount();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 it('keeps typing available during an autosave and saves the newer text against the confirmed draft', async () => {
   jest.useFakeTimers();
   try {
@@ -812,8 +859,16 @@ it('renders a compact unified header, a collapsible horizontal filter row and co
   expect(view.getByTestId('native-mail-account-menu')).toBeTruthy();
   expect(view.queryByText('Цепочки')).toBeNull();
 
-  fireEvent.press(view.getByTestId('native-mail-compose-fab'));
-  expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/mail/compose', params: { mode: 'new', mailboxId: 'box-1' } });
+  const original = Dimensions.get('window');
+  try {
+    await act(async () => { Dimensions.set({ window: { ...original, width: 320, height: 640, fontScale: 1.3 } }); });
+    expect(view.getByTestId('native-mail-search').props.placeholder).toBe('Поиск');
+    expect(view.queryByText('Написать')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Написать письмо'));
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/mail/compose', params: { mode: 'new', mailboxId: 'box-1' } });
+  } finally {
+    await act(async () => { Dimensions.set({ window: original }); });
+  }
 });
 
 it('switches delegated mailboxes through the avatar account sheet', async () => {

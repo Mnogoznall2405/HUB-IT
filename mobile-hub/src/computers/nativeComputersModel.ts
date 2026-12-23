@@ -1,5 +1,10 @@
 import { russianDateFormat } from '../utils/formatTime';
 import type { ComputerRecord, ComputerStatus } from '../api/computersApi';
+import { isDefinitiveAuthRejection, isNetworkRestrictedRejection } from '../api/client';
+
+export function isComputerAccessDenied(cause: unknown): boolean {
+  return isDefinitiveAuthRejection(cause) || isNetworkRestrictedRejection(cause);
+}
 
 export const COMPUTER_STATUS_OPTIONS: Array<{ id: '' | ComputerStatus; label: string }> = [
   { id: '', label: 'Все' },

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { StyleSheet, Switch, Text, View } from 'react-native';
+import { Platform, StyleSheet, Switch, Text, View } from 'react-native';
 import {
   ANDROID_PUSH_CHANNELS,
   CHAT_NOTIFICATION_CHANNEL_LABELS,
@@ -68,7 +68,7 @@ export function NativeNotificationsSettingsScreen() {
 
   useEffect(() => {
     void loadChannels();
-    void loadPush();
+    if (Platform.OS === 'android') void loadPush();
   }, [loadChannels, loadPush]);
 
   const toggleChannel = useCallback(async (key: string, enabled: boolean) => {
@@ -99,7 +99,7 @@ export function NativeNotificationsSettingsScreen() {
       onBack={() => goBackOrReplace('/(shell)/menu/settings')}
     >
       <AccountStatusText tokens={tokens} error={status.error} message={status.message} />
-      <AccountSectionCard tokens={tokens} title="Каналы" description="Одинаково действуют в браузере, Desktop и APK.">
+      <AccountSectionCard tokens={tokens} title="Каналы" description="Настройки действуют на всех устройствах.">
         {loading ? <Text style={{ color: tokens.textSecondary }}>Загрузка…</Text> : (
           <>
             <ToggleRow
@@ -134,42 +134,44 @@ export function NativeNotificationsSettingsScreen() {
           </>
         )}
       </AccountSectionCard>
-      <AccountSectionCard tokens={tokens} title="Android push" description="Работают, даже когда HUB-IT закрыт.">
-        <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>
-          {PUSH_STATUS_LABELS[String(pushState?.status || '')] || (pushBusy ? 'Проверяем…' : 'Не проверено')}
-        </Text>
-        <Text style={{ color: tokens.textSecondary, marginTop: 4, marginBottom: 10 }}>
-          {pushState?.message || 'Проверяем разрешение и регистрацию устройства…'}
-        </Text>
-        <View style={styles.actions}>
-          <AccountPrimaryButton
-            tokens={tokens}
-            loading={pushBusy}
-            label={pushState?.status === 'registered' ? 'Проверить регистрацию' : 'Разрешить уведомления'}
-            onPress={() => { void loadPush('notifications.requestPermission'); }}
-          />
-          <AccountSecondaryButton
-            tokens={tokens}
-            disabled={pushBusy}
-            label="Настройки Android"
-            onPress={() => { void execute('notifications.openSettings'); }}
-          />
-        </View>
-        <Text style={{ color: tokens.textSecondary, marginTop: 10, marginBottom: 8, fontSize: 12 }}>
-          Звук и вибрация настраиваются отдельно для каждого типа.
-        </Text>
-        <View style={styles.actions}>
-          {ANDROID_PUSH_CHANNELS.map(([channelId, label]) => (
+      {Platform.OS === 'android' ? (
+        <AccountSectionCard tokens={tokens} title="Android push" description="Работают, даже когда HUB-IT закрыт.">
+          <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>
+            {PUSH_STATUS_LABELS[String(pushState?.status || '')] || (pushBusy ? 'Проверяем…' : 'Не проверено')}
+          </Text>
+          <Text style={{ color: tokens.textSecondary, marginTop: 4, marginBottom: 10 }}>
+            {pushState?.message || 'Проверяем разрешение и регистрацию устройства…'}
+          </Text>
+          <View style={styles.actions}>
+            <AccountPrimaryButton
+              tokens={tokens}
+              loading={pushBusy}
+              label={pushState?.status === 'registered' ? 'Проверить регистрацию' : 'Разрешить уведомления'}
+              onPress={() => { void loadPush('notifications.requestPermission'); }}
+            />
             <AccountSecondaryButton
-              key={channelId}
               tokens={tokens}
               disabled={pushBusy}
-              label={label}
-              onPress={() => { void execute('notifications.openChannelSettings', { channelId }); }}
+              label="Настройки Android"
+              onPress={() => { void execute('notifications.openSettings'); }}
             />
-          ))}
-        </View>
-      </AccountSectionCard>
+          </View>
+          <Text style={{ color: tokens.textSecondary, marginTop: 10, marginBottom: 8, fontSize: 12 }}>
+            Звук и вибрация настраиваются отдельно для каждого типа.
+          </Text>
+          <View style={styles.actions}>
+            {ANDROID_PUSH_CHANNELS.map(([channelId, label]) => (
+              <AccountSecondaryButton
+                key={channelId}
+                tokens={tokens}
+                disabled={pushBusy}
+                label={label}
+                onPress={() => { void execute('notifications.openChannelSettings', { channelId }); }}
+              />
+            ))}
+          </View>
+        </AccountSectionCard>
+      ) : null}
     </AccountScreenScaffold>
   );
 }

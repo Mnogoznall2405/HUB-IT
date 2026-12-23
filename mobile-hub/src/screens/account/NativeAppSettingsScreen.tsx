@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { router } from 'expo-router';
-import { Alert, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Alert, Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
 import { NATIVE_CHAT_ENABLED } from '../../chat/nativeChatFeature';
@@ -204,6 +204,7 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
     mounted.current = true;
     setBusyCommands([]);
     for (const group of Object.keys(STATE_LABELS) as StateGroup[]) {
+      if (group === 'update' && Platform.OS !== 'android') continue;
       // Direct offline entry must not pull unrelated diagnostics/update reads.
       if (initialSection === 'offline' && (group === 'update' || group === 'diagnostics')) continue;
       void loadState(group);
@@ -394,16 +395,18 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
           testID="native-settings-app-offline"
           onPress={() => setActiveSection('offline')}
         />
-        <AccountNavRow
-          tokens={tokens}
-          icon="cellphone-arrow-down"
-          iconColor={accountNavTone('app').foreground}
-          iconBackground={accountNavTone('app').background}
-          label="Обновления APK"
-          subtitle={`Версия ${updateState?.currentVersion || '—'} · ${updateState?.message || 'Проверка обновлений'}`}
-          testID="native-settings-app-updates"
-          onPress={() => setActiveSection('updates')}
-        />
+        {Platform.OS === 'android' ? (
+          <AccountNavRow
+            tokens={tokens}
+            icon="cellphone-arrow-down"
+            iconColor={accountNavTone('app').foreground}
+            iconBackground={accountNavTone('app').background}
+            label="Обновления APK"
+            subtitle={`Версия ${updateState?.currentVersion || '—'} · ${updateState?.message || 'Проверка обновлений'}`}
+            testID="native-settings-app-updates"
+            onPress={() => setActiveSection('updates')}
+          />
+        ) : null}
         <AccountNavRow
           tokens={tokens}
           icon="stethoscope"

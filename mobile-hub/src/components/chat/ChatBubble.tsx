@@ -979,7 +979,7 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     borderWidth: 2,
     borderColor: 'transparent',
     paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingVertical: 5,
     overflow: 'hidden',
   },
   bubbleBleed: { paddingHorizontal: 0, paddingVertical: 0 },

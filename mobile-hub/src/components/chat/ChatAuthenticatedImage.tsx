@@ -42,6 +42,7 @@ function ChatImageSource({
   accessibilityLabel,
   accessible = true,
   onLoad,
+  onRetry,
   loadingFallback,
   errorFallback,
 }: {
@@ -51,6 +52,7 @@ function ChatImageSource({
   accessibilityLabel?: string;
   accessible?: boolean;
   onLoad?: (event: ChatImageLoadEvent) => void;
+  onRetry?: () => void;
   loadingFallback?: ReactNode;
   errorFallback?: ReactNode;
 }) {
@@ -133,6 +135,7 @@ function ChatImageSource({
         <Pressable
           onPress={(event) => {
             event.stopPropagation();
+            onRetry?.();
             refreshAttemptedRef.current = true;
             void loadImage({ forceDownload: !localUri, showLoading: true });
           }}

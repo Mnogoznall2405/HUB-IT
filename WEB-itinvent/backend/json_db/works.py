@@ -91,6 +91,7 @@ class WorksManager:
         "drum",
         "waste_toner",
         "transfer_belt",
+        "printer_consumable",
     )
     PC_COMPONENT_TYPES = (
         "ram",
@@ -127,6 +128,13 @@ class WorksManager:
             raise WorkJournalWriteError(f"Failed to persist record to {file_name}") from exc
         if saved is False:
             raise WorkJournalWriteError(f"Failed to persist record to {file_name}")
+
+    @classmethod
+    def validate_cartridge_target(cls, printer_model: str, manufacturer: Optional[str]) -> None:
+        if cls._is_pc_record({"model_name": printer_model.strip(), "vendor_name": manufacturer}):
+            raise ValueError(
+                "Операция картриджа не может быть записана для ПК/рабочей станции."
+            )
 
     def add_cartridge_replacement(
         self,
@@ -172,17 +180,7 @@ class WorksManager:
         normalized_component_type = (component_type or "cartridge").strip() or "cartridge"
         normalized_component_color = (component_color or normalized_color).strip()
 
-        # Protect against accidental writes of PC/workstation operations into MFU history.
-        if self._is_pc_record(
-            {
-                "type_name": "",
-                "model_name": normalized_printer_model,
-                "vendor_name": (manufacturer or ""),
-            }
-        ):
-            raise ValueError(
-                "Операция картриджа не может быть записана для ПК/рабочей станции."
-            )
+        self.validate_cartridge_target(normalized_printer_model, manufacturer)
 
         resolved_detection_source = (detection_source or "").strip().lower()
         resolved_cartridge_model = (cartridge_model or "").strip()
@@ -323,9 +321,11 @@ class WorksManager:
 
             normalized_color = str(cartridge_color or "").strip().lower()
             normalized_model = str(cartridge_model or "").strip().lower()
+            # Printer parts share the cartridge journal. Legacy cartridges have no type.
             matches = [
                 rec for rec in data
-                if self._record_matches_db_scope(rec, db_name)
+                if str(rec.get("component_type") or "").strip().lower() not in self.PRINTER_COMPONENT_TYPES
+                and self._record_matches_db_scope(rec, db_name)
                 and self._record_matches_serial(rec, serial_number, hw_serial_number, inv_no) and (
                     not normalized_color or str(rec.get('cartridge_color') or '').strip().lower() == normalized_color
                 ) and (
@@ -649,6 +649,7 @@ class WorksManager:
                 'location': location.strip(),
                 'printer_model': printer_model_name,
                 'component_type': normalized_component_type,
+                'component_name': resolved_component_name,
                 'component_color': component_color_value,
                 'cartridge_model': normalized_component_model or resolved_component_name,
                 'detection_source': 'manual',
@@ -886,6 +887,7 @@ class WorksManager:
             "photoconductor": "фотобарабана",
             "waste_toner": "контейнера отработанного тонера",
             "transfer_belt": "трансферного ролика",
+            "printer_consumable": "расходника МФУ",
             "ram": "оперативной памяти",
             "ssd": "SSD",
             "hdd": "HDD",
@@ -1667,7 +1669,8 @@ class WorksManager:
             logger.error(f"Error loading inventory for statistics: {e}")
             return []
 
-    def _is_pc_record(self, row: Dict[str, Any]) -> bool:
+    @classmethod
+    def _is_pc_record(cls, row: Dict[str, Any]) -> bool:
         """Check if SQL record belongs to PC-like equipment by keywords."""
         type_name = str(row.get("type_name") or "").lower()
         model_name = str(row.get("model_name") or "").lower()
@@ -1676,7 +1679,7 @@ class WorksManager:
         if not full_text:
             return False
 
-        for keyword in self.PC_KEYWORDS:
+        for keyword in cls.PC_KEYWORDS:
             if keyword in ("pc", "пк"):
                 if re.search(rf"(?<!\w){re.escape(keyword)}(?!\w)", full_text):
                     return True
@@ -1768,6 +1771,7 @@ class WorksManager:
             "drum": "Барабан",
             "waste_toner": "Бункер отработки",
             "transfer_belt": "Трансфер",
+            "printer_consumable": "Расходник МФУ",
         }
         return labels.get(normalized, normalized or "Не указано")
 

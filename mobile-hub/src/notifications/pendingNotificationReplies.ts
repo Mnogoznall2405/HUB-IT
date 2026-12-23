@@ -136,7 +136,7 @@ async function sendReply(item: PendingChatReply, isCurrent: () => boolean): Prom
     replyToMessageId: item.messageId || undefined,
   });
   if (isCurrent()) {
-    await chatApi.markConversationRead(item.conversationId, item.messageId || undefined).catch(() => undefined);
+    void chatApi.markConversationRead(item.conversationId, item.messageId || undefined).catch(() => undefined);
   }
 }
 

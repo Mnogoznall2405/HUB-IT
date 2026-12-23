@@ -36,7 +36,7 @@ export default function Index() {
   if (loading) {
     return (
       <View style={styles.screen}>
-        <BrandedLoader />
+        {Platform.OS !== 'android' ? <BrandedLoader /> : null}
         {biometricEnabled ? (
           <View style={styles.biometricDock}>
             <HubButton

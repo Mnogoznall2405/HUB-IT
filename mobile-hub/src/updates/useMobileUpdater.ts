@@ -552,7 +552,7 @@ export function MobileUpdateProvider({ children }: { children: ReactNode }) {
   const prevOfflineRef = useRef(offlineMode);
 
   const autoCheck = useCallback(() => {
-    if (AppState.currentState !== 'active') return;
+    if (Platform.OS !== 'android' || AppState.currentState !== 'active') return;
     const now = Date.now();
     const lastCheckedAt = Math.max(lastAutoCheckAtRef.current, updaterState.lastCheckedAt || 0);
     if (!shouldAutoCheckMobileUpdate({
@@ -583,7 +583,7 @@ export function MobileUpdateProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const wasOffline = prevOfflineRef.current;
     prevOfflineRef.current = offlineMode;
-    if (!wasOffline || offlineMode || !user) return;
+    if (Platform.OS !== 'android' || !wasOffline || offlineMode || !user) return;
     if (isBusy(updaterState.status)) return;
     if (updaterState.status === 'ready') return;
     if (updaterState.status === 'paused') {

@@ -1,10 +1,15 @@
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
 import * as chatApi from '../../api/chatApi';
 import { setChatActiveWorkspace } from '../../chat/chatActiveWorkspace';
 import { NativeChatInboxScreen } from './NativeChatInboxScreen';
 
 const mockFolderTabs = jest.fn();
-const mockAuth = { user: { id: 1, username: 'mobile-user', role: 'user' }, offlineMode: false };
+const mockAuth = {
+  user: { id: 1, username: 'mobile-user', role: 'user' },
+  offlineMode: false,
+  hasPermission: (permission: string) => permission === 'chat.write',
+};
 
 jest.mock('expo-router', () => {
   const React = require('react');
@@ -125,7 +130,7 @@ it.each([undefined, 'ai'] as const)('ignores a saved AI tab and old workspace li
   expect(await view.findByText('Chat one')).toBeTruthy();
   expect(view.queryByText('Chat legacy')).toBeNull();
   expect(view.queryByLabelText('ИИ')).toBeNull();
-  expect(view.getAllByLabelText('Открыть HUB Ассистент')).toHaveLength(1);
+  expect(view.queryByLabelText('Открыть HUB Ассистент')).toBeNull();
 });
 
 it('excludes AI chats and message hits from local and server search without hiding regular results', async () => {
@@ -137,19 +142,29 @@ it('excludes AI chats and message hits from local and server search without hidi
   ]);
   const view = await render(<NativeChatInboxScreen />);
   expect(await view.findByText('Chat one')).toBeTruthy();
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
   await fireEvent.changeText(view.getByLabelText('Поиск чатов'), 'Chat');
   expect(view.queryByText('Chat legacy')).toBeNull();
   expect(await view.findByText(/Regular match/)).toBeTruthy();
   expect(view.queryByText(/Chat legacy|Chat remote|Old match|Bot match/)).toBeNull();
 });
 
-it('keeps regular chats accessible while the assistant is offline', async () => {
+it('keeps chat search accessible across reconnects', async () => {
   mockAuth.offlineMode = true;
   const view = await render(<NativeChatInboxScreen />);
-  expect(view.getByLabelText('Открыть HUB Ассистент')).toBeDisabled();
-  expect(view.getByText('Для открытия HUB Ассистента подключитесь к сети.')).toBeTruthy();
-  expect(view.getByLabelText('Поиск чатов')).toBeTruthy();
+  expect(view.queryByLabelText('Поиск чатов')).toBeNull();
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
   mockAuth.offlineMode = false;
   await view.rerender(<NativeChatInboxScreen />);
-  expect(view.getByLabelText('Открыть HUB Ассистент')).toBeEnabled();
+  expect(view.getByLabelText('Поиск чатов')).toBeEnabled();
+  await fireEvent.press(view.getByLabelText('Закрыть поиск чатов'));
+  expect(view.queryByLabelText('Поиск чатов')).toBeNull();
+  expect(view.getByLabelText('Открыть поиск чатов')).toBeEnabled();
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
+  await fireEvent.changeText(view.getByLabelText('Поиск чатов'), 'query');
+  const back = jest.mocked(useAndroidBackHandler).mock.lastCall![0];
+  await act(async () => { expect(back()).toBe(true); });
+  expect(view.getByLabelText('Создать диалог')).toBeEnabled();
+  await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
+  expect(view.getByLabelText('Поиск чатов').props.value).toBe('');
 });

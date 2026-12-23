@@ -1318,6 +1318,8 @@ export async function touchRecentEquipmentAct(
   }, databaseHeaders(databaseId));
 }
 
+export class EquipmentWorkValidationError extends Error {}
+
 export async function recordEquipmentWork({
   kind,
   equipment,
@@ -1342,13 +1344,13 @@ export async function recordEquipmentWork({
     model_name: equipment.model_name,
     manufacturer: equipment.vendor_name,
   };
-  if (!common.branch || !common.location) throw new Error('В карточке не указаны филиал и размещение');
-  if (kind !== 'cartridge' && !serialNumber) throw new Error('В карточке не указан серийный номер');
+  if (!common.branch || !common.location) throw new EquipmentWorkValidationError('В карточке не указаны филиал и размещение');
+  if (kind !== 'cartridge' && !serialNumber) throw new EquipmentWorkValidationError('В карточке не указан серийный номер');
   if (kind === 'cleaning' || kind === 'battery') {
     await apiClient.post(`/json/works/${kind}`, common);
     return {};
   }
-  if (!consumable?.id) throw new Error('Выберите расходник');
+  if (!consumable?.id) throw new EquipmentWorkValidationError('Выберите расходник');
   const additional_data = {
     consumable_item_id: consumable.id,
     consumable_inv_no: consumable.inv_no,
@@ -1366,14 +1368,14 @@ export async function recordEquipmentWork({
       cartridge_color: 'black',
       component_type: 'cartridge',
       component_color: 'black',
-      cartridge_model: consumable.model_name || undefined,
+      cartridge_model: consumable.model_name || asText(componentModel) || undefined,
       detection_source: 'sql-consumables',
       additional_data,
     };
   } else {
     const normalizedComponentType = asText(componentType);
     const normalizedComponentModel = asText(componentModel) || consumable.model_name;
-    if (!normalizedComponentType || !normalizedComponentModel) throw new Error('Укажите тип и модель компонента');
+    if (!normalizedComponentType || !normalizedComponentModel) throw new EquipmentWorkValidationError('Укажите тип и модель компонента');
     const value = [equipment.type_name, equipment.model_name].join(' ').toLowerCase();
     workPayload = {
       ...common,
