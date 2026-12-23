@@ -112,7 +112,9 @@ describe('notification background action task', () => {
       expect(mailApi.getMailMessage).not.toHaveBeenCalled();
       jest.mocked(mailApi.getMailMessage).mockResolvedValueOnce({ id: 'm', mailbox_id: 'other' });
       await handleNotificationBackgroundTask(mailReply());
-      await draft().write('Другой черновик');
+      const editor = draft();
+      expect(await editor.read()).toBe('Ответ из уведомления');
+      await editor.write('Другой черновик');
       await handleNotificationBackgroundTask(mailReply());
       expect(mailApi.sendMailMessage).not.toHaveBeenCalled();
       expect(await draft().read()).toBe('Другой черновик');

@@ -57,6 +57,11 @@ export function useMailQuickReplyDraft(scope: MailQuickReplyScope) {
     lastSave.current = -Infinity;
     const subscription = AppState.addEventListener('change', state => {
       if (state !== 'active') flush();
+      else if (readyRef.current && !currentText.current && !pendingRef.current && !deferred.current && owner.current === session) {
+        readyRef.current = false;
+        setReady(false);
+        setRestoreVersion(value => value + 1);
+      }
     });
     return () => {
       subscription.remove();

@@ -7,7 +7,7 @@ const MAX_STORED_CHARACTERS = 262_144;
 let operations: Promise<void> = Promise.resolve();
 let generation = 0;
 type Attempt = { key: string; fingerprint: string; text: string; status: 'pending' | 'sent' };
-type Draft = { key: string; text: string; attempt?: Attempt };
+type Draft = { key: string; text: string; attempt?: Attempt; notificationKey?: string };
 const fingerprint = (value: string) => bytesToHex(sha256(utf8ToBytes(value)));
 async function save(drafts: Draft[]) {
   const serialized = JSON.stringify(drafts);
@@ -61,6 +61,10 @@ export function createMailQuickReplyDraftSession(scope: MailQuickReplyScope) {
   }
   const key = JSON.stringify([scope.userId, scope.mailboxId, scope.kind, scope.entityId]);
   const lease = generation;
+  let restoredNotificationKey: string | undefined;
+  const assertRestored = (draft?: Draft) => {
+    if (draft?.notificationKey && draft.notificationKey !== restoredNotificationKey) throw new Error('Откройте письмо заново, чтобы восстановить ответ из уведомления.');
+  };
   const assertCurrent = () => {
     if (lease !== generation) throw new Error('Сессия черновика завершена.');
   };
@@ -74,7 +78,7 @@ export function createMailQuickReplyDraftSession(scope: MailQuickReplyScope) {
       const previous = drafts.find((entry) => entry.key === key);
       if (previous?.attempt?.key === attemptKey) return previous.attempt.status;
       if (previous?.attempt?.status === 'pending' || previous?.text) return 'occupied';
-      await save([...drafts.filter((entry) => entry.key !== key), { key, text }]);
+      await save([...drafts.filter((entry) => entry.key !== key), { key, text, notificationKey: attemptKey }]);
       return 'reserved';
     }),
     readPendingKey: () => enqueue(async () => {
@@ -89,6 +93,7 @@ export function createMailQuickReplyDraftSession(scope: MailQuickReplyScope) {
       const drafts = await readAll();
       assertCurrent();
       const previous = drafts.find((entry) => entry.key === key);
+      if (!fromNotification && previous?.attempt?.status !== 'sent') assertRestored(previous);
       if (fromNotification && (previous?.text !== text || previous.attempt)) {
         throw new Error('Черновик изменился во время отправки.');
       }
@@ -98,7 +103,7 @@ export function createMailQuickReplyDraftSession(scope: MailQuickReplyScope) {
       if (pending && pending.fingerprint !== hash) throw new Error('Состав ответа изменился. Сначала проверьте результат предыдущей отправки.');
       const attempt: Attempt = pending || { key: makeKey(), fingerprint: hash, text: fingerprint(text), status: 'pending' };
       if (attempt.key.length < 8 || attempt.key.length > 128) throw new Error('Не удалось подготовить отправку.');
-      await save([...drafts.filter((entry) => entry.key !== key), { key, text, attempt }]);
+      await save([...drafts.filter((entry) => entry.key !== key), { key, text, attempt, ...(fromNotification ? { notificationKey: previous?.notificationKey } : {}) }]);
       return { key: attempt.key, retry: Boolean(pending) };
     }),
     completeSend: (attemptKey: string) => enqueue(async () => {
@@ -140,12 +145,14 @@ export function createMailQuickReplyDraftSession(scope: MailQuickReplyScope) {
       const drafts = await readAll();
       assertCurrent();
       const current = drafts.find((entry) => entry.key === key);
+      restoredNotificationKey = current?.notificationKey;
       return current?.attempt?.status === 'sent' && current.attempt.text === fingerprint(current.text) ? '' : current?.text || '';
     }),
     write: coalesceWrites(async (text) => {
       assertCurrent();
       const all = await readAll();
       const previous = all.find((entry) => entry.key === key);
+      if (previous?.attempt?.status !== 'sent') assertRestored(previous);
       const drafts = all.filter((entry) => entry.key !== key);
       assertCurrent();
       if (previous?.attempt?.status === 'pending' && text !== previous.text) throw new Error('Сначала проверьте результат отправки.');
