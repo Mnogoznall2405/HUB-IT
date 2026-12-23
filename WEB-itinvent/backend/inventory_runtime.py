@@ -7,9 +7,9 @@ import os
 import re
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from backend.appdb.db import ensure_app_schema_initialized, get_app_database_url, is_app_database_configured
 from backend.appdb.inventory_store import AppInventoryStore
@@ -63,6 +63,61 @@ def configure_runtime_hooks(**overrides: Any) -> None:
             globals()[key] = value
 
 
+AccountTime = Annotated[StrictInt, Field(gt=0, le=253402300799)]
+PolicyNumber = Annotated[StrictInt, Field(ge=0, le=65535)]
+PolicyField = Literal["MinPasswordLength", "PasswordProperties", "MinPasswordAge", "MaxPasswordAge",
+                      "PasswordHistoryLength"]
+
+
+class PasswordPolicyChange(BaseModel):
+    at: AccountTime
+    fields: List[PolicyField] = Field(min_length=1, max_length=5)
+
+
+class WindowsAccountPolicy(BaseModel):
+    domain_joined: Optional[StrictBool] = None
+    auto_logon: Optional[StrictBool] = None
+    min_length: Optional[PolicyNumber] = None
+    complexity: Optional[StrictBool] = None
+    min_age_days: Optional[PolicyNumber] = None
+    max_age_days: Optional[PolicyNumber] = None
+    history_length: Optional[PolicyNumber] = None
+    lockout_threshold: Optional[PolicyNumber] = None
+    lockout_minutes: Optional[PolicyNumber] = None
+    reset_minutes: Optional[PolicyNumber] = None
+    security_log: Literal["read", "limited", "unavailable"] = "unavailable"
+    password_changes: List[PasswordPolicyChange] = Field(default_factory=list, max_length=10)
+    laps_log: Literal["read", "unavailable"] = "unavailable"
+    laps_cycle_at: Optional[AccountTime] = None
+    laps_cycle_ok: Optional[StrictBool] = None
+    laps_rotation_at: Optional[AccountTime] = None
+
+
+class WindowsAccount(BaseModel):
+    name: str = Field(min_length=1, max_length=256)
+    kind: Literal["local", "domain"]
+    enabled: Optional[StrictBool] = None
+    direct_admin: Optional[StrictBool] = None
+    password_required: Optional[StrictBool] = None
+    password_expires: Optional[StrictBool] = None
+    password_last_set: Optional[AccountTime] = None
+    password_expires_at: Optional[AccountTime] = None
+    created_at: Optional[AccountTime] = None
+    last_logon_at: Optional[AccountTime] = None
+    locked: Optional[StrictBool] = None
+    may_change_password: Optional[StrictBool] = None
+    password_changeable_at: Optional[AccountTime] = None
+    account_expires_at: Optional[AccountTime] = None
+    profile_used_at: Optional[AccountTime] = None
+    account_changes: Optional[List[AccountTime]] = Field(None, max_length=5)
+
+
+class WindowsAccounts(BaseModel):
+    items: List[WindowsAccount] = Field(max_length=256)
+    partial: StrictBool = False
+    policy: Optional[WindowsAccountPolicy] = None
+
+
 class InventoryPayload(BaseModel):
     hostname: str
     system_serial: Optional[str] = "Unknown"
@@ -91,6 +146,7 @@ class InventoryPayload(BaseModel):
     updates: Optional[Dict[str, Any]] = None
     outlook: Optional[Dict[str, Any]] = None
     user_profile_sizes: Optional[Dict[str, Any]] = None
+    windows_accounts: Optional[WindowsAccounts] = None
     agent_runtime: Optional[Dict[str, Any]] = None
     ops_health: Optional[Dict[str, Any]] = None
     software_inventory: Optional[Dict[str, Any]] = None
@@ -1054,7 +1110,7 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
                 f"software_inventory.items exceeds the server limit ({len(items)} > {INVENTORY_SOFTWARE_MAX_ITEMS})"
             )
     if report_type != "full_snapshot":
-        for field in ("hardware_passport", "last_full_snapshot_at", "software_inventory", "storage", "os_info"):
+        for field in ("hardware_passport", "last_full_snapshot_at", "software_inventory", "storage", "os_info", "windows_accounts"):
             incoming_payload.pop(field, None)
     report_fingerprint = _inventory_report_fingerprint(incoming_payload)
     incoming_payload["report_type"] = report_type
@@ -1206,6 +1262,9 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         merged["last_seen_at"] = merged_last_seen_at
         merged["resource_history"] = inventory_health.observe(fresh_previous, incoming_payload, current_ts)
         if report_type == "full_snapshot":
+            # A missing or disabled collector must not leave old account findings active.
+            if incoming_payload.get("windows_accounts") is None:
+                merged.pop("windows_accounts", None)
             collection = inventory_health.full_collection(incoming_payload.get("agent_runtime"), current_ts)
             if collection is None:
                 merged.pop("last_full_collection", None)

@@ -1359,7 +1359,8 @@ class AppInventoryStore:
             row.ip_address = _normalize_text(context.get("ip_address")) or None
             row.updated_at = now
 
-    def check_identity(self, payload: dict[str, Any]) -> None:
+    def check_identity(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Return the same snapshot whose ownership was checked, without a second read."""
         host_key = _payload_host_key(payload)
         with app_session(self._database_url) as session:
             row = session.get(AppInventoryHost, host_key)
@@ -1369,6 +1370,7 @@ class AppInventoryStore:
                 exists = _check_identity_owner(session, claim["id"], host_key, register=False)
                 if previous.get("inventory_identity") and not exists:
                     raise inventory_identity.IdentityConflict("Inventory identity conflict")
+            return previous
 
     def upsert_host(self, payload: dict[str, Any], change_events: list[dict[str, Any]] | None = None, *,
                     identity_report: dict[str, Any] | None = None) -> bool:

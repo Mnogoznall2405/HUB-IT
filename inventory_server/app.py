@@ -25,6 +25,8 @@ from fastapi import FastAPI, BackgroundTasks, Header, HTTPException, Request, We
 from fastapi.responses import HTMLResponse, Response
 
 from backend import inventory_runtime
+from backend.appdb import agent_api_keys
+from backend.appdb.db import get_app_engine
 from backend.utils.upload_limits import read_json_body_limited
 
 from . import refresh_socket
@@ -220,11 +222,14 @@ def _check_agent_inventory_binding(x_api_key: Optional[str], mac_address: Option
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
     ensure_worker_alive()
+    relay = refresh_socket.RefreshRelay(config.limit_concurrency)
+    application.state.refresh_relay = relay
     try:
         yield
     finally:
+        await relay.stop()
         stop_event.set()
         with worker_lock:
             current_worker = worker
@@ -273,9 +278,18 @@ async def health_ready() -> dict:
     }
 
 
+def _socket_owner(key: str) -> str:
+    if not key or key in config.api_keys:
+        return ""
+    owners = [name for name, value in config.agent_api_keys.items() if value == key]
+    if owners:
+        return owners[0] if len(owners) == 1 else ""
+    return agent_api_keys.inventory_socket_owner(get_app_engine(), key)
+
+
 @app.websocket("/api/v1/inventory")
 async def inventory_refresh_socket(websocket: WebSocket) -> None:
-    await refresh_socket.serve(websocket, _agent_name_for_key, config.api_keys)
+    await refresh_socket.serve(websocket, _socket_owner, websocket.app.state.refresh_relay)
 
 
 @app.post("/api/v1/inventory")

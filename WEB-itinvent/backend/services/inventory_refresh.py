@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 import time
 import uuid
@@ -16,18 +15,19 @@ from backend.appdb.inventory_store import _normalize_mac
 logger = logging.getLogger(__name__)
 
 
-def pilot_id() -> str:
-    uid = os.getenv("ITINV_INVENTORY_WS_PILOT_ID", "").strip()
-    return uid if re.fullmatch(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", uid) else ""
+def valid_agent_id(uid: object) -> bool:
+    return isinstance(uid, str) and bool(re.fullmatch(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", uid))
 
 
-def notify_refresh(database_url: str) -> None:
+def notify_refresh(database_url: str, uid: str) -> None:
     # Only a hint. The committed refresh and HTTP heartbeat work without the relay.
+    if not valid_agent_id(uid):
+        return
     try:
         with app_session(database_url) as session:
             if session.get_bind().dialect.name == "postgresql":
                 apply_postgres_local_timeouts(session, lock_timeout_ms=500, statement_timeout_ms=1500)
-                session.execute(text("SELECT pg_notify('hubit_inventory_refresh_v1', '')"))
+                session.execute(text("SELECT pg_notify('hubit_inventory_refresh_v1', :uid)"), {"uid": uid})
     except Exception as exc:
         logger.warning("Inventory refresh notification unavailable: %s", type(exc).__name__)
 

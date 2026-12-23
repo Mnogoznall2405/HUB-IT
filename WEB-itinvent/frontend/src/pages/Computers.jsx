@@ -45,6 +45,7 @@ import PageShell from '../components/layout/PageShell';
 import PageTopBar from '../components/layout/PageTopBar';
 import { equipmentAPI } from '../api/client';
 import ComputerSecurityPanel from '../components/computers/ComputerSecurityPanel';
+import AccountPolicyPanel from '../components/computers/AccountPolicyPanel';
 import ComputerDiagnostics, { HardwareCopyButton, HardwareSection } from '../components/computers/ComputerDiagnostics';
 import { diskFacts, hasUncorrectedErrors, monitorDescription } from '../components/computers/hardwareFacts';
 import { SmartHistory, WindowsStability } from '../components/computers/ComputerStability';
@@ -3021,7 +3022,16 @@ function ComputersWorkspace() {
             system={systemBody}
             files={filesBody}
             software={!detailLoading && <ComputerSoftwareList key={selected.mac_address} software={selected.software_inventory} history={selected.software_history} />}
-            security={!detailLoading && <ComputerSecurityPanel security={selected.security} agentRuntime={selected.agent_runtime} />}
+            security={!detailLoading && (
+              <>
+                {canManageComputers && (
+                  <AccountPolicyPanel key={selected.mac_address} snapshot={selected.windows_accounts}
+                    skipped={selected.agent_runtime?.collector_skipped?.windows_accounts}
+                    fullAt={selected.last_full_snapshot_at} />
+                )}
+                <ComputerSecurityPanel security={selected.security} agentRuntime={selected.agent_runtime} />
+              </>
+            )}
             agent={agentBody}
           />
         ) : null}

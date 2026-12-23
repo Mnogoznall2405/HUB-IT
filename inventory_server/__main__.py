@@ -46,6 +46,9 @@ def main() -> None:
         port=config.port,
         reload=False,
         limit_concurrency=config.limit_concurrency,
+        ws_max_size=1024,
+        ws_max_queue=1,
+        ws_per_message_deflate=False,
         loop="inventory_server.uvicorn_loops:windows_selector_loop_factory",
     )
 

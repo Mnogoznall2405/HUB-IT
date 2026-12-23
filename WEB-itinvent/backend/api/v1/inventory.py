@@ -456,6 +456,7 @@ class InventoryPayload(BaseModel):
     updates: Optional[Dict[str, Any]] = None
     outlook: Optional[Dict[str, Any]] = None
     user_profile_sizes: Optional[Dict[str, Any]] = None
+    windows_accounts: Optional[inventory_runtime.WindowsAccounts] = None
     agent_runtime: Optional[Dict[str, Any]] = None
     ops_health: Optional[Dict[str, Any]] = None
     software_inventory: Optional[Dict[str, Any]] = None
@@ -3605,6 +3606,16 @@ def _build_computers_search_payload(
     return payload
 
 
+def _can_view_accounts(current_user: User, quick: str = "") -> bool:
+    try:
+        ensure_user_permission(current_user, PERM_COMPUTERS_MANAGE)
+    except HTTPException as exc:
+        if exc.status_code != 403 or _normalize_text(quick).startswith("account_"):
+            raise
+        return False
+    return True
+
+
 def _build_computer_detail_payload(
     *,
     current_user: User,
@@ -3733,6 +3744,9 @@ def _build_computer_detail_payload(
 
     if not it_object_branch_scope.computer_allowed(record, it_object_branch_scope.computer_scope(current_user)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Computer not found")
+
+    if section not in ("security", "full") or not _can_view_accounts(current_user):
+        record.pop("windows_accounts", None)
 
     if section in ('full', 'system', 'agent'):
         record["monitors"] = _enrich_monitors_with_inventory(
@@ -3974,6 +3988,7 @@ def get_computers_summary(
     if workspace_view:
         opts = dict(
             quick=quick,
+            include_accounts=_can_view_accounts(current_user, quick),
             room=room,
             version_q=version_q,
             desktop=desktop_target,
@@ -4051,6 +4066,7 @@ def search_computers(
         include_summary=_query_bool(include_summary, False),
         **({'workspace': dict(
             quick=quick,
+            include_accounts=_can_view_accounts(current_user, quick),
             room=room,
             version_q=version_q,
             desktop=desktop_target,
@@ -5125,9 +5141,8 @@ def request_computer_refresh(
     try:
         result = inventory_refresh.request_refresh(app_store, host, current_user.id, int(time.time()))
         identity = host.get("inventory_identity")
-        pilot = inventory_refresh.pilot_id()
-        if pilot and isinstance(identity, dict) and identity.get("id") == pilot:
-            background_tasks.add_task(inventory_refresh.notify_refresh, app_store.database_url)
+        if isinstance(identity, dict) and inventory_refresh.valid_agent_id(identity.get("id")):
+            background_tasks.add_task(inventory_refresh.notify_refresh, app_store.database_url, identity["id"])
         return result
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Computer not found") from exc

@@ -93,7 +93,88 @@ async function openFromLink(page, mac) {
   await page.goto(`/computers?open=${encodeURIComponent(mac)}`, { waitUntil: 'commit' });
 }
 
+test('saved full report with skipped accounts explains the missing section', async ({ page }) => {
+  const [pc] = makeComputers(1);
+  await prepare(page, [pc], { identity: { ...user, permissions: ['computers.read', 'computers.manage'] } });
+  await page.route(`**/api/v1/inventory/computers/${pc.mac_address}*`, route => route.fulfill({ json: {
+    ...pc, last_full_snapshot_at: 1797940821,
+    agent_runtime: { agent_version: '1.4.46', collector_skipped: { windows_accounts: 'InvalidDataException' } },
+  } }));
+  await openFromLink(page, pc.mac_address);
+  const drawer = page.getByTestId('computer-drawer');
+  await drawer.getByRole('tab', { name: 'Защита' }).click();
+  const panel = drawer.getByRole('region', { name: 'Учётные записи' });
+  await expect(panel).toContainText('Полный отчёт сохранён, но агент не смог собрать сведения об учётных записях.');
+  await expect(panel).not.toContainText('1.4.45');
+});
+
 for (const width of [320, 1280]) {
+  test(`account policy and fleet quick filter at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 820 });
+    const [pc] = makeComputers(1);
+    await prepare(page, [pc], { identity: { ...user, permissions: ['computers.read', 'computers.manage'] } });
+    await page.route(`**/api/v1/inventory/computers/${pc.mac_address}*`, route => route.fulfill({ json: {
+      ...pc,
+      windows_accounts: { partial: true, policy: {
+        domain_joined: false, auto_logon: false, min_length: 0, complexity: true,
+        max_age_days: 48, security_log: 'limited', laps_log: 'unavailable',
+        password_changes: [{ at: 1735689600, fields: ['PasswordProperties'] }],
+      }, items: [
+        { name: 'local-test', kind: 'local', enabled: true, direct_admin: true, password_required: false, password_expires: false },
+        { name: 'second-local', kind: 'local', enabled: true, password_required: true, password_last_set: 1735689600,
+          locked: true, account_changes: [1735689600] },
+        { name: 'inactive', kind: 'local', enabled: false },
+        { name: 'ORG\\long-profile-name-with-no-local-password-information', kind: 'domain' },
+      ] },
+    } }));
+    await openFromLink(page, pc.mac_address);
+    const drawer = page.getByTestId('computer-drawer');
+    await drawer.getByRole('tab', { name: 'Защита' }).click();
+    const panel = drawer.getByRole('region', { name: 'Учётные записи' });
+    await expect(panel.getByText('Пароль необязателен', { exact: true })).toHaveCount(1);
+    await expect(panel.locator('summary').getByText('Бессрочный')).toBeVisible();
+    await expect(panel.getByText('Доменный профиль')).toBeVisible();
+    await expect(panel.getByText('Часть сведений получить не удалось.')).toBeVisible();
+    await expect(panel.getByText('0 симв.', { exact: true })).toBeVisible();
+    await expect(panel.getByText('Отключена', { exact: true })).toBeVisible();
+    await expect(panel.getByText('Заблокирована', { exact: true }).filter({ visible: true })).toHaveCount(1);
+    const history = panel.locator('summary').filter({ hasText: 'Политика паролей' });
+    await history.focus();
+    await page.keyboard.press('Enter');
+    await expect(panel.getByText(/Свойства пароля/)).toBeVisible();
+    await expect(panel.getByText(/Проверена только часть журнала/)).toBeVisible();
+    await history.press('Enter');
+    await panel.getByRole('button', { name: /^Без даты смены/ }).click();
+    await expect(panel.getByRole('status')).toContainText('Показано: 1 из 4');
+    await expect(panel.getByText('local-test', { exact: true })).toBeVisible();
+    await expect(panel.getByText('inactive', { exact: true })).toHaveCount(0);
+    const find = panel.getByRole('searchbox', { name: 'Поиск по имени учётной записи' });
+    await find.fill('SECOND');
+    await expect(panel.getByText('Нет совпадений')).toBeVisible();
+    await panel.getByRole('button', { name: 'Сбросить фильтры' }).click();
+    await expect(find).toHaveValue('');
+    await panel.getByRole('button', { name: /^Администраторы/ }).press('Space');
+    await expect(panel.getByRole('status')).toContainText('Показано: 1 из 4');
+    await panel.getByRole('button', { name: /^Все / }).click();
+    await find.fill('SECOND');
+    await expect(panel.getByRole('status')).toContainText('Показано: 1 из 4');
+    await panel.locator('summary').filter({ hasText: 'second-local' }).press('Enter');
+    await expect(panel.getByText('Не проверялся', { exact: true })).toBeVisible();
+    await expect(panel.getByText(/Изменения записи · 4738:/)).toBeVisible();
+    await find.fill('');
+    await expect(panel.getByRole('status')).toContainText('Показано: 4 из 4');
+    expect(await panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await drawer.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await drawer.getByRole('button', { name: 'Закрыть карточку' }).click();
+    await page.getByRole('button', { name: /^Фильтры/ }).click();
+    const next = page.waitForRequest(req => req.url().includes('/computers/search')
+      && new URL(req.url()).searchParams.get('quick') === 'account_admin_optional');
+    const filter = page.getByRole('button', { name: /^Администратор без требования пароля/ });
+    await filter.focus();
+    await page.keyboard.press('Enter');
+    await next;
+  });
+
   test(`hardware inbox keeps unread changes until acknowledged at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 820 });
     const pcs = makeComputers(51);

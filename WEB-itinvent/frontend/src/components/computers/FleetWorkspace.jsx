@@ -50,6 +50,13 @@ export const FLEET_EXTRA_FILTERS = [
   ['reboot', 'Нужна перезагрузка'],
   ['stale', 'Нет свежего отчёта'],
   ['smart', 'Проблемы SMART'],
+  ['account_optional', 'Пароль необязателен'],
+  ['account_admin_optional', 'Администратор без требования пароля'],
+  ['account_old', 'Пароль не менялся более 180 дней'],
+  ['account_never_expires', 'Бессрочный пароль'],
+  ['account_no_date', 'Нет даты смены пароля'],
+  ['account_locked', 'Заблокированная учётная запись'],
+  ['account_auto_logon', 'Включён автоматический вход'],
 ];
 
 const UPDATE_QUICK_KEYS = ['updates', 'agent_update', 'desktop_update', 'desktop_missing'];
@@ -358,6 +365,7 @@ export default function FleetWorkspace({
   const extraFilters = (
     <Stack direction="row" spacing={0.6} useFlexGap flexWrap="wrap" sx={{ mt: 1 }}>
       {FLEET_EXTRA_FILTERS.map(([key, label]) => {
+        if (key.startsWith('account_') && !canManageComputers) return null;
         const disabled = !quickEnabled(key);
         const count = Number.isFinite(Number(counts[key])) ? Number(counts[key]) : null;
         return (
@@ -369,6 +377,7 @@ export default function FleetWorkspace({
             color={quick === key ? 'primary' : 'default'}
             variant={quick === key ? 'filled' : 'outlined'}
             label={count === null ? label : `${label} · ${count}`}
+            sx={{ maxWidth: '100%', minHeight: 32, height: 'auto', '& .MuiChip-label': { whiteSpace: 'normal', py: 0.5 } }}
             onClick={() => !disabled && onQuickChange(quick === key ? '' : key)}
           />
         );
