@@ -6,7 +6,7 @@
  * re-validates the same shape independently.
  */
 
-import { ATTACHABLE_FILE_NAME } from '../api/assistantDocumentTransfer';
+import { ATTACHABLE_FILE_NAME, MAIL_IMAGE_MIME } from '../api/assistantDocumentTransfer';
 
 const PROMPT_PATH = /^\/api\/session\/(ses_[A-Za-z0-9]{26})\/prompt$/;
 const INPUT_ID = /^msg_[A-Za-z0-9]{1,60}$/;
@@ -156,12 +156,35 @@ const documentMailFields = (user, fileName) => {
 };
 
 
-const ATTACHMENT_PATH = /^input\/[a-f0-9]{32}\.(pdf|docx|xlsx|pptx|txt|csv|tsv)$/;
+const ATTACHMENT_PATH = /^input\/[a-f0-9]{32}\.(pdf|docx|xlsx|pptx|txt|csv|tsv|png|jpe?g|webp|gif)$/;
+
+/**
+ * Exact stock broker evidence for composer images. Every image attachment must pair
+ * with exactly one files entry in the same order — same name, same pinned mime, and a
+ * plain local file URI ending with the immutable input path. The URI is evidence only:
+ * it is never opened or dereferenced; bytes come solely from the approved broker upload.
+ */
+const matchesBrokerImages = (body, attachments) => {
+  const images = attachments.filter(({ path }) => Object.hasOwn(MAIL_IMAGE_MIME, path.split('.').pop()));
+  if (!images.length) return isEmptyArrayOrAbsent(body, 'files');
+  if (!Array.isArray(body.files) || body.files.length !== images.length) return false;
+  return images.every(({ path, name, mime }, i) => {
+    const item = body.files[i];
+    if (!isPlainObject(item) || Object.keys(item).length !== 3 || item.name !== name || item.mime !== mime
+      || mime !== MAIL_IMAGE_MIME[path.split('.').pop()] || typeof item.uri !== 'string' || item.uri.length > 4096) return false;
+    if (!/^file:\/\/\/(?!\/)/.test(item.uri) || !item.uri.endsWith(`/${path}`) || /[?#\\\s]/u.test(item.uri)) return false;
+    try {
+      const url = new URL(item.uri);
+      return url.protocol === 'file:' && !url.host && url.href === item.uri
+        && !/%(?:2f|5c|00)/i.test(item.uri);
+    } catch { return false; }
+  });
+};
 
 /**
  * Narrow parser for exactly one shape: the stock composer submission carrying one or
  * more broker-uploaded documents (bounded, each verified independently). Same hard guards as plainComposerInput (which stays untouched
- * and keeps rejecting attachments outright) - no automation, no agents/skills/files,
+ * and keeps rejecting attachments outright) - no automation, no agents/skills or extra files,
  * no comments, no queue, no resume:false. The result is only ever a binding hint for
  * the trusted upload memory: it never decides anything about the relay itself.
  */
@@ -179,7 +202,7 @@ export const uploadedComposerInput = (message) => {
   if (hasForbiddenTextCharacters(body.text)) return null;
   if (hasOwn(body, 'delivery') && body.delivery !== null && body.delivery !== 'steer') return null;
   if (body.resume === false) return null;
-  if (!isEmptyArrayOrAbsent(body, 'files') || !isEmptyArrayOrAbsent(body, 'agents') || !isEmptyArrayOrAbsent(body, 'skills')) {
+  if (!isEmptyArrayOrAbsent(body, 'agents') || !isEmptyArrayOrAbsent(body, 'skills')) {
     return null;
   }
 
@@ -201,6 +224,7 @@ export const uploadedComposerInput = (message) => {
     const { name, mime, path } = attachment;
     if (typeof path !== 'string' || !ATTACHMENT_PATH.test(path) || seen.has(path)) return null;
     if (typeof mime !== 'string' || mime.length > 120 || hasForbiddenTextCharacters(mime)) return null;
+    if (/^image\//i.test(mime) && !Object.hasOwn(MAIL_IMAGE_MIME, path.split('.').pop())) return null;
     if (typeof name !== 'string' || !name || name.length > 150) return null;
     // The displayed name obeys exactly the attachable-document contract: no control,
     // format or bidi characters, and its suffix must agree with the immutable path.
@@ -209,6 +233,8 @@ export const uploadedComposerInput = (message) => {
     seen.add(path);
     attachments.push({ path, name, mime });
   }
+
+  if (!matchesBrokerImages(body, attachments)) return null;
 
   // The exact stock serialization: displayText (when nonempty) followed by one
   // attachment reference line per file, in order, nothing more, nothing reordered.

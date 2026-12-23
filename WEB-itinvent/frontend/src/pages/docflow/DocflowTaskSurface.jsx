@@ -482,7 +482,7 @@ function TaskFiles({ task, loading, error, onPreviewFile, onDownloadFile }) {
   );
 }
 
-function TaskActionBar({ task, working, progressLabel, commandState, onAction, onCheckCommand }) {
+export function TaskActionBar({ task, working, progressLabel, commandState, onAction, onCheckCommand }) {
   const actions = Array.isArray(task?.available_actions) ? task.available_actions : [];
   const requiresDigitalSignature = Boolean(task?.requires_digital_signature);
   const waitingCommand = commandState?.status === 'state_unknown' || commandState?.status === 'pending';
@@ -574,7 +574,7 @@ function TaskActionBar({ task, working, progressLabel, commandState, onAction, o
               disabled={working}
               onClick={() => onAction?.(action)}
               sx={{
-                minHeight: { xs: 40, sm: 44 },
+                minHeight: { xs: 44, sm: 44 },
                 width: { xs: '100%', sm: 'auto' },
                 flex: { sm: '0 0 auto' },
                 px: { xs: 1.25, sm: 2 },
@@ -598,7 +598,7 @@ function TaskActionBar({ task, working, progressLabel, commandState, onAction, o
           variant="contained"
           endIcon={<OpenInNewOutlinedIcon />}
           sx={{
-            minHeight: { xs: 40, sm: 44 },
+            minHeight: { xs: 44, sm: 44 },
             width: { xs: '100%', sm: 'auto' },
             alignSelf: { sm: 'flex-start' },
             fontSize: { xs: '0.8125rem', sm: '0.875rem' },

@@ -47,7 +47,7 @@ const parseAttachReply = (data) => {
  * the explicit portal confirmation. No request fires on file selection or on a
  * synthetic click.
  */
-export default function DesktopMailAttachment({ actionId, bindingId, opencodeSessionId, userId, documents = [], getSharedController, onAttached }) {
+export default function DesktopMailAttachment({ actionId, bindingId, opencodeSessionId, userId, documents = [], getSharedController, uploadView = null, onAttached }) {
   const [busy, setBusy] = useState(false);
   const [locked, setLocked] = useState(false);
   const [detail, setDetail] = useState('');
@@ -205,7 +205,7 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
     if (!validateAttachableDocumentFile(file)) {
       setPickedFile(null);
       setUploaded(null);
-      setDetail('Выберите файл docx, xlsx, pptx, pdf, txt, csv или tsv размером до 8 МБ.');
+      setDetail('Выберите файл docx, xlsx, pptx, pdf, txt, csv, tsv, png, jpg, jpeg, webp или gif размером до 8 МБ.');
       setPickerVersion((version) => version + 1);
       return;
     }
@@ -289,6 +289,8 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
   // Automatic pickup of the one immutable composer upload for exactly this waiting
   // card. The controller's claim is the exact-turn matcher — nothing here decides
   // which file belongs, and a human interaction always cancels the automation.
+  const retryClaimRef = useRef(null);
+  const lastUploadView = useRef(uploadView);
   useEffect(() => {
     const bridge = getSharedController?.();
     const controller = new AbortController();
@@ -297,9 +299,22 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
     if (manualStartedRef.current) return undefined;
     scanRef.current = controller;
     let cancelled = false;
-    void bridge.claimMailUpload(opencodeSessionId, actionId, controller.signal).then((file) => {
-      if (!file || cancelled || controller.signal.aborted || !mountedRef.current) return;
-      if (!accountUsable(session) || inFlightRef.current || manualStartedRef.current) return;
+    let scanning = false;
+    let retryRequested = false;
+    const scan = async () => {
+      if (scanning) { retryRequested = true; return; }
+      if (cancelled || controller.signal.aborted || !accountUsable(session) || inFlightRef.current || manualStartedRef.current || scanRef.current !== controller) return;
+      scanning = true;
+      let file = null;
+      try {
+        file = await bridge.claimMailUpload(opencodeSessionId, actionId, controller.signal);
+      } catch { /* History can be unavailable. The manual picker remains usable. */ }
+      scanning = false;
+      if (cancelled || controller.signal.aborted || !mountedRef.current || !accountUsable(session) || inFlightRef.current || manualStartedRef.current) return;
+      if (!file) {
+        if (retryRequested) { retryRequested = false; void scan(); }
+        return;
+      }
       // The scan hand-off ends here: the upload itself is tracked by controllerRef,
       // and reopening the chooser mid-write must not kill a write already in flight.
       if (scanRef.current === controller) scanRef.current = null;
@@ -314,13 +329,25 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
       }).catch((error) => {
         fail(error);
       }).finally(end);
-    }).catch(() => {});
+    };
+    retryClaimRef.current = scan;
+    void scan();
     return () => {
+      retryClaimRef.current = null;
       cancelled = true;
       if (scanRef.current === controller) scanRef.current = null;
       controller.abort();
     };
   }, [getSharedController, opencodeSessionId, actionId, locked, accountUsable, uploadAndAttach, finish, fail, end]);
+
+  // A settled /view of this exact session is only an invalidation trigger for one
+  // fresh exact-turn proof read: it never grants an upload, and the coalesced scan
+  // above never aborts an in-flight write.
+  useEffect(() => {
+    if (lastUploadView.current === uploadView) return;
+    lastUploadView.current = uploadView;
+    if (uploadView?.sessionId === opencodeSessionId) void retryClaimRef.current?.();
+  }, [uploadView, opencodeSessionId]);
 
   // Employee pick of one composer-uploaded original inside the document chooser:
   // an explicit trusted click through exactly the same verified flow as a local file.
@@ -390,7 +417,7 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
           <input
             key={pickerVersion}
             type="file"
-            accept=".docx,.xlsx,.pptx,.pdf,.txt,.csv,.tsv"
+            accept=".docx,.xlsx,.pptx,.pdf,.txt,.csv,.tsv,.png,.jpg,.jpeg,.webp,.gif"
             aria-label="Выберите документ для прикрепления"
             data-testid="desktop-mail-attachment-input"
             onClick={handleChooserOpen}

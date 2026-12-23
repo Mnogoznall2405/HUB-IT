@@ -20,6 +20,12 @@ const RECEIPT_TOOL_ID = /^[A-Za-z0-9\-_.:]{1,128}$/;
 const RECEIPT_SHA256 = /^[0-9a-fA-F]{64}$/;
 const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
 
+// Stock composer photo originals. Exactly these raster formats ride the broker
+// upload path — pinned by extension, never sniffed, never the caller-supplied type.
+export const MAIL_IMAGE_MIME = Object.freeze({
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
+});
+
 // Static extension -> MIME mapping. Never the browser/caller-supplied type: the
 // backend derives the Office preview kind from the stored MIME, so it must be
 // pinned to the validated receipt extension.
@@ -347,7 +353,7 @@ export async function uploadDigestedAssistantDocument({
   throwIfAbortedBeforeSend(signal);
 
   const extension = String(fileName).slice(String(fileName).lastIndexOf('.') + 1).toLowerCase();
-  const contentType = RECEIPT_MIME_TYPES[extension] || 'application/octet-stream';
+  const contentType = MAIL_IMAGE_MIME[extension] || RECEIPT_MIME_TYPES[extension] || 'application/octet-stream';
 
   let data;
   try {
@@ -401,11 +407,11 @@ export async function uploadDigestedAssistantDocument({
 // hard requirements are a single pathless printable name with an allowlisted
 // document extension. The size window mirrors the saved-copy budget exactly.
 // eslint-disable-next-line no-control-regex -- Reject every C0 character in user-supplied attachment names.
-export const ATTACHABLE_FILE_NAME = /^[^\x00-\x1f\\/<>:"|?*\u2028\u2029]{1,150}\.(?:docx|xlsx|pptx|pdf|txt|csv|tsv)$/iu;
+export const ATTACHABLE_FILE_NAME = /^[^\x00-\x1f\\/<>:"|?*\u2028\u2029]{1,150}\.(?:docx|xlsx|pptx|pdf|txt|csv|tsv|png|jpe?g|webp|gif)$/iu;
 export const ATTACHABLE_MAX_BYTES = MAX_DOCUMENT_BYTES;
 
 export function validateAttachableDocumentFile(file) {
-  if (!file || typeof file.name !== 'string' || !ATTACHABLE_FILE_NAME.test(file.name)) return null;
+  if (!file || typeof file.name !== 'string' || !ATTACHABLE_FILE_NAME.test(file.name) || /\p{Cf}/u.test(file.name)) return null;
   if (!Number.isInteger(file.size) || file.size < 1 || file.size > ATTACHABLE_MAX_BYTES) return null;
   return file;
 }

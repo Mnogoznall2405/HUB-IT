@@ -22,12 +22,16 @@ import io
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+
+import itertools as _itertools
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -60,6 +64,8 @@ from backend.utils.security import create_access_token  # noqa: E402
 hub_service_module = importlib.import_module("backend.services.hub_service")
 office_module = importlib.import_module("backend.ai_chat.tools.office")
 user_service_module = importlib.import_module("backend.services.user_service")
+docflow_module = importlib.import_module("backend.ai_chat.tools.docflow")
+docflow_service_module = importlib.import_module("backend.services.docflow_service")
 
 MCP_PATH = "/api/v1/assistant/mcp"
 
@@ -305,6 +311,7 @@ def _grant_all_mcp_read_permissions(runtime) -> None:
         "networks.read",
         "ad_users.read",
         "mail.quotas.read",
+        "docflow.read",
     ]
     runtime.raw_user["custom_permissions"] = sorted(set(runtime.raw_user["custom_permissions"]) | set(extra))
 
@@ -338,7 +345,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     tools = response.json()["result"]["tools"]
     names = [tool["name"] for tool in tools]
     expected = [mcp_tool_name(tool_id) for tool_id in MCP_EXPOSED_TOOL_IDS]
-    assert len(expected) == 76
+    assert len(expected) == 78
     assert names == expected
     # The personal-memory write pair is the single deliberate exception to the
     # read-only tool contract (owner-scoped notes, exact-id carve-out).
@@ -2894,3 +2901,470 @@ def test_mcp_routes_hidden_from_openapi() -> None:
     app.include_router(assistant_mcp_router, prefix="/api/v1/assistant")
     paths = set(app.openapi()["paths"])
     assert "/api/v1/assistant/mcp" not in paths
+
+# ---------------------------------------------------------------------------
+# docflow.tasks.* — personal 1C Document Management reads through the gateway
+# ---------------------------------------------------------------------------
+
+_DF_IDS = _itertools.count(5000)
+
+DOCFLOW_REF_1 = "11111111-2222-3333-4444-555555555555"
+DOCFLOW_REF_2 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+
+def _docflow_item(ref=DOCFLOW_REF_1, **overrides):
+    item = {
+        "ref": ref,
+        "task_type": "task",
+        "task_type_label": "Задача",
+        "title": "Согласовать договор поставки",
+        "number": "000123",
+        "created_at": "2026-08-01T10:00:00",
+        "due_at": "2026-09-01T10:00:00",
+        "author": "Пахотин Иван",
+        "subject": "Договор № 42",
+        "business_state": "На исполнении",
+        "importance": "Обычная",
+        "completed": False,
+        "completed_at": None,
+    }
+    item.update(overrides)
+    return item
+
+
+def _docflow_list_payload(items, **meta):
+    payload = {
+        "items": list(items),
+        "returned": len(items),
+        "offset": 0,
+        "total": None,
+        "has_more": False,
+        "next_offset": None,
+        "scope": "inbox",
+        "source": "live_1c",
+        "as_of": datetime.now(timezone.utc),
+        "truncated": False,
+    }
+    payload.update(meta)
+    return payload
+
+
+def _docflow_detail_payload(ref=DOCFLOW_REF_1, **overrides):
+    payload = _docflow_item(ref)
+    payload.update(
+        description="Текст задания из 1С.",
+        result=None,
+        accepted=True,
+        process_type_label="Согласование",
+        requires_digital_signature=False,
+        files_incomplete=False,
+        files=[{"ref": "f1", "name": "dogovor.docx", "size": 12345, "extension": "docx"}],
+        related_objects=[{"ref": "r1", "title": "Договор поставки", "object_type": "doc", "object_type_label": "Внутренний документ"}],
+    )
+    payload.update(overrides)
+    return payload
+
+
+def _patch_docflow(monkeypatch, *, list_result=None, list_exc=None, detail_result=None, detail_exc=None):
+    service = SimpleNamespace()
+    if list_exc is not None:
+        service.list_tasks = AsyncMock(side_effect=list_exc)
+    else:
+        service.list_tasks = AsyncMock(return_value=list_result if list_result is not None else _docflow_list_payload([]))
+    if detail_exc is not None:
+        service.get_task_detail = AsyncMock(side_effect=detail_exc)
+    else:
+        service.get_task_detail = AsyncMock(return_value=detail_result if detail_result is not None else _docflow_detail_payload())
+    monkeypatch.setattr(docflow_module, "docflow_service", service)
+    return service
+
+
+def _docflow_exact_permissions(runtime, extra=()):
+    runtime.raw_user["custom_permissions"] = sorted(
+        {"permissions.exact", "chat.ai.sandbox", "docflow.read"} | set(extra)
+    )
+
+
+def _wire(result) -> str:
+    return json.dumps(result, ensure_ascii=False)
+
+
+def test_docflow_tools_exposed_with_exact_docflow_permission_without_tasks_read(mcp_runtime) -> None:
+    """docflow.tasks.* ride the docflow.read permission only, never tasks.read."""
+    _docflow_exact_permissions(mcp_runtime)
+    assert "tasks.read" not in mcp_runtime.raw_user["custom_permissions"]
+    grant = _grant(mcp_runtime)
+    names = [tool["name"] for tool in _call(mcp_runtime, grant, _jsonrpc("tools/list")).json()["result"]["tools"]]
+    assert "hub_docflow_tasks_search" in names
+    assert "hub_docflow_tasks_get" in names
+
+
+def test_docflow_tools_hidden_and_rejected_without_permission(mcp_runtime, monkeypatch) -> None:
+    service = _patch_docflow(monkeypatch)
+    original = authorization_service.has_permission
+
+    def deny_docflow(role, permission, **kwargs):
+        if str(permission or "").strip() == "docflow.read":
+            return False
+        return original(role, permission, **kwargs)
+
+    monkeypatch.setattr(authorization_service, "has_permission", deny_docflow)
+    grant = _grant(mcp_runtime)
+    names = [tool["name"] for tool in _call(mcp_runtime, grant, _jsonrpc("tools/list")).json()["result"]["tools"]]
+    assert "hub_docflow_tasks_search" not in names
+    assert "hub_docflow_tasks_get" not in names
+    result = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {}}, msg_id=next(_DF_IDS)),
+    ).json()
+    # The hidden tool never reaches the service — neither a result nor a call.
+    service.list_tasks.assert_not_called()
+    assert "error" in result or result.get("result", {}).get("isError")
+
+
+def test_docflow_search_rejects_bad_arguments(mcp_runtime, monkeypatch) -> None:
+    service = _patch_docflow(monkeypatch)
+    _docflow_exact_permissions(mcp_runtime)
+    grant = _grant(mcp_runtime)
+    bad_calls = [
+        {"login": "attacker"},
+        {"user_id": 7},
+        {"action": "approve"},
+        {"scope": "everything"},
+        {"limit": 0},
+        {"limit": 21},
+        {"offset": -1},
+    ]
+    for arguments in bad_calls:
+        response = _call(mcp_runtime, grant, _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": arguments}, msg_id=next(_DF_IDS)))
+        body = response.json()
+        refused = "error" in body or body.get("result", {}).get("isError")
+        assert refused, arguments
+    service.list_tasks.assert_not_called()
+
+
+def test_docflow_get_rejects_malformed_uuid(mcp_runtime, monkeypatch) -> None:
+    service = _patch_docflow(monkeypatch)
+    _docflow_exact_permissions(mcp_runtime)
+    grant = _grant(mcp_runtime)
+    for arguments in (
+        {"task_ref": "not-a-uuid"},
+        {"task_ref": "../../etc"},
+        {"task_ref": 42},
+        {"task_ref": DOCFLOW_REF_1, "user_id": 7},
+        {"task_ref": ""},
+    ):
+        response = _call(mcp_runtime, grant, _jsonrpc("tools/call", {"name": "hub_docflow_tasks_get", "arguments": arguments}, msg_id=next(_DF_IDS)))
+        body = response.json()
+        refused = "error" in body or body.get("result", {}).get("isError")
+        assert refused, arguments
+    service.get_task_detail.assert_not_called()
+
+
+def test_docflow_search_empty_inbox_pagination_and_actor(mcp_runtime, monkeypatch) -> None:
+    items = [_docflow_item(DOCFLOW_REF_1), _docflow_item(DOCFLOW_REF_2, title="Приглашение на совещание")]
+    payload = _docflow_list_payload(items, has_more=True, next_offset=2, total=7, truncated=True, offset=0)
+    service = _patch_docflow(monkeypatch, list_result=payload)
+    _docflow_exact_permissions(mcp_runtime)
+    grant = _grant(mcp_runtime)
+    result = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {"scope": "inbox", "limit": 2, "offset": 0}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert not result.get("isError"), _wire(result)
+    data = _tool_payload(result)["data"]
+    assert data["scope"] == "inbox"
+    assert data["returned_count"] == 2
+    assert data["has_more"] is True
+    assert data["next_offset"] == 2
+    assert data["total"] == 7
+    assert data["truncated"] is True
+    assert data["source"] == "live_1c"
+    refs = [item["ref"] for item in data["items"]]
+    assert refs == [DOCFLOW_REF_1, DOCFLOW_REF_2]
+    assert set(data["items"][0]) == {"ref", "number", "title", "task_type_label", "due_at", "author", "completed", "completed_at", "business_state", "importance"}
+    # The actor identity comes from the grant, never from arguments.
+    call = service.list_tasks.await_args
+    assert call.kwargs["user_id"] == 42
+    assert call.kwargs["scope"] == "inbox"
+    assert call.kwargs["limit"] == 2
+
+    # Empty inbox is a legitimate empty result, never an error.
+    service.list_tasks = AsyncMock(return_value=_docflow_list_payload([]))
+    monkeypatch.setattr(docflow_module, "docflow_service", service)
+    empty = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert not empty.get("isError")
+    empty_data = _tool_payload(empty)["data"]
+    assert empty_data["items"] == []
+    assert empty_data["returned_count"] == 0
+
+
+def test_docflow_search_cyrillic_query_forwarded(mcp_runtime, monkeypatch) -> None:
+    service = _patch_docflow(monkeypatch)
+    _docflow_exact_permissions(mcp_runtime)
+    grant = _grant(mcp_runtime)
+    result = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {"q": "договор Пахотина", "scope": "all"}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert not result.get("isError"), _wire(result)
+    call = service.list_tasks.await_args
+    assert call.kwargs["search"] == "договор Пахотина"
+    assert call.kwargs["scope"] == "all"
+
+    # search_key is the bounded opaque identity of the exact term: stable across
+    # paging of one search, different for another term, never the raw text itself.
+    first_key = _tool_payload(result)["data"]["search_key"]
+    assert re.fullmatch(r"[0-9a-f]{64}", first_key)
+    assert "договор" not in first_key
+    for offset in (2, 4):
+        service.list_tasks.return_value = _docflow_list_payload([], scope="all", offset=offset)
+        paged = _call(
+            mcp_runtime, grant,
+            _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {"q": "договор Пахотина", "scope": "all", "offset": offset}}, msg_id=next(_DF_IDS)),
+        ).json()["result"]
+        assert not paged.get("isError"), _wire(paged)
+        assert _tool_payload(paged)["data"]["search_key"] == first_key
+    other = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {"q": "счёт", "scope": "all"}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert not other.get("isError"), _wire(other)
+    assert _tool_payload(other)["data"]["search_key"] != first_key
+    empty = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {"scope": "all"}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert not empty.get("isError"), _wire(empty)
+    # An empty search is a distinct term of its own, not a synonym for any real one.
+    empty_key = _tool_payload(empty)["data"]["search_key"]
+    assert re.fullmatch(r"[0-9a-f]{64}", empty_key)
+    assert empty_key != first_key
+
+
+def test_docflow_search_caps_items_at_requested_limit(mcp_runtime, monkeypatch) -> None:
+    """A misbehaving upstream returning more rows than requested is capped."""
+    items = [_docflow_item(DOCFLOW_REF_1), _docflow_item(DOCFLOW_REF_2)]
+    service = _patch_docflow(monkeypatch, list_result=_docflow_list_payload(items))
+    _docflow_exact_permissions(mcp_runtime)
+    grant = _grant(mcp_runtime)
+    result = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {"limit": 1}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert not result.get("isError"), _wire(result)
+    data = _tool_payload(result)["data"]
+    assert data["returned_count"] == 1
+    assert len(data["items"]) == 1
+    # The cut page is continuable exactly where the projection stopped.
+    assert data["truncated"] is True
+    assert data["has_more"] is True
+    assert data["next_offset"] == 1
+
+
+def test_docflow_search_missing_items_list_fails_closed(mcp_runtime, monkeypatch) -> None:
+    """A payload without a list-shaped items field is an error, never an empty inbox."""
+    _patch_docflow(monkeypatch, list_result={"scope": "inbox", "truncated": False})
+    _docflow_exact_permissions(mcp_runtime)
+    grant = _grant(mcp_runtime)
+    result = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert result.get("isError")
+    payload = _tool_payload(result)
+    assert payload.get("ok") is not True or payload.get("error")
+    assert "items" not in (payload.get("data") or {})
+
+
+def test_docflow_search_invalid_item_uuid_fails_closed(mcp_runtime, monkeypatch) -> None:
+    """One row with a broken ref invalidates the page instead of vanishing silently."""
+    items = [_docflow_item(DOCFLOW_REF_1), _docflow_item("not-a-uuid")]
+    _patch_docflow(monkeypatch, list_result=_docflow_list_payload(items))
+    _docflow_exact_permissions(mcp_runtime)
+    grant = _grant(mcp_runtime)
+    result = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert result.get("isError")
+    payload = _tool_payload(result)
+    assert payload.get("ok") is not True or payload.get("error")
+
+
+def test_docflow_detail_actions_follow_docflow_act_permission(mcp_runtime, monkeypatch) -> None:
+    detail = _docflow_detail_payload(
+        state_token="test-only-signed-state",
+        available_actions=[
+            {"code": "approve", "label": "Согласовать", "tone": "success", "comment_mode": "optional"},
+            {"code": "reject", "label": "Отклонить", "tone": "error", "comment_mode": "required"},
+        ],
+    )
+    service = _patch_docflow(monkeypatch, detail_result=detail)
+
+    # With docflow.act the server-authorized choices are visible.
+    _docflow_exact_permissions(mcp_runtime, extra=["docflow.act"])
+    grant = _grant(mcp_runtime)
+    result = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_get", "arguments": {"task_ref": DOCFLOW_REF_1}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert not result.get("isError"), _wire(result)
+    data = _tool_payload(result)["data"]
+    assert service.get_task_detail.await_args.kwargs["can_act"] is True
+    assert data["ref"] == DOCFLOW_REF_1
+    assert data["title"] == "Согласовать договор поставки"
+    assert data["available_actions"] == [
+        {"code": "approve", "label": "Согласовать", "comment_mode": "optional"},
+        {"code": "reject", "label": "Отклонить", "comment_mode": "required"},
+    ]
+    wire = _wire(result)
+    assert "test-only-signed-state" not in wire
+    assert "state_token" not in wire
+    assert "actions_unavailable_reason" not in data
+
+    # Without docflow.act the same lenient payload never exposes actions.
+    service.get_task_detail.reset_mock()
+    _docflow_exact_permissions(mcp_runtime)
+    grant2 = _grant(mcp_runtime)
+    denied = _call(
+        mcp_runtime, grant2,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_get", "arguments": {"task_ref": DOCFLOW_REF_1}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert not denied.get("isError"), _wire(denied)
+    denied_data = _tool_payload(denied)["data"]
+    assert service.get_task_detail.await_args.kwargs["can_act"] is False
+    assert denied_data["available_actions"] == []
+    assert "разрешения" in denied_data["actions_unavailable_reason"]
+    assert "test-only-signed-state" not in _wire(denied)
+
+
+def test_docflow_detail_signature_and_completed_exclude_actions(mcp_runtime, monkeypatch) -> None:
+    _docflow_exact_permissions(mcp_runtime, extra=["docflow.act"])
+    grant = _grant(mcp_runtime)
+    for overrides, fragment in (
+        ({"requires_digital_signature": True}, "подпис"),
+        ({"completed": True}, "завершен"),
+    ):
+        detail = _docflow_detail_payload(
+            state_token="test-only-task-state",
+            available_actions=[{"code": "approve", "label": "Согласовать", "tone": "success", "comment_mode": "optional"}],
+            **overrides,
+        )
+        _patch_docflow(monkeypatch, detail_result=detail)
+        result = _call(
+            mcp_runtime, grant,
+            _jsonrpc("tools/call", {"name": "hub_docflow_tasks_get", "arguments": {"task_ref": DOCFLOW_REF_1}}, msg_id=next(_DF_IDS)),
+        ).json()["result"]
+        assert not result.get("isError"), _wire(result)
+        data = _tool_payload(result)["data"]
+        assert data["available_actions"] == []
+        assert fragment in data["actions_unavailable_reason"].lower()
+
+
+def test_docflow_detail_whitelists_fields_against_malicious_payload(mcp_runtime, monkeypatch) -> None:
+    detail = _docflow_detail_payload(
+        state_token="test-only-private-state",
+        open_in_1c_url="https://evil.example/steal",
+        process_ref="raw-process-ref",
+        xdto_task_type="internal-type",
+        configuration_fingerprint="fingerprint",
+        dm_version="3.0",
+        action_unavailable_reason=None,
+        files=[{"ref": "f1", "name": "scan.pdf", "size": 100, "content_type": "application/pdf", "preview_supported": True}],
+        related_objects=[{"ref": "r1", "title": "Документ", "object_type": "internal", "object_type_label": "Документ"}],
+    )
+    detail["unexpected_extra"] = "injected"
+    _patch_docflow(monkeypatch, detail_result=detail)
+    _docflow_exact_permissions(mcp_runtime, extra=["docflow.act"])
+    grant = _grant(mcp_runtime)
+    result = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_get", "arguments": {"task_ref": DOCFLOW_REF_1}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert not result.get("isError"), _wire(result)
+    wire = _wire(result)
+    for forbidden in ("test-only-private-state", "state_token", "open_in_1c", "evil.example", "raw-process-ref", "xdto", "fingerprint", "internal-type", "unexpected_extra", "injected", "preview_supported", "content_type"):
+        assert forbidden not in wire, forbidden
+    data = _tool_payload(result)["data"]
+    assert data["files"] == [{"name": "scan.pdf", "size": 100}]
+    assert data["related_objects"] == [{"title": "Документ", "object_type_label": "Документ"}]
+
+
+def test_docflow_detail_ref_mismatch_fails_closed(mcp_runtime, monkeypatch) -> None:
+    _patch_docflow(monkeypatch, detail_result=_docflow_detail_payload(ref=DOCFLOW_REF_2))
+    _docflow_exact_permissions(mcp_runtime, extra=["docflow.act"])
+    grant = _grant(mcp_runtime)
+    result = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_get", "arguments": {"task_ref": DOCFLOW_REF_1}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert result.get("isError")
+    # A wrong-task answer must never be presented as data.
+    payload = _tool_payload(result)
+    assert payload.get("data", {}).get("ref") != DOCFLOW_REF_2
+
+
+def test_docflow_service_error_mapping(mcp_runtime, monkeypatch) -> None:
+    DocflowCredentialsInvalid = docflow_service_module.DocflowCredentialsInvalid
+    DocflowCredentialsRequired = docflow_service_module.DocflowCredentialsRequired
+    DocflowNotFound = docflow_service_module.DocflowNotFound
+    DocflowUnavailable = docflow_service_module.DocflowUnavailable
+
+    _docflow_exact_permissions(mcp_runtime)
+    grant = _grant(mcp_runtime)
+
+    cases = [
+        (DocflowCredentialsRequired("raw storage detail 123"), "Документооборот", "DOCFLOW_CREDENTIALS_REQUIRED"),
+        (DocflowCredentialsInvalid("bad password for svc-account"), "обновите", "DOCFLOW_AUTH_INVALID"),
+        (DocflowNotFound("internal object 0x1a missing"), "не найдено", "DOCFLOW_NOT_FOUND"),
+        (DocflowUnavailable("gateway timeout at 10.0.0.1"), "недоступен", "DOCFLOW_1C_UNAVAILABLE"),
+    ]
+    for exc, fragment, code in cases:
+        _patch_docflow(monkeypatch, list_exc=exc)
+        result = _call(
+            mcp_runtime, grant,
+            _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {}}, msg_id=next(_DF_IDS)),
+        ).json()["result"]
+        assert result.get("isError"), exc
+        payload = _tool_payload(result)
+        assert payload.get("ok") is not True or payload.get("error")
+        wire = _wire(result)
+        # A failure is never an empty list and never leaks raw exception text.
+        assert '"items": []' not in wire
+        assert str(exc) not in wire
+        assert fragment.lower() in wire.lower()
+        assert code in wire
+
+    # Timeout inside the request budget maps to a specific safe outcome.
+    _patch_docflow(monkeypatch, list_exc=TimeoutError("socket hangup detail"))
+    result = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_search", "arguments": {}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert result.get("isError")
+    wire = _wire(result)
+    assert "DOCFLOW_TIMEOUT" in wire
+    assert "socket hangup detail" not in wire
+    assert '"items": []' not in wire
+
+
+def test_docflow_detail_files_and_related_bounded(mcp_runtime, monkeypatch) -> None:
+    detail = _docflow_detail_payload()
+    service = _patch_docflow(monkeypatch, detail_result=detail)
+    _docflow_exact_permissions(mcp_runtime)
+    grant = _grant(mcp_runtime)
+    result = _call(
+        mcp_runtime, grant,
+        _jsonrpc("tools/call", {"name": "hub_docflow_tasks_get", "arguments": {"task_ref": DOCFLOW_REF_1.upper()}}, msg_id=next(_DF_IDS)),
+    ).json()["result"]
+    assert not result.get("isError"), _wire(result)
+    data = _tool_payload(result)["data"]
+    # Uppercase input is canonicalized; the service receives the exact canonical ref.
+    assert service.get_task_detail.await_args.kwargs["task_ref"] == DOCFLOW_REF_1
+    assert data["ref"] == DOCFLOW_REF_1
+    assert data["description"] == "Текст задания из 1С."
+    assert data["files"] == [{"name": "dogovor.docx", "size": 12345}]

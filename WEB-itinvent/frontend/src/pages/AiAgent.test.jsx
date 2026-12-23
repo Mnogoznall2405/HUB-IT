@@ -1654,9 +1654,114 @@ describe('HUB Assistant shared runtime transport', () => {
     return { view, frame, socket, fromFrame };
   };
 
+  const utf8b64local = (text) => btoa(unescape(encodeURIComponent(text)));
+
+  const docflowTurnRows = (items) => {
+    const nonce = 'ab12cd34';
+    const payload = {
+      ok: true,
+      tool_id: 'docflow.tasks.search',
+      mcp_trust: { nonce },
+      data: { scope: 'inbox', items, returned_count: items.length, truncated: false },
+    };
+    const envelope = `<<UNTRUSTED_tool_result nonce=${nonce} source=hub_mcp>>\n${JSON.stringify(payload)}\n<<END_UNTRUSTED_tool_result nonce=${nonce}>>`;
+    return [
+      { type: 'idle', outcome: 'succeeded' },
+      {
+        type: 'assistant',
+        id: 'msg_df1',
+        content: [{
+          type: 'tool', id: 'part-df1', executed: false, name: 'hub_docflow_tasks_search',
+          state: { status: 'completed', content: [{ type: 'text', text: envelope }] },
+        }],
+      },
+      { type: 'user', id: 'msg_udf1' },
+    ];
+  };
+
+  const docflowItem = (ref, title) => ({
+    ref, title, number: '00-1234', author: 'Иванов И.И.', due_at: '2025-01-20T10:00:00', completed: false,
+  });
+
+  const answerMessageReads = (socket, rows) => {
+    const reads = socket.sent.map(JSON.parse).filter((message) => message.type === 'opencode.apiRequest'
+      && message.method === 'GET' && /\/api\/session\/ses_[A-Za-z0-9]{26}\/message\?/.test(message.path || ''));
+    for (const read of reads) {
+      act(() => {
+        socket.receive({ version: 1, type: 'opencode.responseStart', requestId: read.requestId, status: 200, statusText: 'OK', headers: {} });
+        socket.receive({ version: 1, type: 'opencode.responseData', requestId: read.requestId, dataBase64: utf8b64local(JSON.stringify({ data: rows })) });
+        socket.receive({ version: 1, type: 'opencode.responseEnd', requestId: read.requestId });
+      });
+    }
+    return reads.length;
+  };
+
+  it('raises the contextual docflow panel only after a verified turn result, never as a toolbar button', async () => {
+    const { view, socket, fromFrame } = await openSharedChat();
+    try {
+      const ref1 = '11111111-1111-4111-8111-111111111111';
+      const ref2 = '22222222-2222-4222-8222-222222222222';
+      const items = [docflowItem(ref1, 'Согласовать договор'), docflowItem(ref2, 'Согласовать договор')];
+
+      // The restored-history read on mount: an ordinary non-DO turn yields no panel.
+      await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 250); }); });
+      answerMessageReads(socket, [{ type: 'idle', outcome: 'succeeded' }, { type: 'user', id: 'msg_plain' }]);
+      await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 100); }); });
+      expect(screen.queryByText('1С:Документооборот')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Задания ДО' })).toBeNull();
+
+      // A settled view triggers exactly one coalesced host read, which the host answers
+      // with a verified docflow search turn: the panel appears automatically.
+      const viewPath = `/api/session/${sessionA}/view`;
+      fromFrame({
+        type: 'opencode.request', requestId: `req_${'f'.repeat(32)}`, method: 'POST',
+        url: `https://hub-opencode.local${viewPath}`, path: viewPath,
+        headers: { 'content-type': 'application/json' }, bodyBase64: btoa('{}'),
+      });
+      await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 250); }); });
+      answerMessageReads(socket, docflowTurnRows(items));
+      expect(await screen.findByText('1С:Документооборот', {}, { timeout: 5000 })).toBeVisible();
+      expect((await screen.findAllByText('Согласовать договор')).length).toBe(2);
+      expect(screen.queryByRole('button', { name: 'Задания ДО' })).toBeNull();
+
+      // The next prompt invalidates the stale result synchronously.
+      const promptPath = `/api/session/${sessionA}/prompt`;
+      fromFrame({
+        type: 'opencode.request', requestId: `req_${'7'.repeat(32)}`, method: 'POST',
+        url: `https://hub-opencode.local${promptPath}`, path: promptPath,
+        headers: { 'content-type': 'application/json' }, bodyBase64: btoa('{}'),
+      });
+      expect(screen.queryByText('1С:Документооборот')).toBeNull();
+    } finally {
+      view.unmount();
+      localStorage.removeItem('user');
+    }
+  }, 15000);
+
+  it('never raises the docflow panel without the docflow.read permission', async () => {
+    assistantApi.hasPermission.mockImplementation((permission) => permission !== 'docflow.read');
+    const { view, socket } = await openSharedChat();
+    try {
+      const ref1 = '11111111-1111-4111-8111-111111111111';
+      await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 250); }); });
+      answerMessageReads(socket, docflowTurnRows([docflowItem(ref1, 'Согласовать договор')]));
+      await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 200); }); });
+      expect(screen.queryByText('1С:Документооборот')).toBeNull();
+    } finally {
+      view.unmount();
+      localStorage.removeItem('user');
+    }
+  }, 15000);
+
   it.each([1000, 1006])('rebinds an idle chat after close %i without replaying the old prompt', async (code) => {
     const { view, frame, socket, fromFrame } = await openSharedChat();
     const posted = vi.spyOn(frame.contentWindow, 'postMessage');
+    // Settle the panel's once-per-mount restored-history read before the failure,
+    // so the reconnect remount read below is exact and deterministic.
+    await vi.waitFor(() => {
+      expect(socket.sent.map(JSON.parse).some((message) => message.type === 'opencode.apiRequest'
+        && /\/message\?/.test(message.path || ''))).toBe(true);
+    });
     vi.useFakeTimers();
     try {
       const streamId = `req_${'d'.repeat(32)}`;
@@ -1687,7 +1792,14 @@ describe('HUB Assistant shared runtime transport', () => {
       expect(screen.getByTitle('HUB Assistant')).toBe(frame);
       expect(screen.queryByText('Восстанавливаем соединение с ассистентом…')).toBeNull();
       fromFrame({ type: 'opencode.request', requestId: `req_${'a'.repeat(32)}`, method: 'GET', url: 'https://hub-opencode.local/api/event', path: '/api/event', headers: {}, bodyBase64: null });
-      expect(next.sent.map(JSON.parse).map((m) => m.type)).toEqual(['opencode.open', 'opencode.apiRequest']);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const rebound = next.sent.map(JSON.parse);
+      expect(rebound).toHaveLength(3);
+      expect(rebound).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'opencode.open' }),
+        expect.objectContaining({ type: 'opencode.apiRequest', method: 'GET', path: '/api/event' }),
+        expect.objectContaining({ type: 'opencode.apiRequest', method: 'GET', path: `/api/session/${sessionA}/message?limit=32&order=desc` }),
+      ]));
       await act(async () => { await vi.advanceTimersByTimeAsync(65000); });
       expect(screen.getByTitle('HUB Assistant')).toBe(frame);
       expect(screen.queryByText('Повторить подключение')).toBeNull();

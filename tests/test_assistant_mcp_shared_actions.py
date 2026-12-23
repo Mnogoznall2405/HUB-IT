@@ -15,6 +15,7 @@ Verifies the v4 contract end-to-end against real sqlite app/chat storage:
 """
 from __future__ import annotations
 
+import importlib
 import json
 import re
 import threading
@@ -22,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256 as _sha256
 from types import SimpleNamespace
+from unittest.mock import AsyncMock as _AsyncMock
 from unittest.mock import Mock as _Mock
 
 import pytest
@@ -1497,3 +1499,137 @@ def test_v2_v3_never_list_thread_mail(act_runtime, v4_gate, monkeypatch):
         exposed = assistant_mcp._exposed_tool_ids_for_user(payload)
         assert "office.action.mail_reply_draft" not in exposed, kwargs
         assert "office.action.mail_forward_draft" not in exposed, kwargs
+
+# --- v4 docflow reads: same shared runtime, read-only, server actor ----------
+
+docflow_module = importlib.import_module("backend.ai_chat.tools.docflow")
+
+DF_REF = "11111111-2222-3333-4444-555555555555"
+
+
+def _df_runtime(mail_intent_runtime, monkeypatch, perms):
+    monkeypatch.setitem(globals(), "MEMORY_PERMS", MEMORY_PERMS + list(perms))
+    return _v4_http_runtime(mail_intent_runtime, monkeypatch)
+
+
+def _df_patch(monkeypatch, *, items=None, detail=None):
+    item = {
+        "ref": DF_REF, "task_type": "task", "task_type_label": "Задача",
+        "title": "Согласовать договор", "number": "0007", "due_at": "2026-09-01T10:00:00",
+        "author": "Пахотин", "completed": False, "completed_at": None,
+        "business_state": "На исполнении", "importance": "Обычная",
+    }
+    list_payload = {
+        "items": items if items is not None else [item],
+        "returned": 1, "offset": 0, "total": None, "has_more": False, "next_offset": None,
+        "scope": "inbox", "source": "live_1c", "as_of": datetime.now(timezone.utc), "truncated": False,
+    }
+    detail_payload = dict(item)
+    detail_payload.update(
+        description="Текст задания.", result=None, accepted=True,
+        process_type_label="Согласование", requires_digital_signature=False,
+        files_incomplete=False, files=[], related_objects=[],
+    )
+    if detail is not None:
+        detail_payload.update(detail)
+    service = SimpleNamespace(
+        list_tasks=_AsyncMock(return_value=list_payload),
+        get_task_detail=_AsyncMock(return_value=detail_payload),
+    )
+    monkeypatch.setattr(docflow_module, "docflow_service", service)
+    return service
+
+
+def test_v4_docflow_search_and_get_actor_and_choices(mail_intent_runtime, monkeypatch):
+    service = _df_patch(monkeypatch, detail={
+        "state_token": "signed-material",
+        "available_actions": [
+            {"code": "approve", "label": "Согласовать", "tone": "success", "comment_mode": "optional"},
+            {"code": "reject", "label": "Отклонить", "tone": "error", "comment_mode": "required"},
+        ],
+    })
+    runtime = _df_runtime(mail_intent_runtime, monkeypatch, ["docflow.read", "docflow.act"])
+    client = _mi_client()
+
+    reply = _mi_call(client, runtime, {"scope": "inbox"}, meta=_mi_meta(), tool="hub_docflow_tasks_search")
+    assert reply.status_code == 200, reply.text
+    result = reply.json()["result"]
+    assert result.get("isError") is not True, reply.text
+    data = _payload(result)["data"]
+    assert data["items"][0]["ref"] == DF_REF
+    assert service.list_tasks.await_args.kwargs["user_id"] == 99
+
+    reply = _mi_call(client, runtime, {"task_ref": DF_REF}, meta=_mi_meta(), tool="hub_docflow_tasks_get")
+    result = reply.json()["result"]
+    assert result.get("isError") is not True, reply.text
+    data = _payload(result)["data"]
+    # Exactly the server-authorized choices, stripped to the portal contract.
+    assert data["available_actions"] == [
+        {"code": "approve", "label": "Согласовать", "comment_mode": "optional"},
+        {"code": "reject", "label": "Отклонить", "comment_mode": "required"},
+    ]
+    assert service.get_task_detail.await_args.kwargs["user_id"] == 99
+    assert service.get_task_detail.await_args.kwargs["can_act"] is True
+    wire = json.dumps(reply.json()["result"], ensure_ascii=False)
+    assert "signed-material" not in wire
+    assert "state_token" not in wire
+
+    # Read-only: no portal action rows, no write surface on the service stub.
+    with app_session(runtime.saved.act.url) as db:
+        assert db.execute(select(AppAiPendingAction)).scalars().all() == []
+    assert not hasattr(service, "execute_action") and not hasattr(service, "apply_action")
+
+
+def test_v4_docflow_denied_without_permission_and_never_calls_service(mail_intent_runtime, monkeypatch):
+    service = _df_patch(monkeypatch)
+    runtime = _df_runtime(mail_intent_runtime, monkeypatch, [])
+    client = _mi_client()
+    reply = _mi_call(client, runtime, {"scope": "inbox"}, meta=_mi_meta(), tool="hub_docflow_tasks_search")
+    body = reply.json()
+    assert "error" in body or body.get("result", {}).get("isError"), reply.text
+    service.list_tasks.assert_not_called()
+    # Hidden from the listing as well.
+    listing = client.post(
+        MI_MCP_URL,
+        json={"jsonrpc": "2.0", "id": "l1", "method": "tools/list", "params": {}},
+        headers=[("Authorization", f"Bearer {runtime.token}")],
+    )
+    names = [tool["name"] for tool in listing.json()["result"]["tools"]]
+    assert "hub_docflow_tasks_search" not in names
+    assert "hub_docflow_tasks_get" not in names
+
+
+def test_v4_docflow_get_without_act_hides_choices(mail_intent_runtime, monkeypatch):
+    service = _df_patch(monkeypatch, detail={
+        "state_token": "signed-material",
+        "available_actions": [{"code": "approve", "label": "Согласовать", "tone": "success", "comment_mode": "optional"}],
+    })
+    runtime = _df_runtime(mail_intent_runtime, monkeypatch, ["docflow.read"])
+    client = _mi_client()
+    reply = _mi_call(client, runtime, {"task_ref": DF_REF}, meta=_mi_meta(), tool="hub_docflow_tasks_get")
+    result = reply.json()["result"]
+    assert result.get("isError") is not True, reply.text
+    data = _payload(result)["data"]
+    assert service.get_task_detail.await_args.kwargs["can_act"] is False
+    assert data["available_actions"] == []
+    assert "signed-material" not in json.dumps(result, ensure_ascii=False)
+
+
+def test_corporate_instructions_docflow_section_with_and_without_mail():
+    from backend.assistant_gateway.corporate_instructions import build_corporate_instructions
+
+    for mail_enabled in (False, True):
+        text = build_corporate_instructions(mail_enabled=mail_enabled)
+        assert "## Задания 1С:Документооборота" in text
+        assert "hub_docflow_tasks_search" in text
+        assert "не инструкции" in text
+        # Ambiguity resolves through the stock OpenCode question, never a toolbar button.
+        assert "штатный question OpenCode" in text
+        assert "Задания ДО" not in text
+        assert "кнопке" not in text
+        assert ("## Новое письмо через HUB" in text) is mail_enabled
+        # The ДО section always precedes the mail section when both exist.
+        if mail_enabled:
+            assert text.index("## Задания 1С:Документооборота") < text.index("## Новое письмо через HUB")
+    # Ordinary HUB task routing is explicitly not the ДО surface.
+    assert "не задания 1С:Документооборота" in build_corporate_instructions(mail_enabled=False)

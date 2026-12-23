@@ -64,6 +64,7 @@ import {
 import {
   DocflowTaskDetails,
   DocflowTaskList,
+  TaskActionBar,
   formatDocflowDate,
   formatDocflowFileSize,
 } from './docflow/DocflowTaskSurface';
@@ -526,7 +527,10 @@ function TaskActionDialog({ action, task, working, error, progressLabel = '', mo
             <Alert severity={action?.code === 'reject' ? 'warning' : 'info'}>
               Задание будет изменено непосредственно в 1С. Автоматической отмены этого действия нет.
             </Alert>
-            <Typography variant="body2" fontWeight={700}>{task?.title}</Typography>
+            <Typography variant="body2" fontWeight={700}>
+              {task?.title}
+              {task?.number ? ` № ${task.number}` : ''}
+            </Typography>
             <TextField
               autoFocus={commentRequired}
               inputRef={commentInputRef}
@@ -1176,7 +1180,18 @@ function AssignmentDialog({ open, mobile, capability, onClose, onCreated }) {
   );
 }
 
-export default function Docflow() {
+export default function Docflow({ assistantTaskRef = '', assistantAccount, onAssistantClose, assistantInline = false, onAssistantBusyChange } = {}) {
+  // Embedded single-task mode: the assistant picker mounts this page with only an
+  // exact task ref — no list, no assignment creation, just the live detail and its
+  // server-authorized actions behind the same portal confirmation.
+  const embedded = Boolean(String(assistantTaskRef || '').trim());
+  // Inline mode embeds the live action surface directly into the assistant
+  // conversation panel instead of opening the details modal first.
+  const inline = embedded && assistantInline;
+  const [showAssistantDetails, setShowAssistantDetails] = useState(false);
+  const { hasPermission } = useAuth();
+  const canReadDocflow = hasPermission('docflow.read');
+  const canAct = hasPermission('docflow.act');
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const [profile, setProfile] = useState(null);
@@ -1221,6 +1236,7 @@ export default function Docflow() {
   const detailGeneration = useRef(new Map());
   const detailEpoch = useRef(0);
   const commandCheckInFlight = useRef(false);
+  const actionInFlight = useRef(false);
   const commandPollRef = useRef({ id: '', attempts: 0 });
   const previewSequence = useRef(0);
   const previewObjectUrl = useRef('');
@@ -1240,6 +1256,7 @@ export default function Docflow() {
 
   const loadTasks = useCallback((options = {}) => {
     const force = Boolean(options?.force);
+    if (embedded) return Promise.resolve();
     if (!profile?.configured) {
       setTasks([]);
       setTasksError(null);
@@ -1332,7 +1349,7 @@ export default function Docflow() {
     })();
     inFlightRequest.current = { key: requestKey, promise };
     return promise;
-  }, [credentialsRevision, profile?.configured, profile?.login, scope, search]);
+  }, [embedded, credentialsRevision, profile?.configured, profile?.login, scope, search]);
 
   const invalidateTaskDetail = useCallback((taskRef) => {
     detailGeneration.current.set(taskRef, (detailGeneration.current.get(taskRef) || 0) + 1);
@@ -1375,14 +1392,26 @@ export default function Docflow() {
     let promise;
     promise = (async () => {
       try {
-        const core = await docflowAPI.getTask(taskRef, { includeRelated: false });
+        const coreRead = await docflowAPI.getTask(taskRef, { includeRelated: false });
+        if (String(coreRead?.ref || '').trim().toLowerCase() !== taskRef.toLowerCase()) {
+          // Never present a different assignment as the one the employee opened:
+          // actions would otherwise pin a token of the wrong task state.
+          throw new Error('docflow detail ref mismatch');
+        }
+        // The live API may echo an uppercase UUID: pin the exact requested casing
+        // so the confirm-time identity comparison stays exact.
+        const core = { ...coreRead, ref: taskRef };
         if (isCurrent() && selectedTaskRef.current === taskRef) {
           setSelectedTask(core);
           setTaskDetailError(null);
           setTaskDetailLoading(false);
         }
         try {
-          const detail = await docflowAPI.getTask(taskRef, { includeRelated: true });
+          const detailRead = await docflowAPI.getTask(taskRef, { includeRelated: true });
+          if (String(detailRead?.ref || '').trim().toLowerCase() !== taskRef.toLowerCase()) {
+            throw new Error('docflow detail ref mismatch');
+          }
+          const detail = { ...detailRead, ref: taskRef };
           if (!isCurrent()) return detailCache.current.get(taskRef) || detail;
           rememberDetail(detailCache.current, taskRef, detail);
           if (selectedTaskRef.current === taskRef) {
@@ -1436,6 +1465,15 @@ export default function Docflow() {
     void loadTaskDetail(task);
   }, [loadTaskDetail]);
 
+  // Embedded mode: open exactly the picked assignment, nothing else. The account
+  // race and the read permission are re-checked here because the picker hands only
+  // an opaque ref — never task data — into this page.
+  useEffect(() => {
+    if (!embedded) return;
+    if (!assistantAccount?.isCurrent?.() || !canReadDocflow) return;
+    openTask({ ref: String(assistantTaskRef).trim() });
+  }, [embedded, assistantTaskRef, openTask, assistantAccount, canReadDocflow]);
+
   const closeTask = useCallback(() => {
     selectedTaskRef.current = '';
     setSelectedTask(null);
@@ -1448,7 +1486,8 @@ export default function Docflow() {
     setTaskActionNotice(null);
     setActionProgressLabel('');
     setCommandState(null);
-  }, []);
+    if (embedded) onAssistantClose?.();
+  }, [embedded, onAssistantClose]);
 
   useEffect(() => {
     if (!profile?.configured) return undefined;
@@ -1478,9 +1517,40 @@ export default function Docflow() {
   }, [loadTaskDetail, loadTasks, profile?.configured, scope]);
 
   const applySelectedTaskAction = useCallback(async (comment) => {
+    if (!taskAction || actionInFlight.current) return;
     const taskRef = String(selectedTask?.ref || '').trim();
     const stateToken = String(selectedTask?.state_token || '').trim();
-    if (!taskRef || !stateToken || !taskAction) return;
+    // Everything pinned at action selection must still be exactly live: a realtime
+    // refresh rotating or dropping the state token (completion clears it), a
+    // completed/signature transition, a detail error or reload, a lost permission
+    // or an account race never reuse the pinned token for a new state.
+    const liveActions = Array.isArray(selectedTask?.available_actions) ? selectedTask.available_actions : [];
+    const stillValid = Boolean(
+      taskRef
+      && stateToken
+      && !taskDetailLoading
+      && !taskDetailError
+      && taskRef.toLowerCase() === String(taskAction.taskRef || '').trim().toLowerCase()
+      && taskRef === String(selectedTaskRef.current || '').trim()
+      && stateToken === String(taskAction.stateToken || '').trim()
+      && liveActions.some((entry) => entry?.code === taskAction.code)
+      && !selectedTask?.completed
+      && !selectedTask?.requires_digital_signature
+      && canAct
+      && (!embedded || (
+        assistantAccount?.isCurrent?.()
+        && canReadDocflow
+        && String(assistantTaskRef).trim().toLowerCase() === taskRef.toLowerCase()
+      ))
+    );
+    if (!stillValid) {
+      setTaskAction(null);
+      setTaskActionError(null);
+      setActionProgressLabel('');
+      setTaskActionNotice({ severity: 'error', message: 'Задание изменилось. Откройте действие заново.' });
+      return;
+    }
+    actionInFlight.current = true;
     const actionLabel = String(taskAction.label || 'Действие').trim() || 'Действие';
     setActionProgressLabel(actionLabel);
     setTaskActionWorking(true);
@@ -1548,9 +1618,12 @@ export default function Docflow() {
         setTaskActionError(resolved);
       }
     } finally {
+      actionInFlight.current = false;
       setTaskActionWorking(false);
     }
-  }, [invalidateTaskDetail, loadTaskDetail, profile?.login, scope, search, selectedTask, taskAction]);
+  }, [invalidateTaskDetail, loadTaskDetail, profile?.login, scope, search, selectedTask, taskAction,
+    taskDetailLoading, taskDetailError,
+    canAct, canReadDocflow, embedded, assistantAccount, assistantTaskRef]);
 
   const checkTaskCommand = useCallback(async (requestedCommandId) => {
     const commandId = String(requestedCommandId || '').trim();
@@ -1811,7 +1884,7 @@ export default function Docflow() {
 
   useEffect(() => {
     let active = true;
-    if (!profile?.configured) {
+    if (embedded || !profile?.configured) {
       setAssignmentCapability(null);
       return () => { active = false; };
     }
@@ -1828,7 +1901,7 @@ export default function Docflow() {
         setAssignmentCapability({ enabled: false, reason: 'Не удалось проверить доступ к созданию поручений.' });
       });
     return () => { active = false; };
-  }, [profile?.configured]);
+  }, [embedded, profile?.configured]);
 
   const applySearch = (event) => {
     event?.preventDefault?.();
@@ -1861,6 +1934,141 @@ export default function Docflow() {
     [tasks, searchDraft, search],
   );
   const hasActiveSearch = Boolean(String(searchDraft || search || '').trim());
+
+  // Actions render only for the exact live task the employee opened: no act
+  // permission, a completed or signature-bound task, a missing token, a detail
+  // error or a stale id all strip the buttons — the server stays the authority,
+  // this gate only ever narrows what the server authorized.
+  const actionsVisible = Boolean(
+    selectedTask
+    && canAct
+    && !selectedTask.completed
+    && !selectedTask.requires_digital_signature
+    && String(selectedTask.state_token || '').trim()
+    && !taskDetailLoading
+    && !taskDetailError
+    && String(selectedTask.ref || '').trim() === String(selectedTaskRef.current || '').trim()
+  );
+  const gatedSelectedTask = selectedTask && !actionsVisible && Array.isArray(selectedTask.available_actions) && selectedTask.available_actions.length > 0
+    ? { ...selectedTask, available_actions: [] }
+    : selectedTask;
+
+  const selectTaskAction = (action) => {
+    setTaskActionError(null);
+    setActionProgressLabel(String(action?.label || '').trim());
+    // The exact live task identity and state token are pinned at selection:
+    // the confirm step re-checks them against whatever the detail shows then
+    // and never silently substitutes a rotated token after a realtime refresh.
+    setTaskAction({
+      ...action,
+      taskRef: String(selectedTask?.ref || '').trim(),
+      stateToken: String(selectedTask?.state_token || '').trim(),
+      idempotencyKey: createIdempotencyKey(),
+    });
+  };
+
+  // While an action or command check is in flight the parent panel locks row
+  // selection: switching the task mid-write would strand the pending state.
+  const assistantBusy = Boolean(
+    taskActionWorking || commandState?.status === 'pending' || commandState?.status === 'state_unknown'
+  );
+  useEffect(() => {
+    onAssistantBusyChange?.(assistantBusy);
+  }, [onAssistantBusyChange, assistantBusy]);
+
+  const taskDialogs = (
+    <>
+      {inline && !showAssistantDetails ? (
+        <Stack spacing={0.5}>
+          {taskDetailLoading ? <Typography role="status" variant="body2">Загружаю задание…</Typography> : null}
+          {taskDetailError ? (
+            <Alert severity="error" action={
+              <Button size="small" color="inherit" onClick={() => void loadTaskDetail({ ref: assistantTaskRef }, { force: true })}>Повторить</Button>
+            }>{taskDetailError.message}</Alert>
+          ) : null}
+          {taskActionNotice ? <Alert severity={taskActionNotice.severity}>{taskActionNotice.message}</Alert> : null}
+          {gatedSelectedTask?.title ? (
+            <Typography variant="subtitle2">
+              {gatedSelectedTask.title}
+              {gatedSelectedTask.number ? ` № ${gatedSelectedTask.number}` : ''}
+            </Typography>
+          ) : null}
+          {gatedSelectedTask?.completed ? (
+            <Typography variant="body2">Задание выполнено</Typography>
+          ) : gatedSelectedTask?.action_unavailable_reason ? (
+            <Typography variant="body2">{gatedSelectedTask.action_unavailable_reason}</Typography>
+          ) : null}
+          {gatedSelectedTask?.title ? (
+            <Button size="small" sx={{ alignSelf: 'flex-start', minHeight: { xs: 44, sm: 36 } }} onClick={() => setShowAssistantDetails(true)}>Подробнее</Button>
+          ) : null}
+          <TaskActionBar
+            task={gatedSelectedTask}
+            working={taskActionWorking}
+            progressLabel={actionProgressLabel}
+            commandState={commandState}
+            onAction={selectTaskAction}
+            onCheckCommand={() => void checkTaskCommand(commandState?.command_id)}
+          />
+        </Stack>
+      ) : null}
+      <DocflowTaskDetails
+        task={inline && !showAssistantDetails ? null : gatedSelectedTask}
+        mobile={isMobile}
+        loading={taskDetailLoading}
+        filesLoading={taskFilesLoading}
+        error={taskDetailError}
+        fileError={fileActionError}
+        actionNotice={taskActionNotice}
+        actionWorking={taskActionWorking}
+        actionProgressLabel={actionProgressLabel}
+        commandState={commandState}
+        onRetry={() => void loadTaskDetail(selectedTask, { force: true })}
+        onRefresh={() => void loadTaskDetail(selectedTask, { force: true })}
+        onPreviewFile={(task, file) => void openAttachmentPreview(task, file)}
+        onDownloadFile={(task, file) => void downloadTaskFile(task, file)}
+        onAction={selectTaskAction}
+        onCheckCommand={() => void checkTaskCommand(commandState?.command_id)}
+        onClose={inline ? () => setShowAssistantDetails(false) : closeTask}
+      />
+      <TaskActionDialog
+        action={taskAction}
+        task={selectedTask}
+        working={taskActionWorking}
+        error={taskActionError}
+        progressLabel={actionProgressLabel}
+        mobile={isMobile}
+        onClose={() => {
+          setTaskAction(null);
+          setTaskActionError(null);
+          if (!commandState) setActionProgressLabel('');
+        }}
+        onConfirm={(comment) => void applySelectedTaskAction(comment)}
+      />
+      <Suspense fallback={null}>
+        <MailAttachmentPreviewDialog
+          attachmentPreview={attachmentPreview}
+          onClose={closeAttachmentPreview}
+          onDownload={() => {
+            const context = attachmentPreview.downloadContext;
+            if (!context) return;
+            void downloadTaskFile(context.task, context.file, attachmentPreview.blob);
+          }}
+          onDownloadPreviewPdf={() => {
+            if (!attachmentPreview.previewBlob) return;
+            downloadBlobFile(
+              attachmentPreview.previewBlob,
+              attachmentPreview.pdfFilename || 'preview.pdf',
+              { preferOpenFallback: true },
+            );
+          }}
+          formatFileSize={formatDocflowFileSize}
+          maxPreviewFileBytes={MAX_PREVIEW_FILE_BYTES}
+        />
+      </Suspense>
+    </>
+  );
+
+  if (embedded) return taskDialogs;
 
   return (
     <MainLayout headerMode="integrated">
@@ -2350,64 +2558,7 @@ export default function Docflow() {
           void loadTasks({ force: true });
         }}
       />
-      <DocflowTaskDetails
-        task={selectedTask}
-        mobile={isMobile}
-        loading={taskDetailLoading}
-        filesLoading={taskFilesLoading}
-        error={taskDetailError}
-        fileError={fileActionError}
-        actionNotice={taskActionNotice}
-        actionWorking={taskActionWorking}
-        actionProgressLabel={actionProgressLabel}
-        commandState={commandState}
-        onRetry={() => void loadTaskDetail(selectedTask, { force: true })}
-        onRefresh={() => void loadTaskDetail(selectedTask, { force: true })}
-        onPreviewFile={(task, file) => void openAttachmentPreview(task, file)}
-        onDownloadFile={(task, file) => void downloadTaskFile(task, file)}
-        onAction={(action) => {
-          setTaskActionError(null);
-          setActionProgressLabel(String(action?.label || '').trim());
-          setTaskAction({ ...action, idempotencyKey: createIdempotencyKey() });
-        }}
-        onCheckCommand={() => void checkTaskCommand(commandState?.command_id)}
-        onClose={closeTask}
-      />
-      <TaskActionDialog
-        action={taskAction}
-        task={selectedTask}
-        working={taskActionWorking}
-        error={taskActionError}
-        progressLabel={actionProgressLabel}
-        mobile={isMobile}
-        onClose={() => {
-          setTaskAction(null);
-          setTaskActionError(null);
-          if (!commandState) setActionProgressLabel('');
-        }}
-        onConfirm={(comment) => void applySelectedTaskAction(comment)}
-      />
-      <Suspense fallback={null}>
-        <MailAttachmentPreviewDialog
-          attachmentPreview={attachmentPreview}
-          onClose={closeAttachmentPreview}
-          onDownload={() => {
-            const context = attachmentPreview.downloadContext;
-            if (!context) return;
-            void downloadTaskFile(context.task, context.file, attachmentPreview.blob);
-          }}
-          onDownloadPreviewPdf={() => {
-            if (!attachmentPreview.previewBlob) return;
-            downloadBlobFile(
-              attachmentPreview.previewBlob,
-              attachmentPreview.pdfFilename || 'preview.pdf',
-              { preferOpenFallback: true },
-            );
-          }}
-          formatFileSize={formatDocflowFileSize}
-          maxPreviewFileBytes={MAX_PREVIEW_FILE_BYTES}
-        />
-      </Suspense>
+      {taskDialogs}
     </MainLayout>
   );
 }

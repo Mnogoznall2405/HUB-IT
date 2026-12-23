@@ -11,6 +11,8 @@ from typing import Any, Iterable
 
 from backend.ai_chat.tools.context import (
     AD_TOOL_ACTION_UNLOCK_DRAFT,
+    DOCFLOW_TASKS_GET,
+    DOCFLOW_TASKS_SEARCH,
     ITINVENT_TOOL_AUDIT_DISMISSED,
     CHAT_TOOL_ACTION_MESSAGE_SEND_DRAFT,
     ITINVENT_TOOL_EQUIPMENT_SEARCH_MULTI_DB,
@@ -31,6 +33,7 @@ from backend.services.authorization_service import (
     PERM_CHAT_WRITE,
     PERM_COMPANY_STRUCTURE_READ,
     PERM_COMPUTERS_READ,
+    PERM_DOCFLOW_READ,
     PERM_DATABASE_READ,
     PERM_DATABASE_WRITE,
     PERM_KB_READ,
@@ -61,6 +64,8 @@ _EXACT_PERMISSIONS: dict[str, tuple[str, ...]] = {
     AD_TOOL_ACTION_UNLOCK_DRAFT: (PERM_AD_USERS_MANAGE,),
     NETWORK_TOOL_ACTION_WOL_DRAFT: (PERM_NETWORKS_WRITE,),
     CHAT_TOOL_ACTION_MESSAGE_SEND_DRAFT: (PERM_CHAT_WRITE,),
+    DOCFLOW_TASKS_SEARCH: (PERM_DOCFLOW_READ,),
+    DOCFLOW_TASKS_GET: (PERM_DOCFLOW_READ,),
     # Joins ITinvent equipment with the ZUP list of dismissed employees.
     ITINVENT_TOOL_AUDIT_DISMISSED: (PERM_DATABASE_READ, PERM_ADDRESS_BOOK_DISMISSED_READ),
     # Legacy computer-profile tool ids (kept in case they are re-enabled).

@@ -20,5 +20,6 @@ from backend.ai_chat.tools import tool_group_request  # noqa: F401
 from backend.ai_chat.tools import templates  # noqa: F401
 from backend.ai_chat.tools import memory  # noqa: F401
 from backend.ai_chat.tools import card_status  # noqa: F401
+from backend.ai_chat.tools import docflow  # noqa: F401
 
 __all__ = ["ai_tool_registry"]

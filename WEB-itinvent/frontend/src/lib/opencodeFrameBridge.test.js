@@ -2520,16 +2520,17 @@ describe('shared mail upload memory', () => {
     return ids;
   };
 
-  const sendStockPrompt = (harness, { session = SESSION, input = INPUT, path = `input/${UPLOAD_HEX}.pdf`, display = DISPLAY, name = FILE_NAME } = {}) => {
+  const sendStockPrompt = (harness, { session = SESSION, input = INPUT, path = `input/${UPLOAD_HEX}.pdf`, display = DISPLAY, name = FILE_NAME, mime = 'application/pdf', files = [] } = {}) => {
     const promptPath = `/api/session/${session}/prompt`;
     frameRequestM(harness, requestMessage({
       requestId: nextReq(), method: 'POST', path: promptPath,
       url: `https://hub-opencode.local${promptPath}`,
       bodyBase64: utf8b64m(JSON.stringify({
         id: input,
+        files,
         text: `${display}
 Attached file: \`${path}\``,
-        metadata: { displayText: display, attachments: [{ name, mime: 'application/pdf', path }] },
+        metadata: { displayText: display, attachments: [{ name, mime, path }] },
       })),
     }));
   };
@@ -2935,6 +2936,150 @@ ${payload}
     expect(harness.controller.listMailUploads(SESSION)).toEqual([]);
     harness.controller.dispose();
   });
+
+  // --- Photo regression (OC-PHOTO): stock PNG/JPEG/GIF/WEBP composer uploads ---
+
+  const imageFileEntries = (hex, ext, mime, name) => [{
+    uri: `file:///C:/stock/input/${hex}.${ext}`,
+    mime,
+    name,
+  }];
+
+  const sendImagePrompt = (harness, {
+    session = SESSION, input = INPUT, hex = UPLOAD_HEX, ext = 'png', mime = 'image/png',
+    name = 'image.png', display = DISPLAY, files = undefined,
+  } = {}) => {
+    sendStockPrompt(harness, {
+      session, input, path: `input/${hex}.${ext}`, display, name, mime,
+      files: files === undefined ? imageFileEntries(hex, ext, mime, name) : files,
+    });
+  };
+
+  const imageHistoryRows = ({ hex = UPLOAD_HEX, ext = 'png', mime = 'image/png', name = 'image.png', attachmentMime = undefined } = {}) => historyRows({
+    userOverrides: {
+      attachments: [{ name, mime: attachmentMime === undefined ? mime : attachmentMime, path: `input/${hex}.${ext}` }],
+    },
+  });
+
+  it.each([
+    ['png', 'image/png', 'image.png'],
+    ['jpg', 'image/jpeg', 'Снимок.JPG'],
+    ['jpeg', 'image/jpeg', 'Отпуск.jpeg'],
+    ['gif', 'image/gif', 'кадр.gif'],
+    ['webp', 'image/webp', 'кадр.webp'],
+  ])('photo upload: approved %s chunks claim once with byte-identical content', async (ext, mime, name) => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, ext, ['PNG1', 'PNG2']);
+    sendImagePrompt(harness, { ext, mime, name });
+
+    const first = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, imageHistoryRows({ ext, mime, name }));
+    const file = await first;
+    expect(file).not.toBeNull();
+    expect(file.name).toBe(name);
+    expect(new TextDecoder().decode(new Uint8Array(await file.arrayBuffer()))).toBe('PNG1PNG2');
+
+    // The same action never claims again even with the history unchanged.
+    const second = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    expect(await second).toBeNull();
+    harness.controller.dispose();
+  });
+
+  it('photo upload: nothing binds without the exact stock files evidence', async () => {
+    const cases = {
+      // The foreign URI does not end with the immutable input path.
+      'foreign uri': (hex, ext, mime, name) => [{ uri: `file:///C:/stock/input/${'f'.repeat(32)}.${ext}`, mime, name }],
+      // No broker files evidence at all.
+      'missing files': () => [],
+      // An extra file entry is never the stock single-image submission.
+      'extra files': (hex, ext, mime, name) => [
+        ...imageFileEntries(hex, ext, mime, name),
+        { uri: `file:///C:/stock/input/${hex}.${ext}`, mime, name },
+      ],
+      // The files entry mime must be exactly the pinned image type.
+      'mime mismatch': (hex, ext, mime, name) => [{ uri: `file:///C:/stock/input/${hex}.${ext}`, mime: 'image/gif', name }],
+      // Never a data URI.
+      'data uri': (hex, ext, mime, name) => [{ uri: `data:${mime};base64,AAAA`, mime, name }],
+      // Dot segments normalize away: the URI never round-trips exactly.
+      traversal: (hex, ext, mime, name) => [{ uri: `file:///C:/stock/../input/${hex}.${ext}`, mime, name }],
+      // Encoded separators or NUL are never a plain stock path.
+      'encoded separator': (hex, ext, mime, name) => [{ uri: `file:///C:/stock%2finput/${hex}.${ext}`, mime, name }],
+      // The files entry name is exactly the displayed attachment name.
+      'filename mismatch': (hex, ext, mime, name) => [{ uri: `file:///C:/stock/input/${hex}.${ext}`, mime, name: 'other.png' }],
+    };
+    for (const [label, makeFiles] of Object.entries(cases)) {
+      const harness = mailHarness();
+      runUpload(harness, UPLOAD_HEX, 'png', ['PNG1']);
+      sendImagePrompt(harness, { files: makeFiles(UPLOAD_HEX, 'png', 'image/png', 'image.png') });
+      expect(harness.controller.listMailUploads(SESSION), label).toEqual([]);
+      harness.controller.dispose();
+    }
+  });
+
+  it('photo upload: an image mime on a document suffix never binds', async () => {
+    for (const files of [
+      [{ uri: `file:///C:/stock/input/${UPLOAD_HEX}.pdf`, mime: 'image/png', name: 'scan.pdf' }],
+      [],
+    ]) {
+      const harness = mailHarness();
+      runUpload(harness, UPLOAD_HEX, 'pdf', ['PDF1']);
+      sendStockPrompt(harness, {
+        path: `input/${UPLOAD_HEX}.pdf`, name: 'scan.pdf', mime: 'image/png', files,
+      });
+      expect(harness.controller.listMailUploads(SESSION)).toEqual([]);
+      harness.controller.dispose();
+    }
+  });
+
+  it('photo upload: a mismatched history mime never auto-claims the image', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'png', ['PNG1']);
+    sendImagePrompt(harness);
+
+    // The turn row exists and matches except the echoed mime: never a guess.
+    const wrong = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, imageHistoryRows({ attachmentMime: 'image/jpeg' }));
+    expect(await wrong).toBeNull();
+    harness.controller.dispose();
+  });
+
+  it('photo upload: two images in one prompt are listed but never auto-attach', async () => {
+    const harness = mailHarness();
+    const secondHex = 'cd'.repeat(16);
+    runUpload(harness, UPLOAD_HEX, 'png', ['PNG1']);
+    runUpload(harness, secondHex, 'png', ['PNG2']);
+    // Multi-attachment prompt: reuse the multi helper shape with image mimes.
+    const promptPath = `/api/session/${SESSION}/prompt`;
+    const items = [
+      { path: `input/${UPLOAD_HEX}.png`, name: 'one.png' },
+      { path: `input/${secondHex}.png`, name: 'two.png' },
+    ];
+    const lines = [DISPLAY, ...items.map((item) => `Attached file: \`${item.path}\``)];
+    frameRequestM(harness, requestMessage({
+      requestId: nextReq(), method: 'POST', path: promptPath,
+      url: `https://hub-opencode.local${promptPath}`,
+      bodyBase64: utf8b64m(JSON.stringify({
+        id: INPUT,
+        text: lines.join('\n'),
+        files: items.map((item) => ({ uri: `file:///C:/stock/${item.path}`, mime: 'image/png', name: item.name })),
+        metadata: {
+          displayText: DISPLAY,
+          attachments: items.map((item) => ({ name: item.name, mime: 'image/png', path: item.path })),
+        },
+      })),
+    }));
+    expect(harness.controller.listMailUploads(SESSION)).toHaveLength(2);
+
+    const claim = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, historyRows({
+      userOverrides: {
+        attachments: items.map((item) => ({ name: item.name, mime: 'image/png', path: item.path })),
+      },
+    }));
+    expect(await claim).toBeNull();
+    harness.controller.dispose();
+  });
+
 
   it('an out-of-order continuation chunk invalidates the chain outright', () => {
     const harness = mailHarness();
