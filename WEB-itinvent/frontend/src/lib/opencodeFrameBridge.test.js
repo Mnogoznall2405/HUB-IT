@@ -1341,7 +1341,7 @@ describe('opencode frame bridge mail requests', () => {
   });
 
   describe('corporate template handoff', () => {
-    const text = 'Заполни бланк «Отпуск»: ФИО: Анна';
+    const text = 'Бланк: Заполни бланк «Отпуск»: ФИО: Анна';
     const file = { name: 'Отпуск.docx', bytes: new Uint8Array([1, 0, 255]) };
     const open = (body = stockBody({ text })) => {
       const notify = vi.fn();
@@ -1368,20 +1368,31 @@ describe('opencode frame bridge mail requests', () => {
     };
 
     it.each([
-      ['Заполни заявление на отпуск: ФИО: Мария Орлова', 'отпуск'],
-      ['Заполните, пожалуйста, «Заявление на отпуск»\nОтдел: Склад', 'отпуск'],
-      ['Прошу заполнить "Авансовый отчёт": сумма 5800', 'авансовый отчёт'],
-      ['Заполни корпоративную форму для удалённой работы, ФИО Иван Иванов', 'удалённая работа'],
-      ['Заполни бланк на командировку в Казань с 12 мая', 'командировка'],
-      ['Заполни служебную записку: тема — отпуск', 'служебная записка'],
-      ['Заполни заявление на отгул\nКомментарий: отпуск', 'отгул'],
-      ['Заполни бланк «Мария Орлова»\nЦель: отпуск', ''],
-      ['Заполни форму: ФИО: Иванов Иван', ''],
-      ['Заполни заявление на отпуск или отгул', ''],
+      ['Бланк: Заполни заявление на отпуск: ФИО: Мария Орлова', 'отпуск'],
+      ['Бланк: Заполните пожалуйста «Заявление на отпуск»\nОтдел: Склад', 'отпуск'],
+      ['Бланк: Прошу заполнить "Авансовый отчёт": сумма 5800', 'авансовый отчёт'],
+      ['Бланк: Заполни корпоративную форму для удалённой работы, ФИО Иван Иванов', 'удалённая работа'],
+      ['Бланк: Заполни бланк на командировку в Казань с 12 мая', 'командировка'],
+      ['Бланк: Заполни служебную записку: тема — отпуск', 'служебная записка'],
+      ['Бланк: Заполни заявление на отгул\nКомментарий: отпуск', 'отгул'],
+      ['Бланк: Заполни бланк «Мария Орлова»\nЦель: отпуск', ''],
+      ['Бланк: Заполни форму: ФИО: Иванов Иван', ''],
+      ['Бланк: Заполни заявление на отпуск или отгул', ''],
     ])('only suggests a catalog term, never the supplied values: %s', (instruction, query) => {
       const { info, requests } = open(stockBody({ text: instruction }));
       expect(info).toMatchObject({ sessionId: MAIL_SESSION, text: instruction, query });
       expect(requests()).toEqual([]);
+    });
+
+    it.each([
+      'Заполни форму из предыдущего сообщения, не ищи другой бланк',
+      'Заполни служебную записку и напиши письмо',
+      'Заполни заявление на отпуск',
+    ])('passes natural phrasing to the model without interpretation: %s', (instruction) => {
+      const { notify, requests } = open(stockBody({ text: instruction }));
+      expect(notify).not.toHaveBeenCalled();
+      expect(requests()).toHaveLength(1);
+      expect(decodeB64Json(requests()[0].bodyBase64).text).toBe(instruction);
     });
 
     it('waits for each native acknowledgement, then attaches exactly one stock path to the frozen prompt', () => {

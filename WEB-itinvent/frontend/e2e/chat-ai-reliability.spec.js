@@ -658,7 +658,7 @@ test('Desktop template: keyboard selection transfers only the approved KB revisi
   await page.setViewportSize({ width: 320, height: 760 });
   await openDesktopCard(page);
   const prompt = page.frameLocator('iframe[title="HUB Assistant"]').getByRole('textbox', { name: 'Поручение' });
-  const text = 'Заполни заявление на отпуск: ФИО: Мария Орлова';
+  const text = 'Бланк: Заполни заявление на отпуск: ФИО: Мария Орлова';
   await prompt.fill(text);
   await prompt.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Корпоративный бланк' });
@@ -709,7 +709,7 @@ test('Desktop template: retry catalog and stale revision without losing the inst
     return route.continue();
   });
   const prompt = page.frameLocator('iframe[title="HUB Assistant"]').getByRole('textbox', { name: 'Поручение' });
-  const text = 'Прошу заполнить «Заявление на отпуск»: ФИО: Мария Орлова';
+  const text = 'Бланк: Прошу заполнить «Заявление на отпуск»: ФИО: Мария Орлова';
   await prompt.fill(text);
   await prompt.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Корпоративный бланк' });

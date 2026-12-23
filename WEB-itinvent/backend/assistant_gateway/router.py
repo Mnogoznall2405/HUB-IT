@@ -74,7 +74,6 @@ from .profile import (
     build_assistant_profile,
     resolve_assistant_models,
 )
-from .tool_selection import focus_lookup_tools
 
 
 logger = logging.getLogger(__name__)
@@ -708,16 +707,13 @@ async def assistant_chat_completions(
 
         try:
             def normalize_payload():
-                result = normalize_gateway_request(
+                return normalize_gateway_request(
                     payload,
                     forced_model=resolved_model,
                     maximum_output_tokens=assistant_max_output_tokens(),
                     allow_non_streaming=True,
                     vision_policy=vision_policy,
                 )
-                if not has_image_parts:
-                    focus_lookup_tools(result)
-                return result
 
             if has_image_parts:
                 async with _vision_normalization_semaphore:

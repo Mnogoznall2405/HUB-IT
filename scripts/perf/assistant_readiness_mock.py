@@ -96,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
             text = parts if isinstance(parts, str) else " ".join(
                 part.get("text", "") for part in parts if part.get("type") == "text"
             )
-            order = re.search(r"^Заполни бланк на командировку: заявка №([a-f0-9]{12})\.", text)
+            order = re.search(r"^(?:Бланк: )?Заполни бланк на командировку: заявка №([a-f0-9]{12})\.", text)
             reminder = re.fullmatch(r"Напомни через 20 секунд проверить заявку №([a-f0-9]{12})\.", text)
             delivery = re.fullmatch(r"Напомни проверить заявку №([a-f0-9]{12})\.", text)
             match = order or reminder or delivery or re.search(r"\bHUBQA-ASK-([a-z0-9]+)\b", text)

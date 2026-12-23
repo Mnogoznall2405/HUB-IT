@@ -15,9 +15,7 @@ const stagedFormats = {
   pdf: 'application/pdf',
 };
 const stagedExtension = /\.(docx|xlsx|pptx|md|txt|csv|tsv|pdf)$/i;
-const command = /^(?:пожалуйста,?[ \t]+)?(?:заполни(?:те)?|прошу заполнить)(?:,?[ \t]+пожалуйста,?)?[ \t]+/iu;
-const formName = /^(?:корпоративн(?:ый|ую)[ \t]+)?(?:бланк|шаблон|форму|заявление|служебную записку|авансовый отч[её]т)(?=$|[\s:«"])/iu;
-const quotedName = /^(?:«([^»\n]+)»|"([^"\n]+)")(?=[ \t]*(?:$|[:\n]))/u;
+const command = /^бланк:[ \t]*/iu;
 // Search uses a GET URL. Never copy arbitrary prompt text, even a quoted title,
 // into the URL. The employee can refine or clear this hint in the picker.
 const searchTerms = [
@@ -34,10 +32,7 @@ const searchTerms = [
 function templateQuery(text) {
   const prefix = command.exec(text.trim());
   if (!prefix) return null;
-  const rest = prefix.input.slice(prefix[0].length);
-  const quoted = quotedName.exec(rest);
-  if (!quoted && !formName.test(rest)) return null;
-  const title = quoted ? quoted[1] || quoted[2] : rest.split(/[:\n,;]/u, 1)[0];
+  const title = prefix.input.slice(prefix[0].length).split(/[:\n,;]/u, 1)[0];
   const words = title.toLowerCase().match(/[а-яё]+/gu) || [];
   const matches = searchTerms.filter(([pattern]) => words.some((word) => pattern.test(word)));
   return matches.length === 1 ? matches[0][1] : '';
