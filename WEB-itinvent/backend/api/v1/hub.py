@@ -357,6 +357,8 @@ def _enrich_task_collection(payload: dict) -> dict:
         result["meta"] = {}
     if isinstance(result.get("meta"), dict) and "email_deadline_soon_hours_default" not in result["meta"]:
         result["meta"]["email_deadline_soon_hours_default"] = task_email_service.deadline_soon_hours()
+    if isinstance(result.get("meta"), dict):
+        result["meta"] = {**result["meta"], "task_discussion_enabled": bool(is_task_discussion_chat_enabled())}
     return result
 
 

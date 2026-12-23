@@ -29,12 +29,7 @@ param(
     [string]$ProjectRoot = '',
     [string]$EnvFile,
     [string]$ExpectedSha,
-    [string[]]$RequiredEnabledEnvKeys = @(
-        'VITE_CHAT_ENABLED',
-        'VITE_CHAT_WS_ENABLED',
-        'VITE_TASK_DISCUSSION_CHAT_ENABLED',
-        'VITE_MAIL_MODULE_ENABLED'
-    ),
+    [string[]]$RequiredEnabledEnvKeys = @(),
     [switch]$AllowDirty,
     [switch]$Mirror,
     [switch]$FreshInstall

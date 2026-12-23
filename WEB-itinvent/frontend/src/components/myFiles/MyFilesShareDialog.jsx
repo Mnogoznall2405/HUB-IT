@@ -31,7 +31,7 @@ import { addressBookAPI } from '../../api/addressBook';
 import { chatDirectoryAPI } from '../../api/chatDirectory';
 import { useAuth } from '../../contexts/AuthContext';
 import { useNotification } from '../../contexts/NotificationContext';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+
 import {
   buildTelegramShareUrl,
   isPhoneDeepLinkReady,
@@ -109,7 +109,7 @@ export default function MyFilesShareDialog({
   const debouncedChatQuery = useDebouncedValue(chatQuery);
   const canSearchAddressBook = hasPermission('address_book.read');
   const canUseMail = hasPermission('mail.access');
-  const canUseChat = CHAT_FEATURE_ENABLED && hasPermission('chat.read');
+  const canUseChat = hasPermission('chat.read');
   const selectedPhone = useMemo(
     () => contactPhones.find((phone) => phone.id === selectedPhoneId) || null,
     [contactPhones, selectedPhoneId],

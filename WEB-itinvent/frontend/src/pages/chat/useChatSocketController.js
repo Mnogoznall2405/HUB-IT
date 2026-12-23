@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import useChatSocketEvents from '../../components/chat/useChatSocketEvents';
 import useChatSocketLifecycle from '../../components/chat/useChatSocketLifecycle';
-import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
+import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
 import { chatSocket } from '../../lib/chatSocket';
 import { resolveActiveThreadTransportState } from './chatThreadTransport';
 
@@ -75,7 +75,7 @@ export default function useChatSocketController({
   });
 
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || !CHAT_WS_ENABLED) return;
+    if (!CHAT_WS_ENABLED) return;
     // Переход в 'connected' до монтирования страницы считается тем самым
     // первым событием, которое bootstrap-загрузка уже покрыла, — иначе
     // skippedInitialSocketRefreshRef поглотит первый настоящий reconnect.
@@ -89,7 +89,7 @@ export default function useChatSocketController({
   }, [skippedInitialSocketRefreshRef]);
 
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || !CHAT_WS_ENABLED) return undefined;
+    if (!CHAT_WS_ENABLED) return undefined;
     if (!activeConversationId) {
       setTypingUsers([]);
       return undefined;
@@ -106,7 +106,7 @@ export default function useChatSocketController({
   }, [activeConversationId]);
 
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || !CHAT_WS_ENABLED || !activeConversationId) return undefined;
+    if (!CHAT_WS_ENABLED || !activeConversationId) return undefined;
     const conversationId = activeConversationId;
     const normalizedMessageText = String(deferredMessageText || '').trim();
     if (!normalizedMessageText) {

@@ -37,7 +37,7 @@ function renderUseTaskDetails(overrides = {}) {
     user: { id: 3 },
     canManageAllTasks: false,
     canReviewTasks: true,
-    taskDiscussionChatEnabled: false,
+    canReadChat: false,
     isMobile: false,
     ui: {},
     setError: vi.fn(),
@@ -76,7 +76,7 @@ describe('useTaskDetails patch mutations', () => {
       user: { id: 3 },
       canManageAllTasks: false,
       canReviewTasks: true,
-      taskDiscussionChatEnabled: false,
+      canReadChat: false,
       isMobile: false,
       ui: {},
       setError,
@@ -121,7 +121,7 @@ describe('useTaskDetails patch mutations', () => {
       user: { id: 3 },
       canManageAllTasks: false,
       canReviewTasks: true,
-      taskDiscussionChatEnabled: false,
+      canReadChat: false,
       isMobile: false,
       ui: {},
       setError: stableSetError,
@@ -171,7 +171,7 @@ describe('useTaskDetails SWR details and toggle', () => {
       user: { id: 3 },
       canManageAllTasks: false,
       canReviewTasks: true,
-      taskDiscussionChatEnabled: false,
+      canReadChat: false,
       isMobile: false,
       ui: {},
       setError: stableSetError,
@@ -206,7 +206,7 @@ describe('useTaskDetails SWR details and toggle', () => {
       user: { id: 3 },
       canManageAllTasks: false,
       canReviewTasks: true,
-      taskDiscussionChatEnabled: false,
+      canReadChat: false,
       isMobile: false,
       ui: {},
       setError: stableSetError,
@@ -339,19 +339,20 @@ describe('useTaskDetails canDeleteTask', () => {
 
 describe('useTaskDetails detailsOpen', () => {
   it('keeps the in-page card when the task chat split is not used', () => {
-    const { result } = renderHook(() => useTaskDetails({
+    const options = {
       user: { id: 3 },
       canManageAllTasks: false,
       canReviewTasks: true,
-      taskDiscussionChatEnabled: true,
-      openTaskInChat: false,
+      canReadChat: true,
       isMobile: false,
       ui: {},
       setError: vi.fn(),
       patchTaskItem: vi.fn(),
       loadTasks: vi.fn(),
       departments: [],
-    }), {
+
+    };
+    const { result } = renderHook(() => useTaskDetails(options), {
       wrapper: ({ children }) => (
         <MemoryRouter initialEntries={['/tasks?task=task-1']}>{children}</MemoryRouter>
       ),
@@ -360,42 +361,46 @@ describe('useTaskDetails detailsOpen', () => {
     expect(result.current.detailsOpen).toBe(true);
   });
 
-  it('keeps the canonical in-page card even when a legacy split preference is supplied', () => {
-    const { result } = renderHook(() => useTaskDetails({
+  it('resolves one detail GET that stays single across a parent rerender with stable props', async () => {
+    const options = {
       user: { id: 3 },
       canManageAllTasks: false,
       canReviewTasks: true,
-      taskDiscussionChatEnabled: true,
-      openTaskInChat: true,
+      canReadChat: true,
       isMobile: false,
       ui: {},
       setError: vi.fn(),
       patchTaskItem: vi.fn(),
       loadTasks: vi.fn(),
       departments: [],
-    }), {
+    };
+    const { result, rerender } = renderHook(() => useTaskDetails(options), {
       wrapper: ({ children }) => (
         <MemoryRouter initialEntries={['/tasks?task=task-1']}>{children}</MemoryRouter>
       ),
     });
 
+    await waitFor(() => expect(result.current.archiveComments).toBe(true));
+    rerender();
     expect(result.current.detailsOpen).toBe(true);
+    expect(mockGetTask).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the in-page canvas open instead of redirecting it to the task chat', async () => {
-    const { result } = renderHook(() => useTaskDetails({
+    const options = {
       user: { id: 3 },
       canManageAllTasks: false,
       canReviewTasks: true,
-      taskDiscussionChatEnabled: true,
-      openTaskInChat: true,
+      canReadChat: true,
       isMobile: false,
       ui: {},
       setError: vi.fn(),
       patchTaskItem: vi.fn(),
       loadTasks: vi.fn(),
       departments: [],
-    }), {
+
+    };
+    const { result } = renderHook(() => useTaskDetails(options), {
       wrapper: ({ children }) => (
         <MemoryRouter initialEntries={['/tasks?task=task-1&task_detail_view=canvas']}>{children}</MemoryRouter>
       ),
@@ -407,18 +412,20 @@ describe('useTaskDetails detailsOpen', () => {
   });
 
   it('does not provision a discussion for an ordinary task-card open', async () => {
-    const { result } = renderHook(() => useTaskDetails({
+    const options = {
       user: { id: 3 },
       canManageAllTasks: false,
       canReviewTasks: true,
-      taskDiscussionChatEnabled: true,
+      canReadChat: true,
       isMobile: false,
       ui: {},
       setError: vi.fn(),
       patchTaskItem: vi.fn(),
       loadTasks: vi.fn(),
       departments: [],
-    }), {
+
+    };
+    const { result } = renderHook(() => useTaskDetails(options), {
       wrapper: ({ children }) => (
         <MemoryRouter initialEntries={['/tasks?task=task-1']}>{children}</MemoryRouter>
       ),
@@ -430,18 +437,20 @@ describe('useTaskDetails detailsOpen', () => {
   });
 
   it('provisions the discussion only after the discussion route is opened', async () => {
-    const { result } = renderHook(() => useTaskDetails({
+    const options = {
       user: { id: 3 },
       canManageAllTasks: false,
       canReviewTasks: true,
-      taskDiscussionChatEnabled: true,
+      canReadChat: true,
       isMobile: false,
       ui: {},
       setError: vi.fn(),
       patchTaskItem: vi.fn(),
       loadTasks: vi.fn(),
       departments: [],
-    }), {
+
+    };
+    const { result } = renderHook(() => useTaskDetails(options), {
       wrapper: ({ children }) => (
         <MemoryRouter initialEntries={['/tasks?task=task-1&task_detail_view=discussion&message=message-9']}>
           {children}
@@ -460,18 +469,20 @@ describe('useTaskDetails detailsOpen', () => {
     mockOpenTaskDiscussion
       .mockRejectedValueOnce(new Error('Chat unavailable'))
       .mockResolvedValueOnce({ conversation_id: 'conversation-task-1' });
-    const { result } = renderHook(() => useTaskDetails({
+    const options = {
       user: { id: 3 },
       canManageAllTasks: false,
       canReviewTasks: true,
-      taskDiscussionChatEnabled: true,
+      canReadChat: true,
       isMobile: false,
       ui: {},
       setError: vi.fn(),
       patchTaskItem: vi.fn(),
       loadTasks: vi.fn(),
       departments: [],
-    }), {
+
+    };
+    const { result } = renderHook(() => useTaskDetails(options), {
       wrapper: ({ children }) => (
         <MemoryRouter initialEntries={['/tasks?task=task-1&task_detail_view=discussion']}>
           {children}
@@ -495,18 +506,20 @@ describe('useTaskDetails detailsOpen', () => {
       id: 'task-1',
       capabilities: { can_open_discussion: false },
     });
-    const { result } = renderHook(() => useTaskDetails({
+    const options = {
       user: { id: 3 },
       canManageAllTasks: false,
       canReviewTasks: true,
-      taskDiscussionChatEnabled: true,
+      canReadChat: true,
       isMobile: false,
       ui: {},
       setError,
       patchTaskItem: vi.fn(),
       loadTasks: vi.fn(),
       departments: [],
-    }), {
+
+    };
+    const { result } = renderHook(() => useTaskDetails(options), {
       wrapper: ({ children }) => (
         <MemoryRouter initialEntries={['/tasks?task=task-1&task_detail_view=discussion']}>
           {children}
@@ -517,5 +530,163 @@ describe('useTaskDetails detailsOpen', () => {
     await waitFor(() => expect(result.current.selectedTaskView).toBe('overview'));
     expect(mockOpenTaskDiscussion).not.toHaveBeenCalled();
     expect(setError).toHaveBeenCalledWith('Обсуждение этой задачи недоступно.');
+  });
+
+  it('does not call the discussion API when the capability is missing from the detail payload', async () => {
+    const setError = vi.fn();
+    mockGetTask.mockResolvedValue({ id: 'task-1' });
+    const options = {
+      user: { id: 3 },
+      canManageAllTasks: false,
+      canReviewTasks: true,
+      canReadChat: true,
+      isMobile: false,
+      ui: {},
+      setError,
+      patchTaskItem: vi.fn(),
+      loadTasks: vi.fn(),
+      departments: [],
+
+    };
+    const { result } = renderHook(() => useTaskDetails(options), {
+      wrapper: ({ children }) => (
+        <MemoryRouter initialEntries={['/tasks?task=task-1&task_detail_view=discussion']}>
+          {children}
+        </MemoryRouter>
+      ),
+    });
+
+    await waitFor(() => expect(result.current.selectedTaskView).toBe('overview'));
+    expect(mockOpenTaskDiscussion).not.toHaveBeenCalled();
+    expect(setError).toHaveBeenCalledWith('Обсуждение этой задачи недоступно.');
+  });
+
+  it('does not call the discussion API without the chat.read permission even when the server enables it', async () => {
+    const setError = vi.fn();
+    const options = {
+      user: { id: 3 },
+      canManageAllTasks: false,
+      canReviewTasks: true,
+      canReadChat: false,
+      isMobile: false,
+      ui: {},
+      setError,
+      patchTaskItem: vi.fn(),
+      loadTasks: vi.fn(),
+      departments: [],
+
+    };
+    const { result } = renderHook(() => useTaskDetails(options), {
+      wrapper: ({ children }) => (
+        <MemoryRouter initialEntries={['/tasks?task=task-1&task_detail_view=discussion']}>
+          {children}
+        </MemoryRouter>
+      ),
+    });
+
+    await waitFor(() => expect(result.current.detailsTask?.id).toBe('task-1'));
+    await waitFor(() => expect(result.current.selectedTaskView).toBe('overview'));
+    expect(mockOpenTaskDiscussion).not.toHaveBeenCalled();
+    expect(setError).toHaveBeenCalledWith('Обсуждение этой задачи недоступно.');
+  });
+
+  it('waits for the full detail before provisioning a discussion deep link over a cached lean row', async () => {
+    const listTask = {
+      id: 'task-1',
+      title: 'Из листа',
+      status: 'in_progress',
+      assignee_user_id: 3,
+    };
+    let resolveGetTask;
+    mockGetTask.mockImplementation(() => new Promise((resolve) => { resolveGetTask = resolve; }));
+    const options = {
+      user: { id: 3 },
+      canManageAllTasks: false,
+      canReviewTasks: true,
+      canReadChat: true,
+      isMobile: false,
+      ui: {},
+      setError: vi.fn(),
+      patchTaskItem: vi.fn(),
+      loadTasks: vi.fn(),
+      departments: [],
+      visibleTaskItems: [listTask],
+    };
+    const { result } = renderHook(() => useTaskDetails(options), {
+      wrapper: ({ children }) => (
+        <MemoryRouter initialEntries={['/tasks']}>{children}</MemoryRouter>
+      ),
+    });
+
+    act(() => result.current.openTaskDetails(listTask, { view: 'discussion' }));
+    expect(result.current.detailsTask?.id).toBe('task-1');
+    await waitFor(() => expect(mockGetTask).toHaveBeenCalledTimes(1));
+    expect(mockOpenTaskDiscussion).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveGetTask({ id: 'task-1', capabilities: { can_open_discussion: true } });
+    });
+    await waitFor(() => expect(result.current.selectedDiscussionConversationId).toBe('conversation-task-1'));
+    expect(mockOpenTaskDiscussion).toHaveBeenCalledTimes(1);
+    expect(mockOpenTaskDiscussion).toHaveBeenCalledWith('task-1');
+  });
+
+  it('never trusts a discussion capability of a lean cached row even if present', async () => {
+    const listTask = {
+      id: 'task-1',
+      title: 'Из листа',
+      status: 'in_progress',
+      assignee_user_id: 3,
+      capabilities: { can_open_discussion: true },
+    };
+    mockGetTask.mockImplementation(() => new Promise(() => { /* never resolves */ }));
+    const options = {
+      user: { id: 3 },
+      canManageAllTasks: false,
+      canReviewTasks: true,
+      canReadChat: true,
+      isMobile: false,
+      ui: {},
+      setError: vi.fn(),
+      patchTaskItem: vi.fn(),
+      loadTasks: vi.fn(),
+      departments: [],
+      visibleTaskItems: [listTask],
+    };
+    const { result } = renderHook(() => useTaskDetails(options), {
+      wrapper: ({ children }) => (
+        <MemoryRouter initialEntries={['/tasks']}>{children}</MemoryRouter>
+      ),
+    });
+
+    act(() => result.current.openTaskDetails(listTask, { view: 'discussion' }));
+    await waitFor(() => expect(mockGetTask).toHaveBeenCalledTimes(1));
+    expect(mockOpenTaskDiscussion).not.toHaveBeenCalled();
+    expect(result.current.archiveComments).toBe(false);
+  });
+
+  it('exposes archive mode from the resolved detail independently of chat.read', async () => {
+    const options = {
+      user: { id: 3 },
+      canManageAllTasks: false,
+      canReviewTasks: true,
+      canReadChat: false,
+      isMobile: false,
+      ui: {},
+      setError: vi.fn(),
+      patchTaskItem: vi.fn(),
+      loadTasks: vi.fn(),
+      departments: [],
+
+    };
+    const { result } = renderHook(() => useTaskDetails(options), {
+      wrapper: ({ children }) => (
+        <MemoryRouter initialEntries={['/tasks?task=task-1']}>{children}</MemoryRouter>
+      ),
+    });
+
+    await waitFor(() => expect(result.current.detailsTask?.id).toBe('task-1'));
+    await waitFor(() => expect(result.current.archiveComments).toBe(true));
+    expect(result.current.taskDiscussionChatEnabled).toBe(false);
   });
 });

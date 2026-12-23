@@ -10,7 +10,6 @@ import { invalidateSWRCacheByPrefix } from '../../../lib/swrCache';
 import { isMobileAppWebViewRuntime, requestMobileAppCommand } from '../../../lib/mobileAppBridge';
 import {
   buildTaskDetailPath,
-  getDefaultTaskDetailTab,
   normalizeTaskDetailTab,
   normalizeTaskDetailView,
 } from '../../../lib/taskNavigation';
@@ -30,7 +29,7 @@ export default function useTaskDetails({
   user,
   canManageAllTasks,
   canReviewTasks,
-  taskDiscussionChatEnabled,
+  canReadChat,
   isMobile,
   ui,
   setError,
@@ -71,6 +70,16 @@ export default function useTaskDetails({
     const params = new URLSearchParams(location.search || '');
     return String(params.get('task') || '').trim();
   }, [location.search]);
+
+  // Cached list rows are not authoritative for discussion capabilities: only a
+  // completed full detail GET for the exact selected id resolves the server mode.
+  const [resolvedTaskId, setResolvedTaskId] = useState('');
+  const detailsResolved = Boolean(selectedTaskId)
+    && resolvedTaskId === selectedTaskId
+    && !detailsLoading
+    && String(detailsTask?.id || '') === selectedTaskId;
+  const archiveComments = detailsResolved && detailsTask?.capabilities?.can_open_discussion === true;
+  const taskDiscussionChatEnabled = Boolean(canReadChat) && archiveComments;
 
   const selectedTaskTab = useMemo(() => {
     const params = new URLSearchParams(location.search || '');
@@ -205,6 +214,7 @@ export default function useTaskDetails({
     loadTaskDetailsRequestRef.current = requestId;
     const isStale = () => loadTaskDetailsRequestRef.current !== requestId;
     loadedActivityRef.current = { taskId: normalizedId, comments: false, history: false };
+    setResolvedTaskId('');
     setDetailsLoading(true);
     setDetailsActivityLoading(true);
     try {
@@ -214,6 +224,7 @@ export default function useTaskDetails({
       setDetailsTask(task || null);
       setDetailsLoading(false);
       setDetailsLoadNonce((prev) => prev + 1);
+      setResolvedTaskId(normalizedId);
       if (typeof window !== 'undefined') {
         const scheduleIdle = window.requestIdleCallback
           ? (cb) => window.requestIdleCallback(cb, { timeout: 1000 })
@@ -238,10 +249,13 @@ export default function useTaskDetails({
     if (isMobile || selectedTaskView !== 'overview' || !detailsTask?.id) return;
     const normalizedId = String(detailsTask.id || '').trim();
     if (!normalizedId || normalizedId !== String(selectedTaskId || '').trim()) return;
+    // Metadata (and with it the comments/discussion mode) is only trustworthy
+    // after the full detail GET — never mark legacy comments seen before that.
+    if (resolvedTaskId !== normalizedId || detailsLoading) return;
     void loadTaskActivity(normalizedId, selectedTaskTab, {
       hasUnread: selectedTaskTab === 'comments' && Boolean(detailsTask.has_unread_comments),
     });
-  }, [isMobile, detailsTask?.id, detailsTask?.has_unread_comments, selectedTaskId, selectedTaskTab, selectedTaskView, detailsLoadNonce, loadTaskActivity]);
+  }, [isMobile, detailsTask?.id, detailsTask?.has_unread_comments, detailsLoading, resolvedTaskId, selectedTaskId, selectedTaskTab, selectedTaskView, detailsLoadNonce, loadTaskActivity]);
 
   useEffect(() => {
     if (!selectedTaskId) {
@@ -255,6 +269,7 @@ export default function useTaskDetails({
       setDiscussionError('');
       setSelectedDiscussionConversationId('');
       discussionAttemptedTaskRef.current = '';
+      setResolvedTaskId('');
       return;
     }
     void loadTaskDetails(selectedTaskId);
@@ -313,6 +328,7 @@ export default function useTaskDetails({
     setDiscussionError('');
     setSelectedDiscussionConversationId('');
     discussionAttemptedTaskRef.current = '';
+    setResolvedTaskId('');
     mobileChecklistHistoryPushedRef.current = false;
     if (taskReturnTo) {
       navigate(taskReturnTo, {
@@ -361,15 +377,14 @@ export default function useTaskDetails({
     mobileChecklistHistoryPushedRef.current = false;
     updateSearch((params) => {
       params.set('task', id);
-      if (taskDiscussionChatEnabled) params.delete('task_tab');
-      else params.set('task_tab', getDefaultTaskDetailTab(false));
+      params.delete('task_tab');
       params.delete('task_mobile_view');
       params.delete('conversation');
       params.delete('message');
       if (requestedView) params.set('task_detail_view', normalizeTaskDetailView(requestedView));
       else params.delete('task_detail_view');
     }, { replace });
-  }, [taskDiscussionChatEnabled, updateSearch, visibleTaskItems]);
+  }, [updateSearch, visibleTaskItems]);
 
   const openMobileTaskChecklist = useCallback(() => {
     if (!selectedTaskId) return;
@@ -535,6 +550,7 @@ export default function useTaskDetails({
   useEffect(() => {
     if (selectedTaskView !== 'discussion' || !selectedTaskId) return;
     if (!detailsTask || String(detailsTask.id || '').trim() !== selectedTaskId) return;
+    if (resolvedTaskId !== selectedTaskId || detailsLoading) return;
     if (!taskDiscussionChatEnabled || detailsTask?.capabilities?.can_open_discussion === false) {
       setError('Обсуждение этой задачи недоступно.');
       updateSearch((params) => {
@@ -558,9 +574,11 @@ export default function useTaskDetails({
     discussionAttemptedTaskRef.current = selectedTaskId;
     void ensureTaskDiscussion(selectedTaskId);
   }, [
+    detailsLoading,
     detailsTask?.id,
     detailsTask?.capabilities?.can_open_discussion,
     discussionRetryNonce,
+    resolvedTaskId,
     ensureTaskDiscussion,
     selectedDiscussionConversationId,
     selectedTaskId,
@@ -575,7 +593,7 @@ export default function useTaskDetails({
     { replace = false, messageId = '' } = {},
   ) => {
     const taskId = String(task?.id || '').trim();
-    if (!taskId || !taskDiscussionChatEnabled) return '';
+    if (!taskId || taskId !== String(selectedTaskId || '') || !taskDiscussionChatEnabled) return '';
     setDiscussionError('');
     const cached = discussionConversationRef.current;
     updateSearch((params) => {
@@ -591,7 +609,7 @@ export default function useTaskDetails({
       setSelectedDiscussionConversationId(cached.conversationId);
     }
     return cached.taskId === taskId ? cached.conversationId : '';
-  }, [detailsTask, taskDiscussionChatEnabled, updateSearch]);
+  }, [detailsTask, selectedTaskId, taskDiscussionChatEnabled, updateSearch]);
 
   const retryTaskDiscussion = useCallback(() => {
     discussionConversationRef.current = { taskId: '', conversationId: '' };
@@ -821,6 +839,8 @@ export default function useTaskDetails({
 
   return {
     detailsOpen,
+    archiveComments,
+    taskDiscussionChatEnabled,
     detailsLoading,
     detailsTask,
     detailsComments,

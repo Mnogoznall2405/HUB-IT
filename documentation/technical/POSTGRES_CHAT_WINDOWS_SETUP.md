@@ -7,7 +7,7 @@
 - `hub`, уведомления, задачи, mail-runtime и локальные настройки остаются на SQLite.
 - новый chat-домен вынесен в отдельный backend-модуль `backend/chat/*` (см. [CHAT_BACKEND_ARCHITECTURE.md](./CHAT_BACKEND_ARCHITECTURE.md), [ADR-0003](../../docs/adr/0003-chat-backend-module-layout.md))
 - backend chat использует отдельный `CHAT_DATABASE_URL`
-- frontend chat скрыт за `VITE_CHAT_ENABLED`
+- frontend chat всегда включён в сборку; доступ к разделу управляется правом `chat.read`, websocket — поддержкой `WebSocket` в браузере
 
 ## Рекомендуемая схема
 
@@ -24,8 +24,6 @@ CHAT_DB_POOL_SIZE=5
 CHAT_DB_MAX_OVERFLOW=10
 CHAT_CONVERSATION_PAGE_SIZE=50
 CHAT_MESSAGE_PAGE_SIZE=100
-
-VITE_CHAT_ENABLED=1
 ```
 
 ## Быстрая установка PostgreSQL на Windows
@@ -61,7 +59,7 @@ cd C:\Project\Image_scan\WEB-itinvent\backend
 pip install -r requirements.txt
 ```
 
-3. Пересобрать frontend с `VITE_CHAT_ENABLED=1`
+3. Пересобрать frontend
 
 ```powershell
 cd C:\Project\Image_scan\WEB-itinvent\frontend
@@ -107,10 +105,9 @@ npm run build
 
 ```env
 TASK_DISCUSSION_CHAT_ENABLED=1
-VITE_TASK_DISCUSSION_CHAT_ENABLED=1
 ```
 
-Требуется `CHAT_MODULE_ENABLED=1` и `VITE_CHAT_ENABLED=1`. После изменения переменных перезапустите backend (`scripts/pm2/restart-backend.ps1`) и пересоберите frontend для IIS.
+Требуется `CHAT_MODULE_ENABLED=1`. После изменения переменных перезапустите backend (`scripts/pm2/restart-backend.ps1`) и пересоберите frontend для IIS.
 
 Новые сообщения по задаче отправляются только через чат; старые `hub_task_comments` остаются в архиве read-only. Беседа создаётся при первом нажатии «Открыть чат» / «Чат по задаче».
 

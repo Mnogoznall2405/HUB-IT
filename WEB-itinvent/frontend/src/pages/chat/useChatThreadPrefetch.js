@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 
 import { chatAPI } from '../../api/client';
 import { getOrFetchSWR, peekSWRCache } from '../../lib/swrCache';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+
 import { buildChatThreadCacheKeyParts } from './chatCacheKeys';
 import { CHAT_THREAD_BOOTSTRAP_LIMIT } from './chatThreadHistory';
 import { buildThreadPrefetchQueue } from './chatThreadMessages';
@@ -15,7 +15,7 @@ export default function useChatThreadPrefetch({
 }) {
   const prefetchThreadBootstrap = useCallback(async (conversationId, { force = false } = {}) => {
     const id = String(conversationId || '').trim();
-    if (!CHAT_FEATURE_ENABLED || !id) return null;
+    if (!id) return null;
     const cacheKeyParts = buildChatThreadCacheKeyParts(userCacheId, id);
     if (!force) {
       const cachedEntry = peekSWRCache(cacheKeyParts, { staleTimeMs });

@@ -196,11 +196,7 @@ describe('chatNotifications', () => {
     }
   });
 
-  it.each([
-    ['1', '/tasks?task=task-1&task_detail_view=discussion&message=msg-task-1'],
-    ['0', '/tasks?task=task-1&task_detail_view=discussion&message=msg-task-1&task_tab=comments'],
-  ])('routes task notifications with task discussion flag %s', async (flag, expected) => {
-    vi.stubEnv('VITE_TASK_DISCUSSION_CHAT_ENABLED', flag);
+  it('routes task notifications to the exact discussion deep link', async () => {
     const { buildChatNotificationRoute } = await import('./chatNotifications');
 
     expect(buildChatNotificationRoute({
@@ -208,7 +204,7 @@ describe('chatNotifications', () => {
       messageId: 'msg-task-1',
       conversationKind: 'task',
       taskId: 'task-1',
-    })).toBe(expected);
+    })).toBe('/tasks?task=task-1&task_detail_view=discussion&message=msg-task-1');
     expect(buildChatNotificationRoute({
       conversationId: 'conv-direct-1',
       messageId: 'msg-direct-1',

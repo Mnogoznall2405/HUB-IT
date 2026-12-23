@@ -159,7 +159,6 @@ _DIRECT_DESCRIPTIONS = {
     "VITE_BACKEND_HOST": ("Frontend", "Хост backend для dev/build конфигурации frontend."),
     "VITE_BACKEND_PORT": ("Frontend", "Порт backend для dev/build конфигурации frontend."),
     "VITE_BASE_PATH": ("Frontend", "Базовый путь SPA при публикации frontend."),
-    "VITE_CHAT_ENABLED": ("Frontend", "Встраивает раздел Chat в frontend-сборку."),
     "VITE_SCAN_BACKEND_TARGET": ("Frontend", "Адрес scan backend для dev proxy frontend."),
     "BACKEND_PORT": ("Backend API", "Порт запуска основного backend API."),
     "DEBUG": ("Backend API", "Флаг debug-режима backend."),

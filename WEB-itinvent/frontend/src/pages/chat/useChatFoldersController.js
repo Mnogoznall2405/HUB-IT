@@ -7,7 +7,6 @@ import {
   readStoredActiveFolderKey,
   writeStoredActiveFolderKey,
 } from '../../components/chat/chatFolderUtils';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
 
 export default function useChatFoldersController({
   notifyApiError,
@@ -38,7 +37,6 @@ export default function useChatFoldersController({
   }, [setConversationIdsByFolder, setCustomFolders, setFolderUnreadCounts]);
 
   const loadChatFolders = useCallback(async ({ silent = false } = {}) => {
-    if (!CHAT_FEATURE_ENABLED) return [];
     const seq = ++requestSeq.current;
     if (!silent) {
       visibleRequest.current = seq;

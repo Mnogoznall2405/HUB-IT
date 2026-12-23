@@ -148,9 +148,7 @@ vi.mock('../../api/database', () => ({
 }));
 
 vi.mock('../../lib/chatFeature', () => ({
-  CHAT_FEATURE_ENABLED: true,
   CHAT_WS_ENABLED: true,
-  TASK_DISCUSSION_CHAT_ENABLED: false,
 }));
 
 vi.mock('../../lib/chatSocket', () => ({
@@ -831,7 +829,7 @@ describe('MainLayout hub Windows notifications', () => {
 
     notificationInstances[0].onclick?.();
     expect(window.focus).toHaveBeenCalled();
-    expect(mockNavigate).toHaveBeenCalledWith('/tasks?task=task-1&task_tab=comments');
+    expect(mockNavigate).toHaveBeenCalledWith('/tasks?task=task-1');
   }, 10000);
 
   it('plays the chat message sound for new hub system notifications when chat_sound is on (R16)', async () => {

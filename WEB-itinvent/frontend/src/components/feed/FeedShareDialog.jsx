@@ -22,7 +22,7 @@ import TelegramIcon from '@mui/icons-material/Telegram';
 import ShareOutlinedIcon from '@mui/icons-material/ShareOutlined';
 import { useNavigate } from 'react-router-dom';
 import { chatDirectoryAPI } from '../../api/chatDirectory';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+
 import { stashChatComposePrefill } from '../../lib/chatComposePrefill';
 import { buildTelegramShareUrl } from '../../lib/messengerLinks';
 import { isMobileAppWebViewRuntime, requestMobileAppCommand } from '../../lib/mobileAppBridge';
@@ -35,7 +35,7 @@ const userLabel = (user) => {
   return [fullName, username ? `@${username}` : ''].filter(Boolean).join(' · ') || 'Пользователь';
 };
 
-export default function FeedShareDialog({ open, post, url, onClose, notifySuccess, notifyWarning }) {
+export default function FeedShareDialog({ open, post, url, onClose, notifySuccess, notifyWarning, canShareInChat = false }) {
   const navigate = useNavigate();
   const theme = useTheme();
   const mobile = useMediaQuery(theme.breakpoints.down('sm'));
@@ -57,7 +57,7 @@ export default function FeedShareDialog({ open, post, url, onClose, notifySucces
       setUsers([]);
       return undefined;
     }
-    if (!CHAT_FEATURE_ENABLED || query.trim().length < 2) {
+    if (!canShareInChat || query.trim().length < 2) {
       setUsers([]);
       return undefined;
     }
@@ -79,7 +79,7 @@ export default function FeedShareDialog({ open, post, url, onClose, notifySucces
       cancelled = true;
       window.clearTimeout(timeout);
     };
-  }, [open, query]);
+  }, [open, query, canShareInChat]);
 
   const copyLink = async () => {
     try {
@@ -91,6 +91,7 @@ export default function FeedShareDialog({ open, post, url, onClose, notifySucces
   };
 
   const shareToChat = () => {
+    if (!canShareInChat) return;
     const peerUserId = Number(selectedUser?.id || 0);
     if (!peerUserId) {
       notifyWarning?.('Выберите сотрудника для отправки в корпоративный чат.');
@@ -183,7 +184,7 @@ export default function FeedShareDialog({ open, post, url, onClose, notifySucces
             ) : null}
           </Stack>
 
-          {CHAT_FEATURE_ENABLED ? (
+          {canShareInChat ? (
             <>
               <Divider sx={{ '&::before, &::after': { borderColor: alpha(theme.palette.text.primary, 0.08) } }}>
                 <Typography variant="caption" color="text.secondary" sx={{ px: 0.5 }}>

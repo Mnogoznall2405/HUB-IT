@@ -48,6 +48,7 @@ export function TasksPageProvider({ controller, children }) {
     ]),
     detail: pick(controller, [
       'detailsOpen', 'detailsTask', 'detailsLoading', 'selectedMobileTaskView', 'selectedTaskTab', 'selectedTaskView',
+      'detailDiscussionEnabled', 'detailArchiveComments',
       'discussionOpening', 'discussionError', 'discussionConversationId', 'discussionMessageId', 'taskBackLabel',
       'reopeningTaskId', 'detailsComments', 'detailsStatusLog',
       'detailsActivityLoading', 'detailsCommentBody', 'detailsCommentSaving', 'uploadingAttachment',

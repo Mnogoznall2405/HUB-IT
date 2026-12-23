@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 
 import { chatAPI } from '../../api/client';
 import { sortSidebarConversations } from '../../components/chat/chatHelpers';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+
 import { mergeInboxPreviewsIntoConversations } from '../../lib/chatSocket';
 import { getOrFetchSWR, patchSWRCache, peekSWRCache } from '../../lib/swrCache';
 import { buildChatConversationsCacheKeyParts } from './chatCacheKeys';
@@ -103,7 +103,6 @@ export default function useChatConversationsController({
   ]);
 
   const loadConversations = useCallback(async ({ silent = false, force = false, revalidateOnCacheHit = false } = {}) => {
-    if (!CHAT_FEATURE_ENABLED) return [];
     const cacheKeyParts = conversationsCacheKeyParts || buildChatConversationsCacheKeyParts(userCacheId);
     const inFlightKey = buildConversationsInFlightKey({
       userCacheId,
@@ -201,7 +200,6 @@ export default function useChatConversationsController({
   }, [loadConversations, loadConversationsRef]);
 
   const loadMoreConversations = useCallback(async () => {
-    if (!CHAT_FEATURE_ENABLED) return [];
     if (conversationsLoadingMoreRef.current) return conversationsRef.current || [];
     const nextCursor = String(conversationsNextCursorRef.current || '').trim();
     if (!conversationsHasMoreRef.current || !nextCursor) return conversationsRef.current || [];

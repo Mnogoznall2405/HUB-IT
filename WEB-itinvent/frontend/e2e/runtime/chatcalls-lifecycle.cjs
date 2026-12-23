@@ -10,7 +10,7 @@
  *     fires again (no stale session state).
  *  4. After logout to guest on public routes: no calls/config requests.
  *
- * Run from WEB-itinvent/frontend (vite dev with VITE_CHAT_ENABLED=1):
+ * Run from WEB-itinvent/frontend (vite dev):
  *   BASE_URL=http://127.0.0.1:5411 node e2e/runtime/chatcalls-lifecycle.cjs
  */
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');

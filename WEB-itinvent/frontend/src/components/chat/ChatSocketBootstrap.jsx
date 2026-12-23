@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 
 import { authAPI } from '../../api/auth';
 import { useAuth } from '../../contexts/AuthContext';
-import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
+import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
 import { emitAgentDebugLog } from '../../lib/debugClientLog';
 import {
   CHAT_SOCKET_CONVERSATION_REMOVED_EVENT,
@@ -25,7 +25,7 @@ const isDefinitiveSessionRejection = (error) => {
 
 export default function ChatSocketBootstrap() {
   const { user, hasPermission } = useAuth();
-  const hasChatPermission = CHAT_FEATURE_ENABLED && Boolean(user) && hasPermission('chat.read');
+  const hasChatPermission = Boolean(user) && hasPermission('chat.read');
   const userId = user?.id;
   const recoveryInFlightRef = useRef(null);
   const lastRecoveryAtRef = useRef(0);

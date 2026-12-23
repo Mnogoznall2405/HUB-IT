@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../lib/chatFeature', () => ({
-  CHAT_FEATURE_ENABLED: true,
-}));
-
 import { canAccessNavigationItem, getMailNavigationBadgeMeta, navigationItems, resolveMobileNavigationItems } from './navigationConfig';
 
 it('does not expose the removed absences page in navigation', () => {
@@ -40,6 +36,35 @@ it('offers a single assistant for Desktop access or both web permissions', () =>
   expect(visible('chat.read')).toBe(false);
   expect(visible('chat.ai.use')).toBe(false);
   expect(visible()).toBe(false);
+});
+
+it('gates the chat navigation item only on the chat.read permission', () => {
+  const entries = navigationItems.filter((item) => item.path === '/chat');
+  expect(entries).toHaveLength(1);
+  const visible = (...permissions) => canAccessNavigationItem(entries[0], {
+    hasPermission: (name) => permissions.includes(name),
+  });
+  expect(visible('chat.read')).toBe(true);
+  expect(visible()).toBe(false);
+  expect(visible('dashboard.read')).toBe(false);
+
+  const mobilePaths = (...permissions) => resolveMobileNavigationItems({
+    selectedPaths: ['/chat'],
+    hasPermission: (name) => permissions.includes(name),
+  }).map((item) => item.path);
+  expect(mobilePaths('chat.read')).toContain('/chat');
+  expect(mobilePaths('dashboard.read')).not.toContain('/chat');
+});
+
+it('exposes the web assistant only with chat.read and chat.ai.use without sandbox', () => {
+  const entries = navigationItems.filter((item) => item.path === '/ai-agent');
+  expect(entries).toHaveLength(1);
+  const visible = (...permissions) => canAccessNavigationItem(entries[0], {
+    hasPermission: (name) => permissions.includes(name),
+  });
+  expect(visible('chat.read', 'chat.ai.use')).toBe(true);
+  expect(visible('chat.ai.sandbox')).toBe(false);
+  expect(visible('chat.ai.use')).toBe(false);
 });
 
 it('exposes IT purchase requests only through their dedicated permission group', () => {

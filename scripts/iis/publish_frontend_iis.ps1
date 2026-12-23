@@ -13,17 +13,17 @@ param(
     # Explicit commit expected at ProjectRoot HEAD. Without it HEAD must match
     # the local origin/main ref. CopyOnly rollback artifact publishing is exempt.
     [string]$ExpectedSha,
-    # Production feature flags that must compile as enabled. Values are never logged.
-    [string[]]$RequiredEnabledEnvKeys = @(
-        'VITE_CHAT_ENABLED',
-        'VITE_CHAT_WS_ENABLED',
-        'VITE_TASK_DISCUSSION_CHAT_ENABLED',
-        'VITE_MAIL_MODULE_ENABLED'
-    ),
+    # Additional VITE_* keys that must compile as enabled (for custom operator-required
+    # features). Empty by default: the remaining frontend modules no longer read build flags.
+    # Values are never logged.
+    [string[]]$RequiredEnabledEnvKeys = @(),
     # Uncommitted source changes are rejected by default; use only for a deliberate hotfix build.
     [switch]$AllowDirty,
     # Copy-only deploy: publish the already-built dist to IIS without npm install/build.
-    [switch]$CopyOnly
+    [switch]$CopyOnly,
+    # Copy-only rollback of a pre-guard artifact: skips ONLY the direct-child route shape
+    # check in the frontend artifact verification, never asset or manifest integrity.
+    [switch]$Rollback
 )
 
 $ErrorActionPreference = "Stop"
@@ -277,30 +277,38 @@ if (-not $CopyOnly) {
     Assert-DeploymentSource -Root $ProjectRoot -ExpectedCommit $ExpectedSha -AllowDirtyWorktree:$AllowDirty.IsPresent
 }
 
+if ($Rollback -and -not $CopyOnly) {
+    throw "-Rollback is only allowed together with -CopyOnly for restoring a pre-guard artifact."
+}
+
 if ($CopyOnly) {
     Write-Host "CopyOnly: skip npm install/build, publishing existing dist"
 } else {
     Write-Host "Build frontend in: $frontendPath"
-    # vite.config.js resolves envDir to the repo root (frontend/../..): every
-    # VITE_* feature flag silently compiles to "off" when .env is absent or empty.
+    # vite.config.js resolves envDir to the repo root (frontend/../..). Chat, mail and
+    # task discussion no longer depend on VITE_* build flags, so an absent or empty
+    # .env is fine unless the operator explicitly requires custom keys via
+    # -RequiredEnabledEnvKeys or injects -EnvFile.
     $rootEnvPath = Join-Path $ProjectRoot ".env"
     $envFileProvisioned = $false
     $envFileExistedBefore = Test-Path -LiteralPath $rootEnvPath
     $rootEnvEmpty = $envFileExistedBefore -and (Get-Item -LiteralPath $rootEnvPath).Length -eq 0
     $shouldProvisionEnv = (-not $envFileExistedBefore) -or $rootEnvEmpty
 
-    if ($shouldProvisionEnv) {
-        if (-not $EnvFile) {
-            $state = if ($rootEnvEmpty) { 'is empty' } else { 'not found' }
-            throw "Vite env file ${state}: $rootEnvPath. The frontend reads VITE_* feature flags from the repo-root .env at build time; building without them silently disables production modules. Pass -EnvFile <path-to-.env> or restore a non-empty .env in the project root."
-        }
+    if ($shouldProvisionEnv -and $EnvFile) {
         Assert-ViteEnvFeatureFlags -Path $EnvFile -RequiredKeys $RequiredEnabledEnvKeys -Description 'EnvFile supplied for this build'
         Copy-Item -LiteralPath $EnvFile -Destination $rootEnvPath -Force
         $envFileProvisioned = $true
         Write-Host "EnvFile provisioned at $rootEnvPath for this build"
     }
 
-    Assert-ViteEnvFeatureFlags -Path $rootEnvPath -RequiredKeys $RequiredEnabledEnvKeys -Description 'project root build env'
+    if ($RequiredEnabledEnvKeys.Count -gt 0) {
+        if ($shouldProvisionEnv -and -not $EnvFile) {
+            $state = if ($rootEnvEmpty) { 'is empty' } else { 'not found' }
+            throw "Vite env file ${state}: $rootEnvPath. -RequiredEnabledEnvKeys was passed, so the build needs a repo-root .env enabling those keys. Pass -EnvFile <path-to-.env> or restore a non-empty .env in the project root."
+        }
+        Assert-ViteEnvFeatureFlags -Path $rootEnvPath -RequiredKeys $RequiredEnabledEnvKeys -Description 'project root build env'
+    }
     $previousCanonicalHost = $env:VITE_CANONICAL_HOST
     $hadCanonicalHost = Test-Path 'Env:VITE_CANONICAL_HOST'
     $env:VITE_CANONICAL_HOST = $CanonicalHost
@@ -328,6 +336,15 @@ if ($CopyOnly) {
 if (-not (Test-Path $distIndexPath)) {
     throw "Build output not found: $distIndexPath"
 }
+
+# Verify the compiled routes before touching web.config or the IIS tree. For
+# copy-only overlay staging (no -Mirror) the installed tree still serves chunks
+# the partial dist omits, so it is passed as the read-only fallback source.
+$checkArgs = @((Join-Path $PSScriptRoot 'check-frontend-routes.mjs'), $distPath)
+if ($CopyOnly -and -not $Mirror) { $checkArgs += $IisSitePath }
+if ($Rollback) { $checkArgs += '--rollback' }
+& node @checkArgs
+if ($LASTEXITCODE -ne 0) { throw 'Frontend route verification failed before publication.' }
 
 Set-CanonicalHostInWebConfig -WebConfigPath (Join-Path $distPath 'web.config') -HostName $CanonicalHost
 

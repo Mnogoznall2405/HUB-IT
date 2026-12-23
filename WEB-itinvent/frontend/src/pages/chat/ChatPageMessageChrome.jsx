@@ -2,7 +2,7 @@ import { Alert } from '@mui/material';
 import { lazy, Suspense } from 'react';
 
 import { CHAT_FILE_ACCEPT } from '../../components/chat/chatHelpers';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+
 import lazyChatSurface from '../../components/chat/lazyChatSurface';
 
 const OpenCodeMyFilesPicker = lazyChatSurface(() => import('../../components/chat/OpenCodeMyFilesPicker'), { inline: true });
@@ -58,11 +58,6 @@ export default function ChatPageMessageChrome({
             onSubmit={onSubmitMailActionEdit}
           />
         </Suspense>
-      ) : null}
-      {!CHAT_FEATURE_ENABLED ? (
-        <Alert severity="info" sx={alertSx}>
-          Раздел Chat скрыт feature flag `VITE_CHAT_ENABLED`.
-        </Alert>
       ) : null}
       {healthError ? (
         <Alert severity="warning" sx={alertSx}>

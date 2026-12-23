@@ -67,7 +67,7 @@ import ChatGroupRestrictDialog from './ChatGroupRestrictDialog';
 import ChatGroupSlowModeDialog, { describeSlowMode } from './ChatGroupSlowModeDialog';
 import ChatGroupSettings, { ChatGroupActions } from './ChatGroupSettings';
 import { findAddressBookEntryForChatUser, pickAddressBookWorkplace } from '../../lib/addressBookChat';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+
 import { ConversationAvatar, PresenceAvatar } from './ChatCommon';
 import {
   buildAttachmentUrl,
@@ -918,7 +918,6 @@ function PanelTabsBar({ options, value, onChange, testId, sticky = false, contai
     </Box>
   );
 }
-
 
 function GroupSections({ options, value, onChange, containerRef = null, testId }) {
   const [anchor, setAnchor] = useState(null);
@@ -2110,7 +2109,6 @@ export default function ChatContextPanel({
 
   // Загрузка пользователей для диалога добавления
   const loadAddMembersUsers = useCallback(async (query = '') => {
-    if (!CHAT_FEATURE_ENABLED) return;
     const requestSeq = ++addMembersRequestSeqRef.current;
     setAddMembersLoading(true);
     try {

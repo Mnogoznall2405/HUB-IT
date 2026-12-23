@@ -18,11 +18,6 @@ const authState = vi.hoisted(() => ({
   user: { id: 1, role: 'admin', username: 'admin', permissions: [] },
 }));
 
-const chatFeatureFlags = vi.hoisted(() => ({
-  chat: false,
-  taskDiscussion: false,
-}));
-
 function installMatchMedia({ mobile = false } = {}) {
   window.matchMedia = vi.fn().mockImplementation((query) => {
     const q = String(query || '');
@@ -106,12 +101,6 @@ vi.mock('../api/hubMarkdown', () => ({
 }));
 
 vi.mock('../lib/chatFeature', () => ({
-  get CHAT_FEATURE_ENABLED() {
-    return chatFeatureFlags.chat;
-  },
-  get TASK_DISCUSSION_CHAT_ENABLED() {
-    return chatFeatureFlags.taskDiscussion;
-  },
   get CHAT_WS_ENABLED() {
     return false;
   },
@@ -298,8 +287,6 @@ beforeEach(() => {
   delete window.__HUBIT_MOBILE_APP__;
   delete window.__HUBIT_MOBILE_INCOMING_SHARE__;
   installMatchMedia();
-  chatFeatureFlags.chat = false;
-  chatFeatureFlags.taskDiscussion = false;
   authState.user = { id: 1, role: 'admin', username: 'admin', permissions: [] };
   Object.defineProperty(window.URL, 'createObjectURL', {
     writable: true,
@@ -471,8 +458,15 @@ describe('Tasks page detail workspace', () => {
       username: 'task-creator',
       permissions: ['tasks.read'],
     };
-    chatFeatureFlags.chat = true;
-    chatFeatureFlags.taskDiscussion = true;
+    hubTasksAPI.getTask.mockResolvedValue({
+      ...taskSummary,
+      capabilities: { ...taskSummary.capabilities, can_open_discussion: true },
+    });
+    hubTasksAPI.getTasks.mockResolvedValue({
+      items: [taskSummary],
+      total: 1,
+      meta: { task_discussion_enabled: true },
+    });
     hubTasksAPI.deleteTask.mockResolvedValue({});
     window.confirm = vi.fn(() => true);
 
@@ -1889,8 +1883,15 @@ describe('Tasks page detail workspace', () => {
 
   it('hides empty mobile file and checklist cards while keeping action chips', async () => {
     installMatchMedia({ mobile: true });
-    chatFeatureFlags.chat = true;
-    chatFeatureFlags.taskDiscussion = true;
+    hubTasksAPI.getTask.mockResolvedValue({
+      ...taskSummary,
+      capabilities: { ...taskSummary.capabilities, can_open_discussion: true },
+    });
+    hubTasksAPI.getTasks.mockResolvedValue({
+      items: [taskSummary],
+      total: 1,
+      meta: { task_discussion_enabled: true },
+    });
     hubTasksAPI.getTask.mockResolvedValueOnce({
       ...taskSummary,
       id: 'task-empty',
@@ -1998,8 +1999,15 @@ describe('Tasks page detail workspace', () => {
   });
 
   it('opens a task URL in the overview without provisioning discussion', async () => {
-    chatFeatureFlags.chat = true;
-    chatFeatureFlags.taskDiscussion = true;
+    hubTasksAPI.getTask.mockResolvedValue({
+      ...taskSummary,
+      capabilities: { ...taskSummary.capabilities, can_open_discussion: true },
+    });
+    hubTasksAPI.getTasks.mockResolvedValue({
+      items: [taskSummary],
+      total: 1,
+      meta: { task_discussion_enabled: true },
+    });
     render(
       <MemoryRouter initialEntries={['/tasks?task=task-1']}>
         <Routes>
@@ -2023,13 +2031,18 @@ describe('Tasks page detail workspace', () => {
     expect(hubTaskDiscussionAPI.openTaskDiscussion).not.toHaveBeenCalled();
     expect(screen.queryByTestId('task-detail-open-chat')).not.toBeInTheDocument();
 
-    chatFeatureFlags.chat = false;
-    chatFeatureFlags.taskDiscussion = false;
   });
 
   it('opens task overview without provisioning discussion when a desktop row is selected', async () => {
-    chatFeatureFlags.chat = true;
-    chatFeatureFlags.taskDiscussion = true;
+    hubTasksAPI.getTask.mockResolvedValue({
+      ...taskSummary,
+      capabilities: { ...taskSummary.capabilities, can_open_discussion: true },
+    });
+    hubTasksAPI.getTasks.mockResolvedValue({
+      items: [taskSummary],
+      total: 1,
+      meta: { task_discussion_enabled: true },
+    });
     render(
       <MemoryRouter initialEntries={['/tasks']}>
         <Routes>
@@ -2045,8 +2058,15 @@ describe('Tasks page detail workspace', () => {
   });
 
   it('keeps the task card available when discussion has not been requested', async () => {
-    chatFeatureFlags.chat = true;
-    chatFeatureFlags.taskDiscussion = true;
+    hubTasksAPI.getTask.mockResolvedValue({
+      ...taskSummary,
+      capabilities: { ...taskSummary.capabilities, can_open_discussion: true },
+    });
+    hubTasksAPI.getTasks.mockResolvedValue({
+      items: [taskSummary],
+      total: 1,
+      meta: { task_discussion_enabled: true },
+    });
     render(
       <MemoryRouter initialEntries={['/tasks']}>
         <Routes>
@@ -2067,8 +2087,15 @@ describe('Tasks page detail workspace', () => {
 
   it('keeps the mobile task layout and exposes discussion as a tab', async () => {
     installMatchMedia({ mobile: true });
-    chatFeatureFlags.chat = true;
-    chatFeatureFlags.taskDiscussion = true;
+    hubTasksAPI.getTask.mockResolvedValue({
+      ...taskSummary,
+      capabilities: { ...taskSummary.capabilities, can_open_discussion: true },
+    });
+    hubTasksAPI.getTasks.mockResolvedValue({
+      items: [taskSummary],
+      total: 1,
+      meta: { task_discussion_enabled: true },
+    });
     render(
       <MemoryRouter initialEntries={['/tasks?task=task-1']}>
         <Routes>

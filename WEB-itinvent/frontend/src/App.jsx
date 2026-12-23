@@ -6,7 +6,7 @@ import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from 'rea
 import { Box } from '@mui/material';
 import './components/construction/useConstructionWorkLeaveGuard';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
-import { CHAT_FEATURE_ENABLED } from './lib/chatFeature';
+
 import { canOpenAssistant } from './lib/assistantAccess';
 import { ChatCallsContext, DISABLED_CHAT_CALLS } from './components/chat/calls/ChatCallsContext';
 import BrandedRouteLoader from './components/layout/BrandedRouteLoader';
@@ -114,7 +114,7 @@ const routePermissions = [
   { path: '/feed', permissions: ['dashboard.read'] },
   { path: '/tasks', permissions: ['tasks.read'] },
   { path: '/tickets', permissions: ['tickets.read'] },
-  ...(CHAT_FEATURE_ENABLED ? [{ path: '/chat', permissions: ['chat.read'] }] : []),
+  { path: '/chat', permissions: ['chat.read'] },
   { path: '/ai-agent', access: canOpenAssistant },
   { path: '/database', permissions: ['database.read'] },
   { path: '/networks', permissions: ['networks.read'] },
@@ -517,19 +517,15 @@ function AuthenticatedAppShell() {
                     path="/tasks"
                     element={<PermissionRoute permission="tasks.read"><Tasks /></PermissionRoute>}
                   />
-                  {CHAT_FEATURE_ENABLED ? (
-                    <Route
-                      path="/chat/open"
-                      element={<PermissionRoute permission="chat.read"><ChatOpen /></PermissionRoute>}
-                    />
-                  ) : null}
-                  {CHAT_FEATURE_ENABLED ? (
-                    <Route
-                      path="/chat"
-                      handle={{ hubBare: true }}
-                      element={<PermissionRoute permission="chat.read"><Chat /></PermissionRoute>}
-                    />
-                  ) : null}
+                  <Route
+                    path="/chat/open"
+                    element={<PermissionRoute permission="chat.read"><ChatOpen /></PermissionRoute>}
+                  />
+                  <Route
+                    path="/chat"
+                    handle={{ hubBare: true }}
+                    element={<PermissionRoute permission="chat.read"><Chat /></PermissionRoute>}
+                  />
                   <Route
                     path="/ai-agent"
                     element={<PermissionRoute access={canOpenAssistant}><AiAgent /></PermissionRoute>}

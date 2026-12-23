@@ -1,4 +1,4 @@
-import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
+import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
 import { getLatestPersistedThreadMessageId } from './chatThreadMessages';
 
 export const ACTIVE_THREAD_SOCKET_STALE_MS = 60_000;
@@ -9,7 +9,7 @@ export const resolveActiveThreadTransportState = ({
   socketStatus,
   lastSocketActivityAt = 0,
   chatWsEnabled = CHAT_WS_ENABLED,
-  chatFeatureEnabled = CHAT_FEATURE_ENABLED,
+  chatFeatureEnabled = true,
   staleAfterMs = ACTIVE_THREAD_SOCKET_STALE_MS,
   now = Date.now(),
 }) => {
@@ -29,7 +29,7 @@ export const shouldPollActiveThreadIncrementally = ({
   activeConversationId,
   transportState = '',
   chatWsEnabled = CHAT_WS_ENABLED,
-  chatFeatureEnabled = CHAT_FEATURE_ENABLED,
+  chatFeatureEnabled = true,
 }) => {
   const conversationId = String(activeConversationId || '').trim();
   if (!chatFeatureEnabled || !chatWsEnabled || !conversationId) return false;

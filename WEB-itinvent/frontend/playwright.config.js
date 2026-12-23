@@ -69,8 +69,6 @@ const localWebServers = [
     env: {
       VITE_BACKEND_HOST: '127.0.0.1',
       VITE_BACKEND_PORT: BACKEND_PORT,
-      VITE_CHAT_ENABLED: '1',
-      VITE_CHAT_WS_ENABLED: '1',
       VITE_API_URL: '/api',
       VITE_BASE_PATH: '/',
       VITE_SCAN_BACKEND_TARGET: `http://127.0.0.1:${BACKEND_PORT}`,

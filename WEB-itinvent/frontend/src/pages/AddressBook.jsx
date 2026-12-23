@@ -51,7 +51,7 @@ import { addressBookAPI } from '../api/addressBook';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
 import { openAddressBookChat } from '../lib/addressBookChat';
-import { CHAT_FEATURE_ENABLED } from '../lib/chatFeature';
+
 import { isPhoneDeepLinkReady, openTelegramChat } from '../lib/messengerLinks';
 import {
   clearRecentEmployees,
@@ -154,7 +154,7 @@ const AddressBook = () => {
   // Табельный номер, код подразделения and the separate «Отчество» field are hidden from the base role (viewer); other roles: decided later.
   const canSeeStaffIdentifiers = ['admin', 'operator'].includes(String(user?.role || '').trim().toLowerCase());
   const canComposeEmail = hasPermission('mail.access');
-  const canUseChat = CHAT_FEATURE_ENABLED && hasPermission('chat.read') && hasPermission('chat.write');
+  const canUseChat = hasPermission('chat.read') && hasPermission('chat.write');
   const canViewDismissed = hasPermission('address_book.dismissed.read');
   const searchInputRef = useRef(null);
   const pageShellRef = useRef(null);

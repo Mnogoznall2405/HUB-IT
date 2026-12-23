@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { chatAPI } from '../../api/client';
 import { getChatConfigCached } from '../../api/chatConfig';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+
 import { matchesPersonQuery, sortByName } from './chatHelpers';
 import { visibleChatPeople } from './chatFolderUtils';
 
@@ -65,7 +65,6 @@ export default function useChatGroupDialog({
   }, []);
 
   const ensureChatConfig = useCallback(() => {
-    if (!CHAT_FEATURE_ENABLED) return;
     getChatConfigCached()
       .then((data) => {
         const parsed = Number(data?.group_max_members);
@@ -81,7 +80,6 @@ export default function useChatGroupDialog({
   }, [ensureChatConfig]);
 
   const loadGroupUsers = useCallback(async (query = '') => {
-    if (!CHAT_FEATURE_ENABLED) return;
     const isEmptyQuery = !String(query || '').trim();
     // Показываем кеш мгновенно для пустого запроса
     if (isEmptyQuery && _cachedUsers && (Date.now() - _cacheTs) < CACHE_TTL_MS) {

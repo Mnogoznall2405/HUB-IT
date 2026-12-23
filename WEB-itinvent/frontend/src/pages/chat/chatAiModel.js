@@ -1,4 +1,4 @@
-import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
+import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
 import { chatRevision } from '../../lib/chat/chatRevision';
 export { groupAiSidebarRowsByDate } from '../../components/chat/chatAiSidebarModel';
 export { resolveActiveAiBotRecord } from '../../components/chat/chatHelpers';
@@ -75,8 +75,6 @@ export const mergeAiStatusPayload = (current, payload, fallbackConversationId = 
   };
 };
 
-
-
 export const buildAiLiveDataNotice = ({
   activeConversationKind,
   activeConversationId,
@@ -148,7 +146,7 @@ export const shouldPollActiveAiThread = ({
   transportState = '',
   socketStatus,
   chatWsEnabled = CHAT_WS_ENABLED,
-  chatFeatureEnabled = CHAT_FEATURE_ENABLED,
+  chatFeatureEnabled = true,
 }) => {
   const conversationId = String(activeConversationId || '').trim();
   if (!chatFeatureEnabled || !conversationId || !canUseAiChat) return false;
