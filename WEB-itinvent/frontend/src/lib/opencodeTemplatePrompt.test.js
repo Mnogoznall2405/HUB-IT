@@ -75,7 +75,7 @@ describe('template prompt staged archive flow', () => {
 
   it('decide rejects extended formats outside the staged flow', () => {
     const { templates, calls } = createHarness();
-    const commandInput = composerInput({ text: 'заполни заявление на отпуск' });
+    const commandInput = composerInput({ text: 'Бланк: заполни заявление на отпуск' });
     templates.offer(commandInput, promptMessage());
     const info = calls.notify[0];
     expect(info.staged).toBeUndefined();
