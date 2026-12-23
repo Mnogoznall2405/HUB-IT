@@ -17,11 +17,13 @@ const alwaysPoll = () => true;
 
 function Harness({
   activeThreadTransportState = 'degraded',
+  conversationBootstrapComplete = true,
   incrementalPollMs = 1000,
   lastConversationsLoadAt = 0,
   loadConversations = vi.fn(),
   loadMessages,
   shouldPollFn,
+  sidebarSearchActive = false,
   socketStatus = 'disconnected',
 }) {
   const activeConversationIdRef = useRef('conv-1');
@@ -40,7 +42,7 @@ function Harness({
     activeConversationIdRef,
     activeThreadTransportState,
     buildActiveThreadPollLoadOptions: buildPollLoadOptions,
-    conversationBootstrapComplete: true,
+    conversationBootstrapComplete,
     degradedThreadRevalidateCountRef,
     incrementalPollMs,
     lastConversationsLoadAtRef,
@@ -52,7 +54,7 @@ function Harness({
     logChatDebugRef,
     messagesLoadingRef,
     messagesRef,
-    sidebarSearchActive: false,
+    sidebarSearchActive,
     shouldPollActiveThreadIncrementally: shouldPollFn || alwaysPoll,
     socketStatus,
     threadPollMs: 6000,
@@ -69,6 +71,7 @@ describe('useChatActiveThreadPolling', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('does not start overlapping degraded thread polls', async () => {
@@ -259,6 +262,108 @@ describe('useChatActiveThreadPolling', () => {
       expect(loadMessages).toHaveBeenCalledTimes(1);
     } finally {
       if (descriptor) Object.defineProperty(window.navigator, 'onLine', descriptor);
+    }
+  });
+
+  it('keeps polling the list across reconnect attempts and stops when connected', async () => {
+    const neverPoll = () => false;
+    const loadConversations = vi.fn();
+    const loadMessages = vi.fn();
+    const view = (status) => (
+      <Harness
+        socketStatus={status}
+        loadConversations={loadConversations}
+        loadMessages={loadMessages}
+        shouldPollFn={neverPoll}
+      />
+    );
+    const { rerender, unmount } = render(view('connecting'));
+    await vi.advanceTimersByTimeAsync(7500);
+    rerender(view('disconnected'));
+    await vi.advanceTimersByTimeAsync(5000);
+    rerender(view('reconnecting'));
+    await vi.advanceTimersByTimeAsync(2499);
+    expect(loadConversations).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(loadConversations).toHaveBeenCalledTimes(1);
+    expect(loadConversations).toHaveBeenCalledWith({ silent: true, force: true });
+    rerender(view('connected'));
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(loadConversations).toHaveBeenCalledTimes(1);
+    rerender(view('disconnected'));
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(loadConversations).toHaveBeenCalledTimes(2);
+    unmount();
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(loadConversations).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not overlap slow list polls while a request is still in flight', async () => {
+    const neverPoll = () => false;
+    let release;
+    const loadConversations = vi.fn().mockImplementationOnce(() => new Promise((resolve) => {
+      release = resolve;
+    }));
+    render(
+      <Harness
+        socketStatus="disconnected"
+        loadConversations={loadConversations}
+        loadMessages={vi.fn()}
+        shouldPollFn={neverPoll}
+      />,
+    );
+
+    await vi.advanceTimersByTimeAsync(45000);
+    expect(loadConversations).toHaveBeenCalledTimes(1);
+
+    release();
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(loadConversations).toHaveBeenCalledTimes(2);
+  });
+
+  it('pauses the list fallback while bootstrapping, searching, hidden or offline', async () => {
+    const neverPoll = () => false;
+    const loadConversations = vi.fn();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    const onLine = vi.spyOn(window.navigator, 'onLine', 'get');
+    const view = ({ bootstrap = true, search = false } = {}) => (
+      <Harness
+        socketStatus="disconnected"
+        conversationBootstrapComplete={bootstrap}
+        sidebarSearchActive={search}
+        loadConversations={loadConversations}
+        loadMessages={vi.fn()}
+        shouldPollFn={neverPoll}
+      />
+    );
+    try {
+      visibility.mockReturnValue('visible');
+      onLine.mockReturnValue(true);
+      const { rerender } = render(view({ bootstrap: false }));
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(loadConversations).not.toHaveBeenCalled();
+
+      rerender(view({ search: true }));
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(loadConversations).not.toHaveBeenCalled();
+
+      rerender(view());
+      visibility.mockReturnValue('hidden');
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(loadConversations).not.toHaveBeenCalled();
+
+      visibility.mockReturnValue('visible');
+      onLine.mockReturnValue(false);
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(loadConversations).not.toHaveBeenCalled();
+
+      onLine.mockReturnValue(true);
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(loadConversations).toHaveBeenCalledTimes(1);
+      expect(loadConversations).toHaveBeenCalledWith({ silent: true, force: true });
+    } finally {
+      visibility.mockRestore();
+      onLine.mockRestore();
     }
   });
 });
