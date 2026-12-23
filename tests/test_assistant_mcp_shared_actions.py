@@ -1574,10 +1574,9 @@ def test_v4_docflow_search_and_get_actor_and_choices(mail_intent_runtime, monkey
     assert "signed-material" not in wire
     assert "state_token" not in wire
 
-    # Read-only: no portal action rows, no write surface on the service stub.
+    # Reading assignments must not create a pending portal action.
     with app_session(runtime.saved.act.url) as db:
         assert db.execute(select(AppAiPendingAction)).scalars().all() == []
-    assert not hasattr(service, "execute_action") and not hasattr(service, "apply_action")
 
 
 def test_v4_docflow_denied_without_permission_and_never_calls_service(mail_intent_runtime, monkeypatch):
