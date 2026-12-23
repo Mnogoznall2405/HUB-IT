@@ -12,7 +12,7 @@ import {
   canOpenTransferActUpload,
   getTransferActUploadUrl,
 } from '../../lib/hubTaskIntegrations';
-import { CHAT_FEATURE_ENABLED, TASK_DISCUSSION_CHAT_ENABLED } from '../../lib/chatFeature';
+
 import { getTaskUnreadBoardLabel } from '../../lib/taskNavigation';
 import {
   HUB_REALTIME_CONNECTED_EVENT,
@@ -89,7 +89,7 @@ export default function useTasksPageController() {
   const canCreateTasks = hasAnyPermission(['tasks.create', 'tasks.write']);
   const canWriteTasks = hasPermission('tasks.write');
   const canReviewTasks = hasPermission('tasks.review');
-  const taskDiscussionChatEnabled = CHAT_FEATURE_ENABLED && TASK_DISCUSSION_CHAT_ENABLED;
+  const canReadChat = hasPermission('chat.read');
   const canUseControllerTab = canReviewTasks;
 
   const [error, setError] = useState('');
@@ -187,7 +187,6 @@ export default function useTasksPageController() {
     taskUserAutocompleteSlotProps,
     assigneeAutocompleteProps,
     getAssigneeAutocompleteInputValue,
-    taskDiscussionChatEnabled,
   });
 
   const list = useTasksListQuery({
@@ -211,8 +210,11 @@ export default function useTasksPageController() {
     mobileBoardFiltersOpen: filters.mobileBoardFiltersOpen,
   });
 
+  const taskDiscussionChatEnabled = list.tasksPayload?.meta?.task_discussion_enabled === true;
+
   const boardFiltersPanelProps = useMemo(() => ({
     ...filters.boardFiltersPanelProps,
+    taskDiscussionChatEnabled,
     departments: list.departments,
     controllers: list.controllers,
     selectedBoardAssignee: getAssigneeById(filters.assigneeFilter),
@@ -226,6 +228,7 @@ export default function useTasksPageController() {
     getAssigneeById,
     list.controllers,
     list.departments,
+    taskDiscussionChatEnabled,
   ]);
 
   const personalRoleCounts = useMemo(() => {
@@ -249,7 +252,7 @@ export default function useTasksPageController() {
     user,
     canManageAllTasks,
     canReviewTasks,
-    taskDiscussionChatEnabled,
+    canReadChat,
     isMobile,
     ui,
     setError,
@@ -844,6 +847,8 @@ export default function useTasksPageController() {
     selectedTaskTab: details.selectedTaskTab,
     selectedTaskView: details.selectedTaskView,
     taskDiscussionChatEnabled,
+    detailDiscussionEnabled: details.taskDiscussionChatEnabled,
+    detailArchiveComments: details.archiveComments,
     discussionOpening: details.discussionOpening,
     discussionError: details.discussionError,
     discussionConversationId: details.selectedDiscussionConversationId,

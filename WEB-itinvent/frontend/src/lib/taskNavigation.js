@@ -1,19 +1,13 @@
-import * as chatFeatureFlags from './chatFeature';
-
 export const TASK_DETAIL_TABS = ['comments', 'files', 'history'];
 export const TASK_DETAIL_VIEWS = ['overview', 'discussion', 'canvas'];
 
-function defaultTaskDiscussionEnabled() {
-  return Boolean(chatFeatureFlags.TASK_DISCUSSION_CHAT_ENABLED);
-}
-
-export function getDefaultTaskDetailTab(taskDiscussionEnabled = defaultTaskDiscussionEnabled()) {
+export function getDefaultTaskDetailTab(taskDiscussionEnabled = false) {
   return taskDiscussionEnabled ? 'files' : 'comments';
 }
 
 export function normalizeTaskDetailTab(
   value,
-  taskDiscussionEnabled = defaultTaskDiscussionEnabled(),
+  taskDiscussionEnabled = false,
 ) {
   const normalized = String(value || '').trim().toLowerCase();
   if (TASK_DETAIL_TABS.includes(normalized)) return normalized;
@@ -31,7 +25,7 @@ export function buildTaskDetailPath(
     tab,
     view,
     message,
-    taskDiscussionEnabled = defaultTaskDiscussionEnabled(),
+    taskDiscussionEnabled,
   } = {},
 ) {
   const normalizedId = String(taskId || '').trim();
@@ -53,7 +47,9 @@ export function buildTaskDetailPath(
   const explicitTab = tab != null && String(tab).trim() !== '';
   if (explicitTab) {
     params.set('task_tab', normalizeTaskDetailTab(tab, taskDiscussionEnabled));
-  } else if (!taskDiscussionEnabled) {
+  } else if (taskDiscussionEnabled === false) {
+    // Only an explicit false pins the legacy comments tab: at bare link-creation
+    // time the server capability is unknown and the loaded detail must choose.
     params.set('task_tab', getDefaultTaskDetailTab(false));
   }
 
@@ -63,24 +59,21 @@ export function buildTaskDetailPath(
 
 export function getTaskNotificationPath(
   item,
-  { taskDiscussionEnabled = defaultTaskDiscussionEnabled() } = {},
+  { taskDiscussionEnabled } = {},
 ) {
   const entityType = String(item?.entity_type || '').trim().toLowerCase();
   const entityId = String(item?.entity_id || '').trim();
   if (entityType !== 'task' || !entityId) return '/dashboard';
 
   const eventType = String(item?.event_type || '').trim().toLowerCase();
-  if (taskDiscussionEnabled) {
-    if (eventType === 'task.comment_added') {
-      return buildTaskDetailPath(entityId, { tab: 'comments', taskDiscussionEnabled: true });
-    }
-    return buildTaskDetailPath(entityId, { taskDiscussionEnabled: true });
+  if (eventType === 'task.comment_added') {
+    return buildTaskDetailPath(entityId, { tab: 'comments', taskDiscussionEnabled });
   }
-  return buildTaskDetailPath(entityId, { tab: 'comments', taskDiscussionEnabled: false });
+  return buildTaskDetailPath(entityId, { taskDiscussionEnabled });
 }
 
 export function getTaskCommentsTabLabel({
-  taskDiscussionEnabled = defaultTaskDiscussionEnabled(),
+  taskDiscussionEnabled = false,
   count = 0,
 } = {}) {
   const normalizedCount = Number(count) || 0;
@@ -90,18 +83,18 @@ export function getTaskCommentsTabLabel({
   return normalizedCount > 0 ? `Комментарии (${normalizedCount})` : 'Комментарии';
 }
 
-export function getTaskUnreadFilterLabel(taskDiscussionEnabled = defaultTaskDiscussionEnabled()) {
+export function getTaskUnreadFilterLabel(taskDiscussionEnabled = false) {
   return taskDiscussionEnabled ? 'Новое в архиве' : 'Есть новые комментарии';
 }
 
-export function getTaskUnreadFocusLabel(taskDiscussionEnabled = defaultTaskDiscussionEnabled()) {
+export function getTaskUnreadFocusLabel(taskDiscussionEnabled = false) {
   return taskDiscussionEnabled ? 'С новым в архиве' : 'С новыми комментариями';
 }
 
-export function getTaskUnreadBoardLabel(taskDiscussionEnabled = defaultTaskDiscussionEnabled()) {
+export function getTaskUnreadBoardLabel(taskDiscussionEnabled = false) {
   return taskDiscussionEnabled ? 'Архив' : 'Комментарии';
 }
 
-export function getTaskUnreadBadgeLabel(taskDiscussionEnabled = defaultTaskDiscussionEnabled()) {
+export function getTaskUnreadBadgeLabel(taskDiscussionEnabled = false) {
   return taskDiscussionEnabled ? 'Новое в архиве' : 'Новый комментарий';
 }

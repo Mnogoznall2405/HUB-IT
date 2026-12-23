@@ -1,12 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
-
-const chatFeature = vi.hoisted(() => ({ taskDiscussion: false }));
-
-vi.mock('./chatFeature', () => ({
-  get TASK_DISCUSSION_CHAT_ENABLED() {
-    return chatFeature.taskDiscussion;
-  },
-}));
+import { describe, expect, it } from 'vitest';
 
 import {
   buildTaskDetailPath,
@@ -17,22 +9,19 @@ import {
 } from './taskNavigation';
 
 describe('taskNavigation', () => {
-  it('defaults to comments tab when task discussion chat is disabled', () => {
-    chatFeature.taskDiscussion = false;
+  it('defaults to comments tab when discussion is not enabled', () => {
     expect(getDefaultTaskDetailTab()).toBe('comments');
     expect(normalizeTaskDetailTab('')).toBe('comments');
     expect(normalizeTaskDetailTab('unexpected')).toBe('comments');
   });
 
-  it('defaults to files tab when task discussion chat is enabled', () => {
-    chatFeature.taskDiscussion = true;
-    expect(getDefaultTaskDetailTab()).toBe('files');
-    expect(normalizeTaskDetailTab('')).toBe('files');
-    expect(normalizeTaskDetailTab('history')).toBe('history');
+  it('defaults to files tab when discussion is explicitly enabled', () => {
+    expect(getDefaultTaskDetailTab(true)).toBe('files');
+    expect(normalizeTaskDetailTab('', true)).toBe('files');
+    expect(normalizeTaskDetailTab('history', true)).toBe('history');
   });
 
-  it('builds task paths without forcing comments tab when discussion chat is enabled', () => {
-    chatFeature.taskDiscussion = true;
+  it('builds neutral task paths when the discussion capability is unknown', () => {
     expect(buildTaskDetailPath('task-1')).toBe('/tasks?task=task-1');
     expect(buildTaskDetailPath('task-1', { tab: 'comments' })).toBe('/tasks?task=task-1&task_tab=comments');
     expect(buildTaskDetailPath('task-1', { view: 'canvas' })).toBe('/tasks?task=task-1&task_detail_view=canvas');
@@ -43,15 +32,24 @@ describe('taskNavigation', () => {
     expect(normalizeTaskDetailView('unexpected')).toBe('overview');
   });
 
-  it('builds legacy comment deep links when discussion chat is disabled', () => {
-    chatFeature.taskDiscussion = false;
-    expect(buildTaskDetailPath('task-1')).toBe('/tasks?task=task-1&task_tab=comments');
-    expect(getTaskNotificationPath({ entity_type: 'task', entity_id: 'task-1' }))
+  it('pins the legacy comments tab only for an explicit disabled capability', () => {
+    expect(buildTaskDetailPath('task-1', { taskDiscussionEnabled: false }))
       .toBe('/tasks?task=task-1&task_tab=comments');
+    expect(buildTaskDetailPath('task-1', { taskDiscussionEnabled: true }))
+      .toBe('/tasks?task=task-1');
   });
 
-  it('routes legacy comment notifications to archive tab when discussion chat is enabled', () => {
-    chatFeature.taskDiscussion = true;
+  it('keeps generic notification links neutral when the capability is unknown', () => {
+    expect(getTaskNotificationPath({ entity_type: 'task', entity_id: 'task-1' }))
+      .toBe('/tasks?task=task-1');
+    expect(getTaskNotificationPath({
+      entity_type: 'task',
+      entity_id: 'task-1',
+      event_type: 'task.assigned',
+    })).toBe('/tasks?task=task-1');
+  });
+
+  it('always routes comment notifications to the comments/archive tab', () => {
     expect(getTaskNotificationPath({
       entity_type: 'task',
       entity_id: 'task-1',
@@ -60,7 +58,7 @@ describe('taskNavigation', () => {
     expect(getTaskNotificationPath({
       entity_type: 'task',
       entity_id: 'task-1',
-      event_type: 'task.assigned',
-    })).toBe('/tasks?task=task-1');
+      event_type: 'task.comment_added',
+    }, { taskDiscussionEnabled: true })).toBe('/tasks?task=task-1&task_tab=comments');
   });
 });

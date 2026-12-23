@@ -38,7 +38,6 @@ export default function useTasksFilters({
   taskUserAutocompleteSlotProps,
   assigneeAutocompleteProps,
   getAssigneeAutocompleteInputValue,
-  taskDiscussionChatEnabled,
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -254,7 +253,6 @@ export default function useTasksFilters({
     onHasAttachmentsChange: setHasAttachments,
     unreadCommentsOnly,
     onUnreadCommentsOnlyChange: setUnreadCommentsOnly,
-    taskDiscussionChatEnabled,
     onResetFilters: resetFilters,
     handleSingleAssigneeAutocompleteChange,
     renderTaskUserOption,
@@ -281,7 +279,6 @@ export default function useTasksFilters({
     selectedBoardDepartment,
     setAssigneeFilter,
     statusFilter,
-    taskDiscussionChatEnabled,
     taskUserAutocompleteSlotProps,
     ui,
     unreadCommentsOnly,

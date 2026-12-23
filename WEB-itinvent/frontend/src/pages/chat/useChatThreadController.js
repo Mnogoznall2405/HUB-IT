@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { chatAPI } from '../../api/client';
 import { mergeThreadActionCard } from '../../lib/chat/chatSendAck';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+
 import { emitAgentDebugLog } from '../../lib/debugClientLog';
 import { getOrFetchSWR, invalidateSWRCacheByPrefix, peekSWRCache } from '../../lib/swrCache';
 import { buildChatThreadCacheKeyParts } from './chatCacheKeys';
@@ -548,7 +548,7 @@ export default function useChatThreadController({
     requireSuccess = false,
   } = {}) => {
     const id = String(conversationId || '').trim();
-    if (!CHAT_FEATURE_ENABLED || !id) {
+    if (!id) {
       hydratedThreadConversationIdRef.current = '';
       setThreadWindow(threadWindowFromPayload());
       setMessagesHasMore(false);
@@ -741,7 +741,7 @@ export default function useChatThreadController({
     const id = String(conversationId || '').trim();
     const beforeId = String(beforeMessageId || '').trim();
     let afterId = String(afterMessageId || '').trim();
-    if (!CHAT_FEATURE_ENABLED || !id) {
+    if (!id) {
       hydratedThreadConversationIdRef.current = '';
       setThreadWindow(threadWindowFromPayload());
       setMessagesHasMore(false);

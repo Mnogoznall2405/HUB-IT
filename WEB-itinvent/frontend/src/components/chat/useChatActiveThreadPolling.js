@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 
-import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
+import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
 import { emitAgentDebugLog } from '../../lib/debugClientLog';
 import {
   CHAT_SWR_STALE_TIME_MS,
@@ -55,7 +55,7 @@ export default function useChatActiveThreadPolling({
   }, [socketStatus]);
 
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || !conversationBootstrapComplete) return undefined;
+    if (!conversationBootstrapComplete) return undefined;
 
     const shouldReconcileOnVisible = () => {
       const now = Date.now();
@@ -122,7 +122,7 @@ export default function useChatActiveThreadPolling({
   ]);
 
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || CHAT_WS_ENABLED) return undefined;
+    if (CHAT_WS_ENABLED) return undefined;
     const intervalId = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (!sidebarSearchActive) {
@@ -133,7 +133,7 @@ export default function useChatActiveThreadPolling({
   }, [listPollMs, loadConversations, sidebarSearchActive]);
 
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || CHAT_WS_ENABLED || !activeConversationId) return undefined;
+    if (CHAT_WS_ENABLED || !activeConversationId) return undefined;
     const intervalId = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void Promise.resolve(

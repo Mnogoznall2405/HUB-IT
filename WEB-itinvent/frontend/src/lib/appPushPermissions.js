@@ -1,6 +1,6 @@
-import { CHAT_FEATURE_ENABLED } from './chatFeature';
 
-export function hasAnyAppPushPermission(hasPermission, { chatFeatureEnabled = CHAT_FEATURE_ENABLED } = {}) {
+
+export function hasAnyAppPushPermission(hasPermission, { chatFeatureEnabled = true } = {}) {
   if (typeof hasPermission !== 'function') return false;
   return Boolean(
     hasPermission('mail.access')

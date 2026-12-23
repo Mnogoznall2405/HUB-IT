@@ -69,7 +69,8 @@ describe('windowsNotifications helper', () => {
   });
 
   it('maps hub notifications to deep links', () => {
-    expect(getHubNotificationNavigateTo({ entity_type: 'task', entity_id: 'task-1' })).toBe('/tasks?task=task-1&task_tab=comments');
+    expect(getHubNotificationNavigateTo({ entity_type: 'task', entity_id: 'task-1' })).toBe('/tasks?task=task-1');
+    expect(getHubNotificationNavigateTo({ entity_type: 'task', entity_id: 'task-1', event_type: 'task.comment_added' })).toBe('/tasks?task=task-1&task_tab=comments');
     expect(getHubNotificationNavigateTo({ entity_type: 'announcement', entity_id: 'ann-9' })).toBe('/feed?post=ann-9');
     expect(getHubNotificationNavigateTo({ entity_type: 'chat', entity_id: 'conv-3' })).toBe('/chat?conversation=conv-3');
     expect(getHubNotificationNavigateTo({
@@ -163,7 +164,7 @@ describe('windowsNotifications helper', () => {
 
     notificationInstances[0].onclick?.();
     expect(window.focus).toHaveBeenCalled();
-    expect(onNavigate).toHaveBeenCalledWith('/tasks?task=task-77&task_tab=comments', payload);
+    expect(onNavigate).toHaveBeenCalledWith('/tasks?task=task-77', payload);
     expect(notificationInstances[0].close).toHaveBeenCalled();
   });
 
@@ -198,7 +199,7 @@ describe('windowsNotifications helper', () => {
     expect(notificationInstances).toHaveLength(0);
     expect(desktopBridgeMocks.show).toHaveBeenNthCalledWith(1, expect.objectContaining({
       id: 'task:hub-notification-native',
-      route: '/tasks?task=task-77&task_tab=comments',
+      route: '/tasks?task=task-77',
     }));
     expect(desktopBridgeMocks.show).toHaveBeenNthCalledWith(2, expect.objectContaining({
       route: '/mail?folder=inbox&message=encoded-message-native&mailbox_id=mailbox-1',

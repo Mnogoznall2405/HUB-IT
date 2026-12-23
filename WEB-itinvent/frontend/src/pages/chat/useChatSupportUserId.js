@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 
 import chatConfigAPI from '../../api/chatConfig';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
 
 // Ответ /chat/config зависит от пользователя, поэтому кеш ключуется по его id и живёт до перезагрузки страницы.
 const supportUserIdByViewer = new Map();
@@ -13,7 +12,7 @@ export default function useChatSupportUserId(userId) {
   const [supportUserId, setSupportUserId] = useState(() => supportUserIdByViewer.get(viewerId) || 0);
 
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || !viewerId) return undefined;
+    if (!viewerId) return undefined;
     setSupportUserId(supportUserIdByViewer.get(viewerId) || 0);
     let cancelled = false;
     Promise.resolve(chatConfigAPI.getConfig())

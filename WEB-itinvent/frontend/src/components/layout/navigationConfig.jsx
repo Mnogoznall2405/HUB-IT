@@ -28,7 +28,7 @@ import HelpOutlineOutlinedIcon from '@mui/icons-material/HelpOutlineOutlined';
 import RecordVoiceOverOutlinedIcon from '@mui/icons-material/RecordVoiceOverOutlined';
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
+
 import { canShowAssistantInNavigation } from '../../lib/assistantAccess';
 import { INVENTORY_SECTION_LABEL } from '../../lib/appBranding';
 import { DEFAULT_MOBILE_BOTTOM_NAV_ITEMS } from '../../lib/mobileNavigationPreferences';
@@ -38,14 +38,14 @@ export const navigationItems = [
   { path: '/feed', label: 'Лента', shortLabel: 'Лента', icon: <DynamicFeedRoundedIcon />, permission: 'dashboard.read', group: 'main' },
   { path: '/tasks', label: 'Задачи', shortLabel: 'Задачи', icon: <TaskAltIcon />, permission: 'tasks.read', group: 'main' },
   { path: '/tickets', label: 'Билеты', shortLabel: 'Билеты', icon: <ConfirmationNumberIcon />, permission: 'tickets.read', group: 'main' },
-  ...(CHAT_FEATURE_ENABLED ? [{
+  {
     path: '/chat',
     label: 'Корпоративный чат',
     shortLabel: 'Чат',
     icon: <ForumOutlinedIcon />,
     permission: 'chat.read',
     group: 'main',
-  }] : []),
+  },
   {
     path: '/ai-agent',
     label: 'HUB Assistant',

@@ -1,6 +1,6 @@
 import { startTransition, useEffect, useRef } from 'react';
 
-import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../lib/chatFeature';
+import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
 import { emitAgentDebugLog } from '../../lib/debugClientLog';
 import { invalidateSWRCacheByPrefix } from '../../lib/swrCache';
 import {
@@ -117,7 +117,7 @@ export default function useChatSocketEvents({
   }, [userId]);
 
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED || !CHAT_WS_ENABLED) return undefined;
+    if (!CHAT_WS_ENABLED) return undefined;
     // The bootstrap socket can already be connected before this page mounts —
     // its status event fired before we subscribed. Replay the live state so
     // the header does not sit on a stale "connecting" (R1). Anything other

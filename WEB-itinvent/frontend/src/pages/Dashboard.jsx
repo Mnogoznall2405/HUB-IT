@@ -57,7 +57,7 @@ import {
   normalizeDashboardSections,
   usePreferences,
 } from '../contexts/PreferencesContext';
-import { CHAT_FEATURE_ENABLED } from '../lib/chatFeature';
+
 import { CHAT_SOCKET_UNREAD_SUMMARY_EVENT } from '../lib/chatSocket';
 import {
   hubRealtimeSocket,
@@ -681,7 +681,7 @@ export default function Dashboard() {
   const canReadTasks = hasPermission('tasks.read');
   const canCreateTasks = hasPermission('tasks.create') || hasPermission('tasks.write');
   const canReadMail = hasPermission('mail.access');
-  const canReadChat = CHAT_FEATURE_ENABLED && hasPermission('chat.read');
+  const canReadChat = hasPermission('chat.read');
   const canReadNews = hasPermission('dashboard.read');
   const canReadDocflow = hasPermission('docflow.read');
 

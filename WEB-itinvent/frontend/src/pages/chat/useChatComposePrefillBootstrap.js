@@ -6,7 +6,6 @@ import {
   isChatComposePrefillRoute,
   readChatComposePrefill,
 } from '../../lib/chatComposePrefill';
-import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
 
 export function stripComposePrefillSearch(search = '') {
   const searchParams = new URLSearchParams(String(search || ''));
@@ -21,7 +20,7 @@ export function resolveComposePrefillConversationId(created, items = []) {
 }
 
 export function shouldHandleComposePrefillRoute({
-  chatFeatureEnabled = CHAT_FEATURE_ENABLED,
+  chatFeatureEnabled = true,
   locationSearch = '',
   handled = false,
 } = {}) {
@@ -96,7 +95,6 @@ export default function useChatComposePrefillBootstrap({
   const shareComposePrefillHandledRef = useRef(false);
 
   useEffect(() => {
-    if (!CHAT_FEATURE_ENABLED) return;
     if (!isChatComposePrefillRoute(locationSearch)) {
       shareComposePrefillHandledRef.current = false;
       return;

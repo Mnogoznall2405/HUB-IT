@@ -52,6 +52,8 @@ vi.mock('./pages/Dashboard', () => ({ default: () => <main data-testid="page-das
 vi.mock('./pages/Feed', () => ({ default: () => <main data-testid="page-feed">feed page</main> }));
 vi.mock('./pages/Tickets', () => ({ default: () => <main data-testid="page-tickets">tickets page</main> }));
 vi.mock('./pages/Tasks', () => ({ default: () => <main data-testid="page-tasks">tasks page</main> }));
+vi.mock('./pages/chat/Chat', () => ({ default: () => <main data-testid="page-chat">chat page</main> }));
+vi.mock('./pages/ChatOpen', () => ({ default: () => <main data-testid="page-chat-open">chat open page</main> }));
 vi.mock('./pages/Settings', () => ({ default: () => <main data-testid="page-settings">settings page</main> }));
 vi.mock('./pages/AiAgent', () => ({ default: () => <main data-testid="page-ai-agent">ai agent page</main> }));
 vi.mock('./pages/About', () => ({ default: () => <main data-testid="page-about">about</main> }));
@@ -137,6 +139,28 @@ describe('grouped hub route layout', () => {
     expect(screen.queryByTestId('page-tickets')).toBeNull();
     expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument();
     expect(window.location.pathname).toBe('/dashboard');
+  });
+
+  it.each([
+    ['/chat', 'page-chat'],
+    ['/chat/open', 'page-chat-open'],
+  ])('renders %s with chat.read and redirects without it', async (path, marker) => {
+    harness.authState.user = { id: 7, role: 'user', about_onboarding_completed_at: '2026-08-13T10:00:00Z' };
+    harness.authState.authenticated = true;
+    harness.authState.permissions = ['dashboard.read', 'chat.read'];
+    window.history.replaceState({}, '', path);
+
+    const { unmount } = render(<App />);
+    expect(await screen.findByTestId(marker)).toBeInTheDocument();
+    unmount();
+
+    harness.authState.permissions = ['dashboard.read'];
+    window.history.replaceState({}, '', path);
+    render(<App />);
+
+    await waitFor(() => expect(window.location.pathname).not.toBe(path));
+    expect(screen.queryByTestId(marker)).toBeNull();
+    expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument();
   });
 
   it('renders /ai-agent only for the AI sandbox permission', async () => {

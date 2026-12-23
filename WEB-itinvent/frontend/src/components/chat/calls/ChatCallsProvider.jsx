@@ -10,7 +10,7 @@ import { useInRouterContext, useNavigate } from 'react-router-dom';
 
 import { chatCallsAPI, leaveCallOnUnload } from '../../../api/chatCalls';
 import { useAuth } from '../../../contexts/AuthContext';
-import { CHAT_FEATURE_ENABLED, CHAT_WS_ENABLED } from '../../../lib/chatFeature';
+import { CHAT_WS_ENABLED } from '../../../lib/chatFeature';
 import {
   isDesktopMicrophoneDiagnosticsAvailable,
   requestDesktopMicrophoneDiagnosis,
@@ -62,7 +62,7 @@ export default function ChatCallsProvider({ children, bare = false, onContextVal
   const { user, hasPermission } = useAuth();
   const inRouter = useInRouterContext();
   const selfUserId = user?.id != null ? String(user.id) : '';
-  const featureAvailable = CHAT_CALLS_VISIBLE && CHAT_FEATURE_ENABLED
+  const featureAvailable = CHAT_CALLS_VISIBLE
     && CHAT_WS_ENABLED
     && Boolean(selfUserId)
     && hasPermission('chat.read');
