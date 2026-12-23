@@ -514,43 +514,16 @@ def test_deepseek_max_reasoning_reaches_provider(assistant_runtime, monkeypatch,
         assert "reasoning_effort" not in requests[0]
 
 
-@pytest.mark.parametrize(("text", "expected"), [
-    ("В каком кабинете сидит Иванов Пётр?", {"hub_hub_directory_people_search", "question"}),
-    ("Какой отдел у Петрова Дмитрия?", {"hub_hub_directory_people_search", "question"}),
-    ("Какой внутренний телефон у Анны Соколовой?", {"hub_hub_directory_people_search", "question"}),
-    ("Найди рабочую почту: Петрова-Орлова Анна. Не создавай письмо.",
-     {"hub_hub_directory_people_search", "hub_hub_office_mail_contacts_resolve", "question"}),
-    ("Какой логин в чате у Александра Белова?", {"hub_hub_chat_users_search", "question"}),
-    ("Какой серийный номер у ноутбука IT-4509?",
-     {"hub_hub_itinvent_equipment_get_card", "hub_hub_itinvent_equipment_search", "question"}),
-    ("Найди инвентарный номер по серийному номеру CN23XY609",
-     {"hub_hub_itinvent_equipment_get_card", "hub_hub_itinvent_equipment_search", "question"}),
-    ("Сколько тонера осталось в принтере № 00567?",
-     {"hub_hub_mfu_device_status", "hub_hub_itinvent_equipment_get_card", "question"}),
-    ("Какая техника за мной числится?", {"hub_hub_me_equipment", "question"}),
-    ("Кто прислал письмо «График отпусков»?", {"hub_hub_office_mail_search", "hub_hub_office_mail_get_message", "question"}),
-    ("Какая техника за мной числится? Отправь список в чат.", None),
-    ("В каком кабинете сидит Иванов и кто его начальник?", None),
-    ("Какой отдел у автора письма?", None),
-    ("Какая должность у исполнителя задачи?", None),
-    ("В каком кабинете сидит мой руководитель?", None),
-    ("Какой отдел у него?", None),
-    ("Какая должность у Исполнителя?", None),
-    ("Какой отдел у Автора Письма?", None),
-    ("Какой отдел у директора филиала?", None),
-    ("Найди рабочую почту Иванова и отправь отчёт.", None),
-    ("Сколько тонера осталось в принтере бухгалтерии?", None),
-    ("Сколько тонера осталось в принтере HP4050?", None),
-    ("Какой серийный номер у ноутбука моего руководителя?", None),
-    ("Какой серийный номер у техники INV-999? Перемести её в отдел ИТ.", None),
-    ("В каком кабинете сидит Иванов?\nПрикреплён файл: input/note.txt", None),
-    ("Кто прислал письмо «Протокол»? Поставь ему задачу", None),
-    ("Найди договор в моих файлах и передай в работу.", None),
-    ("Какая техника за мной числится?\nПришли список по почте.", None),
-    ("В каком кабинете сидит Иванов? Запомни это.", None),
-    ("Где он?", None),
+@pytest.mark.parametrize("text", [
+    "Покажи мою технику",
+    "Покажи, пожалуйста, мою технику",
+    "Какая техника за мной числится? Поставь задачу инженеру.",
+    "Какой отдел у Петрова Дмитрия?",
+    "В каком кабинете сидит Иванов и кто его начальник?",
+    "Где он?",
+    "В каком кабинете сидит Иванов?\nПрикреплён файл: input/note.txt",
 ])
-def test_completion_focuses_only_standalone_lookups(assistant_runtime, monkeypatch, text, expected):
+def test_completion_preserves_offered_tools_regardless_of_phrasing(assistant_runtime, monkeypatch, text):
     selected = []
 
     def stream(**kwargs):
@@ -564,6 +537,7 @@ def test_completion_focuses_only_standalone_lookups(assistant_runtime, monkeypat
              "hub_hub_itinvent_equipment_get_card", "hub_hub_itinvent_equipment_search",
              "hub_hub_mfu_device_status",
              "hub_hub_office_mail_search", "hub_hub_office_mail_get_message", "docs_create_docx",
+             "docs_create_xlsx",
              "hub_hub_office_action_task_create_draft"]
     tools = [{"type": "function", "function": {"name": name, "parameters": {"type": "object"}}} for name in names]
     request = {"role": "user", "content": text}
@@ -574,14 +548,11 @@ def test_completion_focuses_only_standalone_lookups(assistant_runtime, monkeypat
         }]},
         {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
     ]
-    focused = [name for name in names if not expected or name in expected]
-    # Own-equipment lookups deliberately stay focused even after earlier turns
-    # (tool_selection focuses them whenever the latest user message is the bare
-    # lookup); every other pattern still requires a single-turn conversation.
-    stays_focused = expected == {"hub_hub_me_equipment", "question"}
+    # Tool exposure no longer depends on the wording of the request: the employee's
+    # client decides which tools to offer and the gateway forwards them unmodified.
     for messages, offered, choice, wanted in [
-        ([request], tools, "auto", focused),
-        (previous + [request], tools, "auto", focused if stays_focused else names),
+        ([request], tools, "auto", names),
+        (previous + [request], tools, "auto", names),
         ([request, *other_tool], tools, "auto", names),
         ([request], tools, {"type": "function", "function": {"name": "docs_create_docx"}}, names),
         ([request], tools, "required", names),
