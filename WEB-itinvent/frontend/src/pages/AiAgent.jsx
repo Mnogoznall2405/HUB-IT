@@ -34,6 +34,7 @@ const DesktopMailSource = lazy(() => import('../components/aiAgent/DesktopMailSo
 const DesktopTemplateSource = lazy(() => import('../components/aiAgent/DesktopTemplateSource'));
 const DesktopHistoryDialog = lazy(() => import('../components/aiAgent/DesktopHistoryDialog'));
 const SharedDocuments = lazy(() => import('../components/aiAgent/SharedDocuments'));
+const SharedDocflowTasks = lazy(() => import('../components/aiAgent/SharedDocflowTasks'));
 const loadAssistantConversation = () => import('./chat/ChatPageContent');
 const AssistantConversation = lazy(() => loadAssistantConversation().then(({ ChatPageContent }) => ({
   default: ChatPageContent,
@@ -286,6 +287,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   const [templateRequest, setTemplateRequest] = useState(null);
   const [preparedMail, setPreparedMail] = useState(null);
   const [uploadView, setUploadView] = useState(null);
+  const [sessionActivity, setSessionActivity] = useState(null);
   const [transferDocuments, setTransferDocuments] = useState([]);
   // Shared-only surfaces: the held upload approval (frozen bridge info object) and the
   // archive file staged in the portal for the next plain composer submission.
@@ -311,6 +313,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   const [bridgeStatusDetail, setBridgeStatusDetail] = useState(null);
   const [permissionState, setPermissionState] = useState(emptyPermissionState);
   const userId = userBinding.hubUserId;
+  const { hasPermission } = useAuth();
   const [draft, setDraft] = useAssistantStartupDraft(userId);
   // Startup presentation for the current frame instance only: every reload starts covered again.
   // reveal: covered -> handoff (draft frozen, sent to the stock composer) -> leaving (fade) -> revealed.
@@ -318,6 +321,11 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   // Display hint only: undefined is a legacy GUI, null is a draft with no active session.
   const { activeSessionId } = startup;
   activeSessionRef.current = activeSessionId;
+  useEffect(() => {
+    // Activity tokens are exact-turn invalidations: a session switch or a fresh
+    // frame instance must never let a stale prompt/view unblock restored reads.
+    setSessionActivity(null);
+  }, [activeSessionId, frameSession.token]);
   stagedHistoryRef.current = stagedHistory;
   // A staged archive file is bound to the frame token, the account and the session it
   // was staged in. A draft staged before the first session is promoted into it exactly
@@ -645,6 +653,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
         apiClient.post('/assistant/input-observations', { session_id: sessionId, input_id: inputId, text }, { signal: grantRequest.signal }).catch(() => {});
       },
       onUploadTurnViewed: (sessionId) => setUploadView({ sessionId }),
+      onSessionActivity: shared ? setSessionActivity : undefined,
       getAssistantGrant: async () => {
         try {
           const { data } = await apiClient.post('/assistant/grant', { binding_id: bindingId }, { signal: grantRequest.signal });
@@ -1116,6 +1125,18 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
                 <Suspense fallback={null}>
                   <DesktopTemplateSource key={templateRequest.requestId} request={templateRequest}
                     controller={controllerRef.current} userId={userId} bindingId={bindingId} />
+                </Suspense>
+              )}
+              {!covering && sharedDocumentsAvailable && hasPermission('docflow.read') && (
+                <Suspense fallback={null}>
+                  <SharedDocflowTasks
+                    key={JSON.stringify([frameSession.token, userId, activeSessionId])}
+                    userId={userId}
+                    sessionId={activeSessionId}
+                    getController={getSharedController}
+                    activity={sessionActivity?.sessionId === activeSessionId ? sessionActivity : null}
+                    canAct={hasPermission('docflow.act')}
+                  />
                 </Suspense>
               )}
               {!covering && inlineFrame === frameSession.token && (shared

@@ -207,7 +207,7 @@ export default function DesktopActions({ bindingId, userId, pinned, preferredId,
                   onConfirmAction={(target) => decide(target, true)} onCancelAction={(target) => decide(target, false)} />
                 {waitingAttachment && activeSessionId != null ? (
                   <DesktopMailAttachment actionId={card.id} bindingId={bindingId} opencodeSessionId={activeSessionId}
-                    userId={userId} documents={availableDocuments} getSharedController={getSharedController} onAttached={refresh} />
+                    userId={userId} documents={availableDocuments} getSharedController={getSharedController} uploadView={uploadView} onAttached={refresh} />
                 ) : null}
               </Stack>
             );

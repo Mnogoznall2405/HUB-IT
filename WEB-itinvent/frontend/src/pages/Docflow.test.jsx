@@ -6,9 +6,10 @@ import { docflowAPI } from '../api/docflow';
 import { writeDocflowTasksCache } from './docflow/docflowTasksCache';
 
 
-const { useMediaQueryMock, authUser } = vi.hoisted(() => ({
+const { useMediaQueryMock, authUser, hasPermissionMock } = vi.hoisted(() => ({
   useMediaQueryMock: vi.fn(),
   authUser: { username: 'kozlovskii_me', id: 1, full_name: 'Козловский Максим Евгеньевич' },
+  hasPermissionMock: vi.fn(() => true),
 }));
 
 function setMuiInputValue(element, value) {
@@ -25,7 +26,7 @@ vi.mock('@mui/material/useMediaQuery', () => ({
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({
     user: authUser,
-    hasPermission: () => true,
+    hasPermission: hasPermissionMock,
   }),
 }));
 
@@ -74,6 +75,7 @@ vi.mock('../components/layout/MobileShellPageHeader', () => ({
 describe('Docflow page', () => {
   beforeEach(() => {
     sessionStorage.clear();
+    hasPermissionMock.mockReset().mockReturnValue(true);
     useMediaQueryMock.mockReset();
     useMediaQueryMock.mockReturnValue(false);
     docflowAPI.getProfile.mockReset();
@@ -1332,5 +1334,253 @@ describe('Docflow page', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('Docflow embedded assistant mode', () => {
+  const embeddedRef = '99999999-9999-4999-8999-999999999999';
+  const liveAccount = { userKey: '1', isCurrent: () => true };
+
+  const embeddedTask = (overrides = {}) => ({
+    ref: embeddedRef,
+    title: 'HUB-IT TEST · Встроенное задание',
+    number: '00-777',
+    task_type: 'ЗадачаИсполнителя',
+    task_type_label: 'Задача исполнителя',
+    completed: false,
+    state_token: 'test-only-embedded-live',
+    available_actions: [{
+      code: 'approve',
+      label: 'Согласовать',
+      tone: 'success',
+      comment_mode: 'optional',
+    }],
+    files: [],
+    ...overrides,
+  });
+
+  const renderEmbedded = (props = {}) => render(
+    <Docflow
+      assistantTaskRef={embeddedRef}
+      assistantAccount={liveAccount}
+      onAssistantClose={() => {}}
+      {...props}
+    />,
+  );
+
+  beforeEach(() => {
+    // This describe lives outside describe('Docflow page'): the outer beforeEach
+    // never runs here, so every shared mock must be reset explicitly or calls
+    // and implementations leak across tests.
+    vi.clearAllMocks();
+    hasPermissionMock.mockReset().mockReturnValue(true);
+    useMediaQueryMock.mockReset().mockReturnValue(false);
+    sessionStorage.clear();
+    docflowAPI.getProfile.mockResolvedValue({
+      configured: true,
+      login: 'personal.login',
+      status: 'valid',
+    });
+  });
+
+  it('opens exactly the picked assignment without touching list or assignment endpoints', async () => {
+    docflowAPI.getTask.mockResolvedValue(embeddedTask());
+
+    renderEmbedded();
+
+    expect(await screen.findByText('HUB-IT TEST · Встроенное задание')).toBeInTheDocument();
+    expect(docflowAPI.getTask).toHaveBeenNthCalledWith(1, embeddedRef, { includeRelated: false });
+    expect(docflowAPI.listTasks).not.toHaveBeenCalled();
+    expect(docflowAPI.getAssignmentCapability).not.toHaveBeenCalled();
+    expect(docflowAPI.getProfile).toHaveBeenCalled();
+  });
+
+  it('does not open the task when the assistant account is no longer current', async () => {
+    renderEmbedded({ assistantAccount: { userKey: '1', isCurrent: () => false } });
+    await act(async () => {
+      for (let index = 0; index < 4; index += 1) {
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+      }
+    });
+    expect(docflowAPI.getTask).not.toHaveBeenCalled();
+  });
+
+  it('confirms an action exactly once with the live ref, token and one idempotency key', async () => {
+    docflowAPI.getTask.mockResolvedValue(embeddedTask());
+    docflowAPI.applyTaskAction.mockResolvedValue({
+      command_id: 'abababababababababababababababab',
+      status: 'applied',
+      correlation_id: 'corr-embedded',
+      task: { ...embeddedTask(), completed: true, available_actions: [], state_token: null },
+    });
+
+    renderEmbedded();
+    fireEvent.click(await screen.findByRole('button', { name: 'Согласовать' }));
+    // Choosing an action never posts by itself.
+    expect(docflowAPI.applyTaskAction).not.toHaveBeenCalled();
+    expect(screen.getByText(/изменено непосредственно в 1С/)).toBeInTheDocument();
+    expect(screen.getByText(/00-777/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Согласовать' }).at(-1));
+
+    await waitFor(() => expect(docflowAPI.applyTaskAction).toHaveBeenCalledTimes(1));
+    const [refArg, bodyArg, keyArg] = docflowAPI.applyTaskAction.mock.calls[0];
+    expect(refArg).toBe(embeddedRef);
+    expect(bodyArg).toEqual({ action: 'approve', comment: '', state_token: 'test-only-embedded-live' });
+    expect(typeof keyArg).toBe('string');
+    expect(keyArg.length).toBeGreaterThan(8);
+    expect(await screen.findByText('1С подтвердила выполнение задания.')).toBeInTheDocument();
+  });
+
+  it('blocks a required-comment action until the comment is provided', async () => {
+    docflowAPI.getTask.mockResolvedValue(embeddedTask({
+      available_actions: [{
+        code: 'complete',
+        label: 'Выполнить',
+        tone: 'success',
+        comment_mode: 'required',
+      }],
+    }));
+
+    renderEmbedded();
+    fireEvent.click(await screen.findByRole('button', { name: 'Выполнить' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Выполнить' }).at(-1));
+    expect(docflowAPI.applyTaskAction).not.toHaveBeenCalled();
+    expect(screen.getByText(/Введите комментарий/)).toBeInTheDocument();
+
+    // Cancelling also never posts.
+    fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
+    expect(docflowAPI.applyTaskAction).not.toHaveBeenCalled();
+  });
+
+  it('refuses the confirm when a realtime refresh rotated the state token under the open dialog', async () => {
+    let resolveEnrichment;
+    const enrichment = new Promise((resolve) => { resolveEnrichment = resolve; });
+    docflowAPI.getTask
+      .mockResolvedValueOnce(embeddedTask()) // core read: fast, actions visible
+      .mockImplementationOnce(() => enrichment); // enrichment deferred under test control
+    docflowAPI.applyTaskAction.mockResolvedValue({ status: 'applied' });
+
+    renderEmbedded();
+    fireEvent.click(await screen.findByRole('button', { name: 'Согласовать' }));
+    expect(screen.getByText(/изменено непосредственно в 1С/)).toBeInTheDocument();
+
+    // 1C rotated the token: the enriched read lands while the dialog is open.
+    await act(async () => {
+      resolveEnrichment(embeddedTask({ state_token: 'test-only-after-refresh' }));
+      await enrichment;
+    });
+    await waitFor(() => expect(screen.queryByText(/изменено непосредственно в 1С/)).toBeInTheDocument());
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Согласовать' }).at(-1));
+
+    expect(docflowAPI.applyTaskAction).not.toHaveBeenCalled();
+    expect(await screen.findByText('Задание изменилось. Откройте действие заново.')).toBeInTheDocument();
+  });
+
+  it('hides actions entirely without the docflow.act permission', async () => {
+    hasPermissionMock.mockImplementation((permission) => permission !== 'docflow.act');
+    docflowAPI.getTask.mockResolvedValue(embeddedTask());
+
+    renderEmbedded();
+
+    expect(await screen.findByText('HUB-IT TEST · Встроенное задание')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Согласовать' })).not.toBeInTheDocument();
+  });
+
+  it('inline mode shows live action choices immediately without opening the details modal', async () => {
+    docflowAPI.getTask.mockResolvedValue(embeddedTask({
+      available_actions: [
+        { code: 'approve', label: 'Согласовать', tone: 'success', comment_mode: 'optional' },
+        { code: 'reject', label: 'Отклонить', tone: 'error', comment_mode: 'required' },
+      ],
+    }));
+
+    render(
+      <Docflow
+        assistantInline
+        assistantTaskRef={embeddedRef}
+        assistantAccount={liveAccount}
+        onAssistantClose={() => {}}
+      />,
+    );
+
+    // Both server-authorized choices are visible in the panel itself — no modal first.
+    expect(await screen.findByRole('button', { name: 'Согласовать' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Отклонить' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(docflowAPI.listTasks).not.toHaveBeenCalled();
+  });
+
+  it('inline confirm flow: no POST on selection, required comment blocked, exactly one POST with it', async () => {
+    docflowAPI.getTask.mockResolvedValue(embeddedTask({
+      available_actions: [
+        { code: 'reject', label: 'Отклонить', tone: 'error', comment_mode: 'required' },
+      ],
+    }));
+    docflowAPI.applyTaskAction.mockResolvedValue({
+      command_id: 'cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd',
+      status: 'applied',
+      correlation_id: 'corr-inline',
+      task: { ...embeddedTask(), completed: true, available_actions: [], state_token: null },
+    });
+
+    render(
+      <Docflow
+        assistantInline
+        assistantTaskRef={embeddedRef}
+        assistantAccount={liveAccount}
+        onAssistantClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Отклонить' }));
+    expect(docflowAPI.applyTaskAction).not.toHaveBeenCalled();
+
+    // The explicit confirmation dialog is the only write path; empty comment blocks it.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Отклонить' }).at(-1));
+    expect(docflowAPI.applyTaskAction).not.toHaveBeenCalled();
+    expect(screen.getByText(/Введите комментарий/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Комментарий или результат/), { target: { value: 'Не согласовано по бюджету' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Отклонить' }).at(-1));
+
+    await waitFor(() => expect(docflowAPI.applyTaskAction).toHaveBeenCalledTimes(1));
+    expect(docflowAPI.applyTaskAction).toHaveBeenCalledWith(
+      embeddedRef,
+      { action: 'reject', comment: 'Не согласовано по бюджету', state_token: 'test-only-embedded-live' },
+      expect.any(String),
+    );
+  });
+
+  it('inline mode shows no actions when the detail carries no state token', async () => {
+    docflowAPI.getTask.mockResolvedValue(embeddedTask({ state_token: null }));
+
+    render(
+      <Docflow
+        assistantInline
+        assistantTaskRef={embeddedRef}
+        assistantAccount={liveAccount}
+        onAssistantClose={() => {}}
+      />,
+    );
+
+    expect(await screen.findByText(/HUB-IT TEST · Встроенное задание/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Согласовать' })).not.toBeInTheDocument();
+    expect(docflowAPI.applyTaskAction).not.toHaveBeenCalled();
+  });
+
+  it('hides actions for completed and signature-bound tasks', async () => {
+    docflowAPI.getTask.mockResolvedValue(embeddedTask({ completed: true }));
+    const { unmount } = renderEmbedded();
+    expect(await screen.findByText('HUB-IT TEST · Встроенное задание')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Согласовать' })).not.toBeInTheDocument();
+    unmount();
+
+    docflowAPI.getTask.mockReset();
+    docflowAPI.getTask.mockResolvedValue(embeddedTask({ requires_digital_signature: true }));
+    renderEmbedded();
+    expect(await screen.findAllByText('HUB-IT TEST · Встроенное задание')).not.toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Согласовать' })).not.toBeInTheDocument();
   });
 });

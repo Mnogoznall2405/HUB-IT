@@ -343,6 +343,229 @@ describe('DesktopMailAttachment', () => {
     expect(uploadPosts()).toHaveLength(0);
   });
 
+  it('photo upload: a manually picked Cyrillic JPG reserves the pinned mime and attaches once', async () => {
+    const { onAttached } = renderPanel();
+    pickFile(CONTENT, 'Снимок.JPG');
+    await flush();
+    // Selection alone still fires nothing.
+    expect(assistantApi.post).not.toHaveBeenCalled();
+
+    trustedClick(uploadButton());
+    await flush();
+
+    const sessionPosts = assistantApi.post.mock.calls.filter(([url]) => url === SESSIONS);
+    expect(sessionPosts).toHaveLength(1);
+    expect(sessionPosts[0][1]).toMatchObject({
+      file_name: 'Снимок.JPG',
+      file_size: CONTENT.length,
+      mime_type: 'image/jpeg',
+      retention_days: 7,
+    });
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1]).toMatchObject({ file_id: 'file-1', sha256: contentSha });
+    expect(onAttached).toHaveBeenCalledWith('act-bound-2');
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it('photo upload: a pasted image.png auto-attaches the digested bytes once with no confirm', async () => {
+    // The clipboard photo arrives through the exact composer-upload path: the bridge
+    // claim hands over the immutable stock-named file, never a data URI or path.
+    const file = new File([CONTENT], 'image.png', { type: 'image/png' });
+    const controller = {
+      claimMailUpload: vi.fn(async () => file),
+      listMailUploads: vi.fn(() => []),
+    };
+    const onAttached = vi.fn();
+    render(
+      <DesktopMailAttachment
+        actionId={ACTION_ID}
+        bindingId={BINDING}
+        opencodeSessionId={OC_SESSION}
+        userId={USER_ID}
+        documents={[savedDocument]}
+        getSharedController={() => controller}
+        onAttached={onAttached}
+      />,
+    );
+    await flush();
+
+    expect(controller.claimMailUpload).toHaveBeenCalledTimes(1);
+    const sessionPosts = assistantApi.post.mock.calls.filter(([url]) => url === SESSIONS);
+    expect(sessionPosts).toHaveLength(1);
+    expect(sessionPosts[0][1]).toMatchObject({
+      file_name: 'image.png',
+      file_size: CONTENT.length,
+      mime_type: 'image/png',
+      retention_days: 7,
+    });
+    expect(assistantApi.put).toHaveBeenCalledTimes(1);
+    const [, chunk] = assistantApi.put.mock.calls[0];
+    expect([...new Uint8Array(await chunk.arrayBuffer())]).toEqual([...CONTENT]);
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1]).toMatchObject({ file_id: 'file-1', sha256: contentSha });
+    expect(onAttached).toHaveBeenCalledWith('act-bound-2');
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it('settled view: a same-session view retries a null scan and attaches the late photo once', async () => {
+    const file = new File([CONTENT], 'image.png', { type: 'image/png' });
+    const controller = {
+      claimMailUpload: vi.fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(file),
+      listMailUploads: vi.fn(() => []),
+    };
+    const onAttached = vi.fn();
+    const props = {
+      actionId: ACTION_ID,
+      bindingId: BINDING,
+      opencodeSessionId: OC_SESSION,
+      userId: USER_ID,
+      documents: [savedDocument],
+      getSharedController: () => controller,
+      onAttached,
+    };
+    const { rerender } = render(<DesktopMailAttachment {...props} uploadView={null} />);
+    await flush();
+    // The initial scan found no exact-turn proof: nothing was uploaded or attached.
+    expect(controller.claimMailUpload).toHaveBeenCalledTimes(1);
+    expect(assistantApi.post).not.toHaveBeenCalled();
+
+    const view = { sessionId: OC_SESSION, kind: 'view' };
+    rerender(<DesktopMailAttachment {...props} uploadView={view} />);
+    await flush();
+
+    expect(controller.claimMailUpload).toHaveBeenCalledTimes(2);
+    const sessionPosts = assistantApi.post.mock.calls.filter(([url]) => url === SESSIONS);
+    expect(sessionPosts).toHaveLength(1);
+    expect(sessionPosts[0][1]).toMatchObject({ file_name: 'image.png', mime_type: 'image/png' });
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1]).toMatchObject({ file_id: 'file-1', sha256: contentSha });
+    expect(onAttached).toHaveBeenCalledWith('act-bound-2');
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+
+    // An identical repeated view object is not a new invalidation.
+    rerender(<DesktopMailAttachment {...props} uploadView={view} />);
+    await flush();
+    expect(controller.claimMailUpload).toHaveBeenCalledTimes(2);
+  });
+
+  it('settled view: a foreign-session view never retries the scan', async () => {
+    const controller = {
+      claimMailUpload: vi.fn(async () => null),
+      listMailUploads: vi.fn(() => []),
+    };
+    const props = {
+      actionId: ACTION_ID,
+      bindingId: BINDING,
+      opencodeSessionId: OC_SESSION,
+      userId: USER_ID,
+      documents: [savedDocument],
+      getSharedController: () => controller,
+      onAttached: vi.fn(),
+    };
+    const { rerender } = render(<DesktopMailAttachment {...props} uploadView={null} />);
+    await flush();
+    expect(controller.claimMailUpload).toHaveBeenCalledTimes(1);
+
+    rerender(<DesktopMailAttachment {...props} uploadView={{ sessionId: `ses_${'b'.repeat(26)}`, kind: 'view' }} />);
+    await flush();
+    expect(controller.claimMailUpload).toHaveBeenCalledTimes(1);
+    expect(assistantApi.post).not.toHaveBeenCalled();
+  });
+
+  it('settled view: repeated views during one pending scan queue exactly one retry', async () => {
+    let releaseFirst = null;
+    const first = new Promise((resolve) => { releaseFirst = resolve; });
+    const file = new File([CONTENT], 'image.png', { type: 'image/png' });
+    const controller = {
+      claimMailUpload: vi.fn()
+        .mockImplementationOnce(() => first)
+        .mockResolvedValue(file),
+      listMailUploads: vi.fn(() => []),
+    };
+    const props = {
+      actionId: ACTION_ID,
+      bindingId: BINDING,
+      opencodeSessionId: OC_SESSION,
+      userId: USER_ID,
+      documents: [savedDocument],
+      getSharedController: () => controller,
+      onAttached: vi.fn(),
+    };
+    const { rerender } = render(<DesktopMailAttachment {...props} uploadView={null} />);
+    await flush();
+    expect(controller.claimMailUpload).toHaveBeenCalledTimes(1);
+
+    // Two distinct view invalidations land while the first scan is still pending.
+    rerender(<DesktopMailAttachment {...props} uploadView={{ sessionId: OC_SESSION, kind: 'view', n: 1 }} />);
+    rerender(<DesktopMailAttachment {...props} uploadView={{ sessionId: OC_SESSION, kind: 'view', n: 2 }} />);
+    // The pending scan resolves with no exact-turn proof yet.
+    releaseFirst(null);
+    await flush();
+
+    // Both invalidations coalesce into exactly one queued retry — never a scan storm.
+    expect(controller.claimMailUpload).toHaveBeenCalledTimes(2);
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1]).toMatchObject({ file_id: 'file-1', sha256: contentSha });
+  });
+
+  it('settled view: a view arriving during the upload neither aborts nor duplicates the write', async () => {
+    // Hold the chunk PUT open so the views provably arrive mid-write, not after it.
+    const put = assistantApi.put.getMockImplementation();
+    let release = null;
+    const held = new Promise((resolve) => { release = resolve; });
+    let putSignal = null;
+    assistantApi.put.mockImplementationOnce(async (...args) => {
+      const config = args[2];
+      putSignal = config?.signal ?? null;
+      await held;
+      return put(...args);
+    });
+    const file = new File([CONTENT], 'image.png', { type: 'image/png' });
+    const controller = {
+      claimMailUpload: vi.fn(async () => file),
+      listMailUploads: vi.fn(() => []),
+    };
+    const onAttached = vi.fn();
+    const props = {
+      actionId: ACTION_ID,
+      bindingId: BINDING,
+      opencodeSessionId: OC_SESSION,
+      userId: USER_ID,
+      documents: [savedDocument],
+      getSharedController: () => controller,
+      onAttached,
+    };
+    const { rerender } = render(<DesktopMailAttachment {...props} uploadView={null} />);
+    await flush();
+    expect(controller.claimMailUpload).toHaveBeenCalledTimes(1);
+
+    // The chunk write is provably in flight: reserved, PUT started, nothing attached yet.
+    expect(assistantApi.put).toHaveBeenCalledTimes(1);
+    expect(attachPosts()).toHaveLength(0);
+
+    rerender(<DesktopMailAttachment {...props} uploadView={{ sessionId: OC_SESSION, kind: 'view' }} />);
+    await flush();
+    rerender(<DesktopMailAttachment {...props} uploadView={{ sessionId: OC_SESSION, kind: 'view', again: true }} />);
+    await flush();
+
+    // Mid-write invalidations never abort the write nor start another attach.
+    expect(putSignal?.aborted).not.toBe(true);
+    expect(attachPosts()).toHaveLength(0);
+    expect(assistantApi.put).toHaveBeenCalledTimes(1);
+
+    release();
+    await flush();
+
+    expect(uploadPosts()).toHaveLength(2); // reservation + complete, exactly once
+    expect(assistantApi.put).toHaveBeenCalledTimes(1);
+    expect(attachPosts()).toHaveLength(1);
+    expect(onAttached).toHaveBeenCalledTimes(1);
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+    expect(screen.getByText(/Документ прикреплён/)).toBeTruthy();
+  });
+
   it.each([['queued', 2], ['processing', 2], [undefined, 1]])('retries only an explicit processing conflict (%s)', async (status, expected) => {
     let attempts = 0;
     assistantApi.post.mockImplementation(async (url, body) => {

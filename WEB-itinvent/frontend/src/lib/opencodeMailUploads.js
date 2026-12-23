@@ -8,11 +8,13 @@
  * persisted, never exposed to the frame.
  */
 
+import { MAIL_IMAGE_MIME } from '../api/assistantDocumentTransfer';
+
 const COMPLETED_LIMIT = 12;
 const COMPLETED_TOTAL_BYTES = 32 * 1024 * 1024;
 const CHAIN_TOTAL_BYTES = 8 * 1024 * 1024;
 const EXPIRY_MS = 15 * 60 * 1000;
-const EXTENSIONS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'txt', 'csv', 'tsv']);
+const EXTENSIONS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'txt', 'csv', 'tsv', ...Object.keys(MAIL_IMAGE_MIME)]);
 const UPLOAD_ID = /^[a-f0-9]{32}$/;
 const DOCUMENT_HISTORY_LIMIT = 32;
 
@@ -96,6 +98,9 @@ export const matchMailUploadTurn = (data, actionId, candidates) => {
   const attachment = attachments[0];
   const matches = candidates.filter((bound) => attachment?.path === bound.path
     && attachment?.name === bound.fileName
+    // Images pin their exact type end to end: the echoed history mime is evidence
+    // here, unlike document uploads whose browser type was never authoritative.
+    && (!Object.hasOwn(MAIL_IMAGE_MIME, bound.path.split('.').pop()) || attachment?.mime === bound.mime)
     && typeof metadata.displayText === 'string'
     && metadata.displayText.trim() !== ''
     && metadata.displayText === bound.text

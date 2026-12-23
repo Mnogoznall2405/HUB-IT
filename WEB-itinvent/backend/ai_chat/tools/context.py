@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from dataclasses import dataclass
@@ -39,6 +40,9 @@ AI_TOOL_FILES_CREATE = "ai.files.create"
 AI_TOOL_FILES_REPORT = "ai.files.report"
 AI_TOOL_FILES_CONVERT_DOCUMENT = "ai.files.convert_document"
 ASSISTANT_CARD_STATUS = "assistant.card_status"
+# 1C Document Management personal assignments (read-only).
+DOCFLOW_TASKS_SEARCH = "docflow.tasks.search"
+DOCFLOW_TASKS_GET = "docflow.tasks.get"
 OFFICE_TOOL_MAIL_SEARCH = "office.mail.search"
 OFFICE_TOOL_MAIL_GET_MESSAGE = "office.mail.get_message"
 OFFICE_TOOL_MAIL_CONTACTS_RESOLVE = "office.mail.contacts.resolve"
@@ -170,6 +174,7 @@ _TOOL_READ_TOOLS: frozenset[str] = frozenset({
     "ad.user.groups", "ad.user.lockout_status", "ad.user.logon_history",
     "ad.user.password_status", "ad.users.expiring_soon",
     "chat.users.search", "chat.conversations.search",
+    DOCFLOW_TASKS_SEARCH, DOCFLOW_TASKS_GET,
     CHAT_TOOL_MESSAGES_SEARCH, CHAT_TOOL_MESSAGES_LIST, CHAT_TOOL_UNREAD_SUMMARY,
     "directory.department.get", "directory.people.search",
     "itinvent.acts.pending", "itinvent.analytics.summary",
@@ -519,6 +524,10 @@ class AiToolExecutionContext:
     # arguments; callers pass them through the trusted context only.
     deadline_monotonic: float | None = None
     cancellation_event: Any = None
+    # Trusted async request loop of the MCP scope. Set only by the gateway
+    # for tools whose service owns a single AsyncClient/semaphore bound to
+    # the request event loop; never accepted from arguments.
+    request_loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def is_admin(self) -> bool:

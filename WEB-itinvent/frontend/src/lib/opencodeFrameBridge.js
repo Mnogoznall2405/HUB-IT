@@ -642,6 +642,7 @@ export const createOpencodeFrameBridgeController = ({
   onTemplateRequest,
   onPromptObserved,
   onUploadTurnViewed,
+  onSessionActivity,
   onSharedUploadRequest,
   getStagedAttachment,
   onStagedForwarded,
@@ -975,6 +976,13 @@ export const createOpencodeFrameBridgeController = ({
 
   const forwardRequest = (hostMessage) => {
     const posted = sendHost(hostMessage);
+
+    if (posted && shared && !localHistoryOnly && !disposed && hostMessage.method === 'POST' && onSessionActivity) {
+      const match = /^\/api\/session\/(ses_[a-zA-Z0-9]{26})\/(view|prompt)(?:\?|$)/.exec(hostMessage.path);
+      if (match && match[1] === reportedSession) {
+        try { onSessionActivity({ sessionId: match[1], kind: match[2] }); } catch { /* Invalidation never decides relay delivery. */ }
+      }
+    }
 
     if (!posted) {
       breakUploadChain(hostMessage.requestId);
