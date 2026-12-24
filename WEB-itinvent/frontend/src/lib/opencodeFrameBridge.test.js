@@ -3107,6 +3107,7 @@ ${payload}
 // ---------------------------------------------------------------------------
 
 const HISTORY_SES = `ses_${'h'.repeat(26)}`;
+const HISTORY_SES_FOREIGN = `ses_${'z'.repeat(26)}`;
 
 const utf8ToBase64 = (value) => Buffer.from(value, 'utf8').toString('base64');
 const base64ToUtf8 = (value) => Buffer.from(value, 'base64').toString('utf8');
@@ -3152,7 +3153,21 @@ const createMockBroker = () => {
         respondJson(controller, request, 200, { data: { id: body.id, title: body.title } });
       } else if (request.method === 'GET' && /^\/api\/session\/ses_[A-Za-z0-9]{26}\/message$/.test(path)) {
         const sessionId = path.split('/')[3];
-        respondJson(controller, request, 200, { data: rows(sessionId).slice().reverse() });
+        const q = new URLSearchParams(request.path.split('?')[1] || '');
+        const limit = Math.max(1, Number.parseInt(q.get('limit') || '50', 10) || 50);
+        const cursor = q.get('cursor');
+        const all = rows(sessionId).slice().reverse();
+        let startIndex = 0;
+        if (cursor) {
+          const anchor = all.findIndex((row) => row.id === cursor);
+          startIndex = anchor === -1 ? all.length : anchor;
+        }
+        const pageRows = all.slice(startIndex, startIndex + limit);
+        const nextRow = all[startIndex + limit];
+        respondJson(controller, request, 200, {
+          data: pageRows,
+          cursor: nextRow ? { next: nextRow.id } : {},
+        });
       } else if (request.method === 'POST' && /^\/api\/session\/ses_[A-Za-z0-9]{26}\/prompt$/.test(path)) {
         const sessionId = path.split('/')[3];
         const body = JSON.parse(base64ToUtf8(request.bodyBase64));
@@ -3195,17 +3210,25 @@ const createServerHistory = () => {
       const bySession = new Map();
       for (const row of state.turns) {
         const entry = bySession.get(row.session_id) ?? { position: 0, created_ms: 0, title: '' };
-        if (row.position > entry.position) entry.position = row.position;
+        if (row.position > entry.position) {
+          entry.position = row.position;
+          entry.completed_ms = row.completed_ms;
+        }
         if (row.created_ms > entry.created_ms) entry.created_ms = row.created_ms;
         if (row.position === 1) entry.title = row.prompt;
         bySession.set(row.session_id, entry);
       }
       return [...bySession.entries()]
-        .map(([session_id, entry]) => ({ session_id, title: entry.title, position: entry.position, created_ms: entry.created_ms }))
+        .map(([session_id, entry]) => ({
+          session_id, title: entry.title, position: entry.position, created_ms: entry.created_ms, completed_ms: entry.completed_ms ?? null,
+        }))
         .sort((a, b) => b.created_ms - a.created_ms);
     }),
-    read: vi.fn(async (sessionId) => state.turns
-      .filter((row) => row.session_id === sessionId)
+    read: vi.fn(async (sessionId, before) => state.turns
+      .filter((row) => row.session_id === sessionId
+        && (before === undefined || row.position < before))
+      .sort((a, b) => b.position - a.position)
+      .slice(0, 32)
       .sort((a, b) => a.position - b.position)
       .map((row) => ({ ...row }))),
     write: vi.fn(async (body) => {
@@ -3563,6 +3586,113 @@ describe('hybrid shared transcript integration', () => {
     expect(settled.reply).toBe('');
     expect(settled.reply_id).toBe('msg_idleterm');
     expect(settled.completed_ms).not.toBeNull();
+    harness.controller.dispose();
+  });
+
+  it('pages server history beyond 32 turns through bounded synthetic cursors', async () => {
+    const server = createServerHistory();
+    for (let position = 1; position <= 33; position += 1) {
+      server.completeTurn(HISTORY_SES, `msg_inp${position}`, position, `вопрос ${position}`, `ответ ${position}`, `msg_outp${position}`);
+    }
+    const broker = createMockBroker();
+    const harness = historyHarness({ server, broker });
+    broker.state.sessions.push({ id: HISTORY_SES, title: 'Глубокий диалог' });
+    startReadyBridge(harness);
+    await stepBridge(harness);
+
+    const first = `/api/session/${HISTORY_SES}/message?limit=50&order=desc`;
+    sendFrame(harness, frameRequest(TOKEN, { path: first, url: `https://hub-opencode.local${first}` }));
+    await stepBridge(harness);
+    const firstPage = framePayload(harness.frameWindow);
+    const firstIds = firstPage.data.map((row) => row.id);
+    // The newest 32 server turns (positions 2-33) fill the page newest-first.
+    expect(firstIds).toHaveLength(64);
+    expect(firstIds[0]).toBe('msg_outp33');
+    expect(firstIds[1]).toBe('msg_inp33');
+    expect(firstIds.at(-1)).toBe('msg_inp2');
+    const cursor = firstPage.cursor?.next;
+    expect(cursor).toMatch(/^hubhistory/);
+
+    harness.frameWindow.postMessage.mockClear();
+    const second = `/api/session/${HISTORY_SES}/message?limit=50&cursor=${encodeURIComponent(cursor)}`;
+    sendFrame(harness, frameRequest(TOKEN, { path: second, url: `https://hub-opencode.local${second}` }));
+    await stepBridge(harness);
+    const secondPage = framePayload(harness.frameWindow);
+    expect(secondPage.data.map((row) => row.id)).toEqual(['msg_outp1', 'msg_inp1']);
+    expect(secondPage.cursor?.next ?? null).toBeNull();
+    // The continuation never replayed a prompt nor duplicated rows.
+    expect(broker.state.prompts).toHaveLength(0);
+    expect(new Set(secondPage.data.map((row) => row.id)).size).toBe(secondPage.data.length);
+    harness.controller.dispose();
+  });
+
+  it('refuses a synthetic cursor replayed against another session', async () => {
+    const server = createServerHistory();
+    for (let position = 1; position <= 33; position += 1) {
+      server.completeTurn(HISTORY_SES, `msg_inq${position}`, position, `вопрос ${position}`, `ответ ${position}`, `msg_outq${position}`);
+    }
+    const broker = createMockBroker();
+    const harness = historyHarness({ server, broker });
+    broker.state.sessions.push({ id: HISTORY_SES, title: 'Глубокий диалог' });
+    startReadyBridge(harness);
+    await stepBridge(harness);
+    const first = `/api/session/${HISTORY_SES}/message?limit=50&order=desc`;
+    sendFrame(harness, frameRequest(TOKEN, { path: first, url: `https://hub-opencode.local${first}` }));
+    await stepBridge(harness);
+    const cursor = framePayload(harness.frameWindow).cursor?.next;
+    expect(cursor).toMatch(/^hubhistory/);
+
+    harness.frameWindow.postMessage.mockClear();
+    const foreign = `/api/session/${HISTORY_SES_FOREIGN}/message?limit=50&cursor=${encodeURIComponent(cursor)}`;
+    sendFrame(harness, frameRequest(TOKEN, { path: foreign, url: `https://hub-opencode.local${foreign}` }));
+    await stepBridge(harness);
+    const calls = harness.frameWindow.postMessage.mock.calls.map(([message]) => message);
+    const start = calls.find((message) => message.type === 'opencode.responseStart');
+    expect(start?.status).toBe(409);
+    harness.controller.dispose();
+  });
+
+  it('continues through a real native cursor without order', async () => {
+    const server = createServerHistory();
+    for (let position = 1; position <= 33; position += 1) {
+      server.completeTurn(HISTORY_SES, `msg_dep${position}`, position, `вопрос ${position}`, `ответ ${position}`, `msg_depo${position}`);
+    }
+    const broker = createMockBroker();
+    const harness = historyHarness({ server, broker });
+    broker.state.sessions.push({ id: HISTORY_SES, title: 'Смешанный диалог' });
+    broker.state.messages.set(HISTORY_SES, [
+      { type: 'user', id: 'msg_local1', text: 'локально 1', time: { created: 1 } },
+      { type: 'assistant', id: 'msg_localans1', content: [{ type: 'text', text: 'локальный ответ 1' }], time: { created: 2, completed: 3 }, finish: 'stop' },
+    ]);
+    startReadyBridge(harness);
+    await stepBridge(harness);
+    const first = `/api/session/${HISTORY_SES}/message?limit=1&order=desc`;
+    sendFrame(harness, frameRequest(TOKEN, { path: first, url: `https://hub-opencode.local${first}` }));
+    await stepBridge(harness);
+    const firstPage = framePayload(harness.frameWindow);
+    // Positions 2-33 merge into the tiny native page; older server rows plus
+    // the remaining native row continue behind one opaque cursor.
+    const cursor = firstPage.cursor?.next;
+    expect(cursor).toMatch(/^hubhistory/);
+    harness.frameWindow.postMessage.mockClear();
+    broker.postToHost.mockClear();
+    const second = `/api/session/${HISTORY_SES}/message?limit=50&cursor=${encodeURIComponent(cursor)}`;
+    sendFrame(harness, frameRequest(TOKEN, { path: second, url: `https://hub-opencode.local${second}` }));
+    await stepBridge(harness);
+    // The host was re-queried through its real native cursor and never saw
+    // the synthetic key nor an order parameter next to a cursor.
+    const hostPage = broker.postToHost.mock.calls
+      .map(([message]) => message)
+      .find((message) => message.type === 'opencode.apiRequest' && message.path.includes('/message?'));
+    expect(hostPage.path).toBe(`/api/session/${HISTORY_SES}/message?limit=64&cursor=msg_local1`);
+    expect(hostPage.path).not.toContain('order');
+    expect(hostPage.path).not.toContain('hubhistory');
+    const secondPage = framePayload(harness.frameWindow);
+    const ids = secondPage.data.map((row) => row.id);
+    expect(ids).toEqual(['msg_depo1', 'msg_dep1', 'msg_local1']);
+    expect(secondPage.cursor?.next ?? null).toBeNull();
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(broker.state.prompts).toHaveLength(0);
     harness.controller.dispose();
   });
 });

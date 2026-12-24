@@ -1594,13 +1594,48 @@ export const createOpencodeFrameBridgeController = ({
 
     // The initial message page of a transcript session is the single projection
     // point: the stock GUI issues it descending without cursor/type, while
-    // cursor/type-filtered and ascending lookups stay byte-exact.
+    // cursor/type-filtered and ascending lookups stay byte-exact. Older server
+    // history continues through opaque coordinator cursors, re-validated and
+    // rewritten to the exact host access before anything reaches the wire.
+    let historyPathRewrite = null;
     if (historySync && message.method === 'GET') {
       const page = /^\/api\/session\/(ses_[A-Za-z0-9]{26})\/message(?:\?(.*))?$/.exec(message.path);
       if (page) {
         const q = new URLSearchParams(page[2] || '');
         if (!q.has('cursor') && !q.has('type') && (q.get('order') ?? 'desc') === 'desc') {
           activeRequests.get(message.requestId).historySessionId = page[1];
+        } else {
+          const keys = [...q.keys()];
+          const cursor = q.get('cursor');
+          if (
+            keys.length === 2
+            && q.getAll('limit').length === 1
+            && q.getAll('cursor').length === 1
+            && /^\d{1,3}$/.test(q.get('limit') || '')
+            && typeof cursor === 'string'
+            && cursor.startsWith('hubhistory')
+          ) {
+            const entry = activeRequests.get(message.requestId);
+            const chain = historySync.continuation(page[1], cursor);
+            if (!chain) {
+              activeRequests.delete(message.requestId);
+              sendSyntheticErrorResponse(
+                message.requestId,
+                409,
+                'hub.bridge.history-cursor',
+                'Эта страница истории больше недоступна. Откройте диалог заново.',
+              );
+              return;
+            }
+            entry.historySessionId = page[1];
+            entry.historyBefore = chain.before;
+            if (chain.nativeCursor) {
+              historyPathRewrite = `/api/session/${page[1]}/message?limit=64&cursor=${encodeURIComponent(chain.nativeCursor)}`;
+            } else {
+              entry.historyRemoteOnly = true;
+              historyPathRewrite = `/api/session/${page[1]}/message?limit=1&order=desc`;
+            }
+          }
         }
       }
     }
@@ -1611,7 +1646,7 @@ export const createOpencodeFrameBridgeController = ({
       requestId: message.requestId,
       instanceId,
       method: message.method,
-      path: message.path,
+      path: historyPathRewrite ?? message.path,
     };
     if (Object.keys(message.headers).length > 0) hostMessage.headers = { ...message.headers };
     if (message.bodyBase64 !== null) hostMessage.bodyBase64 = message.bodyBase64;
@@ -1907,17 +1942,50 @@ export const createOpencodeFrameBridgeController = ({
             all.set(part, offset);
             offset += part.length;
           }
-          const native = JSON.parse(new TextDecoder('utf-8').decode(all));
-          projectedPage = await historySync.project(sessionId, native);
+          let native = JSON.parse(new TextDecoder('utf-8').decode(all));
+          if (active.historyRemoteOnly && Array.isArray(native?.data)) {
+            // The ownership check returned live native rows: they belong to the
+            // newest page the GUI already shows, so the continuation replays
+            // none of them and never loops on the host cursor.
+            native = { ...native, data: [], cursor: {} };
+          }
+          projectedPage = await historySync.project(sessionId, native, active.historyBefore);
+          if (!projectedPage && active.historyBefore !== undefined) {
+            // A continuation that cannot be produced must end in a visible
+            // error: replaying the ownership-check rows would duplicate the
+            // newest page as if it were older history.
+            throw new Error('history continuation unavailable');
+          }
           if (projectedPage) {
             const candidate = textEncoder.encode(JSON.stringify(projectedPage));
             if (candidate.length <= OPENCODE_FRAME_LIMITS.nonEventResponseBytes) {
               encoded = candidate;
+            } else if (active.historyBefore !== undefined) {
+              throw new Error('history continuation oversized');
             } else {
               try { historyApi?.onError?.('Часть общей истории временно недоступна. Проверьте соединение.'); } catch { /* presentation only */ }
             }
           }
-        } catch { /* malformed or offline: the original page is replayed below */ }
+        } catch {
+          if (active.historyBefore !== undefined) {
+            const stillMineOnError = activeRequests.get(requestId) === active;
+            if (stillMineOnError) activeRequests.delete(requestId);
+            if (stillMineOnError && !disposed && hostReady && historyApi?.current()) {
+              sendFrame({
+                version: OPENCODE_FRAME_PROTOCOL_VERSION,
+                type: 'opencode.responseEnd',
+                token,
+                requestId,
+                error: {
+                  code: 'hub.bridge.history-unavailable',
+                  message: 'Не удалось загрузить предыдущие сообщения.',
+                },
+              });
+            }
+            return;
+          }
+          /* malformed or offline: the original page is replayed below */
+        }
         // Identity, readiness and account are re-proven after the await: nothing
         // is posted for an aborted, suspended or replaced request.
         const stillMine = activeRequests.get(requestId) === active;
@@ -2026,6 +2094,9 @@ export const createOpencodeFrameBridgeController = ({
       status('ready');
       sendFrame(latchedHandshakeFrameState);
       if (historySync) void historySync.bootstrap();
+      // A re-bound host may hold the finished answer of a turn this runtime
+      // reserved before the disconnect: recovery resumes exactly once per id.
+      if (historySync && typeof reportedSession === 'string') void historySync.recoverPending(reportedSession);
       if (shared && resumedFrame) {
         for (const requestId of resumedFrame.streams || []) {
           sendFrame({ version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.responseEnd', token, requestId, error: null });

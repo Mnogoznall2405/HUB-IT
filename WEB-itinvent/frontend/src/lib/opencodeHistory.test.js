@@ -327,6 +327,112 @@ describe('recoverPending', () => {
   });
 });
 
+describe('recoverPending resume and deep transcript', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const pendingTurn = () => turn({
+    input_id: 'msg_pend1', reply_id: null, reply: null, completed_ms: null, created_ms: Date.now(),
+  });
+
+  it('resumes tracking a still-running turn and writes the final text exactly once after idle', async () => {
+    const { sync, state, hostJson } = createFixture({ turns: [pendingTurn()] });
+    // First recovery look: the turn is still running (user row, no idle yet).
+    hostJson.mockResolvedValue({
+      data: [{ type: 'user', id: 'msg_pend1', text: 'вопрос' }],
+    });
+    await sync.recoverPending(SES_A);
+    expect(state.writes.filter((row) => row.reply_id)).toHaveLength(0);
+    // The answer arrives; the resumed tracker polls and settles once.
+    hostJson.mockResolvedValue({
+      data: [
+        { type: 'idle', outcome: 'succeeded', id: 'msg_idleR' },
+        { type: 'assistant', id: 'msg_ansR', content: [{ type: 'text', text: 'поздний ответ' }] },
+        { type: 'user', id: 'msg_pend1', text: 'вопрос' },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    const completions = state.writes.filter((row) => row.reply_id);
+    expect(completions).toHaveLength(1);
+    expect(completions[0]).toMatchObject({ input_id: 'msg_pend1', reply_id: 'msg_ansR', text: 'поздний ответ' });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(state.writes.filter((row) => row.reply_id)).toHaveLength(1);
+    sync.dispose();
+  });
+
+  it('never resumes a tracker for a turn absent on this peer', async () => {
+    const { sync, state, hostJson } = createFixture({ turns: [pendingTurn()] });
+    // Only foreign rows: the turn runs on another device - no hammering.
+    hostJson.mockResolvedValue({
+      data: [
+        { type: 'idle', outcome: 'succeeded', id: 'msg_idleF' },
+        { type: 'user', id: 'msg_foreign', text: 'вопрос' },
+      ],
+    });
+    await sync.recoverPending(SES_A);
+    const calls = hostJson.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(hostJson.mock.calls.length).toBe(calls);
+    expect(state.writes.filter((row) => row.reply_id)).toHaveLength(0);
+    sync.dispose();
+  });
+
+  it('a repeated recovery does not stack duplicate trackers', async () => {
+    const { sync, hostJson } = createFixture({ turns: [pendingTurn()] });
+    hostJson.mockResolvedValue({
+      data: [{ type: 'user', id: 'msg_pend1', text: 'вопрос' }],
+    });
+    await sync.recoverPending(SES_A);
+    await sync.recoverPending(SES_A);
+    await vi.advanceTimersByTimeAsync(1500);
+    const callsAfterFirstPoll = hostJson.mock.calls.length;
+    await sync.recoverPending(SES_A);
+    await vi.advanceTimersByTimeAsync(1500);
+    // The second recovery added no parallel polling loop.
+    expect(hostJson.mock.calls.length - callsAfterFirstPoll).toBeLessThanOrEqual(2);
+    sync.dispose();
+  });
+
+  it('follows the host cursor to an input on a deeper native page', async () => {
+    const { sync, state, hostJson, hostCalls } = createFixture({ turns: [pendingTurn()] });
+    hostJson.mockImplementation(async (path) => {
+      hostCalls.push({ path });
+      if (path.includes('cursor=')) {
+        return {
+          data: [
+            { type: 'idle', outcome: 'succeeded', id: 'msg_idleD' },
+            { type: 'assistant', id: 'msg_ansD', content: [{ type: 'text', text: 'глубокий ответ' }] },
+            { type: 'user', id: 'msg_pend1', text: 'вопрос' },
+          ],
+          cursor: {},
+        };
+      }
+      return {
+        data: [{ type: 'user', id: 'msg_newer', text: 'новее' }],
+        cursor: { next: 'msg_newer' },
+      };
+    });
+    await sync.recoverPending(SES_A);
+    const completion = state.writes.find((row) => row.reply_id);
+    expect(completion).toMatchObject({ input_id: 'msg_pend1', reply_id: 'msg_ansD', text: 'глубокий ответ' });
+    expect(hostCalls.some((call) => call.path.includes('cursor=msg_newer'))).toBe(true);
+    sync.dispose();
+  });
+
+  it('stops on a repeated cursor instead of looping forever', async () => {
+    const { sync, state, hostJson } = createFixture({ turns: [pendingTurn()] });
+    hostJson.mockResolvedValue({
+      data: [{ type: 'user', id: 'msg_loop', text: 'другой' }],
+      cursor: { next: 'msg_loop' },
+    });
+    await sync.recoverPending(SES_A);
+    // Bounded: far fewer calls than an infinite loop would produce, no write.
+    expect(hostJson.mock.calls.length).toBeLessThanOrEqual(13);
+    expect(state.writes.filter((row) => row.reply_id)).toHaveLength(0);
+    sync.dispose();
+  });
+});
+
 describe('prepareSubmission hardening', () => {
   const body = (overrides = {}) => ({
     id: 'msg_new1',

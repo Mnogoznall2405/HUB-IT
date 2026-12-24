@@ -202,17 +202,30 @@ export const createOpencodeHistorySync = ({
   /**
    * The transcript page is bounded to 2 MiB at the relay; a conversation whose
    * rows carry heavy content retries with smaller pages instead of becoming
-   * permanently unsendable.
+   * permanently unsendable. When a specific input is sought, older native
+   * pages are followed through the host cursor - bounded, loop-safe.
    */
-  const fetchRows = async (sessionId) => {
-    for (const limit of ROW_PAGE_LIMITS) {
-      try {
-        const body = await hostJson(`/api/session/${sessionId}/message?limit=${limit}&order=desc`);
-        if (isRecord(body) && Array.isArray(body.data)) return body.data;
-      } catch { /* try the smaller page */ }
-      if (!current()) return null;
+  const fetchRows = async (sessionId, inputId = null) => {
+    const rows = [];
+    const seen = new Set();
+    let cursor = null;
+    for (let page = 0; page < 12 && current(); page += 1) {
+      let body = null;
+      for (const limit of ROW_PAGE_LIMITS) {
+        try {
+          body = await hostJson(`/api/session/${sessionId}/message?limit=${limit}&${cursor ? `cursor=${encodeURIComponent(cursor)}` : 'order=desc'}`);
+          if (!current()) return null;
+          if (Array.isArray(body?.data)) break;
+        } catch { body = null; }
+      }
+      if (!Array.isArray(body?.data)) return null;
+      rows.push(...body.data);
+      if (!inputId || !body.data.length || body.data.some((row) => row?.id === inputId)) break;
+      cursor = body.cursor?.next;
+      if (typeof cursor !== 'string' || !cursor || cursor.length > 1024 || seen.has(cursor)) break;
+      seen.add(cursor);
     }
-    return null;
+    return rows;
   };
 
   /** Server sessions -> host roots. Creates missing roots only; never a prompt. */
@@ -299,11 +312,17 @@ export const createOpencodeHistorySync = ({
    * replayed unmodified - empty server history and nothing missing are normal,
    * only a real read failure or invalid shape raises the warning.
    */
-  const project = async (sessionId, body) => {
+  const continuations = new Map();
+  const continuation = (sessionId, cursor) => {
+    const entry = continuations.get(cursor);
+    return entry?.sessionId === sessionId ? entry : null;
+  };
+
+  const project = async (sessionId, body, before = undefined) => {
     if (!current() || !isHistorySessionId(sessionId) || !isRecord(body) || !Array.isArray(body.data)) return null;
     let turns;
     try {
-      turns = sanitizeTurns(await api.read(sessionId), sessionId);
+      turns = sanitizeTurns(await api.read(sessionId, before), sessionId);
     } catch {
       warn('Часть общей истории временно недоступна. Проверьте соединение.');
       return null;
@@ -323,7 +342,6 @@ export const createOpencodeHistorySync = ({
       if (row.type === 'user' && isHistoryInputId(row.id)) localUserIds.add(row.id);
     }
     const missing = turns.filter((turn) => !localUserIds.has(turn.input_id));
-    if (!missing.length) return null;
 
     // Insert in ascending position order at the anchor: each newer missing
     // turn lands closer to its (newer) known successor, which keeps the
@@ -351,7 +369,23 @@ export const createOpencodeHistorySync = ({
         else merged.splice(index + 1, 0, ...segment);
       }
     }
-    return { ...body, data: merged };
+    // Older server rows than this page are continued through an opaque cursor
+    // bound to this controller and session - even when this page itself needed
+    // no merge, so nothing is silently truncated. The final server page keeps
+    // the native cursor exactly as the host sent it.
+    if (!missing.length && turns[0].position <= 1) return before == null ? null : body;
+    let cursor = body.cursor;
+    if (turns[0].position > 1) {
+      const key = `hubhistory${randomToken()}`;
+      if (continuations.size >= 256) continuations.delete(continuations.keys().next().value);
+      continuations.set(key, {
+        sessionId,
+        before: turns[0].position,
+        nativeCursor: isRecord(body.cursor) && typeof body.cursor.next === 'string' ? body.cursor.next : null,
+      });
+      cursor = { ...(isRecord(body.cursor) ? body.cursor : {}), next: key };
+    }
+    return { ...body, data: merged, cursor };
   };
 
   const wrapContext = (items) => (
@@ -505,7 +539,10 @@ export const createOpencodeHistorySync = ({
     if ((files || attachments) && visible === null) throw new HistoryUnavailableError();
     visible = normalizeDisplay(visible ?? '').slice(0, PROMPT_CHARS);
 
-    const rows = await fetchRows(sessionId);
+    const pendingLast = turns.length && turns[turns.length - 1].completed_ms === null
+      ? turns[turns.length - 1].input_id
+      : null;
+    const rows = await fetchRows(sessionId, pendingLast);
     if (!current()) throw staleError();
     if (!rows) {
       warn('Часть общей истории временно недоступна. Проверьте соединение.');
@@ -568,16 +605,16 @@ export const createOpencodeHistorySync = ({
    * exact input match, completion only from a successful idle. Never reruns the
    * model; an interrupted/failed/textless turn settles empty with the idle id.
    */
-  const trackSubmission = (sessionId, inputId, displayText) => {
+  const trackSubmission = (sessionId, inputId, displayText, startedAt = null) => {
     if (!current()) return;
     const key = `${sessionId}:${inputId}`;
     if (tracks.has(key)) return;
-    const started = now();
+    const started = startedAt ?? now();
     let attempt = 0;
     const stop = () => tracks.delete(key);
     const poll = async () => {
       if (!current() || now() - started > SETTLE_DEADLINE_MS) { stop(); return; }
-      const rows = await fetchRows(sessionId);
+      const rows = await fetchRows(sessionId, inputId);
       if (!current()) { stop(); return; }
       if (rows) {
         const match = matchTurn(rows, inputId, displayText);
@@ -608,9 +645,30 @@ export const createOpencodeHistorySync = ({
     if (!current() || !turns || !turns.length) return;
     const pending = turns[turns.length - 1];
     if (pending.completed_ms !== null) return;
-    const rows = await fetchRows(sessionId);
-    if (!current() || !rows) return;
-    await settleFromRows(rows, sessionId, pending.input_id, pending.prompt);
+    const key = `${sessionId}:${pending.input_id}`;
+    if (tracks.has(key)) return;
+    const recent = now() - pending.created_ms < SETTLE_DEADLINE_MS;
+    const rows = await fetchRows(sessionId, pending.input_id);
+    if (!current()) return;
+    if (!rows) {
+      // The transcript itself is unreachable right now: a recent reservation
+      // keeps one bounded tracker instead of dropping the turn entirely.
+      if (recent) trackSubmission(sessionId, pending.input_id, pending.prompt, pending.created_ms);
+      return;
+    }
+    const state = matchTurn(rows, pending.input_id, pending.prompt).state;
+    if (state === 'idle') {
+      const settled = await settleFromRows(rows, sessionId, pending.input_id, pending.prompt);
+      if (settled) return;
+    } else if (state === 'absent') {
+      // Absent from every reachable native page means another runtime owns the
+      // turn: resuming a tracker here would hammer that peer on every focus.
+      return;
+    }
+    // Still running or the settlement write failed: the tracker resumes within
+    // the reservation deadline instead of hammering the peer on every focus.
+    if (!current() || !recent) return;
+    trackSubmission(sessionId, pending.input_id, pending.prompt, pending.created_ms);
   };
 
   /** Definite pre-posting failure/interruption: settle empty exactly once. */
@@ -644,6 +702,7 @@ export const createOpencodeHistorySync = ({
   return {
     bootstrap,
     project,
+    continuation,
     prepareSubmission,
     trackSubmission,
     recoverPending,
@@ -661,6 +720,7 @@ export const createOpencodeHistorySync = ({
       timers.clear();
       remoteTimer = null;
       tracks.clear();
+      continuations.clear();
     },
   };
 };
