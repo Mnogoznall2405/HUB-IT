@@ -13,7 +13,7 @@ internal static class WindowsStabilityCollector
         "((Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or " +
         "(Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001))]]";
 
-    internal static Dictionary<string, object?> Collect() => Build(ReadEvents(), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    internal static Dictionary<string, object?> Collect() => Build(WindowsEventReader.Read("System", Filter), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
     internal static Dictionary<string, object?> Build(IEnumerable<string> records, long now)
     {
@@ -45,10 +45,14 @@ internal static class WindowsStabilityCollector
         return new() { ["collected_at"] = now, ["events"] = events, ["truncated"] = truncated };
     }
 
-    private static IEnumerable<string> ReadEvents()
+}
+
+internal static class WindowsEventReader
+{
+    internal static IEnumerable<string> Read(string channel, string filter)
     {
         const int channelPath = 1, newestFirst = 0x200, renderXml = 1, noMoreItems = 259;
-        var query = EvtQuery(IntPtr.Zero, "System", Filter, channelPath | newestFirst);
+        var query = EvtQuery(IntPtr.Zero, channel, filter, channelPath | newestFirst);
         if (query == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
         try
         {
