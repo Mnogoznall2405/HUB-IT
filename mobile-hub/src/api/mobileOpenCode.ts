@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios';
 import apiClient, { getAuthenticatedAccessToken, withMobileAuthHeaders } from './client';
 import { API_V1_BASE, HUB_WEB_ORIGIN } from './config';
 import {
@@ -47,23 +48,38 @@ function trustedOpenCodeOrigin(): string {
 export async function createOpenCodeSession(userId: number, signal: AbortSignal): Promise<string> {
   const generation = getSessionGeneration();
   const origin = trustedOpenCodeOrigin();
+  const assertCurrent = async () => {
+    if (await getSessionUserId() !== userId || generation !== getSessionGeneration() || signal.aborted) {
+      throw new Error('Session changed');
+    }
+  };
+  const exchange = async (refresh: string | null) => {
+    const device = await getClientDeviceId();
+    await assertCurrent();
+    if (!refresh) throw new Error('Session changed');
+    const { data } = await apiClient.post(
+      '/auth/mobile-web-session',
+      { refresh_token: refresh, next_path: OPEN_CODE_PATH },
+      { headers: withMobileAuthHeaders(device), signal, timeout: 15000 },
+    );
+    return data?.bootstrap_path;
+  };
+  await assertCurrent();
   await getAuthenticatedAccessToken({ preserveSessionOnRefreshFailure: true });
-  const refresh = await getRefreshToken();
-  const device = await getClientDeviceId();
-  if (
-    !refresh
-    || await getSessionUserId() !== userId
-    || generation !== getSessionGeneration()
-    || signal.aborted
-  ) {
-    throw new Error('Session changed');
+  const proof = await getRefreshToken();
+  let path: unknown;
+  try {
+    path = await exchange(proof);
+  } catch (error) {
+    if (!isAxiosError(error) || error.response?.status !== 401) throw error;
+    // Rotation keeps the session generation but invalidates the old proof.
+    const current = await getRefreshToken();
+    await assertCurrent();
+    if (current === proof) {
+      await getAuthenticatedAccessToken({ forceRefresh: true, preserveSessionOnRefreshFailure: true });
+    }
+    path = await exchange(await getRefreshToken());
   }
-  const { data } = await apiClient.post(
-    '/auth/mobile-web-session',
-    { refresh_token: refresh, next_path: OPEN_CODE_PATH },
-    { headers: withMobileAuthHeaders(device), signal, timeout: 15000 },
-  );
-  const path = data?.bootstrap_path;
   if (
     signal.aborted
     || generation !== getSessionGeneration()
