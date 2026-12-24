@@ -7,8 +7,12 @@ The script is intentionally bound to the existing C:\Project\Image_scan
 runtime layout because the PM2 ecosystem files use that location. It preserves
 .env and mutable runtime directories while mirroring versioned source files.
 
-Run without -Apply first. The apply stage stops PM2, updates the project files,
-publishes the already-built frontend to IIS, starts PM2, and runs health checks.
+Run without -Apply first. The apply stage uses the same fixed runtime path
+for either profile, so it stops all PM2 services - including both chat nodes -
+updates the project files, publishes the already-built frontend to IIS,
+starts PM2, and runs health checks. Applying therefore requires explicit
+consent for the chat downtime: -Apply must be paired with -AllowChatDowntime
+for an approved maintenance window.
 Database migrations are deliberately not automatic: perform a verified
 PostgreSQL backup and run them as a separate change-controlled operation.
 #>
@@ -21,11 +25,16 @@ param(
     [string]$ProjectRoot = 'C:\Project\Image_scan',
     [string]$IisSitePath = 'C:\inetpub\wwwroot\itinvent',
     [string]$ExpectedCanonicalHost,
-    [switch]$Apply
+    [switch]$Apply,
+    [switch]$AllowChatDowntime
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($Apply -and -not $AllowChatDowntime) {
+    throw 'Archive apply stops both chat nodes. Use a targeted release or confirm an approved maintenance window with -AllowChatDowntime.'
+}
 
 function Invoke-CheckedCommand {
     param(
@@ -131,7 +140,7 @@ try {
     Write-Host "Release verified: $($manifest.version) ($($manifest.git_commit))" -ForegroundColor Green
     Write-Host "Environment: $ReleaseEnvironment; host: $ExpectedCanonicalHost" -ForegroundColor Green
     if (-not $Apply) {
-        Write-Host 'Verification only. Rerun with -Apply to publish this release.' -ForegroundColor Yellow
+        Write-Host 'Verification only. Rerun with -Apply -AllowChatDowntime in an approved maintenance window to publish this release; the apply stage stops all PM2 services, including both chat nodes, for either profile.' -ForegroundColor Yellow
         return
     }
 

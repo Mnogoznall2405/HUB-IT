@@ -17,7 +17,7 @@ Workflow: [`.github/workflows/pr-gate.yml`](../../.github/workflows/pr-gate.yml)
 | job | когда | что делает |
 |---|---|---|
 | `prepare` | всегда | diff base…head, классификация профиля, запись base/head/tested SHA в summary |
-| `hygiene` | всегда | whitespace/conflict-маркеры на diff; secret scan добавленных строк с редактированным выводом |
+| `hygiene` | всегда | whitespace/conflict-маркеры на diff; secret scan добавленных строк с редактированным выводом; контроль входов ассистент-артефактов и идентичности kit против base; изолированная проверка режимов deploy на временных заглушках |
 | `alembic` | всегда | статическая проверка трёх независимых графов (app/chat, scan, voice) без БД + self-test на синтетике |
 | `frontend` | профиль | `npm ci`, существующий `npm run lint` (chat-scope), `npm run test:unit` (node-проект), изолированный `vite build --outDir` вне `dist` |
 | `backend` | профиль | `compileall` backend/scan/voice, узкий pytest-профиль `test_chat_sticker_security_http.py` на изолированных sqlite-URL в `runner.temp` с explicit `APP_ENV=development` и test-only JWT secret |
@@ -69,6 +69,7 @@ python scripts/ci/check_alembic_graphs.py --self-test
 # hygiene/secrets на любом diff
 git diff <base>...<head> > /tmp/pr.diff
 python scripts/ci/check_diff_hygiene.py /tmp/pr.diff
+python scripts/ci/check_assistant_artifacts.py --base origin/main
 python scripts/ci/check_secrets_diff.py /tmp/pr.diff
 
 # классификация профиля

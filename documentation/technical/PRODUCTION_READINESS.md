@@ -129,7 +129,7 @@ powershell -File scripts\pm2\restart-chat.ps1       # split chat realtime
 powershell -File scripts\pm2\restart-my-files-worker.ps1   # my-files worker (очередь обработки файлов)
 ```
 
-Проверено: все перечисленные скрипты существуют в `scripts\pm2\` репозитория. Frontend публикуется через `scripts\iis\publish_frontend_iis.ps1` (IIS отдаёт `C:\inetpub\wwwroot\itinvent`; **не** `npm run build` в dist — это не deploy). Комбинированный вариант: `scripts\deploy.ps1` (publish + restart-all + health-check).
+Проверено: все перечисленные скрипты существуют в `scripts\pm2\` репозитория. Frontend публикуется через `scripts\iis\publish_frontend_iis.ps1` (IIS отдаёт `C:\inetpub\wwwroot\itinvent`; **не** `npm run build` в dist — это не deploy). Комбинированный вариант: `scripts\deploy.ps1` (публикация + перезапуск backend без Scan + проверка; для двух узлов чата добавьте -RollingChat, для полного перезапуска в согласованное окно — -FullRestart).
 
 ## 8. Service Worker
 
