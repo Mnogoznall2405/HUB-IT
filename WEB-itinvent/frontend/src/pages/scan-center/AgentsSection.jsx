@@ -30,6 +30,7 @@ import {
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import { useTheme } from '@mui/material/styles';
+import FleetUpdatePanel from './FleetUpdatePanel';
 
 const cellSx = { py: 0.75, px: 1 };
 
@@ -371,6 +372,7 @@ export default function AgentsSection({
             <Chip size="small" label={`Всего: ${total}`} />
           </Stack>
         </Box>
+        <FleetUpdatePanel canManage={canScanTasks} />
         <Grid container spacing={1.2}>
           <Grid item xs={12} md={5}>
             <TextField
