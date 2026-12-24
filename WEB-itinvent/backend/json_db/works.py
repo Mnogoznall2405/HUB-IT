@@ -107,16 +107,19 @@ class WorksManager:
     )
 
     def __init__(self, data_manager: Optional[JSONDataManager] = None, *,
-                 note_writer: Optional[Callable[[Callable[[str], str]], None]] = None):
+                 note_writer: Optional[Callable[[Callable[[str], str]], None]] = None,
+                 strict_inventory: bool = False):
         """
         Initialize the works manager.
 
         Args:
             data_manager: Optional JSONDataManager instance
             note_writer: Apply a maintenance note to the current reviewed SQL record.
+            strict_inventory: Do not turn an unavailable inventory into a zero coverage report.
         """
         self.data_manager = data_manager or JSONDataManager()
         self._note_writer = note_writer
+        self._strict_inventory = strict_inventory
 
     # ========== Cartridge Replacements ==========
 
@@ -1663,9 +1666,13 @@ class WorksManager:
             db = get_db(db_name)
             rows = db.execute_query(self.INVENTORY_STATISTICS_QUERY, ())
             if not isinstance(rows, list):
+                if self._strict_inventory:
+                    raise ValueError("Invalid inventory statistics response")
                 return []
             return rows
         except Exception as e:
+            if self._strict_inventory:
+                raise
             logger.error(f"Error loading inventory for statistics: {e}")
             return []
 

@@ -72,6 +72,7 @@ MAX_INBOUND_BYTES = 96 * 1024
 MAX_GRANT_LENGTH = 2048
 STDOUT_LINE_LIMIT = 96 * 1024 + 512
 OPEN_TIMEOUT_SEC = 10
+BIND_TIMEOUT_SEC = 15
 WRITE_TIMEOUT_SEC = 10
 SEND_TIMEOUT_SEC = 10
 REVALIDATE_INTERVAL_SEC = 10
@@ -435,14 +436,16 @@ def _write_all(stream, data: bytes) -> None:
     stream.flush()
 
 
-def _stop_worker(proc: subprocess.Popen) -> None:
+def _stop_worker(proc: subprocess.Popen, *, grace_sec: float = GRACEFUL_EXIT_SEC) -> bool:
     try:
         if proc.stdin is not None and not proc.stdin.closed:
             proc.stdin.close()
     except Exception:
         pass
+    stopped = False
     try:
-        proc.wait(timeout=GRACEFUL_EXIT_SEC)
+        proc.wait(timeout=grace_sec)
+        stopped = True
     except Exception:
         try:
             proc.kill()
@@ -450,6 +453,7 @@ def _stop_worker(proc: subprocess.Popen) -> None:
             pass
         try:
             proc.wait(timeout=5)
+            stopped = True
         except Exception:
             pass
     # Close the raw stdout pipe after the wait so a reader blocked in readline
@@ -459,6 +463,9 @@ def _stop_worker(proc: subprocess.Popen) -> None:
             proc.stdout.close()
     except Exception:
         pass
+    if not stopped:
+        logger.warning("shared OpenCode helper exit could not be confirmed")
+    return stopped
 
 
 def _revalidate_session_user(token: str, user_id: int, session_id: str, grant_jti: str | None, grant_expires_at: float) -> dict[str, Any] | None:
@@ -767,12 +774,12 @@ class _Worker:
             self.fail_all()
             self._ensure_shutdown()
 
-    def _ensure_shutdown(self) -> None:
+    def _ensure_shutdown(self, *, grace_sec: float = GRACEFUL_EXIT_SEC) -> None:
         if self.stopping:
             return
         self.stopping = True
         try:
-            asyncio.create_task(_shutdown_worker(self), name="shared-opencode-shutdown")
+            asyncio.create_task(_shutdown_worker(self, grace_sec=grace_sec), name="shared-opencode-shutdown")
         except RuntimeError:
             pass
 
@@ -781,16 +788,35 @@ class _Worker:
             self._ensure_shutdown()
 
 
-async def _shutdown_worker(worker: _Worker) -> None:
+async def _shutdown_worker(worker: _Worker, *, grace_sec: float = GRACEFUL_EXIT_SEC) -> None:
     """Stop the process first; the user registry slot is released only after the exit."""
+    exited = False
     try:
         if worker.pump_task is not None and worker.pump_task is not asyncio.current_task():
             worker.pump_task.cancel()
-        await asyncio.to_thread(_stop_worker, worker.proc)
+        stopped = False
+        try:
+            stopped = await asyncio.shield(asyncio.to_thread(_stop_worker, worker.proc, grace_sec=grace_sec))
+        except asyncio.CancelledError:
+            # The stop thread outlives a cancelled waiter; releasing the slot on the
+            # strength of a maybe-live process is never allowed.
+            pass
+        except Exception:
+            pass
+        exited = bool(stopped)
+        while not exited:
+            try:
+                if worker.proc.poll() is not None:
+                    exited = True
+                    break
+            except Exception:
+                break
+            await asyncio.sleep(1)
     finally:
-        with _registry_lock:
-            if _workers.get(worker.owner_key) is worker:
-                del _workers[worker.owner_key]
+        if exited:
+            with _registry_lock:
+                if _workers.get(worker.owner_key) is worker:
+                    del _workers[worker.owner_key]
 
 
 def _revoke_message(instance_id: str) -> dict[str, Any]:
@@ -843,6 +869,7 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
     instance_id = ""
     lifecycle_sent = [False]
     tasks: list[asyncio.Task] = []
+    bind_timed_out = False
     try:
         await websocket.accept()
         # First message must be the verified opencode.open within the bounded window.
@@ -858,6 +885,7 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
             return
         validated = await run_in_threadpool(validate_open_message, first_obj, current=current, session_id=session_id)
         if validated is None:
+            logger.warning("shared OpenCode open refused: invalid envelope or grant")
             return
         open_message, claims = validated
         instance_id = open_message["instanceId"]
@@ -872,6 +900,7 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
                 layout, owner_key, shared_read_only=shared_read_only, shared_actions=shared_actions, session_id=session_id
             )
         except _Refusal as refusal:
+            logger.warning("shared OpenCode acquire refused: %s", refusal.reason)
             await _reject(websocket, 1013, reason=refusal.reason)
             return
         if len(worker.channels) >= 8:
@@ -970,11 +999,27 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
                     return
 
         async def worker_to_client() -> None:
+            nonlocal bind_timed_out
             assert queue is not None
+            deadline = asyncio.get_running_loop().time() + BIND_TIMEOUT_SEC
             while True:
-                item = await queue.get()
+                if deadline is None:
+                    item = await queue.get()
+                else:
+                    try:
+                        item = await asyncio.wait_for(queue.get(), deadline - asyncio.get_running_loop().time())
+                    except asyncio.TimeoutError:
+                        bind_timed_out = True
+                        logger.warning(
+                            "shared OpenCode bind timeout: helper_pid=%s peers=%d",
+                            getattr(worker.proc, "pid", None),
+                            len(worker.channels) - 1,
+                        )
+                        return
                 if item is _SENTINEL:
                     return
+                if item.get("requestId") == open_message["requestId"] and item.get("type") in ("opencode.openResult", "opencode.error"):
+                    deadline = None
                 payload = json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
                 await asyncio.wait_for(websocket.send_text(payload), SEND_TIMEOUT_SEC)
 
@@ -1004,6 +1049,8 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
             # CancelledError inherits BaseException: gather must use return_exceptions
             # or the teardown itself leaks before the worker is stopped.
             await asyncio.gather(*tasks, return_exceptions=True)
+            if worker is not None and channel is not None and bind_timed_out and set(worker.channels) == {channel}:
+                worker._ensure_shutdown(grace_sec=1)
             if worker is not None and channel is not None:
                 # Best-effort revoke even on an abrupt disconnect: the helper ends this
                 # channel's lease and the broker elects any waiting peer itself.
@@ -1014,4 +1061,7 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
                         pass
                 worker.detach_channel(channel)
                 worker.note_last_detached()
-            await _reject(websocket, 1000 if worker is not None else 1008)
+            if bind_timed_out:
+                await _reject(websocket, 1011, reason="bind-timeout")
+            else:
+                await _reject(websocket, 1000 if worker is not None else 1008)

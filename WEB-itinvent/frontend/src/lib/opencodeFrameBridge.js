@@ -643,6 +643,7 @@ export const createOpencodeFrameBridgeController = ({
   onFrameStartup,
   onActiveSession,
   getAssistantGrant,
+  onSharedOpenTimeout = null,
   handshakeTimeoutMs = OPENCODE_FRAME_LIMITS.handshakeTimeoutMs,
   frameHelloTimeoutMs = OPENCODE_FRAME_LIMITS.frameHelloTimeoutMs,
   maxActiveRequests = OPENCODE_FRAME_LIMITS.activeRequests,
@@ -865,6 +866,11 @@ export const createOpencodeFrameBridgeController = ({
 
   const expireOpen = () => {
     if (disposed || handshakeSettled) return;
+    if (shared && !installingPackage && !installPackage && onSharedOpenTimeout) {
+      sendRevoke();
+      onSharedOpenTimeout();
+      return;
+    }
     settleUnavailable(installingPackage ? 'agent-package-failed' : 'handshake-timeout');
     // A late broker bind must not outlive its abandoned lifecycle.
     sendRevoke();
@@ -2393,5 +2399,10 @@ export const createOpencodeFrameBridgeController = ({
     decideSharedUpload,
     activeRequestCount: () => activeRequests.size,
     isHostReady: () => !disposed && hostReady,
+    cancelPendingSharedOpen: () => {
+      if (!shared || disposed || handshakeSettled) return;
+      clearHandshakeTimer();
+      clearGrantRefreshTimer();
+    },
   };
 };

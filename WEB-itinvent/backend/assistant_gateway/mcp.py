@@ -151,6 +151,9 @@ MCP_INSTRUCTIONS = (
     "Use search/resolve tools before opening details: directory people and departments, "
     "Hub tasks and announcements, mail, chat conversations, personal files, knowledge base, "
     "voice meetings, IT-invent inventory/computers/MFU, 1C warehouse, network inventory and AD status. "
+    "Use itinvent.computers.summary for fleet counts, itinvent.computers.search/get for individual PCs. "
+    "For completed maintenance use itinvent.works.statistics or mfu.maintenance.statistics, never create drafts. "
+    "Report the rolling period and totals, not the number of rows on a page. "
     "For read tools use exact identifiers explicitly provided by the employee or returned by search; "
     "never invent internal ids. If search already answers a lookup, skip redundant details, not other requested steps. "
     "HUB task status values: new, in_progress, review, done; use due_state 'overdue' for overdue HUB tasks. "
@@ -265,11 +268,15 @@ MCP_EXPOSED_TOOL_IDS: tuple[str, ...] = (
     "itinvent.entity.resolve",
     "itinvent.acts.pending",
     "itinvent.analytics.summary",
+    "itinvent.works.statistics",
+    "itinvent.computers.summary",
+    "itinvent.computers.component_review",
     "itinvent.computers.search",
     "itinvent.computers.get",
     "itinvent.computers.software_search",
     "itinvent.computers.changes",
     # MFU fleet and counters.
+    "mfu.maintenance.statistics",
     "mfu.devices.list",
     "mfu.device.status",
     "mfu.pages.monthly",

@@ -81,6 +81,10 @@ KB_TOOL_ATTACHMENT_SEND = "kb.attachments.send"
 # Inventory agent data (computers.read): search hosts and open one host's health.
 ITINVENT_TOOL_COMPUTERS_SEARCH = "itinvent.computers.search"
 ITINVENT_TOOL_COMPUTERS_GET = "itinvent.computers.get"
+ITINVENT_TOOL_COMPUTERS_SUMMARY = "itinvent.computers.summary"
+ITINVENT_TOOL_COMPUTERS_COMPONENT_REVIEW = "itinvent.computers.component_review"
+ITINVENT_TOOL_WORKS_STATISTICS = "itinvent.works.statistics"
+MFU_TOOL_MAINTENANCE_STATISTICS = "mfu.maintenance.statistics"
 # Self-service tools: answer only about the employee who asks (identity comes from
 # the portal account, never from tool arguments).
 SELF_TOOL_EQUIPMENT = "me.equipment"
@@ -181,6 +185,8 @@ _TOOL_READ_TOOLS: frozenset[str] = frozenset({
     "itinvent.acts.pending", "itinvent.analytics.summary",
     "itinvent.audit.dismissed_with_equipment", "itinvent.computers.changes",
     "itinvent.computers.get", "itinvent.computers.search",
+    ITINVENT_TOOL_COMPUTERS_SUMMARY, ITINVENT_TOOL_COMPUTERS_COMPONENT_REVIEW,
+    ITINVENT_TOOL_WORKS_STATISTICS, MFU_TOOL_MAINTENANCE_STATISTICS,
     "itinvent.computers.software_search", "itinvent.consumables.search",
     "itinvent.database.current", "itinvent.directory.branches",
     "itinvent.directory.departments", "itinvent.directory.equipment_types",

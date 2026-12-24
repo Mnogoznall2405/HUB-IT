@@ -1206,3 +1206,96 @@ def test_shared_draft_grant_never_rescopes_actions_claims():
     )
     with pytest.raises(grants_mod.AssistantGrantError):
         grants_mod.shared_draft_grant(claims)
+
+
+def _expect_bind_timeout(ws, proc):
+    """Bounded close expectation: the fallback helper-exit unhangs a regression so it fails."""
+    fallback = threading.Timer(4, proc._emulate_exit_eof)
+    fallback.start()
+    try:
+        with pytest.raises(WebSocketDisconnect) as caught:
+            ws.receive_text()
+        assert (caught.value.code, caught.value.reason) == (1011, "bind-timeout")
+    finally:
+        fallback.cancel()
+
+
+def test_bind_timeout_closes_1011_releases_slot_and_recovers(shared_env, monkeypatch):
+    """A silent helper never acknowledges the open: the channel must hit the absolute
+    per-channel bind deadline even when unrelated frames keep flowing, close 1011,
+    stop the sole worker fast and free the slot so the same user rebinds on a fresh helper."""
+    monkeypatch.setattr(shared_runtime, "BIND_TIMEOUT_SEC", 0.25, raising=False)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="f" * 32, request="bt-open"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        first = reader.read_json()
+        channel = first["channel"]
+        assert first["message"]["type"] == "opencode.open"
+        assert len(shared_env.spawns) == 1
+        # Unrelated traffic on the channel never counts as the open acknowledgement.
+        _write_helper_frame(proc, channel, {
+            "type": "opencode.responseEnd", "version": 1,
+            "requestId": "bt-unrelated", "error": None,
+        })
+        relayed = json.loads(ws1.receive_text())
+        assert relayed["requestId"] == "bt-unrelated"
+        _expect_bind_timeout(ws1, proc)
+    # The sole timed-out worker exits fast and the registry slot is released.
+    deadline = time.time() + 10
+    while shared_runtime._workers and time.time() < deadline:
+        time.sleep(0.05)
+    assert not shared_runtime._workers, "timed-out sole worker stayed registered"
+    assert proc.stdin.closed or proc.killed
+    assert len(shared_env.spawns) == 1
+    # The same user reconnects through a fresh helper and binds normally.
+    with _connect(shared_env) as ws2:
+        ws2.send_text(_open_message(instance="f" * 32, request="bt-open-2"))
+        deadline = time.time() + 5
+        while len(shared_env.spawns) < 2 and time.time() < deadline:
+            time.sleep(0.02)
+        assert len(shared_env.spawns) == 2, "no fresh helper spawned for the reconnect"
+        proc2 = shared_env.spawns[1][0]
+        assert proc2 is not proc
+        reader2 = PipeReader(proc2.test_read)
+        frame = _read_open_frame(reader2)
+        _write_helper_frame(proc2, frame["channel"], _open_result(frame["channel"], "bt-open-2"))
+        bound = json.loads(ws2.receive_text())
+        assert bound["type"] == "opencode.openResult"
+        assert bound["requestId"] == "bt-open-2"
+
+
+def test_bind_timeout_is_per_channel_peer_survives(shared_env, monkeypatch):
+    """The deadline is per-channel: a silent second open dies alone with 1011 while the
+    already bound peer keeps the single worker usable — no shutdown, no replay, no extra process."""
+    monkeypatch.setattr(shared_runtime, "BIND_TIMEOUT_SEC", 0.25, raising=False)
+    with _connect(shared_env) as ws1:
+        ws1.send_text(_open_message(instance="a" * 32, request="peer-open-1"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        first = reader.read_json()
+        channel1 = first["channel"]
+        _write_helper_frame(proc, channel1, _open_result(channel1, "peer-open-1"))
+        assert json.loads(ws1.receive_text())["type"] == "opencode.openResult"
+
+        with _connect(shared_env) as ws2:
+            ws2.send_text(_open_message(instance="b" * 32, request="peer-open-2"))
+            second = reader.read_json()
+            assert second["message"]["type"] == "opencode.open"
+            assert second["channel"] != channel1
+            _expect_bind_timeout(ws2, proc)
+        time.sleep(0.5)
+        # The healthy peer keeps the worker: no kill, no fresh spawn, no replayed open.
+        assert not proc.killed
+        assert len(shared_env.spawns) == 1
+        ws1.send_text(_api("peer-api-1", "a" * 32, method="GET", path="/api/session"))
+        _read_api_frame(reader, "peer-api-1")
+        _write_helper_frame(proc, channel1, {
+            "type": "opencode.responseEnd", "version": 1,
+            "requestId": "peer-api-1", "error": None,
+        })
+        answered = json.loads(ws1.receive_text())
+        assert answered["requestId"] == "peer-api-1"
+        _assert_no_replay_on_pipe(reader, "peer-open-2", seconds=1.0)
