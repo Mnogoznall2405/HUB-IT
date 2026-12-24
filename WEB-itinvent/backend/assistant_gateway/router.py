@@ -4,16 +4,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import threading
 import time
 import uuid
 from typing import Any
 
 import anyio
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ValidationError, field_validator
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import ClientDisconnect
 
 from backend.api.deps import (
@@ -47,11 +49,20 @@ from shared.llm.openai_gateway import (
     project_openai_payload,
 )
 
+from backend.ai_chat.desktop_scope import OPENCODE_SESSION
 from backend.ai_chat.memory_notes import build_memory_injection
 from backend.ai_chat.untrusted_context import UNTRUSTED_MEMORY, UntrustedContextSerializer
 
 from .corporate_instructions import build_corporate_instructions, corporate_instructions_version
 from .input_observations import InputObservationRequest, record_input_observation
+from .history import (
+    HistoryConflict,
+    HistoryStoreError,
+    HistoryWrite,
+    list_session_turns,
+    list_user_sessions,
+    store_turn,
+)
 from .mail_intent import mail_intent_enabled
 from . import shared_runtime
 from .grants import (
@@ -77,6 +88,7 @@ from .profile import (
 
 
 logger = logging.getLogger(__name__)
+_OPENCODE_SESSION_RE = re.compile(OPENCODE_SESSION)
 router = APIRouter()
 _assistant_permission = require_permission(PERM_CHAT_AI_SANDBOX)
 ASSISTANT_GRANTS_PER_MINUTE = 30
@@ -357,6 +369,9 @@ async def get_assistant_session_binding(
             "bindingId": assistant_binding_id(current_user.id, generation),
             # Presentation hint only: the web client may open the shared-runtime channel.
             **({'sharedOpenCode': True} if _SHARED_RELAY_ENABLED else {}),
+            # The ordered visible-turn transcript exists for the hybrid runtime
+            # regardless of the relay switch.
+            'openCodeHistory': True,
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -501,6 +516,94 @@ async def create_input_observation(
         text=payload.text,
     )
     return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+
+def _verify_history_session_binding(
+    current_user: User,
+    session_id: str | None,
+    x_hub_binding_id: str | None,
+) -> None:
+    """Portal-session authentication plus the live binding proof for history routes.
+
+    The binding is server-computed from the auth session, never client authority;
+    a rotated or invalidated session fails closed instead of reading or writing
+    another session's transcript."""
+    if not session_id or not session_service.is_session_active_for_user(session_id, int(current_user.id), use_cache=False):
+        raise _unauthorized()
+    generation = assistant_session_generation(session_id)
+    if not x_hub_binding_id or x_hub_binding_id != assistant_binding_id(current_user.id, generation):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Assistant binding does not match the authenticated session"
+        )
+
+
+def _history_store_error() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Assistant history is temporarily unavailable")
+
+
+def _history_conflict_error() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Assistant history write conflict")
+
+
+@router.get("/history")
+async def get_assistant_history(
+    current_user: User = Depends(_assistant_permission),
+    auth_session_id: str | None = Depends(get_current_session_id),
+    x_hub_binding_id: str | None = Header(default=None),
+    session_id: str | None = Query(default=None),
+    before: int | None = Query(default=None, ge=1, le=2147483647),
+):
+    await run_in_threadpool(_verify_history_session_binding, current_user, auth_session_id, x_hub_binding_id)
+    no_store = {"Cache-Control": "no-store"}
+    if session_id is None:
+        try:
+            sessions = await run_in_threadpool(list_user_sessions, int(current_user.id))
+        except SQLAlchemyError:
+            raise _history_store_error() from None
+        return JSONResponse({"sessions": sessions}, headers=no_store)
+    if not _OPENCODE_SESSION_RE.fullmatch(session_id):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid assistant history request")
+    try:
+        turns = await run_in_threadpool(list_session_turns, int(current_user.id), session_id, before)
+    except SQLAlchemyError:
+        raise _history_store_error() from None
+    return JSONResponse({"turns": turns}, headers=no_store)
+
+
+@router.post("/history")
+async def post_assistant_history(
+    request: Request,
+    current_user: User = Depends(_assistant_permission),
+    auth_session_id: str | None = Depends(get_current_session_id),
+    x_hub_binding_id: str | None = Header(default=None),
+):
+    await run_in_threadpool(_verify_history_session_binding, current_user, auth_session_id, x_hub_binding_id)
+    await run_in_threadpool(
+        enforce_rate_limit,
+        namespace="assistant_history_write",
+        key=str(int(current_user.id)),
+        limit=120,
+        window_seconds=60,
+        request=request,
+        include_retry_after=True,
+        allow_internal_bypass=False,
+        share_counter_across_zones=True,
+    )
+    body = await _read_bounded_request_body(request, 400000)
+    # The session may have rotated while the body streamed in: prove the same
+    # live binding again before anything is written.
+    await run_in_threadpool(_verify_history_session_binding, current_user, auth_session_id, x_hub_binding_id)
+    try:
+        item = HistoryWrite.model_validate_json(body)
+    except ValidationError:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid assistant history write") from None
+    try:
+        position = await run_in_threadpool(store_turn, int(current_user.id), item)
+    except HistoryConflict:
+        raise _history_conflict_error() from None
+    except HistoryStoreError:
+        raise _history_store_error() from None
+    return JSONResponse({"position": position}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/grant/binding")

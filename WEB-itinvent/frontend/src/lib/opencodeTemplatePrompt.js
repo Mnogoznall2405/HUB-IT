@@ -188,10 +188,13 @@ export function createTemplatePrompt({
           // the pending state and report success by file identity only.
           const stagedFile = pending.info.staged ?? null;
           clear();
-          const posted = forward(prompt);
-          if (posted !== false && stagedFile) {
-            try { onStagedForwarded?.(stagedFile); } catch { /* presentation is best-effort */ }
-          }
+          forward(prompt, (posted) => {
+            // Staging clears only when the exact prompt carrying the file has
+            // actually been posted - including a deferred shared-history admission.
+            if (posted !== false && stagedFile) {
+              try { onStagedForwarded?.(stagedFile); } catch { /* presentation is best-effort */ }
+            }
+          });
         }
       }
     } else cancel(failure);

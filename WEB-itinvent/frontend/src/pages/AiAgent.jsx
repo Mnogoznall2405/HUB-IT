@@ -4,6 +4,7 @@ import { Box, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress,
 import { useTheme } from '@mui/material/styles';
 import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../api/http';
+import { createAssistantHistoryApi } from '../api/assistantHistory';
 import { chatDirectoryAPI } from '../api/chatDirectory';
 import {
   createOpencodeFrameBridgeController,
@@ -276,7 +277,7 @@ const bridgeErrorPresentation = (bridgeStatus, tokenAvailable, statusDetail, hos
   return null;
 };
 
-function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, shared = false, desktopHistory = false, mobileEmbedded = false }) {
+function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, shared = false, desktopHistory = false, mobileEmbedded = false, syncHistory = false }) {
   const iframeRef = useRef(null);
   const approvalPanelRef = useRef(null);
   const approvalTargetRef = useRef(null);
@@ -292,6 +293,9 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   // Shared-only surfaces: the held upload approval (frozen bridge info object) and the
   // archive file staged in the portal for the next plain composer submission.
   const [uploadApproval, setUploadApproval] = useState(null);
+  // Shared-transcript synchronization warning: bounded Russian status text,
+  // cleared when the runtime connection recovers.
+  const [historyError, setHistoryError] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [stagedHistory, setStagedHistory] = useState(null);
   const stagedHistoryRef = useRef(null);
@@ -573,6 +577,12 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     controller = createOpencodeFrameBridgeController({
       token: frameSession.token,
       userBinding,
+      historyApi: syncHistory ? createAssistantHistoryApi({
+        bindingId,
+        signal: grantRequest.signal,
+        isCurrent,
+        onError: setHistoryError,
+      }) : null,
       getFrameWindow: () => iframeRef.current?.contentWindow ?? null,
       postToHost: shared ? channel.postMessage : postOpenCodeHostMessage,
       installPackage: frameSession.installPackage,
@@ -587,6 +597,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
         if (value === 'ready') {
           markStartup('runtime-ready');
           recovery.current.readyAt = Date.now();
+          setHistoryError('');
         }
         if (value === 'unavailable' && (detail === 'agent-package-ready' || detail === 'agent-package-failed')) {
           // Setup can fail even before the first progress report.
@@ -727,7 +738,25 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       setUploadApproval(null);
       setStagedHistory(null);
     };
-  }, [frameSession.token, frameSession.installPackage, cancelled, userBinding, bindingId, onBindingInvalidated, handleFrameStartup, handlePackageProgress, reloadFrame, shared, resuming, resumeToken]);
+  }, [frameSession.token, frameSession.installPackage, cancelled, userBinding, bindingId, onBindingInvalidated, handleFrameStartup, handlePackageProgress, reloadFrame, shared, resuming, resumeToken, syncHistory]);
+
+  // Visibility-driven transcript maintenance: bootstrap re-scan, remote revision
+  // discovery and pending recovery run only while the surface is actually visible.
+  useEffect(() => {
+    if (!syncHistory) return undefined;
+    const notify = () => {
+      if (document.visibilityState === 'visible') controllerRef.current?.notifyHistoryVisible();
+      else controllerRef.current?.notifyHistoryHidden();
+    };
+    notify();
+    window.addEventListener('focus', notify);
+    document.addEventListener('visibilitychange', notify);
+    return () => {
+      window.removeEventListener('focus', notify);
+      document.removeEventListener('visibilitychange', notify);
+      controllerRef.current?.notifyHistoryHidden();
+    };
+  }, [syncHistory, frameSession.token, bridgeStatus]);
 
   const handleFrameLoad = useCallback(() => {
     const counts = frameLoadCountsRef.current;
@@ -1168,14 +1197,27 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
             </Box>
           ) : null}
           <Typography component="div" role="status" variant="caption"
-            sx={{ px: 2, py: status ? 0.75 : 0, bgcolor: 'background.paper', color: 'text.primary' }}>
+            sx={{ px: 2, py: status || historyError ? 0.75 : 0, bgcolor: 'background.paper', color: 'text.primary' }}>
             {status}
+            {historyError ? (
+              <Box component="span" sx={{ display: 'block', color: 'warning.main', overflowWrap: 'anywhere' }}>
+                {historyError}
+              </Box>
+            ) : null}
           </Typography>
         </>
       )}
     >
       {frameSrc ? (
         <Box sx={{ position: 'relative', height: '100%', display: 'flex', flexDirection: 'column' }}>
+          {syncHistory && !shared ? (
+            <Typography variant="caption" color="text.secondary" sx={{
+              flexShrink: 0, px: 1.5, py: 0.25, bgcolor: 'background.paper',
+              borderBottom: 1, borderColor: 'divider', textAlign: 'right',
+            }}>
+              На этом ПК · Общая история
+            </Typography>
+          ) : null}
           {offerOcr && (
             <Box sx={{
               flexShrink: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end',
@@ -1407,11 +1449,12 @@ function AiAgentBoundSession({ userId, onBindingInvalidated, renderBound }) {
         clearRetry();
         setSessionFailure(null);
         const sharedOpenCode = data.sharedOpenCode === true;
+        const openCodeHistory = data.openCodeHistory === true;
         setEvidence((previous) => (
           previous?.bindingId === data.bindingId && previous.binding.hubUsername === binding.hubUsername
-            && previous.sharedOpenCode === sharedOpenCode
+            && previous.sharedOpenCode === sharedOpenCode && previous.openCodeHistory === openCodeHistory
             ? previous
-            : { binding, bindingId: data.bindingId, sharedOpenCode }
+            : { binding, bindingId: data.bindingId, sharedOpenCode, openCodeHistory }
         ));
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -1786,6 +1829,21 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
         userId={userId}
         onBindingInvalidated={invalidateBinding}
         renderBound={(evidence) => {
+          // Hybrid transcript participant: with the server history hint a capable
+          // primary desktop window runs its own native OpenCode but writes into the
+          // one common ordered transcript. Explicit local mode stays private, and
+          // mobile or explicit OpenCode-only surfaces are always shared-only.
+          if (evidence.openCodeHistory && desktop && !workspaceWindow && !openCodeOnly) {
+            return (
+              <AiAgentFrameSession
+                key={`native:${evidence.bindingId}`}
+                userBinding={evidence.binding}
+                bindingId={evidence.bindingId}
+                onBindingInvalidated={invalidateBinding}
+                syncHistory
+              />
+            );
+          }
           if (evidence.sharedOpenCode) {
             return (
               <AiAgentFrameSession
@@ -1796,6 +1854,7 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
                 shared
                 desktopHistory={archiveHistory}
                 mobileEmbedded={mobileEmbedded}
+                syncHistory={evidence.openCodeHistory}
               />
             );
           }

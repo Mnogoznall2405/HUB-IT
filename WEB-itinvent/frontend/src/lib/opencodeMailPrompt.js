@@ -43,7 +43,7 @@ const hasForbiddenTextCharacters = (value) => {
  * Strict UTF-8/base64 decoding of a frame request body. Fatal decoding matters: a partial
  * or mangled sequence must never be presented (and later re-encoded) as something it is not.
  */
-const decodePromptBody = (message) => {
+export const decodePromptBody = (message) => {
   if (typeof message?.bodyBase64 !== 'string') return null;
   let text;
   try {

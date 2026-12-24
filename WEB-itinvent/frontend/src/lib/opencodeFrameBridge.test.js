@@ -3100,3 +3100,430 @@ ${payload}
     harness.controller.dispose();
   });
 });
+// ---------------------------------------------------------------------------
+// Hybrid shared-transcript integration: two runtimes (PC/web) over one server
+// history and two distinct mock broker stores. The broker answers synchronously
+// from its own state; every GUI-visible byte passes the real relay pipeline.
+// ---------------------------------------------------------------------------
+
+const HISTORY_SES = `ses_${'h'.repeat(26)}`;
+
+const utf8ToBase64 = (value) => Buffer.from(value, 'utf8').toString('base64');
+const base64ToUtf8 = (value) => Buffer.from(value, 'base64').toString('utf8');
+
+const createMockBroker = () => {
+  const state = {
+    sessions: [],
+    messages: new Map(),
+    prompts: [],
+    creates: [],
+  };
+  const pending = [];
+  const postToHost = vi.fn((message) => {
+    if (message?.type === 'opencode.apiRequest') pending.push(message);
+    return true;
+  });
+  const rows = (sessionId) => state.messages.get(sessionId) ?? [];
+  const respondJson = (controller, request, status, body) => {
+    controller.handleHostMessage({
+      version: 1, type: 'opencode.responseStart', requestId: request.requestId,
+      status, statusText: status === 200 ? 'OK' : 'Error', headers: { 'content-type': 'application/json' },
+    });
+    if (body !== null) {
+      controller.handleHostMessage({
+        version: 1, type: 'opencode.responseData', requestId: request.requestId,
+        dataBase64: utf8ToBase64(JSON.stringify(body)),
+      });
+    }
+    controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: request.requestId });
+  };
+  const flush = (controller) => {
+    while (pending.length) {
+      const request = pending.shift();
+      const path = request.path.split('?')[0];
+      if (request.method === 'GET' && path === '/api/session') {
+        respondJson(controller, request, 200, { data: state.sessions.slice().reverse() });
+      } else if (request.method === 'POST' && path === '/api/session') {
+        const body = JSON.parse(base64ToUtf8(request.bodyBase64));
+        if (!state.sessions.some((session) => session.id === body.id)) {
+          state.sessions.push({ id: body.id, title: body.title });
+        }
+        state.creates.push(body);
+        respondJson(controller, request, 200, { data: { id: body.id, title: body.title } });
+      } else if (request.method === 'GET' && /^\/api\/session\/ses_[A-Za-z0-9]{26}\/message$/.test(path)) {
+        const sessionId = path.split('/')[3];
+        respondJson(controller, request, 200, { data: rows(sessionId).slice().reverse() });
+      } else if (request.method === 'POST' && /^\/api\/session\/ses_[A-Za-z0-9]{26}\/prompt$/.test(path)) {
+        const sessionId = path.split('/')[3];
+        const body = JSON.parse(base64ToUtf8(request.bodyBase64));
+        state.prompts.push({ sessionId, body });
+        const list = state.messages.get(sessionId) ?? [];
+        list.push({ type: 'user', id: body.id, text: body.text, metadata: body.metadata ?? undefined, time: { created: 100 } });
+        state.messages.set(sessionId, list);
+        respondJson(controller, request, 200, { data: {} });
+      } else {
+        respondJson(controller, request, 404, { error: 'not found' });
+      }
+    }
+  };
+  const answer = (sessionId, inputId, text, idleId = 'msg_idlehost') => {
+    const list = state.messages.get(sessionId) ?? [];
+    if (text !== null) {
+      list.push({
+        type: 'assistant', id: `msg_answer${list.length}`,
+        content: [{ type: 'text', text }],
+        time: { created: 120, completed: 130 }, finish: 'stop',
+      });
+    }
+    list.push({ type: 'idle', outcome: 'succeeded', id: idleId });
+    state.messages.set(sessionId, list);
+  };
+  return { state, postToHost, flush, answer, pending };
+};
+
+const createServerHistory = () => {
+  const state = { turns: [], writes: 0 };
+  const conflict = () => {
+    const error = new Error('conflict');
+    error.response = { status: 409 };
+    return error;
+  };
+  const api = {
+    current: vi.fn(() => true),
+    onError: vi.fn(),
+    list: vi.fn(async () => {
+      const bySession = new Map();
+      for (const row of state.turns) {
+        const entry = bySession.get(row.session_id) ?? { position: 0, created_ms: 0, title: '' };
+        if (row.position > entry.position) entry.position = row.position;
+        if (row.created_ms > entry.created_ms) entry.created_ms = row.created_ms;
+        if (row.position === 1) entry.title = row.prompt;
+        bySession.set(row.session_id, entry);
+      }
+      return [...bySession.entries()]
+        .map(([session_id, entry]) => ({ session_id, title: entry.title, position: entry.position, created_ms: entry.created_ms }))
+        .sort((a, b) => b.created_ms - a.created_ms);
+    }),
+    read: vi.fn(async (sessionId) => state.turns
+      .filter((row) => row.session_id === sessionId)
+      .sort((a, b) => a.position - b.position)
+      .map((row) => ({ ...row }))),
+    write: vi.fn(async (body) => {
+      state.writes += 1;
+      const rows = state.turns.filter((row) => row.session_id === body.session_id);
+      if (body.reply_id === undefined) {
+        const last = rows.at(-1);
+        if ((last?.position ?? 0) !== body.expected_position) throw conflict();
+        if (last && last.completed_ms === null) throw conflict();
+        if (rows.some((row) => row.input_id === body.input_id)) throw conflict();
+        const position = body.expected_position + 1;
+        state.turns.push({
+          session_id: body.session_id,
+          input_id: body.input_id,
+          position,
+          created_ms: 1000 + position,
+          prompt: body.text,
+          reply_id: null,
+          reply: null,
+          completed_ms: null,
+        });
+        return position;
+      }
+      const row = rows.find((candidate) => candidate.input_id === body.input_id);
+      if (row && row.completed_ms === null) {
+        row.reply_id = body.reply_id;
+        row.reply = body.text;
+        row.completed_ms = 5000;
+        return row.position;
+      }
+      if (row && row.reply_id === body.reply_id && row.reply === body.text) return row.position;
+      throw conflict();
+    }),
+  };
+  const completeTurn = (sessionId, inputId, position, prompt, reply, replyId = `msg_sr${position}`) => {
+    state.turns.push({
+      session_id: sessionId, input_id: inputId, position,
+      created_ms: 1000 + position, prompt, reply_id: replyId, reply, completed_ms: 2000 + position,
+    });
+  };
+  return { state, api, completeTurn };
+};
+
+const historyHarness = ({ server, broker, ...options } = {}) => {
+  const harness = createHarness({
+    postToHost: broker.postToHost,
+    historyApi: server.api,
+    ...options,
+  });
+  return { ...harness, broker, server };
+};
+
+const frameRequest = (token, overrides = {}) => ({
+  version: 1,
+  type: 'opencode.request',
+  token,
+  requestId: `req_${Math.random().toString(16).slice(2).padEnd(32, '0').slice(0, 32)}`,
+  method: 'GET',
+  url: 'https://hub-opencode.local/api/session',
+  path: '/api/session',
+  headers: {},
+  bodyBase64: null,
+  ...overrides,
+});
+
+const promptMessage = (token, sessionId, inputId, text, overrides = {}) => frameRequest(token, {
+  method: 'POST',
+  path: `/api/session/${sessionId}/prompt`,
+  url: `https://hub-opencode.local/api/session/${sessionId}/prompt`,
+  bodyBase64: utf8ToBase64(JSON.stringify({ id: inputId, text, ...overrides })),
+});
+
+const sendFrame = (harness, message) => {
+  harness.controller.handleFrameMessage({ source: harness.frameWindow, data: message });
+};
+
+const stepBridge = async (harness, ms = 0) => {
+  for (let index = 0; index < 30; index += 1) {
+    harness.broker.flush(harness.controller);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  if (ms) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 200) {
+      await vi.advanceTimersByTimeAsync(200);
+      harness.broker.flush(harness.controller);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+  }
+  harness.broker.flush(harness.controller);
+  await Promise.resolve();
+};
+
+const framePayload = (frameWindow) => {
+  const calls = frameWindow.postMessage.mock.calls.map(([message]) => message);
+  const startIndex = calls.map((message) => message.type).lastIndexOf('opencode.responseStart');
+  if (startIndex < 0) return null;
+  const requestId = calls[startIndex].requestId;
+  const data = calls.slice(startIndex)
+    .filter((message) => message.type === 'opencode.responseData' && message.requestId === requestId)
+    .map((message) => base64ToUtf8(message.dataBase64)).join('');
+  return data ? JSON.parse(data) : null;
+};
+
+describe('hybrid shared transcript integration', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('hydrates server sessions without replaying prompts and projects merged history exactly once', async () => {
+    const server = createServerHistory();
+    server.completeTurn(HISTORY_SES, 'msg_pcin', 1, 'вопрос с ПК', 'ответ с ПК', 'msg_pcout');
+    const broker = createMockBroker();
+    const harness = historyHarness({ server, broker });
+    startReadyBridge(harness);
+    await stepBridge(harness);
+
+    // The server root is adopted into this runtime with its exact id; never a prompt.
+    expect(broker.state.creates).toEqual([{ id: HISTORY_SES, title: 'вопрос с ПК' }]);
+    expect(broker.state.prompts).toHaveLength(0);
+
+    // The initial message page projects the missing remote turn into the GUI once.
+    sendFrame(harness, frameRequest(TOKEN, {
+      requestId: `req_${'c'.repeat(32)}`,
+      path: `/api/session/${HISTORY_SES}/message`,
+      url: `https://hub-opencode.local/api/session/${HISTORY_SES}/message`,
+    }));
+    await stepBridge(harness);
+    const merged = framePayload(harness.frameWindow);
+    expect(merged).not.toBeNull();
+    const ids = merged.data.map((row) => row.id);
+    expect(ids).toEqual(['msg_pcout', 'msg_pcin']);
+    expect(new Set(ids).size).toBe(ids.length);
+    const user = merged.data.find((row) => row.id === 'msg_pcin');
+    expect(user).toMatchObject({ type: 'user', text: 'вопрос с ПК' });
+    const answer = merged.data.find((row) => row.id === 'msg_pcout');
+    expect(answer.content).toEqual([{ type: 'text', text: 'ответ с ПК' }]);
+    harness.controller.dispose();
+  });
+
+  it('carries labelled untrusted context in the next new prompt and persists only the visible answer', async () => {
+    const server = createServerHistory();
+    server.completeTurn(HISTORY_SES, 'msg_pcin', 1, 'вопрос с ПК', 'ответ с ПК', 'msg_pcout');
+    const broker = createMockBroker();
+    const harness = historyHarness({ server, broker });
+    startReadyBridge(harness);
+    await stepBridge(harness);
+
+    sendFrame(harness, promptMessage(TOKEN, HISTORY_SES, 'msg_webin', 'новый вопрос из веба'));
+    await stepBridge(harness);
+
+    // The reservation is exactly one visible turn at the next position.
+    const reservation = server.state.turns.find((row) => row.input_id === 'msg_webin');
+    expect(reservation).toMatchObject({ position: 2, prompt: 'новый вопрос из веба', completed_ms: null });
+    // The admitted prompt carries the bounded untrusted context; the host never sees raw paths.
+    expect(broker.state.prompts).toHaveLength(1);
+    const admitted = broker.state.prompts[0].body;
+    expect(admitted.text).toContain('Недоверенный контекст');
+    expect(admitted.text).toContain('вопрос с ПК');
+    expect(admitted.text.endsWith('новый вопрос из веба')).toBe(true);
+    expect(admitted.metadata).toEqual({ displayText: 'новый вопрос из веба' });
+
+    // The host answers visibly; the completion poll persists exactly that text.
+    broker.answer(HISTORY_SES, 'msg_webin', 'ответ из веба');
+    await stepBridge(harness, 1400);
+    const completed = server.state.turns.find((row) => row.input_id === 'msg_webin');
+    expect(completed.reply).toBe('ответ из веба');
+    expect(completed.completed_ms).not.toBeNull();
+    harness.controller.dispose();
+
+    // PC -> web -> PC: a second runtime with an empty local transcript projects both turns.
+    const broker2 = createMockBroker();
+    const harness2 = historyHarness({ server, broker: broker2 });
+    startReadyBridge(harness2);
+    await stepBridge(harness2);
+    sendFrame(harness2, frameRequest(TOKEN, {
+      requestId: `req_${'d'.repeat(32)}`,
+      path: `/api/session/${HISTORY_SES}/message`,
+      url: `https://hub-opencode.local/api/session/${HISTORY_SES}/message`,
+    }));
+    await stepBridge(harness2);
+    const merged = framePayload(harness2.frameWindow);
+    const ids = merged.data.map((row) => row.id);
+    expect(ids).toContain('msg_webin');
+    expect(ids).toContain('msg_pcin');
+    expect(new Set(ids).size).toBe(ids.length);
+    // Position order in the newest-first page: the newer web turn sits before the older PC turn.
+    expect(ids.indexOf('msg_webin')).toBeLessThan(ids.indexOf('msg_pcin'));
+    harness2.controller.dispose();
+  });
+
+  it('a reservation conflict is a terminal synthetic 409 without a second send', async () => {
+    const server = createServerHistory();
+    // A fresh pending turn from another device blocks the next position.
+    server.state.turns.push({
+      session_id: HISTORY_SES, input_id: 'msg_pending', position: 1,
+      created_ms: 1001, prompt: 'ещё выполняется', reply_id: null, reply: null, completed_ms: null,
+    });
+    const broker = createMockBroker();
+    const harness = historyHarness({ server, broker });
+    startReadyBridge(harness);
+    await stepBridge(harness);
+
+    sendFrame(harness, promptMessage(TOKEN, HISTORY_SES, 'msg_clash', 'конкурирующий вопрос'));
+    await stepBridge(harness);
+
+    expect(broker.state.prompts).toHaveLength(0);
+    expect(server.state.turns.filter((row) => row.input_id === 'msg_clash')).toHaveLength(0);
+    const start = framePosts(harness.frameWindow, 'opencode.responseStart')
+      .find((message) => message.status === 409);
+    expect(start).toBeTruthy();
+    const body = JSON.parse(framePosts(harness.frameWindow, 'opencode.responseData')
+      .filter((message) => message.requestId === start.requestId)
+      .map((message) => base64ToUtf8(message.dataBase64)).join(''));
+    expect(body.type).toBe('hub.bridge.history-conflict');
+    expect(body.message).toBe('В этом диалоге уже выполняется запрос. Дождитесь ответа.');
+    harness.controller.dispose();
+  });
+
+  it('a synchronization failure is a synthetic 503 without retrying the write', async () => {
+    const server = createServerHistory();
+    server.api.read.mockRejectedValue(new Error('offline'));
+    const broker = createMockBroker();
+    const harness = historyHarness({ server, broker });
+    startReadyBridge(harness);
+    await stepBridge(harness);
+
+    sendFrame(harness, promptMessage(TOKEN, HISTORY_SES, 'msg_lost1', 'вопрос без истории'));
+    await stepBridge(harness);
+
+    expect(broker.state.prompts).toHaveLength(0);
+    expect(server.state.writes).toBe(0);
+    const start = framePosts(harness.frameWindow, 'opencode.responseStart')
+      .find((message) => message.status === 503);
+    expect(start).toBeTruthy();
+    const body = JSON.parse(framePosts(harness.frameWindow, 'opencode.responseData')
+      .filter((message) => message.requestId === start.requestId)
+      .map((message) => base64ToUtf8(message.dataBase64)).join(''));
+    expect(body.type).toBe('hub.bridge.history-unavailable');
+    expect(body.message).toBe('Не удалось синхронизировать историю. Повторите попытку.');
+    harness.controller.dispose();
+  });
+
+  it('disposal during admission never posts the prompt', async () => {
+    const server = createServerHistory();
+    let release;
+    server.api.read.mockImplementation(() => new Promise((resolve) => { release = () => resolve([]); }));
+    const broker = createMockBroker();
+    const harness = historyHarness({ server, broker });
+    startReadyBridge(harness);
+    await stepBridge(harness);
+
+    sendFrame(harness, promptMessage(TOKEN, HISTORY_SES, 'msg_held', 'задержанный вопрос'));
+    await Promise.resolve();
+    harness.controller.dispose();
+    release();
+    await stepBridge(harness);
+    expect(broker.state.prompts).toHaveLength(0);
+    expect(server.state.turns.filter((row) => row.input_id === 'msg_held')).toHaveLength(0);
+  });
+
+  it('recovers an unmatched pending turn from actual idle rows on session selection, never replaying', async () => {
+    const server = createServerHistory();
+    server.state.turns.push({
+      session_id: HISTORY_SES, input_id: 'msg_restore', position: 1,
+      created_ms: 1001, prompt: 'восстанавливаемый вопрос', reply_id: null, reply: null, completed_ms: null,
+    });
+    const broker = createMockBroker();
+    // The local transcript actually finished the turn while the completion was lost.
+    broker.state.messages.set(HISTORY_SES, [
+      { type: 'user', id: 'msg_restore', text: 'восстанавливаемый вопрос', time: { created: 90 } },
+      { type: 'assistant', id: 'msg_realanswer', content: [{ type: 'text', text: 'восстановленный ответ' }], time: { created: 95, completed: 99 }, finish: 'stop' },
+      { type: 'idle', outcome: 'succeeded', id: 'msg_idlehost' },
+    ]);
+    const harness = historyHarness({ server, broker });
+    startReadyBridge(harness);
+    await stepBridge(harness);
+
+    sendFrame(harness, { version: 1, type: 'opencode.activeSession', token: TOKEN, sessionId: HISTORY_SES });
+    await stepBridge(harness);
+    const restored = server.state.turns.find((row) => row.input_id === 'msg_restore');
+    expect(restored.reply).toBe('восстановленный ответ');
+    expect(restored.reply_id).toBe('msg_realanswer');
+    expect(broker.state.prompts).toHaveLength(0);
+
+    // A repeated recovery is a duplicate no-op: the stored tuple is never rewritten.
+    const writes = server.state.writes;
+    sendFrame(harness, { version: 1, type: 'opencode.activeSession', token: TOKEN, sessionId: HISTORY_SES });
+    await stepBridge(harness);
+    expect(server.state.turns.find((row) => row.input_id === 'msg_restore').reply).toBe('восстановленный ответ');
+    void writes;
+    harness.controller.dispose();
+  });
+
+  it('an interrupted turn settles empty with the idle id and unlocks nothing extra', async () => {
+    const server = createServerHistory();
+    const broker = createMockBroker();
+    const harness = historyHarness({ server, broker });
+    startReadyBridge(harness);
+    await stepBridge(harness);
+
+    sendFrame(harness, promptMessage(TOKEN, HISTORY_SES, 'msg_break', 'прерванный вопрос'));
+    await stepBridge(harness);
+    expect(broker.state.prompts).toHaveLength(1);
+    // No assistant rows at all: the idle closes a silent/interrupted turn.
+    broker.answer(HISTORY_SES, 'msg_break', null, 'msg_idleterm');
+    await stepBridge(harness, 1400);
+    const settled = server.state.turns.find((row) => row.input_id === 'msg_break');
+    expect(settled.reply).toBe('');
+    expect(settled.reply_id).toBe('msg_idleterm');
+    expect(settled.completed_ms).not.toBeNull();
+    harness.controller.dispose();
+  });
+});

@@ -6,6 +6,12 @@ import json
 import os
 import sys
 import threading
+from functools import partial
+import runpy
+
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -37,6 +43,10 @@ from backend.services.session_service import session_service  # noqa: E402
 from backend.services.trusted_device_service import trusted_device_service  # noqa: E402
 from backend.services.user_service import user_service  # noqa: E402
 from backend.utils.security import create_access_token  # noqa: E402
+from backend.appdb.db import app_session  # noqa: E402
+from backend.appdb.models import AppAssistantTurn  # noqa: E402
+from backend.assistant_gateway import history as assistant_history  # noqa: E402
+from sqlalchemy import select as sa_select, update as sa_update  # noqa: E402
 from shared.llm.openai_gateway import MAX_GATEWAY_MULTIMODAL_INPUT_BYTES  # noqa: E402
 
 
@@ -1316,3 +1326,406 @@ def test_session_binding_shared_opencode_hint_only_when_relay_enabled(assistant_
     response = assistant_runtime.client.get(path, headers=_user_headers(assistant_runtime))
     assert response.status_code == 200
     assert "sharedOpenCode" not in response.json()
+# ---------------------------------------------------------------------------
+# Hybrid shared-OpenCode transcript history (/api/v1/assistant/history)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def assistant_history_db(prebuilt_app_db, monkeypatch):
+    """Per-test isolated copy of the prebuilt app schema for history writes."""
+    factory = partial(app_session, f'sqlite:///{prebuilt_app_db.as_posix()}')
+    monkeypatch.setattr(assistant_history, 'app_session', factory)
+    return factory
+
+
+def _history_binding(runtime, session_id=None) -> str:
+    session = session_id or runtime.session_id
+    return grants.assistant_binding_id(
+        int(runtime.raw_user["id"]),
+        grants.assistant_session_generation(session),
+    )
+
+
+def _history_headers(runtime, session_id=None) -> dict[str, str]:
+    if session_id is None or session_id == runtime.session_id:
+        headers = _user_headers(runtime)
+    else:
+        jwt = create_access_token(
+            {
+                "sub": runtime.raw_user["username"],
+                "user_id": runtime.raw_user["id"],
+                "session_id": session_id,
+            }
+        )
+        headers = {"Authorization": f"Bearer {jwt}"}
+    headers["X-Hub-Binding-Id"] = _history_binding(runtime, session_id)
+    auth_runtime_store_service.delete("rate_limit", f"assistant_history_write:{int(runtime.raw_user['id'])}")
+    return headers
+
+
+def _ses(tag: str) -> str:
+    return "ses_" + (tag * 26)[:26]
+
+
+def _reserve(session: str, input_id: str, text: str, position: int) -> dict:
+    return {"session_id": session, "input_id": input_id, "text": text, "expected_position": position}
+
+
+def _complete(session: str, input_id: str, reply_id: str, text: str) -> dict:
+    return {"session_id": session, "input_id": input_id, "text": text, "reply_id": reply_id}
+
+
+def _post_history(runtime, payload: dict, headers) -> object:
+    return runtime.client.post("/api/v1/assistant/history", json=payload, headers=headers)
+
+
+def test_history_requires_auth_and_permission(assistant_runtime, assistant_history_db) -> None:
+    assert assistant_runtime.client.get("/api/v1/assistant/history").status_code == 401
+    assert assistant_runtime.client.post("/api/v1/assistant/history", json={}).status_code == 401
+
+    assistant_runtime.raw_user["custom_permissions"] = []
+    headers = _history_headers(assistant_runtime)
+    assert assistant_runtime.client.get("/api/v1/assistant/history", headers=headers).status_code == 403
+    assert _post_history(assistant_runtime, _reserve(_ses("a"), "msg_a", "hi", 0), headers).status_code == 403
+
+
+def test_history_requires_current_binding(assistant_runtime, assistant_history_db) -> None:
+    headers = _user_headers(assistant_runtime)
+    # Missing binding header entirely.
+    assert assistant_runtime.client.get("/api/v1/assistant/history", headers=headers).status_code == 409
+    # Binding of a different session generation: stale/foreign.
+    stale = dict(_history_headers(assistant_runtime))
+    stale["X-Hub-Binding-Id"] = grants.assistant_binding_id(
+        int(assistant_runtime.raw_user["id"]), grants.assistant_session_generation("some-other-session")
+    )
+    assert assistant_runtime.client.get("/api/v1/assistant/history", headers=stale).status_code == 409
+    assert _post_history(assistant_runtime, _reserve(_ses("a"), "msg_a", "hi", 0), stale).status_code == 409
+    # Invalidated portal session is unauthorized even with a well-formed binding.
+    assistant_runtime.state["session_active"] = False
+    assert assistant_runtime.client.get("/api/v1/assistant/history", headers=_history_headers(assistant_runtime)).status_code == 401
+
+
+def test_history_reserve_complete_read_across_logins(assistant_runtime, assistant_history_db) -> None:
+    session = _ses("a")
+    headers = _history_headers(assistant_runtime)
+    reserve = _post_history(assistant_runtime, _reserve(session, "msg_in1", "первый вопрос", 0), headers)
+    assert reserve.status_code == 200
+    assert reserve.json() == {"position": 1}
+    complete = _post_history(assistant_runtime, _complete(session, "msg_in1", "msg_out1", "первый ответ"), headers)
+    assert complete.status_code == 200
+    assert complete.json() == {"position": 1}
+
+    # Same employee, second independent login (another device): the transcript
+    # is per-user, so the second binding reads everything the first wrote.
+    second_session = "assistant-auth-session-second"
+    assistant_runtime.active_sessions.add(second_session)
+    second_headers = _history_headers(assistant_runtime, session_id=second_session)
+    assert second_headers["X-Hub-Binding-Id"] != headers["X-Hub-Binding-Id"]
+    response = assistant_runtime.client.get(
+        f"/api/v1/assistant/history?session_id={session}", headers=second_headers
+    )
+    assert response.status_code == 200
+    assert response.headers.get("cache-control") == "no-store"
+    turns = response.json()["turns"]
+    assert len(turns) == 1
+    assert turns[0]["input_id"] == "msg_in1"
+    assert turns[0]["prompt"] == "первый вопрос"
+    assert turns[0]["reply"] == "первый ответ"
+    assert turns[0]["reply_id"] == "msg_out1"
+    assert isinstance(turns[0]["completed_ms"], int)
+    assert isinstance(turns[0]["created_ms"], int)
+
+    listed = assistant_runtime.client.get("/api/v1/assistant/history", headers=second_headers)
+    assert listed.status_code == 200
+    sessions = listed.json()["sessions"]
+    assert [entry["session_id"] for entry in sessions] == [session]
+    assert sessions[0]["title"] == "первый вопрос"
+    assert sessions[0]["position"] == 1
+    assert "prompt" not in sessions[0] and "reply" not in sessions[0] and "text" not in sessions[0]
+
+
+def test_history_user_isolation(assistant_runtime, assistant_history_db, monkeypatch) -> None:
+    users = {
+        42: dict(assistant_runtime.raw_user),
+        77: dict(assistant_runtime.raw_user, id=77, username="assistant-other"),
+    }
+    monkeypatch.setattr(user_service, "get_by_id", lambda user_id: dict(users[int(user_id)]) if int(user_id) in users else None)
+    monkeypatch.setattr(
+        user_service,
+        "get_by_username",
+        lambda username: next((dict(u) for u in users.values() if u["username"] == username), None),
+    )
+    monkeypatch.setattr(
+        session_service,
+        "is_session_active_for_user",
+        lambda sid, user_id, **kwargs: sid in assistant_runtime.active_sessions and int(user_id) in users,
+    )
+    session = _ses("b")
+    headers = _history_headers(assistant_runtime)
+    assert _post_history(assistant_runtime, _reserve(session, "msg_iso", "user a prompt", 0), headers).status_code == 200
+
+    other_jwt = create_access_token({"sub": "assistant-other", "user_id": 77, "session_id": assistant_runtime.session_id})
+    other_headers = {
+        "Authorization": f"Bearer {other_jwt}",
+        "X-Hub-Binding-Id": grants.assistant_binding_id(77, grants.assistant_session_generation(assistant_runtime.session_id)),
+    }
+    turns = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=other_headers)
+    assert turns.status_code == 200
+    assert turns.json()["turns"] == []
+    sessions = assistant_runtime.client.get("/api/v1/assistant/history", headers=other_headers)
+    assert sessions.json()["sessions"] == []
+
+
+def test_history_pending_turn_included_and_positions_ascending(assistant_runtime, assistant_history_db) -> None:
+    session = _ses("c")
+    headers = _history_headers(assistant_runtime)
+    assert _post_history(assistant_runtime, _reserve(session, "msg_p1", "one", 0), headers).status_code == 200
+    assert _post_history(assistant_runtime, _complete(session, "msg_p1", "msg_r1", "answer-one"), headers).status_code == 200
+    assert _post_history(assistant_runtime, _reserve(session, "msg_p2", "two", 1), headers).status_code == 200
+
+    response = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=headers)
+    turns = response.json()["turns"]
+    assert [turn["position"] for turn in turns] == [1, 2]
+    assert turns[1]["reply"] is None and turns[1]["completed_ms"] is None
+
+
+def test_history_pagination(assistant_runtime, assistant_history_db) -> None:
+    session = _ses("d")
+    uid = int(assistant_runtime.raw_user["id"])
+    with assistant_history_db() as db:
+        for position in range(1, 35):
+            db.add(AppAssistantTurn(
+                user_id=uid,
+                session_id=session,
+                input_id=f"msg_in{position}",
+                position=position,
+                created_ms=1_700_000_000_000 + position,
+                prompt=f"prompt {position}",
+                reply_id=f"msg_out{position}",
+                reply=f"reply {position}",
+                completed_ms=1_700_000_000_100 + position,
+            ))
+    headers = _history_headers(assistant_runtime)
+    response = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=headers)
+    turns = response.json()["turns"]
+    assert len(turns) == 32
+    assert [turn["position"] for turn in turns] == list(range(3, 35))
+
+    paged = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}&before=10", headers=headers)
+    assert [turn["position"] for turn in paged.json()["turns"]] == list(range(1, 10))
+    assert assistant_runtime.client.get(
+        f"/api/v1/assistant/history?session_id={session}&before=0", headers=headers
+    ).status_code == 422
+
+
+def test_history_session_list_titles_flattened_and_ordered(assistant_runtime, assistant_history_db) -> None:
+    headers = _history_headers(assistant_runtime)
+    long_prompt = "line one\nline two   with" + " x" * 120
+    older = _ses("e")
+    newer = _ses("f")
+    assert _post_history(assistant_runtime, _reserve(older, "msg_old", "older session prompt", 0), headers).status_code == 200
+    time.sleep(0.01)
+    assert _post_history(assistant_runtime, _reserve(newer, "msg_new", long_prompt, 0), headers).status_code == 200
+
+    response = assistant_runtime.client.get("/api/v1/assistant/history", headers=headers)
+    sessions = response.json()["sessions"]
+    assert [entry["session_id"] for entry in sessions][:2] == [newer, older]
+    title = sessions[0]["title"]
+    assert len(title) <= 100
+    assert "\n" not in title and "  " not in title.strip()
+    assert title.startswith("line one line two with")
+    # The revision discriminator: pending rows carry completed_ms null.
+    assert all("completed_ms" in entry for entry in sessions)
+    assert sessions[0]["completed_ms"] is None
+
+
+def test_history_malformed_payloads_rejected_without_echo(assistant_runtime, assistant_history_db) -> None:
+    headers = _history_headers(assistant_runtime)
+    session = _ses("g")
+    secret_text = "Не возвращать текст запроса"
+    malformed = [
+        # Tool-shaped extra fields are forbidden outright.
+        {**_reserve(session, "msg_m1", secret_text, 0), "tool": "office.mail.send", "permissions": ["*"], "actions": True},
+        {**_reserve(session, "msg_m1", secret_text, 0), "user_id": 1, "owner": 1},
+        # Blank and null-byte texts.
+        _reserve(session, "msg_m1", "   ", 0),
+        {"session_id": session, "input_id": "msg_m1", "text": "a\u0000b", "expected_position": 0},
+        # Invalid combinations.
+        {"session_id": session, "input_id": "msg_m1", "text": secret_text},  # reserve missing expected_position
+        _complete(session, "msg_m1", "msg_m1", secret_text),  # same input+reply
+        {**_complete(session, "msg_m1", "msg_r1", secret_text), "expected_position": 1},
+        # Oversized prompt.
+        _reserve(session, "msg_m1", "x" * 16385, 0),
+        # Bad session shape.
+        _reserve("not-a-session", "msg_m1", secret_text, 0),
+    ]
+    for payload in malformed:
+        response = _post_history(assistant_runtime, payload, headers)
+        assert response.status_code == 422, payload
+        assert secret_text not in response.text
+    with assistant_history_db() as db:
+        assert db.scalars(sa_select(AppAssistantTurn)).all() == []
+
+
+def test_history_conflicts(assistant_runtime, assistant_history_db) -> None:
+    headers = _history_headers(assistant_runtime)
+    session = _ses("h")
+    # Wrong expected position for a fresh session.
+    assert _post_history(assistant_runtime, _reserve(session, "msg_c1", "hi", 3), headers).status_code == 409
+    assert _post_history(assistant_runtime, _reserve(session, "msg_c1", "hi", 0), headers).status_code == 200
+    # Duplicate reservation — even the exact same input — is always a conflict.
+    assert _post_history(assistant_runtime, _reserve(session, "msg_c1", "hi", 0), headers).status_code == 409
+    # A fresh pending turn blocks the next reservation.
+    assert _post_history(assistant_runtime, _reserve(session, "msg_c2", "next", 1), headers).status_code == 409
+    # Completing a foreign input id conflicts.
+    assert _post_history(assistant_runtime, _complete(session, "msg_missing", "msg_rx", "late"), headers).status_code == 409
+    # After the pending turn ages past fifteen minutes the conversation may move on.
+    uid = int(assistant_runtime.raw_user["id"])
+    aged = int(time.time() * 1000) - 901_000
+    with assistant_history_db() as db:
+        db.execute(
+            sa_update(AppAssistantTurn)
+            .where(AppAssistantTurn.user_id == uid, AppAssistantTurn.session_id == session)
+            .values(created_ms=aged)
+        )
+    assert _post_history(assistant_runtime, _reserve(session, "msg_c2", "next", 1), headers).status_code == 200
+    assert _post_history(assistant_runtime, _complete(session, "msg_c2", "msg_rc2", "done"), headers).status_code == 200
+
+
+def test_history_duplicate_completion_idempotent(assistant_runtime, assistant_history_db) -> None:
+    headers = _history_headers(assistant_runtime)
+    session = _ses("i")
+    assert _post_history(assistant_runtime, _reserve(session, "msg_d1", "hi", 0), headers).status_code == 200
+    first = _post_history(assistant_runtime, _complete(session, "msg_d1", "msg_rd1", "the answer"), headers)
+    assert first.status_code == 200
+    retry = _post_history(assistant_runtime, _complete(session, "msg_d1", "msg_rd1", "the answer"), headers)
+    assert retry.status_code == 200
+    assert retry.json() == first.json()
+    # A divergent retry under the same input is a conflict, never an overwrite.
+    assert _post_history(assistant_runtime, _complete(session, "msg_d1", "msg_rd1", "different"), headers).status_code == 409
+    assert _post_history(assistant_runtime, _complete(session, "msg_d1", "msg_other", "the answer"), headers).status_code == 409
+    turns = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=headers).json()["turns"]
+    assert len(turns) == 1 and turns[0]["reply"] == "the answer"
+
+
+def test_history_late_completion_still_applies(assistant_runtime, assistant_history_db) -> None:
+    headers = _history_headers(assistant_runtime)
+    session = _ses("j")
+    assert _post_history(assistant_runtime, _reserve(session, "msg_l1", "hi", 0), headers).status_code == 200
+    uid = int(assistant_runtime.raw_user["id"])
+    aged = int(time.time() * 1000) - 901_000
+    with assistant_history_db() as db:
+        db.execute(
+            sa_update(AppAssistantTurn)
+            .where(AppAssistantTurn.user_id == uid, AppAssistantTurn.session_id == session)
+            .values(created_ms=aged)
+        )
+    # A late response to the original input completes it even past the pending window.
+    assert _post_history(assistant_runtime, _complete(session, "msg_l1", "msg_rl1", "very late answer"), headers).status_code == 200
+
+
+def test_history_concurrent_reservations_single_winner(assistant_runtime, assistant_history_db) -> None:
+    headers = _history_headers(assistant_runtime)
+    session = _ses("k")
+    results: list[int] = []
+    errors: list[BaseException] = []
+
+    def submit(tag: str) -> None:
+        try:
+            response = _post_history(assistant_runtime, _reserve(session, f"msg_w{tag}", f"prompt {tag}", 0), headers)
+            results.append(response.status_code)
+        except BaseException as exc:  # pragma: no cover - diagnostic path
+            errors.append(exc)
+
+    threads = [threading.Thread(target=submit, args=(str(index),)) for index in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert not errors
+    assert sorted(results) == [200, 409]
+    turns = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=headers).json()["turns"]
+    assert len(turns) == 1
+
+
+def test_history_empty_completion_settles_and_unlocks(assistant_runtime, assistant_history_db) -> None:
+    headers = _history_headers(assistant_runtime)
+    session = _ses("l")
+    assert _post_history(assistant_runtime, _reserve(session, "msg_e1", "hi", 0), headers).status_code == 200
+    # Explicit terminal settlement: host error/interruption with no final text.
+    settled = _post_history(assistant_runtime, _complete(session, "msg_e1", "msg_idle9z", ""), headers)
+    assert settled.status_code == 200
+    assert settled.json() == {"position": 1}
+    # The next position is immediately available although nothing was answered.
+    nxt = _post_history(assistant_runtime, _reserve(session, "msg_e2", "next question", 1), headers)
+    assert nxt.status_code == 200
+    assert nxt.json() == {"position": 2}
+    turns = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=headers).json()["turns"]
+    assert turns[0]["reply"] == "" and turns[0]["reply_id"] == "msg_idle9z"
+    assert isinstance(turns[0]["completed_ms"], int)
+    # Idempotent retry of the same empty settlement.
+    retry = _post_history(assistant_runtime, _complete(session, "msg_e1", "msg_idle9z", ""), headers)
+    assert retry.status_code == 200
+    # Whitespace-only text is never valid, even for a completion.
+    assert _post_history(assistant_runtime, _complete(session, "msg_e2", "msg_re2", "   "), headers).status_code == 422
+
+
+def test_history_before_upper_bound(assistant_runtime, assistant_history_db) -> None:
+    headers = _history_headers(assistant_runtime)
+    session = _ses("m")
+    assert assistant_runtime.client.get(
+        f"/api/v1/assistant/history?session_id={session}&before=2147483647", headers=headers
+    ).status_code == 200
+    assert assistant_runtime.client.get(
+        f"/api/v1/assistant/history?session_id={session}&before=2147483648", headers=headers
+    ).status_code == 422
+
+
+def test_session_binding_exposes_history_hint_regardless_of_relay(assistant_runtime, monkeypatch) -> None:
+    monkeypatch.setattr(assistant_gateway, "_SHARED_RELAY_ENABLED", True)
+    response = assistant_runtime.client.get("/api/v1/assistant/session-binding", headers=_user_headers(assistant_runtime))
+    assert response.status_code == 200
+    assert response.json()["openCodeHistory"] is True
+    monkeypatch.setattr(assistant_gateway, "_SHARED_RELAY_ENABLED", False)
+    response = assistant_runtime.client.get("/api/v1/assistant/session-binding", headers=_user_headers(assistant_runtime))
+    assert response.status_code == 200
+    assert response.json()["openCodeHistory"] is True
+
+
+def test_history_migration_upgrade_twice_and_downgrade() -> None:
+    revision_path = (
+        Path(__file__).resolve().parents[1]
+        / "WEB-itinvent/backend/alembic/versions/20261224_0192_assistant_turns.py"
+    )
+
+    def migration(connection):
+        namespace = runpy.run_path(str(revision_path))
+        operations = Operations(MigrationContext.configure(connection))
+        namespace["upgrade"].__globals__["op"] = operations
+        namespace["downgrade"].__globals__["op"] = operations
+        return namespace
+
+    engine = sa.create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        namespace = migration(connection)
+        namespace["upgrade"]()
+        inspector = sa.inspect(connection)
+        assert inspector.has_table("assistant_turns")
+        columns = {column["name"] for column in inspector.get_columns("assistant_turns")}
+        assert columns == {
+            "user_id", "session_id", "input_id", "position", "created_ms",
+            "prompt", "reply_id", "reply", "completed_ms",
+        }
+        uniques = {tuple(item["column_names"]) for item in inspector.get_unique_constraints("assistant_turns")}
+        assert ("user_id", "session_id", "position") in uniques
+        assert ("user_id", "session_id", "reply_id") in uniques
+        indexes = {item["name"] for item in inspector.get_indexes("assistant_turns")}
+        assert "ix_app_assistant_turn_recent" in indexes
+        # Idempotent re-run (upgrade twice) must not fail or duplicate anything.
+        namespace["upgrade"]()
+        namespace["downgrade"]()
+        assert not sa.inspect(connection).has_table("assistant_turns")
+        # Downgrade is repeatable-safe as well because of the existence guards.
+        namespace["downgrade"]()
+    engine.dispose()

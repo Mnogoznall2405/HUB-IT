@@ -2685,6 +2685,33 @@ class AppAssistantWebQuotaKey(AppBase):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
+class AppAssistantTurn(AppBase):
+    """One visible shared-OpenCode transcript turn for a HUB session.
+
+    New turns only: written by the hybrid bridge as the model conversation
+    advances, never replayed from legacy private local history. ``prompt`` and
+    ``reply`` are the employee-visible texts of the user's own session; rows
+    are keyed to the owning user so no cross-user read is possible by shape.
+    """
+
+    __tablename__ = 'assistant_turns'
+    __table_args__ = _table_args(
+        UniqueConstraint('user_id', 'session_id', 'position', name='uq_app_assistant_turn_position'),
+        UniqueConstraint('user_id', 'session_id', 'reply_id', name='uq_app_assistant_turn_reply'),
+        Index('ix_app_assistant_turn_recent', 'user_id', 'created_ms'),
+        schema=APP_SCHEMA,
+    )
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    session_id: Mapped[str] = mapped_column(String(30), primary_key=True)
+    input_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    reply_id: Mapped[str | None] = mapped_column(String(64))
+    reply: Mapped[str | None] = mapped_column(Text)
+    completed_ms: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class AppAssistantWebOperation(AppBase):
     """Durable preflight authorization, quota consumption and outcome for assistant web tools.
 
