@@ -107,8 +107,25 @@ After a verified PostgreSQL backup and a maintenance window, apply it:
 powershell -ExecutionPolicy Bypass -File scripts\releases\Deploy-HubItRelease.ps1 `
   -ReleaseArchivePath 'C:\HUB-IT-Releases\incoming\HUB-IT-v2026.07.29.1.zip' `
   -ReleaseEnvironment Production `
-  -Apply
+  -Apply `
+  -AllowChatDowntime
 ```
+
+`-AllowChatDowntime` is mandatory consent, not a formality: the deploy script
+uses the same fixed runtime path for either profile, so the archive apply
+stage stops all PM2 services - including both chat nodes - regardless of
+`-ReleaseEnvironment`. Use a targeted release for routine changes and reserve
+archive apply for an approved maintenance window.
+
+For routine frontend/backend changes prefer `scripts\deploy.ps1` on the host
+instead of an archive apply:
+
+- default (`scripts\deploy.ps1`): frontend publish plus backend restart with
+  `-SkipScanRestart` plus health check - it deliberately does **not** restart
+  or update the chat nodes, Scan, or the background workers;
+- `-RollingChat`: additionally restarts only the dual chat nodes;
+- `-FullRestart`: full `restart-all` for a coordinated maintenance window;
+- `-LightRestart`: legacy explicit backend plus Scan restart.
 
 The receiver is intentionally limited to the established
 `C:\Project\Image_scan` runtime path. It preserves `.env`, `data`, uploads,
