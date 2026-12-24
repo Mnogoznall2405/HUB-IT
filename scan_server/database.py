@@ -30,6 +30,8 @@ from .scan_web_projection import sanitize_web_payload
 
 logger = logging.getLogger(__name__)
 
+SELF_UPDATE_LIMIT = 25
+
 
 def _normalize_agent_ip(value: str) -> str:
     raw = str(value or "").strip()
@@ -2226,6 +2228,13 @@ class ScanStore:
 
         def _write() -> Dict[str, Any]:
             with self._lock, self._connect() as conn:
+                # Serialize manual and scheduled issuers, not just scheduler cycles.
+                if command == 'self_update':
+                    if self.is_postgres:
+                        conn.sa_conn.exec_driver_sql('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+                        conn.sa_conn.exec_driver_sql("SELECT pg_advisory_xact_lock(hashtextextended('scan.self_update.capacity', 0))")
+                    else:
+                        conn.execute('BEGIN IMMEDIATE')
                 if require_idle and conn.execute(
                     "SELECT 1 FROM scan_tasks WHERE agent_id=? AND status IN ('queued','delivered','acknowledged') LIMIT 1",
                     (agent_id,),
@@ -2303,6 +2312,13 @@ class ScanStore:
                             "ttl_at": ttl_at,
                         }
 
+                if command == 'self_update':
+                    active = conn.execute(
+                        "SELECT count(*) AS n FROM scan_tasks WHERE command='self_update' "
+                        "AND status IN ('queued','delivered','acknowledged')"
+                    ).fetchone()
+                    if active['n'] >= SELF_UPDATE_LIMIT:
+                        return {'blocked': True, 'status': 'blocked', 'reason': 'self_update_limit'}
                 task_id = uuid.uuid4().hex
                 try:
                     conn.execute(

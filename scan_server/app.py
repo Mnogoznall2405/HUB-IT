@@ -28,7 +28,7 @@ from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from agent_version import SCAN_ANALYSIS_VERSION, SCAN_OCR_PAGE_LIMIT, SCAN_TEXT_PAGE_LIMIT
 
-from . import auto_update, computer_updates, pilot_update
+from . import auto_update, computer_updates, fleet_update, pilot_update
 from .agent_package import package_payload, resolve_agent_package
 from .install_packages import (
     InstallPackageError,
@@ -947,6 +947,10 @@ def _acquire_worker_singleton_lock() -> Optional[Any]:
         return None
 
 
+fleet = fleet_update.FleetUpdate(store, Path(config.db_path).parent / "fleet-update")
+fleet_thread: Optional[threading.Thread] = None
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     stop_event.clear()
@@ -987,6 +991,16 @@ async def lifespan(_: FastAPI):
         interval_sec=SYSTEM_METRICS_INTERVAL_SEC,
     )
     metrics_sampler.start()
+    global fleet_thread
+    fleet_thread = None
+    if fleet.manifest_path and store.is_postgres:
+        fleet_thread = threading.Thread(
+            target=fleet.run,
+            args=(stop_event,),
+            daemon=True,
+            name="scan-fleet-update",
+        )
+        fleet_thread.start()
     logger.info(
         "Scan asyncio runtime: policy=%s loop=%s",
         _policy_descriptor(),
@@ -1002,6 +1016,8 @@ async def lifespan(_: FastAPI):
     stop_event.set()
     if metrics_sampler is not None and metrics_sampler.is_alive():
         metrics_sampler.join(timeout=5)
+    if fleet_thread is not None and fleet_thread.is_alive():
+        fleet_thread.join(timeout=5)
     if worker is not None and worker.is_alive():
         worker.join(timeout=5)
     if worker_lock_handle is not None:
@@ -1612,6 +1628,36 @@ def queue_computer_update(
     return computer_updates.queue(store, config, payload)
 
 
+@app.get("/api/v1/scan/fleet-update")
+def fleet_update_status(_: Dict[str, Any] = Depends(require_web_permission(PERM_SCAN_READ))):
+    return fleet.status()
+
+
+@app.post("/api/v1/scan/fleet-update/{action}")
+def fleet_update_control(
+    action: Literal["start", "pause"],
+    release: str = Query(..., pattern="^[0-9a-f]{64}$"),
+    user: Dict[str, Any] = Depends(require_web_permission(PERM_SCAN_TASKS)),
+):
+    if str(user.get('role') or '').lower() != 'admin' and PERM_SCAN_READ not in (user.get('permissions') or []):
+        raise _forbidden_exception(PERM_SCAN_READ)
+    return fleet.control(action, release)
+
+
+@app.get("/api/v1/scan/fleet-update/package", include_in_schema=False)
+def download_fleet_update(x_api_key: Optional[str] = Header(None)) -> FileResponse:
+    _check_agent_key(x_api_key)
+    token = str(x_api_key or "").strip()
+    name = _agent_id_for_key(token)
+    if token in config.api_keys or not name:
+        raise HTTPException(403, "Bound agent required")
+    info = fleet.delivery(name.lower(), token)
+    if info.local_path is None:
+        raise HTTPException(503, "Fleet package unavailable")
+    return FileResponse(path=str(info.local_path), filename=info.filename, media_type="application/octet-stream",
+                        headers={"X-Agent-Package-Sha256": info.msi_sha256, "Cache-Control": "private, no-store"})
+
+
 @app.post("/api/v1/scan/tasks")
 def create_task(
     payload: TaskCreatePayload,
@@ -1659,6 +1705,8 @@ def create_task(
         ttl_days=config.task_ttl_days,
         dedupe_key=payload.dedupe_key,
     )
+    if created.get('reason') == 'self_update_limit':
+        raise HTTPException(409, 'Self-update capacity reached')
     return {"success": True, "task": created}
 
 
