@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from backend.api.deps import ensure_user_permission, get_current_database_id, require_permission
 from backend.api.v1.database import get_all_db_configs
@@ -456,6 +456,7 @@ class InventoryPayload(BaseModel):
     updates: Optional[Dict[str, Any]] = None
     outlook: Optional[Dict[str, Any]] = None
     user_profile_sizes: Optional[Dict[str, Any]] = None
+    windows_accounts: Optional[inventory_runtime.WindowsAccounts] = None
     agent_runtime: Optional[Dict[str, Any]] = None
     ops_health: Optional[Dict[str, Any]] = None
     software_inventory: Optional[Dict[str, Any]] = None
@@ -3605,6 +3606,16 @@ def _build_computers_search_payload(
     return payload
 
 
+def _can_view_accounts(current_user: User, quick: str = "") -> bool:
+    try:
+        ensure_user_permission(current_user, PERM_COMPUTERS_MANAGE)
+    except HTTPException as exc:
+        if exc.status_code != 403 or _normalize_text(quick).startswith("account_"):
+            raise
+        return False
+    return True
+
+
 def _build_computer_detail_payload(
     *,
     current_user: User,
@@ -3733,6 +3744,9 @@ def _build_computer_detail_payload(
 
     if not it_object_branch_scope.computer_allowed(record, it_object_branch_scope.computer_scope(current_user)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Computer not found")
+
+    if section not in ("security", "full") or not _can_view_accounts(current_user):
+        record.pop("windows_accounts", None)
 
     if section in ('full', 'system', 'agent'):
         record["monitors"] = _enrich_monitors_with_inventory(
@@ -3974,6 +3988,7 @@ def get_computers_summary(
     if workspace_view:
         opts = dict(
             quick=quick,
+            include_accounts=_can_view_accounts(current_user, quick),
             room=room,
             version_q=version_q,
             desktop=desktop_target,
@@ -4051,6 +4066,7 @@ def search_computers(
         include_summary=_query_bool(include_summary, False),
         **({'workspace': dict(
             quick=quick,
+            include_accounts=_can_view_accounts(current_user, quick),
             room=room,
             version_q=version_q,
             desktop=desktop_target,
@@ -5068,6 +5084,7 @@ def get_computer_detail(
     mobile_safe: bool = Query(False),
     refresh_progress: bool = Query(False),
     section: Literal['full', 'overview', 'system', 'files', 'software', 'security', 'agent'] = Query('full'),
+    include_windows_accounts: bool = Query(False),
 ):
     """Return full inventory payload for a single computer."""
     payload = _build_computer_detail_payload(
@@ -5078,7 +5095,20 @@ def get_computer_detail(
         **({'section': section} if section != 'full' else {}),
     )
     if _query_bool(mobile_safe, False):
-        return _project_mobile_computer(payload, detail=True)
+        projected = _project_mobile_computer(payload, detail=True)
+        if _query_bool(include_windows_accounts, False) and section in ('full', 'security') and _can_view_accounts(current_user):
+            # Only expose the bounded report on explicit detail requests, never via list or object projections.
+            accounts = payload.get('windows_accounts')
+            if isinstance(accounts, dict):
+                try:
+                    projected['windows_accounts'] = inventory_runtime.WindowsAccounts.model_validate(accounts).model_dump(exclude_none=True)
+                except ValidationError:
+                    projected['windows_accounts_skipped'] = True
+            runtime = payload.get('agent_runtime') or {}
+            skipped = runtime.get('collector_skipped') if isinstance(runtime, dict) else None
+            if isinstance(skipped, dict) and skipped.get('windows_accounts'):
+                projected['windows_accounts_skipped'] = True
+        return projected
     now = int(time.time())
     payload["diagnostics"] = inventory_health.diagnostics(payload, now, reconcile=True)
     runtime = payload.get("agent_runtime")
@@ -5125,9 +5155,8 @@ def request_computer_refresh(
     try:
         result = inventory_refresh.request_refresh(app_store, host, current_user.id, int(time.time()))
         identity = host.get("inventory_identity")
-        pilot = inventory_refresh.pilot_id()
-        if pilot and isinstance(identity, dict) and identity.get("id") == pilot:
-            background_tasks.add_task(inventory_refresh.notify_refresh, app_store.database_url)
+        if isinstance(identity, dict) and inventory_refresh.valid_agent_id(identity.get("id")):
+            background_tasks.add_task(inventory_refresh.notify_refresh, app_store.database_url, identity["id"])
         return result
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Computer not found") from exc

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import queue
 import secrets
 import sqlite3
 import threading
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from backend import inventory_runtime
 from backend.ai_chat.tools import computers
@@ -21,7 +23,8 @@ from backend.ai_chat.tools.context import AiToolExecutionContext
 from backend.api import deps
 from backend.api.v1 import inventory
 from backend.appdb.inventory_control import read_control, update_control
-from backend.appdb import inventory_assignment
+from backend.appdb import agent_api_keys, inventory_assignment
+from backend.appdb.db import get_app_engine
 from backend.appdb.inventory_store import AppInventoryStore
 from backend.config import config
 from backend.main import app
@@ -85,6 +88,119 @@ def fleet(prebuilt_app_db, tmp_path, monkeypatch):
     yield SimpleNamespace(url=url, key=key, headers=headers, now=now, store=store, client=client,
                           user=user, permissions=permissions, add=add, tmp_path=tmp_path, monkeypatch=monkeypatch)
     client.close()
+
+
+def test_account_policy_report_visibility_filters_and_lifecycle(fleet):
+    mac, host = fleet.add(1, "DB1")
+    other, hidden = fleet.add(2, "DB2")
+    fleet.add(3, "DB1")
+    report = {
+        "hostname": host, "mac_address": mac, "timestamp": fleet.now - 60, "report_type": "full_snapshot",
+        "windows_accounts": {"partial": True, "items": [
+            {"name": "policy-fixture", "kind": "local", "enabled": True, "direct_admin": True,
+             "password_required": False, "password_expires": False,
+             "password_last_set": fleet.now - 181 * 86400, "unexpected": "not-for-storage"},
+            {"name": "ORG\\profile", "kind": "domain"},
+        ]},
+    }
+    for payload in [report, dict(report, hostname=hidden, mac_address=other)]:
+        assert fleet.client.post(API, json=payload, headers=fleet.headers).status_code == 200
+    detail = f"{API}/computers/{mac}"
+    assert "not-for-storage" not in json.dumps(fleet.store.get_host(mac))
+    heartbeat = dict(report, timestamp=fleet.now - 40, report_type="heartbeat", windows_accounts={"items": []})
+    assert fleet.client.post(API, json=heartbeat, headers=fleet.headers).status_code == 200
+    accounts = fleet.client.get(detail, params={"section": "security"}).json()["windows_accounts"]
+    assert accounts["partial"] and accounts["items"][0]["password_required"] is False
+    assert accounts["items"][1].get("password_required") is None
+    native = {"mobile_safe": True, "include_windows_accounts": True}
+    plain = fleet.client.get(detail, params={"section": "security", "mobile_safe": True}).json()
+    assert "windows_accounts" not in plain and "windows_accounts_skipped" not in plain
+    opted = fleet.client.get(detail, params={"section": "security", **native}).json()
+    assert opted["windows_accounts"]["items"][0]["name"] == "policy-fixture"
+    assert opted["windows_accounts"]["items"][0]["password_required"] is False
+    assert "not-for-storage" not in json.dumps(opted)
+    assert "agent_runtime" not in opted
+    assert fleet.client.get(detail, params=native).json()["windows_accounts"] == opted["windows_accounts"]
+    assert "windows_accounts" not in fleet.client.get(detail, params={"section": "files", **native}).json()
+    listing = fleet.client.get(f"{API}/computers/search", params={**workspace_params(quick="account_optional"), "mobile_safe": True}).json()
+    assert listing["total"] == 1 and listing["items"][0]["hostname"] == host
+    assert "windows_accounts" not in json.dumps(listing)
+    assert "windows_accounts" not in fleet.client.get(detail, params={"section": "files"}).json()
+    assert fleet.client.get(f"{API}/computers/{other}", params={"section": "security"}).status_code == 404
+    summary = f"{API}/computers/summary"
+    search = f"{API}/computers/search"
+    counts = fleet.client.get(summary, params=workspace_params()).json()["counts"]
+    for key in ("account_optional", "account_admin_optional", "account_old", "account_never_expires"):
+        assert counts[key] == 1
+        result = fleet.client.get(search, params=workspace_params(quick=key)).json()
+        assert result["total"] == 1 and result["items"][0]["hostname"] == host
+        assert "policy-fixture" not in json.dumps(result)
+    fleet.user.permissions = fleet.user.custom_permissions = ["computers.read"]
+    for section in ("full", "security"):
+        assert "windows_accounts" not in fleet.client.get(detail, params={"section": section}).json()
+    assert "windows_accounts" not in fleet.client.get(detail, params={"section": "security", **native}).json()
+    assert "windows_accounts" not in fleet.client.get(detail, params=native).json()
+    assert "account_optional" not in fleet.client.get(summary, params=workspace_params()).json()["counts"]
+    assert fleet.client.get(search, params=workspace_params(quick="account_optional")).status_code == 403
+    fleet.user.permissions = fleet.user.custom_permissions = ["computers.read", "computers.manage"]
+    report["timestamp"] = fleet.now - 20
+    report["windows_accounts"]["items"][0]["enabled"] = False
+    assert fleet.client.post(API, json=report, headers=fleet.headers).status_code == 200
+    assert not any(k.startswith("account_") for k in fleet.client.get(summary, params=workspace_params()).json()["counts"])
+    report.pop("windows_accounts")
+    report["timestamp"] = fleet.now
+    assert fleet.client.post(API, json=report, headers=fleet.headers).status_code == 200
+    assert "windows_accounts" not in fleet.client.get(detail).json()
+
+
+def test_all_accounts_policy_history_is_bounded_private_and_replaced_by_legacy_snapshot(fleet):
+    mac, host = fleet.add(1, "DB1")
+    at = fleet.now - 300
+    report = {
+        "hostname": host, "mac_address": mac, "timestamp": fleet.now - 90, "report_type": "full_snapshot",
+        "windows_accounts": {
+            "policy": {"min_length": 0, "complexity": True, "auto_logon": True, "domain_joined": False,
+                       "security_log": "read", "laps_log": "unavailable", "raw_event": "not-for-storage",
+                       "password_changes": [{"at": at, "fields": ["MinPasswordLength"]}]},
+            "items": [
+                {"name": "person", "kind": "local", "enabled": True, "locked": True, "password_required": True,
+                 "last_logon_at": at, "account_changes": [at], "may_change_password": False, "sid": "not-for-storage"},
+                {"name": "disabled", "kind": "local", "enabled": False, "password_required": False},
+                {"name": "ORG\\person", "kind": "domain", "profile_used_at": at},
+            ],
+        },
+    }
+    detail = f"{API}/computers/{mac}"
+    search = f"{API}/computers/search"
+    assert fleet.client.post(API, json=report, headers=fleet.headers).status_code == 200
+    assert "not-for-storage" not in json.dumps(fleet.store.get_host(mac))
+    heartbeat = dict(report, timestamp=fleet.now - 80, report_type="heartbeat", windows_accounts={"items": []})
+    assert fleet.client.post(API, json=heartbeat, headers=fleet.headers).status_code == 200
+    data = fleet.client.get(detail, params={"section": "security"}).json()["windows_accounts"]
+    assert data["policy"]["min_length"] == 0 and data["policy"]["password_changes"][0]["at"] == at
+    assert len(data["items"]) == 3 and data["items"][2]["profile_used_at"] == at
+    assert data["items"][0]["account_changes"] == [at] and data["items"][0]["may_change_password"] is False
+    filters = ("account_locked", "account_auto_logon", "account_no_date")
+    for key in filters:
+        assert fleet.client.get(search, params=workspace_params(quick=key)).json()["total"] == 1
+    assert fleet.client.get(search, params=workspace_params(quick="account_optional")).json()["total"] == 0
+    fleet.user.permissions = fleet.user.custom_permissions = ["computers.read"]
+    assert "windows_accounts" not in fleet.client.get(detail, params={"section": "security"}).json()
+    for key in filters:
+        assert fleet.client.get(search, params=workspace_params(quick=key)).status_code == 403
+    fleet.user.permissions = fleet.user.custom_permissions = ["computers.read", "computers.manage"]
+    policy = report["windows_accounts"]["policy"]
+    for invalid in ({"min_length": True}, {"password_changes": [{"at": at, "fields": ["raw"]}]},
+                    {"password_changes": policy["password_changes"] * 11}):
+        bad = dict(report, windows_accounts={"items": [], "policy": invalid})
+        assert fleet.client.post(API, json=bad, headers=fleet.headers).status_code == 422
+    legacy = dict(report, timestamp=fleet.now - 20, windows_accounts={"items": [
+        {"name": "person", "kind": "local", "enabled": True, "password_required": True, "password_last_set": at},
+    ]})
+    assert fleet.client.post(API, json=legacy, headers=fleet.headers).status_code == 200
+    assert not fleet.client.get(detail, params={"section": "security"}).json()["windows_accounts"].get("policy")
+    for key in filters:
+        assert fleet.client.get(search, params=workspace_params(quick=key)).json()["total"] == 0
 
 
 def test_rollout_planning_uses_visible_branches_and_reports_truncation(fleet):
@@ -708,7 +824,44 @@ def test_inventory_automation_ack_does_not_wait_for_task_notifications(automatio
     assert completed.wait(timeout=10)
     assert len(case.hub.all_tasks()) == 1
 
-def test_pilot_socket_operator_to_matching_full_snapshot(fleet):
+@pytest.fixture
+def relay_bus(fleet):
+    engine = get_app_engine(fleet.url)
+    assert engine.dialect.name == "sqlite"
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE agent_api_keys "
+                             "(agent_id TEXT PRIMARY KEY, scan_key_sha256 TEXT, inv_key_sha256 TEXT)")
+    fleet.monkeypatch.setattr(queue_app, "get_app_engine", lambda: engine)
+    messages = queue.SimpleQueue()
+    connections = []
+    ready = threading.Event()
+
+    @asynccontextmanager
+    async def subscribe(url):
+        connections.append(url)
+
+        async def stream():
+            ready.set()
+            while True:
+                try:
+                    uid = messages.get_nowait()
+                except queue.Empty:
+                    await asyncio.sleep(0.01)
+                    continue
+                if uid is None:
+                    raise ConnectionError
+                yield SimpleNamespace(payload=uid)
+
+        yield stream()
+
+    fleet.monkeypatch.setattr(refresh_socket, "_subscribe", subscribe)
+    fleet.monkeypatch.setattr(queue_app, "ensure_worker_alive", lambda: None)
+    fleet.monkeypatch.setattr(queue_app, "stop_event", threading.Event())
+    return SimpleNamespace(ready=ready, send=messages.put, connections=connections, engine=engine)
+
+
+@pytest.mark.timeout(30)
+def test_socket_operator_to_matching_full_snapshot(fleet, relay_bus):
     mac, name = fleet.add(10, "DB1")
     other, _ = fleet.add(11, "DB1")
     uid = "0123456789ab4cde8f0123456789abcd"
@@ -727,7 +880,6 @@ def test_pilot_socket_operator_to_matching_full_snapshot(fleet):
         "agent_runtime": runtime,
     }
     assert fleet.client.post(API, headers=fleet.headers, json=report).status_code == 200
-    fleet.monkeypatch.setenv("ITINV_INVENTORY_WS_PILOT_ID", uid)
     key = secrets.token_hex(24)
     fleet.monkeypatch.setattr(
         queue_app,
@@ -741,39 +893,22 @@ def test_pilot_socket_operator_to_matching_full_snapshot(fleet):
         "X-Inventory-Host": name,
         "X-Inventory-Mac": mac,
     }
-    ready = threading.Event()
-    tick = threading.Event()
     notified = []
 
-    @asynccontextmanager
-    async def subscribe(_):
-        async def wait():
-            ready.set()
-            for _ in range(500):
-                if tick.is_set():
-                    tick.clear()
-                    return True
-                await asyncio.sleep(0.01)
-            raise TimeoutError
-
-        yield wait
-
-    def notify(url):
+    def notify(url, target):
         # The request must already be durable in a different session before the wake-up.
+        assert target == uid
         notified.append(read_control(url, mac)["refresh"]["id"])
-        tick.set()
+        relay_bus.send(target)
 
-    fleet.monkeypatch.setattr(refresh_socket, "_subscribe", subscribe)
     fleet.monkeypatch.setattr(inventory_refresh, "notify_refresh", notify)
     url = f"{API}/computers/{mac}"
     queue = InventoryQueueStore(db_path=fleet.tmp_path / "socket-queue.sqlite3")
     fleet.monkeypatch.setattr(queue_app, "store", queue)
-    fleet.monkeypatch.setattr(queue_app, "ensure_worker_alive", lambda: None)
     worker = InventoryWorker(store=queue, config=queue_app.config, stop_event=threading.Event())
-    agent = TestClient(queue_app.app, base_url="https://testserver")
-    try:
+    with TestClient(queue_app.app, base_url="https://testserver") as agent:
         with agent.websocket_connect(API, headers=headers) as ws:
-            assert ready.wait(4)
+            assert relay_bus.ready.wait(4)
             assert fleet.client.post(f"{API}/computers/{other}/refresh").status_code == 202
             assert not notified
             result = fleet.client.post(f"{url}/refresh")
@@ -805,8 +940,130 @@ def test_pilot_socket_operator_to_matching_full_snapshot(fleet):
             assert fleet.client.get(url).json()["last_inventory_refresh_id"] == token
             assert read_control(fleet.url, mac)["refresh"]["completed_at"]
             assert progress()["completed_at"] >= offered["offered_at"]
-    finally:
-        agent.close()
+
+
+@pytest.mark.timeout(30)
+def test_fleet_sockets_target_only_owner_recheck_key_and_recover_missed_requests(fleet, relay_bus):
+    bindings = {}
+    agents = []
+    for number, suffix in enumerate("abc", 1):
+        mac, name = fleet.add(number, "DB1")
+        uid = "0123456789ab4cde8f0123456789abc" + suffix
+        key = bindings[name] = secrets.token_hex(24)
+        runtime = {"inventory_agent_id": uid, "inventory_hardware_hash": suffix * 64,
+                   "inventory_refresh_supported": True, "agent_version": "1.4.46"}
+        report = {"hostname": name, "mac_address": mac, "system_serial": f"FLEET-SERIAL-{number}",
+                  "report_type": "full_snapshot", "timestamp": fleet.now - 40, "agent_runtime": runtime}
+        assert fleet.client.post(API, headers=fleet.headers, json=report).status_code == 200
+        headers = {"X-API-Key": key, "X-Inventory-Id": uid, "X-Inventory-Hardware": suffix * 64,
+                   "X-Inventory-Host": name, "X-Inventory-Mac": mac}
+        agents.append(SimpleNamespace(uid=uid, mac=mac, name=name, headers=headers, report=report))
+    a, b, c = agents
+    fleet.monkeypatch.setattr(queue_app, "config", dataclasses.replace(
+        queue_app.config, api_keys=(fleet.key,), agent_api_keys=bindings, limit_concurrency=3))
+    fleet.monkeypatch.setattr(inventory_refresh, "notify_refresh", lambda url, uid: relay_bus.send(uid))
+    fleet.monkeypatch.setattr(refresh_socket, "_KEEPALIVE", 1.5)
+    fleet.monkeypatch.setenv("ITINV_INVENTORY_WS_PILOT_ID", c.uid)
+    with TestClient(queue_app.app) as client:
+        def rejected(headers):
+            with pytest.raises(WebSocketDisconnect):
+                with client.websocket_connect(API, headers=headers):
+                    pytest.fail("unauthorized WebSocket accepted")
+
+        for name, value in (("X-API-Key", fleet.key), ("X-API-Key", bindings[b.name]),
+                            ("X-Inventory-Host", b.name), ("X-Inventory-Mac", b.mac),
+                            ("X-Inventory-Id", b.uid), ("X-Inventory-Hardware", "0" * 64),
+                            ("Origin", "https://example.invalid")):
+            rejected({**a.headers, name: value})
+        with client.websocket_connect(API, headers=a.headers) as first:
+            assert relay_bus.ready.wait(3)
+            rejected(a.headers)
+            with client.websocket_connect(API, headers=b.headers) as second:
+                rejected(c.headers)  # HTTP reserve at the configured limit
+                assert fleet.client.post(f"{API}/computers/{a.mac}/refresh").status_code == 202
+                assert first.receive_text() == "inventory.refresh"
+                relay_bus.send(a.uid)
+                assert second.receive_text() == "inventory.keepalive"
+                assert first.receive_text() == "inventory.keepalive"
+                assert relay_bus.connections == [fleet.url]
+                # No NOTIFY: the listener's reconnect catch-up must see the committed request.
+                relay_bus.send(None)
+                inventory_refresh.request_refresh(fleet.store, b.report, 7, fleet.now)
+                assert second.receive_text() == "inventory.refresh"
+                assert len(relay_bus.connections) == 2
+                bindings.pop(b.name)
+                relay_bus.send(b.uid)
+                assert second.receive()["code"] == 1008
+            with client.websocket_connect(API, headers=c.headers) as third:
+                third.send_text("inventory.refresh")
+                assert third.receive()["code"] == 1008
+        with client.websocket_connect(API, headers=a.headers) as restored:
+            assert restored.receive_text() == "inventory.refresh"
+        assert not client.app.state.refresh_relay.clients
+
+
+@pytest.mark.timeout(20)
+def test_socket_requires_live_inventory_binding_even_if_shared_lookup_cached(fleet, relay_bus):
+    mac, name = fleet.add(1, "DB1")
+    uid = "0123456789ab4cde8f0123456789abcd"
+    inventory_key, scan_key = secrets.token_hex(24), secrets.token_hex(24)
+    engine = relay_bus.engine
+    with engine.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO agent_api_keys (agent_id, scan_key_sha256, inv_key_sha256) VALUES (?,?,?)",
+                             (name, agent_api_keys.key_sha256(scan_key), agent_api_keys.key_sha256(inventory_key)))
+    assert agent_api_keys.lookup_name_by_key(engine, inventory_key) == name
+    fleet.monkeypatch.setattr(queue_app, "config", dataclasses.replace(
+        queue_app.config, api_keys=(fleet.key,), agent_api_keys={}))
+    report = {"hostname": name, "mac_address": mac, "report_type": "full_snapshot", "timestamp": fleet.now - 40,
+              "system_serial": "FLEET-SERIAL-1", "agent_runtime": {"inventory_agent_id": uid,
+              "inventory_hardware_hash": "a" * 64, "inventory_refresh_supported": True}}
+    assert fleet.client.post(API, headers=fleet.headers, json=report).status_code == 200
+    headers = {"X-API-Key": inventory_key, "X-Inventory-Id": uid, "X-Inventory-Hardware": "a" * 64,
+               "X-Inventory-Host": name, "X-Inventory-Mac": mac}
+    with TestClient(queue_app.app) as client:
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(API, headers={**headers, "X-API-Key": scan_key}):
+                pytest.fail("Scan key accepted")
+        with client.websocket_connect(API, headers=headers) as ws:
+            assert relay_bus.ready.wait(3)
+            with engine.begin() as conn:
+                conn.exec_driver_sql("UPDATE agent_api_keys SET inv_key_sha256=? WHERE agent_id=?",
+                                     (agent_api_keys.key_sha256(secrets.token_hex(24)), name))
+            inventory_refresh.request_refresh(fleet.store, report, 7, fleet.now)
+            relay_bus.send(uid)
+            assert ws.receive()["code"] == 1008
+
+
+@pytest.mark.timeout(20)
+def test_socket_slow_writer_releases_slot_and_http_can_still_offer_request(fleet, relay_bus):
+    mac, name = fleet.add(9, "DB1")
+    uid = "0123456789ab4cde8f0123456789abcd"
+    key = secrets.token_hex(24)
+    queue_store = InventoryQueueStore(db_path=fleet.tmp_path / "slow-socket.sqlite3")
+    fleet.monkeypatch.setattr(queue_app, "store", queue_store)
+    fleet.monkeypatch.setattr(queue_app, "config", dataclasses.replace(
+        queue_app.config, api_keys=(fleet.key,), agent_api_keys={name: key}))
+    report = {"hostname": name, "mac_address": mac, "report_type": "full_snapshot", "timestamp": fleet.now - 40,
+              "system_serial": "FLEET-SERIAL-9", "agent_runtime": {"inventory_agent_id": uid,
+              "inventory_hardware_hash": "a" * 64, "inventory_refresh_supported": True}}
+    assert fleet.client.post(API, headers=fleet.headers, json=report).status_code == 200
+    pending = inventory_refresh.request_refresh(fleet.store, report, 7, fleet.now)
+    headers = {"X-API-Key": key, "X-Inventory-Id": uid, "X-Inventory-Hardware": "a" * 64,
+               "X-Inventory-Host": name, "X-Inventory-Mac": mac}
+
+    async def blocked(ws, text):
+        await asyncio.Event().wait()
+
+    fleet.monkeypatch.setattr(refresh_socket.WebSocket, "send_text", blocked)
+    fleet.monkeypatch.setattr(refresh_socket, "_SEND_TIMEOUT", 0.05)
+    with TestClient(queue_app.app) as client:
+        with client.websocket_connect(API, headers=headers) as ws:
+            assert ws.receive()["code"] == 1011
+        assert not client.app.state.refresh_relay.clients
+        heartbeat = dict(report, timestamp=fleet.now, report_type="heartbeat")
+        ack = client.post(API, headers={"X-API-Key": key}, json=heartbeat)
+        assert ack.json()["inventory_refresh_id"] == pending["id"]
+        assert not read_control(fleet.url, mac)["refresh"].get("completed_at")
 
 
 

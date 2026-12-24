@@ -1,4 +1,4 @@
-"""Single-device pilot. A signal asks for a regular heartbeat, never a snapshot."""
+"""Addressed hints for a regular heartbeat. HTTP and durable state remain authoritative."""
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +18,8 @@ from backend import inventory_runtime
 from backend.services import inventory_refresh
 
 logger = logging.getLogger(__name__)
-_busy = False
+_KEEPALIVE = 30
+_SEND_TIMEOUT = 2
 
 
 @asynccontextmanager
@@ -33,40 +34,81 @@ async def _subscribe(database_url: str):
         dsn,
         autocommit=True,
         connect_timeout=3,
-        application_name="inventory-refresh-pilot",
+        application_name="inventory-refresh",
     ) as conn:
         await conn.execute("LISTEN hubit_inventory_refresh_v1")
 
-        async def wait():
-            hit = False
-            async for _ in conn.notifies(timeout=30, stop_after=1):
-                hit = True
-            return hit
+        yield conn.notifies()
 
-        yield wait
+
+class RefreshRelay:
+    """One LISTEN connection per Inventory event loop, one coalescing hint per agent."""
+
+    def __init__(self, concurrency: int):
+        # Leave at least a quarter of uvicorn's connection budget for HTTP ingestion.
+        self.capacity = min(300, max(0, concurrency * 3 // 4))
+        self.clients: dict[str, asyncio.Event] = {}
+        self._checks = asyncio.Semaphore(4)
+        self._listener = None
+        self._url = None
+
+    async def check(self, lookup, key, claim):
+        async with self._checks:
+            return await asyncio.to_thread(_checked_store, lookup, key, claim)
+
+    def register(self, uid, url):
+        if uid in self.clients or len(self.clients) >= self.capacity or self._url not in (None, url):
+            return None
+        signal = self.clients[uid] = asyncio.Event()
+        if self._listener is None:
+            self._url = url
+            self._listener = asyncio.create_task(self._listen(url))
+        return signal
+
+    async def stop(self):
+        task, self._listener = self._listener, None
+        self._url = None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _listen(self, url):
+        delay = 1
+        while True:
+            try:
+                async with _subscribe(url) as notifications:
+                    # Re-read durable requests after LISTEN, including commits during a reconnect.
+                    for signal in self.clients.values():
+                        signal.set()
+                    async for notice in notifications:
+                        delay = 1
+                        signal = self.clients.get(notice.payload)
+                        if signal is not None:
+                            signal.set()
+            except Exception as exc:
+                logger.warning("Inventory notification listener unavailable: %s", type(exc).__name__)
+            await asyncio.sleep(delay)
+            delay = min(30, delay * 2)
 
 
 def _checked_store(lookup, key, claim):
-    uid = inventory_refresh.pilot_id()
     runtime = claim["agent_runtime"]
-    if not uid or uid != runtime["inventory_agent_id"]:
-        return None
+    uid = runtime["inventory_agent_id"]
     bound = lookup(key)
     if not bound or not inventory_runtime._bound_identity_matches(bound, claim["hostname"]):
         return None
     store = inventory_runtime._get_inventory_app_store()
-    host = store.get_host(claim["mac_address"]) if store else None
+    try:
+        host = store.check_identity(claim) if store else None
+    except inventory_runtime.IdentityConflict:
+        return None
     identity = (host or {}).get("inventory_identity") or {}
     if (not host or host.get("is_hidden") or host.get("hidden_at") is not None
             or str(host.get("hostname") or "").casefold() != claim["hostname"].casefold()
             or identity.get("id") != uid
             or identity.get("hardware_hash") != runtime["inventory_hardware_hash"]):
         return None
-    try:
-        store.check_identity(claim)
-    except inventory_runtime.IdentityConflict:
-        return None
-    return store
+    return store.database_url, inventory_refresh.pending_token(store, claim)
 
 
 async def _close(websocket: WebSocket, code: int) -> None:
@@ -76,37 +118,44 @@ async def _close(websocket: WebSocket, code: int) -> None:
         pass
 
 
-async def _deliver(ws, store, claim, key, lookup, close):
-    # LISTEN before catch-up: commits during connection setup cannot be missed.
-    async with _subscribe(store.database_url) as wait:
-        last = None
-        signalled = True
-        while True:
-            current = await asyncio.to_thread(_checked_store, lookup, key, claim)
-            if current is None or current.database_url != store.database_url:
-                await close(1008)
-                return
-            pending = await asyncio.to_thread(inventory_refresh.pending_token, current, claim)
-            if pending and pending != last:
-                await asyncio.wait_for(ws.send_text("inventory.refresh"), 2)
-                last = pending
-            elif not signalled:
-                await asyncio.wait_for(ws.send_text("inventory.keepalive"), 2)
-            signalled = await wait()
+async def _deliver(ws, relay, signal, url, claim, key, lookup, close):
+    last = None
+    deadline = asyncio.get_running_loop().time() + _KEEPALIVE
+    while True:
+        signal.clear()
+        current = await relay.check(lookup, key, claim)
+        if current is None or current[0] != url:
+            await close(1008)
+            return
+        pending = current[1]
+        loop = asyncio.get_running_loop()
+        if pending and pending != last:
+            await asyncio.wait_for(ws.send_text("inventory.refresh"), _SEND_TIMEOUT)
+            last = pending
+            deadline = loop.time() + _KEEPALIVE
+        elif loop.time() >= deadline:
+            await asyncio.wait_for(ws.send_text("inventory.keepalive"), _SEND_TIMEOUT)
+            deadline = loop.time() + _KEEPALIVE
+        try:
+            await asyncio.wait_for(signal.wait(), max(0, deadline - loop.time()))
+        except asyncio.TimeoutError:
+            pass
 
 
-async def serve(ws: WebSocket, lookup, shared_keys) -> None:
-    global _busy
+async def serve(ws: WebSocket, lookup, relay: RefreshRelay) -> None:
     key = ws.headers.get("x-api-key", "").strip()
     uid = ws.headers.get("x-inventory-id", "")
     name = ws.headers.get("x-inventory-host", "")
     mac = ws.headers.get("x-inventory-mac", "")
     hardware = ws.headers.get("x-inventory-hardware", "")
-    if (_busy or not uid or uid != inventory_refresh.pilot_id() or not key or key in shared_keys
+    if (not inventory_refresh.valid_agent_id(uid) or not key or len(key) > 1024
             or "origin" in ws.headers or ws.url.query or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,255}", name)
             or not re.fullmatch(r"(?:[0-9a-fA-F]{2}-){5}[0-9a-fA-F]{2}", mac)
             or not re.fullmatch(r"[0-9a-f]{64}", hardware)):
         await _close(ws, 1008)
+        return
+    if len(relay.clients) >= relay.capacity or uid in relay.clients:
+        await _close(ws, 1013)
         return
     claim = {
         "report_type": "heartbeat",
@@ -115,13 +164,17 @@ async def serve(ws: WebSocket, lookup, shared_keys) -> None:
         "agent_runtime": {"inventory_agent_id": uid, "inventory_hardware_hash": hardware},
     }
     try:
-        store = await asyncio.to_thread(_checked_store, lookup, key, claim)
+        checked = await asyncio.wait_for(relay.check(lookup, key, claim), 5)
     except Exception:
-        store = None
-    if store is None or _busy:
+        checked = None
+    if checked is None:
         await _close(ws, 1008)
         return
-    _busy = True
+    url = checked[0]
+    signal = relay.register(uid, url)
+    if signal is None:
+        await _close(ws, 1013)
+        return
     close_sent = False
 
     async def close_once(code: int) -> None:
@@ -134,7 +187,7 @@ async def serve(ws: WebSocket, lookup, shared_keys) -> None:
     try:
         await asyncio.wait_for(ws.accept(), 3)
         reader = asyncio.create_task(ws.receive())
-        sender = asyncio.create_task(_deliver(ws, store, claim, key, lookup, close_once))
+        sender = asyncio.create_task(_deliver(ws, relay, signal, url, claim, key, lookup, close_once))
         try:
             done, _ = await asyncio.wait((reader, sender), return_when=asyncio.FIRST_COMPLETED)
             if sender in done:
@@ -153,4 +206,6 @@ async def serve(ws: WebSocket, lookup, shared_keys) -> None:
         logger.warning("Inventory refresh socket unavailable: %s", type(exc).__name__)
         await close_once(1011)
     finally:
-        _busy = False
+        relay.clients.pop(uid, None)
+        if not relay.clients:
+            await relay.stop()

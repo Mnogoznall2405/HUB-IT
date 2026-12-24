@@ -124,6 +124,18 @@ def lookup_name_by_key(
     return name
 
 
+def inventory_socket_owner(engine: Engine, candidate: str) -> str:
+    """Long-lived connections must see revocations, never Scan credentials or cached bindings."""
+    if not candidate:
+        return ""
+    with engine.connect() as conn:
+        rows = conn.execute(
+            sa.text(f"SELECT agent_id FROM {_table(engine)} WHERE inv_key_sha256 = :digest LIMIT 2"),
+            {"digest": key_sha256(candidate)},
+        ).all()
+    return str(rows[0][0]) if len(rows) == 1 else ""
+
+
 def get_keypair(engine: Engine, name: str) -> Optional[Dict[str, str]]:
     """Decrypted ``{scan_api_key, itinv_api_key}`` for a bound agent, or None."""
     normalized = _normalize_name(name)

@@ -158,6 +158,29 @@ def _last_seen_age(row, now):
     return now - seen if seen else None
 
 
+def _account_flags(snapshot, now):
+    flags = set()
+    if block(block(snapshot).get('policy')).get('auto_logon') is True:
+        flags.add('account_auto_logon')
+    for account in rows(block(snapshot).get('items')):
+        if not isinstance(account, dict) or account.get('kind') != 'local' or account.get('enabled') is not True:
+            continue
+        if account.get('password_required') is False:
+            flags.add('account_optional')
+            if account.get('direct_admin') is True:
+                flags.add('account_admin_optional')
+        last_set = stamp(account.get('password_last_set'), now)
+        if not last_set:
+            flags.add('account_no_date')
+        if account.get('locked') is True:
+            flags.add('account_locked')
+        if last_set and now - last_set > 180 * 86400:
+            flags.add('account_old')
+        if account.get('password_expires') is False:
+            flags.add('account_never_expires')
+    return sorted(flags)
+
+
 def facts(row, now, targets):
     result = {}
     runtime = block(row.get('agent_runtime'))
@@ -237,6 +260,8 @@ def facts(row, now, targets):
         flags.append('protection')
     if ops.get('pending_reboot') is True or row.get('pending_reboot') is True:
         flags.append('reboot')
+    if targets.get('include_accounts'):
+        flags.extend(_account_flags(row.get('windows_accounts'), now))
     full_at = result['last_full_snapshot_at']
     if not full_at or now - full_at > 24 * 60 * 60:
         flags.append('stale')
@@ -367,7 +392,7 @@ SECTION_FIELDS = {
         'resource_history',
     },
     'files': {'user_profile_sizes', 'outlook'},
-    'security': {'security', 'updates'},
+    'security': {'security', 'updates', 'windows_accounts'},
     'software': {'software_inventory', 'software_history'},
     'agent': {'resource_history', 'last_full_collection', 'hardware_passport', 'network', 'recent_changes', 'storage', 'monitors'},
 }
