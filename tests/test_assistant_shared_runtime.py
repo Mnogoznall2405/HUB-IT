@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import ExitStack
 import os
 import queue
 import threading
@@ -246,6 +247,49 @@ def _wait_spawn(env, timeout=10):
 def _write_helper_frame(proc, channel, message):
     proc.test_write.write(json.dumps({"channel": channel, "message": message}).encode() + b"\n")
     proc.test_write.flush()
+
+
+def test_ten_users_share_pool_and_release_capacity(shared_env):
+    def attach(stack, uid):
+        shared_env.state["user"] = _user(uid)
+        ws = stack.enter_context(_connect(shared_env))
+        expected = len(shared_env.spawns) + 1
+        ws.send_text(_open_message(user_id=uid))
+        deadline = time.monotonic() + 5
+        while len(shared_env.spawns) < expected and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(shared_env.spawns) == expected
+        proc = shared_env.spawns[-1][0]
+        opening = PipeReader(proc.test_read).read_json()
+        _write_helper_frame(
+            proc,
+            opening["channel"],
+            {
+                "type": "opencode.openResult",
+                "version": 1,
+                "requestId": "openreq1",
+                "status": "bound",
+                "workingDirectory": None,
+            },
+        )
+        assert json.loads(ws.receive_text())["status"] == "bound"
+
+    with ExitStack() as active:
+        for uid in range(1, 10):
+            attach(active, uid)
+        with ExitStack() as last:
+            attach(last, 10)
+            shared_env.state["user"] = _user(11)
+            with _connect(shared_env) as ws:
+                ws.send_text(_open_message(user_id=11))
+                with pytest.raises(WebSocketDisconnect) as refused:
+                    ws.receive_text()
+                assert (refused.value.code, refused.value.reason) == (1013, "capacity")
+            assert len(shared_env.spawns) == 10
+        deadline = time.monotonic() + 5
+        while (10, None) in shared_runtime._workers and time.monotonic() < deadline:
+            time.sleep(0.01)
+        attach(active, 11)
 
 
 def test_shared_same_session_concurrent_sockets_independent_channels(shared_env):

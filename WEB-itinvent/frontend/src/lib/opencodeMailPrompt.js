@@ -7,6 +7,7 @@
  */
 
 import { ATTACHABLE_FILE_NAME, MAIL_IMAGE_MIME } from '../api/assistantDocumentTransfer';
+import { stripOwnContext } from './opencodeHistory';
 
 const PROMPT_PATH = /^\/api\/session\/(ses_[A-Za-z0-9]{26})\/prompt$/;
 const INPUT_ID = /^msg_[A-Za-z0-9]{1,60}$/;
@@ -43,7 +44,7 @@ const hasForbiddenTextCharacters = (value) => {
  * Strict UTF-8/base64 decoding of a frame request body. Fatal decoding matters: a partial
  * or mangled sequence must never be presented (and later re-encoded) as something it is not.
  */
-const decodePromptBody = (message) => {
+export const decodePromptBody = (message) => {
   if (typeof message?.bodyBase64 !== 'string') return null;
   let text;
   try {
@@ -122,7 +123,12 @@ const documentSurname = (word) => {
 // An editable suggestion only. Never reuse the assistant's response, an address
 // in a form field, or a later turn as the destination for a saved attachment.
 const documentMailFields = (user, fileName) => {
-  const { metadata, text } = user;
+  const { metadata } = user;
+  // The hybrid history wrapper is never part of the instruction: recipient and
+  // subject come only from the employee's own visible text, never the wrapper.
+  const text = typeof metadata?.displayText === 'string' && metadata.displayText !== user.text
+    ? stripOwnContext(user.text)
+    : user.text;
   if (typeof text !== 'string' || text.length > 16500 || hasForbiddenTextCharacters(text)
     || metadata?.automation || metadata?.comments?.length || user.agents?.length || user.files?.length) return null;
   const prompt = metadata?.displayText ?? text;

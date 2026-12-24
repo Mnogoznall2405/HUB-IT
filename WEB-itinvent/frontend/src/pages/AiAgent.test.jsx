@@ -41,6 +41,7 @@ const assistantGrant = Object.freeze({
 const bindingState = vi.hoisted(() => ({
   sessionGeneration: 4,
   sharedOpenCode: false,
+  openCodeHistory: false,
 }));
 
 const socketState = vi.hoisted(() => ({ instances: [] }));
@@ -216,6 +217,7 @@ describe('HUB Assistant host', () => {
     authState.loading = false;
     bindingState.sessionGeneration = 4;
     bindingState.sharedOpenCode = false;
+    bindingState.openCodeHistory = false;
     socketState.instances.length = 0;
     vi.stubGlobal('WebSocket', FakeWebSocket);
     assistantApi.get.mockReset();
@@ -226,6 +228,7 @@ describe('HUB Assistant host', () => {
         sessionGeneration: bindingState.sessionGeneration,
         bindingId: `u${Number(authState.user?.id)}:g${bindingState.sessionGeneration}`,
         ...(bindingState.sharedOpenCode ? { sharedOpenCode: true } : {}),
+        ...(bindingState.openCodeHistory ? { openCodeHistory: true } : {}),
       },
     }));
     assistantApi.post.mockReset();
@@ -1450,6 +1453,102 @@ describe('HUB Assistant host', () => {
     }
   });
 
+  it('desktop primary with the history hint runs native OpenCode on the shared transcript, never a socket', async () => {
+    installWebViewHost();
+    bindingState.openCodeHistory = true;
+    // Even with the relay hint present, a capable primary desktop window is a
+    // native transcript participant: the shared socket is for other devices.
+    bindingState.sharedOpenCode = true;
+    await renderSettledPage('/ai-agent');
+
+    const frame = await screen.findByTitle('HUB Assistant');
+    const url = frameUrl(frame);
+    expect(url.origin).toBe('https://hub-opencode.local');
+    expect(url.searchParams.has('hubShared')).toBe(false);
+    expect(socketState.instances).toHaveLength(0);
+    expect(screen.getByText('На этом ПК · Общая история')).toBeVisible();
+    expect(assistantApi.post).toHaveBeenCalledWith('/assistant/grant', expect.anything(), expect.anything());
+  });
+
+  it('modern shared-capability secondary with both hints still uses native OpenCode without a socket', async () => {
+    const host = installWebViewHost();
+    const emit = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
+    try {
+      const init = initializeDesktopBridge();
+      emit({ type: 'desktop.hostReady', version: 1, capabilities: { notifications: false } });
+      await init;
+      emit({
+        type: 'desktop.capabilities',
+        version: 1,
+        capabilities: ['workspace-window', 'workspace-chrome', 'workspace-chrome-status', 'shared-local-assistant'],
+      });
+      bindingState.openCodeHistory = true;
+      bindingState.sharedOpenCode = true;
+      await renderSettledPage('/ai-agent');
+
+      const frame = await screen.findByTitle('HUB Assistant');
+      expect(frameUrl(frame).origin).toBe('https://hub-opencode.local');
+      expect(socketState.instances).toHaveLength(0);
+      expect(screen.getByText('На этом ПК · Общая история')).toBeVisible();
+    } finally {
+      act(() => host.listeners.forEach((handler) => handler({
+        data: { type: 'desktop.capabilities', version: 1, capabilities: [] },
+      })));
+    }
+  });
+
+  it('mobile embedded stays unconditionally on the shared runtime even with a native stub and the hint', async () => {
+    installWebViewHost();
+    bindingState.openCodeHistory = true;
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    try {
+      await renderSettledPage('/ai-agent', { mobileEmbedded: true });
+
+      const frame = await screen.findByTitle('HUB Assistant');
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+      const url = new URL(frame.getAttribute('src'), window.location.origin);
+      expect(url.origin).toBe(window.location.origin);
+      expect(url.pathname).toBe('/opencode-gui/');
+      expect(url.searchParams.get('hubShared')).toBe('1');
+      expect(screen.queryByText('На этом ПК · Общая история')).toBeNull();
+    } finally {
+      localStorage.removeItem('user');
+    }
+  });
+
+  it('legacy binding without the history hint keeps the previous shared/native routing unchanged', async () => {
+    installWebViewHost();
+    // No openCodeHistory in the binding reply: an older server must never see new behavior.
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    try {
+      await renderSettledPage('/ai-agent');
+
+      const frame = await screen.findByTitle('HUB Assistant');
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+      const url = new URL(frame.getAttribute('src'), window.location.origin);
+      expect(url.origin).toBe(window.location.origin);
+      expect(url.pathname).toBe('/opencode-gui/');
+      expect(url.searchParams.get('hubShared')).toBe('1');
+      expect(screen.queryByText('На этом ПК · Общая история')).toBeNull();
+    } finally {
+      localStorage.removeItem('user');
+    }
+  });
+
+  it('explicit local mode stays private even when the server advertises the shared transcript', async () => {
+    installWebViewHost();
+    bindingState.openCodeHistory = true;
+    bindingState.sharedOpenCode = true;
+    await renderSettledPage('/ai-agent?mode=local');
+
+    const frame = await screen.findByTitle('HUB Assistant');
+    expect(frameUrl(frame).origin).toBe('https://hub-opencode.local');
+    expect(screen.queryByText('На этом ПК · Общая история')).toBeNull();
+    expect(socketState.instances).toHaveLength(0);
+  });
+
   it('modern shared-capability secondary: one server thread by default, explicit local deep link with a way back', async () => {
     const host = installWebViewHost();
     const emit = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
@@ -2094,6 +2193,7 @@ describe('HUB Assistant mail requests', () => {
     authState.loading = false;
     bindingState.sessionGeneration = 4;
     bindingState.sharedOpenCode = false;
+    bindingState.openCodeHistory = false;
     socketState.instances.length = 0;
     vi.stubGlobal('WebSocket', FakeWebSocket);
     assistantApi.get.mockReset();
@@ -2104,6 +2204,7 @@ describe('HUB Assistant mail requests', () => {
         sessionGeneration: bindingState.sessionGeneration,
         bindingId: `u${Number(authState.user?.id)}:g${bindingState.sessionGeneration}`,
         ...(bindingState.sharedOpenCode ? { sharedOpenCode: true } : {}),
+        ...(bindingState.openCodeHistory ? { openCodeHistory: true } : {}),
       },
     }));
     assistantApi.post.mockReset();

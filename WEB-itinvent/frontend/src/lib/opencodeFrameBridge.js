@@ -1,7 +1,8 @@
 /* global TextEncoder, TextDecoder, URL, Buffer, atob, btoa, clearTimeout, setTimeout */
 import {
-  DOCUMENT_HISTORY_LIMIT, documentMailSuggestion, mailSourceRequest, plainComposerInput, uploadedComposerInput,
+  DOCUMENT_HISTORY_LIMIT, decodePromptBody, documentMailSuggestion, mailSourceRequest, plainComposerInput, uploadedComposerInput,
 } from './opencodeMailPrompt';
+import { createOpencodeHistorySync, HistoryConflictError } from './opencodeHistory';
 import { MAIL_MATCH_PENDING, createMailUploads, matchMailUploadTurn } from './opencodeMailUploads';
 import { createTemplatePrompt } from './opencodeTemplatePrompt';
 import { isLocalHistoryDocument } from '../api/assistantDocumentTransfer';
@@ -589,6 +590,18 @@ const encodeUtf8Base64 = (value) => {
   return btoa(binary);
 };
 
+const encodeBytesBase64 = (bytes) => {
+  if (typeof btoa !== 'function') {
+    if (typeof Buffer === 'undefined') throw new Error('base64 encoding is unavailable');
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+  }
+  return btoa(binary);
+};
+
 const cancelRequestId = (targetRequestId) => `cancel_${targetRequestId}`;
 
 // Shared-runtime upload gate: exact literal chunk shape of the stock GUI's brokered
@@ -649,6 +662,7 @@ export const createOpencodeFrameBridgeController = ({
   shared = false,
   resumedFrame = null,
   localHistoryOnly = false,
+  historyApi = null,
   now = () => Date.now(),
 }) => {
   if (!isValidOpencodeFrameToken(token)) throw new Error('A valid 128-bit OpenCode frame token is required');
@@ -974,7 +988,7 @@ export const createOpencodeFrameBridgeController = ({
     });
   };
 
-  const forwardRequest = (hostMessage) => {
+  const postRequest = (hostMessage) => {
     const posted = sendHost(hostMessage);
 
     if (posted && shared && !localHistoryOnly && !disposed && hostMessage.method === 'POST' && onSessionActivity) {
@@ -995,6 +1009,92 @@ export const createOpencodeFrameBridgeController = ({
       );
     }
     return posted;
+  };
+
+  // The one async boundary in the relay: a NEW visible prompt on a synced runtime is
+  // admitted into the shared transcript before it is posted exactly once. Without a
+  // history coordinator the post is fully synchronous, exactly as before. Conflict
+  // and synchronization failures are synthetic terminal responses - never a silent
+  // drop, never a fallback into another runtime, never a second execution.
+  const forwardRequest = (hostMessage, onPosted) => {
+    const notify = (posted) => {
+      if (typeof onPosted === 'function') {
+        try { onPosted(posted); } catch { /* caller presentation never decides relay delivery */ }
+      }
+    };
+    const promptTarget = historySync && hostMessage.method === 'POST'
+      ? /^\/api\/session\/(ses_[A-Za-z0-9]{26})\/prompt(?:\?|$)/.exec(hostMessage.path)
+      : null;
+    if (!promptTarget) {
+      const posted = postRequest(hostMessage);
+      notify(posted);
+      return posted;
+    }
+    const sessionId = promptTarget[1];
+    const admissionEntry = activeRequests.get(hostMessage.requestId);
+    const admissionPending = () => hostReady && !disposed && historyApi.current()
+      && activeRequests.get(hostMessage.requestId) === admissionEntry;
+    const failAdmission = (kind) => {
+      if (!admissionPending()) return;
+      activeRequests.delete(hostMessage.requestId);
+      if (!disposed) {
+        if (kind === 'conflict') {
+          sendSyntheticErrorResponse(
+            hostMessage.requestId,
+            409,
+            'hub.bridge.history-conflict',
+            'В этом диалоге уже выполняется запрос. Дождитесь ответа.',
+          );
+        } else {
+          sendSyntheticErrorResponse(
+            hostMessage.requestId,
+            503,
+            'hub.bridge.history-unavailable',
+            'Не удалось синхронизировать историю. Повторите попытку.',
+          );
+        }
+      }
+      notify(false);
+    };
+    const body = decodePromptBody(hostMessage);
+    if (!body || typeof body.id !== 'string' || !/^msg_[A-Za-z0-9]{1,60}$/.test(body.id)) {
+      failAdmission('unavailable');
+      return false;
+    }
+    const admission = async () => {
+      let prepared;
+      try {
+        prepared = await historySync.prepareSubmission(sessionId, body, admissionPending);
+      } catch (error) {
+        if (error instanceof HistoryConflictError) {
+          failAdmission('conflict');
+        } else if (!(error instanceof Error && error.message === 'stale')) {
+          failAdmission('unavailable');
+        }
+        return;
+      }
+      // Identity, readiness and account are re-proven after the awaits: an aborted,
+      // replaced or suspended request is never posted, and the definite cancellation
+      // settles the reservation empty exactly once instead of leaking a pending turn.
+      if (!admissionPending()) {
+        historySync.settleEmpty(sessionId, body.id);
+        notify(false);
+        return;
+      }
+      const forwardMessage = prepared.body === body
+        ? hostMessage
+        : { ...hostMessage, bodyBase64: encodeUtf8Base64(JSON.stringify(prepared.body)) };
+      const posted = postRequest(forwardMessage);
+      if (posted) {
+        admissionEntry.admittedPrompt = { sessionId, inputId: body.id };
+        historySync.trackSubmission(sessionId, body.id, prepared.visible);
+      } else {
+        historySync.settleEmpty(sessionId, body.id);
+      }
+      notify(posted);
+    };
+    void admission().catch(() => {});
+    return true;
   };
 
   const sendHostCancel = (targetRequestId) => {
@@ -1091,15 +1191,33 @@ export const createOpencodeFrameBridgeController = ({
 
   // Only the portal can initiate these bounded local lookups. Do not forward
   // history to the frame, cache it, or issue another model request. The reader is
-  // strictly GET-only JSON projection: no arbitrary method, path construction is the
-  // caller's bounded template literal over already validated ids, never frame input.
-  const readLocalJson = async (path, project) => {
+  // a JSON projection over exact template paths: no arbitrary method, path construction
+  // is the caller's bounded template literal over already validated ids, never frame
+  // input. The single writable verb is the shared-transcript session adoption: exact
+  // POST /api/session with a validated {id, title} body, nothing else.
+  const requestJson = async (path, project, createBody = null, byteLimit = 512 * 1024) => {
     if (disposed || !hostReady || activeRequests.size >= maxActiveRequests) return null;
+    let request;
     const requestId = createLifecycleRequestId('req');
-    const request = {
-      version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.apiRequest', requestId, instanceId,
-      method: 'GET', path,
-    };
+    if (createBody !== null) {
+      if (path !== '/api/session' || typeof createBody !== 'object' || createBody === null
+        || Object.keys(createBody).length !== 2
+        || !/^ses_[A-Za-z0-9]{26}$/.test(createBody.id)
+        || typeof createBody.title !== 'string' || !createBody.title || createBody.title.length > 100) {
+        return null;
+      }
+      request = {
+        version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.apiRequest', requestId, instanceId,
+        method: 'POST', path,
+        headers: { 'content-type': 'application/json' },
+        bodyBase64: encodeUtf8Base64(JSON.stringify({ id: createBody.id, title: createBody.title })),
+      };
+    } else {
+      request = {
+        version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.apiRequest', requestId, instanceId,
+        method: 'GET', path,
+      };
+    }
     if (activeRequests.has(requestId) || !acceptRateLimitedRequest(request)) return null;
     return new Promise((resolve) => {
       const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -1115,14 +1233,14 @@ export const createOpencodeFrameBridgeController = ({
       const timer = setTimeout(() => finish(null, true), 3000);
       const consumeHistory = (message) => {
         try {
-          if (message.type === 'opencode.responseStart' && !started && message.status === 200) {
+          if (message.type === 'opencode.responseStart' && !started && (message.status === 200 || message.status === 201)) {
             started = true;
             return;
           }
           if (message.type === 'opencode.responseData' && started) {
             const chunk = atob(message.dataBase64);
             bytes += chunk.length;
-            if (bytes > 512 * 1024) return finish(null, true);
+            if (bytes > byteLimit) return finish(null, true);
             text += decoder.decode(Uint8Array.from(chunk, (c) => c.charCodeAt(0)), { stream: true });
             return;
           }
@@ -1136,6 +1254,45 @@ export const createOpencodeFrameBridgeController = ({
       if (!sendHost(request)) finish(null);
     });
   };
+
+  const readLocalJson = (path, project) => requestJson(path, project);
+
+  // Shared-transcript host access for the history coordinator: reads bounded to
+  // 2 MiB (the 64-row transcript page), writes only the exact session adoption.
+  const historyHostJson = (path, options) => requestJson(
+    path,
+    (body) => body,
+    options?.createBody ?? null,
+    2 * 1024 * 1024,
+  );
+
+  // A genuinely new remote revision closes only the GUI event stream (never the
+  // lifecycle, never an in-flight prompt): the stock client refetches exactly the
+  // way it does after a transport resume, and projection merges the new rows.
+  const invalidateGuiStreams = (sessionId) => {
+    if (disposed || !hostReady || reportedSession !== sessionId) return;
+    for (const [requestId, request] of [...activeRequests]) {
+      if (request.hostOnly || !request.eventStream) continue;
+      activeRequests.delete(requestId);
+      sendHostCancel(requestId);
+      sendFrame({
+        version: OPENCODE_FRAME_PROTOCOL_VERSION,
+        type: 'opencode.responseEnd',
+        token,
+        requestId,
+        error: null,
+      });
+    }
+  };
+
+  const historySync = !localHistoryOnly && historyApi ? createOpencodeHistorySync({
+    api: historyApi,
+    hostJson: historyHostJson,
+    now,
+    randomToken: generateOpencodeFrameToken,
+    onError: historyApi.onError ?? null,
+    invalidate: invalidateGuiStreams,
+  }) : null;
 
   // Host-only shared document retrieval: the single server-side verified export path.
   // The portal supplies exactly the receipt ids and the save verb — never a path or a
@@ -1435,13 +1592,62 @@ export const createOpencodeFrameBridgeController = ({
       eventStream: false,
     });
 
+    // The initial message page of a transcript session is the single projection
+    // point: the stock GUI issues it descending without cursor/type, while
+    // cursor/type-filtered and ascending lookups stay byte-exact. Older server
+    // history continues through opaque coordinator cursors, re-validated and
+    // rewritten to the exact host access before anything reaches the wire.
+    let historyPathRewrite = null;
+    if (historySync && message.method === 'GET') {
+      const page = /^\/api\/session\/(ses_[A-Za-z0-9]{26})\/message(?:\?(.*))?$/.exec(message.path);
+      if (page) {
+        const q = new URLSearchParams(page[2] || '');
+        if (!q.has('cursor') && !q.has('type') && (q.get('order') ?? 'desc') === 'desc') {
+          activeRequests.get(message.requestId).historySessionId = page[1];
+        } else {
+          const keys = [...q.keys()];
+          const cursor = q.get('cursor');
+          if (
+            keys.length === 2
+            && q.getAll('limit').length === 1
+            && q.getAll('cursor').length === 1
+            && /^\d{1,3}$/.test(q.get('limit') || '')
+            && typeof cursor === 'string'
+            && cursor.startsWith('hubhistory')
+          ) {
+            const entry = activeRequests.get(message.requestId);
+            const chain = historySync.continuation(page[1], cursor);
+            if (!chain) {
+              activeRequests.delete(message.requestId);
+              sendSyntheticErrorResponse(
+                message.requestId,
+                409,
+                'hub.bridge.history-cursor',
+                'Эта страница истории больше недоступна. Откройте диалог заново.',
+              );
+              return;
+            }
+            entry.historySessionId = page[1];
+            entry.historyBefore = chain.before;
+            entry.historySeenIds = chain.seenIds;
+            if (chain.nativeCursor) {
+              historyPathRewrite = `/api/session/${page[1]}/message?limit=64&cursor=${encodeURIComponent(chain.nativeCursor)}`;
+            } else {
+              entry.historyRemoteOnly = true;
+              historyPathRewrite = `/api/session/${page[1]}/message?limit=1&order=desc`;
+            }
+          }
+        }
+      }
+    }
+
     const hostMessage = {
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
       type: 'opencode.apiRequest',
       requestId: message.requestId,
       instanceId,
       method: message.method,
-      path: message.path,
+      path: historyPathRewrite ?? message.path,
     };
     if (Object.keys(message.headers).length > 0) hostMessage.headers = { ...message.headers };
     if (message.bodyBase64 !== null) hostMessage.bodyBase64 = message.bodyBase64;
@@ -1539,11 +1745,12 @@ export const createOpencodeFrameBridgeController = ({
       }
       if (mailSourceSession) notifyMailSource(null);
       if (source) {
-        const posted = forwardRequest(hostMessage);
-        if (posted && !disposed && isMailSendEnabled?.() === true && mailSourceKeys.size < MAIL_SEEN_KEY_LIMIT) {
-          mailSourceKeys.add(sourceKey);
-          notifyMailSource(source);
-        }
+        forwardRequest(hostMessage, (posted) => {
+          if (posted && !disposed && isMailSendEnabled?.() === true && mailSourceKeys.size < MAIL_SEEN_KEY_LIMIT) {
+            mailSourceKeys.add(sourceKey);
+            notifyMailSource(source);
+          }
+        });
         return;
       }
     }
@@ -1552,39 +1759,56 @@ export const createOpencodeFrameBridgeController = ({
     // anything about the relay, and the observation feeds the exact same structured
     // review memory as a plain prompt.
     const upload = shared && mailEnabled ? uploadedComposerInput(message) : null;
-    const posted = forwardRequest(hostMessage);
-    // The GUI marks an idle turn viewed even when the portal chat socket missed
-    // the card event. Only invalidate: the portal still reloads and proves the card.
-    if (posted && uploadRefreshSession && message.method === 'POST'
-      && message.path === `/api/session/${uploadRefreshSession}/view`
-      && sessionStillLive(uploadRefreshSession)) {
-      const sessionId = uploadRefreshSession;
-      uploadRefreshSession = null;
-      onUploadTurnViewed?.(sessionId);
+    const onPosted = (posted) => {
+      // The GUI marks an idle turn viewed even when the portal chat socket missed
+      // the card event. Only invalidate: the portal still reloads and proves the card.
+      if (posted && uploadRefreshSession && message.method === 'POST'
+        && message.path === `/api/session/${uploadRefreshSession}/view`
+        && sessionStillLive(uploadRefreshSession)) {
+        const sessionId = uploadRefreshSession;
+        uploadRefreshSession = null;
+        onUploadTurnViewed?.(sessionId);
+      }
+      // An unscoped upload belongs only to the first session it is submitted into:
+      // once the frame reports a session, a prompt of any other never binds bytes.
+      if (posted && upload && (reportedSession == null || reportedSession === upload.sessionId)) {
+        try {
+          let boundAny = false;
+          for (const item of upload.attachments) {
+            if (mailUploads?.bind({
+              path: item.path,
+              name: item.name,
+              mime: item.mime,
+              sessionId: upload.sessionId,
+              inputId: upload.inputId,
+              text: upload.text,
+            })) boundAny = true;
+          }
+          if (boundAny) uploadRefreshSession = upload.sessionId;
+          // Exactly one observation per accepted submission, carrying only the display
+          // text the employee actually saw — never the serialized attachment lines.
+          if (boundAny && upload.text.trim() && typeof onPromptObserved === 'function') {
+            onPromptObserved({ sessionId: upload.sessionId, inputId: upload.inputId, text: upload.text });
+          }
+        } catch { /* binding is best-effort */ }
+      }
+    };
+    // GUI session lists wait for the one bounded transcript bootstrap so server
+    // roots are adopted before the stock client paints them. The bootstrap is a
+    // memoized singleflight - parallel and later lists share it, never refetch.
+    if (historySync && message.method === 'GET' && /^\/api\/session(?:\?|$)/.test(message.path)) {
+      const heldEntry = activeRequests.get(hostMessage.requestId);
+      void Promise.resolve()
+        .then(() => historySync.bootstrap())
+        .catch(() => {})
+        .then(() => {
+          if (disposed || !hostReady || !historyApi.current()
+            || activeRequests.get(hostMessage.requestId) !== heldEntry) return;
+          forwardRequest(hostMessage, onPosted);
+        });
+      return;
     }
-    // An unscoped upload belongs only to the first session it is submitted into:
-    // once the frame reports a session, a prompt of any other never binds bytes.
-    if (posted && upload && (reportedSession == null || reportedSession === upload.sessionId)) {
-      try {
-        let boundAny = false;
-        for (const item of upload.attachments) {
-          if (mailUploads?.bind({
-            path: item.path,
-            name: item.name,
-            mime: item.mime,
-            sessionId: upload.sessionId,
-            inputId: upload.inputId,
-            text: upload.text,
-          })) boundAny = true;
-        }
-        if (boundAny) uploadRefreshSession = upload.sessionId;
-        // Exactly one observation per accepted submission, carrying only the display
-        // text the employee actually saw — never the serialized attachment lines.
-        if (boundAny && upload.text.trim() && typeof onPromptObserved === 'function') {
-          onPromptObserved({ sessionId: upload.sessionId, inputId: upload.inputId, text: upload.text });
-        }
-      } catch { /* binding is best-effort */ }
-    }
+    forwardRequest(hostMessage, onPosted);
   };
 
   const handleFrameAbort = (message) => {
@@ -1611,10 +1835,22 @@ export const createOpencodeFrameBridgeController = ({
     if (!active || active.phase !== 'requested') return;
 
     if (typeof message.status === 'number' && message.status >= 400) breakUploadChain(message.requestId);
+    // A definite HTTP rejection of an admitted prompt never ran the model: the
+    // reservation settles empty exactly once instead of locking the position.
+    if (active.admittedPrompt && [400, 403, 422].includes(message.status) && historySync) {
+      historySync.settleEmpty(active.admittedPrompt.sessionId, active.admittedPrompt.inputId);
+      active.admittedPrompt = null;
+    }
     active.phase = 'started';
     active.responseBytes = 0;
     active.eventStream = String(message.headers['content-type'] || '').toLowerCase().includes('text/event-stream');
     if (active.mailChunk) active.mailChunk.status = message.status;
+    // Only a successful JSON page is a projection candidate; every other status
+    // or content type stays the byte-exact native relay.
+    if (active.historySessionId && message.status === 200
+      && String(message.headers['content-type'] || '').toLowerCase().includes('json')) {
+      active.historyChunks = [];
+    }
     if (active.hostOnly) return;
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
@@ -1655,6 +1891,10 @@ export const createOpencodeFrameBridgeController = ({
     }
 
     active.responseBytes = responseBytes;
+    if (active.historyChunks) {
+      active.historyChunks.push(message.dataBase64);
+      return;
+    }
     if (active.mailChunk) {
       try {
         active.mailChunk.response = (active.mailChunk.response + atob(message.dataBase64)).slice(0, 512);
@@ -1672,7 +1912,120 @@ export const createOpencodeFrameBridgeController = ({
   const handleResponseEnd = (message) => {
     const active = activeRequests.get(message.requestId);
     if (active?.mailChunk) mailUploads?.finish(active.mailChunk);
-    if (!activeRequests.delete(message.requestId) || active.hostOnly) return;
+    if (!active || active.hostOnly) {
+      activeRequests.delete(message.requestId);
+      return;
+    }
+    if (active.historyChunks && historySync) {
+      const chunks = active.historyChunks;
+      const sessionId = active.historySessionId;
+      const requestId = message.requestId;
+      // The projection merge is asynchronous: the entry stays active in the
+      // projecting phase so an abort, suspension, account change or a reused
+      // request id is exact - no stale page is ever posted afterwards.
+      active.phase = 'projecting';
+      // The projection merge is asynchronous; the terminal frame waits for it so
+      // the stock client sees exactly one consistent page, never a partial splice.
+      void (async () => {
+        let encoded = null;
+        let projectedPage = null;
+        try {
+          let total = 0;
+          const parts = [];
+          for (const chunk of chunks) {
+            const part = Uint8Array.from(atob(chunk), (c) => c.charCodeAt(0));
+            parts.push(part);
+            total += part.length;
+          }
+          const all = new Uint8Array(total);
+          let offset = 0;
+          for (const part of parts) {
+            all.set(part, offset);
+            offset += part.length;
+          }
+          let native = JSON.parse(new TextDecoder('utf-8').decode(all));
+          if (active.historyRemoteOnly && Array.isArray(native?.data)) {
+            // The ownership check returned live native rows: they belong to the
+            // newest page the GUI already shows, so the continuation replays
+            // none of them and never loops on the host cursor.
+            native = { ...native, data: [], cursor: {} };
+          }
+          projectedPage = await historySync.project(sessionId, native, active.historyBefore, active.historySeenIds ?? []);
+          if (!projectedPage && active.historyBefore !== undefined) {
+            // A continuation that cannot be produced must end in a visible
+            // error: replaying the ownership-check rows would duplicate the
+            // newest page as if it were older history.
+            throw new Error('history continuation unavailable');
+          }
+          if (projectedPage) {
+            const candidate = textEncoder.encode(JSON.stringify(projectedPage));
+            if (candidate.length <= OPENCODE_FRAME_LIMITS.nonEventResponseBytes) {
+              encoded = candidate;
+            } else if (active.historyBefore !== undefined) {
+              throw new Error('history continuation oversized');
+            } else {
+              try { historyApi?.onError?.('Часть общей истории временно недоступна. Проверьте соединение.'); } catch { /* presentation only */ }
+            }
+          }
+        } catch {
+          if (active.historyBefore !== undefined) {
+            const stillMineOnError = activeRequests.get(requestId) === active;
+            if (stillMineOnError) activeRequests.delete(requestId);
+            if (stillMineOnError && !disposed && hostReady && historyApi?.current()) {
+              sendFrame({
+                version: OPENCODE_FRAME_PROTOCOL_VERSION,
+                type: 'opencode.responseEnd',
+                token,
+                requestId,
+                error: {
+                  code: 'hub.bridge.history-unavailable',
+                  message: 'Не удалось загрузить предыдущие сообщения.',
+                },
+              });
+            }
+            return;
+          }
+          /* malformed or offline: the original page is replayed below */
+        }
+        // Identity, readiness and account are re-proven after the await: nothing
+        // is posted for an aborted, suspended or replaced request.
+        const stillMine = activeRequests.get(requestId) === active;
+        if (stillMine) activeRequests.delete(requestId);
+        if (!stillMine || disposed || !hostReady || !historyApi?.current()) return;
+        if (encoded) {
+          for (let offset = 0; offset < encoded.length; offset += OPENCODE_HOST_LIMITS.responseChunkBytes) {
+            sendFrame({
+              version: OPENCODE_FRAME_PROTOCOL_VERSION,
+              type: 'opencode.responseData',
+              token,
+              requestId,
+              dataBase64: encodeBytesBase64(encoded.subarray(offset, offset + OPENCODE_HOST_LIMITS.responseChunkBytes)),
+            });
+          }
+        } else {
+          // Empty server history and nothing-to-merge are normal: the original
+          // native page is replayed byte-exact without any warning.
+          for (const chunk of chunks) {
+            sendFrame({
+              version: OPENCODE_FRAME_PROTOCOL_VERSION,
+              type: 'opencode.responseData',
+              token,
+              requestId,
+              dataBase64: chunk,
+            });
+          }
+        }
+        sendFrame({
+          version: OPENCODE_FRAME_PROTOCOL_VERSION,
+          type: 'opencode.responseEnd',
+          token,
+          requestId,
+          error: null,
+        });
+      })();
+      return;
+    }
+    if (!activeRequests.delete(message.requestId)) return;
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
       type: 'opencode.responseEnd',
@@ -1741,6 +2094,10 @@ export const createOpencodeFrameBridgeController = ({
       };
       status('ready');
       sendFrame(latchedHandshakeFrameState);
+      if (historySync) void historySync.bootstrap();
+      // A re-bound host may hold the finished answer of a turn this runtime
+      // reserved before the disconnect: recovery resumes exactly once per id.
+      if (historySync && typeof reportedSession === 'string') void historySync.recoverPending(reportedSession);
       if (shared && resumedFrame) {
         for (const requestId of resumedFrame.streams || []) {
           sendFrame({ version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.responseEnd', token, requestId, error: null });
@@ -1756,6 +2113,16 @@ export const createOpencodeFrameBridgeController = ({
   const handleHostError = (message) => {
     const active = activeRequests.get(message.requestId);
     breakUploadChain(message.requestId);
+    // A definite host rejection of an admitted prompt is a terminal pre-posting
+    // failure: the reservation settles empty exactly once, never a replay.
+    if (active?.admittedPrompt && active.phase === 'requested' && [
+      'invalid-prompt', 'invalid-prompt-text', 'prompt-field-denied',
+      'prompt-attachments-denied', 'prompt-files-denied', 'metadata-denied',
+      'metadata-field-denied', 'invalid-message-id', 'delivery-denied',
+      'resume-denied', 'agent-not-approved', 'model-not-approved',
+    ].includes(message.code)) {
+      historySync?.settleEmpty(active.admittedPrompt.sessionId, active.admittedPrompt.inputId);
+    }
     if (!activeRequests.delete(message.requestId) || active.hostOnly) return;
 
     sendFrame({
@@ -1773,6 +2140,7 @@ export const createOpencodeFrameBridgeController = ({
   const disposeController = () => {
     if (disposed) return;
     disposed = true;
+    historySync?.dispose();
     stopOcr(null);
     mailUploads?.clear();
     resetHeldPrompts();
@@ -1849,6 +2217,7 @@ export const createOpencodeFrameBridgeController = ({
           if (previousSession != null) { mailUploads?.reset(); uploadRefreshSession = null; }
         }
         onActiveSession?.(message.sessionId);
+        if (historySync && typeof message.sessionId === 'string') void historySync.recoverPending(message.sessionId);
         return;
       }
 
@@ -1936,6 +2305,7 @@ export const createOpencodeFrameBridgeController = ({
       latchedHandshakeFrameState = null;
       clearGrantRefreshTimer();
       clearFrameHelloTimer();
+      historySync?.dispose();
       resetHeldPrompts();
       // Ending an event stream starts OpenCode's catalog resync. Signal that boundary only
       // once the new channel is usable. Never carry input or API requests across a bind.
@@ -1982,6 +2352,16 @@ export const createOpencodeFrameBridgeController = ({
       });
     },
 
+    // Foreground/visibility signal for the shared transcript: bounded bootstrap
+    // re-scan, remote revision discovery and pending recovery of the open session.
+    notifyHistoryVisible: () => {
+      if (disposed || !hostReady || !historySync) return;
+      historySync.noteVisible();
+      if (typeof reportedSession === 'string') void historySync.recoverPending(reportedSession);
+    },
+    notifyHistoryHidden: () => {
+      historySync?.stopRemotePolling();
+    },
     installOcr,
     cancelOcr: () => stopOcr(null, true),
     readDocumentMail,
