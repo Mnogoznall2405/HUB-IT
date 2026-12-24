@@ -60,13 +60,13 @@ jest.mock('../../updates/useMobileUpdater', () => ({
   useMobileUpdater: () => ({ state: mockUpdateState }),
 }));
 
-it('opens the web OpenCode session directly and keeps the current native tab', async () => {
+it('opens OpenCode inside the native shell', async () => {
   const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
   try {
     const view = await render(<HubBottomNav currentPath="/menu" />);
     await fireEvent.press(view.getByLabelText('OpenCode'));
-    expect(open).toHaveBeenCalledWith('https://hub.example.test/ai-agent?mode=opencode');
-    expect(openPortalPath).not.toHaveBeenCalled();
+    expect(openPortalPath).toHaveBeenCalledWith('/ai-agent');
+    expect(open).not.toHaveBeenCalled();
   } finally {
     open.mockRestore();
   }

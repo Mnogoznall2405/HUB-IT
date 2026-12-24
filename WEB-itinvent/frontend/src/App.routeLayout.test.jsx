@@ -55,7 +55,11 @@ vi.mock('./pages/Tasks', () => ({ default: () => <main data-testid="page-tasks">
 vi.mock('./pages/chat/Chat', () => ({ default: () => <main data-testid="page-chat">chat page</main> }));
 vi.mock('./pages/ChatOpen', () => ({ default: () => <main data-testid="page-chat-open">chat open page</main> }));
 vi.mock('./pages/Settings', () => ({ default: () => <main data-testid="page-settings">settings page</main> }));
-vi.mock('./pages/AiAgent', () => ({ default: () => <main data-testid="page-ai-agent">ai agent page</main> }));
+vi.mock('./pages/AiAgent', () => ({
+  default: ({ mobileEmbedded = false } = {}) => (
+    <main data-testid="page-ai-agent" data-mobile-embedded={mobileEmbedded ? 'true' : 'false'}>ai agent page</main>
+  ),
+}));
 vi.mock('./pages/About', () => ({ default: () => <main data-testid="page-about">about</main> }));
 vi.mock('./pages/Login', () => ({ default: () => <main>login screen</main> }));
 
@@ -76,6 +80,7 @@ describe('grouped hub route layout', () => {
     harness.authState.permissions = [];
     harness.shell.mounts = 0;
     harness.shell.unmounts = 0;
+    delete window.ReactNativeWebView;
     window.sessionStorage.clear();
     window.history.replaceState({}, '', '/');
     window.scrollTo = vi.fn();
@@ -180,5 +185,60 @@ describe('grouped hub route layout', () => {
     await waitFor(() => expect(window.location.pathname).not.toBe('/ai-agent'));
     expect(screen.queryByTestId('page-ai-agent')).toBeNull();
     expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument();
+  });
+
+  it('renders /mobile/opencode standalone, binds the native ready event and excludes MainLayout', async () => {
+    const postMessage = vi.fn();
+    window.ReactNativeWebView = { postMessage };
+    harness.authState.user = { id: 7, role: 'admin', about_onboarding_completed_at: '2026-08-13T10:00:00Z' };
+    harness.authState.authenticated = true;
+    harness.authState.permissions = ['chat.ai.sandbox'];
+    window.history.replaceState({}, '', '/mobile/opencode');
+
+    render(<App />);
+
+    const page = await screen.findByTestId('page-ai-agent');
+    expect(page).toHaveAttribute('data-mobile-embedded', 'true');
+    expect(screen.queryByTestId('hub-shell')).toBeNull();
+    expect(harness.shell.mounts).toBe(0);
+    expect(postMessage).toHaveBeenCalledWith(JSON.stringify({ type: 'hubit-opencode-ready', userId: 7 }));
+    expect(window.location.pathname).toBe('/mobile/opencode');
+    spaNavigate('/dashboard');
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByTestId('hub-shell')).toBeNull();
+    expect(screen.queryByTestId('page-ai-agent')).toBeNull();
+  });
+
+  it('keeps /mobile/opencode closed for users without sandbox access instead of redirecting into the portal', async () => {
+    harness.authState.user = { id: 7, role: 'user', about_onboarding_completed_at: '2026-08-13T10:00:00Z' };
+    harness.authState.authenticated = true;
+    harness.authState.permissions = ['dashboard.read'];
+    window.history.replaceState({}, '', '/mobile/opencode');
+
+    render(<App />);
+
+    expect(await screen.findByText('OpenCode недоступен')).toBeInTheDocument();
+    expect(screen.queryByTestId('page-ai-agent')).toBeNull();
+    expect(screen.queryByTestId('hub-shell')).toBeNull();
+    expect(window.location.pathname).toBe('/mobile/opencode');
+  });
+
+  it('ends the embedded session on auth loss without opening the portal login', async () => {
+    const postMessage = vi.fn();
+    window.ReactNativeWebView = { postMessage };
+    window.history.replaceState({}, '', '/mobile/opencode');
+    harness.authState.user = { id: 7, role: 'admin', about_onboarding_completed_at: '2026-08-13T10:00:00Z' };
+    harness.authState.authenticated = true;
+    harness.authState.permissions = ['chat.ai.sandbox'];
+    const view = render(<App />);
+    await screen.findByTestId('page-ai-agent');
+    harness.authState.authenticated = false;
+    harness.authState.user = null;
+    view.rerender(<App />);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(postMessage).toHaveBeenCalledWith(JSON.stringify({ type: 'hubit-opencode-session-ended' }));
+    expect(screen.queryByTestId('page-ai-agent')).toBeNull();
+    expect(screen.queryByText('login screen')).toBeNull();
+    expect(window.location.pathname).toBe('/mobile/opencode');
   });
 });

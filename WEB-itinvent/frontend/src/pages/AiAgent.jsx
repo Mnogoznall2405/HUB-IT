@@ -276,7 +276,7 @@ const bridgeErrorPresentation = (bridgeStatus, tokenAvailable, statusDetail, hos
   return null;
 };
 
-function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, shared = false, desktopHistory = false }) {
+function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, shared = false, desktopHistory = false, mobileEmbedded = false }) {
   const iframeRef = useRef(null);
   const approvalPanelRef = useRef(null);
   const approvalTargetRef = useRef(null);
@@ -1211,7 +1211,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
               </Box>
             </Box>
           ) : null}
-          {shared && !covering && effectiveBridgeStatus === 'ready'
+          {!mobileEmbedded && shared && !covering && effectiveBridgeStatus === 'ready'
             && (desktopHistory || stagedHistory || sharedDocumentsAvailable) ? (
             <Box sx={{
               flexShrink: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end',
@@ -1659,7 +1659,7 @@ const subscribeToCapabilities = (notify) => {
   return () => window.removeEventListener(DESKTOP_CAPABILITIES_CHANGED_EVENT, notify);
 };
 
-export default function AiAgent() {
+export default function AiAgent({ mobileEmbedded = false } = {}) {
   const { user, loading, hasPermission } = useAuth();
   const { search } = useLocation();
   const navigate = useNavigate();
@@ -1686,7 +1686,7 @@ export default function AiAgent() {
   // employee explicitly chose local mode. A known workspace window never carries
   // the local surface at all, so it waits on the shared progress indicator too.
   if (loading) {
-    return new URLSearchParams(search).get('mode') === 'local' && !workspaceWindow
+    return !mobileEmbedded && new URLSearchParams(search).get('mode') === 'local' && !workspaceWindow
       ? <AiAgentCheckingSession />
       : <LinearProgress aria-label="Проверяем сессию" />;
   }
@@ -1731,13 +1731,13 @@ export default function AiAgent() {
   // keeps the #255 corporate fallback it had before sharing existed.
   const nativeDefault = desktop && (sharedAssistantCapable || (!allowed && !workspaceWindow));
   const params = new URLSearchParams(search);
-  const hasReplyLink = params.has('replyConversation') || params.has('replyMessage');
-  const openCodeOnly = params.get('mode') === 'opencode' && !hasReplyLink;
+  const hasReplyLink = !mobileEmbedded && (params.has('replyConversation') || params.has('replyMessage'));
+  const openCodeOnly = mobileEmbedded || (params.get('mode') === 'opencode' && !hasReplyLink);
   // ?mode=local stays the explicit native-only compatibility path, never a chooser.
-  const explicitLocal = params.get('mode') === 'local' && !hasReplyLink;
+  const explicitLocal = !mobileEmbedded && params.get('mode') === 'local' && !hasReplyLink;
   // ?mode=shared, corporate cards and reply deep links keep the corporate web thread.
-  const corporateLink = params.get('mode') === 'shared' || hasReplyLink;
-  const archiveHistory = desktop && !workspaceWindow && hasPermission('chat.write');
+  const corporateLink = !mobileEmbedded && (params.get('mode') === 'shared' || hasReplyLink);
+  const archiveHistory = !mobileEmbedded && desktop && !workspaceWindow && hasPermission('chat.write');
   const fallbackSurface = openCodeOnly ? (
     <AiAgentMessage
       presentation={{ chip: 'OpenCode', description: 'Для этой вкладки нужен доступ к общему OpenCode.' }}
@@ -1795,6 +1795,7 @@ export default function AiAgent() {
                 onBindingInvalidated={invalidateBinding}
                 shared
                 desktopHistory={archiveHistory}
+                mobileEmbedded={mobileEmbedded}
               />
             );
           }

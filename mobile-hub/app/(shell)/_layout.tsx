@@ -60,6 +60,7 @@ const ShellTabs = memo(function ShellTabs() {
             }}
           >
             <Tabs.Screen name="dashboard" options={{ title: 'Главная' }} />
+            <Tabs.Screen name="ai-agent" options={{ title: 'OpenCode', href: null, freezeOnBlur: false }} />
             <Tabs.Screen name="notifications" options={{ title: 'Уведомления', href: null }} />
             <Tabs.Screen name="menu" options={{ title: 'Меню' }} />
             <Tabs.Screen name="chat" options={{ title: 'Чат', href: null }} />

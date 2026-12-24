@@ -1,7 +1,7 @@
 /**
  * Main App component with routing and authentication.
  */
-import { Component, lazy, Suspense, useEffect, useState } from 'react';
+import { Component, lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { Box } from '@mui/material';
 import './components/construction/useConstructionWorkLeaveGuard';
@@ -206,7 +206,7 @@ const useTrustedDeviceGate = (user) => {
 /**
  * Protected Route component - redirects to login if not authenticated
  */
-const ProtectedRoute = ({ children }) => {
+const ProtectedRoute = ({ children, unauthorized = null }) => {
   const { isAuthenticated, loading, user } = useAuth();
   const location = useLocation();
   const deviceGate = useTrustedDeviceGate(user);
@@ -214,6 +214,8 @@ const ProtectedRoute = ({ children }) => {
   if (loading || (isAuthenticated() && deviceGate === 'pending')) {
     return <Box sx={{ display: 'flex', justifyContent: 'center', mt: 4 }}>Loading...</Box>;
   }
+
+  if (unauthorized && (!isAuthenticated() || deviceGate === 'required')) return unauthorized;
 
   if (!isAuthenticated()) {
     rememberPostAuthReturnPath(`${location.pathname}${location.search}${location.hash}`);
@@ -369,6 +371,46 @@ const PageFallback = () => (
   </Box>
 );
 
+const MobileSessionEnded = () => {
+  useEffect(() => {
+    window.ReactNativeWebView?.postMessage?.(JSON.stringify({ type: 'hubit-opencode-session-ended' }));
+  }, []);
+  return <Box role="alert" sx={{ p: 3 }}>Не удалось подтвердить сеанс. Откройте OpenCode заново в приложении HUB.</Box>;
+};
+
+const MobileOpenCode = () => {
+  const { user, hasPermission } = useAuth();
+  const userId = Number(user?.id);
+  const initialId = useRef(userId);
+
+  useEffect(() => {
+    window.ReactNativeWebView?.postMessage?.(JSON.stringify({ type: 'hubit-opencode-ready', userId }));
+  }, [userId]);
+
+  if (!Number.isSafeInteger(userId) || userId <= 0 || initialId.current !== userId) return <MobileSessionEnded />;
+
+  if (!hasPermission('chat.ai.sandbox') || needsAboutOnboarding(user)) {
+    return (
+      <Box sx={{ height: '100dvh', display: 'grid', placeItems: 'center', bgcolor: 'background.default', color: 'text.primary', px: 3, textAlign: 'center' }}>
+        <Box>
+          <Box component="h1" sx={{ fontSize: 22, m: 0, mb: 1 }}>OpenCode недоступен</Box>
+          <Box component="p" sx={{ m: 0, color: 'text.secondary' }}>
+            {needsAboutOnboarding(user)
+              ? 'Сначала завершите первичную настройку учётной записи HUB.'
+              : 'У текущей учётной записи нет доступа к общему OpenCode.'}
+          </Box>
+        </Box>
+      </Box>
+    );
+  }
+
+  return (
+    <Box sx={{ height: '100dvh', width: '100%', display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden', bgcolor: 'background.default' }}>
+      <AiAgent mobileEmbedded />
+    </Box>
+  );
+};
+
 export class RouteErrorBoundary extends Component {
   constructor(props) {
     super(props);
@@ -479,6 +521,21 @@ const PostAuthChatCallsProvider = ({ children }) => {
 
 function AuthenticatedAppShell() {
   const { pathname } = useLocation();
+  const embedded = useRef(pathname === '/mobile/opencode');
+  if (embedded.current && pathname !== '/mobile/opencode') return <MobileSessionEnded />;
+  if (pathname === '/mobile/opencode') {
+    return (
+      <AuthProvider key="mobile-opencode">
+        <RouteErrorBoundary pathname={pathname}>
+          <Suspense fallback={<PageFallback />}>
+            <ProtectedRoute unauthorized={<MobileSessionEnded />}>
+              <MobileOpenCode />
+            </ProtectedRoute>
+          </Suspense>
+        </RouteErrorBoundary>
+      </AuthProvider>
+    );
+  }
   return (
     <AuthProvider>
       <ScrollToTop />

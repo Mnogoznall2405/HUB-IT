@@ -171,6 +171,8 @@ function isAuthRequestWithoutRefresh(url: string | undefined): boolean {
     '/auth/verify-2fa',
     '/auth/verify-2fa-login',
     '/auth/mobile-biometric/session',
+    // One-time exchanges must rebuild the refresh proof rather than replay a stale body.
+    '/auth/mobile-web-session',
     '/auth/refresh',
     '/auth/logout',
   ].some((path) => normalized.endsWith(path));

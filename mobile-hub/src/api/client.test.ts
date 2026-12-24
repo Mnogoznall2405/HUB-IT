@@ -10,6 +10,7 @@ import { subscribeSessionExpired } from '../auth/sessionEvents';
 import { setNativeOfflineReadOnly } from '../offline/nativeOfflinePolicy';
 import { readNativeSnapshot, writeNativeSnapshot } from '../cache/nativeSnapshotCache';
 import { getApiInflightSummary, resetApiInflight } from '../diagnostics/apiInflight';
+import { createOpenCodeSession, OPEN_CODE_PATH } from './mobileOpenCode';
 
 const originalAdapter = apiClient.defaults.adapter;
 
@@ -40,6 +41,59 @@ afterEach(() => {
 });
 
 describe('mobile API refresh', () => {
+  it.each([false, true])('rebuilds the one-time web proof after 401 (concurrent rotation: %s)', async (concurrent) => {
+    const oldProof = 'before';
+    const newProof = 'after';
+    await tokenStore.setTokens('first', oldProof);
+    await tokenStore.setSessionUserId(7);
+    const refresh = jest.spyOn(axios, 'post').mockResolvedValue(response({}, {
+      access_token: 'second', refresh_token: newProof,
+    }) as never);
+    const proofs: string[] = [];
+    apiClient.defaults.adapter = (async (config: InternalAxiosRequestConfig) => {
+      const body = JSON.parse(config.data);
+      proofs.push(body.refresh_token);
+      expect(body.next_path).toBe(OPEN_CODE_PATH);
+      if (proofs.length === 1) {
+        if (concurrent) await tokenStore.replaceRefreshedTokens(oldProof, 'second', newProof);
+        return unauthorized(config);
+      }
+      expect(config.headers.Authorization).toBe('Bearer second');
+      return response(config, { bootstrap_path: `/api/v1/auth/mobile-web-session/bootstrap#code=${'a'.repeat(43)}` });
+    }) as never;
+    await expect(createOpenCodeSession(7, new AbortController().signal)).resolves.toContain('/mobile-web-session/bootstrap#');
+    expect(proofs).toEqual([oldProof, newProof]);
+    expect(refresh).toHaveBeenCalledTimes(concurrent ? 0 : 1);
+  });
+
+  it('never retries a refused web exchange under a replacement login', async () => {
+    await tokenStore.setTokens('first', 'before');
+    await tokenStore.setSessionUserId(7);
+    const refresh = jest.spyOn(axios, 'post').mockRejectedValue(new Error('unexpected refresh'));
+    const adapter = jest.fn(async (config: InternalAxiosRequestConfig) => {
+      await tokenStore.setTokens('other', 'replacement');
+      await tokenStore.setSessionUserId(8);
+      return unauthorized(config);
+    });
+    apiClient.defaults.adapter = adapter as never;
+    await expect(createOpenCodeSession(7, new AbortController().signal)).rejects.toThrow(/session changed/i);
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it('stops after one rebuilt proof when the web exchange is refused twice', async () => {
+    await tokenStore.setTokens('first', 'before');
+    await tokenStore.setSessionUserId(7);
+    const refresh = jest.spyOn(axios, 'post').mockResolvedValue(response({}, {
+      access_token: 'second', refresh_token: 'after',
+    }) as never);
+    const adapter = jest.fn((config: InternalAxiosRequestConfig) => unauthorized(config));
+    apiClient.defaults.adapter = adapter as never;
+    await expect(createOpenCodeSession(7, new AbortController().signal)).rejects.toMatchObject({ response: { status: 401 } });
+    expect(adapter).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps using a still-valid access token when proactive refresh cannot reach the server', async () => {
     const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 30 })).toString('base64url');
     const accessToken = `header.${payload}.signature`;
