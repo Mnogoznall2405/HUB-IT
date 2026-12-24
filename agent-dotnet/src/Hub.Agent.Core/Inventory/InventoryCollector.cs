@@ -139,8 +139,13 @@ public static class InventoryCollector
                     TimeSpan.FromSeconds(1), target: os));
             }
             var securityTimings = new SecurityTimings();
-            Optional("security", () => SecurityCollector.Collect(config, securityTimings));
+            var security = Optional("security", () => SecurityCollector.Collect(config, securityTimings));
             securityTimings.CopyTo(runtime);
+            if (config.SecurityPostureEnabled)
+            {
+                var admins = security?.GetValueOrDefault("local_admins") as List<string>;
+                Optional("windows_accounts", () => AccountPolicyCollector.Collect(config.RunCommandTimeoutSec, admins));
+            }
             Optional("updates", SystemCollector.Updates);
             payload["last_full_snapshot_at"] = now;
 
