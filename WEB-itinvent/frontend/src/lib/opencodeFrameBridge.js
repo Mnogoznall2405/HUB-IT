@@ -1629,6 +1629,7 @@ export const createOpencodeFrameBridgeController = ({
             }
             entry.historySessionId = page[1];
             entry.historyBefore = chain.before;
+            entry.historySeenIds = chain.seenIds;
             if (chain.nativeCursor) {
               historyPathRewrite = `/api/session/${page[1]}/message?limit=64&cursor=${encodeURIComponent(chain.nativeCursor)}`;
             } else {
@@ -1949,7 +1950,7 @@ export const createOpencodeFrameBridgeController = ({
             // none of them and never loops on the host cursor.
             native = { ...native, data: [], cursor: {} };
           }
-          projectedPage = await historySync.project(sessionId, native, active.historyBefore);
+          projectedPage = await historySync.project(sessionId, native, active.historyBefore, active.historySeenIds ?? []);
           if (!projectedPage && active.historyBefore !== undefined) {
             // A continuation that cannot be produced must end in a visible
             // error: replaying the ownership-check rows would duplicate the
@@ -2112,6 +2113,16 @@ export const createOpencodeFrameBridgeController = ({
   const handleHostError = (message) => {
     const active = activeRequests.get(message.requestId);
     breakUploadChain(message.requestId);
+    // A definite host rejection of an admitted prompt is a terminal pre-posting
+    // failure: the reservation settles empty exactly once, never a replay.
+    if (active?.admittedPrompt && active.phase === 'requested' && [
+      'invalid-prompt', 'invalid-prompt-text', 'prompt-field-denied',
+      'prompt-attachments-denied', 'prompt-files-denied', 'metadata-denied',
+      'metadata-field-denied', 'invalid-message-id', 'delivery-denied',
+      'resume-denied', 'agent-not-approved', 'model-not-approved',
+    ].includes(message.code)) {
+      historySync?.settleEmpty(active.admittedPrompt.sessionId, active.admittedPrompt.inputId);
+    }
     if (!activeRequests.delete(message.requestId) || active.hostOnly) return;
 
     sendFrame({

@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createOpencodeHistorySync,
   sanitizeTurns,
+  stripOwnContext,
   HistoryConflictError,
   HistoryUnavailableError,
 } from './opencodeHistory';
+import { documentMailSuggestion } from './opencodeMailPrompt';
 
 const SES_A = `ses_${'a'.repeat(26)}`;
 const SES_B = `ses_${'b'.repeat(26)}`;
@@ -652,5 +654,65 @@ describe('live revision discovery', () => {
     const creates = hostJson.mock.calls.filter((call) => call[1]?.createBody);
     expect(creates.length).toBeGreaterThan(createsBefore);
     expect(creates.some((call) => call[1].createBody.id === SES_B)).toBe(true);
+  });
+});
+describe('document mail suggestions under the history wrapper', () => {
+  const receipt = {
+    messageId: 'msg_assist1',
+    toolId: 'tool1',
+    sha256: 'a'.repeat(64),
+    size: 100,
+    fileName: 'zayavka.docx',
+  };
+  const MAIL_SESSION = SES_A;
+  const order = 'заполни заявку и отправь её на адрес hr@example.org';
+
+  const transcript = (userRow) => ({
+    data: [
+      { type: 'idle', outcome: 'succeeded', id: 'msg_end1' },
+      {
+        type: 'assistant', id: 'msg_assist1',
+        content: [{
+          type: 'tool', id: 'tool1', name: 'docs_create',
+          state: { status: 'completed', content: [{ text: JSON.stringify({ artifact: { sha256: receipt.sha256, sizeBytes: receipt.size } }) }] },
+        }],
+      },
+      userRow,
+      { type: 'idle', outcome: 'succeeded', id: 'msg_start1' },
+    ],
+  });
+
+  const prepareWrapped = async () => {
+    const { sync, hostJson } = createFixture({
+      turns: [turn({ prompt: 'заполни приказ и отправь его на адрес boss@example.org', reply: 'готово' })],
+    });
+    hostJson.mockResolvedValue({ data: [] });
+    const prepared = await sync.prepareSubmission(MAIL_SESSION, { id: 'msg_real', text: order });
+    sync.dispose();
+    return prepared.body;
+  };
+
+  it('reads the recipient only from the stripped visible text, never the wrapper', async () => {
+    const body = await prepareWrapped();
+    expect(body.text).not.toBe(order);
+    expect(body.text).toContain('boss@example.org');
+    expect(body.metadata.displayText).toBe(order);
+    const result = documentMailSuggestion(transcript({ type: 'user', id: 'msg_real', text: body.text, metadata: body.metadata }), receipt);
+    expect(result?.to).toBe('hr@example.org');
+  });
+
+  it('rejects a tampered wrapper prefix instead of parsing it', async () => {
+    const body = await prepareWrapped();
+    const tampered = body.text.replace('"user"', '"userx"');
+    expect(stripOwnContext(tampered)).toBe(tampered);
+    const result = documentMailSuggestion(transcript({ type: 'user', id: 'msg_real', text: tampered, metadata: body.metadata }), receipt);
+    expect(result).toBeNull();
+  });
+
+  it('strips only the strict canonical wrapper', async () => {
+    const body = await prepareWrapped();
+    expect(stripOwnContext(body.text)).toBe(order);
+    expect(stripOwnContext(`x${body.text}`)).not.toBe(order);
+    expect(stripOwnContext('plain text')).toBe('plain text');
   });
 });

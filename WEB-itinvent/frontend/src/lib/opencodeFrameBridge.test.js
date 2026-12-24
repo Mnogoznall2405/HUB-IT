@@ -3695,4 +3695,127 @@ describe('hybrid shared transcript integration', () => {
     expect(broker.state.prompts).toHaveLength(0);
     harness.controller.dispose();
   });
+
+  it('aligns the page boundary when native rows share the server ids', async () => {
+    const server = createServerHistory();
+    const broker = createMockBroker();
+    const native = [];
+    for (let position = 1; position <= 33; position += 1) {
+      server.completeTurn(HISTORY_SES, `msg_mxin${position}`, position, `вопрос ${position}`, `ответ ${position}`, `msg_mxout${position}`);
+      native.push({ type: 'user', id: `msg_mxin${position}`, text: `вопрос ${position}`, time: { created: position * 10 } });
+      native.push({
+        type: 'assistant', id: `msg_mxout${position}`,
+        content: [
+          { type: 'tool', id: `tool${position}`, name: 'bash', state: { status: 'completed' } },
+          { type: 'text', text: `ответ ${position}` },
+        ],
+        time: { created: position * 10 + 1, completed: position * 10 + 2 }, finish: 'stop',
+      });
+    }
+    broker.state.messages.set(HISTORY_SES, native);
+    broker.state.sessions.push({ id: HISTORY_SES, title: 'Родной диалог' });
+    const harness = historyHarness({ server, broker });
+    startReadyBridge(harness);
+    await stepBridge(harness);
+
+    const first = `/api/session/${HISTORY_SES}/message?limit=18&order=desc`;
+    sendFrame(harness, frameRequest(TOKEN, { path: first, url: `https://hub-opencode.local${first}` }));
+    await stepBridge(harness);
+    const firstPage = framePayload(harness.frameWindow);
+    // Exactly the native 18 rows (positions 25-33): nothing older synthesized.
+    expect(firstPage.data).toHaveLength(18);
+    expect(firstPage.data[0].id).toBe('msg_mxout33');
+    expect(firstPage.data.at(-1).id).toBe('msg_mxin25');
+    expect(firstPage.data[0].content.some((part) => part.type === 'tool')).toBe(true);
+    const cursor = firstPage.cursor?.next;
+    expect(cursor).toMatch(/^hubhistory/);
+
+    harness.frameWindow.postMessage.mockClear();
+    const second = `/api/session/${HISTORY_SES}/message?limit=50&cursor=${encodeURIComponent(cursor)}`;
+    sendFrame(harness, frameRequest(TOKEN, { path: second, url: `https://hub-opencode.local${second}` }));
+    await stepBridge(harness);
+    const secondPage = framePayload(harness.frameWindow);
+    const secondIds = secondPage.data.map((row) => row.id);
+    expect(secondIds).toContain('msg_mxin1');
+    expect(secondIds).toContain('msg_mxout24');
+    expect(secondIds).not.toContain('msg_mxin25');
+    expect(secondIds).toHaveLength(48);
+    expect(new Set(secondIds).size).toBe(secondIds.length);
+    expect(secondPage.data[0].content.some((part) => part.type === 'tool')).toBe(true);
+    expect(broker.state.prompts).toHaveLength(0);
+    harness.controller.dispose();
+  });
+
+  it('settles empty once when the host definitely rejects an admitted prompt', async () => {
+    const server = createServerHistory();
+    const broker = createMockBroker();
+    const harness = historyHarness({ server, broker });
+    broker.state.sessions.push({ id: HISTORY_SES, title: 'Диалог' });
+    const innerFlush = broker.flush;
+    broker.flush = (controller) => {
+      for (let index = broker.pending.length - 1; index >= 0; index -= 1) {
+        if (broker.pending[index].method === 'POST' && broker.pending[index].path.includes('/prompt')) {
+          broker.pending.splice(index, 1);
+        }
+      }
+      innerFlush(controller);
+    };
+    startReadyBridge(harness);
+    await stepBridge(harness);
+    sendFrame(harness, promptMessage(TOKEN, HISTORY_SES, 'msg_rej1', 'отклонённый вопрос'));
+    await stepBridge(harness);
+    expect(server.state.turns).toHaveLength(1);
+    const hostPrompt = broker.postToHost.mock.calls
+      .map(([message]) => message)
+      .find((message) => message.type === 'opencode.apiRequest' && message.path.includes('/prompt'));
+    harness.controller.handleHostMessage({
+      version: 1, type: 'opencode.error', requestId: hostPrompt.requestId,
+      code: 'invalid-prompt-text', message: 'bad prompt',
+    });
+    await stepBridge(harness);
+    const settled = server.state.turns.find((row) => row.input_id === 'msg_rej1');
+    expect(settled.reply).toBe('');
+    expect(settled.completed_ms).not.toBeNull();
+    const writesAfterSettle = server.state.writes;
+    // No repeated settlement, and the next short prompt reserves and posts normally.
+    broker.flush = innerFlush;
+    sendFrame(harness, promptMessage(TOKEN, HISTORY_SES, 'msg_ok2', 'короткий вопрос'));
+    await stepBridge(harness);
+    expect(server.state.writes).toBe(writesAfterSettle + 1);
+    expect(broker.state.prompts).toHaveLength(1);
+    expect(server.state.turns.at(-1).position).toBe(2);
+    harness.controller.dispose();
+  });
+
+  it('never settles on an unknown transport error', async () => {
+    const server = createServerHistory();
+    const broker = createMockBroker();
+    const harness = historyHarness({ server, broker });
+    broker.state.sessions.push({ id: HISTORY_SES, title: 'Диалог' });
+    const innerFlush = broker.flush;
+    broker.flush = (controller) => {
+      for (let index = broker.pending.length - 1; index >= 0; index -= 1) {
+        if (broker.pending[index].method === 'POST' && broker.pending[index].path.includes('/prompt')) {
+          broker.pending.splice(index, 1);
+        }
+      }
+      innerFlush(controller);
+    };
+    startReadyBridge(harness);
+    await stepBridge(harness);
+    sendFrame(harness, promptMessage(TOKEN, HISTORY_SES, 'msg_unk1', 'неопределённый вопрос'));
+    await stepBridge(harness);
+    const hostPrompt = broker.postToHost.mock.calls
+      .map(([message]) => message)
+      .find((message) => message.type === 'opencode.apiRequest' && message.path.includes('/prompt'));
+    harness.controller.handleHostMessage({
+      version: 1, type: 'opencode.error', requestId: hostPrompt.requestId,
+      code: 'toolchain-exploded', message: 'unknown',
+    });
+    await stepBridge(harness);
+    const row = server.state.turns.find((turn) => turn.input_id === 'msg_unk1');
+    expect(row.completed_ms).toBeNull();
+    expect(row.reply).toBeNull();
+    harness.controller.dispose();
+  });
 });
