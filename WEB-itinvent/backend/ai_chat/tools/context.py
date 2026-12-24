@@ -89,6 +89,7 @@ SELF_TOOL_ACCOUNT_STATUS = "me.account.status"
 HELPDESK_TOOL_REQUEST_DRAFT = "helpdesk.request_draft"
 SELF_TOOL_MAILBOX_QUOTA = "me.mailbox.quota"
 SELF_TOOL_FILES_SEARCH = "me.files.search"
+SELF_TOOL_FILES_READ = "me.files.read"
 SELF_TOOL_FILES_ATTACH = "me.files.attach"
 # Company directory (work contacts only) and org structure.
 DIRECTORY_TOOL_PEOPLE_SEARCH = "directory.people.search"
@@ -195,7 +196,7 @@ _TOOL_READ_TOOLS: frozenset[str] = frozenset({
     "kb.categories.list",
     "me.account.status", "me.computer.health", "me.equipment",
     "memory.list", "memory.recall",
-    "me.files.search", "me.it_requests", "me.mailbox.quota",
+    "me.files.read", "me.files.search", "me.it_requests", "me.mailbox.quota",
     "mfu.device.status", "mfu.devices.list", "mfu.devices.low_toner",
     "mfu.pages.monthly",
     "network.branch.overview", "network.dns.lookup", "network.host.info",

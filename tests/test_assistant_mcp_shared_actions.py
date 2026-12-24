@@ -54,6 +54,7 @@ from test_assistant_mcp_act_draft import (  # noqa: E402
     _portal_user,
     _send_with_attachment,
     _stage_saved_file,
+    _strip_viewer_baseline,
     _user,
     _mail_user,
     _task_args,
@@ -1632,3 +1633,408 @@ def test_corporate_instructions_docflow_section_with_and_without_mail():
             assert text.index("## Задания 1С:Документооборота") < text.index("## Новое письмо через HUB")
     # Ordinary HUB task routing is explicitly not the ДО surface.
     assert "не задания 1С:Документооборота" in build_corporate_instructions(mail_enabled=False)
+# --- v4 my-files document read: owner-only text extraction through the real boundary ---
+
+DOC_READ_TOOL = "hub_me_files_read"
+
+
+def _v4_doc_runtime(mail_intent_runtime, monkeypatch):
+    """v4 shared runtime plus my_files.read permission and the isolated My files
+    service bound into both the document module and the search tool's local import."""
+    from backend.assistant_gateway.grants import shared_action_grant
+    from backend.appdb.models import AppUser
+
+    monkeypatch.setenv("HUB_SHARED_OPENCODE_ACTIONS", "1")
+    monkeypatch.setattr("backend.ai_chat.memory.AI_PERSONAL_MEMORY_ENABLED", True)
+    with app_session(mail_intent_runtime.saved.act.url) as db:
+        row = db.get(AppUser, 99)
+        row.use_custom_permissions = True
+        row.custom_permissions_json = json.dumps(MEMORY_PERMS + ["my_files.read"])
+        db.flush()
+    monkeypatch.setattr("backend.ai_chat.my_file_documents.my_files_service", mail_intent_runtime.saved.files)
+    monkeypatch.setattr("backend.services.my_files_service.my_files_service", mail_intent_runtime.saved.files)
+    mail_intent_runtime.token = shared_action_grant(_mi_claims(mail_intent_runtime))
+    return mail_intent_runtime
+
+
+def _doc_read(client, runtime, arguments, **kwargs):
+    return _mi_call(client, runtime, arguments, meta=_mi_meta(), tool=DOC_READ_TOOL, **kwargs)
+
+
+def _doc_payload(reply):
+    assert reply.status_code == 200, reply.text
+    result = reply.json().get("result") or {}
+    return result, _payload(result)
+
+
+def _doc_data(reply):
+    result, payload = _doc_payload(reply)
+    assert result.get("isError") is not True, reply.text
+    assert payload.get("ok") is True, reply.text
+    return payload["data"]
+
+
+def _doc_error(reply):
+    result, payload = _doc_payload(reply)
+    assert payload.get("ok") is False, reply.text
+    assert not payload.get("data"), reply.text
+    return str(payload.get("error") or "")
+
+
+def _read_all_pages(client, runtime, file_id):
+    """Paginate one document to the end; returns (pages, first-page data)."""
+    pages = []
+    offset = 0
+    revision = None
+    first = None
+    for _ in range(40):
+        args = {"file_id": file_id, "offset": offset}
+        if revision:
+            args["revision"] = revision
+        data = _doc_data(_doc_read(client, runtime, args))
+        if first is None:
+            first = data
+            revision = data["revision"]
+        assert data["revision"] == revision
+        pages.append(data["text"])
+        assert data["offset"] == offset
+        if data["next_offset"] is None:
+            assert data["truncated"] is False
+            return "".join(pages), first
+        assert data["truncated"] is True
+        assert data["next_offset"] == offset + len(data["text"])
+        offset = data["next_offset"]
+    raise AssertionError("pagination did not terminate")
+
+
+def test_v4_document_read_txt_roundtrip_all_offsets(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    line = "Строка отчёта «Проверка» №42 — emoji 😀 кавычки \"двойные\" и \\ обратный\\ слеш" + chr(10)
+    text = "".join(f"{index:04d} " + line for index in range(125))
+    assert len(text) > 9000
+    file_id = _stage_saved_file(runtime.saved.files, "otchet.txt", text.encode("utf-8"))
+
+    found = _doc_data(_mi_call(client, runtime, {"query": "otchet"}, meta=_mi_meta(), tool="hub_me_files_search"))
+    ids = [item["file_id"] for item in found["items"]]
+    assert file_id in ids
+    assert all("library" not in json.dumps(item).lower() for item in found["items"])
+
+    assembled, first = _read_all_pages(client, runtime, file_id)
+    assert assembled == text
+    assert first["file_id"] == file_id
+    assert first["file_name"] == "otchet.txt"
+    assert first["size"] == len(text.encode("utf-8"))
+    assert first["metadata_only"] is False
+    assert len(first["revision"]) == 64
+    # Shared tab binding: the read proves this exact content in this exact session.
+    assert first["file_ref"].startswith(file_id + ".")
+    assert len(first["file_ref"]) > len(file_id) + 40
+    # No server internals: neither the blob id nor any storage path leaks.
+    wire = json.dumps(first, ensure_ascii=False)
+    assert "blob" not in wire
+    assert "my-files" not in wire and "spool" not in wire
+
+
+def test_v4_document_read_metadata_only_selects_without_extracting(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    file_id = _stage_saved_file(runtime.saved.files, "meta.txt", "текст для метаданных".encode("utf-8"))
+
+    data = _doc_data(_doc_read(client, runtime, {"file_id": file_id, "metadata_only": True}))
+    assert data["metadata_only"] is True
+    assert "text" not in data
+    assert data["revision"] and data["file_ref"].startswith(file_id + ".")
+
+    error = _doc_error(_doc_read(client, runtime, {"file_id": file_id, "metadata_only": True, "offset": 5}))
+    assert error
+
+
+def test_v4_document_read_revision_and_continuation_guards(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    file_id = _stage_saved_file(runtime.saved.files, "guards.txt", ("строка\n" * 900).encode("utf-8"))
+
+    first = _doc_data(_doc_read(client, runtime, {"file_id": file_id}))
+    assert first["next_offset"]
+
+    # Continuation without revision is refused.
+    assert _doc_error(_doc_read(client, runtime, {"file_id": file_id, "offset": first["next_offset"]}))
+    # A wrong revision is refused even at offset 0.
+    wrong = "0" * 64
+    assert wrong != first["revision"]
+    error = _doc_error(_doc_read(client, runtime, {"file_id": file_id, "revision": wrong}))
+    assert error
+    error = _doc_error(_doc_read(client, runtime, {
+        "file_id": file_id, "offset": first["next_offset"], "revision": wrong}))
+    assert error
+    # The correct revision continues exactly where the page ended.
+    second = _doc_data(_doc_read(client, runtime, {
+        "file_id": file_id, "offset": first["next_offset"], "revision": first["revision"]}))
+    assert second["offset"] == first["next_offset"]
+    # Offset beyond the extracted text is refused.
+    far = len(("строка\n" * 900)) + 10
+    assert _doc_error(_doc_read(client, runtime, {
+        "file_id": file_id, "offset": far, "revision": first["revision"]}))
+
+
+def test_v4_document_read_unavailable_processing_and_unsupported(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+
+    assert _doc_error(_doc_read(client, runtime, {"file_id": "missing-file"}))
+
+    pending_id = _stage_saved_file(runtime.saved.files, "pending.txt", b"waiting for worker", process=False)
+    assert _doc_error(_doc_read(client, runtime, {"file_id": pending_id}))
+
+    archive_id = _stage_saved_file(runtime.saved.files, "archive.zip", b"PK\x03\x04" + bytes(200))
+    assert _doc_error(_doc_read(client, runtime, {"file_id": archive_id}))
+
+    binary_id = _stage_saved_file(runtime.saved.files, "binary.txt", b"text\x00binary")
+    assert _doc_error(_doc_read(client, runtime, {"file_id": binary_id}))
+
+
+def test_v4_document_read_cp1251_cyrillic(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    text = "Привет, мир!\r\nВторая строка с жёстким дефисом — и тире"
+    file_id = _stage_saved_file(runtime.saved.files, "legacy.txt", text.encode("cp1251"))
+    assembled, _first = _read_all_pages(client, runtime, file_id)
+    assert assembled == text
+
+
+def test_v4_document_read_real_docx_and_xlsx(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+
+    import io
+    import docx
+    buffer = io.BytesIO()
+    document = docx.Document()
+    document.add_paragraph("Акт выполненных работ номер семь")
+    document.save(buffer)
+    docx_id = _stage_saved_file(runtime.saved.files, "akt.docx", buffer.getvalue())
+    assembled, _first = _read_all_pages(client, runtime, docx_id)
+    assert "Акт выполненных работ номер семь" in assembled
+
+    import openpyxl
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Лист1"
+    sheet.cell(row=1, column=1, value="левая")
+    sheet.cell(row=1, column=3, value="правая")
+    sheet.cell(row=2, column=2, value="центр")
+    xlsx_buffer = io.BytesIO()
+    book.save(xlsx_buffer)
+    xlsx_id = _stage_saved_file(runtime.saved.files, "table.xlsx", xlsx_buffer.getvalue())
+    assembled, _first = _read_all_pages(client, runtime, xlsx_id)
+    assert "левая" in assembled and "правая" in assembled and "центр" in assembled
+    # Blank cell coordinates survive: the first row keeps the empty middle column.
+    first_row = next(line for line in assembled.splitlines() if "левая" in line)
+    assert first_row.split(" | ")[0] == "левая"
+    assert first_row.split(" | ")[2] == "правая"
+
+
+def test_v4_document_read_archive_entry_bomb_refused(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+
+    import io
+    import zipfile
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for index in range(2100):
+            archive.writestr(f"entry{index}.xml", "x")
+    bomb_id = _stage_saved_file(runtime.saved.files, "bomb.docx", buffer.getvalue())
+    assert _doc_error(_doc_read(client, runtime, {"file_id": bomb_id}))
+
+
+def _schema_refused(reply) -> bool:
+    """Schema/argument rejections surface either as a jsonrpc error or an isError result."""
+    body = reply.json()
+    if body.get("error"):
+        return True
+    return bool((body.get("result") or {}).get("isError"))
+
+
+def test_v4_document_read_rejects_extra_and_pathological_arguments(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    file_id = _stage_saved_file(runtime.saved.files, "schema.txt", "content".encode("utf-8"))
+
+    assert _schema_refused(_doc_read(client, runtime, {"file_id": file_id, "path": "C:/evil.txt"}))
+    assert _schema_refused(_doc_read(client, runtime, {"file_id": "../etc/passwd"}))
+    assert _schema_refused(_doc_read(client, runtime, {"file_id": file_id, "offset": -1}))
+
+
+def test_v4_document_read_pdf(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+
+    import pymupdf
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "Selected document")
+    pdf_id = _stage_saved_file(runtime.saved.files, "selected.pdf", document.tobytes())
+    assembled, _first = _read_all_pages(client, runtime, pdf_id)
+    assert "Selected document" in assembled
+
+    import io
+    from pypdf import PdfWriter
+    writer = PdfWriter()
+    for _ in range(501):
+        writer.add_blank_page(width=72, height=72)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    oversized_id = _stage_saved_file(runtime.saved.files, "oversized.pdf", buffer.getvalue())
+    assert _doc_error(_doc_read(client, runtime, {"file_id": oversized_id}))
+
+
+# --- v4 file_ref: shared-mail draft bound to the exact read document ---
+
+
+def _send_rows(runtime):
+    with app_session(runtime.saved.act.url) as db:
+        return [
+            row for row in db.query(AppAiPendingAction).all()
+            if row.action_type == "office.mail.send"
+        ]
+
+
+def _refusal(reply):
+    body = reply.json()
+    assert (
+        "error" in body or bool((body.get("result") or {}).get("isError"))
+    ), reply.text
+
+
+def test_v4_mail_send_file_ref_confirm_delivers_exact_document(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    content = b"Only the selected document"
+    file_id = _stage_saved_file(runtime.saved.files, "report.txt", content)
+    ref = _doc_data(_doc_read(client, runtime, {"file_id": file_id, "metadata_only": True}))["file_ref"]
+    args = {"to": ["first@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_ONE, "file_ref": ref}
+    card = _card_of(_v4_send(client, runtime, args))
+    aid = card["pending_action_id"]
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppAiPendingAction, aid)
+        assert row.status == "pending" and ref not in row.payload_json
+        assert json.loads(row.preview_json)["mail"]["saved_document"] == {
+            "file_name": "report.txt", "size": len(content), "sha256": _sha256(content).hexdigest()}
+    assert not runtime.saved.sends
+    portal = _attach_client(_portal_user(perms=MI_PERMS + ["chat.read"]))
+    assert portal.post(f"/api/v1/chat/ai/actions/{aid}/confirm").status_code == 200
+    assert len(runtime.saved.sends) == 1
+    assert runtime.saved.sends[0]["attachments"] == [("report.txt", content)]
+
+
+
+def test_v4_mail_send_file_ref_revoked_before_confirmation(mail_intent_runtime, monkeypatch):
+    """The confirm path rechecks my_files.read: revoked means no delivery, still pending."""
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    content = b"revoked before confirm content"
+    file_id = _stage_saved_file(runtime.saved.files, "confirm-revoke.txt", content)
+    ref = _doc_data(_doc_read(client, runtime, {"file_id": file_id, "metadata_only": True}))["file_ref"]
+    args = {"to": ["first@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_ONE, "file_ref": ref}
+    card = _card_of(_v4_send(client, runtime, args))
+    aid = card["pending_action_id"]
+
+    user = _portal_user(perms=MI_PERMS + ["chat.read"])
+    for target in (user.permissions, user.custom_permissions):
+        while "my_files.read" in target:
+            target.remove("my_files.read")
+    _strip_viewer_baseline(monkeypatch, "my_files.read")
+    portal = _attach_client(user)
+    reply = portal.post(f"/api/v1/chat/ai/actions/{aid}/confirm")
+    assert not 200 <= reply.status_code < 300, reply.text
+    with app_session(runtime.saved.act.url) as db:
+        assert db.get(AppAiPendingAction, aid).status == "pending"
+    assert not runtime.saved.sends
+
+
+def test_v4_mail_send_file_ref_negative_matrix(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    content = b"negative matrix content"
+    file_id = _stage_saved_file(runtime.saved.files, "matrix.txt", content)
+    ref = _doc_data(_doc_read(client, runtime, {"file_id": file_id, "metadata_only": True}))["file_ref"]
+    base_args = {"to": ["first@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_ONE}
+
+    # A proof minted for another tab never authorizes this tab's draft.
+    foreign = _mi_meta("ses_" + "z" * 26)
+    _refusal(_v4_send(client, runtime, dict(base_args, file_ref=ref), meta=foreign))
+    # A tampered proof is rejected.
+    bad = ref[:-1] + ("0" if ref[-1] != "0" else "1")
+    _refusal(_v4_send(client, runtime, dict(base_args, file_ref=bad)))
+    # A raw file id is not a proof at all.
+    _refusal(_v4_send(client, runtime, dict(base_args, file_ref=file_id)))
+    # An explicit null is refused, unlike omitting the field.
+    _refusal(_v4_send(client, runtime, dict(base_args, file_ref=None)))
+    # file_ref never mixes with attachment options or edit corrections.
+    _refusal(_v4_send(client, runtime, dict(base_args, file_ref=ref, attachment_version='latest')))
+    _refusal(_v4_send(client, runtime, dict(base_args, file_ref=ref, requires_attachment=True)))
+    _refusal(_v4_send(client, runtime, dict(base_args, file_ref=ref, edit_ref="a" * 16)))
+    # Bytes changed after the read invalidate the proof.
+    payload = runtime.saved.files.get_download(file_id=file_id, user_id=99, owner_only=True)
+    tampered = b"x" * len(content)
+    if payload.mode == "zstd":
+        import zstandard as zstd
+        payload.path.write_bytes(zstd.ZstdCompressor().compress(tampered))
+    else:
+        payload.path.write_bytes(tampered)
+    _refusal(_v4_send(client, runtime, dict(base_args, file_ref=ref)))
+
+    assert _send_rows(runtime) == []
+    assert not runtime.saved.sends
+
+
+def test_v4_mail_send_file_ref_revoked_permission_refused(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    file_id = _stage_saved_file(runtime.saved.files, "revoked.txt", b"revoked permission content")
+    ref = _doc_data(_doc_read(client, runtime, {"file_id": file_id, "metadata_only": True}))["file_ref"]
+    # The real mutation path: drops the grant and invalidates the identity cache.
+    runtime.saved.act.users.update_user(99, custom_permissions=list(MEMORY_PERMS))
+    args = {"to": ["first@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_ONE, "file_ref": ref}
+    _refusal(_v4_send(client, runtime, args))
+    assert _send_rows(runtime) == []
+    assert not runtime.saved.sends
+
+
+def test_v4_mail_send_file_ref_dedupe_scoped_per_tab(mail_intent_runtime, monkeypatch):
+    """Same-tab retries dedupe to one card; another tab files its own card."""
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    file_id = _stage_saved_file(runtime.saved.files, "tabs.txt", b"tab scoped content")
+    ref = _doc_data(_doc_read(client, runtime, {"file_id": file_id, "metadata_only": True}))["file_ref"]
+    args = {"to": ["first@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_ONE, "file_ref": ref}
+    first = _card_of(_v4_send(client, runtime, args))
+    retry = _card_of(_v4_send(client, runtime, args))
+    assert retry["pending_action_id"] == first["pending_action_id"]
+
+    other_meta = _mi_meta("ses_" + "z" * 26)
+    other_ref = _doc_data(_mi_call(
+        client, runtime, {"file_id": file_id, "metadata_only": True}, meta=other_meta, tool=DOC_READ_TOOL
+    ))["file_ref"]
+    assert other_ref != ref
+    other_args = dict(args, file_ref=other_ref)
+    other = _card_of(_v4_send(client, runtime, other_args, meta=other_meta))
+    assert other["pending_action_id"] != first["pending_action_id"]
+    assert len(_send_rows(runtime)) == 2
+    assert not runtime.saved.sends
+
+
+def test_v4_document_read_foreign_owner_denied(mail_intent_runtime, monkeypatch):
+    from backend.appdb.models import AppMyFile
+
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    client = _mi_client()
+    file_id = _stage_saved_file(runtime.saved.files, "owned.txt", b"owner bytes only")
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppMyFile, file_id)
+        assert row is not None and row.owner_user_id == 99
+        row.owner_user_id = 77
+        db.flush()
+    assert _doc_error(_doc_read(client, runtime, {"file_id": file_id}))

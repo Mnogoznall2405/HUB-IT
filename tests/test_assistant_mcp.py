@@ -345,7 +345,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     tools = response.json()["result"]["tools"]
     names = [tool["name"] for tool in tools]
     expected = [mcp_tool_name(tool_id) for tool_id in MCP_EXPOSED_TOOL_IDS]
-    assert len(expected) == 78
+    assert len(expected) == 79
     assert names == expected
     # The personal-memory write pair is the single deliberate exception to the
     # read-only tool contract (owner-scoped notes, exact-id carve-out).
@@ -415,6 +415,29 @@ def test_tools_list_filtering_follows_permissions(mcp_runtime, monkeypatch) -> N
     assert "hub_office_workday_summary" not in names
     # announcements.read is unaffected: those tools stay visible.
     assert "hub_office_announcements_list" in names
+
+
+def test_my_files_read_permission_hides_and_denies(mcp_runtime, monkeypatch) -> None:
+    """Without my_files.read the read tool is neither listed nor callable."""
+    grant = _grant(mcp_runtime)
+    original = authorization_service.has_permission
+
+    def deny_my_files(role, permission, **kwargs):
+        return False if permission == "my_files.read" else original(role, permission, **kwargs)
+
+    monkeypatch.setattr(authorization_service, "has_permission", deny_my_files)
+    names = {
+        tool["name"]
+        for tool in _call(mcp_runtime, grant, _jsonrpc("tools/list")).json()["result"]["tools"]
+    }
+    assert "hub_me_files_read" not in names
+    assert "hub_me_files_search" not in names
+    result = _call(
+        mcp_runtime,
+        grant,
+        _jsonrpc("tools/call", {"name": "hub_me_files_read", "arguments": {"file_id": "abc123"}}),
+    ).json()["result"]
+    assert result["isError"]
 
 
 def test_chat_history_permission_rechecked(mcp_runtime, monkeypatch) -> None:
