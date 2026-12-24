@@ -661,8 +661,18 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             Assert.Equal(204, (await waitStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
 
             var requests = server.ChatRequests.ToArray();
-            var sawOcrResult = requests.Any(body => body.Contains("ocr_applied", StringComparison.Ordinal) && body.Contains("docs_read_pages", StringComparison.Ordinal));
-            Assert.True(sawOcrResult, "The model did not receive brokered OCR output from docs_read_pages. requests=" + string.Join("\n---\n", requests) + " stderr=" + harness.Pipes.GetErrorOutput());
+            var sawOcrResult = requests.Any(body =>
+            {
+                using var request = JsonDocument.Parse(body);
+                return request.RootElement.TryGetProperty("messages", out var messages)
+                    && messages.EnumerateArray().Any(message =>
+                        message.TryGetProperty("role", out var role) && role.GetString() == "tool"
+                        && message.TryGetProperty("tool_call_id", out var id) && id.GetString() == "call_ocr"
+                        && message.TryGetProperty("content", out var content)
+                        && content.ToString().Contains("ocr_applied", StringComparison.Ordinal)
+                        && content.ToString().Contains("9021", StringComparison.Ordinal));
+            });
+            Assert.True(sawOcrResult, "The model did not receive the scanned page identifier in the docs_read_pages tool result.");
             Assert.DoesNotContain("ocr_failed", string.Join('\n', requests), StringComparison.Ordinal);
             Assert.NotNull(ocrServer);
             await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
