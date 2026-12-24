@@ -16,6 +16,19 @@ SHARED = {
     "desktop/Shared/OpenCodePassiveArtifactValidation.cs",
     "research/native-ocr/src/Hub.Documents.Pdf/VectorTableExtractor.cs",
 }
+OCR_PROJECTS = {
+    "src/Hub.Documents.Worker": "Hub.Documents.Worker",
+    "src/Hub.Documents.Pdf": "Hub.Documents.Pdf",
+    "src/Hub.Documents.Structure": "Hub.Documents.Structure",
+    "src/Hub.Documents.Ocr": "Hub.Documents.Ocr",
+    "src/Hub.Documents.Ocr.Tesseract": "Hub.Documents.Ocr.Tesseract",
+    "ext/EasyOcrSharp": "EasyOcrSharp",
+}
+MODEL_DIRS = {
+    "model": "models/ppocrv5-cyrillic", "dictionary": "wordlists",
+    "structure": "models/structure", "tessdata": "tessdata-fast",
+    "tessdatabest": "tessdata-best",
+}
 
 
 def pins(entries):
@@ -46,22 +59,39 @@ def compare_inputs(manifest, previous, changes):
         or previous["bun"]["executableSha256"].lower() != manifest["bun"]["executableSha256"].lower()
     ):
         yield "Shim inputs changed without a new pipe-shim.js pin"
-    worker = "ocr/worker/"
-    if any(
-        path == "research/native-ocr/Directory.Build.props"
-        or (path.startswith(("research/native-ocr/src/", "research/native-ocr/ext/EasyOcrSharp/"))
-            and "/Hub.Documents.Tests/" not in path and path.endswith((".cs", ".csproj")))
-        for path in changes
-    ) and not any(
-        old.get(path) != new.get(path) for path in old.keys() | new.keys()
-        if path.startswith(worker) and path.endswith(".dll")
-    ):
-        yield "OCR inputs changed without new worker DLL pins"
+    affected = set()
+    for path in changes:
+        if path == "research/native-ocr/Directory.Build.props":
+            affected.add("Hub.Documents.Worker")
+        for project, assembly in OCR_PROJECTS.items():
+            if path.startswith(f"research/native-ocr/{project}/") and path.endswith((".cs", ".csproj", ".targets", ".props")):
+                affected.add(assembly)
+    for assembly in sorted(affected):
+        dll = f"ocr/worker/{assembly}.dll"
+        if dll not in new or old.get(dll) == new[dll]:
+            yield f"OCR inputs changed without a new {assembly}.dll pin"
+
+
+def check_models(runtime, raw):
+    # Copy-OcrModelInventory copies the Windows checkout verbatim; Linux CI sees LF.
+    lf = raw.replace(b"\r\n", b"\n")
+    if runtime.get("ocr/MANIFEST.json") not in {
+        (hashlib.sha256(data).hexdigest(), len(data)) for data in (lf, lf.replace(b"\n", b"\r\n"))
+    }:
+        yield "Missing or stale OCR model manifest"
+    models = []
+    for item in json.loads(raw)["files"]:
+        folder = MODEL_DIRS[item["kind"]]
+        models.append({"path": f"ocr/{folder}/{item['file']}", "sha256": item["sha256"], "sizeBytes": item["bytes"]})
+    prefixes = tuple(f"ocr/{folder}/" for folder in MODEL_DIRS.values())
+    if not models or pins(models) != {p: v for p, v in runtime.items() if p.startswith(prefixes)}:
+        yield "OCR model pins differ from MANIFEST.json"
 
 
 def check(base):
     manifest = json.loads(MANIFEST.read_bytes())
     runtime = pins(manifest["runtimeFiles"])
+    yield from check_models(runtime, (ROOT / "research/native-ocr/MANIFEST.json").read_bytes())
     skills = {"skills/" + path.name: text_pin(path) for path in SHIM.glob("hub-*.md")}
     for name in sorted(skills.keys() | {name for name in runtime if name.startswith("skills/")}):
         if runtime.get(name) != skills.get(name):
