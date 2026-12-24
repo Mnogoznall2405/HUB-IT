@@ -242,7 +242,6 @@ describe('trackSubmission', () => {
 
   const flush = async (ms) => {
     await vi.advanceTimersByTimeAsync(ms);
-    await vi.runAllTimersAsync().catch(() => {});
   };
 
   it('writes the final visible assistant text after a successful idle, never tools or reasoning', async () => {
@@ -412,7 +411,6 @@ describe('trackSubmission settlement rules', () => {
 
   const flush = async (ms) => {
     await vi.advanceTimersByTimeAsync(ms);
-    await vi.runAllTimersAsync().catch(() => {});
   };
 
   it('settles empty for a failed idle even when a partial answer exists', async () => {
@@ -507,7 +505,8 @@ describe('live revision discovery', () => {
     const fixture = createFixture({
       sessions: [{ session_id: SES_A, title: 'диалог', position: 1, completed_ms: 2000 }],
     });
-    fixture.hostJson.mockImplementation(async (path) => {
+    fixture.hostJson.mockImplementation(async (path, options) => {
+      if (options?.createBody) return { data: { id: options.createBody.id } };
       if (path.startsWith('/api/session?')) return { data: [{ id: SES_A }] };
       return { data: {} };
     });
@@ -528,8 +527,8 @@ describe('live revision discovery', () => {
     // Bare completion: same position, completed_ms flips null -> value.
     api.list.mockResolvedValue([{ session_id: SES_A, title: 'диалог', position: 1, completed_ms: 2500 }]);
     sync.noteVisible();
-    await vi.advanceTimersByTimeAsync(20);
-    await vi.runAllTimersAsync().catch(() => {});
+    await vi.advanceTimersByTimeAsync(15001);
+    sync.stopRemotePolling();
     expect(invalidations).toContain(SES_A);
   });
 
@@ -542,8 +541,8 @@ describe('live revision discovery', () => {
       { session_id: SES_B, title: 'с телефона', position: 1, completed_ms: 2100 },
     ]);
     sync.noteVisible();
-    await vi.advanceTimersByTimeAsync(20);
-    await vi.runAllTimersAsync().catch(() => {});
+    await vi.advanceTimersByTimeAsync(15001);
+    sync.stopRemotePolling();
     const creates = hostJson.mock.calls.filter((call) => call[1]?.createBody);
     expect(creates.length).toBeGreaterThan(createsBefore);
     expect(creates.some((call) => call[1].createBody.id === SES_B)).toBe(true);

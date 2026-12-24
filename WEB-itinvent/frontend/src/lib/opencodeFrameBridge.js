@@ -1035,10 +1035,8 @@ export const createOpencodeFrameBridgeController = ({
     const admissionPending = () => hostReady && !disposed && historyApi.current()
       && activeRequests.get(hostMessage.requestId) === admissionEntry;
     const failAdmission = (kind) => {
-      // A reused request id belongs to the new request now: never delete it.
-      if (activeRequests.get(hostMessage.requestId) === admissionEntry) {
-        activeRequests.delete(hostMessage.requestId);
-      }
+      if (!admissionPending()) return;
+      activeRequests.delete(hostMessage.requestId);
       if (!disposed) {
         if (kind === 'conflict') {
           sendSyntheticErrorResponse(

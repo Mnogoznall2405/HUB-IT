@@ -558,7 +558,6 @@ export const createOpencodeHistorySync = ({
     }
     if (position !== expected + 1) throw new HistoryUnavailableError();
     if (!current()) throw staleError();
-    if (isPending && !isPending()) throw staleError();
     ownPositions.set(sessionId, position);
     clearWarning();
     return { body: next, inputId: body.id, visible };
@@ -636,7 +635,7 @@ export const createOpencodeHistorySync = ({
   const noteVisible = () => {
     if (!current()) return;
     pollingStopped = false;
-    void bootstrap();
+    void refreshIndex();
     if (remoteTimer === null) {
       remoteTimer = later(REMOTE_POLL_MS, tick);
     }

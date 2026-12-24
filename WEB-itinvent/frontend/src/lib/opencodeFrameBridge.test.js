@@ -3170,7 +3170,7 @@ const createMockBroker = () => {
     const list = state.messages.get(sessionId) ?? [];
     if (text !== null) {
       list.push({
-        type: 'assistant', id: `msg_answer${list.length}`,
+        type: 'assistant', id: `msg_answer${inputId.slice(4)}`,
         content: [{ type: 'text', text }],
         time: { created: 120, completed: 130 }, finish: 'stop',
       });
@@ -3432,6 +3432,45 @@ describe('hybrid shared transcript integration', () => {
     harness.controller.dispose();
   });
 
+
+  it('continues PC -> shared web -> same PC through newest-first GUI pages without replay', async () => {
+    const server = createServerHistory();
+    const pc = historyHarness({ server, broker: createMockBroker() });
+    const web = historyHarness({ server, broker: createMockBroker(), shared: true });
+    const path = `/api/session/${HISTORY_SES}/message?limit=50&order=desc`;
+    const page = async (client) => {
+      sendFrame(client, frameRequest(TOKEN, { path, url: `https://hub-opencode.local${path}` }));
+      await stepBridge(client);
+      return framePayload(client.frameWindow).data;
+    };
+    pc.broker.state.sessions.push({ id: HISTORY_SES, title: 'Тест' });
+    startReadyBridge(pc);
+    await stepBridge(pc);
+    sendFrame(pc, promptMessage(TOKEN, HISTORY_SES, 'msg_pc1', 'код проекта?', { metadata: { displayText: 'код проекта?' } }));
+    await stepBridge(pc);
+    pc.broker.answer(HISTORY_SES, 'msg_pc1', 'Заря', 'msg_endPC');
+    await stepBridge(pc, 1400);
+    startReadyBridge(web);
+    await stepBridge(web);
+    expect((await page(web)).map((r) => r.id)).toEqual(['msg_answerpc1', 'msg_pc1']);
+    expect(web.broker.state.prompts).toHaveLength(0);
+    sendFrame(web, promptMessage(TOKEN, HISTORY_SES, 'msg_web2', 'добавь номер', { metadata: { displayText: 'добавь номер' } }));
+    await stepBridge(web);
+    expect(web.broker.state.prompts[0].body.text).toContain('Заря');
+    web.broker.answer(HISTORY_SES, 'msg_web2', 'Заря-42', 'msg_endWeb');
+    await stepBridge(web, 1400);
+    const back = await page(pc);
+    expect(back.filter((r) => r.type !== 'idle').map((r) => r.id)).toEqual(['msg_answerweb2', 'msg_web2', 'msg_answerpc1', 'msg_pc1']);
+    expect(pc.broker.state.prompts).toHaveLength(1);
+    sendFrame(pc, promptMessage(TOKEN, HISTORY_SES, 'msg_pc3', 'какой номер?'));
+    await stepBridge(pc);
+    expect(pc.broker.state.prompts[1].body.text).toContain('Заря-42');
+    expect(server.state.turns.map((row) => row.prompt)).toEqual(['код проекта?', 'добавь номер', 'какой номер?']);
+    expect(web.broker.state.prompts).toHaveLength(1);
+    pc.controller.dispose();
+    web.controller.dispose();
+  });
+
   it('a synchronization failure is a synthetic 503 without retrying the write', async () => {
     const server = createServerHistory();
     server.api.read.mockRejectedValue(new Error('offline'));
@@ -3503,7 +3542,7 @@ describe('hybrid shared transcript integration', () => {
     sendFrame(harness, { version: 1, type: 'opencode.activeSession', token: TOKEN, sessionId: HISTORY_SES });
     await stepBridge(harness);
     expect(server.state.turns.find((row) => row.input_id === 'msg_restore').reply).toBe('восстановленный ответ');
-    void writes;
+    expect(server.state.writes).toBe(writes);
     harness.controller.dispose();
   });
 
