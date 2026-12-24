@@ -1705,6 +1705,8 @@ def create_task(
         ttl_days=config.task_ttl_days,
         dedupe_key=payload.dedupe_key,
     )
+    if created.get('reason') == 'self_update_limit':
+        raise HTTPException(409, 'Self-update capacity reached')
     return {"success": True, "task": created}
 
 

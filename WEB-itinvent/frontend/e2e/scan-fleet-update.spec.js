@@ -67,7 +67,7 @@ test('keyboard confirmation starts the fleet update and pause follows', async ({
   let state = 'idle';
   await stubScan(page, (route, path) => {
     if (path === 'fleet-update' && route.request().method() === 'GET') {
-      return json(route, { ...SUMMARY, state });
+      return json(route, { ...SUMMARY, state, dual_target: '1.4.51' });
     }
     if (path === 'fleet-update/start') {
       calls.push('start');
@@ -89,6 +89,7 @@ test('keyboard confirmation starts the fleet update and pause follows', async ({
   await page.keyboard.press('Enter');
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Для отдельной группы будет установлена версия 1.4.51');
   await expect(dialog.getByText(/Машины не в сети \(4\)/)).toBeVisible();
   await expect(dialog.getByText(/Принудительной перезагрузки нет/)).toBeVisible();
   await page.keyboard.press('Tab');

@@ -12,6 +12,7 @@ import hashlib
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ from fastapi.testclient import TestClient
 import scan_server.agent_package as agent_package
 import scan_server.app as scan_app
 import scan_server.fleet_update as fleet_update
+from scan_server.database import ScanStore
 from scan_server.fleet_update import FleetUpdate, binding, payload_for
 from scan_server.fleet_observation import pilot_progress
 
@@ -460,7 +462,6 @@ def test_binding_includes_identity_and_package():
 # ---------- HTTP boundary ----------
 @pytest.fixture()
 def api(tmp_path, monkeypatch):
-    from scan_server.database import ScanStore
     store = ScanStore(db_path=tmp_path / "scan.db", archive_dir=tmp_path / "archive",
                       task_ack_timeout_sec=300, agent_online_timeout_sec=1800)
     monkeypatch.setattr(scan_app, "store", store)
@@ -738,7 +739,7 @@ def dual_env(tmp_path, monkeypatch):
     monkeypatch.setattr(fleet_update, "observe", fake_observe)
     store = FakeStore()
     fleet = FleetUpdate(store, tmp_path / "state", manifest=str(manifest))
-    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    digest = fleet.status()['release']
     return fleet, store, rows, digest, pins
 
 
@@ -818,10 +819,11 @@ def test_missing_pins_file_disables_dual_only(dual_env, tmp_path):
     (tmp_path / "dual-candidates.json").unlink()
     release = fleet._release()
     assert release.dual is None and release.pins == {}
-    # standard release digest and flow unchanged
-    assert release.digest == digest
+    # losing the pinned pilot population changes the effective package set:
+    # the dual-inclusive consent no longer matches and the operator reconfirms
+    assert release.digest != digest
     rows.append(row("pc-01", "1.4.43", **csharp()))
-    fleet.control("start", digest)
+    fleet.control('start', release.digest)
     fleet.cycle()
     assert len(store.tasks) == 1
 
@@ -833,7 +835,7 @@ def test_invalid_pins_shape_disables_dual_only(dual_env, tmp_path, monkeypatch):
     monkeypatch.setattr(fleet_update, "DUAL_PINS", _sha(bad))
     release = fleet._release()
     assert release.dual is None and release.pins == {}
-    assert release.digest == digest, "optional dual config never changes the standard release"
+    assert release.digest != digest
 
 
 def test_dual_cap_two_across_restart_then_promote(dual_env):
@@ -1016,3 +1018,53 @@ def test_pilot_progress_verification():
     assert progress["dual_verified"] == 2
     assert progress["dual_failed"] == 2
     assert progress["dual_issued"] == 5
+    rows[0]['host'] = 'renamed'
+    progress = pilot_progress(rows, tasks, pins, NOW)
+    assert progress['dual_verified'] == 1
+    assert progress['dual_failed'] == 3
+
+
+@pytest.mark.parametrize('filename', ['dual-candidates.json', 'HUB-IT-Agent-Update-1.4.51-win64.msi'])
+def test_late_dual_files_require_new_consent(dual_env, tmp_path, filename):
+    fleet, store, rows, digest, _ = dual_env
+    path = tmp_path / filename
+    original = path.read_bytes()
+    path.unlink()
+    rows.append(dual_host_row())
+    standard = fleet.status()['release']
+    assert standard != digest
+    fleet.control('start', standard)
+    path.write_bytes(original)
+    assert fleet.status()['state'] == 'changed'
+    assert fleet.status()['dual_target'] == DUAL_VERSION
+    fleet.cycle()
+    assert not store.tasks
+    with pytest.raises(HTTPException) as stale:
+        fleet.control('start', standard)
+    assert stale.value.status_code == 409
+    fleet.control('start', digest)
+    fleet.cycle()
+    assert len(store.tasks) == 1
+
+
+def test_concurrent_manual_and_fleet_updates_share_last_slot(tmp_path):
+    def make_store():
+        return ScanStore(db_path=tmp_path / 'scan.db', archive_dir=tmp_path / 'archive',
+                         task_ack_timeout_sec=300, agent_online_timeout_sec=1800)
+
+    stores = [make_store(), make_store()]
+    for i in range(24):
+        assert stores[0].create_task(agent_id=f'pc-{i}', command='self_update')['status'] == 'queued'
+    barrier = threading.Barrier(2, timeout=10)
+
+    def submit(index):
+        barrier.wait()
+        return stores[index].create_task(agent_id=f'last-{index}', command='self_update',
+                                         dedupe_key='fleet-last' if index else None, require_idle=bool(index))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(submit, [0, 1]))
+    assert sorted(r['status'] for r in results) == ['blocked', 'queued']
+    assert next(r for r in results if r.get('blocked'))['reason'] == 'self_update_limit'
+    with stores[0]._connect() as conn:
+        assert conn.execute("SELECT count(*) AS n FROM scan_tasks WHERE command='self_update'").fetchone()['n'] == 25

@@ -159,6 +159,7 @@ export default function FleetUpdatePanel({ canManage }) {
               {summary.target ? (
                 <Chip size="small" variant="outlined" label={`Цель: ${summary.target}`} />
               ) : null}
+              {summary.dual_target ? <Chip size="small" variant="outlined" label={`Отдельная группа: ${summary.dual_target}`} /> : null}
               {hasActive ? (
                 <Chip size="small" variant="outlined" label={`Активно: ${summary.active}/${summary.limit}`} />
               ) : null}
@@ -218,6 +219,7 @@ export default function FleetUpdatePanel({ canManage }) {
         <DialogContent>
           <DialogContentText>
             Будет запущено поэтапное обновление до версии {summary?.target || 'н/д'}.
+            {summary?.dual_target ? ` Для отдельной группы будет установлена версия ${summary.dual_target}. ` : null}
             Готовых сейчас: {readyTotal}. Машины не в сети ({Number(counts.offline || 0)})
             присоединятся автоматически, когда появятся. Одновременно обновляются
             не более {summary?.limit || 25} агентов. Принудительной перезагрузки нет;

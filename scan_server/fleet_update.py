@@ -26,12 +26,12 @@ from fastapi import HTTPException
 
 from .agent_package import package_payload, resolve_agent_package
 from .computer_updates import version as parse_version
+from .database import SELF_UPDATE_LIMIT as LIMIT
 from .fleet_observation import observe
 
 logger = logging.getLogger(__name__)
 
 ACTIVE = {"queued", "delivered", "acknowledged"}
-LIMIT = 25
 RESTRICTED_SHA256 = "f26e233377314b8c3de67aed99a7e2667b91851dd8d9eab2d661145c88001f66"
 STANDARD = "89b44b382609cc00a0dad16df84363e360e533f6d0a73c177a7c03dcfc4857cd"
 PYTHON = "e027e713c837154e4569fccbcd4b6e600ed8ef380b743c71623f05e1fc197ba4"
@@ -166,6 +166,11 @@ def load_release(manifest_path):
     release.dual = None
     release.pins = {}
     _try_dual(release, base, document)
+    if release.dual is not None:
+        # Consent covers the effective package set, including the pinned pilot population.
+        release.digest = _pin_hash(json.dumps([
+            'fleet-dual-v1', release.digest, DUAL_PINS, release.dual.expected_version, release.dual.msi_sha256,
+        ]))
     return release
 
 
@@ -499,6 +504,8 @@ class FleetUpdate:
                 except Exception:
                     slots -= 1  # ambiguous write: reserve the slot, never retry blindly
                     continue
+                if task.get("reason") == "self_update_limit":
+                    break
                 if task.get("blocked") and not task.get("id"):
                     continue  # blocked hosts do not consume slots; try the next ready host
                 slots -= 1
@@ -514,6 +521,8 @@ class FleetUpdate:
         except (OSError, ValueError, RuntimeError):
             return {"state": "unavailable", **empty}
         pinned = {"target": release.target.expected_version, "release": release.digest}
+        if release.dual is not None:
+            pinned['dual_target'] = release.dual.expected_version
         try:
             state = self._read_state()
         except RuntimeError:

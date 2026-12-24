@@ -126,7 +126,8 @@ def pilot_progress(rows, tasks, pins, now):
         row = by_host.get(host)
         if task["status"] in ("queued", "delivered", "acknowledged"):
             continue
-        if (task["status"] != "completed" or not row or row["task_id"] != task["id"]
+        if (task["status"] != "completed" or not row or row.get("host") != host
+                or row["task_id"] != task["id"]
                 or host not in pins or host in verified):
             failures += 1
             continue
