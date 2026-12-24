@@ -415,9 +415,12 @@ class SharedMailSendArgs(MailSendDraftArgs):
     assistant.card_status of the pending new letter."""
 
     edit_ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{16}$", description="For an explicit correction only: copy edit_ref from assistant.card_status for this pending new letter. Supply complete updated recipients, subject and body; omit all attachment options. Never retry as a new draft.")
+    file_ref: str | None = Field(default=None, pattern=r'^[A-Za-z0-9_-]{1,80}\.[0-9a-f]{64}$', description='One exact reference from me.files.read in this conversation, only for a My files document the employee asked to email. Never pass a path or raw file id.')
 
     @model_validator(mode="after")
     def _validate_shared_send_contract(self):
+        if 'file_ref' in self.model_fields_set and (not self.file_ref or {'edit_ref', 'requires_attachment', 'attachment_version', 'attachment_name'} & self.model_fields_set):
+            raise ValueError('file_ref must be supplied alone, without edits or other attachment options')
         if "edit_ref" in self.model_fields_set and self.edit_ref is None:
             raise ValueError("edit_ref must be copied exactly from assistant.card_status, never null")
         for raw in ("replace_action_id", "attachment_refs", "generated_file_specs"):
@@ -939,10 +942,28 @@ class MailSendDraftTool(AiTool):
             _require_permission(context, PERM_MY_FILES_READ)
             if args.replace_action_id or args.attachment_refs or args.generated_file_specs:
                 raise AiToolValidationError("Для письма с обязательным вложением не передавайте файлы или замену черновика.")
+        saved_document = None
+        file_ref = getattr(args, 'file_ref', None)
+        if file_ref is not None:
+            from backend.ai_chat.desktop_scope import shared_action_run_prefix
+            from backend.ai_chat.my_file_documents import resolve_document_ref
+            session = _normalize_text((context.tool_settings or {}).get('shared_mail_session'))
+            if (context.bot_id != 'hub-assistant-mcp' or context.intent_mode != 'act_draft'
+                    or not context.user_payload.get('_shared_actions') or not isinstance(review, dict)
+                    or not session or not re.fullmatch(r'mcpact-0-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}', context.run_id)
+                    or not context.run_id.startswith(shared_action_run_prefix(session))):
+                raise AiToolValidationError('Выберите файл в текущем диалоге.')
+            _require_permission(context, PERM_MY_FILES_READ)
+            try:
+                saved_document = resolve_document_ref(int(context.user_id), session, file_ref)
+            except Exception:
+                raise AiToolValidationError('Версия файла недоступна. Выберите документ заново в текущем диалоге.') from None
         payload = args.model_dump(mode="json")
         # The correction locator is a call-scoped keyword, never payload state:
         # only the dedicated revision channel carries it server-side.
         payload.pop("edit_ref", None)
+        # The signed reference is proof for one server-side resolution, never card state.
+        payload.pop("file_ref", None)
         try:
             card = build_office_mail_draft(
                 action_type="office.mail.send",
@@ -953,6 +974,7 @@ class MailSendDraftTool(AiTool):
                 pin_delivery=context.bot_id == "hub-assistant-mcp",
                 review=review if isinstance(review, dict) else None,
                 requires_attachment=requires_attachment,
+                saved_document=saved_document,
             )
         except ValueError as exc:
             # Build-time refusals (missing recipients, stale or attachment-protected

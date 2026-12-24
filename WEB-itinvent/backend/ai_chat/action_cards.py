@@ -2057,6 +2057,9 @@ def build_office_mail_draft(
         # A pinned card carries exactly this attachment: no mixing with chat refs or
         # generated files, so there is nothing to substitute at confirm time.
         normalized_payload["saved_document"] = pinned_ref
+        if pin_delivery and re.fullmatch(r'mcpact-0-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}', _normalize_text(run_id)):
+            # Include the shared tab in dedupe, as for shared-history attachments.
+            normalized_payload['attachment_scope'] = run_id[:-16]
         normalized_payload["attachment_refs"] = []
         normalized_payload["generated_file_specs"] = []
     if requires_attachment:
@@ -3603,7 +3606,7 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
                     raise ValueError("Можно изменить только тему и текст письма.")
             confirmed_payload = _apply_office_mail_overrides(_json_loads(row.payload_json, {}) or {}, payload_overrides)
             waiting_ref = confirmed_payload.get("saved_document") if isinstance(confirmed_payload.get("saved_document"), dict) else {}
-            if confirmed_payload.get("attachment_parent_id"):
+            if confirmed_payload.get("attachment_parent_id") or (shared_tagged and waiting_ref):
                 # A card born of the portal attach flow is only confirmable while the
                 # structured migration and the file-read capability are still in effect:
                 # the rechecks mirror draft creation so a flag rollback or a permission

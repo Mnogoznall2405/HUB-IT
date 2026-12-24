@@ -552,7 +552,8 @@ async def get_assistant_grant_profile(
             # a dark mail switch must not advertise a channel the model cannot use.
             note += (
                 "Новые письма готовь только через структурированный инструмент hub_office_action_mail_send_draft; "
-                "вложение к новому письму запрашивай через requires_attachment, не прикрепляй файлы сам. "
+                "для локального вложения используй requires_attachment, для выбранного документа из «Моих файлов» — "
+                "file_ref из hub_me_files_read, если поле доступно. "
                 "Если сотрудник приложил файл (в том числе фото, изображение или скриншот) к текущему сообщению (Attached file: input/...) и просит отправить его, "
                 "например «Отправь это», всегда передавай requires_attachment=true, а не attachment_version. "
                 "HUB проверит исходное вложение и прикрепит его к карточке; при нескольких файлах сотрудник выбирает сам. "
