@@ -1,7 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Animated, Easing, Keyboard, Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { HUB_WEB_ORIGIN } from '../../api/config';
+import { ActivityIndicator, Animated, Easing, Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { bottomNavMetrics } from '../../navigation/bottomNavMetrics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthContext';
@@ -43,7 +42,7 @@ export function HubBottomNav({
   useEffect(() => setKeyboardVisible(false), [currentPath]);
   const isHidden = hidden || keyboardVisible;
   const metrics = bottomNavMetrics(fontScale);
-  const { user, hasPermission, offlineMode } = useAuth();
+  const { user, hasPermission } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
   const unreadCounts = useNavUnreadCounts();
@@ -106,7 +105,6 @@ export function HubBottomNav({
             key={item.path}
             item={item}
             labelLines={items.length > 5 ? 1 : metrics.lines}
-            offline={Boolean(offlineMode)}
             active={activePath === item.path}
             reduceMotion={reduceMotion}
             unreadCounts={unreadCounts}
@@ -122,7 +120,6 @@ export function HubBottomNav({
 const NavAction = memo(function NavAction({
   item,
   labelLines,
-  offline,
   active,
   reduceMotion,
   unreadCounts,
@@ -131,7 +128,6 @@ const NavAction = memo(function NavAction({
 }: {
   item: MobileNavItem;
   labelLines: number;
-  offline: boolean;
   active: boolean;
   reduceMotion: boolean;
   unreadCounts: Record<string, unknown>;
@@ -172,31 +168,9 @@ const NavAction = memo(function NavAction({
     lastBadgeKeyRef.current = badgeKey;
   }, [badgeKey, badgeScale, reduceMotion]);
 
-  const opening = useRef(false);
-  const handlePress = async () => {
+  const handlePress = () => {
     if (!active) void hapticSelection();
-    if (item.path !== '/ai-agent') {
-      openPortalPath(item.path);
-      return;
-    }
-    if (opening.current) return;
-    if (offline) {
-      Alert.alert('OpenCode', 'Для открытия OpenCode подключитесь к сети.');
-      return;
-    }
-    opening.current = true;
-    try {
-      const url = new URL('/ai-agent?mode=opencode', HUB_WEB_ORIGIN);
-      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-      if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
-        throw new Error('Invalid HUB origin');
-      }
-      await Linking.openURL(url.origin + url.pathname + url.search);
-    } catch {
-      Alert.alert('OpenCode', 'Не удалось открыть OpenCode в браузере.');
-    } finally {
-      opening.current = false;
-    }
+    openPortalPath(item.path);
   };
 
   return (

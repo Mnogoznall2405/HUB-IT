@@ -287,7 +287,8 @@ export const AuthProvider = ({ children }) => {
   // brief flash of the previous user's UI — accepted trade-off for instant
   // startup; sensitive data still waits for the server response.
   useEffect(() => {
-    const savedUser = safeLocalGetItem('user');
+    const embeddedMobileOpenCode = String(window.location?.pathname || '') === '/mobile/opencode';
+    const savedUser = embeddedMobileOpenCode ? null : safeLocalGetItem('user');
     let cancelled = false;
     if (!savedUser) synchronizeBrowserAccount();
 

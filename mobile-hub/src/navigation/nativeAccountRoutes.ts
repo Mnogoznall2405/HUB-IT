@@ -36,6 +36,7 @@ export function isAccountTabPath(path: string): boolean {
 export function resolveShellTabPath(pathname: string, _legacyPath?: string): string {
   if (pathname === '/construction' || pathname.startsWith('/construction/')) return '/construction';
   if (pathname === '/dashboard' || pathname.startsWith('/dashboard')) return '/dashboard';
+  if (pathname === '/ai-agent') return '/ai-agent';
   if (pathname === '/notifications') return '/dashboard';
   if (pathname === '/menu' || pathname.startsWith('/menu')) return '/menu';
   if (pathname === '/chat' || pathname.startsWith('/chat')) return '/chat';

@@ -92,6 +92,22 @@ describe('AuthProvider startup', () => {
     expect(screen.getByTestId('username')).toHaveTextContent('trusted-device-user');
   });
 
+  it('never exposes the cached account on /mobile/opencode before fresh verification resolves another user', async () => {
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'cached-a', role: 'operator' }));
+    let resolveSession;
+    getCurrentUserMock.mockImplementation(() => new Promise((resolve) => { resolveSession = resolve; }));
+
+    renderAuth('/mobile/opencode');
+
+    expect(screen.getByTestId('username')).toHaveTextContent('');
+    await waitFor(() => expect(getCurrentUserMock).toHaveBeenCalledWith({ suppressAuthRequired: true }));
+    expect(screen.getByTestId('username')).toHaveTextContent('');
+
+    await act(async () => resolveSession({ id: 9, username: 'verified-b', role: 'operator' }));
+    await waitFor(() => expect(screen.getByTestId('username')).toHaveTextContent('verified-b'));
+    expect(screen.getByTestId('username')).not.toHaveTextContent('cached-a');
+  });
+
   it('restores cached user before the background session check completes', async () => {
     localStorage.setItem('user', JSON.stringify({ id: 7, username: 'cached', role: 'operator' }));
     let resolveSession;

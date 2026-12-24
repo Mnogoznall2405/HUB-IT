@@ -89,6 +89,7 @@ import {
 export type NativeModuleHref =
   | NativeConstructionDestination
   | { pathname: '/(shell)/dashboard' }
+  | { pathname: '/(shell)/ai-agent' }
   | { pathname: '/(shell)/notifications' }
   | { pathname: '/(shell)/menu' }
   | { pathname: '/(shell)/address-book' }
@@ -154,6 +155,7 @@ export function hrefForPortalPath(
   }
 
   if (pathname === '/dashboard') return { pathname: '/(shell)/dashboard' };
+  if (pathname === '/ai-agent') return { pathname: '/(shell)/ai-agent' };
   if (pathname === '/menu') return { pathname: '/(shell)/menu' };
   if (pathname === '/address-book') return { pathname: '/(shell)/address-book' };
   if (pathname === '/help' || pathname.startsWith('/help/')) return { pathname: '/(shell)/help' };
@@ -244,6 +246,7 @@ export function hrefForPortalPath(
 
 function routePathFromHref(href: NativeModuleHref): string {
   if (href.pathname === '/(shell)/dashboard') return '/dashboard';
+  if (href.pathname === '/(shell)/ai-agent') return '/ai-agent';
   if (href.pathname === '/(shell)/notifications') return '/notifications';
   if (href.pathname === '/(shell)/menu') return '/menu';
   if (href.pathname === '/(shell)/address-book') return '/address-book';

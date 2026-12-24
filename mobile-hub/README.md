@@ -2,7 +2,7 @@
 
 Android-клиент HUB-IT: native авторизация/2FA, SecureStore, push и зафиксированный набор нативных рабочих модулей. Клиент использует существующие frontend и `/api/v1`; отдельного backend у мобильного приложения нет.
 
-После входа Android показывает только native-enabled модули. Переходов в портал и WebView-fallback больше нет: старые `/web` и `/portal` ссылки перенаправляются на подходящий нативный экран, а недоступные в APK разделы — в нативное меню. Актуальный состав и проценты покрытия: [MOBILE_HUB_NATIVE_SCREEN_MIGRATION_MAP.md](../documentation/technical/MOBILE_HUB_NATIVE_SCREEN_MIGRATION_MAP.md).
+После входа Android показывает только native-enabled модули. Общего перехода в портал и WebView-fallback нет: старые `/web` и `/portal` ссылки перенаправляются на подходящий нативный экран, а недоступные в APK разделы — в нативное меню. Единственное исключение — вкладка OpenCode, которая открывает выделенный мобильный маршрут `/mobile/opencode` в изолированном in-app WebView. Актуальный состав и проценты покрытия: [MOBILE_HUB_NATIVE_SCREEN_MIGRATION_MAP.md](../documentation/technical/MOBILE_HUB_NATIVE_SCREEN_MIGRATION_MAP.md).
 
 Текущий source-кандидат: Expo SDK 57, React Native 0.86, Android package `ru.zsgp.hubit.mobile`, версия и versionCode берутся из [package.json](package.json), target/compile SDK 36. Строительные объекты и дополнительные разделы администрирования подготовлены локально; статус публикации проверяется перед релизом.
 
@@ -153,7 +153,9 @@ npm audit
 
 Auth использует `X-Auth-Client: mobile`, Bearer JWT и `expo-secure-store`. Logout останавливает Chat reconnect, отзывает зарегистрированный push token, вызывает backend logout и очищает access/refresh token даже при сетевой ошибке.
 
-После native login Android открывает native shell и маршрутизирует только включённые нативные модули. Клиент больше не создаёт web-session и не передаёт auth-состояние в портал. Итоговый состав APK: [MOBILE_HUB_NATIVE_SCREEN_MIGRATION_MAP.md](../documentation/technical/MOBILE_HUB_NATIVE_SCREEN_MIGRATION_MAP.md).
+После native login Android открывает native shell и маршрутизирует только включённые нативные модули. Клиент не передаёт auth-состояние в общий портал; одноразовая mobile-web-session создаётся только для встроенного OpenCode и ведёт строго на `/mobile/opencode` без доступа WebView к native токенам. Итоговый состав APK: [MOBILE_HUB_NATIVE_SCREEN_MIGRATION_MAP.md](../documentation/technical/MOBILE_HUB_NATIVE_SCREEN_MIGRATION_MAP.md).
+
+При уходе с вкладки WebView закрывается. При возврате приложение получает новый одноразовый код, а историю загружает из общего OpenCode. Несохранённый ввод на странице может не сохраниться. Перед выпуском APK сначала опубликуйте веб-маршрут и проверьте на Android переход OpenCode → HTML-письмо → OpenCode.
 
 Внутренние preview/debug APK не регистрируют `https://hubit.zsgp.ru/*` в Android URL resolver, чтобы после login/2FA не появлялся выбор «Открыть в HUB». Verified HTTPS App Links разрешено включать через `HUBIT_ANDROID_ENABLE_APP_LINKS=1` только для постоянной release-подписи после публикации совпадающего `/.well-known/assetlinks.json`.
 
@@ -179,7 +181,7 @@ Auth использует `X-Auth-Client: mobile`, Bearer JWT и `expo-secure-st
 
 Нативный shell и рабочие экраны используют safe-area и собственный keyboard avoidance. Нижняя Android navigation bar скрывается приложением; окончательное поведение жестовой панели зависит от версии Android и проверяется на физическом устройстве.
 
-`react-native-webview` пока остаётся только как изолированный движок содержимого: безопасное отображение HTML-писем, воспроизведение отдельных видео-вложений Chat и технический экспорт результата редактора изображения. Эти компоненты не открывают HUB-портал, не получают web-session и не участвуют в навигации приложения.
+`react-native-webview` остаётся изолированным движком содержимого: безопасное отображение HTML-писем, воспроизведение отдельных видео-вложений Chat, технический экспорт результата редактора изображения и единственный встроенный OpenCode. Почтовые, чатовые и редакторские компоненты не открывают HUB-портал, не получают web-session и не участвуют в навигации приложения; OpenCode использует отдельный мобильный маршрут, строгий same-origin navigation policy и не получает native токены или JavaScript-injection.
 
 Фото и превью Chat отображает через `expo-image`, сохраняя постоянные файлы в существующем `hubit-attachments-v2`; повторный дисковый кэш для этих локальных файлов не создаётся. Обложки ленты и фото структуры компании используют общий `AuthenticatedRemoteImage` с дисковым кэшем `expo-image`: ключ включает пользователя и полный URL с серверной версией изображения, а локальная копия проверяется до запроса токена. Logout и «Очистить кэш файлов» очищают также память и диск `expo-image`. Этот нативный модуль требует пересборки APK. Дисковый кэш превью управляется библиотекой и может вытесняться; он не заменяет постоянное хранение черновиков или предзагрузку всех картинок для офлайна. Счётчик файлов в настройках пока учитывает существующие файловые хранилища, без размера внутреннего кэша `expo-image`.
 

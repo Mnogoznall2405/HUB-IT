@@ -7,11 +7,16 @@ import {
   resolveActiveBottomNavPath,
   resolveMobileNavigationItems,
 } from './mobileNavItems';
+import { hrefForPortalPath } from './moduleRegistry';
 
 const admin = { role: 'admin' };
 const allow = () => true;
 
 describe('resolveMobileNavigationItems', () => {
+  it('routes the OpenCode portal path to the embedded shell screen', () => {
+    expect(hrefForPortalPath('/ai-agent')).toEqual({ pathname: '/(shell)/ai-agent' });
+  });
+
   it('exposes only native-enabled modules and hides web-only pages', () => {
     const paths = navigationItems.map((item) => item.path);
     expect(paths).toEqual(expect.arrayContaining([

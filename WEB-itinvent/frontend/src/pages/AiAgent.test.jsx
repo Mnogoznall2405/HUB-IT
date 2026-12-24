@@ -124,10 +124,10 @@ vi.mock('../contexts/AuthContext', () => ({
   }),
 }));
 
-function renderPage(entry = '/ai-agent?mode=local') {
+function renderPage(entry = '/ai-agent?mode=local', pageProps = {}) {
   return render(
     <MemoryRouter initialEntries={[entry]}>
-      <AiAgent />
+      <AiAgent {...pageProps} />
     </MemoryRouter>,
   );
 }
@@ -142,8 +142,8 @@ function themedPage(mode, entry = '/ai-agent?mode=local') {
   );
 }
 
-async function renderSettledPage(entry = '/ai-agent?mode=local') {
-  const view = renderPage(entry);
+async function renderSettledPage(entry = '/ai-agent?mode=local', pageProps = {}) {
+  const view = renderPage(entry, pageProps);
   await flushAssistantGrant();
   return view;
 }
@@ -1590,6 +1590,40 @@ describe('HUB Assistant shared runtime transport', () => {
     localStorage.removeItem('user');
   });
 
+  it('mobile embedded ignores a local-mode spoof and opens the real shared sandboxed GUI', async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    await renderSettledPage('/ai-agent?mode=local', { mobileEmbedded: true });
+
+    const frame = await screen.findByTitle('HUB Assistant');
+    const url = frameUrl(frame);
+    expect(url.pathname).toBe('/opencode-gui/');
+    expect(url.searchParams.get('hubShared')).toBe('1');
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(assistantApi.listAiBots).not.toHaveBeenCalled();
+    expect(screen.queryByRole('log')).toBeNull();
+    localStorage.removeItem('user');
+  });
+
+  it('mobile embedded keeps the shared GUI active without the documents or local-history strip', async () => {
+    const { frame } = await openSharedChat({ mobileEmbedded: true });
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(screen.queryByText('Документы диалога')).toBeNull();
+    expect(screen.queryByText('История на этом компьютере')).toBeNull();
+    localStorage.removeItem('user');
+  });
+
+  it.each(['/ai-agent?mode=opencode', '/ai-agent?mode=local'])('mobile embedded fails closed without a shared binding at %s', async (entry) => {
+    bindingState.sharedOpenCode = false;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    await renderSettledPage(entry, { mobileEmbedded: true });
+
+    expect(await screen.findByText('OpenCode недоступен')).toBeInTheDocument();
+    expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+    expect(assistantApi.listAiBots).not.toHaveBeenCalled();
+    localStorage.removeItem('user');
+  });
+
   it('does not open a local Desktop history for an unavailable shared OpenCode link', async () => {
     const host = installWebViewHost();
     assistantApi.hasPermission.mockImplementation(permission => permission === 'chat.ai.sandbox');
@@ -1637,10 +1671,10 @@ describe('HUB Assistant shared runtime transport', () => {
     }
   });
 
-  const openSharedChat = async () => {
+  const openSharedChat = async (pageProps = {}) => {
     bindingState.sharedOpenCode = true;
     localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
-    const view = await renderSettledPage('/ai-agent');
+    const view = await renderSettledPage('/ai-agent', pageProps);
     const frame = await screen.findByTitle('HUB Assistant');
     const token = frameUrl(frame).searchParams.get('hubBridgeToken');
     const fromFrame = (data) => act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { version: 1, token, ...data } })));
