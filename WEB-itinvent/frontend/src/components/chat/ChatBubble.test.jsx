@@ -221,7 +221,7 @@ describe('pinned report mail cards', () => {
     for (let index = 4; index < 64; index += 1) bytes[index] = (seed + index) % 256;
     return bytes;
   };
-  const digestOf = (bytes) => createHash('sha256').update(Buffer.from(bytes)).digest('hex');
+  const digestOf = (bytes) => createHash('sha256').update(bytes).digest('hex');
   const fleetBytes = reportBytes(1);
   const cleaningBytes = reportBytes(40);
   const supportBytes = reportBytes(80);
