@@ -164,6 +164,34 @@ def test_warehouse_balances_filter_and_sort(monkeypatch):
     assert narrowed.data["total"] == 1
 
 
+def test_warehouse_demand_uses_only_complete_exact_stock_not_unconfirmed_reservations(monkeypatch):
+    rows = [{"nomenclature_code": "001", "nomenclature_ref": "ssd", "qty_balance": 3, "cost_accounting_balance": 600},
+            {"nomenclature_code": "001", "nomenclature_ref": "ssd", "qty_balance": 2, "cost_accounting_balance": 500},
+            {"nomenclature_code": "0010", "nomenclature_ref": "other", "qty_balance": 10}]
+    payload = {"items": rows, "as_of": "2026-12-25T03:00:00Z", "status": "ok", "truncated": False}
+
+    async def balances(**kwargs):
+        return payload
+
+    monkeypatch.setattr(warehouse, "_warehouse_service", lambda: SimpleNamespace(get_balances=balances))
+
+    def estimate():
+        args = warehouse.BalancesSearchArgs(query="001", required_units=8)
+        return warehouse.BalancesSearchTool().execute(context=_ctx(), args=args).data["estimate"]
+
+    full = estimate()
+    assert full["stock_qty"] == 5 and full["minimum_shortfall"] == 3
+    assert full["accounting_unit_value"] == 220 and full["indicative_shortfall_value"] == 660
+    assert full["available_qty"] is None and full["purchase_qty"] is None
+    payload["truncated"] = True
+    assert estimate()["minimum_shortfall"] is None
+    payload["truncated"] = False
+    rows[1]["nomenclature_ref"] = "unrelated"
+    assert estimate()["stock_qty"] is None
+    rows.clear()
+    assert estimate()["stock_qty"] is None
+
+
 def test_warehouse_it_requests_and_detail(monkeypatch):
     fake = _FakeWarehouse()
     monkeypatch.setattr(warehouse, "_warehouse_service", lambda: fake)

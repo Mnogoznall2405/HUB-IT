@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import date, datetime, time, timedelta
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -48,20 +49,56 @@ def _database_error(tool_id: str, database_id: object) -> AiToolResult:
 class MaintenanceArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     period_days: int = Field(90, ge=1, le=3650, strict=True, description="Последние N суток, как в Статистике HUB")
+    date_from: date | None = Field(None, description="Начало календарного периода YYYY-MM-DD вместо period_days")
+    date_to: date | None = Field(None, description="Последний день включительно по времени портала")
+    compare_from: date | None = None
+    compare_to: date | None = None
+    group_by: Literal["branch", "location", "month", "component", "model"] = "branch"
     branch: Optional[str] = Field(None, min_length=1, max_length=220, description="Точное название филиала")
     offset: int = Field(0, ge=0, strict=True, description="Смещение по филиалам, в плане чистки — по ПК")
+
+    @field_validator("date_from", "date_to", "compare_from", "compare_to", mode="before")
+    @classmethod
+    def _calendar_day(cls, value):
+        if value is not None and (not isinstance(value, str) or len(value) != 10 or value[4] != "-" or value[7] != "-"):
+            raise ValueError("Укажите дату в формате YYYY-MM-DD.")
+        return value
+
+    @model_validator(mode="after")
+    def _periods(self):
+        for first, last in ((self.date_from, self.date_to), (self.compare_from, self.compare_to)):
+            if first is None and last is None:
+                continue
+            if not first or not last or not 0 <= (last - first).days < 3650 or last == date.max or first > date.today():
+                raise ValueError("Укажите обе границы периода от 1 до 3650 дней.")
+        if self.date_from and "period_days" in self.model_fields_set:
+            raise ValueError("Выберите календарный период или последние N суток.")
+        if self.compare_from and not self.date_from:
+            raise ValueError("Укажите оба календарных периода для сравнения.")
+        return self
 
 
 class WorksStatisticsArgs(MaintenanceArgs):
     kind: Literal["pc_cleaning", "pc_cleaning_plan", "battery", "pc_components"]
 
+    @model_validator(mode="after")
+    def _coverage_group(self):
+        if self.kind.startswith("pc_cleaning") and self.group_by != "branch":
+            raise ValueError("Охват ПК рассчитывается по филиалам; кабинеты доступны в плане чистки.")
+        return self
+
 
 def _visible_branches(context: AiToolExecutionContext, database_id: str) -> set[str] | None:
     from backend.ai_chat.tools.computers import portal_user_model
+
+    return permitted_branches(portal_user_model(context.user_payload), database_id)
+
+
+def permitted_branches(user, database_id: str) -> set[str] | None:
     from backend.database import queries
     from backend.services import it_object_branch_scope
 
-    scope = it_object_branch_scope.branch_scope(portal_user_model(context.user_payload), database_id)
+    scope = it_object_branch_scope.branch_scope(user, database_id)
     if scope is None:
         return None
     # The journals store names, not IDs. An ambiguous name cannot establish ownership.
@@ -73,28 +110,55 @@ def _visible_branches(context: AiToolExecutionContext, database_id: str) -> set[
     }
 
 
-def _report_rows(manager: WorksManager, kind: str, days: int, database_id: str):
+def _report_rows(manager, kind, database_id, args, allowed, now, first, last):
+    start = datetime.combine(first, time.min) if first else now - timedelta(days=args.period_days)
+    until = min(datetime.combine(last + timedelta(days=1), time.min), now) if last else now
+    if start >= until:
+        raise ValueError("Период ещё не начался.")
+    days = (last - first).days + 1 if first else args.period_days
+    meta = {"period_days": days, "generated_at": now.isoformat(), "start_date": start.date().isoformat(),
+            "end_date": (last or now.date()).isoformat(), "through": until.isoformat()}
     if kind in ("pc_cleaning", "pc_cleaning_plan"):
-        report = manager.get_pc_cleaning_statistics(period_days=days, db_name=database_id)
+        report = manager.get_pc_cleaning_statistics(period_days=days, db_name=database_id,
+                                                    start_at=start, until=until, visible_branches=allowed)
+        report.update(meta)
         fields = ("total_pc", "cleaned_pc", "remaining_pc", "cleanings_period")
         rows = [{"branch": row["branch"], **{key: row[key] for key in fields}} for row in report["branches"]]
+        return report, fields, rows
+    if kind == "battery":
+        events = manager.get_battery_replacements(db_name=database_id)
+    elif kind == "pc_components":
+        events = [r for r in manager._get_component_records_from_component_file(database_id)
+                  if manager._is_pc_component_record(r)]
     else:
-        load = {"battery": manager.get_battery_statistics, "pc_components": manager.get_pc_components_statistics,
-                "mfu": manager.get_mfu_statistics}[kind]
-        report = load(period_days=days, db_name=database_id, max_recent=0)
-        fields = ("total_operations",)
-        rows = [{"branch": branch, "total_operations": count}
-                for branch, count in report["by_branch_period"].items()]
-        if kind == "mfu":
-            # All locations, not the bounded recent-events list or the total for all printer parts.
-            label = manager._map_component_type_label("cartridge")
-            cartridges = Counter()
-            for location in report["by_location_period"]:
-                cartridges[location["branch"]] += location["by_type"].get(label, 0)
-            fields += ("cartridge_replacements",)
-            for row in rows:
-                row["cartridge_replacements"] = cartridges[row["branch"]]
-    return report, fields, rows
+        events = [r for r in manager.get_cartridge_replacements(db_name=database_id)
+                  if manager._is_printer_mfu_operation_record(r)]
+        events.extend(r for r in manager._get_component_records_from_component_file(database_id)
+                      if manager._is_printer_component_record(r))
+    fields = ("total_operations", "cartridge_replacements") if kind == "mfu" else ("total_operations",)
+    groups = {}
+    branches = set()
+    for event in events:
+        branch = manager._normalize_branch_name(event.get("branch"))
+        if allowed is not None and branch.casefold() not in allowed:
+            continue
+        at = manager._parse_timestamp(event.get("timestamp"))
+        if not at or not start <= at < until:
+            continue
+        branches.add(branch)
+        component = _normalize_text(event.get("component_type")).lower() or ("cartridge" if kind == "mfu" else kind)
+        key = {"branch": branch, "month": at.strftime("%Y-%m"), "component": component,
+               "location": manager._normalize_location_name(event.get("location")),
+               "model": _normalize_text(event.get("printer_model") or event.get("model_name")) or "Не указано"}[args.group_by]
+        group = (branch if args.group_by == "location" else "", key)
+        row = groups.setdefault(group, {args.group_by: key, **dict.fromkeys(fields, 0)})
+        if args.group_by == "location":
+            row["branch"] = branch
+        row["total_operations"] += 1
+        if kind == "mfu" and component == "cartridge":
+            row["cartridge_replacements"] += 1
+    meta["branch_count"] = len(branches)
+    return meta, fields, [groups[key] for key in sorted(groups)]
 
 
 def _cleaning_plan(report: dict, branches: set[str], totals: dict) -> list[dict]:
@@ -117,7 +181,8 @@ class WorksStatisticsTool(AiTool):
     tool_id = ITINVENT_TOOL_WORKS_STATISTICS
     input_model = WorksStatisticsArgs
     description = (
-        "Статистика выполненных работ за последние N суток по филиалам: pc_cleaning — сколько ПК почистили "
+        "Статистика работ за N суток или date_from/date_to, сравнение compare_from/compare_to. "
+        "Для замен: group_by=month, location, component, model или branch. pc_cleaning — сколько ПК почистили "
         "(cleaned_pc — уникальные ПК текущего инвентаря, cleanings_period — все записи о чистках), "
         "pc_cleaning_plan — отчёт по профилактике и список ПК без чистки за период с последней известной датой, "
         "battery — замены батарей ИБП, pc_components — замены комплектующих ПК. totals — все страницы."
@@ -131,15 +196,30 @@ class WorksStatisticsTool(AiTool):
         branch = args.branch.casefold() if args.branch else None
         kind = args.kind if isinstance(args, WorksStatisticsArgs) else "mfu"
         context.raise_if_cancelled()
-        report, fields, rows = _report_rows(WorksManager(strict_inventory=True), kind, args.period_days, database_id)
-        rows = [row for row in rows if (allowed is None or row["branch"].casefold() in allowed)
-                and (branch is None or row["branch"].casefold() == branch)]
-        if (branch is not None or allowed is not None) and not rows:
+        if branch is not None:
+            allowed = {branch} if allowed is None else allowed & {branch}
+        manager = WorksManager(strict_inventory=True)
+        now = datetime.now()
+
+        def period(first, last):
+            report, fields, rows = _report_rows(manager, kind, database_id, args, allowed, now, first, last)
+            totals = {field: sum(row[field] for row in rows) for field in fields}
+            if kind in ("pc_cleaning", "pc_cleaning_plan"):
+                total = totals["total_pc"]
+                totals["coverage_percent"] = round(totals["cleaned_pc"] / total * 100, 1) if total else 0.0
+            return report, rows, totals
+
+        report, rows, totals = period(args.date_from, args.date_to)
+        comparison = {}
+        prior_rows = []
+        if args.compare_from:
+            context.raise_if_cancelled()
+            previous, prior_rows, prior = period(args.compare_from, args.compare_to)
+            comparison = {"comparison": {"start_date": previous["start_date"], "end_date": previous["end_date"],
+                                         "through": previous["through"], "totals": prior,
+                                         "delta": {key: round(totals[key] - value, 1) for key, value in prior.items()}}}
+        if allowed is not None and not rows and not prior_rows:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="По доступным филиалам нет данных за период.")
-        totals = {field: sum(row[field] for row in rows) for field in fields}
-        if kind in ("pc_cleaning", "pc_cleaning_plan"):
-            total = totals["total_pc"]
-            totals["coverage_percent"] = round(totals["cleaned_pc"] / total * 100, 1) if total else 0.0
         plan = kind == "pc_cleaning_plan"
         entries = _cleaning_plan(report, {row["branch"] for row in rows}, totals) if plan else rows
         items = entries[args.offset:args.offset + (10 if plan else 20)]
@@ -148,7 +228,8 @@ class WorksStatisticsTool(AiTool):
             tool_id=self.tool_id, ok=True, database_id=database_id, sources=[_build_source(database_id)],
             data={"kind": kind, "period_days": report["period_days"], "generated_at": report["generated_at"],
                   "start_date": report["start_date"], "end_date": report["end_date"], "totals": totals,
-                  "branch": args.branch, "branch_count": len(rows), "items": items, "count": len(items),
+                  "branch": args.branch, "branch_count": report.get("branch_count", len(rows)),
+                  "through": report["through"], "group_by": args.group_by, **comparison, "items": items, "count": len(items),
                   "offset": args.offset, "next_offset": next_offset if next_offset < len(entries) else None,
                   "has_more": next_offset < len(entries)},
         )

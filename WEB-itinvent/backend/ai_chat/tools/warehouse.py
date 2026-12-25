@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import math
 import threading
 from typing import Any, Literal, Optional
 
@@ -130,6 +131,8 @@ class BalancesSearchArgs(BaseModel):
     query: str = Field(..., min_length=2, max_length=200, description="Nomenclature name or code, e.g. 'CF259A', 'картридж HP'")
     warehouse: Optional[str] = Field(default=None, max_length=200, description="Part of the warehouse name to narrow results")
     limit: int = Field(default=20, ge=1, le=MAX_ROWS)
+    required_units: int | None = Field(None, ge=1, le=1000000, strict=True,
+                                       description="Потребность в штуках для точного кода query. Резервы неизвестны.")
 
     @field_validator("query", "warehouse", mode="before")
     @classmethod
@@ -159,6 +162,32 @@ class ItRequestGetArgs(BaseModel):
         return _normalize_text(value)
 
 
+def _stock_estimate(rows, args, meta, incomplete):
+    estimate = {"code": args.query, "required_units": args.required_units, "stock_qty": None,
+                "as_of": meta.get("as_of"), "available_qty": None, "minimum_shortfall": None,
+                "purchase_qty": None, "accounting_unit_value": None, "indicative_shortfall_value": None,
+                "status": "incomplete" if incomplete else "unknown",
+                "limits": "Не проверены совместимость и резервы. Учётная стоимость не является ценой закупки."}
+    if incomplete or meta.get("status") != "ok" or meta.get("truncated") is not False or not estimate["as_of"]:
+        return estimate
+    selected = [r for r in rows if _normalize_text(r.get("nomenclature_code")).casefold() == args.query.casefold()
+                and (not args.warehouse or args.warehouse.casefold() in _normalize_text(r.get("warehouse_name")).casefold())]
+    refs = {_normalize_text(r.get("nomenclature_ref")) for r in selected}
+    if len(refs) != 1 or "" in refs or len({_normalize_text(r.get("characteristic_name")) for r in selected}) > 1:
+        return estimate
+    quantities = [r.get("qty_balance") for r in selected]
+    if not all(type(q) in (int, float) and math.isfinite(q) and q >= 0 and float(q).is_integer() for q in quantities):
+        return estimate
+    stock = int(sum(quantities))
+    gap = max(0, args.required_units - stock)
+    estimate.update(status="estimated", stock_qty=stock, minimum_shortfall=gap)
+    costs = [r.get("cost_accounting_balance") for r in selected]
+    if stock and all(type(c) in (int, float) and math.isfinite(c) and c > 0 for c in costs):
+        unit = sum(costs) / stock
+        estimate.update(accounting_unit_value=round(unit, 2), indicative_shortfall_value=round(unit * gap, 2))
+    return estimate
+
+
 class BalancesSearchTool(AiTool):
     tool_id = WAREHOUSE_TOOL_BALANCES_SEARCH
     description = (
@@ -184,10 +213,10 @@ class BalancesSearchTool(AiTool):
             or _normalize_text(payload_dict.get("status")).lower() == "incomplete"
         )
         rows = payload.get("items") if isinstance(payload, dict) else payload
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Склад 1С не подтвердил остатки.")
         items = []
-        for row in list(rows or []):
-            if not isinstance(row, dict):
-                continue
+        for row in rows:
             warehouse_name = _normalize_text(row.get("warehouse_name"))
             if args.warehouse and args.warehouse.lower() not in warehouse_name.lower():
                 continue
@@ -199,13 +228,22 @@ class BalancesSearchTool(AiTool):
                     "qty": row.get("qty_balance"),
                 }
             )
-        items.sort(key=lambda item: (-(float(item.get("qty") or 0)), item.get("warehouse") or ""))
-        returned_qty = round(sum(float(item.get("qty") or 0) for item in items), 3)
+        for item in items:
+            try:
+                qty = float(item["qty"])
+            except (TypeError, ValueError, OverflowError):
+                qty = math.nan
+            if isinstance(item["qty"], bool) or not math.isfinite(qty):
+                return AiToolResult(tool_id=self.tool_id, ok=False, error="Склад 1С вернул неполное количество.")
+        items.sort(key=lambda item: (-float(item["qty"]), item.get("warehouse") or ""))
+        returned_qty = round(sum(float(item["qty"]) for item in items), 3)
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             data={
                 "query": args.query,
+                **({"estimate": _stock_estimate(rows, args, payload_dict, source_truncated)}
+                   if args.required_units is not None else {}),
                 "total": None if source_truncated else len(items),
                 "total_qty": None if source_truncated else returned_qty,
                 "count": min(len(items), args.limit),

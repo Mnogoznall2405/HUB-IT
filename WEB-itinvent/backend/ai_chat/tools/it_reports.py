@@ -12,6 +12,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from backend.ai_chat.fleet_audit import audit_fleet
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
     AiToolExecutionContext,
@@ -118,6 +119,7 @@ class ComputersSummaryTool(AiTool):
 
 class ComponentReviewArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    view: Literal["findings", "fleet"] = Field("findings", description="fleet: аудит всех ПК, CPU, ОЗУ, HDD и план поддержки")
     branch: Optional[str] = Field(None, min_length=1, max_length=220, description="Точное название филиала")
     offset: int = Field(0, ge=0, strict=True)
     limit: int = Field(8, ge=1, le=8, strict=True)
@@ -164,33 +166,47 @@ def _component_findings(host: dict, now: int) -> dict | None:
     return result
 
 
+def fleet_population(user, database_id, branch):
+    from backend.api.v1.inventory import _visible_host_payloads
+
+    hosts, visible = _visible_host_payloads(current_user=user, db_id_selected=database_id, scope="selected")
+    records = {
+        key: row for key, row in visible.items()
+        if _normalize_text(row.get("database_id")).casefold() in ("", database_id.casefold())
+        and (not branch or _normalize_text(row.get("branch_name")).casefold() == branch.casefold())
+    }
+    return hosts, records
+
+
 class ComponentReviewTool(AiTool):
     tool_id = ITINVENT_TOOL_COMPUTERS_COMPONENT_REVIEW
     input_model = ComponentReviewArgs
     description = (
-        "Собрать аналитику по ПК для планирования замены комплектующих: отказы и износ дисков, "
+        "Для полного анализа парка и плана развития техподдержки используй view=fleet: все ПК, старые CPU, "
+        "мало памяти, HDD, потребность, этапы работ. Итоги по всему парку, items — страница. "
+        "view=findings — отказы и износ дисков, "
         "батареи, устойчивая нехватка ОЗУ, проверка охлаждения и SMART. Только полные отчёты за сутки. "
         "totals — ПК, не штуки деталей; категории пересекаются. Это рекомендации, не выполненные работы."
     )
 
     def execute(self, *, context: AiToolExecutionContext, args: ComponentReviewArgs) -> AiToolResult:
         from backend.ai_chat.tools.computers import portal_user_model
-        from backend.api.v1.inventory import _visible_host_payloads
 
         database_id = context.resolve_tool_database_id()
         if not database_id:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Не выбрана доступная база инвентаризации.")
-        hosts, visible = _visible_host_payloads(
-            current_user=portal_user_model(context.user_payload), db_id_selected=database_id, scope="selected",
-        )
-        records = {
-            key: row for key, row in visible.items()
-            if _normalize_text(row.get("database_id")).casefold() in ("", database_id.casefold())
-            and (not args.branch or _normalize_text(row.get("branch_name")).casefold() == args.branch.casefold())
-        }
+        hosts, records = fleet_population(portal_user_model(context.user_payload), database_id, args.branch)
         if not records:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Нет доступных ПК для отчёта.")
         now = int(time.time())
+        if args.view == "fleet":
+            data = audit_fleet(hosts, records, now, context.raise_if_cancelled)
+            rows = data.pop("items")
+            items = rows[args.offset:args.offset + args.limit]
+            end = args.offset + len(items)
+            data.update(branch=args.branch, items=items, count=len(items), offset=args.offset,
+                        has_more=end < len(rows), next_offset=end if end < len(rows) else None)
+            return AiToolResult(tool_id=self.tool_id, ok=True, database_id=database_id, data=data)
         by_key = {(_normalize_text(h.get("host_key")) or normalize_mac(h.get("mac_address"))): h for h in hosts}
         counts = Counter()
         flagged = []

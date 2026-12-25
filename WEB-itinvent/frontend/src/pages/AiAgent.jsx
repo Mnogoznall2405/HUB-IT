@@ -35,6 +35,7 @@ const DesktopMailSource = lazy(() => import('../components/aiAgent/DesktopMailSo
 const DesktopTemplateSource = lazy(() => import('../components/aiAgent/DesktopTemplateSource'));
 const DesktopHistoryDialog = lazy(() => import('../components/aiAgent/DesktopHistoryDialog'));
 const SharedDocuments = lazy(() => import('../components/aiAgent/SharedDocuments'));
+const FullReports = lazy(() => import('../components/aiAgent/FullReports'));
 const SharedDocflowTasks = lazy(() => import('../components/aiAgent/SharedDocflowTasks'));
 const loadAssistantConversation = () => import('./chat/ChatPageContent');
 const AssistantConversation = lazy(() => loadAssistantConversation().then(({ ChatPageContent }) => ({
@@ -1193,6 +1194,8 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
                   <DesktopActions key={JSON.stringify([frameSession.token, activeSessionId])} userId={userId} bindingId={bindingId}
                     activeSessionId={activeSessionId} preferredId={preparedMailId}
                     getSharedController={shared ? getSharedController : undefined}
+                    getReportController={getSharedController}
+                    localInstanceId={shared ? undefined : frameSession.token}
                     uploadView={uploadView?.sessionId === activeSessionId ? uploadView : null}
                     availableDocuments={transferDocuments.filter((document) => document.instanceId === frameSession.token
                       && document.sessionId === activeSessionId)} />
@@ -1271,31 +1274,44 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
               </Box>
             </Box>
           ) : null}
-          {!mobileEmbedded && shared && !covering && effectiveBridgeStatus === 'ready'
-            && (desktopHistory || stagedHistory || sharedDocumentsAvailable) ? (
+          {(!mobileEmbedded && shared && !covering && effectiveBridgeStatus === 'ready'
+            && (desktopHistory || stagedHistory || sharedDocumentsAvailable))
+            || (!covering && effectiveBridgeStatus === 'ready' && activeSessionId
+              && (hasPermission('computers.read') || hasPermission('database.read'))) ? (
             <Box sx={{
               flexShrink: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end',
               gap: 1, px: 1, py: 0.5, bgcolor: 'background.paper', color: 'text.secondary', borderBottom: 1, borderColor: 'divider',
             }}>
-              {stagedHistory ? (
-                <Box sx={{ flex: '1 1 200px', minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
-                  <Typography component="span" variant="caption" sx={{ overflowWrap: 'anywhere' }}>
-                    {`К следующему сообщению приложен файл: ${stagedHistory.file.name}`}
-                  </Typography>
-                  <Button size="small" color="inherit" onClick={() => setStagedHistory(null)}>Убрать</Button>
-                </Box>
+              {!mobileEmbedded && shared && !covering && effectiveBridgeStatus === 'ready'
+                && (desktopHistory || stagedHistory || sharedDocumentsAvailable) ? (
+                <>
+                  {stagedHistory ? (
+                    <Box sx={{ flex: '1 1 200px', minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
+                      <Typography component="span" variant="caption" sx={{ overflowWrap: 'anywhere' }}>
+                        {`К следующему сообщению приложен файл: ${stagedHistory.file.name}`}
+                      </Typography>
+                      <Button size="small" color="inherit" onClick={() => setStagedHistory(null)}>Убрать</Button>
+                    </Box>
+                  ) : <Box sx={{ flex: '1 1 200px' }} />}
+                  {desktopHistory ? (
+                    <Button size="small" onClick={() => setHistoryOpen(true)}>История на этом компьютере</Button>
+                  ) : null}
+                  {sharedDocumentsAvailable ? (
+                    <Suspense fallback={null}>
+                      <SharedDocuments
+                        key={`${frameSession.token}:${activeSessionId}`}
+                        getController={() => controllerRef.current}
+                        sessionId={activeSessionId}
+                        userId={userId}
+                      />
+                    </Suspense>
+                  ) : null}
+                </>
               ) : <Box sx={{ flex: '1 1 200px' }} />}
-              {desktopHistory ? (
-                <Button size="small" onClick={() => setHistoryOpen(true)}>История на этом компьютере</Button>
-              ) : null}
-              {sharedDocumentsAvailable ? (
+              {!covering && effectiveBridgeStatus === 'ready' && activeSessionId
+                && (hasPermission('computers.read') || hasPermission('database.read')) ? (
                 <Suspense fallback={null}>
-                  <SharedDocuments
-                    key={`${frameSession.token}:${activeSessionId}`}
-                    getController={() => controllerRef.current}
-                    sessionId={activeSessionId}
-                    userId={userId}
-                  />
+                  <FullReports />
                 </Suspense>
               ) : null}
             </Box>

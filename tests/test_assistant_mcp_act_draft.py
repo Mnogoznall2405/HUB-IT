@@ -3206,6 +3206,188 @@ def test_structured_send_requires_attachment_lifecycle(mail_intent_runtime, monk
     assert len(runtime.saved.sends) == 1
 
 
+def test_report_bundle_one_card_per_submission(mail_intent_runtime):
+    """Three differing requires_attachment calls admitted from ONE user input must
+    collapse to a single card: exact replays replay, but same-turn calls with a
+    differing payload are refused instead of stacking sibling cards."""
+    runtime = mail_intent_runtime
+    client = _mi_client()
+    for i in range(3):
+        reply = _mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True, 'subject': f'report {i}', 'body': f'details {i}'}, meta=_mi_meta())
+        if not i:
+            _mi_assert_success(reply)
+        else:
+            assert reply.json()['result']['isError']
+    assert len(_mi_rows(runtime)) == 1
+    _mi_assert_success(_mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True, 'subject': 'different request'}, meta=_mi_meta(input_id='msg_other2')))
+    assert len(_mi_rows(runtime)) == 2 and not runtime.saved.sends
+    # Later analytics steps carry no admitted input id at all: the scope/recipient
+    # fallback still collapses same-tab same-recipient waiting cards into one.
+    session_only = {'ai.opencode/sessionID': MI_OC_SESSION}
+    continuation = _mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True, 'subject': 'followup'}, meta=session_only)
+    assert continuation.json()['result']['isError'] and len(_mi_rows(runtime)) == 2
+    session_only = {'ai.opencode/sessionID': 'ses_' + 'b' * 26}
+    _mi_assert_success(_mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True, 'subject': 'analytics step one'}, meta=session_only))
+    followup = _mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True, 'subject': 'analytics step changed'}, meta=session_only)
+    assert followup.json()['result']['isError']
+    assert len(_mi_rows(runtime)) == 3 and not runtime.saved.sends
+
+
+def _bundle_pins(runtime, specs):
+    pins = []
+    for name, content in specs:
+        file_id = _stage_saved_file(runtime.saved.files, name, content)
+        pins.append({
+            'file_id': file_id,
+            'sha256': hashlib.sha256(content).hexdigest(),
+            'name': name,
+            'content': content,
+        })
+    return pins
+
+
+def _bundle_body(pins, **overrides):
+    body = {
+        **_attach_body(pins[0]['file_id'], pins[0]['sha256']),
+        'additional_documents': [
+            {'file_id': pin['file_id'], 'sha256': pin['sha256']} for pin in pins[1:]
+        ],
+    }
+    body.update(overrides)
+    return body
+
+
+def test_report_bundle_verified_send(mail_intent_runtime, monkeypatch):
+    """One requires_attachment card carries the whole report bundle: partial,
+    wrong-digest or duplicated pins never attach; the valid attach replaces the
+    waiting card exactly once; the preview exposes name/size/digest only; forged
+    confirm overrides cannot drop extras; exactly one send with all three files."""
+    from backend.ai_chat.fleet_audit import cleaning_workbook, fleet_workbook, support_document
+    from backend.json_db.works import WorksManager
+
+    runtime = mail_intent_runtime
+    client = _mi_client()
+    created = _mi_call(
+        client, runtime,
+        {**MI_ARGS, 'requires_attachment': True, 'required_attachment_count': 3},
+        meta=_mi_meta(),
+    )
+    _mi_assert_success(created)
+    [waiting] = _mi_rows(runtime)
+    monkeypatch.setattr("backend.ai_chat.tools.it_reports.fleet_population",
+                        lambda *args: ([], {"test": {"hostname": "QA-PC", "branch_name": "North"}}))
+    monkeypatch.setattr("backend.ai_chat.tools.itinvent_works.permitted_branches", lambda *args: {"north"})
+    monkeypatch.setattr("backend.json_db.works.JSONDataManager", lambda: None)
+    monkeypatch.setattr(WorksManager, "_get_pc_inventory",
+                        lambda *a, **kw: [{"id": 9, "inv_no": "INV-9", "branch_name": "North"}])
+    monkeypatch.setattr(WorksManager, "get_pc_cleanings", lambda *a, **kw: [])
+    pins = _bundle_pins(runtime, [
+        ('fleet.xlsx', fleet_workbook(None, 'qa', 'North')),
+        ('cleaning.xlsx', cleaning_workbook(None, 'qa', 'North', 90)),
+        ('support.docx', support_document(None, 'qa', 'North')),
+    ])
+    portal = _attach_client(_portal_user(perms=MI_PERMS))
+    url = f"/api/v1/chat/ai/actions/desktop/{waiting.id}/attach-document"
+
+    # Partial bundle (primary + one extra) does not satisfy the required count.
+    partial = portal.post(url, json=_bundle_body(pins[:2]))
+    assert partial.status_code == 409, partial.text
+    # Wrong digest on the third extra is refused.
+    wrong = portal.post(url, json=_bundle_body([pins[0], pins[1], {**pins[2], 'sha256': '0' * 64}]))
+    assert wrong.status_code == 409, wrong.text
+    # Duplicated file ids inside one bundle are refused.
+    duplicate = portal.post(url, json=_bundle_body([pins[0], pins[1], pins[1]]))
+    assert duplicate.status_code == 409, duplicate.text
+    rows = _mi_rows(runtime)
+    assert len(rows) == 1 and rows[0].status == 'pending'
+
+    attached = portal.post(url, json=_bundle_body(pins))
+    assert attached.status_code == 200, attached.text
+    bound_id = attached.json()['id']
+    assert bound_id != waiting.id
+    rows = _mi_rows(runtime)
+    assert len(rows) == 2
+    assert sum(row.status == 'pending' for row in rows) == 1
+    bound_row = next(row for row in rows if row.id == bound_id)
+    duplicate_call = _mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True,
+                                               'required_attachment_count': 3}, meta=_mi_meta())
+    assert duplicate_call.json()['result']['isError']
+    assert len(_mi_rows(runtime)) == 2 and not runtime.saved.sends
+    preview_mail = json.loads(bound_row.preview_json)['mail']
+    assert preview_mail['attachment_count'] == 3
+    assert preview_mail['saved_document'] == {
+        'file_name': 'fleet.xlsx',
+        'size': len(pins[0]['content']),
+        'sha256': pins[0]['sha256'],
+    }
+    extras = preview_mail['additional_documents']
+    assert [entry['file_name'] for entry in extras] == ['cleaning.xlsx', 'support.docx']
+    for entry, pin in zip(extras, pins[1:]):
+        assert set(entry) == {'file_name', 'size', 'sha256'}
+        assert entry['size'] == len(pin['content'])
+        assert entry['sha256'] == pin['sha256']
+
+    # Forged confirm overrides can never drop or rewrite the extra pins.
+    for forged in (
+        {'additional_documents': []},
+        {'additional_documents': [{'file_id': pins[0]['file_id'], 'sha256': pins[0]['sha256']}]},
+    ):
+        refused = portal.post(f"/api/v1/chat/ai/actions/{bound_id}/confirm", json=forged)
+        assert 400 <= refused.status_code < 500, (forged, refused.text)
+        assert runtime.saved.sends == []
+        with app_session(runtime.saved.act.url) as db:
+            assert db.get(AppAiPendingAction, bound_id).status == 'pending'
+
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{bound_id}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert len(runtime.saved.sends) == 1
+    assert runtime.saved.sends[0]['attachments'] == [
+        ('fleet.xlsx', pins[0]['content']),
+        ('cleaning.xlsx', pins[1]['content']),
+        ('support.docx', pins[2]['content']),
+    ]
+    replay = portal.post(f"/api/v1/chat/ai/actions/{bound_id}/confirm")
+    assert replay.status_code == 200, replay.text
+    assert len(runtime.saved.sends) == 1
+
+
+def test_report_bundle_stale_extra(mail_intent_runtime):
+    """A bundle extra that disappears after the attach re-checks at confirm time:
+    delivery is blocked entirely — no partial send, card not delivered."""
+    runtime = mail_intent_runtime
+    client = _mi_client()
+    created = _mi_call(
+        client, runtime,
+        {**MI_ARGS, 'requires_attachment': True, 'required_attachment_count': 3},
+        meta=_mi_meta(),
+    )
+    _mi_assert_success(created)
+    [waiting] = _mi_rows(runtime)
+    pins = _bundle_pins(runtime, [
+        ('stale-a.docx', b'stale-bytes-aaaaaaaaaaaaaaaa0001'),
+        ('stale-b.docx', b'stale-bytes-bbbbbbbbbbbbbbbb0002'),
+        ('stale-c.docx', b'stale-bytes-cccccccccccccccc0003'),
+    ])
+    portal = _attach_client(_portal_user(perms=MI_PERMS))
+    attached = portal.post(
+        f"/api/v1/chat/ai/actions/desktop/{waiting.id}/attach-document",
+        json=_bundle_body(pins),
+    )
+    assert attached.status_code == 200, attached.text
+    bound_id = attached.json()['id']
+
+    # The second bundle file vanishes before the employee confirms.
+    runtime.saved.files.delete_file(file_id=pins[1]['file_id'], user_id=99)
+
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{bound_id}/confirm")
+    assert confirm.status_code != 200 or confirm.json().get('status') == 'failed', confirm.text
+    assert runtime.saved.sends == []
+    with app_session(runtime.saved.act.url) as db:
+        assert db.get(AppAiPendingAction, bound_id).status != 'delivered'
+
+
+
+
 def _attach_user_without_mail():
     return _portal_user(perms=[perm for perm in MI_PERMS if perm != "mail.access"])
 

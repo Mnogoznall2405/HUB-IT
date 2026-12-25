@@ -9,6 +9,7 @@
  */
 
 import { MAIL_IMAGE_MIME } from '../api/assistantDocumentTransfer';
+import { documentCandidates } from './opencodeDocumentCandidates';
 
 const COMPLETED_LIMIT = 12;
 const COMPLETED_TOTAL_BYTES = 32 * 1024 * 1024;
@@ -51,6 +52,43 @@ export const mailSendToolProof = (part, actionId) => {
 };
 
 export const MAIL_MATCH_PENDING = 'pending';
+
+/**
+ * Exact-turn projection of the documents OpenCode generated in the one turn that
+ * produced this waiting structured-send card. Same anchoring as the composer-upload
+ * matcher: the non-replayed proof row, a fully closed succeeded turn, exactly one
+ * non-automation user submission, exactly one mail-draft tool and no error rows.
+ * Anything inconclusive is MAIL_MATCH_PENDING while the turn may still be
+ * materializing, or null — never a guess by file name or text. A conclusive turn
+ * yields the verified-receipt document candidates of exactly that turn (possibly
+ * empty), useful for the employee's explicit multi-attachment bundle choice.
+ */
+export const generatedMailDocuments = (data, sessionId, actionId) => {
+  if (!Array.isArray(data) || !data.length || data.length > DOCUMENT_HISTORY_LIMIT) return null;
+  const index = data.findIndex((row) => row?.type === 'assistant' && !row.error
+    && Array.isArray(row.content) && row.content.some((part) => mailSendToolProof(part, actionId)));
+  if (index < 0) {
+    return data[0]?.type === 'idle' && data[0]?.outcome === 'succeeded' ? null : MAIL_MATCH_PENDING;
+  }
+  const close = data.slice(0, index).findLastIndex((row) => row?.type === 'idle');
+  const open = data.findIndex((row, i) => i > index && row?.type === 'idle');
+  if (close < 0) return MAIL_MATCH_PENDING;
+  if (data[close]?.outcome !== 'succeeded') return null;
+  if (open < 0 && data.length === DOCUMENT_HISTORY_LIMIT) return null;
+  const turn = data.slice(close + 1, open < 0 ? data.length : open);
+  const users = turn.filter((row) => row?.type === 'user');
+  if (users.length !== 1 || users[0].error || data.indexOf(users[0]) <= index) return null;
+  const tools = turn.flatMap((row) => (row?.type === 'assistant' && Array.isArray(row.content)
+    ? row.content.filter((part) => part.type === 'tool')
+    : []));
+  if (turn.some((row) => row?.error)
+    || tools.filter((part) => /office_action_mail_send_draft$/.test(part.name)).length !== 1) return null;
+  const metadata = users[0].metadata;
+  if (!metadata || typeof metadata !== 'object') return null;
+  if (Object.hasOwn(metadata, 'automation')) return null;
+  if (Array.isArray(metadata.comments) && metadata.comments.length) return null;
+  return documentCandidates([data[close], ...turn], sessionId);
+};
 
 /**
  * Proof-first exact-turn matcher. The pending-action proof row anchors the turn; the

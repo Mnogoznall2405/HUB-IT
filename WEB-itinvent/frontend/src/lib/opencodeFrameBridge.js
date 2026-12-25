@@ -2386,6 +2386,9 @@ export const createOpencodeFrameBridgeController = ({
       ? readLocalJson(`/api/session/${id}/message?limit=32&order=desc`, (body) => body.data)
       : null),
     readSharedDocument: (doc, signal) => readSharedDocument(doc, signal),
+    // Exact-turn report metadata reader for the multi-attachment bundle: trusted
+    // controller only, valid for desktop and shared, never serialized to the frame.
+    listReportDocuments: (id) => (!localHistoryOnly && typeof id === 'string' && /^ses_[A-Za-z0-9]{26}$/.test(id) && sessionStillLive(id) ? readLocalJson(`/api/session/${id}/message?limit=${DOCUMENT_HISTORY_LIMIT}&order=desc`, (body) => body.data) : null),
     // Portal-only mail-upload surface: safe session-scoped listing and the exact-turn
     // auto-attach claim. Never serialized into postMessage — controller object only.
     listMailUploads: (sessionId) => (shared && !localHistoryOnly && mailUploads

@@ -375,9 +375,10 @@ class MailDraftArgs(BaseModel):
 class MailSendDraftArgs(MailDraftArgs):
     model_config = ConfigDict(extra="forbid")
 
-    requires_attachment: bool = Field(default=False, strict=True, description='Set true for one local or generated document. For a file attached to this prompt that the employee asks to email, set requires_attachment=true, never attachment_version. HUB handles the attachment. Ask to check the card, not to re-upload. Never pass local paths, file IDs, attachment_refs or generated_file_specs for it.')
+    requires_attachment: bool = Field(default=False, strict=True, description='Set true for one or more local or generated documents in one draft. For a file attached to this prompt that the employee asks to email, set requires_attachment=true, never attachment_version. HUB handles the attachment. Ask to check the card, not to re-upload. Never pass local paths, file IDs, attachment_refs or generated_file_specs for it.')
     attachment_version: Literal['latest', 'previous', 'both', 'choose'] | None = Field(default=None, description='For an EXISTING document in shared HUB chat use latest, previous, both (two documents), or choose if ambiguous. Never recreate a file. HUB resolves and pins verified versions for employee confirmation.')
     attachment_name: str | None = Field(default=None, max_length=255, description='Optional exact document name mentioned by employee in the shared conversation, never a path or ID.')
+    required_attachment_count: int | None = Field(None, strict=True, ge=1, le=5, description='Exact number of requested files for one requires_attachment card. Use a single draft for all reports; never split by file.')
 
     @field_validator("attachment_name", mode="before")
     @classmethod
@@ -397,6 +398,8 @@ class MailSendDraftArgs(MailDraftArgs):
 
     @model_validator(mode="after")
     def _validate_history_selector(self):
+        if self.required_attachment_count is not None and not self.requires_attachment:
+            raise ValueError("required_attachment_count is only valid with requires_attachment")
         if self.attachment_name and self.attachment_version not in {"latest", "previous"}:
             raise ValueError("attachment_name is only valid with attachment_version latest or previous")
         if self.attachment_version is not None:
@@ -427,7 +430,7 @@ class SharedMailSendArgs(MailSendDraftArgs):
             if raw in self.model_fields_set:
                 raise ValueError(f"{raw} is never accepted on the shared send")
         if self.edit_ref is not None and (
-            {"requires_attachment", "attachment_version", "attachment_name"} & self.model_fields_set
+            {"requires_attachment", "attachment_version", "attachment_name", "required_attachment_count"} & self.model_fields_set
         ):
             raise ValueError("an edit carries complete updated recipients, subject and body; omit all attachment options")
         return self
@@ -914,9 +917,13 @@ class MailSendDraftTool(AiTool):
 
     def execute(self, *, context: AiToolExecutionContext, args: MailSendDraftArgs) -> AiToolResult:
         _require_permission(context, PERM_MAIL_ACCESS)
-        from backend.ai_chat.action_cards import build_office_mail_draft
+        from backend.ai_chat.action_cards import MailBundleConflictError, build_office_mail_draft
 
         review = (context.tool_settings or {}).get("mail_review")
+        if args.required_attachment_count is not None and context.bot_id != "hub-assistant-mcp":
+            # The exact bundle count is a structured MCP contract only: anywhere else
+            # it must be refused outright, never silently dropped into a downgrade.
+            raise AiToolValidationError("Точное число вложений доступно только в Desktop-ассистенте.")
         if context.bot_id == "hub-assistant-mcp" and (args.attachment_refs or args.generated_file_specs):
             raise AiToolValidationError("Для вложения используйте requires_attachment и карточку ассистента.")
         edit_ref = getattr(args, "edit_ref", None)
@@ -964,6 +971,7 @@ class MailSendDraftTool(AiTool):
         payload.pop("edit_ref", None)
         # The signed reference is proof for one server-side resolution, never card state.
         payload.pop("file_ref", None)
+        required_count = payload.pop("required_attachment_count", None)
         try:
             card = build_office_mail_draft(
                 action_type="office.mail.send",
@@ -975,7 +983,13 @@ class MailSendDraftTool(AiTool):
                 review=review if isinstance(review, dict) else None,
                 requires_attachment=requires_attachment,
                 saved_document=saved_document,
+                required_attachment_count=required_count,
+                attachment_turn=(context.tool_settings or {}).get("attachment_turn") if requires_attachment else None,
             )
+        except MailBundleConflictError as exc:
+            # Same-submission bundle collision: the model must correct its behavior,
+            # so this is a tool-level error result it can read — not a protocol error.
+            return AiToolResult(tool_id=self.tool_id, ok=False, database_id=None, error=str(exc))
         except ValueError as exc:
             # Build-time refusals (missing recipients, stale or attachment-protected
             # replace targets) are model-correctable input problems, not internal
@@ -1148,7 +1162,7 @@ class MailSendDraftTool(AiTool):
                 conversation_id=context.conversation_id,
                 run_id=context.run_id,
                 requester_user_id=int(context.user_id),
-                payload={key: value for key, value in args.model_dump(mode="json").items() if key != "edit_ref"},
+                payload={key: value for key, value in args.model_dump(mode="json").items() if key not in {"edit_ref", "required_attachment_count"}},
                 pin_delivery=True,
                 review=review if isinstance(review, dict) else None,
                 history_documents=pins,

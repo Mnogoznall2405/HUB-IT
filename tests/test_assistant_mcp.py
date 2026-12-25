@@ -659,6 +659,111 @@ def test_component_review_separates_replacement_upgrade_and_diagnostics(mcp_runt
     assert _report_call(mcp_runtime, maintenance, name, branch="South")["isError"]
 
 
+def test_calendar_cleaning_and_full_export_ignore_future_and_unauthorized_events(mcp_runtime, maintenance, monkeypatch):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    events = [{"timestamp": at, "equipment_id": 11, "branch": "North", "db_name": "fleet"}
+              for at in ("2024-01-31T23:59:59", "2024-02-01T00:00:00", "2024-02-29T23:59:59.999999",
+                         "2024-03-01T00:00:00", "2099-01-01T12:00:00")]
+    events.append(dict(events[1], equipment_id=12, branch="South"))
+    monkeypatch.setattr(it_object_branch_scope, "branch_scope", lambda user, db: frozenset({1}))
+    monkeypatch.setattr("backend.database.queries.get_all_branches",
+                        lambda db: [{"id": 1, "name": "North"}, {"id": 2, "name": "South"}])
+    monkeypatch.setattr("backend.json_db.works.JSONDataManager", lambda: SimpleNamespace(
+        load_json=lambda name, default_content=None: events))
+    inventory = [{"id": i, "inv_no": f"INV-{i}", "branch_name": "North", "type_name": "PC"} for i in range(1, 418)]
+    inventory.append({"id": 418, "branch_name": "South", "type_name": "PC"})
+    monkeypatch.setattr("backend.database.connection.get_db",
+                        lambda db: SimpleNamespace(execute_query=lambda *args: inventory))
+    report = _report(mcp_runtime, maintenance, "hub_itinvent_works_statistics", kind="pc_cleaning_plan",
+                     date_from="2024-02-01", date_to="2024-02-29", compare_from="2024-01-01", compare_to="2024-01-31")
+    assert report["totals"]["cleanings_period"] == 2 and report["totals"]["cleaned_pc"] == 1
+    assert report["totals"]["remaining_pc"] == 416 and report["comparison"]["delta"]["cleanings_period"] == 1
+    assert "South" not in str(report)
+    response = mcp_runtime.client.get("/api/v1/assistant/reports/cleaning.xlsx?period_days=90",
+                                     headers={"Authorization": f"Bearer {mcp_runtime.access_jwt}"})
+    assert response.status_code == 200
+    book = load_workbook(BytesIO(response.content))
+    rows = list(book["Все ПК"].values)[1:]
+    assert len(rows) == 417 and {r[2] for r in rows} == {f"INV-{i}" for i in range(1, 418)}
+    assert "South" not in str(rows) and "2099-" not in str(rows)
+
+
+def test_calendar_mfu_groups_keep_cartridges_distinct_from_other_work(mcp_runtime, maintenance):
+    day = (datetime.now() - timedelta(days=2)).date().isoformat()
+    report = _report(mcp_runtime, maintenance, "hub_mfu_maintenance_statistics",
+                     date_from=day, date_to=day, group_by="component")
+    assert report["totals"] == {"total_operations": 4, "cartridge_replacements": 2}
+    assert {r["component"]: r["total_operations"] for r in report["items"]} == {"cartridge": 2, "drum": 1, "fuser": 1}
+
+
+def test_full_fleet_report_includes_every_visible_pc_and_support_plan(mcp_runtime, maintenance, monkeypatch):
+    from io import BytesIO
+
+    from docx import Document
+    from openpyxl import load_workbook
+
+    now = int(time.time())
+    records = [{"host_key": str(i), "hostname": f"PC-{i}", "inventory_inv_no": f"INV-{i}",
+                "database_id": "fleet" if i != 54 else "other", "branch_name": "North" if i != 53 else "South"}
+               for i in range(55)]
+    hosts = [{"host_key": str(i), "last_full_snapshot_at": now, "cpu_model": "Intel(R) Core(TM) i5-12400",
+              "ram_gb": 16, "user_login": "private-login"} for i in range(52)]
+    hosts[0].update(cpu_model="Intel(R) Core(TM) i5-4570 CPU @ 3.20GHz", ram_gb=3.91,
+                    hardware_passport={"ram_slots_free": 1, "ram_modules": [{"type": "DDR3", "speed_mhz": 1600}]},
+                    storage=[{"media_type": "HDD", "health_status": "Healthy"}])
+    hosts[1].update(cpu_model="AMD Ryzen 5 2600 Six-Core Processor", ram_gb=7.93)
+    hosts[2].update(cpu_model="Unknown", ram_gb=None)
+    hosts[3].update(last_full_snapshot_at=now - 90000, ram_gb=2, cpu_model="Intel Core i3-2100")
+    hosts[4].update(cpu_model="=HYPERLINK(1)", ops_health={"system_drive_free_gb": 2})
+    hosts[5].update(cpu_model="Intel(R) Core(TM) i5-1035G1", storage=[
+        {"health_status": "Warning", "temperature": 68, "extended_info": {"read_errors_uncorrected": 2}},
+    ])
+    hosts[51].update(storage=[{"health_status": "Failed", "wear_out_percentage": 95},
+                              {"health_status": "Failed"}])
+    monkeypatch.setattr("backend.api.v1.inventory._visible_host_payloads",
+                        lambda **kw: (hosts, {r["host_key"]: r for r in records}))
+    name = "hub_itinvent_computers_component_review"
+    page = _report(mcp_runtime, maintenance, name, view="fleet", branch="North", limit=1)
+    assert page["count"] == 1 and page["next_offset"] == 1
+    assert page["totals"]["visible_pc"] == 53 and page["totals"]["needs_refresh"] == 2
+    assert page["fleet"]["legacy_cpu_pc"] == 2 and page["fleet"]["low_ram_pc"] == 1
+    assert page["fleet"]["hdd_pc"] == 1 and page["fleet"]["low_space_pc"] == 1
+    assert page["fleet"]["drive_replacement_units"] == 2
+    assert page["totals"]["stale_reports"] == page["totals"]["missing_reports"] == 1
+    assert page["fleet"]["drive_warning_pc"] == page["fleet"]["drive_hot_pc"] == page["fleet"]["smart_errors_pc"] == 1
+    assert page["fleet"]["drive_wear_pc"] == 1
+    assert page["fleet"]["cpu_unclassified_pc"] == 2 and page["fleet"]["ram_unknown_pc"] == 1
+    assert page["items"][0]["hostname"] == "PC-51"
+    assert all(step["check"] for step in page["support_plan"])
+    url = "/api/v1/assistant/reports/fleet.xlsx?branch=North"
+    assert mcp_runtime.client.get(url).status_code in (401, 403)
+    headers = {"Authorization": f"Bearer {mcp_runtime.access_jwt}"}
+    response = mcp_runtime.client.get(url, headers=headers)
+    assert response.status_code == 200, response.content[:160]
+    book = load_workbook(BytesIO(response.content))
+    sheet = book["Все ПК"]
+    rows = list(sheet.values)[1:]
+    assert len(rows) == 53 and {row[0] for row in rows} == {f"PC-{i}" for i in range(53)}
+    assert "private-login" not in str(rows) and "South" not in str(rows)
+    assert "DDR3" in str(rows) and "1600" in str(rows) and "i5-4570" in str(rows)
+    assert not any(cell.data_type == "f" for row in sheet for cell in row)
+    assert book["План поддержки"].max_row > 2
+    plan_url = "/api/v1/assistant/reports/support.docx?branch=North"
+    word = mcp_runtime.client.get(plan_url, headers=headers)
+    assert word.status_code == 200
+    plan = Document(BytesIO(word.content))
+    text = "\n".join(p.text for p in plan.paragraphs)
+    assert "Всего ПК: 53" in text and "Свежие отчёты: 51" in text
+    assert "private-login" not in text and "South" not in text
+    assert "90 дней" in plan.tables[0].rows[-1].cells[0].text
+    mcp_runtime.raw_user["custom_permissions"] = ["permissions.exact", "chat.ai.sandbox", "database.read"]
+    assert mcp_runtime.client.get(url, headers=headers).status_code == 403
+    assert mcp_runtime.client.get(plan_url, headers=headers).status_code == 403
+
+
 def test_maintenance_restricts_owner_and_refuses_missing_database_or_failed_inventory(
     mcp_runtime, maintenance, monkeypatch,
 ):

@@ -8,12 +8,12 @@ import re
 import threading
 import time
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ValidationError, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import ClientDisconnect
@@ -32,6 +32,8 @@ from backend.services.authorization_service import (
     PERM_CHAT_AI_WEBFETCH,
     PERM_CHAT_AI_WEBSEARCH,
     PERM_CHAT_READ,
+    PERM_COMPUTERS_READ,
+    PERM_DATABASE_READ,
     PERM_MAIL_ACCESS,
 )
 from backend.services.session_auth_context_service import session_auth_context_service
@@ -349,6 +351,38 @@ def _completion_payload(completion: Any) -> dict[str, Any]:
     if not payload:
         raise OpenRouterClientError("Provider returned an unsupported completion")
     return dict(payload)
+
+
+@router.get("/reports/{filename}")
+def download_assistant_report(
+    filename: Literal["fleet.xlsx", "cleaning.xlsx", "support.docx"],
+    branch: str | None = Query(None, min_length=1, max_length=220),
+    period_days: int = Query(90, ge=1, le=3650),
+    current_user: User = Depends(_assistant_permission),
+):
+    """Recompute under the current portal permissions; never accept rows or a DB id from the frame."""
+    from backend.ai_chat.fleet_audit import cleaning_workbook, fleet_workbook, support_document
+    from backend.ai_chat.tools.context import normalize_database_id
+    from .mcp import _user_payload, resolve_effective_database_id
+
+    ensure_user_permission(current_user, PERM_DATABASE_READ if filename == "cleaning.xlsx" else PERM_COMPUTERS_READ)
+    database_id = normalize_database_id(resolve_effective_database_id(user_payload=_user_payload(current_user)))
+    if not database_id:
+        raise HTTPException(409, "Не выбрана доступная база инвентаризации.")
+    try:
+        if filename == "cleaning.xlsx":
+            content = cleaning_workbook(current_user, database_id, branch, period_days)
+        elif filename == "support.docx":
+            content = support_document(current_user, database_id, branch)
+        else:
+            content = fleet_workbook(current_user, database_id, branch)
+    except ValueError as exc:
+        raise HTTPException(409, "Проверьте доступность данных и выбранный филиал.") from exc
+    mime = ("application/vnd.openxmlformats-officedocument.wordprocessingml.document" if filename == "support.docx"
+            else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    return Response(content, media_type=mime,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                             "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/session-binding")

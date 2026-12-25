@@ -189,4 +189,24 @@ describe('shared-history mail cards', () => {
     // The pinned sha256 ('aaa…') does not match the bytes: no download, explicit denial.
     expect(await screen.findByText('Документ изменился или недоступен. Скачивание отменено.')).toBeInTheDocument();
   });
+
+  it('shows the primary and every additional pinned document by name with no waiting label', () => {
+    renderCard(buildCard({
+      requires_attachment: true,
+      attachment_count: 3,
+      saved_document: { file_name: 'fleet.xlsx', size: 1024, sha256: 'a'.repeat(64) },
+      additional_documents: [
+        { file_name: 'cleaning.xlsx', size: 2048, sha256: 'b'.repeat(64) },
+        { file_name: 'support.docx', size: 4096, sha256: 'c'.repeat(64) },
+      ],
+    }));
+
+    expect(screen.getByText(/fleet\.xlsx/)).toBeTruthy();
+    expect(screen.getByText(/cleaning\.xlsx/)).toBeTruthy();
+    expect(screen.getByText(/support\.docx/)).toBeTruthy();
+    // A fully pinned bundle is not a waiting card: no attachment-pending guidance.
+    expect(screen.queryByText('Нужно вложение')).toBeNull();
+    expect(screen.queryByText(/Прикрепите документ в ассистенте/)).toBeNull();
+  });
+
 });

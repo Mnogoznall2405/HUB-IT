@@ -1052,6 +1052,14 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
                 {`Вложение из Моих файлов: ${formatPinnedSavedDocument(mail.saved_document)}`}
               </Typography>
             ) : null}
+            {Array.isArray(mail.additional_documents) ? mail.additional_documents.map((pin) => (
+              pin && typeof pin === 'object' && pin.file_name ? (
+                <Typography key={pin.file_name}
+                  sx={{ fontSize: 12.5, color: ui.textSecondary, overflowWrap: 'anywhere' }}>
+                  {`Вложение из Моих файлов: ${formatPinnedSavedDocument(pin)}`}
+                </Typography>
+              ) : null
+            )) : null}
             {historyPins && historyPins.length > 0 ? (
               <Stack spacing={0.25} aria-label="Документы из общего чата">
                 {historyPins.map((pin) => (

@@ -248,6 +248,7 @@ class DesktopMailAttachmentRequest(SavedDocumentPinRequest):
 
     binding_id: str = Field(min_length=1, max_length=64)
     opencode_session_id: str = Field(pattern=OPENCODE_SESSION)
+    additional_documents: list[SavedDocumentPinRequest] = Field(default_factory=list, max_length=4)
 
 
 class SavedDocumentMailDraftRequest(SavedDocumentPinRequest):
