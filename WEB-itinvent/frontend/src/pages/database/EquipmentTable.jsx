@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Checkbox,
@@ -35,10 +35,14 @@ import EquipmentPhotoIndicator from './EquipmentPhotoIndicator';
 import { EmployeeCompareBadge, useEmployeeCompare } from './employeeCompareContext';
 import { getOneCMark, getOneCMarkChanges, getOneCMarkKind, useOneCMarks } from './oneCMarksContext';
 import { isPartNoMissingIn1C } from './partNoCheck';
+import { useWindowVirtualRows } from '../myFiles/useWindowVirtualRows';
 
 const TABLE_VIRTUALIZE_THRESHOLD = 40;
-// Single-line rows: the virtualizer's spacer math relies on this exact height,
-// so every row (equipment and consumables) is pinned to it.
+// Document-scrolled rooms (pageScroll) mount plain rows below this size and
+// window-virtualize at or above it — a few hundred rows cost less mounted
+// whole than clipped by an inner scroller.
+const PAGE_WINDOW_THRESHOLD = 200;
+// The virtualizers' spacer math relies on this exact pinned row height.
 const ROW_HEIGHT = 44;
 const TABLE_MAX_HEIGHT = ROW_HEIGHT * 12 + 48;
 const TABLE_WIDTHS = {
@@ -91,6 +95,7 @@ const EquipmentRow = memo(function EquipmentRow({
   canDelete = false,
   canDeleteEquipment = false,
   showExtraColumns = true,
+  ariaRowIndex = undefined,
 }) {
   const invNo = String(item.INV_NO || item.inv_no || '');
   const itemId = toItemId(item);
@@ -119,7 +124,7 @@ const EquipmentRow = memo(function EquipmentRow({
 
   if (isConsumablesMode) {
     return (
-      <TableRow hover sx={compactRowSx(theme, isMobile)}>
+      <TableRow hover sx={compactRowSx(theme, isMobile)} aria-rowindex={ariaRowIndex}>
         <TableCell sx={{ width: TABLE_WIDTHS.consumables.inv }}>
           <Tooltip title={`ID: ${itemId || '-'}`} placement="top-start">
             <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.2 }} noWrap>
@@ -181,6 +186,7 @@ const EquipmentRow = memo(function EquipmentRow({
       hover
       tabIndex={0}
       aria-haspopup="menu"
+      aria-rowindex={ariaRowIndex}
       onClick={onRowClick ? (event) => onRowClick(event, item, actions) : undefined}
       onKeyDown={onRowKeyDown ? (event) => onRowKeyDown(event, item, actions) : undefined}
       sx={{
@@ -306,6 +312,83 @@ const EquipmentRow = memo(function EquipmentRow({
   );
 });
 
+// Narrow-layout header pinning: once the container becomes a horizontal
+// scrollport, CSS sticky is re-rooted to it and the header can no longer
+// follow the document scroll. In that layout only, translate the thead along
+// with the window — clamped inside the room — and keep the native sticky
+// behavior untouched otherwise.
+function useRoomHeader(ref, enabled) {
+  useLayoutEffect(() => {
+    const room = ref.current;
+    const head = room?.querySelector('thead');
+    if (!enabled || !head || typeof ResizeObserver === 'undefined') return undefined;
+    const pin = () => {
+      const bounds = room.getBoundingClientRect();
+      const offset = -bounds.top - room.clientTop;
+      head.style.transform = `translateY(clamp(0px, calc(${offset}px + var(--app-shell-top-offset, 0px)), ${Math.max(0, room.clientHeight - head.offsetHeight)}px))`;
+    };
+    const measure = () => {
+      room.style.setProperty('--room-head-height', `${head.offsetHeight}px`);
+      const cells = head.querySelectorAll('th, td');
+      if (getComputedStyle(room).overflowX === 'auto') {
+        // Sticky inside the scrollport would push the cells down by the shell
+        // offset a second time — the transform pin owns the position here.
+        cells.forEach((cell) => { cell.style.top = '0px'; });
+        window.addEventListener('scroll', pin, { passive: true });
+        head.style.zIndex = '3';
+        pin();
+      } else {
+        cells.forEach((cell) => { cell.style.removeProperty('top'); });
+        window.removeEventListener('scroll', pin);
+        head.style.removeProperty('transform');
+        head.style.removeProperty('z-index');
+      }
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(room);
+    observer.observe(head);
+    measure();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', pin);
+      head.querySelectorAll('th, td').forEach((cell) => { cell.style.removeProperty('top'); });
+      head.style.removeProperty('transform');
+      head.style.removeProperty('z-index');
+      room.style.removeProperty('--room-head-height');
+    };
+  }, [enabled, ref]);
+}
+
+// Shared spacer row: preserves the document/table height while only the
+// visible slice is mounted. aria-hidden — it carries no data.
+function Spacer({ height, colSpan }) {
+  if (height <= 0) return null;
+  return (
+    <TableRow aria-hidden="true">
+      <TableCell colSpan={colSpan} sx={{ p: 0, borderBottom: 'none', height }} />
+    </TableRow>
+  );
+}
+
+// Window-virtualized body for document-scrolled rooms: the table scrolls with
+// the page, so the mounted slice follows the window position instead of an
+// inner scroller. Mounted only at >= PAGE_WINDOW_THRESHOLD rows.
+function RoomWindowBody({ count, colSpan, renderRows }) {
+  const { containerRef, start, end, topSpacerHeight, bottomSpacerHeight } = useWindowVirtualRows({
+    itemCount: count,
+    rowHeight: ROW_HEIGHT,
+    overscan: 56,
+    trackWidth: false,
+  });
+  return (
+    <TableBody ref={containerRef}>
+      <Spacer height={topSpacerHeight} colSpan={colSpan} />
+      {renderRows(start, end)}
+      <Spacer height={bottomSpacerHeight} colSpan={colSpan} />
+    </TableBody>
+  );
+}
+
 const EquipmentTable = memo(function EquipmentTable({
   items,
   isMobile,
@@ -331,19 +414,22 @@ const EquipmentTable = memo(function EquipmentTable({
   canDeleteEquipment = false,
   fillHeight = 0,
   showExtraColumns = true,
+  pageScroll = false,
 }) {
   const [scrollTop, setScrollTop] = useState(0);
   const pendingScrollTopRef = useRef(0);
   const scrollRafRef = useRef(0);
   const isConsumablesMode = dataMode === DATA_MODE_CONSUMABLES;
   const { openRowMenu, openRowMenuFromKeyboard, rowMenu } = useRowActionMenu(onAction);
+  const roomRef = useRef(null);
+  useRoomHeader(roomRef, pageScroll);
 
   const sortedItems = useMemo(
     () => sortEquipmentItems(items, tableSort),
     [items, tableSort]
   );
 
-  const useVirtualization = sortedItems.length >= TABLE_VIRTUALIZE_THRESHOLD;
+  const useVirtualization = !pageScroll && sortedItems.length >= TABLE_VIRTUALIZE_THRESHOLD;
   const rowHeight = ROW_HEIGHT;
   // fillHeight (px) — растянуть таблицу до низа экрана; без него высота ограничена 12 строками.
   const viewportHeight = useVirtualization
@@ -363,9 +449,42 @@ const EquipmentTable = memo(function EquipmentTable({
     )
     : sortedItems.length;
 
-  const visibleItems = useVirtualization ? sortedItems.slice(startIndex, endIndex) : sortedItems;
   const topSpacerHeight = useVirtualization ? startIndex * rowHeight : 0;
   const bottomSpacerHeight = useVirtualization ? Math.max(0, (sortedItems.length - endIndex) * rowHeight) : 0;
+
+  // One row-rendering path for every body variant: bounded-scroller slices,
+  // plain page rows and the window-virtualized room body all mount the same
+  // EquipmentRow tree; only the (start, end) window differs.
+  const renderRows = (start, end) => sortedItems.slice(start, end).map((item, idx) => {
+    const invNo = toInvNo(item);
+    const isSelected = selectedItemsSet.has(invNo);
+    return (
+      <EquipmentRow
+        key={invNo || `row-${start + idx}`}
+        ariaRowIndex={pageScroll ? start + idx + 2 : undefined}
+        item={item}
+        isSelected={isSelected}
+        isMobile={isMobile}
+        theme={theme}
+        onSelect={onSelect}
+        onAction={onAction}
+        onRowClick={openRowMenu}
+        onRowKeyDown={openRowMenuFromKeyboard}
+        onOpenEmployee={onOpenEmployee}
+        onOpenCurrentAct={onOpenCurrentAct}
+        openingCurrentActDocNo={openingCurrentActDocNo}
+        onEditConsumableQty={onEditConsumableQty}
+        onDeleteConsumable={onDeleteConsumable}
+        onShowConsumableQr={onShowConsumableQr}
+        allowSelection={allowSelection}
+        dataMode={dataMode}
+        canWrite={canWrite}
+        canDelete={canDelete}
+        canDeleteEquipment={canDeleteEquipment}
+        showExtraColumns={showExtraColumns}
+      />
+    );
+  });
   const extraCols = showExtraColumns ? 3 : 0;
   const colSpan = isConsumablesMode ? 5 : (isMobile ? 3 + extraCols : (allowSelection ? 6 : 5) + extraCols);
   const tableMinWidth = isConsumablesMode
@@ -412,8 +531,18 @@ const EquipmentTable = memo(function EquipmentTable({
     <TableContainer
       component={Paper}
       variant="outlined"
-      onScroll={handleContainerScroll}
-      sx={{
+      ref={pageScroll ? roomRef : undefined}
+      onScroll={useVirtualization ? handleContainerScroll : undefined}
+      sx={pageScroll ? {
+        borderRadius: 2,
+        boxShadow: 'none',
+        // Document scroll owns the room; horizontal overflow only when the
+        // container itself is narrower than the table.
+        overflow: 'visible',
+        [`@container (max-width: ${tableMinWidth + 2}px)`]: { overflowX: 'auto' },
+        '& .MuiTableCell-stickyHeader': { top: 'var(--app-shell-top-offset, 0px)', bgcolor: 'background.paper' },
+        '& tbody tr, & tbody tr :focus': { scrollMarginTop: 'calc(var(--app-shell-top-offset, 0px) + var(--room-head-height, 88px))' },
+      } : {
         borderRadius: 2,
         boxShadow: 'none',
         maxHeight: viewportHeight,
@@ -425,8 +554,8 @@ const EquipmentTable = memo(function EquipmentTable({
     >
       <Table
         size="small"
-        // Шапка остаётся видимой при прокрутке виртуализированного списка (≥40 строк).
         stickyHeader
+        aria-rowcount={pageScroll ? sortedItems.length + 1 : undefined}
         sx={{
           minWidth: tableMinWidth,
           width: '100%',
@@ -585,49 +714,15 @@ const EquipmentTable = memo(function EquipmentTable({
             )}
           </TableRow>
         </TableHead>
-        <TableBody>
-          {topSpacerHeight > 0 && (
-            <TableRow>
-              <TableCell colSpan={colSpan} sx={{ p: 0, borderBottom: 'none', height: topSpacerHeight }} />
-            </TableRow>
-          )}
-
-          {visibleItems.map((item, idx) => {
-            const invNo = toInvNo(item);
-            const isSelected = selectedItemsSet.has(invNo);
-            return (
-              <EquipmentRow
-                key={invNo || `row-${idx}`}
-                item={item}
-                isSelected={isSelected}
-                isMobile={isMobile}
-                theme={theme}
-                onSelect={onSelect}
-                onAction={onAction}
-                onRowClick={openRowMenu}
-                onRowKeyDown={openRowMenuFromKeyboard}
-                onOpenEmployee={onOpenEmployee}
-                onOpenCurrentAct={onOpenCurrentAct}
-                openingCurrentActDocNo={openingCurrentActDocNo}
-                onEditConsumableQty={onEditConsumableQty}
-                onDeleteConsumable={onDeleteConsumable}
-                onShowConsumableQr={onShowConsumableQr}
-                allowSelection={allowSelection}
-                dataMode={dataMode}
-                canWrite={canWrite}
-                canDelete={canDelete}
-                canDeleteEquipment={canDeleteEquipment}
-                showExtraColumns={showExtraColumns}
-              />
-            );
-          })}
-
-          {bottomSpacerHeight > 0 && (
-            <TableRow>
-              <TableCell colSpan={colSpan} sx={{ p: 0, borderBottom: 'none', height: bottomSpacerHeight }} />
-            </TableRow>
-          )}
-        </TableBody>
+        {pageScroll && sortedItems.length >= PAGE_WINDOW_THRESHOLD ? (
+          <RoomWindowBody count={sortedItems.length} colSpan={colSpan} renderRows={renderRows} />
+        ) : (
+          <TableBody>
+            <Spacer height={topSpacerHeight} colSpan={colSpan} />
+            {renderRows(startIndex, endIndex)}
+            <Spacer height={bottomSpacerHeight} colSpan={colSpan} />
+          </TableBody>
+        )}
       </Table>
     </TableContainer>
     {isConsumablesMode ? null : rowMenu}

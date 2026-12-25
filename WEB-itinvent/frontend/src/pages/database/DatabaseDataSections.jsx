@@ -117,6 +117,7 @@ const DatabaseDataSections = memo(function DatabaseDataSections({
         dataMode={dataMode}
         canWrite={canWrite}
         canDeleteEquipment={canDeleteEquipment}
+        pageScroll
       />
     );
   }, [
@@ -176,7 +177,7 @@ const DatabaseDataSections = memo(function DatabaseDataSections({
           mb: isMobile ? 1 : 1.5,
           border: '1px solid ' + theme.palette.divider,
           borderRadius: 1,
-          overflow: 'hidden',
+          overflow: 'clip',
         }}
       >
         <Box
@@ -272,7 +273,14 @@ const DatabaseDataSections = memo(function DatabaseDataSections({
                     </Typography>
                   </Box>
                   <Collapse in={isLocationExpanded} timeout="auto" unmountOnExit id={locationContentId}>
-                    <Box sx={{ p: isMobile ? 0 : 1, borderTop: '1px solid ' + theme.palette.divider }}>
+                    <Box sx={{
+                      p: isMobile ? 0 : 1,
+                      borderTop: '1px solid ' + theme.palette.divider,
+                      // Container for the room table's inline-size queries:
+                      // horizontal overflow switches on when this box, not the
+                      // viewport, becomes narrower than the table minimum.
+                      ...(isMobile ? {} : { containerType: 'inline-size' }),
+                    }}>
                       {renderItems(locationItems)}
                     </Box>
                   </Collapse>
