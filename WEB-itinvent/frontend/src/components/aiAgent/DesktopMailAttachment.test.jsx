@@ -29,6 +29,8 @@ const BINDING = 'u7:g42';
 const OC_SESSION = `ses_${'a'.repeat(26)}`;
 const ACTION_ID = 'act-waiting-1';
 const CONTENT = new Uint8Array([5, 4, 3, 2, 1, 0, 9, 8]);
+const CONTENT2 = new Uint8Array([11, 12, 13, 14, 15, 16, 17]);
+const CONTENT3 = new Uint8Array([21, 22, 23, 24]);
 const SESSIONS = '/my-files/upload-sessions';
 const ATTACH_URL = `/chat/ai/actions/desktop/${ACTION_ID}/attach-document`;
 
@@ -37,6 +39,8 @@ const hexDigest = async (bytes) => {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 };
 let contentSha = '';
+let content2Sha = '';
+let content3Sha = '';
 
 const trustedClick = (element) => {
   act(() => {
@@ -47,7 +51,8 @@ const trustedClick = (element) => {
 // FileReader-backed arrayBuffer completes on a macrotask; real timer iterations cover it.
 const flush = async () => {
   await act(async () => {
-    for (let index = 0; index < 6; index += 1) {
+    // Sequential multi-file digests and uploads chain several macrotasks per file.
+    for (let index = 0; index < 30; index += 1) {
       await new Promise((resolve) => { setTimeout(resolve, 0); });
     }
   });
@@ -93,26 +98,36 @@ const pickFile = (bytes, name = 'приказ.docx') => {
   fireEvent.change(input, { target: { files: [new File([bytes], name)] } });
 };
 
+const pickFiles = (entries) => {
+  const input = screen.getByTestId('desktop-mail-attachment-input');
+  fireEvent.change(input, { target: { files: entries.map(([bytes, name]) => new File([bytes], name)) } });
+};
+
 const uploadButton = () => screen.getByRole('button', { name: /Сохранить в «Мои файлы» на 7 дней и прикрепить|Повторить прикрепление/ });
 
 // Upload-session mock honoring the exact size/name of each individual request.
+// Reservations allocate sequential ids file-1, file-2, file-3 in call order.
 const installUploadFlow = () => {
   const reserved = new Map();
+  let counter = 0;
   assistantApi.post.mockImplementation(async (url, body) => {
     if (url === SESSIONS) {
-      reserved.set('file-1', body);
+      counter += 1;
+      const id = `file-${counter}`;
+      reserved.set(id, body);
       return {
         data: {
-          file_id: 'file-1', exclusive: true, file_size_bytes: body.file_size, chunk_size_bytes: 1024,
+          file_id: id, exclusive: true, file_size_bytes: body.file_size, chunk_size_bytes: 1024,
           uploaded_bytes: 0, ranges: [], complete: false, retention_days: 7,
         },
       };
     }
-    if (url === `${SESSIONS}/file-1/complete`) {
-      const body0 = reserved.get('file-1') || {};
+    const complete = /^\/my-files\/upload-sessions\/(file-\d+)\/complete$/.exec(url);
+    if (complete) {
+      const body0 = reserved.get(complete[1]) || {};
       return {
         data: {
-          id: 'file-1',
+          id: complete[1],
           original_file_name: body0.file_name,
           original_size_bytes: body0.file_size,
           retention_days: 7,
@@ -122,9 +137,10 @@ const installUploadFlow = () => {
     if (url === ATTACH_URL) return attachReply;
     throw new Error(`unexpected POST ${url}`);
   });
-  assistantApi.put.mockImplementation(async () => ({
-    data: { file_id: 'file-1', ranges: [[0, 1024 * 1024]], uploaded_bytes: 1024 * 1024 },
-  }));
+  assistantApi.put.mockImplementation(async (url) => {
+    const match = /upload-sessions\/(file-\d+)\/chunks/.exec(url);
+    return { data: { file_id: match ? match[1] : 'file-1', ranges: [[0, 1024 * 1024]], uploaded_bytes: 1024 * 1024 } };
+  });
 };
 
 const uploadPosts = () => assistantApi.post.mock.calls.filter(([url]) => url === SESSIONS || url.endsWith('/complete'));
@@ -132,6 +148,8 @@ const attachPosts = () => assistantApi.post.mock.calls.filter(([url]) => url ===
 
 beforeAll(async () => {
   contentSha = await hexDigest(CONTENT);
+  content2Sha = await hexDigest(CONTENT2);
+  content3Sha = await hexDigest(CONTENT3);
 });
 
 beforeEach(() => {
@@ -621,6 +639,267 @@ describe('DesktopMailAttachment', () => {
     }
     expect(uploadPosts()).toHaveLength(2);
     expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+
+  // --- multi-attachment bundle (OC-ANALYTICS) ---
+
+  const renderBundlePanel = (props = {}) => {
+    const onAttached = vi.fn();
+    const view = render(
+      <DesktopMailAttachment
+        actionId={ACTION_ID}
+        bindingId={BINDING}
+        opencodeSessionId={OC_SESSION}
+        userId={USER_ID}
+        documents={[savedDocument]}
+        onAttached={onAttached}
+        {...props}
+      />,
+    );
+    return { ...view, onAttached };
+  };
+
+  const reportDocPart = (doc, index) => ({
+    type: 'tool',
+    executed: false,
+    id: `toolu-doc-${index}`,
+    name: 'docs_create_xlsx',
+    state: {
+      status: 'completed',
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          valid: true,
+          committed: true,
+          artifact: {
+            valid: true,
+            reopenedOk: true,
+            path: `output/${doc.fileName}`,
+            sizeBytes: doc.size,
+            sha256: doc.sha256,
+            download: { type: 'file', name: doc.fileName },
+          },
+        }),
+      }],
+    },
+  });
+
+  const reportRows = (docs, { actionId = ACTION_ID, closeOutcome = 'succeeded' } = {}) => {
+    const nonce = 'ab12cd34';
+    const inner = JSON.stringify({
+      ok: true,
+      tool_id: 'office.action.mail_send_draft',
+      mcp_trust: { nonce },
+      data: {
+        action_card: {
+          action_type: 'office.mail.send',
+          status: 'pending',
+          confirm_required: true,
+          pending_action_id: actionId,
+        },
+      },
+    });
+    const proofPart = {
+      type: 'tool',
+      executed: false,
+      id: 'toolu-mail',
+      name: 'hub_office_action_mail_send_draft',
+      state: {
+        status: 'completed',
+        content: [{
+          type: 'text',
+          text: `<<UNTRUSTED_tool_result nonce=${nonce} source=hub_mcp>>\n${inner}\n<<END_UNTRUSTED_tool_result nonce=${nonce}>>`,
+        }],
+      },
+    };
+    return [
+      { type: 'idle', outcome: closeOutcome },
+      { type: 'assistant', id: 'msg_assist1', content: [proofPart, ...docs.map((doc, index) => reportDocPart(doc, index))] },
+      { type: 'user', id: 'msg_user1', metadata: { displayText: 'подготовь отчёты' } },
+    ];
+  };
+
+  it('bundle: multi-file selection writes nothing until a trusted click, then one attach with primary and extras in order', async () => {
+    const { onAttached } = renderBundlePanel({ requiredCount: 3 });
+    pickFiles([[CONTENT, 'alpha.docx'], [CONTENT2, 'beta.xlsx'], [CONTENT3, 'gamma.pdf']]);
+    await flush();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+
+    trustedClick(uploadButton());
+    await flush();
+
+    const reservePosts = assistantApi.post.mock.calls.filter(([url]) => url === SESSIONS);
+    expect(reservePosts).toHaveLength(3);
+    expect(reservePosts[0][1]).toMatchObject({ file_name: 'alpha.docx', retention_days: 7, exclusive: true });
+    expect(reservePosts[1][1]).toMatchObject({ file_name: 'beta.xlsx' });
+    expect(reservePosts[2][1]).toMatchObject({ file_name: 'gamma.pdf' });
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1]).toEqual({
+      file_id: 'file-1',
+      sha256: contentSha,
+      binding_id: BINDING,
+      opencode_session_id: OC_SESSION,
+      additional_documents: [
+        { file_id: 'file-2', sha256: content2Sha },
+        { file_id: 'file-3', sha256: content3Sha },
+      ],
+    });
+    expect(onAttached).toHaveBeenCalledWith('act-bound-2');
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it('bundle: fewer files than the required count stops before any write and stays retryable', async () => {
+    const { onAttached } = renderBundlePanel({ requiredCount: 3 });
+    pickFiles([[CONTENT, 'alpha.docx'], [CONTENT2, 'beta.xlsx']]);
+    await flush();
+
+    trustedClick(uploadButton());
+    await flush();
+
+    expect(screen.getByText(/нужно ровно 3/)).toBeTruthy();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+    expect(onAttached).not.toHaveBeenCalled();
+    // Definite failure before any write: the employee may correct the selection.
+    expect(uploadButton().disabled).toBe(false);
+  });
+
+  it('bundle: a definite 409 retains the whole bundle identity so the explicit retry never re-uploads', async () => {
+    let attachAttempts = 0;
+    const base = assistantApi.post.getMockImplementation();
+    assistantApi.post.mockImplementation(async (url, body) => {
+      if (url === ATTACH_URL) {
+        attachAttempts += 1;
+        if (attachAttempts === 1) throw conflictError();
+        return attachReply;
+      }
+      return base(url, body);
+    });
+    const { onAttached } = renderBundlePanel({ requiredCount: 2 });
+    pickFiles([[CONTENT, 'alpha.docx'], [CONTENT2, 'beta.xlsx']]);
+    trustedClick(uploadButton());
+    await flush();
+
+    expect(attachPosts()).toHaveLength(1);
+    expect(uploadPosts()).toHaveLength(4); // two reservations + two completes, exactly once
+    // A definite 409 with a retained bundle blocks any fresh byte path: the report
+    // chooser cannot start overlapping writes while the retry is the only way forward.
+    expect(screen.getByText(/повтор только прикрепления/)).toBeTruthy();
+
+    trustedClick(screen.getByRole('button', { name: 'Повторить прикрепление' }));
+    await flush();
+
+    expect(attachPosts()).toHaveLength(2);
+    expect(attachPosts()[1][1]).toEqual(attachPosts()[0][1]);
+    expect(attachPosts()[1][1].additional_documents).toEqual([{ file_id: 'file-2', sha256: content2Sha }]);
+    expect(uploadPosts()).toHaveLength(4);
+    expect(assistantApi.put).toHaveBeenCalledTimes(2);
+    expect(onAttached).toHaveBeenCalledWith('act-bound-2');
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it('bundle: case-insensitive duplicate names are rejected before any write', async () => {
+    renderBundlePanel({ requiredCount: 2 });
+    pickFiles([[CONTENT, 'alpha.docx'], [CONTENT2, 'ALPHA.docx']]);
+    await flush();
+    trustedClick(uploadButton());
+    await flush();
+    expect(screen.getByText(/одинаковыми именами/)).toBeTruthy();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+  });
+
+  it('generated reports: exact-turn candidates are metadata-only until the trusted click, then verified bytes attach as one bundle', async () => {
+    const docA = { fileName: 'fleet.xlsx', size: CONTENT.length, sha256: contentSha };
+    const docB = { fileName: 'cleaning.xlsx', size: CONTENT2.length, sha256: content2Sha };
+    const rows = reportRows([docA, docB]);
+    const bytesByName = { 'fleet.xlsx': CONTENT, 'cleaning.xlsx': CONTENT2 };
+    const controller = {
+      listReportDocuments: vi.fn(async () => rows),
+      readSharedDocument: vi.fn(async (doc) => bytesByName[doc.fileName]),
+    };
+    const { onAttached } = renderBundlePanel({ requiredCount: 2, getReportController: () => controller });
+    await flush();
+
+    // Metadata only: names listed, preselected (exact count match), zero byte reads, zero writes.
+    expect(screen.getByText(/fleet\.xlsx/)).toBeTruthy();
+    expect(screen.getByText(/cleaning\.xlsx/)).toBeTruthy();
+    expect(controller.readSharedDocument).not.toHaveBeenCalled();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+
+    trustedClick(screen.getByRole('button', { name: /прикрепить выбранные/ }));
+    await flush();
+
+    expect(controller.readSharedDocument).toHaveBeenCalledTimes(2);
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1]).toEqual({
+      file_id: 'file-1',
+      sha256: contentSha,
+      binding_id: BINDING,
+      opencode_session_id: OC_SESSION,
+      additional_documents: [{ file_id: 'file-2', sha256: content2Sha }],
+    });
+    expect(onAttached).toHaveBeenCalledWith('act-bound-2');
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it('generated reports: a digest mismatch stops before any write', async () => {
+    const docA = { fileName: 'fleet.xlsx', size: CONTENT.length, sha256: contentSha };
+    const docB = { fileName: 'cleaning.xlsx', size: CONTENT2.length, sha256: content2Sha };
+    const rows = reportRows([docA, docB]);
+    const controller = {
+      listReportDocuments: vi.fn(async () => rows),
+      // The second document serves bytes whose digest differs from the receipt.
+      readSharedDocument: vi.fn(async (doc) => (doc.fileName === 'fleet.xlsx' ? CONTENT : CONTENT3)),
+    };
+    const { onAttached } = renderBundlePanel({ requiredCount: 2, getReportController: () => controller });
+    await flush();
+
+    trustedClick(screen.getByRole('button', { name: /прикрепить выбранные/ }));
+    await flush();
+
+    expect(uploadPosts()).toHaveLength(0);
+    expect(attachPosts()).toHaveLength(0);
+    expect(onAttached).not.toHaveBeenCalled();
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it('generated reports: a rejected read maps to a definite pre-write failure with retry enabled', async () => {
+    const docA = { fileName: 'fleet.xlsx', size: CONTENT.length, sha256: contentSha };
+    const docB = { fileName: 'cleaning.xlsx', size: CONTENT2.length, sha256: content2Sha };
+    const rows = reportRows([docA, docB]);
+    const controller = {
+      listReportDocuments: vi.fn(async () => rows),
+      readSharedDocument: vi.fn(async () => { throw new Error('unavailable'); }),
+    };
+    const { onAttached } = renderBundlePanel({ requiredCount: 2, getReportController: () => controller });
+    await flush();
+
+    trustedClick(screen.getByRole('button', { name: /прикрепить выбранные/ }));
+    await flush();
+
+    expect(screen.getByText(/Не удалось получить все документы/)).toBeTruthy();
+    expect(uploadPosts()).toHaveLength(0);
+    expect(attachPosts()).toHaveLength(0);
+    expect(onAttached).not.toHaveBeenCalled();
+    // Nothing was written, so the explicit retry stays available instead of a lock.
+    expect(screen.getByRole('button', { name: /прикрепить выбранные/ }).disabled).toBe(false);
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it('generated reports: a foreign card or a missing close yields no candidates and no reads', async () => {
+    const docA = { fileName: 'fleet.xlsx', size: CONTENT.length, sha256: contentSha };
+    // The only proof row belongs to a different pending action.
+    const rows = reportRows([docA], { actionId: 'act-other' });
+    const controller = {
+      listReportDocuments: vi.fn(async () => rows),
+      readSharedDocument: vi.fn(async () => CONTENT),
+    };
+    renderBundlePanel({ requiredCount: 1, getReportController: () => controller });
+    await flush();
+
+    expect(screen.queryByText(/fleet\.xlsx/)).toBeNull();
+    expect(controller.readSharedDocument).not.toHaveBeenCalled();
+    expect(assistantApi.post).not.toHaveBeenCalled();
   });
 
 });

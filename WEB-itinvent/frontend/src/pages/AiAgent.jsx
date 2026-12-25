@@ -376,7 +376,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     setStartup((current) => (current.reveal === 'handoff' ? { ...current, reveal: 'leaving' } : current));
   }, [userId]);
 
-  const reloadFrame = useCallback((nextColorScheme, installPackage = null) => {
+  const reloadFrame = useCallback((nextColorScheme, installPackage = null, retryBudget = null) => {
     frameLoadCountsRef.current.clear();
     handoffRef.current = null;
     setBridgeStatus(hostAvailable ? 'connecting' : 'unavailable');
@@ -386,7 +386,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     // Click handlers pass their event instead of a scheme: only an explicit dark/light overrides.
     const scheme = nextColorScheme === 'dark' || nextColorScheme === 'light' ? nextColorScheme : undefined;
     setResumeToken(null);
-    recovery.current = { attempts: 0, readyAt: 0 };
+    recovery.current = retryBudget ?? { attempts: 0, readyAt: 0 };
     setFrameSession((current) => createFrameSession(current.instance + 1, scheme ?? current.colorScheme, installPackage));
   }, [hostAvailable]);
 
@@ -463,10 +463,21 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       if (grantRequest.signal.aborted || recovering || terminal) return;
       const suspended = controller?.suspendSharedTransport();
       const budget = recovery.current;
+      // A never-bound cold start has nothing to suspend: it recovers only through a
+      // fresh frame, never through a fake resume of the unready one.
+      const coldStart = !suspended && !resuming && !controller?.isHostReady();
       if (suspended && Date.now() - budget.readyAt >= 60000) budget.attempts = 0;
-      if ((!suspended && !resuming) || !isCurrent() || budget.attempts >= 3) {
+      if ((!suspended && !resuming && !coldStart) || !isCurrent() || budget.attempts >= 3) {
         controller?.disconnect('shared-disconnected');
         return;
+      }
+      if (coldStart || (resuming && !suspended)) {
+        // The unready controller's own handshake deadline is independent of the server
+        // bind deadline: once recovery is agreed, its pending timer must not fire into
+        // the delayed retries, and its silent socket is disposed so no late traffic
+        // can reach the next attempt.
+        controller?.cancelPendingSharedOpen();
+        channel?.dispose();
       }
       recovering = true;
       sharedReplyRef.current = null;
@@ -487,6 +498,12 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
             || data.sessionGeneration !== userBinding.sessionGeneration || data.hubUsername !== userBinding.hubUsername) {
             stopRecovery();
             controller?.disconnect('shared-disconnected');
+            return;
+          }
+          if (coldStart) {
+            // A cold bind never produced a live runtime to resume: only a fresh frame
+            // instance may open, carrying the same bounded retry budget.
+            reloadFrame(undefined, null, budget);
             return;
           }
           // Object identity starts a new controller. The frame URL never changes.
@@ -585,6 +602,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       }) : null,
       getFrameWindow: () => iframeRef.current?.contentWindow ?? null,
       postToHost: shared ? channel.postMessage : postOpenCodeHostMessage,
+      onSharedOpenTimeout: shared ? recoverTransport : null,
       installPackage: frameSession.installPackage,
       onPackageStatus: (packageStatus) => {
         if (!packageStatus.agentInstalled) handlePackageProgress(null);
@@ -1175,6 +1193,8 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
                   <DesktopActions key={JSON.stringify([frameSession.token, activeSessionId])} userId={userId} bindingId={bindingId}
                     activeSessionId={activeSessionId} preferredId={preparedMailId}
                     getSharedController={shared ? getSharedController : undefined}
+                    getReportController={getSharedController}
+                    localInstanceId={shared ? undefined : frameSession.token}
                     uploadView={uploadView?.sessionId === activeSessionId ? uploadView : null}
                     availableDocuments={transferDocuments.filter((document) => document.instanceId === frameSession.token
                       && document.sessionId === activeSessionId)} />
@@ -1259,27 +1279,32 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
               flexShrink: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end',
               gap: 1, px: 1, py: 0.5, bgcolor: 'background.paper', color: 'text.secondary', borderBottom: 1, borderColor: 'divider',
             }}>
-              {stagedHistory ? (
-                <Box sx={{ flex: '1 1 200px', minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
-                  <Typography component="span" variant="caption" sx={{ overflowWrap: 'anywhere' }}>
-                    {`К следующему сообщению приложен файл: ${stagedHistory.file.name}`}
-                  </Typography>
-                  <Button size="small" color="inherit" onClick={() => setStagedHistory(null)}>Убрать</Button>
-                </Box>
+              {!mobileEmbedded && shared && !covering && effectiveBridgeStatus === 'ready'
+                && (desktopHistory || stagedHistory || sharedDocumentsAvailable) ? (
+                <>
+                  {stagedHistory ? (
+                    <Box sx={{ flex: '1 1 200px', minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
+                      <Typography component="span" variant="caption" sx={{ overflowWrap: 'anywhere' }}>
+                        {`К следующему сообщению приложен файл: ${stagedHistory.file.name}`}
+                      </Typography>
+                      <Button size="small" color="inherit" onClick={() => setStagedHistory(null)}>Убрать</Button>
+                    </Box>
+                  ) : <Box sx={{ flex: '1 1 200px' }} />}
+                  {desktopHistory ? (
+                    <Button size="small" onClick={() => setHistoryOpen(true)}>История на этом компьютере</Button>
+                  ) : null}
+                  {sharedDocumentsAvailable ? (
+                    <Suspense fallback={null}>
+                      <SharedDocuments
+                        key={`${frameSession.token}:${activeSessionId}`}
+                        getController={() => controllerRef.current}
+                        sessionId={activeSessionId}
+                        userId={userId}
+                      />
+                    </Suspense>
+                  ) : null}
+                </>
               ) : <Box sx={{ flex: '1 1 200px' }} />}
-              {desktopHistory ? (
-                <Button size="small" onClick={() => setHistoryOpen(true)}>История на этом компьютере</Button>
-              ) : null}
-              {sharedDocumentsAvailable ? (
-                <Suspense fallback={null}>
-                  <SharedDocuments
-                    key={`${frameSession.token}:${activeSessionId}`}
-                    getController={() => controllerRef.current}
-                    sessionId={activeSessionId}
-                    userId={userId}
-                  />
-                </Suspense>
-              ) : null}
             </Box>
           ) : null}
           <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>

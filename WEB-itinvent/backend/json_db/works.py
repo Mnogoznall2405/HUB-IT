@@ -107,16 +107,19 @@ class WorksManager:
     )
 
     def __init__(self, data_manager: Optional[JSONDataManager] = None, *,
-                 note_writer: Optional[Callable[[Callable[[str], str]], None]] = None):
+                 note_writer: Optional[Callable[[Callable[[str], str]], None]] = None,
+                 strict_inventory: bool = False):
         """
         Initialize the works manager.
 
         Args:
             data_manager: Optional JSONDataManager instance
             note_writer: Apply a maintenance note to the current reviewed SQL record.
+            strict_inventory: Do not turn an unavailable inventory into a zero coverage report.
         """
         self.data_manager = data_manager or JSONDataManager()
         self._note_writer = note_writer
+        self._strict_inventory = strict_inventory
 
     # ========== Cartridge Replacements ==========
 
@@ -1210,6 +1213,11 @@ class WorksManager:
         self,
         period_days: int = 90,
         db_name: Optional[str] = None,
+        *,
+        start_at: Optional[datetime] = None,
+        until: Optional[datetime] = None,
+        visible_branches: Optional[set[str]] = None,
+        include_inventory: bool = False,
     ) -> Dict[str, Any]:
         """
         Build PC cleaning statistics by branch for selected period.
@@ -1225,6 +1233,14 @@ class WorksManager:
 
         pc_inventory = self._get_pc_inventory(db_name=db_name)
         cleanings = self.get_pc_cleanings(db_name=db_name)
+        if start_at is not None:
+            start_dt = start_at
+        if visible_branches is not None:
+            pc_inventory = [item for item in pc_inventory
+                            if self._normalize_branch_name(item.get("branch_name")).casefold() in visible_branches]
+            cleanings = [item for item in cleanings
+                         if self._normalize_branch_name(item.get("branch")).casefold() in visible_branches]
+        inventory = []
 
         latest_cleaning_by_equipment_id: Dict[int, datetime] = {}
         latest_cleaning_by_inv_no: Dict[str, datetime] = {}
@@ -1238,7 +1254,7 @@ class WorksManager:
 
         for record in cleanings:
             cleaned_at = self._parse_timestamp(record.get("timestamp"))
-            if cleaned_at is None:
+            if cleaned_at is None or (until is not None and cleaned_at >= until):
                 continue
 
             cleanings_total += 1
@@ -1291,7 +1307,13 @@ class WorksManager:
                 latest_unkeyed_by_serial=latest_unkeyed_cleaning_by_serial,
             )
 
-            if latest_for_item is not None and latest_for_item >= start_dt:
+            cleaned = latest_for_item is not None and latest_for_item >= start_dt
+            if include_inventory:
+                detail = self._build_remaining_pc_item(item, latest_for_item)
+                inventory.append({"branch": branch_name, "cleaned": cleaned, **{
+                    key: detail[key] for key in ("equipment_id", "inv_no", "model_name", "location", "last_cleaned_at")
+                }})
+            if cleaned:
                 cleaned_pc_by_branch[branch_name] = cleaned_pc_by_branch.get(branch_name, 0) + 1
             else:
                 remaining_pcs_by_branch.setdefault(branch_name, []).append(
@@ -1349,6 +1371,7 @@ class WorksManager:
                 "cleanings_period": cleanings_period,
             },
             "branches": rows,
+            **({"inventory": inventory} if include_inventory else {}),
         }
 
     def get_pc_cleaning_remaining(
@@ -1663,9 +1686,13 @@ class WorksManager:
             db = get_db(db_name)
             rows = db.execute_query(self.INVENTORY_STATISTICS_QUERY, ())
             if not isinstance(rows, list):
+                if self._strict_inventory:
+                    raise ValueError("Invalid inventory statistics response")
                 return []
             return rows
         except Exception as e:
+            if self._strict_inventory:
+                raise
             logger.error(f"Error loading inventory for statistics: {e}")
             return []
 

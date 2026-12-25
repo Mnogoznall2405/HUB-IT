@@ -6,21 +6,27 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from backend.ai_chat.fleet_audit import audit_fleet
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
     AiToolExecutionContext,
     ITINVENT_TOOL_ACTS_PENDING,
     ITINVENT_TOOL_AUDIT_DISMISSED,
     ITINVENT_TOOL_COMPUTERS_CHANGES,
+    ITINVENT_TOOL_COMPUTERS_COMPONENT_REVIEW,
     ITINVENT_TOOL_COMPUTERS_SOFTWARE,
+    ITINVENT_TOOL_COMPUTERS_SUMMARY,
     OFFICE_TOOL_MAILBOX_QUOTA_REPORT,
 )
 from backend.ai_chat.tools.registry import ai_tool_registry
+from backend.services import inventory_health
+from backend.services.inventory_read import normalize_mac
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +71,247 @@ def _visible_computer_records(context: AiToolExecutionContext) -> list[dict[str,
         )
         if isinstance(record, dict)
     ]
+
+
+class ComputersSummaryArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    branch: Optional[str] = Field(None, min_length=1, max_length=220)
+    status: Optional[Literal["online", "offline", "stale", "unknown"]] = None
+    offset: int = Field(0, ge=0, strict=True)
+    limit: int = Field(10, ge=1, le=20, strict=True)
+    scope: Literal["selected", "all"] = Field("selected", description="all: only if explicitly requested across all accessible inventory databases")
+
+
+class ComputersSummaryTool(AiTool):
+    tool_id = ITINVENT_TOOL_COMPUTERS_SUMMARY
+    input_model = ComputersSummaryArgs
+    description = (
+        "Сводка и список доступных компьютеров HUB: сколько ПК в сети, не в сети или давно не "
+        "отвечают. Статусы по данным агентов, не живая проверка. total и statuses по всей выборке, "
+        "items — страница. Для диагностики одного ПК используй itinvent.computers.get по MAC."
+    )
+
+    def execute(self, *, context: AiToolExecutionContext, args: ComputersSummaryArgs) -> AiToolResult:
+        from backend.ai_chat.report_scope import database_breakdown, report_databases
+        from backend.ai_chat.tools.computers import portal_user_model
+        from backend.api.v1.inventory import _collect_scoped_computer_records, _computer_summary
+
+        database_id = context.resolve_tool_database_id()
+        if not database_id:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Не выбрана доступная база инвентаризации.")
+        if args.scope == "all" and context.bot_id != "hub-assistant-mcp":
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Сводка по всем базам недоступна в этом контексте.")
+        user = portal_user_model(context.user_payload)
+        try:
+            targets = report_databases(user, database_id, args.scope)
+        except PermissionError:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Нет доступа к полной инвентаризации по всем базам.")
+        records = [
+            row for row in _collect_scoped_computer_records(
+                current_user=user, db_id_selected=database_id,
+                scope=args.scope, branch=args.branch, status_filter=args.status, outlook_status=None, q=None,
+            )
+            if not _normalize_text(row.get("database_id")) or _normalize_text(row.get("database_id")) in targets
+        ]
+        summary = _computer_summary(records)
+        items = [{
+            "hostname": row.get("hostname"), "mac_address": row.get("mac_address"),
+            "branch": row.get("branch_name"), "status": row.get("status") or "unknown",
+            "last_seen": _iso(row.get("last_seen_at")),
+            **({"database_id": row.get("database_id")} if args.scope == "all" else {}),
+        } for row in records[args.offset:args.offset + args.limit]]
+        next_offset = args.offset + len(items)
+        return AiToolResult(
+            tool_id=self.tool_id, ok=True, database_id=None if args.scope == "all" else database_id,
+            data={"total": summary["total"], "statuses": summary["statuses"], "unassigned": summary["unassigned"],
+                  "branch": args.branch, "status": args.status, "scope": args.scope,
+                  "by_database": database_breakdown(records, targets),
+                  "items": items, "count": len(items),
+                  "offset": args.offset, "next_offset": next_offset if next_offset < len(records) else None,
+                  "has_more": next_offset < len(records)},
+        )
+
+
+class ComponentReviewArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    view: Literal["findings", "fleet"] = Field("findings", description="fleet: аудит всех ПК, CPU, ОЗУ, HDD и план поддержки")
+    branch: Optional[str] = Field(None, min_length=1, max_length=220, description="Точное название филиала")
+    offset: int = Field(0, ge=0, strict=True)
+    limit: int = Field(8, ge=1, le=8, strict=True)
+    scope: Literal["selected", "all"] = Field("selected", description="all: only if explicitly requested across all accessible inventory databases")
+    focus: Optional[Literal["cpu", "ram", "replace_disk", "expand_disk"]] = Field(
+        None, description="Только для view=fleet: страница из ПК с конкретной рекомендацией")
+
+
+_REVIEW_ORDER = ("urgent", "replacement", "upgrade", "diagnostics")
+_DRIVE_SIGNALS = {"drive_wear", "drive_failure", "drive_warning", "drive_hot"}
+
+
+def _component_findings(host: dict, now: int) -> dict | None:
+    # Reuse the portal's thresholds. Free space and one-off RAM peaks are not hardware faults.
+    signals = _DRIVE_SIGNALS | {"ram_pressure", "battery_wear"}
+    issues = [issue for issue in inventory_health.diagnostics(host, now)["issues"] if issue["code"] in signals]
+    if not issues:
+        return None
+    codes = {issue["code"] for issue in issues}
+    if "drive_failure" in codes:
+        priority = "urgent"
+    elif codes & {"drive_wear", "battery_wear"}:
+        priority = "replacement"
+    elif "ram_pressure" in codes:
+        priority = "upgrade"
+    else:
+        priority = "diagnostics"
+    result = {"priority": priority, "issues": issues}
+    if "ram_pressure" in codes:
+        result["ram_gb"] = inventory_health._number(host.get("ram_gb"))
+        result["ram_used_percent"] = inventory_health._number(host.get("ram_used_percent"), 100)
+    if "battery_wear" in codes:
+        result["battery_health_percent"] = inventory_health._number(host["hardware_passport"]["battery_health_percent"], 100)
+    if codes & _DRIVE_SIGNALS:
+        # A failure on one physical drive must not be attributed to every disk in the PC.
+        drives = []
+        for index, disk in enumerate(host["storage"]):
+            flags = inventory_health.diagnostics({"storage": [disk]}, now)["issues"]
+            if flags:
+                drives.append({
+                    "position": index + 1, "model": _normalize_text(disk.get("model") or disk.get("name"))[:100],
+                    "signals": [flag["code"] for flag in flags],
+                    "wear_pct": inventory_health._number(disk.get("wear_out_percentage"), 100),
+                    "temperature_c": inventory_health._number(disk.get("temperature"), 150),
+                })
+        result.update(drives=drives[:4], flagged_drives=len(drives))
+    return result
+
+
+def fleet_population(user, database_id, branch, scope="selected"):
+    from backend.ai_chat.report_scope import report_databases
+    from backend.api.v1.inventory import _visible_host_payloads
+
+    targets = frozenset(report_databases(user, database_id, scope))
+    hosts, visible = _visible_host_payloads(current_user=user, db_id_selected=database_id, scope=scope)
+    records = {
+        key: row for key, row in visible.items()
+        if (not _normalize_text(row.get("database_id"))
+            or _normalize_text(row.get("database_id")) in targets)
+        and (not branch or _normalize_text(row.get("branch_name")).casefold() == branch.casefold())
+    }
+    return hosts, records
+
+
+class ComponentReviewTool(AiTool):
+    tool_id = ITINVENT_TOOL_COMPUTERS_COMPONENT_REVIEW
+    input_model = ComponentReviewArgs
+    description = (
+        "Для полного анализа парка и плана развития техподдержки используй view=fleet: все ПК, старые CPU, "
+        "мало памяти, HDD, потребность, этапы работ. Итоги по всему парку, items — страница. "
+        "view=findings — отказы и износ дисков, "
+        "батареи, устойчивая нехватка ОЗУ, проверка охлаждения и SMART. Только полные отчёты за сутки. "
+        "totals — ПК, не штуки деталей; категории пересекаются. Это рекомендации, не выполненные работы."
+    )
+
+    def execute(self, *, context: AiToolExecutionContext, args: ComponentReviewArgs) -> AiToolResult:
+        from backend.ai_chat.report_scope import database_breakdown, report_databases
+        from backend.ai_chat.tools.computers import portal_user_model
+
+        database_id = context.resolve_tool_database_id()
+        if not database_id:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Не выбрана доступная база инвентаризации.")
+        if args.scope == "all" and context.bot_id != "hub-assistant-mcp":
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Сводка по всем базам недоступна в этом контексте.")
+        if args.focus is not None and args.view != "fleet":
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="focus применим только к view=fleet.")
+        user = portal_user_model(context.user_payload)
+        try:
+            targets = report_databases(user, database_id, args.scope)
+        except PermissionError:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Нет доступа к полной инвентаризации по всем базам.")
+        hosts, records = fleet_population(user, database_id, args.branch, args.scope)
+        if not records:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Нет доступных ПК для отчёта.")
+        now = int(time.time())
+        if args.view == "fleet":
+            data = audit_fleet(hosts, records, now, context.raise_if_cancelled)
+            rows = data.pop("items")
+
+            def _focus_match(row):
+                if args.focus == "cpu":
+                    return any(item.get("component") == "Процессор" for item in row.get("upgrades") or [])
+                if args.focus == "ram":
+                    return any(item.get("component") == "ОЗУ" for item in row.get("upgrades") or [])
+                if args.focus == "replace_disk":
+                    return any(set(disk.get("signals") or []) & {"drive_failure", "drive_wear"} for disk in row.get("disks") or [])
+                if args.focus == "expand_disk":
+                    return any(volume.get("expand_gb") for volume in row.get("volumes") or [])
+                return True
+
+            matching = 0
+            if args.focus is not None:
+                rows = [row for row in rows if _focus_match(row)]
+                matching = len(rows)
+            # Upgrade rows carry whole decision lists; the MCP shaper must not
+            # truncate them mid-row, so fleet pages stay small. Totals, notes and
+            # links always describe the whole fleet — the full file has every row.
+            per_page = min(args.limit, 3)
+            items = rows[args.offset:args.offset + per_page]
+            end = args.offset + len(items)
+            data.update(branch=args.branch, items=items, count=len(items), offset=args.offset,
+                        has_more=end < len(rows), next_offset=end if end < len(rows) else None,
+                        scope=args.scope, by_database=database_breakdown(records.values(), targets))
+            if args.focus is not None:
+                data.update(focus=args.focus, matching_pc=matching)
+            if context.bot_id == "hub-assistant-mcp":
+                from backend.ai_chat.report_bundle import report_download_links
+
+                params = {"branch": args.branch} if args.branch else {}
+                if args.scope == "all":
+                    params["scope"] = "all"
+                data["report_downloads"] = report_download_links([
+                    ("fleet.xlsx", params), ("support.docx", params),
+                ])
+            return AiToolResult(tool_id=self.tool_id, ok=True,
+                                database_id=None if args.scope == "all" else database_id, data=data)
+        by_key = {(_normalize_text(h.get("host_key")) or normalize_mac(h.get("mac_address"))): h for h in hosts}
+        counts = Counter()
+        flagged = []
+        for key, row in records.items():
+            context.raise_if_cancelled()
+            host = by_key.get(key, {})
+            snapshot = host.get("last_full_snapshot_at")
+            # A recent heartbeat may still contain a hardware passport from months ago.
+            if type(snapshot) is not int or not 0 <= now - snapshot <= inventory_health.DAY:
+                continue
+            counts["fresh_reports"] += 1
+            findings = _component_findings(host, now)
+            if not findings:
+                continue
+            codes = {issue["code"] for issue in findings["issues"]}
+            counts["drive_review_pc"] += bool(codes & {"drive_failure", "drive_wear"})
+            counts["battery_review_pc"] += "battery_wear" in codes
+            counts["ram_upgrade_pc"] += "ram_pressure" in codes
+            counts["replacement_review_pc"] += findings["priority"] in ("urgent", "replacement")
+            counts["diagnostics_only_pc"] += findings["priority"] == "diagnostics"
+            flagged.append({
+                "hostname": row.get("hostname"), "inv_no": row.get("inventory_inv_no"),
+                "branch": row.get("branch_name"), "location": row.get("location_name"),
+                "snapshot_at": _iso(snapshot),
+                **({"database_id": row.get("database_id")} if args.scope == "all" else {}),
+                **findings,
+            })
+        flagged.sort(key=lambda pc: (_REVIEW_ORDER.index(pc["priority"]), _normalize_text(pc["hostname"]),
+                                     _normalize_text(pc["inv_no"])))
+        items = flagged[args.offset:args.offset + args.limit]
+        end = args.offset + len(items)
+        totals = {key: counts[key] for key in ("fresh_reports", "replacement_review_pc", "drive_review_pc",
+                                              "battery_review_pc", "ram_upgrade_pc", "diagnostics_only_pc")}
+        totals.update(visible_pc=len(records), needs_refresh=len(records) - counts["fresh_reports"], flagged_pc=len(flagged))
+        return AiToolResult(
+            tool_id=self.tool_id, ok=True, database_id=None if args.scope == "all" else database_id,
+            data={"generated_at": _iso(now), "branch": args.branch, "totals": totals,
+                  "scope": args.scope, "by_database": database_breakdown(records.values(), targets),
+                  "items": items, "count": len(items), "offset": args.offset, "has_more": end < len(flagged),
+                  "next_offset": end if end < len(flagged) else None},
+        )
 
 
 # ---------------------------------------------------------------- hardware changes
@@ -556,5 +803,6 @@ class ActsPendingTool(AiTool):
         )
 
 
-for tool in [ComputersChangesTool(), SoftwareSearchTool(), DismissedWithEquipmentTool(), MailboxQuotaReportTool(), ActsPendingTool()]:
+for tool in [ComputersSummaryTool(), ComponentReviewTool(), ComputersChangesTool(), SoftwareSearchTool(),
+             DismissedWithEquipmentTool(), MailboxQuotaReportTool(), ActsPendingTool()]:
     ai_tool_registry.register(tool)

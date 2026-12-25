@@ -140,6 +140,7 @@ public sealed partial class DocumentToolService
             if (point.Value < 0) sheet.Cell(row, 3).Style.Font.FontColor = XLColor.FromHtml("#B33126");
             else if (!trend && rank == 1) sheet.Cell(row, 3).Style.Font.FontColor = teal;
         }
+        Grid(sheet.Range(5, 1, 5 + chart.Points.Length, 3));
         if (!money) sheet.Range(6, 3, 5 + chart.Points.Length, 3).Style.NumberFormat.Format = "#,##0";
         sheet.PageSetup.PageOrientation = XLPageOrientation.Landscape;
         sheet.PageSetup.FitToPages(1, 1);

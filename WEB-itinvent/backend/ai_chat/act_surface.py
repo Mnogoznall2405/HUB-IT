@@ -584,7 +584,7 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
     still requires the explicit portal confirmation of the new card.
     """
     from backend.ai_chat.access import require_conversation_access
-    from backend.ai_chat.action_cards import _load_checked_saved_document, _set_expired_if_needed
+    from backend.ai_chat.action_cards import SAVED_DOCUMENT_MAX_BYTES, _load_checked_saved_document, _set_expired_if_needed
 
     user_id = int(getattr(current_user, "id", 0) or 0)
     normalized_action_id = _normalize_text(action_id)
@@ -634,11 +634,23 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
         require_conversation_access(conversation_id, user_id, db=session, lock=True, require_mapping=True)
         original_preview = json.loads(row.preview_json or "{}") if row.preview_json else {}
 
+    pins = [
+        request.model_dump(include={"file_id", "sha256"}),
+        *(item.model_dump() for item in request.additional_documents),
+    ]
+    required_count = payload.get("required_attachment_count")
+    if required_count not in (None, len(pins)) or len({item["file_id"] for item in pins}) != len(pins):
+        raise DesktopMailSourceUnavailable("Прикрепите все запрошенные файлы одним набором. Обновите карточку.")
+
     # Owner/hash/blob verification is file IO: it runs outside any app transaction.
-    _trusted_name, _checked_bytes, ref = _load_checked_saved_document(
-        current_user=current_user,
-        ref=request.model_dump(include={"file_id", "sha256"}),
-    )
+    refs = [
+        _load_checked_saved_document(current_user=current_user, ref=item)[2]
+        for item in pins
+    ]
+    if len({item["file_name"].casefold() for item in refs}) != len(refs):
+        raise DesktopMailSourceUnavailable("Файлы с одинаковыми именами нельзя отправить одним письмом.")
+    if sum(item["size"] for item in refs) > SAVED_DOCUMENT_MAX_BYTES:
+        raise DesktopMailSourceUnavailable("Суммарный размер вложений превышает ограничение.")
 
     surface = ensure_act_surface(user_id=user_id)
     if _normalize_text(surface["conversation_id"]) != conversation_id:
@@ -670,7 +682,8 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
             requester_user_id=user_id,
             payload=new_payload,
             pin_delivery=True,
-            saved_document=ref,
+            saved_document=refs[0],
+            additional_documents=refs[1:] or None,
             review=original_review or None,
             attachment_parent_id=normalized_action_id,
         )

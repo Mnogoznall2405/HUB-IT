@@ -2685,9 +2685,11 @@ def _obs_client(user):
     from fastapi.testclient import TestClient
     from backend.api.deps import get_current_active_user, get_current_session_id
     from backend.assistant_gateway import router as gateway_router
+    from backend.api.v1.chat.ai import router as ai_router
 
     app = FastAPI()
     app.include_router(gateway_router.router, prefix="/api/v1/assistant")
+    app.include_router(ai_router, prefix="/api/v1/chat")
     app.dependency_overrides[get_current_active_user] = lambda: user
     app.dependency_overrides[get_current_session_id] = lambda: "hub-session-mi"
     return TestClient(app)
@@ -3204,6 +3206,188 @@ def test_structured_send_requires_attachment_lifecycle(mail_intent_runtime, monk
     replay = portal.post(f"/api/v1/chat/ai/actions/{new_card['id']}/confirm")
     assert replay.status_code == 200, replay.text
     assert len(runtime.saved.sends) == 1
+
+
+def test_report_bundle_one_card_per_submission(mail_intent_runtime):
+    """Three differing requires_attachment calls admitted from ONE user input must
+    collapse to a single card: exact replays replay, but same-turn calls with a
+    differing payload are refused instead of stacking sibling cards."""
+    runtime = mail_intent_runtime
+    client = _mi_client()
+    for i in range(3):
+        reply = _mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True, 'subject': f'report {i}', 'body': f'details {i}'}, meta=_mi_meta())
+        if not i:
+            _mi_assert_success(reply)
+        else:
+            assert reply.json()['result']['isError']
+    assert len(_mi_rows(runtime)) == 1
+    _mi_assert_success(_mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True, 'subject': 'different request'}, meta=_mi_meta(input_id='msg_other2')))
+    assert len(_mi_rows(runtime)) == 2 and not runtime.saved.sends
+    # Later analytics steps carry no admitted input id at all: the scope/recipient
+    # fallback still collapses same-tab same-recipient waiting cards into one.
+    session_only = {'ai.opencode/sessionID': MI_OC_SESSION}
+    continuation = _mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True, 'subject': 'followup'}, meta=session_only)
+    assert continuation.json()['result']['isError'] and len(_mi_rows(runtime)) == 2
+    session_only = {'ai.opencode/sessionID': 'ses_' + 'b' * 26}
+    _mi_assert_success(_mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True, 'subject': 'analytics step one'}, meta=session_only))
+    followup = _mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True, 'subject': 'analytics step changed'}, meta=session_only)
+    assert followup.json()['result']['isError']
+    assert len(_mi_rows(runtime)) == 3 and not runtime.saved.sends
+
+
+def _bundle_pins(runtime, specs):
+    pins = []
+    for name, content in specs:
+        file_id = _stage_saved_file(runtime.saved.files, name, content)
+        pins.append({
+            'file_id': file_id,
+            'sha256': hashlib.sha256(content).hexdigest(),
+            'name': name,
+            'content': content,
+        })
+    return pins
+
+
+def _bundle_body(pins, **overrides):
+    body = {
+        **_attach_body(pins[0]['file_id'], pins[0]['sha256']),
+        'additional_documents': [
+            {'file_id': pin['file_id'], 'sha256': pin['sha256']} for pin in pins[1:]
+        ],
+    }
+    body.update(overrides)
+    return body
+
+
+def test_report_bundle_verified_send(mail_intent_runtime, monkeypatch):
+    """One requires_attachment card carries the whole report bundle: partial,
+    wrong-digest or duplicated pins never attach; the valid attach replaces the
+    waiting card exactly once; the preview exposes name/size/digest only; forged
+    confirm overrides cannot drop extras; exactly one send with all three files."""
+    from backend.ai_chat.fleet_audit import cleaning_workbook, fleet_workbook, support_document
+    from backend.json_db.works import WorksManager
+
+    runtime = mail_intent_runtime
+    client = _mi_client()
+    created = _mi_call(
+        client, runtime,
+        {**MI_ARGS, 'requires_attachment': True, 'required_attachment_count': 3},
+        meta=_mi_meta(),
+    )
+    _mi_assert_success(created)
+    [waiting] = _mi_rows(runtime)
+    monkeypatch.setattr("backend.ai_chat.tools.it_reports.fleet_population",
+                        lambda *args: ([], {"test": {"hostname": "QA-PC", "branch_name": "North"}}))
+    monkeypatch.setattr("backend.ai_chat.tools.itinvent_works.permitted_branches", lambda *args: {"north"})
+    monkeypatch.setattr("backend.json_db.works.JSONDataManager", lambda: None)
+    monkeypatch.setattr(WorksManager, "_get_pc_inventory",
+                        lambda *a, **kw: [{"id": 9, "inv_no": "INV-9", "branch_name": "North"}])
+    monkeypatch.setattr(WorksManager, "get_pc_cleanings", lambda *a, **kw: [])
+    pins = _bundle_pins(runtime, [
+        ('fleet.xlsx', fleet_workbook(None, 'qa', 'North')),
+        ('cleaning.xlsx', cleaning_workbook(None, 'qa', 'North', 90)),
+        ('support.docx', support_document(None, 'qa', 'North')),
+    ])
+    portal = _attach_client(_portal_user(perms=MI_PERMS))
+    url = f"/api/v1/chat/ai/actions/desktop/{waiting.id}/attach-document"
+
+    # Partial bundle (primary + one extra) does not satisfy the required count.
+    partial = portal.post(url, json=_bundle_body(pins[:2]))
+    assert partial.status_code == 409, partial.text
+    # Wrong digest on the third extra is refused.
+    wrong = portal.post(url, json=_bundle_body([pins[0], pins[1], {**pins[2], 'sha256': '0' * 64}]))
+    assert wrong.status_code == 409, wrong.text
+    # Duplicated file ids inside one bundle are refused.
+    duplicate = portal.post(url, json=_bundle_body([pins[0], pins[1], pins[1]]))
+    assert duplicate.status_code == 409, duplicate.text
+    rows = _mi_rows(runtime)
+    assert len(rows) == 1 and rows[0].status == 'pending'
+
+    attached = portal.post(url, json=_bundle_body(pins))
+    assert attached.status_code == 200, attached.text
+    bound_id = attached.json()['id']
+    assert bound_id != waiting.id
+    rows = _mi_rows(runtime)
+    assert len(rows) == 2
+    assert sum(row.status == 'pending' for row in rows) == 1
+    bound_row = next(row for row in rows if row.id == bound_id)
+    duplicate_call = _mi_call(client, runtime, {**MI_ARGS, 'requires_attachment': True,
+                                               'required_attachment_count': 3}, meta=_mi_meta())
+    assert duplicate_call.json()['result']['isError']
+    assert len(_mi_rows(runtime)) == 2 and not runtime.saved.sends
+    preview_mail = json.loads(bound_row.preview_json)['mail']
+    assert preview_mail['attachment_count'] == 3
+    assert preview_mail['saved_document'] == {
+        'file_name': 'fleet.xlsx',
+        'size': len(pins[0]['content']),
+        'sha256': pins[0]['sha256'],
+    }
+    extras = preview_mail['additional_documents']
+    assert [entry['file_name'] for entry in extras] == ['cleaning.xlsx', 'support.docx']
+    for entry, pin in zip(extras, pins[1:]):
+        assert set(entry) == {'file_name', 'size', 'sha256'}
+        assert entry['size'] == len(pin['content'])
+        assert entry['sha256'] == pin['sha256']
+
+    # Forged confirm overrides can never drop or rewrite the extra pins.
+    for forged in (
+        {'additional_documents': []},
+        {'additional_documents': [{'file_id': pins[0]['file_id'], 'sha256': pins[0]['sha256']}]},
+    ):
+        refused = portal.post(f"/api/v1/chat/ai/actions/{bound_id}/confirm", json=forged)
+        assert 400 <= refused.status_code < 500, (forged, refused.text)
+        assert runtime.saved.sends == []
+        with app_session(runtime.saved.act.url) as db:
+            assert db.get(AppAiPendingAction, bound_id).status == 'pending'
+
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{bound_id}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert len(runtime.saved.sends) == 1
+    assert runtime.saved.sends[0]['attachments'] == [
+        ('fleet.xlsx', pins[0]['content']),
+        ('cleaning.xlsx', pins[1]['content']),
+        ('support.docx', pins[2]['content']),
+    ]
+    replay = portal.post(f"/api/v1/chat/ai/actions/{bound_id}/confirm")
+    assert replay.status_code == 200, replay.text
+    assert len(runtime.saved.sends) == 1
+
+
+def test_report_bundle_stale_extra(mail_intent_runtime):
+    """A bundle extra that disappears after the attach re-checks at confirm time:
+    delivery is blocked entirely — no partial send, card not delivered."""
+    runtime = mail_intent_runtime
+    client = _mi_client()
+    created = _mi_call(
+        client, runtime,
+        {**MI_ARGS, 'requires_attachment': True, 'required_attachment_count': 3},
+        meta=_mi_meta(),
+    )
+    _mi_assert_success(created)
+    [waiting] = _mi_rows(runtime)
+    pins = _bundle_pins(runtime, [
+        ('stale-a.docx', b'stale-bytes-aaaaaaaaaaaaaaaa0001'),
+        ('stale-b.docx', b'stale-bytes-bbbbbbbbbbbbbbbb0002'),
+        ('stale-c.docx', b'stale-bytes-cccccccccccccccc0003'),
+    ])
+    portal = _attach_client(_portal_user(perms=MI_PERMS))
+    attached = portal.post(
+        f"/api/v1/chat/ai/actions/desktop/{waiting.id}/attach-document",
+        json=_bundle_body(pins),
+    )
+    assert attached.status_code == 200, attached.text
+    bound_id = attached.json()['id']
+
+    # The second bundle file vanishes before the employee confirms.
+    runtime.saved.files.delete_file(file_id=pins[1]['file_id'], user_id=99)
+
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{bound_id}/confirm")
+    assert confirm.status_code != 200 or confirm.json().get('status') == 'failed', confirm.text
+    assert runtime.saved.sends == []
+    with app_session(runtime.saved.act.url) as db:
+        assert db.get(AppAiPendingAction, bound_id).status != 'delivered'
+
+
 
 
 def _attach_user_without_mail():
@@ -3900,3 +4084,284 @@ def test_shared_documents_blank_ids_rejected(mail_intent_runtime, saved_chat_run
     with app_session(runtime.saved.act.url) as db:
         assert db.get(AppAiPendingAction, waiting["id"]).status == "pending"
     assert runtime.saved.sends == []
+
+
+REPORT_PERMS = [*MI_PERMS, "chat.read", "computers.read", "database.read"]
+REPORT_FILES = ["fleet.xlsx", "cleaning.xlsx", "support.docx"]
+
+
+def _extend_report_permissions(runtime):
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppUser, 99)
+        row.custom_permissions_json = json.dumps(REPORT_PERMS)
+
+
+def _report_database(monkeypatch):
+    """One known inventory database id resolvable for the act-run context."""
+    monkeypatch.setattr("backend.assistant_gateway.mcp.resolve_effective_database_id", lambda **kw: "fleet")
+    monkeypatch.setattr("backend.ai_chat.tools.context.get_available_database_ids", lambda: {"fleet", "other"})
+
+
+def _report_setup(runtime, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    monkeypatch.setenv("MAIL_CREDENTIALS_KEY", Fernet.generate_key().decode("ascii"))
+    # The frozen bytes live in the exact isolated runtime store of this test.
+    monkeypatch.setattr("backend.ai_chat.report_bundle.auth_runtime_store_service", runtime.store)
+    _extend_report_permissions(runtime)
+    _report_database(monkeypatch)
+    _report_inventory(monkeypatch)
+
+
+def _report_inventory(monkeypatch):
+    """Deterministic tiny inventory for server-side report generation."""
+    from backend.json_db.works import WorksManager
+
+    monkeypatch.setattr("backend.ai_chat.tools.it_reports.fleet_population",
+                        lambda *args: ([], {"test": {"hostname": "QA-PC", "branch_name": "North"}}))
+    monkeypatch.setattr("backend.ai_chat.tools.itinvent_works.permitted_branches", lambda *args: {"north"})
+    monkeypatch.setattr("backend.json_db.works.JSONDataManager", lambda: None)
+    monkeypatch.setattr(WorksManager, "_get_pc_inventory",
+                        lambda *a, **kw: [{"id": 9, "inv_no": "INV-9", "branch_name": "North"}])
+    monkeypatch.setattr(WorksManager, "get_pc_cleanings", lambda *a, **kw: [])
+
+
+def _report_args(**extra):
+    return {**MI_ARGS, "report_files": list(REPORT_FILES), "report_branch": "North", "report_period_days": 30, **extra}
+
+
+def _report_row(runtime):
+    rows = _mi_rows(runtime)
+    assert len(rows) == 1
+    return rows[0]
+
+
+def test_report_files_auto_bundle_lifecycle(mail_intent_runtime, monkeypatch):
+    """One call with report_files materializes exactly one ready card carrying the
+    frozen server-generated bundle: filenames+sizes in preview, no bytes or keys on
+    the wire, owner downloads exact bytes, retry replays the same card, changed
+    input is refused, confirm sends the exact frozen bytes exactly once."""
+    runtime = mail_intent_runtime
+    _report_setup(runtime, monkeypatch)
+    client = _mi_client()
+
+    created = _mi_call(client, runtime, _report_args(), meta=_mi_meta())
+    _mi_assert_success(created)
+    row = _report_row(runtime)
+    assert row.status == "pending" and row.message_id
+    assert not runtime.saved.sends
+    payload = json.loads(row.payload_json)
+    pin = payload.get("report_bundle")
+    assert isinstance(pin, dict) and not payload.get("requires_attachment")
+    assert set(pin) == {"key", "database_id", "scope_digest", "scope", "branch", "period_days", "files"}
+    assert pin["scope"] == "selected"
+    assert pin["branch"] == "North" and pin["period_days"] == 30
+    assert [entry["file_name"] for entry in pin["files"]] == REPORT_FILES
+    for entry in pin["files"]:
+        assert set(entry) == {"file_name", "size", "sha256"}
+        assert entry["size"] > 100 and len(entry["sha256"]) == 64
+    preview_text = row.preview_json
+    preview_mail = json.loads(preview_text)["mail"]
+    assert preview_mail["attachment_count"] == 3
+    assert [entry["file_name"] for entry in preview_mail["report_documents"]] == REPORT_FILES
+    assert preview_mail.get("report_branch") == "North" and preview_mail.get("report_period_days") == 30
+    assert not preview_mail.get("requires_attachment")
+    # The opaque key and scope digest never leave the server side of the card.
+    assert pin["key"] not in preview_text and pin["scope_digest"] not in preview_text
+
+    portal = _obs_client(_portal_user(perms=REPORT_PERMS))
+    downloads = {}
+    for entry in pin["files"]:
+        response = portal.get(f"/api/v1/assistant/reports/mail/{row.id}/{entry['file_name']}")
+        assert response.status_code == 200, response.text
+        assert response.headers["Cache-Control"] == "private, no-store"
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert hashlib.sha256(response.content).hexdigest() == entry["sha256"]
+        assert len(response.content) == entry["size"]
+        downloads[entry["file_name"]] = response.content
+    # A stranger and even the owner without the report rights get the same generic refusal.
+    stranger = _obs_client(_portal_user(user_id=77, perms=REPORT_PERMS))
+    assert stranger.get(f"/api/v1/assistant/reports/mail/{row.id}/fleet.xlsx").status_code == 404
+    weak = _obs_client(_portal_user(perms=MI_PERMS))
+    assert weak.get(f"/api/v1/assistant/reports/mail/{row.id}/fleet.xlsx").status_code == 404
+    # No unauthenticated surface: without the portal auth override the same
+    # mounted router refuses before any lookup.
+    anon_app = FastAPI()
+    from backend.assistant_gateway import router as gateway_router
+
+    anon_app.include_router(gateway_router.router, prefix="/api/v1/assistant")
+    anon = TestClient(anon_app)
+    assert anon.get(f"/api/v1/assistant/reports/mail/{row.id}/fleet.xlsx").status_code in (401, 403)
+
+    # Exact retry of the same admitted input replays the original pinned card.
+    replay = _mi_call(client, runtime, _report_args(), meta=_mi_meta())
+    _mi_assert_success(replay)
+    assert len(_mi_rows(runtime)) == 1
+    # Changed subject or changed file selection in the same submission is refused.
+    changed_subject = _mi_call(client, runtime, _report_args(subject="иная тема"), meta=_mi_meta())
+    assert changed_subject.json()["result"]["isError"]
+    # A changed file selection must still be a valid request on its own (the
+    # period rides cleaning.xlsx): the refusal here is the dedupe guard, never
+    # an argument-validation error.
+    changed_files = _mi_call(client, runtime, _report_args(report_files=["cleaning.xlsx"]), meta=_mi_meta())
+    assert _mi_is_error(changed_files)
+    assert len(_mi_rows(runtime)) == 1 and not runtime.saved.sends
+
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{row.id}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert len(runtime.saved.sends) == 1
+    sent = runtime.saved.sends[0]["attachments"]
+    assert [name for name, _data in sent] == REPORT_FILES
+    for name, data in sent:
+        assert data == downloads[name]
+    replay_confirm = portal.post(f"/api/v1/chat/ai/actions/{row.id}/confirm")
+    assert replay_confirm.status_code == 200, replay_confirm.text
+    assert len(runtime.saved.sends) == 1
+
+
+def test_report_files_store_missing_no_delivery(mail_intent_runtime, monkeypatch):
+    """A missing or expired frozen store entry is a deterministic non-send."""
+    runtime = mail_intent_runtime
+    _report_setup(runtime, monkeypatch)
+    client = _mi_client()
+    _mi_assert_success(_mi_call(client, runtime, _report_args(), meta=_mi_meta()))
+    row = _report_row(runtime)
+    pin = json.loads(row.payload_json)["report_bundle"]
+    raw = runtime.store.get_text("assistant-mail-reports-v1", pin["key"])
+    assert raw
+    assert runtime.store.compare_and_delete_text("assistant-mail-reports-v1", pin["key"], raw)
+    portal = _obs_client(_portal_user(perms=REPORT_PERMS))
+    assert portal.get(f"/api/v1/assistant/reports/mail/{row.id}/fleet.xlsx").status_code == 404
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{row.id}/confirm")
+    # Execution refusals surface as a failed card on the 200 confirm contract —
+    # the invariant is the deterministic non-send, not the HTTP status.
+    assert confirm.status_code == 200, confirm.text
+    assert confirm.json().get("status") == "failed", confirm.text
+    assert not runtime.saved.sends
+
+
+def test_report_files_scope_change_no_delivery(mail_intent_runtime, monkeypatch):
+    """Lost permissions or a changed branch scope after generation make the frozen
+    bundle undeliverable even though the bytes still exist."""
+    runtime = mail_intent_runtime
+    _report_setup(runtime, monkeypatch)
+    client = _mi_client()
+    _mi_assert_success(_mi_call(client, runtime, _report_args(), meta=_mi_meta()))
+    row = _report_row(runtime)
+    portal = _obs_client(_portal_user(perms=REPORT_PERMS))
+    assert portal.get(f"/api/v1/assistant/reports/mail/{row.id}/fleet.xlsx").status_code == 200
+    monkeypatch.setattr("backend.ai_chat.tools.itinvent_works.permitted_branches", lambda *args: {"south"})
+    assert portal.get(f"/api/v1/assistant/reports/mail/{row.id}/fleet.xlsx").status_code == 404
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{row.id}/confirm")
+    # Execution refusals surface as a failed card on the 200 confirm contract —
+    # the invariant is the deterministic non-send, not the HTTP status.
+    assert confirm.status_code == 200, confirm.text
+    assert confirm.json().get("status") == "failed", confirm.text
+    assert not runtime.saved.sends
+
+
+def test_report_files_all_scope_db_narrowing_no_delivery(mail_intent_runtime, monkeypatch):
+    """An all-scope frozen bundle is pinned to the exact authorized database set of
+    generation time: narrowing that set before download or confirm makes the bytes
+    undeliverable — never a silent reduction to the still-allowed databases."""
+    runtime = mail_intent_runtime
+    all_perms = [*REPORT_PERMS, "computers.read_all"]
+    _report_setup(runtime, monkeypatch)
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppUser, 99)
+        row.custom_permissions_json = json.dumps(all_perms)
+    monkeypatch.setattr("backend.api.v1.inventory._get_accessible_db_ids", lambda user: ["fleet", "other"])
+    client = _mi_client()
+    _mi_assert_success(_mi_call(client, runtime, _report_args(report_scope="all"), meta=_mi_meta()))
+    row = _report_row(runtime)
+    pin = json.loads(row.payload_json)["report_bundle"]
+    assert pin["scope"] == "all"
+    portal = _obs_client(_portal_user(perms=all_perms))
+    assert portal.get(f"/api/v1/assistant/reports/mail/{row.id}/fleet.xlsx").status_code == 200
+    # The same owner without computers.read_all never reproduces the all-scope proof.
+    assert _obs_client(_portal_user(perms=REPORT_PERMS)).get(f"/api/v1/assistant/reports/mail/{row.id}/fleet.xlsx").status_code == 404
+    # The authorization answer shrinks after generation: the frozen proof no longer matches.
+    monkeypatch.setattr("backend.api.v1.inventory._get_accessible_db_ids", lambda user: ["fleet"])
+    assert portal.get(f"/api/v1/assistant/reports/mail/{row.id}/fleet.xlsx").status_code == 404
+    confirm = portal.post(f"/api/v1/chat/ai/actions/{row.id}/confirm")
+    assert confirm.status_code == 200, confirm.text
+    assert confirm.json().get("status") == "failed", confirm.text
+    assert not runtime.saved.sends
+
+
+def test_standalone_report_get_workbook_sheets_and_permissions(mail_intent_runtime, monkeypatch):
+    """The standalone endpoint serves the real regenerated workbook: the upgrade
+    and volume-capacity sheets exist, scope=all is honored end to end, and both
+    missing read permission and an unauthorized all-scope request are 403."""
+    _report_setup(mail_intent_runtime, monkeypatch)
+    portal = _obs_client(_portal_user(perms=REPORT_PERMS))
+    response = portal.get("/api/v1/assistant/reports/fleet.xlsx")
+    assert response.status_code == 200, response.text
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    sheets = load_workbook(BytesIO(response.content)).sheetnames
+    assert "Модернизация" in sheets and "Объём дисков" in sheets
+    # An explicit all-databases request regenerates across the authorized set.
+    all_perms = [*REPORT_PERMS, "computers.read_all"]
+    monkeypatch.setattr("backend.api.v1.inventory._get_accessible_db_ids", lambda user: ["fleet", "other"])
+    portal_all = _obs_client(_portal_user(perms=all_perms))
+    widened = portal_all.get("/api/v1/assistant/reports/fleet.xlsx?scope=all")
+    assert widened.status_code == 200, widened.text
+    # Without computers.read_all the same request is refused, not narrowed silently.
+    denied_scope = portal.get("/api/v1/assistant/reports/fleet.xlsx?scope=all")
+    assert denied_scope.status_code == 403
+    # Without the inventory read permission there is no report at all.
+    unauthorized = _obs_client(_portal_user(perms=["chat.read", "chat.ai.use"]))
+    assert unauthorized.get("/api/v1/assistant/reports/fleet.xlsx").status_code == 403
+
+
+def test_report_files_validation_rejects_mixed_and_invalid(mail_intent_runtime, monkeypatch):
+    """Mixed attachment sources, duplicates, misplaced period and unscoped calls
+    are validation failures without any card."""
+    runtime = mail_intent_runtime
+    _report_setup(runtime, monkeypatch)
+    client = _mi_client()
+    for bad in (
+        {**_report_args(), "requires_attachment": True},
+        {**_report_args(), "required_attachment_count": 3},
+        {**_report_args(), "attachment_version": "latest"},
+        {**_report_args(), "report_files": ["fleet.xlsx", "fleet.xlsx"]},
+        {**MI_ARGS, "report_files": ["fleet.xlsx"], "report_period_days": 30},
+        {**MI_ARGS, "report_files": [], },
+        {**MI_ARGS, "report_files": ["inventory.xlsx"]},
+        {**MI_ARGS, "report_files": None},
+        {**MI_ARGS, "report_branch": "North"},
+    ):
+        response = _mi_call(client, runtime, bad, meta=_mi_meta())
+        assert _mi_is_error(response), bad
+    # scope=all without computers.read_all is a refusal, never a quiet selected-scope draft.
+    assert _mi_is_error(_mi_call(client, runtime, _report_args(report_scope="all"), meta=_mi_meta()))
+    # Without the admitted tab scope there is no pinned report card at all.
+    unscoped = _mi_call(client, runtime, _report_args())
+    assert _mi_is_error(unscoped)
+    assert len(_mi_rows(runtime)) == 0 and not runtime.saved.sends
+
+
+def test_report_files_partial_render_and_oversize_no_partial_state(mail_intent_runtime, monkeypatch):
+    """Generation failure of any one report or an oversize bundle produces no card,
+    no stored bytes and no delivery."""
+    from backend.json_db.works import WorksManager
+
+    runtime = mail_intent_runtime
+    _report_setup(runtime, monkeypatch)
+    client = _mi_client()
+    monkeypatch.setattr(WorksManager, "_get_pc_inventory", lambda *a, **kw: [])
+    monkeypatch.setattr("backend.ai_chat.tools.itinvent_works.permitted_branches", lambda *args: {"north"})
+    # Empty inventory makes the cleaning workbook fail while fleet and support
+    # would succeed: the whole three-file call must fail atomically, no partial card.
+    cleaning_only = _mi_call(client, runtime, _report_args(), meta=_mi_meta())
+    assert _mi_is_error(cleaning_only)
+    assert len(_mi_rows(runtime)) == 0 and not runtime.saved.sends
+
+    _report_inventory(monkeypatch)
+    monkeypatch.setattr("backend.ai_chat.report_bundle.MAX_BUNDLE_BYTES", 10)
+    oversize = _mi_call(client, runtime, _report_args(), meta=_mi_meta())
+    assert _mi_is_error(oversize)
+    assert len(_mi_rows(runtime)) == 0 and not runtime.saved.sends

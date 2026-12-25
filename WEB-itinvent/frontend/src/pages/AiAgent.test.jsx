@@ -2016,6 +2016,167 @@ describe('HUB Assistant shared runtime transport', () => {
     } finally { vi.useRealTimers(); localStorage.removeItem('user'); }
   });
 
+  it.each(['bind-timeout', 'client-timeout'])('cold %s before openResult rebinds only through a fresh frame instance', async (mode) => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    const view = await renderSettledPage('/ai-agent');
+    await screen.findByTitle('HUB Assistant');
+    await act(async () => {
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+    expect(socketState.instances.length).toBe(1);
+    const socket = socketState.instances[0];
+    socket.open();
+    expect(socket.sent.map(JSON.parse).map((m) => m.type)).toEqual(['opencode.open']);
+    const coldInstance = JSON.parse(socket.sent[0]).instanceId;
+    // Fake timers before the first failure: every retry timer and every reloaded
+    // controller handshake timer below is fake-controlled.
+    vi.useFakeTimers();
+    try {
+      act(() => socket.fail(1011, 'bind-timeout'));
+      assistantApi.get.mockClear();
+      assistantApi.post.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+      await flushAssistantGrant();
+      expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything());
+      expect(assistantApi.post).toHaveBeenCalledWith('/assistant/grant', { binding_id: 'u7:g4' }, expect.anything());
+      await act(async () => {
+        for (let index = 0; index < 8; index += 1) await Promise.resolve();
+      });
+      expect(socketState.instances.length).toBe(2);
+      const second = socketState.instances[1];
+      second.open();
+      expect(second.sent.map(JSON.parse).map((m) => m.type)).toEqual(['opencode.open']);
+      assistantApi.get.mockClear();
+      // The second cold socket dies the way the mode dictates: the server-side bind
+      // deadline close, or a fully silent channel the client itself abandons at 20s.
+      if (mode === 'bind-timeout') {
+        act(() => second.fail(1011, 'bind-timeout'));
+      } else {
+        await act(async () => { await vi.advanceTimersByTimeAsync(20001); });
+        // The abandoned silent socket is disposed immediately, never reused.
+        expect(second.closeCalls).toBe(1);
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+      await flushAssistantGrant();
+      expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything());
+      await act(async () => {
+        for (let index = 0; index < 8; index += 1) await Promise.resolve();
+      });
+      // Never a fake resume of the unready frame: a brand-new binding, grant and frame
+      // instance open instead, and the first — and only — write is the fresh opencode.open.
+      expect(socketState.instances.length).toBe(3);
+      const next = socketState.instances[2];
+      next.open();
+      expect(next.sent.map(JSON.parse).map((m) => m.type)).toEqual(['opencode.open']);
+      expect(JSON.parse(next.sent[0]).instanceId).not.toBe(coldInstance);
+      act(() => next.receive(openResultFor(next.sent[0])));
+      await flushAssistantGrant();
+      expect(screen.getByTitle('HUB Assistant')).toBeTruthy();
+      expect(socketState.instances.length).toBe(3);
+    } finally { vi.useRealTimers(); view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it('four consecutive cold closes exhaust the retry budget past the 20s handshake horizon', async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    const view = await renderSettledPage('/ai-agent');
+    await screen.findByTitle('HUB Assistant');
+    await act(async () => {
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+    expect(socketState.instances.length).toBe(1);
+    vi.useFakeTimers();
+    try {
+      const flushReload = async () => {
+        await flushAssistantGrant();
+        await act(async () => {
+          for (let index = 0; index < 8; index += 1) await Promise.resolve();
+        });
+      };
+      const first = socketState.instances[0];
+      first.open();
+      act(() => first.fail(1011, 'bind-timeout'));
+      // Retry one fires at +1000 and reloads into the second cold socket.
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+      await flushReload();
+      expect(socketState.instances.length).toBe(2);
+      const second = socketState.instances[1];
+      second.open();
+      expect(second.sent.map(JSON.parse).map((m) => m.type)).toEqual(['opencode.open']);
+      // Retry two fires at +2500 and reloads into the third cold socket.
+      act(() => second.fail(1011, 'bind-timeout'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+      await flushReload();
+      expect(socketState.instances.length).toBe(3);
+      const third = socketState.instances[2];
+      third.open();
+      expect(third.sent.map(JSON.parse).map((m) => m.type)).toEqual(['opencode.open']);
+      // The third cold socket stays silent through the server's 15s bind window and
+      // closes at ~15.5s of this controller's own life; the agreed +5000 retry then
+      // lands past that same controller's 20s handshake expiry, which must stay cancelled.
+      await act(async () => { await vi.advanceTimersByTimeAsync(15500); });
+      act(() => third.fail(1011, 'bind-timeout'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+      await flushReload();
+      expect(socketState.instances.length).toBe(4);
+      const fourth = socketState.instances[3];
+      fourth.open();
+      expect(fourth.sent.map(JSON.parse).map((m) => m.type)).toEqual(['opencode.open']);
+      // Fourth consecutive cold close: the shared budget is exhausted — no reload,
+      // no fifth socket and the frame leaves terminally.
+      act(() => fourth.fail(1011, 'bind-timeout'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+      await flushAssistantGrant();
+      expect(socketState.instances.length).toBe(4);
+      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+    } finally { vi.useRealTimers(); view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it('cold close 1008 never retries and never reopens the frame', async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    const view = await renderSettledPage('/ai-agent');
+    await screen.findByTitle('HUB Assistant');
+    await act(async () => {
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+    expect(socketState.instances.length).toBe(1);
+    const socket = socketState.instances[0];
+    socket.open();
+    vi.useFakeTimers();
+    try {
+      act(() => socket.fail(1008));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+      await flushAssistantGrant();
+      expect(socketState.instances.length).toBe(1);
+      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+    } finally { vi.useRealTimers(); view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it('a session generation change blocks the cold rebind terminally', async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    const view = await renderSettledPage('/ai-agent');
+    await screen.findByTitle('HUB Assistant');
+    await act(async () => {
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+    expect(socketState.instances.length).toBe(1);
+    const socket = socketState.instances[0];
+    socket.open();
+    vi.useFakeTimers();
+    try {
+      act(() => socket.fail(1011, 'bind-timeout'));
+      bindingState.sessionGeneration = 5;
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+      await flushAssistantGrant();
+      await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+      expect(socketState.instances.length).toBe(1);
+      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+    } finally { vi.useRealTimers(); bindingState.sessionGeneration = 4; view.unmount(); localStorage.removeItem('user'); }
+  });
+
   it('shared capacity close is terminal with fixed copy and retry rebinds with a fresh token', async () => {
     bindingState.sharedOpenCode = true;
     localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));

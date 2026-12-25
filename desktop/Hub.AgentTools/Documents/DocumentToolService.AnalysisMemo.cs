@@ -66,7 +66,7 @@ public sealed partial class DocumentToolService
                 }).OrderByDescending(item => item.Metric).ThenBy(item => item.Key, StringComparer.Ordinal).Take(top);
                 var label = total is null ? "По количеству строк" : "По сумме";
                 body.Append(Text(groups.Count > top ? $"{label} · первые {top} из {groups.Count} групп" : label, "24", teal, true));
-                var table = new W.Table(new W.TableProperties(new W.TableWidth { Width = "5000", Type = W.TableWidthUnitValues.Pct }));
+                var table = new W.Table(CreateBorderedTableProperties());
                 var grid = new W.TableGrid();
                 int[] widths = total is null ? [6500, 2600] : [4350, 1650, 3100];
                 foreach (var width in widths) grid.Append(new W.GridColumn { Width = width.ToString(CultureInfo.InvariantCulture) });

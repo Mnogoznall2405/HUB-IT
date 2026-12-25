@@ -261,6 +261,24 @@ public sealed class DocumentToolServiceTests
         Assert.Contains("Synthetic act", readBack.Text);
         Assert.Contains("Laptop", readBack.Text);
         Assert.Equal(1, readBack.TablesCount);
+
+        var docxPath = Path.Combine(fixture.RootPath, "output", "act.docx");
+        using (var reopened = WordprocessingDocument.Open(docxPath, false))
+        {
+            var borders = reopened.MainDocumentPart!.Document!.Body!.Descendants<TableBorders>().FirstOrDefault();
+            Assert.NotNull(borders);
+            foreach (var edge in new OpenXmlElement?[]
+            {
+                borders!.TopBorder, borders.LeftBorder, borders.BottomBorder,
+                borders.RightBorder, borders.InsideHorizontalBorder, borders.InsideVerticalBorder,
+            })
+            {
+                Assert.NotNull(edge);
+                Assert.Equal("899FB5", ((BorderType)edge!).Color?.Value);
+            }
+
+            Assert.NotNull(reopened.MainDocumentPart.Document.Body.Descendants<TableHeader>().FirstOrDefault());
+        }
     }
 
     [Fact]
@@ -346,6 +364,16 @@ public sealed class DocumentToolServiceTests
         var noteCell = worksheet.Cell(2, 3);
         Assert.False(noteCell.HasFormula);
         Assert.Equal(XLDataType.Text, noteCell.DataType);
+        // The visible table grid is part of the artifact contract: outer and inside
+        // lines are verified on the reopened file, not on the build input.
+        foreach (var cell in new[] { worksheet.Cell(1, 1), worksheet.Cell(2, 2) })
+        {
+            Assert.Equal(XLBorderStyleValues.Thin, cell.Style.Border.TopBorder);
+            Assert.Equal(XLBorderStyleValues.Thin, cell.Style.Border.BottomBorder);
+            Assert.Equal(XLBorderStyleValues.Thin, cell.Style.Border.LeftBorder);
+            Assert.Equal(XLBorderStyleValues.Thin, cell.Style.Border.RightBorder);
+            Assert.Equal(XLColor.FromHtml("#899FB5"), cell.Style.Border.TopBorderColor);
+        }
     }
 
     [Fact]
