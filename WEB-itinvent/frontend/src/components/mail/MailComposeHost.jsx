@@ -45,10 +45,10 @@ const getPortableComposeBody = (state) => buildPortableComposeHtml(getComposeCom
 
 // Client-side attachment guards: dedupe re-selected files and stay under the
 // IIS multipart request cap (~64 MB) with headroom for the rest of the payload.
-const MAX_COMPOSE_FILES = 20;
+const MAX_COMPOSE_FILES = 50;
 const MAX_COMPOSE_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_COMPOSE_TOTAL_BYTES = 60 * 1024 * 1024;
-const COMPOSE_FILES_REJECTED_MESSAGE = 'Часть файлов не добавлена: файл уже прикреплён или превышен лимит вложений (не более 20 файлов, до 50 МБ каждый, до 60 МБ суммарно).';
+const COMPOSE_FILES_REJECTED_MESSAGE = `Часть файлов не добавлена. Проверьте размер файлов, повторы и количество вложений (не более ${MAX_COMPOSE_FILES} файлов).`;
 const composeFileIdentity = (file) => `${file?.name || ''}|${file?.size || 0}|${file?.lastModified || 0}`;
 const mergeComposeFiles = (currentFiles, incomingFiles) => {
   const merged = Array.isArray(currentFiles) ? [...currentFiles] : [];

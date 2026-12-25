@@ -538,7 +538,7 @@ const EquipmentTable = memo(function EquipmentTable({
         boxShadow: 'none',
         // Document scroll owns the room; horizontal overflow only when the
         // container itself is narrower than the table.
-        overflow: 'visible',
+        overflow: 'clip',
         [`@container (max-width: ${tableMinWidth + 2}px)`]: { overflowX: 'auto' },
         '& .MuiTableCell-stickyHeader': { top: 'var(--app-shell-top-offset, 0px)', bgcolor: 'background.paper' },
         '& tbody tr, & tbody tr :focus': { scrollMarginTop: 'calc(var(--app-shell-top-offset, 0px) + var(--room-head-height, 88px))' },
