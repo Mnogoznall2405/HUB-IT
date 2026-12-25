@@ -81,7 +81,7 @@ DESKTOP_MAIL_RUN_PREFIX = "desktopmail-"
 
 # Server-owned attachment pins copied forward byte-exact by a verified edit_ref
 # correction — never anything the model supplied.
-_MAIL_REVISION_PINS = ("saved_document", "attachment_parent_id", "history_documents", "history_parent_id", "requires_attachment", "additional_documents", "required_attachment_count", "attachment_turn", "attachment_scope")
+_MAIL_REVISION_PINS = ("saved_document", "attachment_parent_id", "history_documents", "history_parent_id", "requires_attachment", "additional_documents", "required_attachment_count", "attachment_turn", "attachment_scope", "report_bundle")
 _MAIL_REVISION_CONFLICT = "Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку."
 
 ACTION_OFFICE_TASK_CREATE = "office.task.create"
@@ -485,8 +485,14 @@ def _build_office_mail_preview_v2(*, action_type: str, payload: dict[str, Any]) 
         for pin in extra_documents
         if isinstance(pin, dict)
     ]
+    report_bundle = payload.get("report_bundle") if isinstance(payload.get("report_bundle"), dict) else None
+    report_items = [
+        {key: entry.get(key) for key in ("file_name", "size", "sha256")}
+        for entry in ((report_bundle or {}).get("files") or [])
+        if isinstance(entry, dict)
+    ]
     waiting_attachment = bool(payload.get("requires_attachment")) and not has_saved_document
-    attachment_count = len(attachments) + len(generated_files) + (1 if has_saved_document else 0) + len(history_items) + len(extra_items)
+    attachment_count = len(attachments) + len(generated_files) + (1 if has_saved_document else 0) + len(history_items) + len(extra_items) + len(report_items)
     forward = payload.get("forward_source") or {}
     forwarded_files = [
         {key: file[key] for key in ("file_name", "size_bytes", "sha256")}
@@ -555,6 +561,16 @@ def _build_office_mail_preview_v2(*, action_type: str, payload: dict[str, Any]) 
         )
     if extra_items:
         card_preview["mail"]["additional_documents"] = extra_items
+    if report_items:
+        # Names/sizes/digests only: the opaque key, database id and scope digest
+        # never leave the server, and no bytes ride the card or the wire.
+        card_preview["mail"]["report_documents"] = report_items
+        if (report_bundle or {}).get("branch"):
+            card_preview["mail"]["report_branch"] = report_bundle["branch"]
+        if isinstance((report_bundle or {}).get("period_days"), int):
+            card_preview["mail"]["report_period_days"] = int(report_bundle["period_days"])
+        if _normalize_text((report_bundle or {}).get("scope")) == "all":
+            card_preview["mail"]["report_scope"] = "all"
     required_count = payload.get("required_attachment_count")
     if isinstance(required_count, int) and not isinstance(required_count, bool):
         card_preview["mail"]["required_attachment_count"] = int(required_count)
@@ -1170,7 +1186,8 @@ def _waiting_attachment_dedupe_identity(payload: dict[str, Any]) -> dict[str, An
     (tab scope, mailbox, exact recipient set), with the server-derived turn hash
     separating distinct user submissions whenever it is known — never authorization.
     """
-    if (payload.get("requires_attachment") is not True or payload.get("pin_delivery") is not True
+    report_keyed = isinstance(payload.get("report_bundle"), dict)
+    if ((payload.get("requires_attachment") is not True and not report_keyed) or payload.get("pin_delivery") is not True
             or "history_documents" in payload or payload.get("attachment_parent_id")):
         return None
     scope = _normalize_text(payload.get("attachment_scope"))
@@ -1183,6 +1200,25 @@ def _waiting_attachment_dedupe_identity(payload: dict[str, Any]) -> dict[str, An
         "to": sorted(str(item).casefold() for item in list(payload.get("to") or [])),
         "cc": sorted(str(item).casefold() for item in list(payload.get("cc") or [])),
         "bcc": sorted(str(item).casefold() for item in list(payload.get("bcc") or [])),
+    }
+
+
+def _attachment_request(payload: dict[str, Any]) -> dict[str, Any]:
+    # Retry-equality view of one mail payload: volatile report-bundle internals
+    # (store key, generated sizes/digests) never decide whether a retry is the
+    # same letter — the requested database/scope/branch/period and exact file
+    # names do.
+    if not isinstance(payload, dict):
+        return payload
+    bundle = payload.get("report_bundle")
+    if not isinstance(bundle, dict):
+        return payload
+    return {
+        **payload,
+        "report_bundle": {
+            **{key: bundle.get(key) for key in ("database_id", "scope_digest", "scope", "branch", "period_days")},
+            "names": [entry.get("file_name") for entry in (bundle.get("files") or []) if isinstance(entry, dict)],
+        },
     }
 
 
@@ -1339,7 +1375,7 @@ def create_pending_action(
                     if _pin_dict(target_payload) != _pin_dict(payload or {}):
                         raise ValueError(_MAIL_REVISION_CONFLICT)
                 target_ref = target_payload.get("saved_document") if isinstance(target_payload.get("saved_document"), dict) else {}
-                target_needs_file = bool(target_payload.get("requires_attachment")) or bool(_normalize_text((target_ref or {}).get("file_id")))
+                target_needs_file = bool(target_payload.get("requires_attachment")) or bool(_normalize_text((target_ref or {}).get("file_id"))) or "report_bundle" in target_payload
                 new_ref = payload.get("saved_document") if isinstance(payload, dict) and isinstance(payload.get("saved_document"), dict) else {}
                 server_attach = (
                     isinstance(payload, dict)
@@ -1419,7 +1455,7 @@ def create_pending_action(
         if existing is not None:
             if revision is not None:
                 raise ValueError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
-            if waiting_keyed and _json_loads(existing.payload_json, {}) != payload:
+            if waiting_keyed and _attachment_request(_json_loads(existing.payload_json, {}) or {}) != _attachment_request(payload):
                 # One submission, one recipient set, one waiting bundle card: a changed
                 # letter is a refusal — never stack siblings, never mutate the prior card.
                 raise MailBundleConflictError("Для этого запроса уже подготовлено одно письмо с вложениями. Не создавайте отдельные письма для каждого отчёта. Проверьте карточку.")
@@ -1465,7 +1501,7 @@ def create_pending_action(
             if winner is not None and winner.id != new_action_id:
                 if revision is not None:
                     raise ValueError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
-                if waiting_keyed and _json_loads(winner.payload_json, {}) != payload:
+                if waiting_keyed and _attachment_request(_json_loads(winner.payload_json, {}) or {}) != _attachment_request(payload):
                     raise MailBundleConflictError("Для этого запроса уже подготовлено одно письмо с вложениями. Не создавайте отдельные письма для каждого отчёта. Проверьте карточку.")
                 return _card_with_dedupe_replay_marker(winner)
             raise
@@ -2062,6 +2098,7 @@ def build_office_mail_draft(
     additional_documents: list[dict[str, Any]] | None = None,
     required_attachment_count: int | None = None,
     attachment_turn: str | None = None,
+    report_bundle: dict[str, Any] | None = None,
     revision: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if action_type not in OFFICE_MAIL_ACTIONS:
@@ -2107,7 +2144,7 @@ def build_office_mail_draft(
         # Review annotations (recipient anchor, conflict warnings) are computed
         # server-side from the observed user input; a model must never write them.
         raise ValueError("review is server-owned and cannot be supplied in payload")
-    for server_owned_key in ("additional_documents", "required_attachment_count", "attachment_turn"):
+    for server_owned_key in ("additional_documents", "required_attachment_count", "attachment_turn", "report_bundle"):
         if server_owned_key in (payload or {}):
             raise ValueError(f"{server_owned_key} is server-owned and cannot be supplied in payload")
     normalized_payload = {
@@ -2199,9 +2236,66 @@ def build_office_mail_draft(
                 or not isinstance(required_attachment_count, int) or not 1 <= required_attachment_count <= 5):
             raise ValueError("required_attachment_count is only valid for a requires_attachment draft")
         normalized_payload["required_attachment_count"] = required_attachment_count
+    if report_bundle is not None:
+        # Server-generated frozen report bundle: exactly one tab-scoped pinned new
+        # letter with injection review, never mixed with any other attachment
+        # source, replacement or edit channel. The pin carries only the opaque
+        # store key and the non-secret manifest — never bytes or scope data.
+        scoped = re.fullmatch(r"mcpact-\d+-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}", _normalize_text(run_id)) is not None
+        if (action_type != ACTION_OFFICE_MAIL_SEND or not pin_delivery or not scoped or not isinstance(review, dict)
+                or requires_attachment or saved_document is not None or history_documents is not None
+                or additional_documents is not None or revision is not None or helpdesk_mail
+                or attachment_parent_id is not None or required_attachment_count is not None
+                or normalized_payload["reply_to_message_id"] or normalized_payload["attachment_refs"]
+                or normalized_payload["generated_file_specs"] or _normalize_text(payload.get("replace_action_id"))):
+            raise ValueError("report_bundle is only supported for a scoped pinned new-mail draft")
+        try:
+            pin = dict(report_bundle)
+            key = _normalize_text(pin.get("key"))
+            database_id = _normalize_text(pin.get("database_id"))
+            scope_digest = _normalize_text(pin.get("scope_digest"))
+            branch = _normalize_text(pin.get("branch")) or None
+            period_days = pin.get("period_days")
+            pin_scope = _normalize_text(pin.get("scope")) or "selected"
+            files = pin.get("files")
+            if (not re.fullmatch(r"[0-9a-f]{32}", key) or not database_id
+                    or not re.fullmatch(r"[0-9a-f]{64}", scope_digest)
+                    or pin_scope not in ("selected", "all")
+                    or not isinstance(files, list) or not 1 <= len(files) <= 3):
+                raise ValueError("bad shape")
+            normalized_files = []
+            total_size = 0
+            for entry in files:
+                if not isinstance(entry, dict):
+                    raise ValueError("bad shape")
+                file_name = _normalize_text(entry.get("file_name"))
+                size = int(entry.get("size") or 0)
+                sha256 = _normalize_text(entry.get("sha256"))
+                if (file_name not in ("fleet.xlsx", "cleaning.xlsx", "support.docx")
+                        or not 0 < size <= SAVED_DOCUMENT_MAX_BYTES
+                        or not re.fullmatch(r"[0-9a-f]{64}", sha256)):
+                    raise ValueError("bad shape")
+                total_size += size
+                normalized_files.append({"file_name": file_name, "size": size, "sha256": sha256})
+            if len({entry["file_name"] for entry in normalized_files}) != len(normalized_files) or total_size > SAVED_DOCUMENT_MAX_BYTES:
+                raise ValueError("bad shape")
+            if period_days is not None and (isinstance(period_days, bool) or not isinstance(period_days, int) or not 1 <= period_days <= 3650):
+                raise ValueError("bad shape")
+        except (TypeError, ValueError):
+            raise ValueError("report_bundle must be a complete server-built pin") from None
+        normalized_payload["report_bundle"] = {
+            "key": key,
+            "database_id": database_id,
+            "scope_digest": scope_digest,
+            "scope": pin_scope,
+            "branch": branch,
+            "period_days": period_days,
+            "files": normalized_files,
+        }
+        normalized_payload["attachment_scope"] = run_id[:-16]
     if attachment_turn is not None:
         # Duplicate-suppression correlation hash: server-derived, never authorization.
-        if not requires_attachment or not re.fullmatch(r"[0-9a-f]{64}", _normalize_text(attachment_turn)):
+        if not (requires_attachment or "report_bundle" in normalized_payload) or not re.fullmatch(r"[0-9a-f]{64}", _normalize_text(attachment_turn)):
             raise ValueError("attachment_turn is only valid for a requires_attachment draft")
         normalized_payload["attachment_turn"] = _normalize_text(attachment_turn)
     if attachment_parent_id is not None:
@@ -3274,6 +3368,10 @@ def _apply_office_mail_overrides(payload: dict[str, Any], overrides: dict[str, A
         # Bundle pins and their server-owned count/turn are immutable: a forged key
         # must never create, replace or drop them.
         raise ValueError("additional_documents cannot be overridden")
+    if isinstance(overrides, dict) and "report_bundle" in overrides:
+        # The frozen server-generated report pin is immutable: a forged key must
+        # never create, replace or drop it — including an absent-key overwrite.
+        raise ValueError("report_bundle cannot be overridden")
     if isinstance(overrides, dict) and ("history_documents" in overrides or "history_parent_id" in overrides or "attachment_scope" in overrides):
         # History pins are immutable server-owned state: no override may create,
         # replace, rescope or drop them.
@@ -3281,11 +3379,12 @@ def _apply_office_mail_overrides(payload: dict[str, Any], overrides: dict[str, A
     if not isinstance(overrides, dict) or not overrides:
         return dict(payload or {})
     next_payload = dict(payload or {})
-    if "history_documents" in payload:
-        # A shared-history draft is editable in its letter text only; everything
-        # that decides content, recipients or attachments is frozen at build time.
+    if "history_documents" in payload or "report_bundle" in payload:
+        # A pinned shared-history or server-report draft is editable in its letter
+        # text only; everything that decides content, recipients or attachments is
+        # frozen at build time.
         if set(overrides) - {"subject", "body"} or not all(isinstance(v, str) for v in overrides.values()):
-            raise ValueError("В письме с документами из чата можно изменить только тему и текст.")
+            raise ValueError("В письме с документами можно изменить только тему и текст.")
         next_payload.update({key: _normalize_text(value) for key, value in overrides.items()})
         if (not 0 < len(next_payload["subject"]) <= 500 or "\r" in next_payload["subject"]
                 or "\n" in next_payload["subject"] or not 0 < len(next_payload["body"]) <= 12000):
@@ -3348,6 +3447,19 @@ def _apply_office_mail_overrides(payload: dict[str, Any], overrides: dict[str, A
 
 
 def _resolve_office_mail_attachments(*, row: AppAiPendingAction, payload: dict[str, Any], current_user: Any) -> list[tuple[str, bytes]]:
+    if isinstance(payload, dict) and "report_bundle" in payload:
+        # Frozen server-generated reports: every binding — owner, conversation, tab
+        # scope, database, permissions, branch scopes and the encrypted manifest —
+        # is re-verified inside the loader before any byte is returned. The key
+        # being present but invalid or the store entry missing/expired is a
+        # deterministic non-send, never a bare letter.
+        from backend.ai_chat.report_bundle import load_report_bundle
+
+        _require_permission(current_user, PERM_MAIL_ACCESS)
+        files = load_report_bundle(row=row, payload=payload, current_user=current_user)
+        if not files:
+            raise ValueError("Письмо не отправлено. Отчёты недоступны.")
+        return files
     if isinstance(payload, dict) and "history_documents" in payload:
         # Shared-history pins: re-resolve the exact live rows through the owner-
         # authorized download path and require byte equality with the stored pins,
@@ -3496,10 +3608,10 @@ def _execute_office_mail(*, action_type: str, payload: dict[str, Any], current_u
         # Only the bytes verified above may leave the mailbox, never a second automatic selection.
         forward_args = {"forward_message_id": lookup["message_id"], "forward_attachment_refs": []}
     else:
-        if row is None and isinstance(payload, dict) and "history_documents" in payload:
-            # A shared-history draft only exists as a durable card: without the row
-            # there is no conversation binding to re-pin against — never a bare send.
-            raise ValueError("Письмо не отправлено. Вложение из истории недоступно.")
+        if row is None and isinstance(payload, dict) and ("history_documents" in payload or "report_bundle" in payload):
+            # A shared-history or server-report draft only exists as a durable card:
+            # without the row there is no binding to re-verify against — never a bare send.
+            raise ValueError("Письмо не отправлено. Вложения недоступны.")
         attachments = _resolve_office_mail_attachments(row=row, payload=payload, current_user=current_user) if row is not None else []
     result = mail_service.send_message(
         user_id=int(_user_attr(current_user, "id", 0) or 0),

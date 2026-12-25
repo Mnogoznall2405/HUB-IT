@@ -35,7 +35,6 @@ const DesktopMailSource = lazy(() => import('../components/aiAgent/DesktopMailSo
 const DesktopTemplateSource = lazy(() => import('../components/aiAgent/DesktopTemplateSource'));
 const DesktopHistoryDialog = lazy(() => import('../components/aiAgent/DesktopHistoryDialog'));
 const SharedDocuments = lazy(() => import('../components/aiAgent/SharedDocuments'));
-const FullReports = lazy(() => import('../components/aiAgent/FullReports'));
 const SharedDocflowTasks = lazy(() => import('../components/aiAgent/SharedDocflowTasks'));
 const loadAssistantConversation = () => import('./chat/ChatPageContent');
 const AssistantConversation = lazy(() => loadAssistantConversation().then(({ ChatPageContent }) => ({
@@ -1274,10 +1273,8 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
               </Box>
             </Box>
           ) : null}
-          {(!mobileEmbedded && shared && !covering && effectiveBridgeStatus === 'ready'
-            && (desktopHistory || stagedHistory || sharedDocumentsAvailable))
-            || (!covering && effectiveBridgeStatus === 'ready' && activeSessionId
-              && (hasPermission('computers.read') || hasPermission('database.read'))) ? (
+          {!mobileEmbedded && shared && !covering && effectiveBridgeStatus === 'ready'
+            && (desktopHistory || stagedHistory || sharedDocumentsAvailable) ? (
             <Box sx={{
               flexShrink: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end',
               gap: 1, px: 1, py: 0.5, bgcolor: 'background.paper', color: 'text.secondary', borderBottom: 1, borderColor: 'divider',
@@ -1308,12 +1305,6 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
                   ) : null}
                 </>
               ) : <Box sx={{ flex: '1 1 200px' }} />}
-              {!covering && effectiveBridgeStatus === 'ready' && activeSessionId
-                && (hasPermission('computers.read') || hasPermission('database.read')) ? (
-                <Suspense fallback={null}>
-                  <FullReports />
-                </Suspense>
-              ) : null}
             </Box>
           ) : null}
           <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>

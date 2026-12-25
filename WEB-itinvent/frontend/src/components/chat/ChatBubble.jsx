@@ -30,6 +30,7 @@ import { useReducedMotion } from 'framer-motion';
 import { AiConversationAvatar, AttachmentCard, PresenceAvatar, TaskShareCard } from './ChatCommon';
 import { formatFileSize } from '../../lib/myFilesPreview';
 import { formatPinnedSavedDocument } from '../../lib/pinnedSavedDocument';
+import PinnedReports from '../aiAgent/FullReports';
 import { priorityOptions } from '../../pages/tasks/taskConstants';
 import ChatLinkPreview, { extractFirstUrl } from './ChatLinkPreview';
 import { ChatContactCard, ChatLocationCard, ChatPollCard } from './ChatStructuredCards';
@@ -1060,6 +1061,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
                 </Typography>
               ) : null
             )) : null}
+            <PinnedReports mail={mail} actionId={card.id} pending={isPending} />
             {historyPins && historyPins.length > 0 ? (
               <Stack spacing={0.25} aria-label="Документы из общего чата">
                 {historyPins.map((pin) => (

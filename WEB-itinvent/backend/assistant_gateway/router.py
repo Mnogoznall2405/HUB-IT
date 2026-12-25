@@ -358,6 +358,7 @@ def download_assistant_report(
     filename: Literal["fleet.xlsx", "cleaning.xlsx", "support.docx"],
     branch: str | None = Query(None, min_length=1, max_length=220),
     period_days: int = Query(90, ge=1, le=3650),
+    scope: Literal["selected", "all"] = Query("selected"),
     current_user: User = Depends(_assistant_permission),
 ):
     """Recompute under the current portal permissions; never accept rows or a DB id from the frame."""
@@ -371,18 +372,89 @@ def download_assistant_report(
         raise HTTPException(409, "Не выбрана доступная база инвентаризации.")
     try:
         if filename == "cleaning.xlsx":
-            content = cleaning_workbook(current_user, database_id, branch, period_days)
+            content = cleaning_workbook(current_user, database_id, branch, period_days, scope)
         elif filename == "support.docx":
-            content = support_document(current_user, database_id, branch)
+            content = support_document(current_user, database_id, branch, scope)
         else:
-            content = fleet_workbook(current_user, database_id, branch)
+            content = fleet_workbook(current_user, database_id, branch, scope)
+    except PermissionError as exc:
+        raise HTTPException(403, "Нет доступа к полной инвентаризации по всем базам.") from exc
     except ValueError as exc:
         raise HTTPException(409, "Проверьте доступность данных и выбранный филиал.") from exc
+    return _report_attachment_response(content, filename)
+
+
+def _report_attachment_response(content: bytes, filename: str) -> Response:
+    # Private, never-cached attachment envelope shared by both report endpoints.
     mime = ("application/vnd.openxmlformats-officedocument.wordprocessingml.document" if filename == "support.docx"
             else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     return Response(content, media_type=mime,
                     headers={"Content-Disposition": f'attachment; filename="{filename}"',
                              "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/reports/mail/{action_id}/{filename}")
+def download_mail_report(
+    action_id: str,
+    filename: Literal["fleet.xlsx", "cleaning.xlsx", "support.docx"],
+    current_user: User = Depends(_assistant_permission),
+):
+    # Exact frozen report bytes of one pending materialized mail card. Every
+    # binding is re-verified inside the loader; unauthorized, missing, expired,
+    # foreign or tampered state all get the same generic refusal.
+    from types import SimpleNamespace
+
+    from backend.ai_chat.access import require_conversation_access
+    from backend.ai_chat.report_bundle import load_report_bundle
+    from backend.appdb.db import app_session
+    from backend.appdb.models import AppAiPendingAction
+
+    from datetime import datetime, timezone
+
+    refusal = HTTPException(404, "Отчёт недоступен.")
+    from .mcp import _act_mail_send_draft_enabled
+
+    if not (mail_intent_enabled() and _act_mail_send_draft_enabled()):
+        # The operator kill-switch darkens the whole AI mail surface, frozen
+        # report downloads included — no content outlives its own feature flag.
+        raise refusal
+    now = datetime.now(timezone.utc)
+    try:
+        with app_session() as db:
+            row = db.get(AppAiPendingAction, str(action_id or ""))
+            if row is None:
+                raise refusal
+            expires_at = row.expires_at
+            if expires_at is not None and expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if (row.status != "pending" or not expires_at or expires_at <= now
+                    or not row.message_id or row.action_type != "office.mail.send"
+                    or int(row.requester_user_id or 0) != int(current_user.id)):
+                raise refusal
+            require_conversation_access(row.conversation_id, int(current_user.id), db=db, require_mapping=True)
+            if re.fullmatch(r"mcpact-0-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}", str(row.run_id or "")):
+                # Generation zero is the shared runtime: its operator-gated capability
+                # must still hold for this user when the bytes are served.
+                from .grants import shared_actions_enabled
+
+                if not shared_actions_enabled(set(current_user.permissions or [])):
+                    raise refusal
+            snapshot = SimpleNamespace(
+                run_id=row.run_id,
+                message_id=row.message_id,
+                conversation_id=row.conversation_id,
+                requester_user_id=row.requester_user_id,
+            )
+            payload = json.loads(row.payload_json or "{}")
+        files = load_report_bundle(row=snapshot, payload=payload, current_user=current_user)
+    except HTTPException:
+        raise
+    except Exception:
+        raise refusal from None
+    for name, data in files:
+        if name == filename:
+            return _report_attachment_response(data, filename)
+    raise refusal
 
 
 @router.get("/session-binding")

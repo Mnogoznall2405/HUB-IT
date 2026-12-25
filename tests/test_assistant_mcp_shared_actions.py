@@ -2038,3 +2038,64 @@ def test_v4_document_read_foreign_owner_denied(mail_intent_runtime, monkeypatch)
         row.owner_user_id = 77
         db.flush()
     assert _doc_error(_doc_read(client, runtime, {"file_id": file_id}))
+
+
+def test_v4_mail_send_report_files_draft_no_auto_submit(mail_intent_runtime, monkeypatch):
+    """A report draft through the shared generation-zero scope generates and pins
+    the frozen bundle in one pending card — scoped per tab, never auto-submitted,
+    never sent; filters ride the pin exactly as requested."""
+    # Same wiring as _v4_http_runtime but with the inventory read rights the
+    # report generation needs added to the exact permission set up front — a
+    # shared grant can never be re-scoped after minting.
+    from backend.assistant_gateway.grants import shared_action_grant
+    from backend.appdb.models import AppUser as _AppUser
+
+    runtime = mail_intent_runtime
+    monkeypatch.setenv("HUB_SHARED_OPENCODE_ACTIONS", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_INTENT_ENABLED", "1")
+    monkeypatch.setenv("MCP_ACT_MAIL_SEND_DRAFT_ENABLED", "1")
+    extended = list(dict.fromkeys(MEMORY_PERMS + ["computers.read", "database.read", "my_files.read"]))
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(_AppUser, 99)
+        row.use_custom_permissions = True
+        row.custom_permissions_json = json.dumps(extended)
+        db.flush()
+    runtime.token = shared_action_grant(_mi_claims(runtime))
+    from cryptography.fernet import Fernet
+
+    monkeypatch.setenv("MAIL_CREDENTIALS_KEY", Fernet.generate_key().decode("ascii"))
+    monkeypatch.setattr("backend.ai_chat.report_bundle.auth_runtime_store_service", runtime.store)
+    monkeypatch.setattr("backend.assistant_gateway.mcp.resolve_effective_database_id", lambda **kw: "fleet")
+    monkeypatch.setattr("backend.ai_chat.tools.context.get_available_database_ids", lambda: {"fleet", "other"})
+    monkeypatch.setattr("backend.ai_chat.action_cards.mail_service.send_message",
+                        lambda **kw: pytest.fail("a draft creation path must never send here"))
+    from backend.json_db.works import WorksManager
+
+    monkeypatch.setattr("backend.ai_chat.tools.it_reports.fleet_population",
+                        lambda *args: ([], {"test": {"hostname": "QA-PC", "branch_name": "North"}}))
+    monkeypatch.setattr("backend.ai_chat.tools.itinvent_works.permitted_branches", lambda *args: {"north"})
+    monkeypatch.setattr("backend.json_db.works.JSONDataManager", lambda: None)
+    monkeypatch.setattr(WorksManager, "_get_pc_inventory",
+                        lambda *a, **kw: [{"id": 9, "inv_no": "INV-9", "branch_name": "North"}])
+    monkeypatch.setattr(WorksManager, "get_pc_cleanings", lambda *a, **kw: [])
+
+    client = _mi_client()
+    reply = _v4_send(client, runtime, {
+        "to": ["first@example.org"], "subject": "Отчёты парка", "body": "Полные отчёты за период.",
+        "report_files": ["fleet.xlsx", "cleaning.xlsx"], "report_branch": "North", "report_period_days": 30,
+    })
+    card = _card_of(reply)
+    assert card["status"] == "pending"
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppAiPendingAction, card["pending_action_id"])
+        assert row is not None and row.status == "pending"
+        assert row.run_id.startswith("mcpact-0-t"), row.run_id
+        payload = json.loads(row.payload_json)
+        pin = payload["report_bundle"]
+        assert [entry["file_name"] for entry in pin["files"]] == ["fleet.xlsx", "cleaning.xlsx"]
+        assert pin["branch"] == "North" and pin["period_days"] == 30
+        preview_mail = json.loads(row.preview_json)["mail"]
+        assert [entry["file_name"] for entry in preview_mail["report_documents"]] == ["fleet.xlsx", "cleaning.xlsx"]
+        assert pin["key"] not in row.preview_json
+    # No auto-submit and no send of any kind happened for the draft creation.
+    assert not runtime.saved.sends

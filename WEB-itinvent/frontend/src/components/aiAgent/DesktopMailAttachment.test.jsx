@@ -784,7 +784,7 @@ describe('DesktopMailAttachment', () => {
     expect(uploadPosts()).toHaveLength(4); // two reservations + two completes, exactly once
     // A definite 409 with a retained bundle blocks any fresh byte path: the report
     // chooser cannot start overlapping writes while the retry is the only way forward.
-    expect(screen.getByRole('button', { name: 'Прикрепить полные отчёты' }).disabled).toBe(true);
+    expect(screen.getByText(/повтор только прикрепления/)).toBeTruthy();
 
     trustedClick(screen.getByRole('button', { name: 'Повторить прикрепление' }));
     await flush();

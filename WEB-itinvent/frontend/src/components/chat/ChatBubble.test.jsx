@@ -1,7 +1,10 @@
 import { createTheme } from '@mui/material/styles';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { Simulate } from 'react-dom/test-utils';
+import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { apiClient } from '../../api/http';
 
 import { AiActionCard } from './ChatBubble';
 
@@ -207,6 +210,100 @@ describe('shared-history mail cards', () => {
     // A fully pinned bundle is not a waiting card: no attachment-pending guidance.
     expect(screen.queryByText('Нужно вложение')).toBeNull();
     expect(screen.queryByText(/Прикрепите документ в ассистенте/)).toBeNull();
+  });
+
+});
+
+describe('pinned report mail cards', () => {
+  const reportBytes = (seed) => {
+    const bytes = new Uint8Array(64);
+    bytes.set([0x50, 0x4b, 3, 4], 0);
+    for (let index = 4; index < 64; index += 1) bytes[index] = (seed + index) % 256;
+    return bytes;
+  };
+  const digestOf = (bytes) => createHash('sha256').update(Buffer.from(bytes)).digest('hex');
+  const fleetBytes = reportBytes(1);
+  const cleaningBytes = reportBytes(40);
+  const supportBytes = reportBytes(80);
+  const pins = [
+    { file_name: 'fleet.xlsx', size: fleetBytes.length, sha256: digestOf(fleetBytes) },
+    { file_name: 'cleaning.xlsx', size: cleaningBytes.length, sha256: digestOf(cleaningBytes) },
+    { file_name: 'support.docx', size: supportBytes.length, sha256: digestOf(supportBytes) },
+  ];
+  const reportCard = (overrides = {}, mailExtra = {}) => buildCard({
+    attachment_count: 3,
+    report_documents: pins,
+    report_branch: 'North',
+    report_period_days: 30,
+    ...mailExtra,
+  }, overrides);
+  const bytesReply = (bytes) => ({
+    data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+  });
+  const zipType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+  it('renders three named download buttons with scope details before confirm and downloads verified bytes only', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
+      if (url.endsWith('/fleet.xlsx')) return { ...bytesReply(fleetBytes), headers: { 'content-type': zipType } };
+      throw new Error('unexpected');
+    });
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:pinned-test');
+    URL.revokeObjectURL = vi.fn();
+    try {
+      renderCard(reportCard());
+      for (const pin of pins) {
+        expect(screen.getByRole('button', { name: `Скачать ${pin.file_name}` })).toBeTruthy();
+      }
+      expect(screen.getByText(/Филиал: North/)).toBeTruthy();
+      expect(screen.getByText(/30 дн/)).toBeTruthy();
+      trustedClick(screen.getByRole('button', { name: 'Скачать fleet.xlsx' }));
+      await flush();
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(getSpy.mock.calls[0][0]).toBe('/assistant/reports/mail/action-hist-1/fleet.xlsx');
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+      // Never a confirm side effect from a download.
+      expect(screen.getByRole('button', { name: /Подтвердить и отправить/ })).toBeTruthy();
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+      getSpy.mockRestore();
+    }
+  });
+
+  it('refuses the browser download when the served bytes do not match the pin', async () => {
+    const foreign = reportBytes(120);
+    const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async () => ({ ...bytesReply(foreign), headers: { 'content-type': zipType } }));
+    const originalCreate = URL.createObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:should-never-happen');
+    try {
+      renderCard(reportCard());
+      trustedClick(screen.getByRole('button', { name: 'Скачать cleaning.xlsx' }));
+      await flush();
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+      expect(await screen.findByText(/Не удалось получить cleaning\.xlsx/)).toBeTruthy();
+      // Retry stays available after a definite pre-download failure.
+      expect(screen.getByRole('button', { name: 'Скачать cleaning.xlsx' }).disabled).toBe(false);
+    } finally {
+      URL.createObjectURL = originalCreate;
+      getSpy.mockRestore();
+    }
+  });
+
+  it('marks the scope of an all-database bundle and offers no download once the card is decided', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get');
+    try {
+      renderCard(reportCard({ status: 'confirmed' }, { report_scope: 'all', report_branch: null, report_period_days: null }));
+      expect(screen.getByText(/Все доступные базы/)).toBeTruthy();
+      expect(screen.getByText(/fleet\.xlsx/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Скачать/ })).toBeNull();
+      expect(getSpy).not.toHaveBeenCalled();
+    } finally {
+      getSpy.mockRestore();
+    }
   });
 
 });

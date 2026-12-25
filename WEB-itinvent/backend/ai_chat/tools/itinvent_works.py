@@ -55,6 +55,7 @@ class MaintenanceArgs(BaseModel):
     compare_to: date | None = None
     group_by: Literal["branch", "location", "month", "component", "model"] = "branch"
     branch: Optional[str] = Field(None, min_length=1, max_length=220, description="Точное название филиала")
+    scope: Literal["selected", "all"] = Field("selected", description="all: only if explicitly requested across all accessible inventory databases")
     offset: int = Field(0, ge=0, strict=True, description="Смещение по филиалам, в плане чистки — по ПК")
 
     @field_validator("date_from", "date_to", "compare_from", "compare_to", mode="before")
@@ -161,19 +162,22 @@ def _report_rows(manager, kind, database_id, args, allowed, now, first, last):
     return meta, fields, [groups[key] for key in sorted(groups)]
 
 
-def _cleaning_plan(report: dict, branches: set[str], totals: dict) -> list[dict]:
+def _cleaning_plan(report: dict, branches: set, totals: dict) -> list[dict]:
     # Only project rows from the already scoped branch set; never expose the raw stock card.
+    # Branch names repeat across databases: the composite key keeps each database's
+    # rows in its own group instead of merging them into one phantom branch.
     pending = [
-        {"branch": row["branch"], "inv_no": pc["inv_no"], "model": pc["model_name"],
+        {**({"database_id": row["database_id"]} if row.get("database_id") else {}),
+         "branch": row["branch"], "inv_no": pc["inv_no"], "model": pc["model_name"],
          "location": pc["location"], "equipment_id": pc["equipment_id"],
          "last_cleaned_at": pc["last_cleaned_at"] or None}
-        for row in report["branches"] if row["branch"] in branches
+        for row in report["branches"] if (row.get("database_id"), row["branch"]) in branches
         for pc in row["remaining_pcs"]
     ]
     missing = sum(pc["last_cleaned_at"] is None for pc in pending)
     totals.update(no_cleaning_record=missing, last_cleaned_before_period=len(pending) - missing)
     # Known dates first (oldest to newest); missing dates need verification, not an invented age.
-    pending.sort(key=lambda pc: (pc["last_cleaned_at"] or "z", pc["branch"], pc["inv_no"], pc["equipment_id"] or 0))
+    pending.sort(key=lambda pc: (pc["last_cleaned_at"] or "z", pc.get("database_id") or "", pc["branch"], pc["inv_no"], pc["equipment_id"] or 0))
     return pending
 
 
@@ -189,49 +193,73 @@ class WorksStatisticsTool(AiTool):
     )
 
     def execute(self, *, context: AiToolExecutionContext, args: MaintenanceArgs) -> AiToolResult:
+        from backend.ai_chat.report_scope import ReportUnavailable, report_databases, work_period
+        from backend.ai_chat.tools.computers import portal_user_model
+
         database_id = context.resolve_tool_database_id()
         if not database_id:
             return _database_error(self.tool_id, None)
-        allowed = _visible_branches(context, database_id)
-        branch = args.branch.casefold() if args.branch else None
+        if args.scope == "all" and context.bot_id != "hub-assistant-mcp":
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Сводка по всем базам недоступна в этом контексте.")
+        user = portal_user_model(context.user_payload)
+        try:
+            targets = report_databases(user, database_id, args.scope)
+        except PermissionError:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Нет доступа к полной статистике по всем базам инвентаризации.")
         kind = args.kind if isinstance(args, WorksStatisticsArgs) else "mfu"
         context.raise_if_cancelled()
-        if branch is not None:
-            allowed = {branch} if allowed is None else allowed & {branch}
         manager = WorksManager(strict_inventory=True)
         now = datetime.now()
 
         def period(first, last):
-            report, fields, rows = _report_rows(manager, kind, database_id, args, allowed, now, first, last)
-            totals = {field: sum(row[field] for row in rows) for field in fields}
-            if kind in ("pc_cleaning", "pc_cleaning_plan"):
-                total = totals["total_pc"]
-                totals["coverage_percent"] = round(totals["cleaned_pc"] / total * 100, 1) if total else 0.0
-            return report, rows, totals
+            return work_period(manager, kind, targets, user, args, now, first, last, context.raise_if_cancelled)
 
-        report, rows, totals = period(args.date_from, args.date_to)
-        comparison = {}
-        prior_rows = []
-        if args.compare_from:
-            context.raise_if_cancelled()
-            previous, prior_rows, prior = period(args.compare_from, args.compare_to)
-            comparison = {"comparison": {"start_date": previous["start_date"], "end_date": previous["end_date"],
-                                         "through": previous["through"], "totals": prior,
-                                         "delta": {key: round(totals[key] - value, 1) for key, value in prior.items()}}}
-        if allowed is not None and not rows and not prior_rows:
+        try:
+            report, rows, totals = period(args.date_from, args.date_to)
+            comparison = {}
+            prior_rows = []
+            if args.compare_from:
+                context.raise_if_cancelled()
+                previous, prior_rows, prior = period(args.compare_from, args.compare_to)
+                comparison = {"comparison": {"start_date": previous["start_date"], "end_date": previous["end_date"],
+                                             "through": previous["through"], "totals": prior,
+                                             "delta": {key: round(totals[key] - value, 1) for key, value in prior.items()}}}
+        except ReportUnavailable as exc:
+            # An all-scope read that cannot cover every database is refused whole:
+            # a silently narrowed answer is never a substitute for the full one.
+            return AiToolResult(tool_id=self.tool_id, ok=False, error=str(exc))
+        if report["restricted"] and not rows and not prior_rows:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="По доступным филиалам нет данных за период.")
         plan = kind == "pc_cleaning_plan"
-        entries = _cleaning_plan(report, {row["branch"] for row in rows}, totals) if plan else rows
+        entries = _cleaning_plan(report, {(row.get("database_id"), row["branch"]) for row in rows}, totals) if plan else rows
         items = entries[args.offset:args.offset + (10 if plan else 20)]
         next_offset = args.offset + len(items)
+        downloads = {}
+        if (context.bot_id == "hub-assistant-mcp" and kind in ("pc_cleaning", "pc_cleaning_plan")
+                and not args.date_from and not comparison):
+            # Only the plain last-N-days view maps exactly onto the standalone
+            # report endpoint — never substitute a calendar or comparison period.
+            from backend.ai_chat.report_bundle import report_download_links
+
+            params = {"period_days": report["period_days"]}
+            if args.branch:
+                params["branch"] = args.branch
+            if args.scope == "all":
+                params["scope"] = "all"
+            downloads = {"report_downloads": report_download_links([("cleaning.xlsx", params)])}
+        data = {"kind": kind, "period_days": report["period_days"], "generated_at": report["generated_at"],
+                "start_date": report["start_date"], "end_date": report["end_date"], "totals": totals,
+                "branch": args.branch, "branch_count": report.get("branch_count", len(rows)),
+                "through": report["through"], "group_by": args.group_by, "scope": args.scope,
+                **comparison, **downloads, "items": items, "count": len(items),
+                "offset": args.offset, "next_offset": next_offset if next_offset < len(entries) else None,
+                "has_more": next_offset < len(entries)}
+        if args.scope == "all":
+            data["by_database"] = report.get("by_database", [])
         return AiToolResult(
-            tool_id=self.tool_id, ok=True, database_id=database_id, sources=[_build_source(database_id)],
-            data={"kind": kind, "period_days": report["period_days"], "generated_at": report["generated_at"],
-                  "start_date": report["start_date"], "end_date": report["end_date"], "totals": totals,
-                  "branch": args.branch, "branch_count": report.get("branch_count", len(rows)),
-                  "through": report["through"], "group_by": args.group_by, **comparison, "items": items, "count": len(items),
-                  "offset": args.offset, "next_offset": next_offset if next_offset < len(entries) else None,
-                  "has_more": next_offset < len(entries)},
+            tool_id=self.tool_id, ok=True, database_id=None if args.scope == "all" else database_id,
+            sources=[_build_source(db) for db in targets],
+            data=data,
         )
 
 

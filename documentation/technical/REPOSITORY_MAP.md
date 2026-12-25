@@ -354,6 +354,7 @@ powershell -ExecutionPolicy Bypass -File scripts\pm2\restart-backend.ps1
 | Оборудование, акты | `WEB-itinvent/backend/api/v1/equipment.py`, `WEB-itinvent/backend/api/v1/json_operations.py`, `data/equipment_transfers.json` |
 | Hub / задачи | `WEB-itinvent/backend/api/v1/hub.py`, `WEB-itinvent/backend/services/hub_service.py`, `WEB-itinvent/frontend/src/api/hub*.js` |
 | Почта | `WEB-itinvent/backend/api/v1/mail.py`, `WEB-itinvent/backend/services/mail_*.py` |
+| Отчёты ассистента (fleet/cleaning/support) | `WEB-itinvent/backend/ai_chat/fleet_audit.py`, `WEB-itinvent/backend/ai_chat/report_bundle.py` (замороженные вложения писем), `GET /api/v1/assistant/reports/{name}` (пересчёт), `GET /api/v1/assistant/reports/mail/{action_id}/{filename}` (точные байты карточки) |
 | Чат / AI | `WEB-itinvent/backend/chat_main.py`, `shared/llm/`, `WEB-itinvent/backend/chat/`, `WEB-itinvent/backend/ai_chat/`, `WEB-itinvent/frontend/src/api/chat*.js`, [CHAT_BACKEND_ARCHITECTURE.md](CHAT_BACKEND_ARCHITECTURE.md) |
 | Inventory ingest | `agent.py`, `agent/`, `inventory_server/` |
 | Хранилища | [POSTGRES_APP_SCHEMA.md](POSTGRES_APP_SCHEMA.md), [data/README.md](../../data/README.md) |

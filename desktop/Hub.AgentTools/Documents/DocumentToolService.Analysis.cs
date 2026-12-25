@@ -259,6 +259,7 @@ public sealed partial class DocumentToolService
             sheet.Column(1).Width = 30;
             sheet.SheetView.Freeze(1, 1);
             if (count > 1) sheet.Range(1, 1, count, width).SetAutoFilter();
+            Grid(sheet.Range(1, 1, Math.Max(count, 1), width));
         }
 
         if (chart is not null)

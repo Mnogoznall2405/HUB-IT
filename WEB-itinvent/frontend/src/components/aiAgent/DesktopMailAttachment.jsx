@@ -18,7 +18,6 @@ import {
 } from '../../api/assistantDocumentTransfer';
 import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession } from '../../lib/browserAccountSession';
 import { generatedMailDocuments, MAIL_MATCH_PENDING } from '../../lib/opencodeMailUploads';
-import FullReports from './FullReports';
 import SharedDocuments from './SharedDocuments';
 
 const ATTACH_RETENTION_DAYS = 7;
@@ -616,10 +615,6 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
         Прикрепите все файлы к одному письму. До 5 файлов, общий размер до 8 МБ.
         {requiredCount ? ` Требуемое число файлов: ${requiredCount}.` : ''}
       </Typography>
-      <Box>
-        <FullReports onAttach={handleBundle} disabled={!canStartBundle} requiredCount={requiredCount}
-          onChooserOpen={handleChooserOpen} />
-      </Box>
       {(requiredCount ?? 0) > 1 ? null : ready.map((document) => (
         <Button key={`${document.fileId}:${document.sha256}`} size="small" variant="outlined"
           disabled={!canInteract}

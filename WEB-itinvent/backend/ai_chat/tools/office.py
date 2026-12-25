@@ -379,6 +379,22 @@ class MailSendDraftArgs(MailDraftArgs):
     attachment_version: Literal['latest', 'previous', 'both', 'choose'] | None = Field(default=None, description='For an EXISTING document in shared HUB chat use latest, previous, both (two documents), or choose if ambiguous. Never recreate a file. HUB resolves and pins verified versions for employee confirmation.')
     attachment_name: str | None = Field(default=None, max_length=255, description='Optional exact document name mentioned by employee in the shared conversation, never a path or ID.')
     required_attachment_count: int | None = Field(None, strict=True, ge=1, le=5, description='Exact number of requested files for one requires_attachment card. Use a single draft for all reports; never split by file.')
+    report_files: list[Literal['fleet.xlsx', 'cleaning.xlsx', 'support.docx']] | None = Field(None, min_length=1, max_length=3, description='HUB generates and attaches these complete reports in one draft. Omit all other attachment fields.')
+    report_branch: str | None = Field(None, min_length=1, max_length=220, strict=True)
+    report_period_days: int | None = Field(None, ge=1, le=3650, strict=True, description='Last N days for cleaning.xlsx only. Default 90.')
+    report_scope: Literal['selected', 'all'] | None = Field(None, description='all: only if explicitly requested across all accessible inventory databases.')
+
+    @field_validator("report_branch", mode="before")
+    @classmethod
+    def _normalize_report_branch(cls, value):
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("report_branch must be a plain branch name")
+        text = value.strip()
+        if not text:
+            raise ValueError("report_branch must not be blank")
+        return text
 
     @field_validator("attachment_name", mode="before")
     @classmethod
@@ -400,6 +416,22 @@ class MailSendDraftArgs(MailDraftArgs):
     def _validate_history_selector(self):
         if self.required_attachment_count is not None and not self.requires_attachment:
             raise ValueError("required_attachment_count is only valid with requires_attachment")
+        for nullable in ("report_files", "report_branch", "report_period_days", "report_scope"):
+            if nullable in self.model_fields_set and getattr(self, nullable) is None:
+                raise ValueError(f"{nullable} must be a value, never null")
+        if self.report_files is not None:
+            if len(set(self.report_files)) != len(self.report_files):
+                raise ValueError("report_files entries must be unique")
+            if (self.requires_attachment or self.attachment_version is not None or self.attachment_name
+                    or self.attachment_refs or self.generated_file_specs or self.replace_action_id
+                    or self.required_attachment_count is not None):
+                raise ValueError("report_files never mix with any other attachment or replacement field")
+        if self.report_period_days is not None and (not self.report_files or "cleaning.xlsx" not in self.report_files):
+            raise ValueError("report_period_days is only valid with cleaning.xlsx in report_files")
+        if self.report_branch is not None and self.report_files is None:
+            raise ValueError("report_branch is only valid with report_files")
+        if self.report_scope is not None and self.report_files is None:
+            raise ValueError("report_scope is only valid with report_files")
         if self.attachment_name and self.attachment_version not in {"latest", "previous"}:
             raise ValueError("attachment_name is only valid with attachment_version latest or previous")
         if self.attachment_version is not None:
@@ -430,9 +462,12 @@ class SharedMailSendArgs(MailSendDraftArgs):
             if raw in self.model_fields_set:
                 raise ValueError(f"{raw} is never accepted on the shared send")
         if self.edit_ref is not None and (
-            {"requires_attachment", "attachment_version", "attachment_name", "required_attachment_count"} & self.model_fields_set
+            {"requires_attachment", "attachment_version", "attachment_name", "required_attachment_count",
+             "report_files", "report_branch", "report_period_days", "report_scope"} & self.model_fields_set
         ):
             raise ValueError("an edit carries complete updated recipients, subject and body; omit all attachment options")
+        if 'file_ref' in self.model_fields_set and self.file_ref and {'report_files', 'report_branch', 'report_period_days', 'report_scope'} & self.model_fields_set:
+            raise ValueError('file_ref must be supplied alone, without edits or other attachment options')
         return self
 
 
@@ -909,7 +944,10 @@ class MailSendDraftTool(AiTool):
         "For a correction pass replace_action_id from the active draft context. "
         "Args: to (list of e-mail addresses, at least one), cc and bcc (lists of e-mail addresses, omit or [] if none), "
         "subject, body. Put every addressee in to; people the user asks to copy go in cc. Use e-mail addresses only: "
-        "resolve names with office.mail.contacts.resolve first."
+        "resolve names with office.mail.contacts.resolve first. "
+        "For HUB full reports pass report_files with the exact requested subset of fleet.xlsx, cleaning.xlsx, support.docx "
+        "(report_branch for the branch filter, report_period_days only for the last N cleaning days) and omit every other "
+        "attachment field: HUB generates and attaches the exact files in this one draft."
     )
     input_model = MailSendDraftArgs
     shared_draft_model = SharedMailSendArgs
@@ -965,14 +1003,51 @@ class MailSendDraftTool(AiTool):
                 saved_document = resolve_document_ref(int(context.user_id), session, file_ref)
             except Exception:
                 raise AiToolValidationError('Версия файла недоступна. Выберите документ заново в текущем диалоге.') from None
+        report_bundle = None
+        if args.report_files:
+            # HUB-generated report attachments exist only on the structured MCP
+            # act-draft path: scoped per-tab run, injection review, the inventory
+            # data tools enabled for exactly the requested report kinds and every
+            # permission still present. There is no downgrade path — a caller that
+            # cannot honour the contract gets a safe error, never a bare draft.
+            scoped = re.fullmatch(r"mcpact-\d+-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}", context.run_id or "")
+            if (context.bot_id != "hub-assistant-mcp" or context.intent_mode != "act_draft"
+                    or not isinstance(review, dict) or not scoped):
+                raise AiToolValidationError("Отчёты для письма недоступны в этом контексте. Сообщите об ограничении.")
+            enabled = set(context.enabled_tools or ())
+            needs_computers = any(name in ("fleet.xlsx", "support.docx") for name in args.report_files)
+            needs_cleaning = "cleaning.xlsx" in args.report_files
+            if (needs_computers and "itinvent.computers.component_review" not in enabled) or (needs_cleaning and "itinvent.works.statistics" not in enabled):
+                raise AiToolValidationError("Отчёты для письма недоступны в этом контексте. Сообщите об ограничении.")
+            _require_permission(context, PERM_MAIL_ACCESS)
+            try:
+                context.raise_if_cancelled()
+                from backend.ai_chat.report_bundle import prepare_report_bundle
+
+                report_bundle = prepare_report_bundle(context, args.report_files, args.report_branch, args.report_period_days or 90, args.report_scope or 'selected')
+                context.raise_if_cancelled()
+            except AiToolValidationError:
+                raise
+            except PermissionError:
+                raise AiToolValidationError("Отчёты для письма недоступны в этом контексте. Сообщите об ограничении.") from None
+            except ValueError as exc:
+                # Generation/validation/storage failures carry only user-safe text;
+                # internals never reach the model or the wire.
+                raise AiToolValidationError(str(exc)[:300] or "Не удалось подготовить отчёты для письма.") from None
         payload = args.model_dump(mode="json")
         # The correction locator is a call-scoped keyword, never payload state:
         # only the dedicated revision channel carries it server-side.
         payload.pop("edit_ref", None)
+        # Report selection is a call-scoped generation request, never card payload.
+        payload.pop("report_files", None)
+        payload.pop("report_branch", None)
+        payload.pop("report_period_days", None)
+        payload.pop("report_scope", None)
         # The signed reference is proof for one server-side resolution, never card state.
         payload.pop("file_ref", None)
         required_count = payload.pop("required_attachment_count", None)
         try:
+            context.raise_if_cancelled()
             card = build_office_mail_draft(
                 action_type="office.mail.send",
                 conversation_id=context.conversation_id,
@@ -984,7 +1059,8 @@ class MailSendDraftTool(AiTool):
                 requires_attachment=requires_attachment,
                 saved_document=saved_document,
                 required_attachment_count=required_count,
-                attachment_turn=(context.tool_settings or {}).get("attachment_turn") if requires_attachment else None,
+                report_bundle=report_bundle,
+                attachment_turn=(context.tool_settings or {}).get("attachment_turn") if (requires_attachment or report_bundle) else None,
             )
         except MailBundleConflictError as exc:
             # Same-submission bundle collision: the model must correct its behavior,

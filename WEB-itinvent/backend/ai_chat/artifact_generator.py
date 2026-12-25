@@ -576,13 +576,17 @@ def _style_xlsx_sheet(sheet, *, header_row_index: int = 1) -> None:
         return
     header_fill = PatternFill("solid", fgColor="1F4E79")
     header_font = Font(color="FFFFFF", bold=True)
-    title_font = Font(size=14, bold=True, color="1F4E79")
-    thin = Side(style="thin", color="D9E2F3")
+    title_font = Font(size=14, bold=True, color="0F6B63")
+    stripe_fill = PatternFill("solid", fgColor="F4F8FB")
+    thin = Side(style="thin", color="899FB5")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     for row in sheet.iter_rows():
+        striped = header_row_index < row[0].row and (row[0].row - header_row_index) % 2 == 0
         for cell in row:
             cell.alignment = Alignment(vertical="top", wrap_text=True)
             cell.border = border
+            if striped:
+                cell.fill = stripe_fill
     if sheet.max_row >= 1:
         for cell in sheet[1]:
             cell.font = title_font if header_row_index != 1 else header_font
@@ -594,7 +598,11 @@ def _style_xlsx_sheet(sheet, *, header_row_index: int = 1) -> None:
             cell.fill = header_fill
             cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         sheet.freeze_panes = f"A{header_row_index + 1}"
-        sheet.auto_filter.ref = sheet.dimensions
+        # The filter belongs to the rectangular table itself: starting it at the
+        # header keeps the title rows above out of the filtered range.
+        sheet.auto_filter.ref = (
+            f"A{header_row_index}:{get_column_letter(sheet.max_column)}{sheet.max_row}"
+        )
     for column_cells in sheet.columns:
         width = 12
         column_letter = get_column_letter(column_cells[0].column)
@@ -620,7 +628,9 @@ def _docx_payload(item: dict[str, Any]) -> bytes:
             if section["body"]:
                 document.add_paragraph(section["body"])
         for table_payload in _report_tables_from_metadata(report_meta):
-            document.add_heading(table_payload["title"], level=2)
+            heading = document.add_heading(table_payload["title"], level=2)
+            if table_payload["title"] == "План работ и контроль результата":
+                heading.paragraph_format.page_break_before = True
             _append_docx_table(document, list(table_payload.get("rows") or []))
     else:
         text = _text_from_spec(item)
@@ -635,20 +645,83 @@ def _docx_payload(item: dict[str, Any]) -> bytes:
     return buffer.getvalue()
 
 
+def _docx_table_widths(rows: list[list[Any]], column_count: int) -> list[int] | None:
+    """Fixed percentage column widths for the known wide tables, else even split."""
+    header = [_normalize_text(rows[0][index] if index < len(rows[0]) else "") for index in range(column_count)]
+    if column_count == 3 and header[0].startswith("Срок"):
+        # Support plan: compact term/role column, most room for work and acceptance.
+        return [26, 36, 38]
+    return None
+
+
 def _append_docx_table(document: Any, rows: list[list[Any]]) -> None:
     if not rows:
         return
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
     column_count = max(len(row) for row in rows) or 1
     table = document.add_table(rows=len(rows), cols=column_count)
     table.style = "Table Grid"
+    # Explicit borders on the table itself: the "Table Grid" style is a theme
+    # promise some viewers render faintly or not at all, these lines are not.
+    table_pr = table._tbl.tblPr
+    # Fixed full-width layout so narrow first columns never crush wide text.
+    table.autofit = False
+    width = table_pr.find(qn("w:tblW"))
+    if width is None:
+        width = OxmlElement("w:tblW")
+        table_pr.insert_element_before(width, "w:tblLayout", "w:tblLook")
+    width.set(qn("w:w"), "5000")
+    width.set(qn("w:type"), "pct")
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        element = OxmlElement(f"w:{edge}")
+        element.set(qn("w:val"), "single")
+        element.set(qn("w:sz"), "6")
+        element.set(qn("w:color"), "899FB5")
+        borders.append(element)
+    table_pr.insert_element_before(borders, "w:tblLayout", "w:tblLook")
+    proportions = _docx_table_widths(rows, column_count)
+    if proportions:
+        section = document.sections[-1]
+        usable = int(section.page_width - section.left_margin - section.right_margin)
+        for column_index, fraction in enumerate(proportions):
+            column_width = int(usable * fraction / 100)
+            table.columns[column_index].width = column_width
+            for row in table.rows:
+                row.cells[column_index].width = column_width
+    # Rows never split across pages; the first row repeats as a header everywhere.
+    for row in table.rows:
+        row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+    header_pr = table.rows[0]._tr.get_or_add_trPr()
+    header_repeat = OxmlElement("w:tblHeader")
+    header_repeat.set(qn("w:val"), "true")
+    header_pr.append(header_repeat)
     for row_index, row in enumerate(rows):
         for cell_index in range(column_count):
             value = row[cell_index] if cell_index < len(row) else ""
-            table.rows[row_index].cells[cell_index].text = _stringify_cell(value)
+            cell = table.rows[row_index].cells[cell_index]
+            cell.text = _stringify_cell(value)
             if row_index == 0:
-                for paragraph in table.rows[row_index].cells[cell_index].paragraphs:
-                    for run in paragraph.runs:
+                shading = OxmlElement("w:shd")
+                shading.set(qn("w:val"), "clear")
+                shading.set(qn("w:fill"), "DCE6F1")
+                cell._tc.get_or_add_tcPr().append(shading)
+            for paragraph in cell.paragraphs:
+                paragraph.paragraph_format.space_after = Pt(3)
+                for run in paragraph.runs:
+                    run.font.size = Pt(10)
+                    if row_index == 0:
                         run.bold = True
+                        run.font.color.rgb = _docx_navy_rgb()
+
+
+def _docx_navy_rgb():
+    from docx.shared import RGBColor
+
+    return RGBColor(0x1F, 0x4E, 0x79)
 
 
 def _pdf_font_path() -> str | None:

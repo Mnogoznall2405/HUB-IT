@@ -18,6 +18,7 @@ using Spreadsheet = DocumentFormat.OpenXml.Spreadsheet;
 using Drawing = DocumentFormat.OpenXml.Drawing;
 using Presentation = DocumentFormat.OpenXml.Presentation;
 using WordprocessingTable = DocumentFormat.OpenXml.Wordprocessing.Table;
+using W = DocumentFormat.OpenXml.Wordprocessing;
 using WordprocessingText = DocumentFormat.OpenXml.Wordprocessing.Text;
 
 namespace Hub.AgentTools.Documents;
@@ -1047,6 +1048,28 @@ public sealed partial class DocumentToolService
         return result;
     }
 
+    private static void Grid(IXLRange range)
+    {
+        var border = range.Style.Border;
+        border.InsideBorder = XLBorderStyleValues.Thin;
+        border.OutsideBorder = XLBorderStyleValues.Thin;
+        border.InsideBorderColor = XLColor.FromHtml("#899FB5");
+        border.OutsideBorderColor = XLColor.FromHtml("#899FB5");
+    }
+
+    private static W.TableProperties CreateBorderedTableProperties()
+    {
+        return new W.TableProperties(
+            new W.TableWidth { Width = "5000", Type = W.TableWidthUnitValues.Pct },
+            new W.TableBorders(
+                new W.TopBorder { Val = W.BorderValues.Single, Size = 6U, Color = "899FB5" },
+                new W.LeftBorder { Val = W.BorderValues.Single, Size = 6U, Color = "899FB5" },
+                new W.BottomBorder { Val = W.BorderValues.Single, Size = 6U, Color = "899FB5" },
+                new W.RightBorder { Val = W.BorderValues.Single, Size = 6U, Color = "899FB5" },
+                new W.InsideHorizontalBorder { Val = W.BorderValues.Single, Size = 6U, Color = "899FB5" },
+                new W.InsideVerticalBorder { Val = W.BorderValues.Single, Size = 6U, Color = "899FB5" }));
+    }
+
     private static byte[] BuildDocx(string title, IReadOnlyList<string> paragraphs, IReadOnlyList<DocumentTableInput> tables)
     {
         using var memory = new MemoryStream();
@@ -1064,21 +1087,42 @@ public sealed partial class DocumentToolService
             foreach (var tableInput in tables)
             {
                 var table = new WordprocessingTable();
-                table.Append(new DocumentFormat.OpenXml.Wordprocessing.TableProperties());
+                table.Append(CreateBorderedTableProperties());
                 var grid = new DocumentFormat.OpenXml.Wordprocessing.TableGrid();
                 var maximumColumns = tableInput.Rows.Max(row => row.Count);
+                var columnWidth = Math.Max(1200, 9000 / Math.Max(1, maximumColumns)).ToString(CultureInfo.InvariantCulture);
                 for (var column = 0; column < maximumColumns; column++)
                 {
-                    grid.Append(new DocumentFormat.OpenXml.Wordprocessing.GridColumn { Width = "2400" });
+                    grid.Append(new DocumentFormat.OpenXml.Wordprocessing.GridColumn { Width = columnWidth });
                 }
 
                 table.Append(grid);
-                foreach (var rowInput in tableInput.Rows)
+                for (var rowIndex = 0; rowIndex < tableInput.Rows.Count; rowIndex++)
                 {
+                    var headerRow = rowIndex == 0;
                     var row = new DocumentFormat.OpenXml.Wordprocessing.TableRow();
-                    foreach (var cellInput in rowInput)
+                    if (headerRow)
                     {
-                        row.Append(new DocumentFormat.OpenXml.Wordprocessing.TableCell(CreateWordParagraph(cellInput, bold: false)));
+                        // Row properties must precede every cell: the row is still empty here.
+                        row.Append(new DocumentFormat.OpenXml.Wordprocessing.TableRowProperties(
+                            new DocumentFormat.OpenXml.Wordprocessing.TableHeader()));
+                    }
+
+                    foreach (var cellInput in tableInput.Rows[rowIndex])
+                    {
+                        var cell = new DocumentFormat.OpenXml.Wordprocessing.TableCell(CreateWordParagraph(cellInput, bold: headerRow));
+                        if (headerRow)
+                        {
+                            // Cell properties belong before the paragraph the cell was created with.
+                            cell.PrependChild(new DocumentFormat.OpenXml.Wordprocessing.TableCellProperties(
+                                new DocumentFormat.OpenXml.Wordprocessing.Shading
+                                {
+                                    Val = DocumentFormat.OpenXml.Wordprocessing.ShadingPatternValues.Clear,
+                                    Fill = "DCE6F1",
+                                }));
+                        }
+
+                        row.Append(cell);
                     }
 
                     table.Append(row);
@@ -1142,12 +1186,44 @@ public sealed partial class DocumentToolService
                 }
             }
 
-            if (hasHeader)
+            if (rows.Count > 0)
             {
-                worksheet.Row(1).Style.Font.Bold = true;
+                // Borders belong to the exact populated rectangle of the table —
+                // never to whole columns or an unbounded sparse region. When the
+                // full rectangle would exceed the generated-cell budget the rows
+                // are ragged: border each row's own populated span instead.
+                if ((long)rows.Count * maximumColumn <= MaxGeneratedCells)
+                {
+                    Grid(worksheet.Range(1, 1, rows.Count, maximumColumn));
+                }
+                else
+                {
+                    for (var rowIndex = 0; rowIndex < rows.Count; rowIndex++)
+                    {
+                        if (rows[rowIndex].Count > 0)
+                        {
+                            Grid(worksheet.Range(rowIndex + 1, 1, rowIndex + 1, rows[rowIndex].Count));
+                        }
+                    }
+                }
             }
 
-            worksheet.Columns(1, maximumColumn).AdjustToContents();
+            if (hasHeader)
+            {
+                // The header styling stops at the table's last column: a whole-row
+                // style would repaint the rest of the sheet and override cells.
+                var header = worksheet.Range(1, 1, 1, maximumColumn);
+                header.Style.Font.Bold = true;
+                header.Style.Font.FontColor = XLColor.White;
+                header.Style.Fill.BackgroundColor = XLColor.FromHtml("#1F3864");
+                header.Style.Alignment.WrapText = true;
+                worksheet.SheetView.Freeze(1, 0);
+            }
+
+            for (var column = 1; column <= maximumColumn; column++)
+            {
+                worksheet.Column(column).AdjustToContents(12d, 50d);
+            }
             workbook.SaveAs(memory);
         }
 

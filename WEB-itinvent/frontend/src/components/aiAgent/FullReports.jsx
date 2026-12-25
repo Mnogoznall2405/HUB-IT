@@ -1,119 +1,109 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Alert, Box, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Stack, TextField, Typography } from '@mui/material';
-import { loadAssistantReport } from '../../api/assistantReports';
+import { Box, Button, Stack, Typography } from '@mui/material';
+import { loadPinnedReport } from '../../api/assistantReports';
 import { captureBrowserAccountSession } from '../../lib/browserAccountSession';
-import { AssistantButton as Button } from './AssistantControls';
 
-const reports = [
-  ['fleet.xlsx', 'Аудит всех ПК и план поддержки'],
-  ['cleaning.xlsx', 'Профилактика и чистка всех ПК'],
-  ['support.docx', 'План развития поддержки для руководства'],
-];
+const formatSize = (bytes) => {
+  const n = Number(bytes);
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} МБ`;
+  if (n >= 1024) return `${Math.round(n / 1024)} КБ`;
+  return `${n} Б`;
+};
 
-export default function FullReports({ onAttach, disabled = false, requiredCount, onChooserOpen }) {
+const validPin = (pin) => pin && typeof pin === 'object'
+  && typeof pin.file_name === 'string' && pin.file_name
+  && Number.isInteger(pin.size) && pin.size > 0
+  && typeof pin.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(pin.sha256);
+
+// The exact frozen HUB reports of one pinned mail card. Only a pending card
+// offers the verified download; after a decision the names stay as a record of
+// what the letter carried. Bytes are verified against the pinned size and
+// SHA-256 before any browser download — never an arbitrary path or name.
+export default function PinnedReports({ mail, actionId, pending = false }) {
   const titleId = useId();
-  const [open, setOpen] = useState(false);
-  const [branch, setBranch] = useState('');
-  const [days, setDays] = useState('90');
-  const [selected, setSelected] = useState([]);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const current = useRef(null);
   useEffect(() => () => current.current?.abort(), []);
-  const daysValid = Number.isInteger(Number(days)) && Number(days) >= 1 && Number(days) <= 3650;
-  const params = (name) => ({
-    ...(branch.trim() ? { branch: branch.trim() } : {}),
-    ...(name === 'cleaning.xlsx' ? { period_days: Number(days) } : {}),
-  });
+  useEffect(() => {
+    // A different card must never inherit this card's in-flight download.
+    current.current?.abort();
+    current.current = null;
+    setBusy('');
+    setError('');
+  }, [actionId, pending]);
 
-  const download = async (event, name) => {
-    if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected || current.current || disabled) return;
+  const pins = Array.isArray(mail?.report_documents) ? mail.report_documents.filter(validPin) : [];
+  if (!pins.length) return null;
+  const scopeAll = mail.report_scope === 'all';
+  const details = [
+    scopeAll ? 'Все доступные базы' : '',
+    mail.report_branch ? `Филиал: ${mail.report_branch}` : '',
+    Number.isInteger(mail.report_period_days) ? `Период: ${mail.report_period_days} дн.` : '',
+  ].filter(Boolean).join(' · ');
+
+  const download = async (event, pin) => {
+    if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected || current.current || !pending) return;
     const session = captureBrowserAccountSession();
     if (!session.isCurrent()) return;
     const controller = new AbortController();
     current.current = controller;
-    setBusy(name);
+    setBusy(pin.file_name);
     setError('');
     try {
-      const file = await loadAssistantReport(name, params(name), controller.signal);
+      const file = await loadPinnedReport(actionId, pin, controller.signal);
       if (!session.isCurrent() || controller.signal.aborted) return;
       const link = document.createElement('a');
       link.download = file.name;
       link.href = URL.createObjectURL(file);
       try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 10000); }
     } catch (cause) {
-      if (!controller.signal.aborted) setError(cause.response?.status === 403
-        ? 'Нет доступа к этому отчёту.' : 'Не удалось сформировать отчёт. Проверьте филиал и доступность данных.');
+      if (!controller.signal.aborted) {
+        setError(cause.response?.status === 403 || cause.response?.status === 404
+          ? `Отчёт ${pin.file_name} недоступен. Проверьте права и повторите.`
+          : `Не удалось получить ${pin.file_name}. Проверьте доступность данных и повторите.`);
+      }
     } finally {
-      current.current = null;
+      if (current.current === controller) current.current = null;
       if (!controller.signal.aborted) setBusy('');
     }
   };
 
-  const attach = (event) => {
-    if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected || disabled || current.current) return;
-    const session = captureBrowserAccountSession();
-    if (!session.isCurrent()) return;
-    onAttach(event, async (signal) => {
-      const files = [];
-      for (const name of selected) {
-        if (!session.isCurrent() || signal.aborted) throw new DOMException('Отменено', 'AbortError');
-        files.push(await loadAssistantReport(name, params(name), signal));
-      }
-      if (!session.isCurrent() || signal.aborted) throw new DOMException('Отменено', 'AbortError');
-      return files;
-    });
-    setOpen(false);
-  };
-
   return (
-    <>
-      <Button size="small" variant={onAttach ? 'outlined' : 'text'} disabled={disabled}
-        onClick={() => { onChooserOpen?.(); setOpen(true); setError(''); setSelected([]); }}>
-        {onAttach ? 'Прикрепить полные отчёты' : 'Полные отчёты'}
-      </Button>
-      <Dialog open={open} onClose={() => { if (!busy) setOpen(false); }} maxWidth="sm" fullWidth
-        aria-labelledby={titleId} PaperProps={{ sx: { m: { xs: 1.5, sm: 4 }, width: '100%' } }}>
-        <DialogTitle id={titleId}>Полные отчёты</DialogTitle>
-        <DialogContent dividers>
-          <Stack spacing={2}>
-            <Typography variant="body2">
-              Данные пересчитываются по всем доступным ПК выбранной базы. В отчёт входят и ПК без свежих данных.
-            </Typography>
-            <TextField label="Филиал" placeholder="Все доступные" size="small" value={branch} disabled={Boolean(busy)}
-              onChange={(event) => setBranch(event.target.value)} inputProps={{ maxLength: 220 }}
-              helperText="Точное название. Оставьте пустым для всех филиалов." />
-            <TextField label="Период профилактики, суток" type="number" value={days} size="small" error={!daysValid}
-              inputProps={{ min: 1, max: 3650, step: 1 }} helperText={daysValid ? null : 'Укажите от 1 до 3650 суток.'}
-              disabled={Boolean(busy)} onChange={(event) => setDays(event.target.value)} />
-            {reports.map(([name, label]) => (
-              <Box key={name} sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                {onAttach ? (
-                  <FormControlLabel sx={{ flex: '1 1 205px', mr: 0, minHeight: 44 }}
-                    control={<Checkbox checked={selected.includes(name)} disabled={disabled || Boolean(busy)}
-                      onChange={(_, checked) => setSelected((old) => checked ? [...old, name] : old.filter((v) => v !== name))} />}
-                    label={`${label} · ${name}`} />
-                ) : <Typography variant="body2" sx={{ flex: '1 1 205px' }}>{label} · {name}</Typography>}
-                <Button aria-label={`Скачать ${name}`} disabled={disabled || Boolean(busy) || (name === 'cleaning.xlsx' && !daysValid)}
-                  onClick={(event) => download(event, name)} variant="outlined" size="small">
-                  {busy === name ? 'Формируем…' : 'Скачать'}
-                </Button>
-              </Box>
-            ))}
-            {onAttach && <Typography variant="body2" role="status">
-              Выбрано: {selected.length}{requiredCount ? ` из ${requiredCount}` : ''}.
-              {' '}Файлы будут сохранены в «Мои файлы» на 7 дней. Письмо останется черновиком.
-            </Typography>}
-            {error && <Alert severity="error">{error}</Alert>}
-          </Stack>
-        </DialogContent>
-        <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}>
-          <Button disabled={Boolean(busy)} onClick={() => setOpen(false)}>Закрыть</Button>
-          {onAttach && <Button variant="contained" onClick={attach}
-            disabled={disabled || Boolean(busy) || !selected.length || Boolean(requiredCount && selected.length !== requiredCount)
-              || (selected.includes('cleaning.xlsx') && !daysValid)}>Прикрепить к одному письму</Button>}
-        </DialogActions>
-      </Dialog>
-    </>
+    <Box component="section" aria-labelledby={titleId} data-testid="pinned-reports"
+      sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mt: 0.25 }}>
+      <Typography id={titleId} component="h3" variant="caption"
+        sx={{ fontSize: 12.5, fontWeight: 700, color: 'inherit' }}>
+        Отчёты HUB — точные файлы этого письма
+      </Typography>
+      {details ? (
+        <Typography variant="caption" sx={{ fontSize: 12, color: 'text.secondary', overflowWrap: 'anywhere' }}>
+          {details}
+        </Typography>
+      ) : null}
+      <Stack direction="row" useFlexGap flexWrap="wrap" spacing={0.75} sx={{ gap: 0.75 }}>
+        {pins.map((pin) => (pending ? (
+          <Button key={pin.file_name} size="small" variant="outlined"
+            disabled={Boolean(busy)}
+            aria-label={`Скачать ${pin.file_name}`}
+            onClick={(event) => download(event, pin)}
+            sx={{ textTransform: 'none', minHeight: { xs: 44, md: 36 }, overflowWrap: 'anywhere', whiteSpace: 'normal', textAlign: 'left' }}>
+            {busy === pin.file_name
+              ? `Получение ${pin.file_name}…`
+              : `${pin.file_name} (${formatSize(pin.size)})`}
+          </Button>
+        ) : (
+          <Typography key={pin.file_name} variant="caption"
+            sx={{ fontSize: 12.5, color: 'text.secondary', overflowWrap: 'anywhere', alignSelf: 'center' }}>
+            {`${pin.file_name} (${formatSize(pin.size)})`}
+          </Typography>
+        )))}
+      </Stack>
+      {error ? (
+        <Typography role="alert" variant="caption" sx={{ fontSize: 12.5, color: 'error.main', overflowWrap: 'anywhere' }}>
+          {error}
+        </Typography>
+      ) : null}
+    </Box>
   );
 }
