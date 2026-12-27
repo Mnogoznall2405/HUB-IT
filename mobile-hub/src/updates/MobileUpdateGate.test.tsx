@@ -70,6 +70,8 @@ it('can hide a background download, then offers install exactly once after verif
   mockState = { ...mockState, status: 'downloading', backgroundState: 'running', progress: 0.5, bytesWritten: 41943040 };
   await view.rerender(<MobileUpdateGate />);
   expect(view.getByText(/40 МБ из 80 МБ/)).toBeTruthy();
+  expect(view.getAllByRole('progressbar')).toHaveLength(1);
+  expect(view.getAllByRole('button')).toHaveLength(1);
   await fireEvent.press(view.getByText('Свернуть'));
   expect(view.queryByRole('progressbar')).toBeNull();
   mockState = { ...mockState, status: 'ready', backgroundState: undefined, progress: 1 };

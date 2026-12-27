@@ -1,7 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { ProgressBar } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useReducedMotion } from '../accessibility/useReducedMotion';
 import { useAuth } from '../auth/AuthContext';
@@ -73,11 +72,8 @@ function UpdateDialog({ updater }: { updater: MobileUpdaterController }) {
       // Background-capable builds always need the second tap after the
       // download finishes: the first tap only downloads.
       : hasBackgroundUpdateSupport() ? 'Скачать' : 'Скачать и установить';
-  const busyLabel = state.status === 'downloading'
-    ? `Загрузка ${Math.round(state.progress * 100)}%`
-    : state.status === 'verifying'
-      ? 'Проверка APK…'
-      : 'Открытие установщика…';
+  const busyLabel = status === 'verifying' ? 'Проверка APK…' : 'Открытие установщика…';
+  const percent = Math.round(Math.max(0, Math.min(1, state.progress)) * 100);
   const primaryLabel = checking ? 'Проверка…' : busy ? busyLabel
     : permission ? 'Разрешить установку APK' : failed ? 'Повторить' : actionLabel;
   const runAction = () => {
@@ -136,35 +132,39 @@ function UpdateDialog({ updater }: { updater: MobileUpdaterController }) {
                 accessibilityValue={{
                   min: 0,
                   max: 100,
-                  now: Math.round(state.progress * 100),
-                  text: `${Math.round(state.progress * 100)} процентов`,
+                  now: percent,
+                  text: `${percent} процентов`,
                 }}
               >
-                <ProgressBar progress={state.progress} color={tokens.accentText} />
+                <View style={styles.track}>
+                  <View style={[styles.fill, { width: `${percent}%` }]} />
+                </View>
                 <Text style={styles.progressText}>
-                  {Math.round(state.progress * 100)}% · {formatMobileUpdateSize(state.bytesWritten) || '0 МБ'} из {formatMobileUpdateSize(state.totalBytes || feed.sizeBytes)}
+                  {percent}% · {formatMobileUpdateSize(state.bytesWritten) || '0 МБ'} из {formatMobileUpdateSize(state.totalBytes || feed.sizeBytes)}
                 </Text>
               </View>
             ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={primaryLabel}
-              accessibilityState={{ busy: primaryDisabled, disabled: primaryDisabled }}
-              disabled={primaryDisabled}
-              onPress={runAction}
-              style={({ pressed }) => [
-                styles.primaryAction,
-                primaryDisabled && styles.primaryActionBusy,
-                pressed && { opacity: 0.85 },
-              ]}
-            >
-              {busy || checking ? (
-                <ActivityIndicator size="small" color="#ffffff" />
-              ) : (
-                <MaterialCommunityIcons name={permission ? 'cog-outline' : failed ? 'refresh' : ready ? 'cellphone-arrow-down' : 'download'} size={18} color="#ffffff" />
-              )}
-              <Text style={styles.primaryActionText}>{primaryLabel}</Text>
-            </Pressable>
+            {status !== 'downloading' ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={primaryLabel}
+                accessibilityState={{ busy: primaryDisabled, disabled: primaryDisabled }}
+                disabled={primaryDisabled}
+                onPress={runAction}
+                style={({ pressed }) => [
+                  styles.primaryAction,
+                  primaryDisabled && styles.primaryActionBusy,
+                  pressed && { opacity: 0.85 },
+                ]}
+              >
+                {busy || checking ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <MaterialCommunityIcons name={permission ? 'cog-outline' : failed ? 'refresh' : ready ? 'cellphone-arrow-down' : 'download'} size={18} color="#ffffff" />
+                )}
+                <Text style={styles.primaryActionText}>{primaryLabel}</Text>
+              </Pressable>
+            ) : null}
             {!required ? (
               <Pressable
                 accessibilityRole="button"
@@ -226,7 +226,7 @@ const createStyles = (tokens: FluentTokens) => StyleSheet.create({
   title: { ...heading, color: tokens.textPrimary, fontSize: 21, lineHeight: 28, textAlign: 'center' },
   body: { color: tokens.textSecondary, fontSize: 14, lineHeight: 21, textAlign: 'center' },
   meta: { color: tokens.textSecondary, fontSize: 12, textAlign: 'center' },
-  changelog: { padding: 12, borderRadius: 12, backgroundColor: tokens.panelMuted },
+  changelog: { gap: 5, padding: 12, borderRadius: 12, backgroundColor: tokens.panelMuted },
   changelogItem: { color: tokens.textSecondary, fontSize: 13, lineHeight: 19 },
   primaryAction: {
     minHeight: 44,
@@ -252,6 +252,8 @@ const createStyles = (tokens: FluentTokens) => StyleSheet.create({
   },
   secondaryActionText: { color: tokens.accentText, fontSize: 14, fontWeight: '700', textAlign: 'center', flexShrink: 1 },
   primaryActionText: { color: '#ffffff', fontSize: 15, fontWeight: '800', textAlign: 'center', flexShrink: 1 },
-  progress: { gap: 5 },
+  progress: { gap: 8, paddingTop: 6 },
+  track: { height: 7, borderRadius: 4, backgroundColor: tokens.accentSoft, overflow: 'hidden' },
+  fill: { height: '100%', borderRadius: 4, backgroundColor: tokens.accentText },
   progressText: { color: tokens.textSecondary, fontSize: 12, textAlign: 'right' },
 });
