@@ -4,8 +4,7 @@ const formats = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
-// Archive-migration staging only: the trusted local-history file the employee already
-// inspected in the portal. The catalog template flow never accepts these types.
+// Portal-staged history or a selected mail file. The template catalog keeps its narrower format list.
 const stagedFormats = {
   ...formats,
   md: 'text/markdown',
@@ -94,7 +93,8 @@ export function createTemplatePrompt({
       ...(staged ? { staged } : {}),
     });
     // Settle before the stock frame's 60 s response-header timeout.
-    const timer = setTimeout(() => cancel('Время выбора бланка истекло. Повторите поручение.'), 50_000);
+    const timer = setTimeout(() => cancel(staged?.fromMail
+      ? 'Время подтверждения истекло. Повторите поручение.' : 'Время выбора бланка истекло. Повторите поручение.'), 50_000);
     pending = { info, timer, input, message, deadline: now() + 50_000, ...(staged ? { staged } : {}) };
     notify(info);
     return true;

@@ -11,7 +11,15 @@ public sealed record OfficeEditResult(
     bool Valid,
     bool Committed,
     CreateArtifactResult? Artifact,
-    System.Text.Json.JsonElement Report);
+    System.Text.Json.JsonElement Report)
+{
+    // Mirror the validated artifact at the tool boundary. Previews and edits with
+    // no file must never look like completed deliverables.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Completion => !Committed || Artifact is null
+        ? null
+        : Valid ? Artifact.Completion : CreateArtifactResult.ValidationFailedCompletion;
+}
 
 public sealed record TemplateInspectResult(
     string Path,
@@ -49,7 +57,15 @@ public sealed record DocumentReadResult(
     bool Truncated,
     long SizeBytes,
     string Sha256,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<DocumentColumnCounts>? ColumnCounts { get; init; }
+}
+
+public sealed record ColumnValueCounts(int NonEmpty, int Distinct, int SeenOnce);
+
+public sealed record DocumentColumnCounts(ColumnValueCounts AllRows, ColumnValueCounts IfFirstRowIsHeader);
 
 public sealed record DocumentPageResult(
     int Number,
@@ -87,7 +103,11 @@ public sealed record DocumentTableResult(
     double? Confidence = null,
     // merged-cell spans that the flat string matrix cannot express: "row,col,rowSpan,colSpan"
     // for every cell whose span exceeds 1x1. null when no merged cells exist
-    IReadOnlyList<string>? MergedCells = null);
+    IReadOnlyList<string>? MergedCells = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<DocumentColumnCounts>? ColumnCounts { get; init; }
+}
 
 public sealed record ExtractTablesResult(
     string Path,

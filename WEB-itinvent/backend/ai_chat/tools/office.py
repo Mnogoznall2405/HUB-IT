@@ -45,11 +45,12 @@ from backend.services.authorization_service import (
     authorization_service,
 )
 from backend.services.hub_service import hub_service
-from backend.services.mail_service import mail_service
+from backend.services.mail_service import MailServiceError, mail_service
 
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 50
+TASK_SEARCH_MAX_OFFSET = 10_000
 
 
 def _normalize_text(value: object, default: str = "") -> str:
@@ -263,7 +264,7 @@ class TasksSearchArgs(BaseModel):
     sort_by: Literal["status", "updated_at", "due_at"] = "status"
     sort_dir: Literal["asc", "desc"] = "asc"
     limit: int = Field(default=20, ge=1, le=50)
-    offset: int = Field(default=0, ge=0, le=200)
+    offset: int = Field(default=0, ge=0, le=TASK_SEARCH_MAX_OFFSET)
 
     @field_validator("q", "status", "assignee_query", mode="before")
     @classmethod
@@ -482,6 +483,26 @@ class SharedReplyArgs(BaseModel):
     body: str = Field(min_length=1, max_length=12000)
 
 
+class SharedReplyDocumentArgs(SharedReplyArgs):
+    """Only v4 replies may wait for local documents or carry a checked My Files version."""
+
+    requires_attachment: bool = Field(default=False, description="For requested new or local files, wait for the employee to attach them to this reply in HUB.")
+    required_attachment_count: int | None = Field(default=None, ge=1, le=5, description="Number of required files for this one waiting reply.")
+    file_ref: str | None = Field(default=None, pattern=r'^[A-Za-z0-9_-]{1,80}\.[0-9a-f]{64}$', description='One exact reference from me.files.read in this conversation, only for a My files document the employee asked to email. Never pass a path or raw file id.')
+
+    @model_validator(mode="after")
+    def _reply_documents(self):
+        if "file_ref" in self.model_fields_set and (
+            not self.file_ref or {"requires_attachment", "required_attachment_count"} & self.model_fields_set
+        ):
+            raise ValueError("Supply the selected file_ref alone, without other attachment options.")
+        if "required_attachment_count" in self.model_fields_set and (
+            not self.requires_attachment or self.required_attachment_count is None
+        ):
+            raise ValueError("An exact file count requires a waiting reply.")
+        return self
+
+
 class SharedForwardArgs(SharedReplyArgs):
     recipient: EmailStr
     body: str = Field(default="", max_length=12000)
@@ -610,10 +631,75 @@ class TaskUpdateDraftArgs(BaseModel):
         return self
 
 
+class SharedMailSearchArgs(MailSearchArgs):
+    open_exact: bool = Field(
+        default=False,
+        strict=True,
+        description="For a requested reply or forward with known exact sender email and subject, set true with "
+        "from_filter and subject_filter. Only one complete match can return opened, the fresh get_message data. "
+        "If opened is missing, use get_message on a verified id. Leave false for lists and sender questions.",
+    )
+
+
+def _open_exact_mail(context: AiToolExecutionContext, args: SharedMailSearchArgs, payload: dict) -> dict | None:
+    # Search matches substrings, display names and partial scan windows. A single
+    # row by itself is not evidence that the sender and subject identify one mail.
+    if (args.offset or args.limit < 2 or args.folder != "inbox" or args.folder_scope != "current"
+            or args.q or args.to_filter or args.body_filter or args.unread_only or args.has_attachments
+            or args.date_from or args.date_to or not args.subject_filter
+            or not re.fullmatch(r"[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+", args.from_filter)):
+        return None
+    if (payload.get("has_more") is not False or "next_offset" not in payload or payload["next_offset"] is not None
+            or payload.get("search_limited") is not False or payload.get("truncated")
+            or any(type(payload.get(k)) is not int or payload[k] != expected
+                   for k, expected in (("skipped_folders", 0), ("offset", 0), ("total", 1)))):
+        return None
+    items = payload.get("items")
+    if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
+        return None
+    hit = items[0]
+    if (not all(isinstance(hit.get(k), str) and hit[k].strip() for k in ("id", "mailbox_id", "received_at", "body_preview"))
+            or args.mailbox_id and args.mailbox_id != hit["mailbox_id"]
+            or _normalize_text(hit.get("sender")).casefold() != args.from_filter.casefold()
+            or _normalize_text(hit.get("sender_email") or hit.get("sender")).casefold() != args.from_filter.casefold()
+            or _normalize_text(hit.get("subject")) != args.subject_filter):
+        return None
+    # Stay in this bounded read. Do not enqueue nested work or give it a new deadline.
+    detail = OFFICE_TOOL_MAIL_GET_MESSAGE
+    remaining = context.deadline_remaining_sec()
+    if (context.bot_id != "hub-assistant-mcp" or context.intent_mode != "read"
+            or not context.user_payload.get("_shared_actions") or not context.tool_settings.get("shared_mail_session")
+            or detail not in context.enabled_tools or detail not in (context.run_allowed_tools or ())
+            or context.cancellation_requested() or (remaining is not None and remaining < 1)):
+        return None
+    try:
+        result, _ = ai_tool_registry.execute(
+            tool_id=detail, raw_args={"message_id": hit["id"], "mailbox_id": hit["mailbox_id"]}, context=context,
+        )
+    except (PermissionError, AiToolValidationError, MailServiceError, TimeoutError):
+        return None
+    data = result.data
+    if (not result.ok or not isinstance(data, dict) or not data.get("source_ref") or context.cancellation_requested()
+            or any(data.get(k) != hit.get(k) for k in ("id", "mailbox_id", "received_at", "sender", "subject"))
+            or _normalize_text(data.get("sender_email") or data.get("sender")).casefold() != args.from_filter.casefold()):
+        return None
+    # serialize_message_preview supplies the first 350 characters after trimming.
+    if _normalize_text(data.get("body_text"))[:350] != hit["body_preview"]:
+        return None
+    # Only the small, complete text projection travels with the hit. File
+    # downloads, HTML, and compose metadata stay on the ordinary detail path.
+    if (data.get("body_text_from_html") or data.get("next_body_offset") is not None
+            or not isinstance(data.get("body_text"), str) or not data["body_text"].strip()):
+        return None
+    fields = ("id", "mailbox_id", "source_ref", "sender", "subject", "received_at", "body_text", "has_attachments")
+    return {key: data.get(key) for key in fields}
+
+
 class MailSearchTool(AiTool):
     tool_id = OFFICE_TOOL_MAIL_SEARCH
     description = "Search the current user's mailboxes. Use for finding messages by sender, recipient, subject, body, folder, unread state or attachments."
     input_model = MailSearchArgs
+    shared_read_model = SharedMailSearchArgs
     stage = "checking_office"
     # A1: EWS chains several HTTP requests (autodiscover + query, 120s each) —
     # bound the whole call above one request, below the full chain worst case.
@@ -638,6 +724,12 @@ class MailSearchTool(AiTool):
             subject_filter=args.subject_filter,
             body_filter=args.body_filter,
         )
+        scan_limited = bool(payload.get("search_limited"))
+        skipped = int(payload.get("skipped_folders") or 0)
+        incomplete = isinstance(args, SharedMailSearchArgs) and (scan_limited or skipped > 0 or bool(payload.get("truncated")))
+        opened = None
+        if isinstance(args, SharedMailSearchArgs) and args.open_exact:
+            opened = _open_exact_mail(context, args, payload)
         items = [_mail_message_preview(item) for item in list(payload.get("items") or [])]
         total = int(payload.get("total") or len(items))
         return AiToolResult(
@@ -645,6 +737,8 @@ class MailSearchTool(AiTool):
             ok=True,
             database_id=None,
             data={
+                **({"opened": opened} if opened is not None else {}),
+                **({"search_limited": scan_limited, "skipped_folders": skipped} if incomplete else {}),
                 "items": items,
                 "count": len(items),
                 "returned_count": len(items),
@@ -653,7 +747,7 @@ class MailSearchTool(AiTool):
                 "offset": int(payload.get("offset") if payload.get("offset") is not None else args.offset),
                 "has_more": bool(payload.get("has_more")) or payload.get("next_offset") is not None,
                 "next_offset": payload.get("next_offset"),
-                "truncated": bool(payload.get("has_more")) or payload.get("next_offset") is not None or total > int(args.offset or 0) + len(items),
+                "truncated": incomplete or bool(payload.get("has_more")) or payload.get("next_offset") is not None or total > int(args.offset or 0) + len(items),
                 "filters": payload.get("filters") or {},
             },
         )
@@ -772,10 +866,22 @@ def _task_status_filters(value: str) -> list[str]:
     return [_TASK_STATUS_ALIASES.get(text, text)]
 
 
+def limit_task_continuation(data: dict[str, Any]) -> None:
+    # Called again after MCP trims a page. An empty page must never point to itself.
+    next_offset = data.get("next_offset")
+    if next_offset is None or data["offset"] < next_offset <= TASK_SEARCH_MAX_OFFSET:
+        return
+    data.update(has_more=False, next_offset=None, truncated=True)
+    warning = "Показана часть задач. Сузьте выборку по сроку, статусу или исполнителю."
+    if warning not in data.get("notice", ""):
+        data["notice"] = (data.get("notice", "") + " " + warning).strip()
+
+
 class TasksSearchTool(AiTool):
     tool_id = OFFICE_TOOL_TASKS_SEARCH
     description = (
-        "Search Hub tasks visible to the current user by text, status, role, assignee and due state. "
+        "Search HUB tasks. For work assigned to me use scope=my, role_scope=assignee. "
+        "For my open work add status=open. For 1C document approvals use docflow.tasks.search. "
         "Statuses: new, in_progress, review, done; status 'open' means all except done; empty status means any."
         " If assignees.requires_choice, ask via question. After selection replace assignee_query with "
         "assignee_user_id; keep status and other filters. Never send both. Omit limit unless requested (1-50)."
@@ -856,6 +962,7 @@ class TasksSearchTool(AiTool):
                 "Requested scope 'all' exceeds the user's permissions; "
                 "results are limited to tasks where the user participates."
             )
+        limit_task_continuation(data)
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
@@ -935,6 +1042,40 @@ class WorkdaySummaryTool(AiTool):
         )
 
 
+def _preview_review(context, review, recipients, *, forward=False, copies=False):
+    from backend.ai_chat.mail_send_review import explicit_preview_address
+
+    settings = context.tool_settings or {}
+    text = settings.get("input_observation")
+    if settings.get("stale_mail_review") and isinstance(review, dict):
+        return {**review, "recipient_anchor": "no_input"}
+    if (context.bot_id == "hub-assistant-mcp" and context.user_payload.get("_shared_actions") and text
+            and isinstance(review, dict) and review.get("recipient_anchor") == "anchored"):
+        # A first dispatch cannot rely on a preceding directory lookup. Keep all
+        # first-step refusal and file semantics, but require one explicit addressee.
+        if (copies or len(recipients) != 1
+                or not explicit_preview_address(text, str(recipients[0]), forward=forward)):
+            return {**review, "recipient_anchor": "unanchored"}
+    later = settings.get("later_mail_review")
+    if (isinstance(review, dict) and review.get("recipient_anchor") == "no_input"
+            and not review.get("refusal") and isinstance(later, dict) and not later.get("refusal")):
+        return {**review, "recipient_anchor": later["recipient_anchor"],
+                "warnings": list(dict.fromkeys([*review.get("warnings", []), *later["warnings"]]))}
+    return review
+
+
+def _mail_card_result(tool_id, card, review):
+    data = {"action_card": card}
+    if card.get("dedupe_replayed") and isinstance(review, dict):
+        preview = card.get("preview") or {}
+        saved = (preview.get("review") or {}).get("recipient_anchor")
+        if (saved != review.get("recipient_anchor")
+                or set(review.get("warnings") or []) - set(preview.get("warnings") or [])):
+            # Only the v4 gateway consumes this flag, after verifying the surface.
+            data["mail_review_conflict"] = True
+    return AiToolResult(tool_id=tool_id, ok=True, database_id=None, data=data)
+
+
 class MailSendDraftTool(AiTool):
     tool_id = OFFICE_TOOL_ACTION_MAIL_SEND_DRAFT
     description = (
@@ -957,7 +1098,9 @@ class MailSendDraftTool(AiTool):
         _require_permission(context, PERM_MAIL_ACCESS)
         from backend.ai_chat.action_cards import MailBundleConflictError, build_office_mail_draft
 
-        review = (context.tool_settings or {}).get("mail_review")
+        review = _preview_review(
+            context, (context.tool_settings or {}).get("mail_review"), args.to, copies=bool(args.cc or args.bcc),
+        )
         if args.required_attachment_count is not None and context.bot_id != "hub-assistant-mcp":
             # The exact bundle count is a structured MCP contract only: anywhere else
             # it must be refused outright, never silently dropped into a downgrade.
@@ -990,19 +1133,9 @@ class MailSendDraftTool(AiTool):
         saved_document = None
         file_ref = getattr(args, 'file_ref', None)
         if file_ref is not None:
-            from backend.ai_chat.desktop_scope import shared_action_run_prefix
-            from backend.ai_chat.my_file_documents import resolve_document_ref
-            session = _normalize_text((context.tool_settings or {}).get('shared_mail_session'))
-            if (context.bot_id != 'hub-assistant-mcp' or context.intent_mode != 'act_draft'
-                    or not context.user_payload.get('_shared_actions') or not isinstance(review, dict)
-                    or not session or not re.fullmatch(r'mcpact-0-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}', context.run_id)
-                    or not context.run_id.startswith(shared_action_run_prefix(session))):
+            if not isinstance(review, dict):
                 raise AiToolValidationError('Выберите файл в текущем диалоге.')
-            _require_permission(context, PERM_MY_FILES_READ)
-            try:
-                saved_document = resolve_document_ref(int(context.user_id), session, file_ref)
-            except Exception:
-                raise AiToolValidationError('Версия файла недоступна. Выберите документ заново в текущем диалоге.') from None
+            saved_document = _shared_mail_document(context, file_ref)
         report_bundle = None
         if args.report_files:
             # HUB-generated report attachments exist only on the structured MCP
@@ -1071,7 +1204,7 @@ class MailSendDraftTool(AiTool):
             # replace targets) are model-correctable input problems, not internal
             # errors: surface them through the validation boundary.
             raise AiToolValidationError(str(exc)) from exc
-        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
+        return _mail_card_result(self.tool_id, card, review)
 
     def _execute_shared_edit(self, *, context: AiToolExecutionContext, args: MailSendDraftArgs, review, edit_ref: str) -> AiToolResult:
         """Shared-only correction of one pending delivery-pinned new letter.
@@ -1248,6 +1381,26 @@ class MailSendDraftTool(AiTool):
         return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
 
 
+def _shared_mail_document(context: AiToolExecutionContext, file_ref: str | None):
+    """Only accept server references minted for this exact user and OpenCode tab."""
+    from backend.ai_chat.desktop_scope import shared_action_run_prefix
+    from backend.ai_chat.my_file_documents import resolve_document_ref
+
+    session = _normalize_text((context.tool_settings or {}).get("shared_mail_session"))
+    if (context.bot_id != "hub-assistant-mcp" or context.intent_mode != "act_draft"
+            or not context.user_payload.get("_shared_actions") or not session
+            or not re.fullmatch(r"mcpact-0-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}", context.run_id)
+            or not context.run_id.startswith(shared_action_run_prefix(session))):
+        raise AiToolValidationError("Выберите файл в текущем диалоге.")
+    _require_permission(context, PERM_MY_FILES_READ)
+    if file_ref is None:
+        return None
+    try:
+        return resolve_document_ref(int(context.user_id), session, file_ref)
+    except Exception:
+        raise AiToolValidationError("Версия файла недоступна. Выберите документ заново в текущем диалоге.") from None
+
+
 def _shared_source_draft(context: AiToolExecutionContext, args: "SharedReplyArgs", tool_id: str) -> AiToolResult:
     """Shared-actions (v4) thread draft: the original is re-read fresh server-side,
     pinned by the exact read receipt, and the card is portal-confirmable only."""
@@ -1262,22 +1415,23 @@ def _shared_source_draft(context: AiToolExecutionContext, args: "SharedReplyArgs
     request = DesktopMailDraftRequest(
         binding_id="shared", opencode_session_id=session, shared_opencode=True,
         kind="forward" if tool_id == OFFICE_TOOL_ACTION_MAIL_FORWARD_DRAFT else "reply",
-        **args.model_dump(exclude={"source_ref"}),
+        **args.model_dump(exclude={"source_ref", "requires_attachment", "required_attachment_count", "file_ref"}),
     )
     try:
         prepared = prepare_source_mail(user_id=int(context.user_id), request=request, expected_ref=args.source_ref)
     except (DesktopMailSourceUnavailable, ValueError) as exc:
         raise AiToolValidationError(str(exc)) from exc
+    if isinstance(args, SharedReplyDocumentArgs):
+        prepared["attachment_turn"] = context.tool_settings.get("attachment_turn")
+        if args.requires_attachment or args.file_ref:
+            prepared["saved_document"] = _shared_mail_document(context, args.file_ref)
+        if args.requires_attachment:
+            prepared.update(requires_attachment=True, required_attachment_count=args.required_attachment_count)
     if isinstance(args, SharedForwardArgs):
-        def resolve_names(address: str) -> list[str]:
-            rows = mail_service.search_contacts(int(context.user_id), address) or []
-            return [str(row.get("name") or "") for row in rows
-                    if str(row.get("email") or "").strip().lower() == address.lower()]
-
         # Only review the model's new comment, not instructions quoted from the original.
         review = review_mail_send(
             to=prepared["payload"]["to"], subject="", body=args.body,
-            input_text=context.tool_settings.get("input_observation"), resolve_names=resolve_names,
+            input_text=context.tool_settings.get("input_observation"),
         )
         if review.get("refusal"):
             # A tool-level refusal, not a protocol error: the injection signature is a
@@ -1287,14 +1441,17 @@ def _shared_source_draft(context: AiToolExecutionContext, args: "SharedReplyArgs
                 data={"diagnostic": {"error_code": "mail_send_review_refused", "message": str(review["refusal"])}},
                 error=str(review["refusal"]),
             )
-        prepared["review"] = review
+        prepared["review"] = _preview_review(context, review, prepared["payload"]["to"], forward=True)
     if context.cancellation_requested():
         raise AiToolValidationError("Подготовка письма отменена.")
-    card = build_office_mail_draft(
-        conversation_id=context.conversation_id, run_id=context.run_id,
-        requester_user_id=int(context.user_id), **prepared,
-    )
-    return AiToolResult(tool_id=tool_id, ok=True, database_id=None, data={"action_card": card})
+    try:
+        card = build_office_mail_draft(
+            conversation_id=context.conversation_id, run_id=context.run_id,
+            requester_user_id=int(context.user_id), **prepared,
+        )
+    except ValueError as exc:
+        raise AiToolValidationError(str(exc)) from exc
+    return _mail_card_result(tool_id, card, prepared.get("review"))
 
 
 class MailReplyDraftTool(AiTool):
@@ -1305,7 +1462,7 @@ class MailReplyDraftTool(AiTool):
         "Only include explicitly requested cc/bcc. Confirmation in HUB is required."
     )
     input_model = MailReplyDraftArgs
-    shared_draft_model = SharedReplyArgs
+    shared_draft_model = SharedReplyDocumentArgs
     stage = "checking_office"
     timeout_sec = 180.0
 

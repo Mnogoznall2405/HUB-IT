@@ -802,7 +802,7 @@ for (const kind of ['reply', 'forward']) {
     await expect(panel).toContainText(text);
     expect(posts).toHaveLength(1);
     expect(await deliveries()).toHaveLength(0);
-    await panel.getByRole('button', { name: 'Подтвердить и отправить' }).press('Enter');
+    await panel.getByRole('button', { name: forward ? 'Переслать письмо' : 'Отправить ответ', exact: true }).press('Enter');
     await expect(panel).toContainText('Письмо отправлено');
     expect(posts).toEqual(['/api/v1/chat/ai/actions/desktop/mail-draft', `/api/v1/chat/ai/actions/${card.id}/confirm`]);
     expect(await deliveries()).toEqual([expect.objectContaining({
@@ -836,7 +836,7 @@ test('Desktop host edits a pinned forward and recovers the reviewed comment with
   await refreshed;
   await expect(body).toHaveValue(comment);
   await page.screenshot({ path: testInfo.outputPath('desktop-forward-editor.png') });
-  const submit = dialog.getByRole('button', { name: 'Отправить', exact: true });
+  const submit = dialog.getByRole('button', { name: 'Переслать письмо', exact: true });
   await submit.evaluate((node) => node.click());
   await expect(dialog).toBeVisible();
   expect(writes).toHaveLength(0);
@@ -844,7 +844,7 @@ test('Desktop host edits a pinned forward and recovers the reviewed comment with
   await expect(dialog).toHaveCount(0);
   await expect(panel).toContainText('Письмо отправлено');
   await expect(panel).toContainText(comment);
-  await expect(panel.getByRole('button', { name: 'Подтвердить и отправить' })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Переслать письмо', exact: true })).toHaveCount(0);
   expect(writes).toEqual([{ subject: 'Fwd: Срок поставки №24', body: comment }]);
   const sent = JSON.parse(await readFile(join(state, 'mail-sends.json'), 'utf8'))
     .filter((message) => message.forward_message_id === 'desktop-original');

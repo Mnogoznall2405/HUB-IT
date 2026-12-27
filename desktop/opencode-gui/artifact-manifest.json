@@ -165,6 +165,12 @@
       "appliesTo": "bun.lock, packages/app/package.json, packages/app/src/new-session/view.tsx, packages/session-ui/src/message/message-content.tsx",
       "sha256": "DB3BDD51679A5F18C76B7F9211D7D73CB8FF4F3CADB455E491CBCAB1943A4AFD",
       "sizeBytes": 2004
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0026-hub-startup-handoff.patch",
+      "appliesTo": "packages/app/src/composer/model.ts, packages/app/src/runtime/persistence/storage.ts",
+      "sha256": "4E7DEB2BDBA2A9695E727DBB22DAC6C795F8F0D4034E569EFA4BF08F830DBB4E",
+      "sizeBytes": 5490
     }
   ],
   "packageOverlay": "upstream-package/v2.4.5",

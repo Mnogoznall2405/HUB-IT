@@ -654,6 +654,8 @@ export const createOpencodeFrameBridgeController = ({
   isMailSendEnabled,
   onMailSourceRequest,
   onTemplateRequest,
+  isForeground = () => true,
+  submittedSessions = new Set(),
   onPromptObserved,
   onUploadTurnViewed,
   onSessionActivity,
@@ -706,6 +708,7 @@ export const createOpencodeFrameBridgeController = ({
   let frameHelloTimer = null;
   let latchedHandshakeFrameState = null;
   const activeRequests = new Map();
+  let lastPromptAt = -Infinity;
   // Bounded id-only controller memory for offered mail source selections: exact replays
   // of an already offered selection pass as ordinary transport requests, not new UI turns.
   let mailSourceSession = null;
@@ -765,7 +768,7 @@ export const createOpencodeFrameBridgeController = ({
 
   const canRefreshGrant = () => !disposed && hostContacted && !installingPackage && (!handshakeSettled || hostReady);
 
-  const scheduleAssistantGrantRefresh = (assistantGrant) => {
+  const scheduleAssistantGrantRefresh = (assistantGrant, retry = 0) => {
     clearGrantRefreshTimer();
     const expiresAtMs = Date.parse(assistantGrant.expiresAt);
     const remainingMs = expiresAtMs - now();
@@ -785,21 +788,35 @@ export const createOpencodeFrameBridgeController = ({
       return;
     }
 
-    if (!Number.isFinite(remainingMs) || remainingMs <= 0) return;
+    const expired = () => !Number.isFinite(expiresAtMs) || now() >= expiresAtMs;
+    const stop = () => {
+      if (!canRefreshGrant()) return;
+      handshakeSettled = true;
+      clearGrantRefreshTimer();
+      emitTerminalUnavailable('assistant-grant-failed');
+      sendRevoke();
+    };
+    if (expired()) { stop(); return; }
 
     grantRefreshTimer = setTimeout(() => {
       grantRefreshTimer = null;
       if (!canRefreshGrant()) return;
+      if (expired()) { stop(); return; }
+      // A stalled HTTP call must not keep an expired frame authorised.
+      grantRefreshTimer = setTimeout(stop, Math.max(1, expiresAtMs - now()));
       Promise.resolve()
         .then(() => getAssistantGrant())
         .then((rawGrant) => {
           if (!canRefreshGrant()) return;
           const refreshed = normalizeAssistantGrant(rawGrant);
-          if (!refreshed) throw new Error('invalid assistant grant');
+          if (expired() || !refreshed || Date.parse(refreshed.expiresAt) <= now()) {
+            stop();
+            return;
+          }
           // Grant rotation invalidates every snapshot authorization: the desktop host clears
           // pending intents on the same event, so the held prompt must die here first.
           resetHeldPrompts();
-          sendHost({
+          const sent = sendHost({
             version: OPENCODE_FRAME_PROTOCOL_VERSION,
             type: 'opencode.grant',
             requestId: createLifecycleRequestId('grant'),
@@ -807,21 +824,20 @@ export const createOpencodeFrameBridgeController = ({
             grant: refreshed.grant,
             expiresAt: refreshed.expiresAt,
           });
+          if (!sent) { stop(); return; }
           scheduleAssistantGrantRefresh(refreshed);
         })
-        .catch(() => {
+        .catch((error) => {
           if (!canRefreshGrant()) return;
-          hostReady = false;
-          resetHeldPrompts();
-          status('unavailable', 'assistant-grant-failed');
-          sendFrame({
-            version: OPENCODE_FRAME_PROTOCOL_VERSION,
-            type: 'opencode.unavailable',
-            token,
-            reason: 'assistant-grant-failed',
-          });
+          const temporary = [408, 500, 502, 503, 504].includes(error?.response?.status)
+            || ['ERR_NETWORK', 'ETIMEDOUT', 'ECONNABORTED'].includes(error?.code);
+          if (temporary && retry < 3 && expiresAtMs - now() > 1000 * (2 ** retry) + 500) {
+            scheduleAssistantGrantRefresh(assistantGrant, retry + 1);
+          } else {
+            stop();
+          }
         });
-    }, Math.max(1, Math.floor(remainingMs * 0.8)));
+    }, retry ? 1000 * (2 ** (retry - 1)) : Math.max(1, Math.floor(remainingMs * 0.8)));
   };
 
   const sendRevoke = () => {
@@ -949,7 +965,7 @@ export const createOpencodeFrameBridgeController = ({
 
     const acceptGrant = (rawGrant) => {
       const assistantGrant = normalizeAssistantGrant(rawGrant);
-      if (!assistantGrant) {
+      if (!assistantGrant || Date.parse(assistantGrant.expiresAt) <= now()) {
         settleUnavailable('assistant-grant-invalid');
         return;
       }
@@ -997,6 +1013,15 @@ export const createOpencodeFrameBridgeController = ({
   const postRequest = (hostMessage) => {
     const posted = sendHost(hostMessage);
 
+    if (posted && !localHistoryOnly && hostMessage.method === 'POST') {
+      const match = /^\/api\/session\/(ses_[a-zA-Z0-9]{26})\/prompt(?:\?|$)/.exec(hostMessage.path);
+      if (match) {
+        submittedSessions.add(match[1]);
+        lastPromptAt = now();
+        const entry = activeRequests.get(hostMessage.requestId);
+        if (entry) entry.pendingPrompt = true;
+      }
+    }
     if (posted && shared && !localHistoryOnly && !disposed && hostMessage.method === 'POST' && onSessionActivity) {
       const match = /^\/api\/session\/(ses_[a-zA-Z0-9]{26})\/(view|prompt)(?:\?|$)/.exec(hostMessage.path);
       if (match && match[1] === reportedSession) {
@@ -1099,7 +1124,10 @@ export const createOpencodeFrameBridgeController = ({
       }
       notify(posted);
     };
-    void admission().catch(() => {});
+    // A user can navigate before history admission completes. Count only this
+    // foreground submission, never an upload or a pending confirmation.
+    admissionEntry.admitting = true;
+    void admission().catch(() => {}).finally(() => { admissionEntry.admitting = false; });
     return true;
   };
 
@@ -1568,6 +1596,13 @@ export const createOpencodeFrameBridgeController = ({
         'hub.bridge.unavailable',
         'The OpenCode local runtime bridge is not ready.',
       );
+      return;
+    }
+
+    // Streaming responses and readbacks continue while temporarily off screen.
+    // A hidden frame cannot start a new action or mark the answer as viewed.
+    if (!isForeground() && message.method !== 'GET') {
+      sendSyntheticErrorResponse(message.requestId, 409, 'hub.bridge.inactive', 'Вернитесь в ассистент и повторите действие.');
       return;
     }
 
@@ -2402,6 +2437,23 @@ export const createOpencodeFrameBridgeController = ({
     decideSharedUpload,
     activeRequestCount: () => activeRequests.size,
     isHostReady: () => !disposed && hostReady,
+    hasRunningTurn: async () => {
+      if (localHistoryOnly) return false;
+      // The relay can acknowledge a submission before the worker publishes its state.
+      if ([...activeRequests.values()].some((entry) => entry.admitting || entry.pendingPrompt) || now() - lastPromptAt < 2000) return true;
+      if (!submittedSessions.size) return false;
+      if (disposed || !hostReady) return null;
+      return readLocalJson('/api/session/active', ({ data }) => {
+        if (!isRecord(data)) return null;
+        let unknown = false;
+        for (const id of submittedSessions) {
+          if (!Object.hasOwn(data, id)) continue;
+          if (data[id]?.type === 'running') return true;
+          unknown = true;
+        }
+        return unknown ? null : false;
+      });
+    },
     cancelPendingSharedOpen: () => {
       if (!shared || disposed || handshakeSettled) return;
       clearHandshakeTimer();

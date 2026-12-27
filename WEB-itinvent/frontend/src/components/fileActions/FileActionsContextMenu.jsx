@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import AutoAwesomeOutlinedIcon from '@mui/icons-material/AutoAwesomeOutlined';
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
@@ -102,6 +103,7 @@ export default function FileActionsContextMenu({
   onClose,
   onDetails,
   onPreview,
+  onOpenAssistant,
   onEditOnline,
   editOnlineLabel = 'Редактировать онлайн',
   onCollaborators,
@@ -335,6 +337,12 @@ export default function FileActionsContextMenu({
     >
       {typeof onPreview === 'function' ? leaf('preview', 'file-action-preview', actionBusy,
         () => runDirectAction(onPreview), <VisibilityOutlinedIcon fontSize="small" />, 'Просмотр в HUB', null, true) : null}
+      {typeof onOpenAssistant === 'function' ? leaf('assistant', 'file-action-assistant', actionBusy,
+        (event) => {
+          if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected) return;
+          event.stopPropagation();
+          runDirectAction(onOpenAssistant);
+        }, <AutoAwesomeOutlinedIcon fontSize="small" />, 'Открыть в ассистенте', null, true) : null}
       {canOpenInApplication ? leaf('open-in-application', 'file-action-open-in-application', actionBusy,
         () => runDownload('open'), <OpenInNewRoundedIcon fontSize="small" />, 'Открыть в приложении Windows', null, true) : null}
       {typeof onEditOnline === 'function' ? leaf('edit-online', 'file-action-edit-online', actionBusy,

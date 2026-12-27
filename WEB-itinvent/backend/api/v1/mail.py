@@ -38,6 +38,7 @@ from backend.services.request_auth_context_service import (
     push_request_session_id,
 )
 import hashlib
+import hmac
 
 from backend.services import onlyoffice_service as oo
 from backend.services.mail_attachment_preview_service import classify_office_view_source
@@ -586,6 +587,25 @@ def _mail_http_exception(
         detail=resolved_message,
         headers=headers or None,
     )
+
+
+class AssistantAttachmentVersion(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+    binding_id: str = Field(min_length=1, max_length=128)
+    selection: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    size_bytes: int = Field(ge=1, le=8 * 1024 * 1024)
+
+
+class AssistantAttachmentRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+    owner_id: int = Field(gt=0)
+    mailbox_id: str = Field(min_length=1, max_length=512, repr=False)
+    message_id: str = Field(min_length=1, max_length=4096, repr=False)
+    attachment_id: str = Field(min_length=1, max_length=4096, repr=False)
+    name: str = Field(min_length=1, max_length=240, repr=False)
+    size: int = Field(ge=1, le=8 * 1024 * 1024)
+    version: AssistantAttachmentVersion | None = None
 
 
 class AssistantMailConfirmation(BaseModel):
@@ -1890,6 +1910,58 @@ async def patch_mail_preferences(
         return result
     except MailServiceError as exc:
         raise _mail_http_exception(exc, current_user=current_user) from exc
+
+
+@router.post("/messages/assistant-attachment")
+async def assistant_mail_attachment(
+    payload: AssistantAttachmentRequest,
+    current_user: User = Depends(get_current_mail_user),
+    session_id: str | None = Depends(get_current_session_id),
+):
+    """Authenticated portal only. Pin the selection first, then verify it again on transfer."""
+    ensure_user_permission(current_user, PERM_CHAT_AI_SANDBOX)
+    ensure_user_permission(current_user, PERM_CHAT_AI_USE)
+    user_id = int(current_user.id)
+    changed = "Сессия изменилась. Выберите вложение заново."
+    if not session_id or user_id != payload.owner_id:
+        raise HTTPException(status_code=409, detail=changed)
+    binding_id = assistant_binding_id(user_id, assistant_session_generation(session_id))
+    if payload.version is not None and payload.version.binding_id != binding_id:
+        raise HTTPException(status_code=409, detail=changed)
+
+    async def require_session():
+        if not await run_in_threadpool(session_service.is_session_active_for_user, session_id, user_id, use_cache=False):
+            raise HTTPException(status_code=409, detail=changed)
+
+    if payload.version is not None:
+        expected = mail_service.assistant_attachment_selection(
+            binding_id, payload.model_dump(exclude={"version"}), payload.version.sha256, payload.version.size_bytes,
+        )
+        if not hmac.compare_digest(payload.version.selection, expected):
+            raise HTTPException(status_code=409, detail="Выберите исходное вложение заново.")
+    await require_session()
+    try:
+        digest, content = await _run_mail_call(
+            mail_service.read_assistant_attachment, user_id=user_id, mailbox_id=payload.mailbox_id,
+            message_id=payload.message_id, attachment_id=payload.attachment_id, name=payload.name, size=payload.size,
+        )
+    except MailPayloadTooLargeError:
+        raise HTTPException(status_code=413, detail="Можно передать файл до 8 МБ.") from None
+    except MailServiceError:
+        raise HTTPException(status_code=409, detail="Вложение недоступно. Откройте письмо заново.") from None
+    await require_session()
+    selection = mail_service.assistant_attachment_selection(
+        binding_id, payload.model_dump(exclude={"version"}), digest, len(content),
+    )
+    version = AssistantAttachmentVersion(
+        binding_id=binding_id, sha256=digest, size_bytes=len(content), selection=selection,
+    )
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if payload.version is None:
+        return JSONResponse(content=version.model_dump(), headers=headers)
+    if version != payload.version:
+        raise HTTPException(status_code=409, detail="Вложение изменилось. Выберите его заново.")
+    return Response(content, media_type="application/octet-stream", headers=headers)
 
 
 @router.post("/messages/assistant-confirm")

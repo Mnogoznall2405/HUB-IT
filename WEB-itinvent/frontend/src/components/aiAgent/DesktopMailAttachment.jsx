@@ -18,6 +18,7 @@ import {
 } from '../../api/assistantDocumentTransfer';
 import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession } from '../../lib/browserAccountSession';
 import { generatedMailDocuments, MAIL_MATCH_PENDING } from '../../lib/opencodeMailUploads';
+import { formatFileSize as formatSize } from '../../lib/myFilesPreview';
 import SharedDocuments from './SharedDocuments';
 
 const ATTACH_RETENTION_DAYS = 7;
@@ -29,18 +30,12 @@ const BUNDLE_MAX_FILES = 5;
 const BUNDLE_MAX_BYTES = 8 * 1024 * 1024;
 const TYPE_ERROR_TEXT = 'Выберите файл docx, xlsx, pptx, pdf, txt, csv, tsv, png, jpg, jpeg, webp или gif размером до 8 МБ.';
 
-const formatSize = (bytes) => {
-  const n = Number(bytes);
-  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} МБ`;
-  if (n >= 1024) return `${Math.round(n / 1024)} КБ`;
-  return `${n} Б`;
-};
-
 // Strict success shape: anything else means the attach outcome is unknown and the
 // employee must look at the chat instead of retrying blindly.
-const parseAttachReply = (data) => {
+const parseAttachReply = (data, actionType, parentId) => {
   const valid = data && typeof data.id === 'string' && data.id.length > 0
-    && data.status === 'pending'
+    && data.id !== parentId && data.status === 'pending'
+    && (data.action_type === actionType || (actionType === 'office.mail.send' && data.action_type == null))
     && typeof data.conversation_id === 'string' && data.conversation_id.length > 0
     && typeof data.message_id === 'string' && data.message_id.length > 0;
   return valid ? { id: data.id } : null;
@@ -54,10 +49,20 @@ const parseAttachReply = (data) => {
  * the explicit portal confirmation. No request fires on file selection or on a
  * synthetic click.
  */
-export default function DesktopMailAttachment({ actionId, bindingId, opencodeSessionId, userId, documents = [], getSharedController, getReportController, localInstanceId, requiredCount, uploadView = null, onAttached }) {
+export default function DesktopMailAttachment({ foreground = true, actionId, actionType = 'office.mail.send', bindingId, opencodeSessionId, userId, documents = [], getSharedController, getReportController, localInstanceId, requiredCount, uploadView = null, onAttached, onBusyChange, onCheckAttachment }) {
   const [busy, setBusy] = useState(false);
+  // The old action is already cancelled on the server while its replacement loads.
+  const [replaced, setReplaced] = useState(false);
+  const [unresolved, setUnresolved] = useState(false);
+  const [retryOnly, setRetryOnly] = useState(false);
+  const [checking, setChecking] = useState(false);
+  useEffect(() => {
+    onBusyChange?.(busy || replaced || unresolved);
+    return () => onBusyChange?.(false);
+  }, [busy, replaced, unresolved, onBusyChange]);
   const [locked, setLocked] = useState(false);
   const [detail, setDetail] = useState('');
+  const pickerRef = useRef(null);
   const [pickedFiles, setPickedFiles] = useState([]);
   const [pickerVersion, setPickerVersion] = useState(0);
   // The verified identity of an already uploaded file survives a 409 so an explicit
@@ -66,6 +71,7 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
   // The verified identities of one uploaded bundle survive a definite 409 as a whole:
   // an explicit retry re-attaches exactly the same primary+extras, never re-uploads.
   const [uploadedBundle, setUploadedBundle] = useState(null);
+  const [scanVersion, setScanVersion] = useState(0);
   const [reportDocs, setReportDocs] = useState(null);
   const [reportSelected, setReportSelected] = useState(() => new Set());
   const mountedRef = useRef(true);
@@ -102,26 +108,33 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
   }, []);
 
   const attachIdentity = useCallback(async ({ fileId, sha256, extras = [], signal }) => {
-    const data = await chatAiActionsAPI.attachDesktopMailDocument(actionId, {
-      file_id: fileId,
-      sha256,
-      binding_id: bindingId,
-      opencode_session_id: opencodeSessionId,
-      ...(extras.length ? { additional_documents: extras.map((extra) => ({ file_id: extra.fileId, sha256: extra.sha256 })) } : {}),
-    }, signal);
-    const reply = parseAttachReply(data);
-    if (!reply) {
-      const error = new Error(ATTACH_INVALID_TEXT);
-      error.code = 'ERR_ATTACH_UNCERTAIN';
+    try {
+      const data = await chatAiActionsAPI.attachDesktopMailDocument(actionId, {
+        file_id: fileId,
+        sha256,
+        binding_id: bindingId,
+        opencode_session_id: opencodeSessionId,
+        ...(extras.length ? { additional_documents: extras.map((extra) => ({ file_id: extra.fileId, sha256: extra.sha256 })) } : {}),
+      }, signal);
+      const reply = parseAttachReply(data, actionType, actionId);
+      if (!reply) {
+        const error = new Error(ATTACH_INVALID_TEXT);
+        error.code = 'ERR_ATTACH_UNCERTAIN';
+        throw error;
+      }
+      return reply;
+    } catch (error) {
+      // If the server may have replaced this card, do not offer cancellation of its old ID.
+      if (mountedRef.current && ![403, 409].includes(error?.response?.status)) setUnresolved(true);
       throw error;
     }
-    return reply;
-  }, [actionId, bindingId, opencodeSessionId]);
+  }, [actionId, bindingId, opencodeSessionId, actionType]);
 
   const finish = useCallback((reply) => {
-    patch({ busy: false, locked: true, detail: 'Документ прикреплён. Проверьте новую карточку.' });
+    setReplaced(true);
+    patch({ busy: false, locked: true, detail: requiredCount > 1 ? 'Файлы прикреплены. Проверьте письмо.' : 'Документ прикреплён. Проверьте письмо.' });
     if (typeof onAttached === 'function') onAttached(reply.id);
-  }, [onAttached, patch]);
+  }, [onAttached, patch, requiredCount]);
 
   const fail = useCallback((error) => {
     if (!mountedRef.current) return;
@@ -187,6 +200,31 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
   const accountUsable = useCallback((session) => session
     && session.userKey === String(userId) && session.isCurrent(), [userId]);
 
+  const reconcile = async () => {
+    if (checking || !unresolved || !onCheckAttachment) return;
+    const session = captureBrowserAccountSession();
+    if (!accountUsable(session)) return;
+    setChecking(true);
+    try {
+      const rows = await onCheckAttachment();
+      if (!mountedRef.current || !accountUsable(session)) return;
+      const current = rows?.find((row) => row.action_card?.id === actionId)?.action_card;
+      if (current?.status === 'pending' && current.action_type === actionType
+        && current.preview?.mail?.requires_attachment === true && !current.preview?.mail?.saved_document) {
+        setUnresolved(false);
+        // Reattach the same saved identities only on a fresh user click. Never upload again on a read.
+        const retained = Boolean(uploaded || uploadedBundle?.length);
+        setLocked(!retained);
+        setRetryOnly(retained);
+        setDetail(retained
+          ? 'Карточка всё ещё ждёт вложений. Нажмите «Повторить прикрепление». Копии уже сохранены.'
+          : 'Карточка всё ещё ждёт вложений. Проверьте файлы и отмените черновик перед новой попыткой.');
+      }
+    } finally {
+      if (mountedRef.current) setChecking(false);
+    }
+  };
+
   const handleSavedDocumentClick = useCallback((event, document) => {
     if (busy || locked) return;
     const attempt = begin(event);
@@ -197,6 +235,11 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
       patch({ busy: false, detail: 'Сессия изменилась. Повторите действие в своём аккаунте.' });
       return;
     }
+    // A prior 409 may belong to another source. Retain the identity of this attempt only.
+    setUploaded({ fileId: document.fileId, sha256: document.sha256, fileName: document.fileName, size: document.size });
+    setUploadedBundle(null);
+    setPickedFiles([]);
+    setReportSelected(new Set());
     void attachIdentity({ fileId: document.fileId, sha256: document.sha256, signal: controller.signal })
       .then((reply) => {
         if (!mountedRef.current || controller.signal.aborted) return;
@@ -297,7 +340,10 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
   // Files write; only the verified identity is ever attached.
   const uploadAndAttach = useCallback(async (file, attempt, options = {}) => {
     const identity = await uploadOne(file, attempt);
-    if (mountedRef.current) setUploaded(identity);
+    if (mountedRef.current) {
+      setUploadedBundle(null);
+      setUploaded(identity);
+    }
     return attachWithRetry([identity], attempt, options);
   }, [uploadOne, attachWithRetry]);
 
@@ -316,7 +362,7 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
       names.add(key);
     }
     if (requiredCount && files.length !== requiredCount) {
-      return `Для этого письма нужно ровно ${requiredCount} файла(ов) — выбрано ${files.length}. Ничего не отправлено.`;
+      return `Для письма нужно ровно ${requiredCount}. Сейчас выбрано ${files.length}. Ничего не отправлено.`;
     }
     return null;
   }, [requiredCount]);
@@ -356,10 +402,25 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
         throw error;
       }
       const identities = [];
-      for (const file of files) {
-        identities.push(await uploadOne(file, { controller, session }));
+      try {
+        for (const file of files) {
+          if (!mountedRef.current || controller.signal.aborted || !accountUsable(session)) return null;
+          identities.push(await uploadOne(file, { controller, session }));
+        }
+      } catch (error) {
+        if (!identities.length || !accountUsable(session)) throw error;
+        const reason = error?.code === ERR_UPLOAD_DENIED ? DENIED_TEXT : 'Проверьте остальные файлы перед повтором.';
+        patch({
+          busy: false, locked: true,
+          detail: 'Письмо не отправлено. В разделе «Мои файлы» уже есть ' +
+            identities.map((file) => file.fileName).join(', ') + '. ' + reason,
+        });
+        return null;
       }
-      if (mountedRef.current) setUploadedBundle(identities);
+      if (mountedRef.current) {
+        setUploaded(null);
+        setUploadedBundle(identities);
+      }
       return await attachWithRetry(identities, { controller, session }, { retryConflict: true });
     })().then((reply) => {
       if (!reply) return;
@@ -369,7 +430,7 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
     }).catch((error) => {
       fail(error);
     }).finally(end);
-  }, [begin, end, busy, locked, accountUsable, validateBundle, uploadOne, attachWithRetry, finish, fail]);
+  }, [begin, end, busy, locked, accountUsable, validateBundle, uploadOne, attachWithRetry, finish, fail, patch]);
 
   // An explicit retry after a definite 409 reuses the whole retained bundle:
   // the bytes are already server-side and must never be uploaded twice.
@@ -420,9 +481,9 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
         }
         files.push(file);
       }
-      return files;
+      return [...files, ...pickedFiles];
     });
-  }, [handleBundle, reportDocs, reportSelected, getReportController, localInstanceId, accountUsable, userId]);
+  }, [handleBundle, reportDocs, reportSelected, pickedFiles, getReportController, localInstanceId, accountUsable, userId]);
 
   const handleUploadAndAttach = useCallback((event) => {
     // An explicit retry after a definite 409 reuses the stored identity: the bytes are
@@ -459,7 +520,7 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
   // OpenCode generated there are listed by name for the employee's explicit bundle
   // choice. Bounded retries while the turn materializes; bytes never move here.
   useEffect(() => {
-    if (!getReportController || locked) return undefined;
+    if (!foreground || !getReportController || locked) return undefined;
     const session = captureBrowserAccountSession();
     if (!accountUsable(session)) return undefined;
     let cancelled = false;
@@ -474,22 +535,29 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
         rows = null;
       }
       if (cancelled || !mountedRef.current || !accountUsable(session)) return;
-      const result = Array.isArray(rows) ? generatedMailDocuments(rows, opencodeSessionId, actionId) : null;
-      if (result === MAIL_MATCH_PENDING) {
+      const result = Array.isArray(rows) ? generatedMailDocuments(rows, opencodeSessionId, actionId, actionType) : null;
+      if (result === MAIL_MATCH_PENDING || rows == null) {
         if (step + 1 < delays.length && !cancelled) {
           timers.push(setTimeout(() => { void scan(step + 1); }, delays[step + 1] - delays[step]));
+        } else {
+          setReportDocs([]);
+          setReportSelected(new Set());
         }
         return;
       }
       if (!Array.isArray(result) || !result.length) {
         setReportDocs([]);
+        setReportSelected(new Set());
         return;
       }
       setReportDocs(result);
       // Preselection exists only for the unambiguous exact match: unique names and
-      // precisely the required count (or every document when no count was pinned).
+      // precisely the required count. Uncounted replies require a choice for multiple documents.
       const names = new Set(result.map((doc) => doc.fileName.toLowerCase()));
-      if (names.size === result.length && (requiredCount ? result.length === requiredCount : true)) {
+      if (manualStartedRef.current) {
+        setReportSelected((current) => new Set(result.filter((doc) => current.has(doc.key)).map((doc) => doc.key)));
+      } else if (names.size === result.length && result.length <= BUNDLE_MAX_FILES
+        && (requiredCount ? result.length === requiredCount : actionType === 'office.mail.send' || result.length === 1)) {
         setReportSelected(new Set(result.map((doc) => doc.key)));
       }
     };
@@ -498,7 +566,7 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
       cancelled = true;
       timers.forEach((timer) => clearTimeout(timer));
     };
-  }, [getReportController, opencodeSessionId, actionId, locked, accountUsable, requiredCount]);
+  }, [foreground, getReportController, opencodeSessionId, actionId, actionType, locked, accountUsable, requiredCount, scanVersion]);
 
   // Automatic pickup of the one immutable composer upload for exactly this waiting
   // card. The controller's claim is the exact-turn matcher — nothing here decides
@@ -506,10 +574,11 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
   const retryClaimRef = useRef(null);
   const lastUploadView = useRef(uploadView);
   useEffect(() => {
+    if (!foreground) return undefined;
     const bridge = getSharedController?.();
     const controller = new AbortController();
     const session = captureBrowserAccountSession();
-    if (!bridge?.claimMailUpload || !accountUsable(session) || locked) return undefined;
+    if (actionType !== 'office.mail.send' || !bridge?.claimMailUpload || !accountUsable(session) || locked) return undefined;
     if ((requiredCount ?? 0) > 1) return undefined;
     if (manualStartedRef.current) return undefined;
     scanRef.current = controller;
@@ -550,10 +619,12 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
     return () => {
       retryClaimRef.current = null;
       cancelled = true;
-      if (scanRef.current === controller) scanRef.current = null;
-      controller.abort();
+      if (scanRef.current === controller) {
+        scanRef.current = null;
+        controller.abort();
+      }
     };
-  }, [getSharedController, opencodeSessionId, actionId, locked, accountUsable, uploadAndAttach, finish, fail, end, requiredCount]);
+  }, [foreground, getSharedController, opencodeSessionId, actionId, actionType, locked, accountUsable, uploadAndAttach, finish, fail, end, requiredCount]);
 
   // A settled /view of this exact session is only an invalidation trigger for one
   // fresh exact-turn proof read: it never grants an upload, and the coalesced scan
@@ -604,20 +675,46 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
   const canInteract = !busy && !locked;
   const canStartBundle = canInteract && !uploaded && !uploadedBundle?.length;
   const selectedReportBytes = (reportDocs || []).reduce((sum, doc) => sum + (reportSelected.has(doc.key) ? doc.size : 0), 0);
-  const reportSelectionInvalid = reportSelected.size > BUNDLE_MAX_FILES
-    || (requiredCount ? reportSelected.size !== requiredCount : false)
-    || selectedReportBytes > BUNDLE_MAX_BYTES;
+  const showReports = Boolean(reportDocs?.length);
+  const selectedCount = uploaded ? 1 : reportSelected.size + pickedFiles.length;
+  const totalBytes = selectedReportBytes + pickedFiles.reduce((sum, item) => sum + item.size, 0);
+  const reportSelectionInvalid = selectedCount > BUNDLE_MAX_FILES
+    || (requiredCount ? selectedCount !== requiredCount : false)
+    || totalBytes > BUNDLE_MAX_BYTES;
 
   return (
     <Box component="section" aria-label="Прикрепление документа к письму" data-testid="desktop-mail-attachment"
-      sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, pt: 0.5 }}>
-      <Typography variant="caption" color="text.secondary">
-        Прикрепите все файлы к одному письму. До 5 файлов, общий размер до 8 МБ.
-        {requiredCount ? ` Требуемое число файлов: ${requiredCount}.` : ''}
-      </Typography>
+      sx={{ display: 'flex', flexDirection: 'column', gap: 1, pt: 1.25, minWidth: 0,
+        borderTop: '1px solid', borderColor: 'divider',
+        '&& .MuiButton-root': { minHeight: 40, fontWeight: 600, fontSize: 'max(14px, 0.875rem)', lineHeight: 1.35,
+          '@container hub-review (max-width: 430px)': { minHeight: 44, width: '100%' } },
+        '& :focus-visible, & .Mui-focusVisible': { outline: '2px solid currentColor', outlineOffset: 2 },
+      }}>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, alignItems: 'baseline', justifyContent: 'space-between' }}>
+        <Typography component="span" sx={{ fontWeight: 650, fontSize: 'max(15px, 0.9375rem)' }}>
+          {actionType === 'office.mail.reply' ? 'Файлы для ответа' : 'Файлы для письма'}
+        </Typography>
+        <Typography component="span" aria-live="polite" color="text.secondary" sx={{ fontSize: 'max(13px, 0.8125rem)' }}>
+          {uploaded || showReports || pickedFiles.length ? 'Выбрано ' + selectedCount + (requiredCount ? ' из ' + requiredCount : ' · до 5 файлов')
+            : requiredCount ? 'Нужно выбрать ' + requiredCount : 'До 5 файлов'} · до 8 МБ
+        </Typography>
+      </Box>
+      {getReportController && !reportDocs?.length && canStartBundle && (
+        reportDocs == null ? (
+          <Typography role="status" variant="body2" color="text.secondary">Ищем файлы этого запроса…</Typography>
+        ) : (
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
+            <Typography variant="body2" color="text.secondary">Готовых файлов этого запроса пока нет.</Typography>
+            <Button size="small" variant="outlined" onClick={() => {
+              setReportDocs(null);
+              setScanVersion((value) => value + 1);
+            }}>Проверить ещё раз</Button>
+          </Box>
+        )
+      )}
       {(requiredCount ?? 0) > 1 ? null : ready.map((document) => (
         <Button key={`${document.fileId}:${document.sha256}`} size="small" variant="outlined"
-          disabled={!canInteract}
+          disabled={!canInteract || retryOnly}
           aria-label={`Прикрепить ${document.fileName}`}
           onClick={(event) => handleSavedDocumentClick(event, document)}
           sx={{ textTransform: 'none', justifyContent: 'flex-start', overflowWrap: 'anywhere', minWidth: 0, whiteSpace: 'normal', textAlign: 'left' }}>
@@ -626,26 +723,32 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
       ))}
       {getSharedController && (requiredCount ?? 0) <= 1 && (
         <SharedDocuments getController={getSharedController} sessionId={opencodeSessionId} userId={userId}
-          onChoose={handleSavedDocumentClick} disabled={!canInteract}
+          onChoose={handleSavedDocumentClick} disabled={!canInteract || retryOnly}
           uploads={uploadRows} onChooseUpload={handleChooseUpload}
           onChooserOpen={handleChooserOpen} />
       )}
-      {reportDocs?.length ? (
+      {showReports ? (
         <Box component="fieldset" data-testid="desktop-mail-report-docs"
-          sx={{ border: 0, m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 0.25, minWidth: 0 }}>
-          <Typography component="legend" variant="caption" color="text.secondary" sx={{ px: 0 }}>
-            Документы, созданные ассистентом в этом запросе — отметьте все нужные:
+          sx={{ border: 0, m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 0.75, minWidth: 0, width: '100%' }}>
+          <Typography component="legend" variant="body2" color="text.secondary" sx={{ px: 0, pb: 0.75 }}>
+            Документы из этого запроса
           </Typography>
           {reportDocs.map((doc) => (
             <FormControlLabel
               key={doc.key}
-              sx={{ minWidth: 0, overflowWrap: 'anywhere', alignItems: 'flex-start' }}
+              sx={{ m: 0, px: 0.5, minWidth: 0, minHeight: 44, overflowWrap: 'anywhere', alignItems: 'center',
+                bgcolor: reportSelected.has(doc.key) ? 'action.selected' : 'background.paper',
+                borderRadius: '9px', border: '1px solid', borderColor: 'divider',
+                '& .MuiFormControlLabel-label': { flex: 1, minWidth: 0 },
+                '&:hover': { borderColor: 'primary.main' },
+              }}
               control={(
                 <Checkbox
                   size="small"
                   checked={reportSelected.has(doc.key)}
                   disabled={!canStartBundle}
                   onChange={(event) => {
+                    handleChooserOpen();
                     setReportSelected((current) => {
                       const next = new Set(current);
                       if (event.target.checked) next.add(doc.key);
@@ -655,66 +758,102 @@ export default function DesktopMailAttachment({ actionId, bindingId, opencodeSes
                   }}
                 />
               )}
-              label={`${doc.fileName} (${formatSize(doc.size)})`}
+              label={(
+                <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: 1, pr: 1, py: 0.625 }}>
+                  <Box component="span" sx={{ flex: 1, minWidth: 0, fontSize: 'max(14px, 0.875rem)', fontWeight: 600 }}>
+                    <bdi>{doc.fileName}</bdi>
+                  </Box>
+                  <Box component="span" sx={{ fontSize: 'max(13px, 0.8125rem)', whiteSpace: 'nowrap', color: 'text.secondary' }}>
+                    {formatSize(doc.size)}
+                  </Box>
+                </Box>
+              )}
             />
           ))}
-          {selectedReportBytes > BUNDLE_MAX_BYTES ? (
+          {pickedFiles.length > 0 && (
+            <Box sx={{ overflowWrap: 'anywhere' }}>
+              <Typography variant="body2" fontWeight={600}>С компьютера</Typography>
+              {pickedFiles.map((file, index) => (
+                <Typography key={index} variant="body2"><bdi>{file.name}</bdi> · {formatSize(file.size)}</Typography>
+              ))}
+              <Button size="small" variant="text" disabled={!canStartBundle}
+                onClick={() => { setPickedFiles([]); setPickerVersion((v) => v + 1); setDetail(''); }}>
+                Убрать локальные файлы из списка
+              </Button>
+            </Box>
+          )}
+          {selectedCount > (requiredCount || BUNDLE_MAX_FILES) && (
+            <Typography role="alert" variant="body2" color="error.main">Уберите лишние файлы из списка.</Typography>
+          )}
+          {totalBytes > BUNDLE_MAX_BYTES ? (
             <Typography component="span" variant="caption" color="error.main" sx={{ overflowWrap: 'anywhere' }}>
               Общий размер выбранных файлов больше 8 МБ — снимите лишние.
             </Typography>
           ) : null}
+          <Typography variant="body2" color="text.secondary">
+            {localInstanceId ? 'Копии с компьютера сохранятся' : 'Копии всех выбранных файлов сохранятся'} в разделе «Мои файлы» на 7 дней.
+            Отправку вы подтвердите отдельно.
+          </Typography>
           <Box>
             <Button size="small" variant="contained"
-              disabled={!canStartBundle || !reportSelected.size || reportSelectionInvalid}
+              disabled={!canStartBundle || !selectedCount || reportSelectionInvalid}
               onClick={handleAttachReports}
               sx={{ textTransform: 'none' }}>
-              {localInstanceId
-                ? 'Передать с компьютера в «Мои файлы» на 7 дней и прикрепить выбранные'
-                : 'Сохранить в «Мои файлы» на 7 дней и прикрепить выбранные'}
+              Прикрепить выбранные
             </Button>
           </Box>
         </Box>
       ) : null}
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
-        <Box component="label" sx={{ display: 'flex', flexDirection: 'column', gap: 0.25, minWidth: 0, maxWidth: 260 }}>
-          <Typography component="span" variant="caption" color="text.secondary">
-            Или выберите файл на этом компьютере
-          </Typography>
-          <input
-            key={pickerVersion}
-            type="file"
-            multiple={requiredCount !== 1}
-            accept=".docx,.xlsx,.pptx,.pdf,.txt,.csv,.tsv,.png,.jpg,.jpeg,.webp,.gif"
-            aria-label="Выберите документ для прикрепления"
-            data-testid="desktop-mail-attachment-input"
-            onClick={handleChooserOpen}
-            onChange={canInteract ? handlePickedFile : undefined}
-            disabled={!canInteract}
-            style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}
-          />
-        </Box>
-        <Button size="small" variant="contained"
-          disabled={!canInteract || (!pickedFiles.length && !uploaded && !uploadedBundle?.length)}
-          onClick={handleUploadAndAttach}
-          sx={{ textTransform: 'none' }}>
-          {busy ? <CircularProgress size={16} color="inherit" /> : null}
-          {uploaded || uploadedBundle?.length ? 'Повторить прикрепление' : 'Сохранить в «Мои файлы» на 7 дней и прикрепить'}
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center' }}>
+        <input ref={pickerRef} key={pickerVersion} type="file" hidden
+          multiple={requiredCount !== 1}
+          accept=".docx,.xlsx,.pptx,.pdf,.txt,.csv,.tsv,.png,.jpg,.jpeg,.webp,.gif"
+          aria-label="Выберите документ для прикрепления"
+          data-testid="desktop-mail-attachment-input"
+          onClick={handleChooserOpen}
+          onChange={canInteract && !retryOnly ? handlePickedFile : undefined}
+          disabled={!canInteract || retryOnly}
+        />
+        <Button size="small" variant="outlined" disabled={!canInteract || retryOnly}
+          onClick={(event) => {
+            if (event.nativeEvent?.isTrusted) pickerRef.current?.click();
+          }}>
+          {pickedFiles.length ? 'Заменить файлы с компьютера' : 'Выбрать с компьютера'}
         </Button>
+        {(!showReports || uploaded || uploadedBundle?.length) && (
+          <Button size="small" variant="contained"
+            disabled={!canInteract || (!pickedFiles.length && !uploaded && !uploadedBundle?.length)}
+            onClick={handleUploadAndAttach}
+            sx={{ textTransform: 'none' }}>
+            {busy ? <CircularProgress size={16} color="inherit" /> : null}
+            {uploaded || uploadedBundle?.length ? 'Повторить прикрепление' : 'Сохранить в «Мои файлы» на 7 дней и прикрепить'}
+          </Button>
+        )}
       </Box>
-      {pickedFiles.length > 0 && canInteract ? (
+      {!showReports && !uploaded && pickedFiles.length > 0 && canInteract ? (
         <Typography component="span" variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere', minWidth: 0 }}>
           {pickedFiles.map((file) => `${file.name} (${formatSize(file.size)})`).join(' · ')}
         </Typography>
       ) : null}
+      {uploaded?.fileName && canInteract && (
+        <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+          Для повтора выбран <bdi>{uploaded.fileName}</bdi>
+        </Typography>
+      )}
       {uploadedBundle?.length && canInteract ? (
         <Typography component="span" variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere', minWidth: 0 }}>
           {`Загружено в «Мои файлы»: ${uploadedBundle.map((item) => item.fileName).join(' · ')} — повтор только прикрепления, без новой загрузки.`}
         </Typography>
       ) : null}
       <Typography component="div" variant="caption" role="status"
-        color={locked ? 'error.main' : 'text.secondary'}>
-        {busy ? 'Прикрепляем документ…' : detail}
+        color={locked && !replaced ? 'error.main' : 'text.secondary'}>
+        {busy ? 'Прикрепляем файлы…' : detail}
       </Typography>
+      {unresolved && onCheckAttachment && (
+        <Button size="small" variant="outlined" disabled={checking} onClick={reconcile}>
+          {checking ? 'Проверяем…' : 'Проверить карточку'}
+        </Button>
+      )}
     </Box>
   );
 }

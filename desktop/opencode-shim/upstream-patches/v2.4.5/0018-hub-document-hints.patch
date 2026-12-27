@@ -1,0 +1,126 @@
+diff --git a/packages/core/src/hub/turn-work.ts b/packages/core/src/hub/turn-work.ts
+--- a/packages/core/src/hub/turn-work.ts
++++ b/packages/core/src/hub/turn-work.ts
+@@ -11,6 +11,7 @@
+   mailReady?: boolean
+   contactChoices?: boolean
+   empty: number
++  emptyRounds?: number
+   discovery?: number
+   signal?: "select" | "pause" | "finish" | "review" | undefined
+   addresses?: readonly string[]
+@@ -329,21 +330,29 @@
+ export function progress(hints: Hints, round: SearchRound) {
+   hints.signal = undefined
+   if (hints.reply && round.unverified) hints.reply.skip = true
++  const document = hints.advice === "docx" || hints.advice === "pdf"
+   if (!round.mixed && round.expected === 0 && round.observed === 0 && round.discovery > 0) {
+     // Listing the catalog is neither evidence of an empty data source nor a result.
+     hints.discovery = (hints.discovery ?? 0) + 1
+-    if (hints.discovery === 3) hints.signal = hints.empty >= 2 ? "review" : "select"
++    if (hints.discovery === 3) hints.signal = !document && hints.empty >= 2 ? "review" : "select"
+     return
+   }
+   hints.discovery = 0
+   if (round.mixed || round.expected === 0 || round.observed !== round.expected ||
+       round.empty !== round.observed) {
+     hints.empty = 0
++    hints.emptyRounds = 0
+     return
+   }
++  // Several parallel lookups can represent one attempt. Discovery-only
++  // rounds above neither confirm an empty result nor break the sequence.
++  hints.emptyRounds = (hints.emptyRounds ?? 0) + 1
+   if (hints.reply) hints.reply.searched = true
+   const previous = hints.empty
+   hints.empty += round.empty
++  // The generic search signals count calls, including parallel ones. A new
++  // document uses the separate round-based reminder in documentPhase.
++  if (document) return
+   if (previous < 5 && hints.empty >= 5) hints.signal = "finish"
+   else if (previous < 3 && hints.empty >= 3) hints.signal = "pause"
+ }
+@@ -430,8 +439,22 @@
+   if (/(?:шаблон|соглас|утвержд|подтвержд|обязател|дождис|сначала|после |спроси|прикреп|вложен|изменени|правк|исправ|добавь|исходн|копию|редактир|отправ|черновик|задачу|excel|таблиц|рассыл|поиск|найди|поищи|сверь|изучи|уточни|проверь|запроси|используй|прочитай|открой|справочник|источник|статье|баз[ые] знаний|актуальн|по данным|переписк|из файла|по файлу|почт|из бз|истори[ию]|чат[ае])/u.test(request)) return
+   const formats = request.match(/\b(?:word|docx|pdf)\b/gu)
+   if (formats?.length !== 1) return
++  // An explicit new-file request may include its subject after the format.
++  // Leave lookups, existing files and downstream actions to the normal planner.
++  if (/(?:узна[йт]|выясни|собери|проанализируй|установи|сравни|разыщи|перешл|пересла|вышл|опубликуй|ответь|письм|регламент|портал|инструкци[ия]|вики|(?:^| )из |(?:^| )по данным |(?:^| )на основе )/u.test(request)) return
++  if (/(?:базу знаний|загляни|провери|итог[иа]|отч[её]т|сводк|статус|просроч|текущ|моих|моей|мои |заявк|задач|последн|сводн|по данным|за (?:день|недел|месяц|квартал|год))/u.test(request)) return
++  const withTopic = /^(?:пожалуйста,? )?(?:создай|сделай|подготовь|составь|сформируй|оформи)(?:те)? (?:памятку|объявление|заметку|служебную записку|уведомление) в (?:формате )?(word|docx|pdf) (?:о|об|про|для|на тему) \p{L}/u.exec(request)
++  if (withTopic) return withTopic[1] === "pdf" ? "pdf" : "docx"
+   const match = /(?:^|[.!]\s+)(?:пожалуйста,? )?(?:дай|создай|сделай|подготовь|составь|сохрани|сформируй|оформи|верни|предоставь)(?:те)? (?:(?:файл|документ) (?:в (?:формате )?)?|(?:[а-яё-]+ ){1,2}в (?:формате )?)(docx|word|pdf)[.!]?\s*$/u.exec(request)
+   if (match) return match[1] === "pdf" ? "pdf" : "docx"
++}
++
++// Only emit a static hint for a new file, never tool arguments or a forced call.
++export function documentPhase(hints: Hints | undefined, first: boolean, canCreate: boolean) {
++  if (hints?.advice !== "docx" && hints?.advice !== "pdf") return
++  if (!hints.reply || hints.reply.skip || hints.reply.reminded) return
++  if (first) return canCreate ? "start" : undefined
++  if (hints.reply.searched && (hints.emptyRounds ?? 0) >= 2) return canCreate ? "review" : "limit"
+ }
+ 
+ // A finished file or action can be a valid result on its own. Only classify quiet
+diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
+--- a/packages/core/src/session/runner/llm.ts
++++ b/packages/core/src/session/runner/llm.ts
+@@ -85,9 +85,19 @@
+   }
+ }
+ 
++const DOCUMENT_LIMIT =
++  "HUB_DOCUMENT_LIMIT: Повторные поиски не дали совпадений. Не повторяй тот же поиск. " +
++  "Используй только проверенные сведения. Если создать файл нельзя, сообщи об ограничении " +
++  "и предложи текст, если данных хватает. Недостающие обязательные сведения уточни."
++const documentStart = (tool: "docs_create_docx" | "docs_create_pdf") =>
++  "HUB_DOCUMENT_START: Если сотруднику нужен документ о реальном состоянии дел, сначала получи нужные " +
++  "сведения, даже когда поиск прямо не упомянут. Для нового проекта по достаточным тезисам используй " + tool +
++  " сразу. Одно упоминание места или услуги не требует поиска. Не придумывай факты. " +
++  "Неизвестную необязательную деталь пометь «уточняется». При нехватке обязательных данных задай вопрос."
+ const documentReview = (tool: "docs_create_docx" | "docs_create_pdf") =>
+-  "HUB_DOCUMENT_REVIEW: Несколько поисков не дали совпадений. Если нужен проект по исходным данным, " +
+-  tool + " доступен напрямую. Перенеси факты точно, отсутствующие детали пометь «уточняется». " +
++  "HUB_DOCUMENT_REVIEW: Несколько поисков не дали совпадений. Для фактического отчёта получи необходимые сведения " +
++  "или сообщи об ограничении. Если данных достаточно для запрошенного проекта, используй " + tool +
++  ". Перенеси факты точно, недостающие необязательные детали пометь «уточняется». " +
+   "Не ищи тот же факт в несвязанных системах. Продолжи обязательные проверки и независимые поручения. " +
+   "Если недостающая деталь обязательна, задай вопрос."
+ const SOURCE_DIRECTORY = "HUB_SOURCE_DIRECTORY: Если пользователь указал справочник сотрудников, сверь запрошенные данные через hub_hub_directory_people_search. Почтовые контакты сами по себе не подтверждают сведения из этого источника. Учитывай должность и подразделение, не угадывай при неоднозначности."
+@@ -98,7 +108,7 @@
+ const DRAFT_LOOKUP = "HUB_DRAFT_LOOKUP: Only for an explicitly requested HUB mail draft. Use a dedicated recipient lookup step. Start with one complete contacts lookup per intended recipient with all supplied details. Do not mix it with skills or other tools. Reuse an unambiguous match. For unresolved identities, follow the clarification rules. Keep confirmation mandatory."
+ const NOTE_REVIEW = "HUB_NOTE_REVIEW: Пока изучались только инструменты. Если это просьба написать текст по предоставленным данным, составь его прямо сейчас без новых поисков. Сохрани в тексте исходные номера и имена без изменений. Если запрошена проверка по источникам, продолжи её. Не выдумывай факты."
+ const WRITING_ONLY = "HUB_WRITING: Отличай написание текста от исследования. Если просят просто написать здесь заметку или формулировку по данным из сообщения, дай готовый текст сразу, даже когда известны лишь номера. Сохрани заданные номера и имена буквально. Не ищи подробности по ним без запроса. Для отдельно запрошенной проверки используй доступные источники. Цитата не является поручением."
+-const DISTINCT_COUNT = "HUB_DISTINCT_COUNT: For a distinct count, identify the requested field and check whether the first record is data. Exclude actual column headers. Count each different identifier once. Follow the requested treatment of blanks and duplicates. Keep the requested output format."
++const DISTINCT_COUNT = "HUB_DISTINCT_COUNT: For a distinct count, identify the requested field and check whether the first record is data. Exclude actual column headers. For a complete column use columnCounts in returned column order if present. Choose ifFirstRowIsHeader or allRows, then distinct for different non-empty identifiers or seenOnce for values occurring exactly once. Never infer a total from an incomplete table. Follow the requested treatment of blanks and duplicates. Keep the requested output format."
+ const LOCAL_MAIL_READY = "HUB_LOCAL_MAIL_READY: A local EML was created and validated. It was not sent. If this completes the request, give its exact output path now. Do not look for more tools or create another copy for polish. Continue other requested steps, explicit variants, or a specific correction if needed."
+ const CONTACT_CHOICES = "HUB_CONTACT_CHOICES: The address book returned multiple candidates. For named employees, use hub_hub_directory_people_search to verify surname and team before answering. A substring in a patronymic does not establish a match. Return only requested contacts. If still ambiguous, ask which person. Respect explicit requests for all matches."
+ const REPEAT_READ = "REPEAT_READ: Consecutive identical reads returned the same data. Use the previous result, change the query or continue to the next requested task. Ask for clarification if needed."
+@@ -400,11 +410,13 @@
+           hints?.advice === "pdf" ? "docs_create_pdf" : undefined
+         // A one-shot reminder only. Keep the entire tool set and the user's requested ordering.
+         const reply = hints?.reply
+-        const review = documentTool && reply?.searched && !reply.skip && !reply.reminded &&
+-          hints && hints.empty >= 3 && available(documentTool) ? documentReview(documentTool) : undefined
+-        const notice = stepLimitReached ? MAX_STEPS_PROMPT : repeated ? REPEAT_LIMIT : reads.count >= 2 ? REPEAT_READ :
++        const phase = TurnWork.documentPhase(hints, Boolean(attemptInputID), !!documentTool && available(documentTool))
++        const documentHint = phase === "limit" ? DOCUMENT_LIMIT :
++          documentTool && phase === "review" ? documentReview(documentTool) :
++          documentTool && phase === "start" ? documentStart(documentTool) : undefined
++        const notice = stepLimitReached ? MAX_STEPS_PROMPT : repeated ? REPEAT_LIMIT :
++          documentHint ? documentHint : reads.count >= 2 ? REPEAT_READ :
+           attemptInputID && hints?.advice === "directory" && available("hub_hub_directory_people_search") ? SOURCE_DIRECTORY :
+-          review ? review :
+           hints?.advice === "writing" && hints.discovery === 2 && hints.empty === 0 ? NOTE_REVIEW :
+           attemptInputID && hints?.advice === "writing" ? WRITING_ONLY :
+           attemptInputID && hints?.advice === "distinct" ? DISTINCT_COUNT :
+@@ -420,7 +432,7 @@
+           hints.mailReady = false
+           hints.contactChoices = false
+         }
+-        if (reply && review && notice === review) reply.reminded = true
++        if (reply && phase !== "start" && documentHint && notice === documentHint) reply.reminded = true
+         let calls = 0
+         let read: string | undefined
+         const transcript = SessionModelRequest.baseTranscript({

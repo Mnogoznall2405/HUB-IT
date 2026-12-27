@@ -1,3 +1,4 @@
+import { supportsAssistantAttachment } from '../../api/assistantMailAttachment';
 import { Box, ButtonBase, IconButton, Stack, Typography } from '@mui/material';
 import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded';
 import { alpha, useTheme } from '@mui/material/styles';
@@ -15,6 +16,7 @@ export default function MailAttachmentCard({
   attachment,
   onOpen,
   onDownload,
+  onOpenAssistant,
   onSaveAll,
   onDelete,
   onSelectAll,
@@ -175,6 +177,7 @@ export default function MailAttachmentCard({
         fileName={name}
         canDownload={isDownloadable && typeof onDownload === 'function'}
         onPreview={typeof onOpen === 'function' ? onOpen : undefined}
+        onOpenAssistant={supportsAssistantAttachment(attachment) ? onOpenAssistant : undefined}
         onDownload={onDownload}
         onSaveAll={onSaveAll}
         onDelete={onDelete}

@@ -1,0 +1,90 @@
+diff --git a/packages/core/src/hub/turn-work.ts b/packages/core/src/hub/turn-work.ts
+--- a/packages/core/src/hub/turn-work.ts
++++ b/packages/core/src/hub/turn-work.ts
+@@ -7,6 +7,7 @@
+   checked?: Checked
+   advice?: "draft" | "writing" | "distinct" | "docx" | "pdf" | "directory"
+   reply?: { searched: boolean; skip: boolean; reminded?: boolean }
++  checkForward?: ForwardCheck
+   mailReady?: boolean
+   contactChoices?: boolean
+   empty: number
+@@ -446,3 +447,42 @@
+   return meta.toolCalls.every(call => record(call) && call.status === "completed" && typeof call.tool === "string" &&
+       /^(?:search|(?:tools\.)?hub\.hub_[a-z_]+_(?:search|list))$/.test(call.tool))
+ }
++
++// Optional, direct, single forward with an exact quoted comment. Never infer
++// a missing argument or forward anything automatically. One local correction
++// is safe only while nothing has been dispatched to HUB.
++type ForwardCheck = (input: unknown, sourceMatches?: boolean) => "fix" | "stop" | "repeat" | undefined
++const directMailbox = "[a-z0-9_+%-]+(?:\\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\\.[a-z0-9-]+)+"
++const oneForward = new RegExp(
++  "^(?:перешли|перешлите|перенаправь) письмо(?: «[^«»@\\\\\\r\\n]{1,250}»)? от (" + directMailbox + ")" +
++  "(?: (?:с темой|по теме) «[^«»@\\\\\\r\\n]{1,250}»)? на (" + directMailbox + ")" +
++  "(?: ((?:вместе с|с) (?:его )?(?:вложениями|файлами)|без (?:вложений|файлов)))?[.]? " +
++  "(?:мой )?комментарий (?:только|дословно|без изменений) «([^«»\\r\\n]{1,3000})»[.!]?$", "iu",
++)
++export function quotedForward(text: string, metadata?: unknown): ForwardCheck | undefined {
++  if (text.length > 4096 || /[\p{Cc}\p{Cf}]/u.test(text)) return
++  if (metadata != null && (!record(metadata) || "automation" in metadata ||
++      (metadata.displayText !== undefined && metadata.displayText !== text) ||
++      [metadata.comments, metadata.attachments].some(v => v !== undefined && (!Array.isArray(v) || v.length)))) return
++  const parts = oneForward.exec(text.trim())
++  if (!parts || !parts[2] || !parts[4]?.trim() || parts[4] !== parts[4].trim() ||
++      !/^[!-~]{1,254}$/.test(parts[2])) return
++  const recipient = parts[2].toLowerCase()
++  const files = parts[3] !== undefined && !/^без /iu.test(parts[3])
++  const literal = parts[4]
++  let attempted = false
++  let errors = 0
++  return (input, sourceMatches) => {
++    if (attempted) return "repeat"
++    if (errors >= 2) return "stop"
++    if (sourceMatches === false || !record(input) || typeof input.recipient !== "string" ||
++        !/^[!-~]{1,254}$/.test(input.recipient) || input.recipient.toLowerCase() !== recipient || input.body !== literal || input.include_attachments !== files ||
++        typeof input.mailbox_id !== "string" || !input.mailbox_id.trim() ||
++        typeof input.message_id !== "string" || !input.message_id.trim() ||
++        typeof input.source_ref !== "string" || !/^[0-9a-f]{32}$/.test(input.source_ref))
++      return ++errors === 1 ? "fix" : "stop"
++    // Claim synchronously, including simultaneous calls and a lost response.
++    attempted = true
++    return undefined
++  }
++}
+diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
+--- a/packages/core/src/session/runner/llm.ts
++++ b/packages/core/src/session/runner/llm.ts
+@@ -320,6 +320,7 @@
+               edit: TurnWork.composerEdit(user.text, user.metadata),
+               ...TurnWork.draftScope(user.text, user.metadata),
+               advice: TurnWork.firstAdvice(user.text, user.metadata),
++              checkForward: TurnWork.quotedForward(user.text, user.metadata),
+               empty: 0,
+               reply: user.text.trim() && !(user.metadata && "automation" in user.metadata)
+                 ? { searched: false, skip: false } : undefined,
+@@ -503,6 +504,24 @@
+                   // A rejected write may leave before executeTool. It still makes
+                   // this a mixed step, even alongside several successful searches.
+                   if (tool !== "execute" && !(tool.startsWith("hub_hub_") && tool.endsWith("_search"))) observation.mixed = true
++                  if (tool === "hub_hub_office_action_mail_forward_draft" && hints.checkForward) {
++                    const source = !turn.closed && turn.forward && turn.forward.read.length === (turn.forward.scope?.ids.length ?? 1)
++                      ? turn.forward : undefined
++                    const issue = hints.checkForward(call.call.input,
++                      source && HubInputCorrelation.readyToForward(call.call.input, source))
++                    if (issue) {
++                      // A local correction can keep an already checked read. The usual
++                      // single-dispatch, retry and completion checks still apply below.
++                      if (issue !== "fix" || !source || calls !== 1) turn.closed = true
++                      return Effect.fail(new Tool.Error({
++                        message: issue === "repeat"
++                          ? "HUB_FORWARD_REPEAT: This call was not sent to HUB. A forward was already attempted. Do not retry. Check the first result and never claim delivery."
++                          : issue === "fix"
++                            ? "HUB_FORWARD_LITERAL: This call was not sent to HUB. Check other results first. Only if no forward was attempted, fix the original message id and reference, exact recipient, file choice and quoted comment once without adding text."
++                            : "HUB_FORWARD_STOP: This call was not sent to HUB. Stop. Check the other results and ask for clarification if needed.",
++                      }))
++                    }
++                  }
+                   if (tool === "hub_hub_office_action_mail_send_draft" && TurnWork.conflictsWithDraft(hints.draftTo, call.call.input, hints.copies)) {
+                     turn.closed = true
+                     return Effect.fail(new Tool.Error({

@@ -50,7 +50,7 @@ var boundedInput = new BoundedMcpInputStream(Console.OpenStandardInput());
 builder.Services.AddMcpServer()
     .WithStreamServerTransport(boundedInput, new BufferedStream(Console.OpenStandardOutput()))
     .WithRequestFilters(filters => filters.AddCallToolFilter(callToolSerializationFilter.Wrap))
-    .WithTools<HubDocumentTools>();
+    .WithTools<HubDocumentTools>(HubDocumentTools.CreateToolJsonOptions());
 
 await builder.Build().RunAsync();
 return 0;

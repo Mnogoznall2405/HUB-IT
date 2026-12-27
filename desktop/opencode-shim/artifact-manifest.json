@@ -111,6 +111,30 @@
       "appliesTo": "packages/core/src/mcp/index.ts;packages/core/test/mcp/config.test.ts",
       "sha256": "92D4AC4790E3519B68BD097E3FDC94FB0DF00C93EE4C7815B4C0CF6AF760F835",
       "sizeBytes": 3527
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0015-hub-office-capabilities.patch",
+      "appliesTo": "packages/codemode/src/codemode/tool-runtime.ts;packages/core/src/codemode/tool.ts;packages/core/src/hub/input-correlation.ts;packages/core/src/hub/turn-work.ts;packages/core/src/mcp/client.ts;packages/core/src/mcp/index.ts;packages/core/src/session/runner/llm.ts;packages/core/src/session/runner/publish-stream-event.ts;packages/core/src/session/runner/step.ts;packages/core/src/tool/mcp.ts",
+      "sha256": "8CEC51AA2F6D7B260440A5A106D395542CC1A23AEC1682C422E97B1737818AB3",
+      "sizeBytes": 90981
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0016-hub-mail-receipts.patch",
+      "appliesTo": "packages/core/src/hub/input-correlation.ts;packages/core/src/mcp/index.ts;packages/core/src/session/runner/llm.ts;packages/core/src/session/runner/step.ts;packages/core/src/tool/mcp.ts",
+      "sha256": "A0A71B2F43FD0DE84D32DF552D8C4FE144C188A3BA9A787C95C731E8B1F93375",
+      "sizeBytes": 22578
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0017-hub-turn-work.patch",
+      "appliesTo": "packages/core/src/hub/turn-work.ts;packages/core/src/session/runner/llm.ts",
+      "sha256": "AA5F9A350C88124B27A94E92C83347A837D4EF6B313DC68396042C4ED31D575C",
+      "sizeBytes": 6051
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0018-hub-document-hints.patch",
+      "appliesTo": "packages/core/src/hub/turn-work.ts;packages/core/src/session/runner/llm.ts",
+      "sha256": "8348ED018E58D2EE424C09B1F311E1155481036CC29655027C9907654EA2B8C2",
+      "sizeBytes": 13445
     }
   ],
   "pty": {

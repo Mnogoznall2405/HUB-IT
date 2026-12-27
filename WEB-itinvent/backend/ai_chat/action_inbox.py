@@ -116,7 +116,8 @@ def shared_card_status(*, user_id: int, session_id: str, action_id: str, enabled
     mapping = AppAiBotConversation
     bot = AppAiBot
     conversation = None
-    # Adding a document replaces a waiting send card rather than changing it in place.
+    parent_type = None
+    # A portal attachment replaces a waiting card without changing its action type.
     for _ in range(8):
         with app_session() as db:
             row = db.execute(
@@ -136,8 +137,9 @@ def shared_card_status(*, user_id: int, session_id: str, action_id: str, enabled
         if conversation is None:
             if not row.run_id.startswith(prefix):
                 return None
-        elif (row.conversation_id != conversation or row.action_type != cards.ACTION_OFFICE_MAIL_SEND
-              or not row.run_id.startswith((prefix, attached))):
+        elif (row.conversation_id != conversation or row.action_type != parent_type
+              or not row.run_id.startswith((prefix, attached))
+              or (parent_type == cards.ACTION_OFFICE_MAIL_REPLY and not row.run_id.startswith(attached))):
             return None
         if (row.conversation_id, row.message_id) not in _visible_messages(user_id, [row.message_id]):
             return None
@@ -146,8 +148,11 @@ def shared_card_status(*, user_id: int, session_id: str, action_id: str, enabled
             return None
         status = row.status
         if status == cards.ACTION_STATUS_CANCELLED and result.get('superseded_by'):
-            if row.action_type != cards.ACTION_OFFICE_MAIL_SEND or not isinstance(result['superseded_by'], str):
+            if (row.action_type not in (cards.ACTION_OFFICE_MAIL_SEND, cards.ACTION_OFFICE_MAIL_REPLY)
+                    or not isinstance(result['superseded_by'], str)
+                    or (row.action_type == cards.ACTION_OFFICE_MAIL_REPLY and parent_type is not None)):
                 return None
+            parent_type = row.action_type
             conversation = row.conversation_id
             action_id = result['superseded_by']
             continue
@@ -169,7 +174,8 @@ def shared_card_status(*, user_id: int, session_id: str, action_id: str, enabled
             if run[:-16] in (prefix, attached) and re.fullmatch(r'[A-Za-z0-9_-]{16}', suffix):
                 data['edit_ref'] = suffix
         task_id = result.get('task_id')
-        if (data['success'] and 'office.tasks.get' in enabled_tools and row.action_type.startswith('office.task.')
+        task_result = row.action_type.startswith('office.task.') or row.action_type == cards.ACTION_HELPDESK_REQUEST_CREATE
+        if (data['success'] and 'office.tasks.get' in enabled_tools and task_result
                 and isinstance(task_id, str) and 0 < len(task_id) <= 80):
             data['task_id'] = task_id
         return data

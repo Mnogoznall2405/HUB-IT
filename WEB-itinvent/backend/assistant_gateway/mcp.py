@@ -72,6 +72,7 @@ from backend.ai_chat.tools.context import (
     tool_effect,
 )
 from backend.ai_chat.tools.itinvent import compact_equipment_page
+from backend.ai_chat.tools.office import limit_task_continuation
 from backend.ai_chat.tools.registry import ai_tool_registry
 from backend.api.deps import ensure_admin_ip_allowed
 from backend.models.auth import User
@@ -1119,6 +1120,14 @@ _MCP_TOOL_ENTRY_CACHE: dict[tuple[str, bool, bool], tuple[Any, dict[str, Any]]] 
 _MCP_TOOL_ENTRY_CACHE_LOCK = threading.Lock()
 
 
+_DIRECT_WORK_READS = frozenset({
+    "office.mail.contacts.resolve", "office.mail.get_message", "office.mail.search",
+    "me.files.read", ASSISTANT_CARD_STATUS, "directory.people.search",
+    "itinvent.equipment.search", "kb.articles.search", "office.tasks.search", "office.tasks.get",
+    DOCFLOW_TASKS_SEARCH, DOCFLOW_TASKS_GET, "warehouse.it_requests.search", "warehouse.it_requests.get",
+})
+
+
 def _mcp_tool_list_entry(tool_id: str, tool: Any, *, shared_actions: bool = False) -> dict[str, Any]:
     # Act-draft ids and the read/memory starter allowlist are disjoint sets, so
     # the env re-parse is skipped outright for every ordinary exposed tool.
@@ -1130,9 +1139,11 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any, *, shared_actions: bool = Fals
             return cached[1]
     spec = tool.to_prompt_spec()
     schema = spec.get("input_schema") if isinstance(spec.get("input_schema"), dict) else {}
+    if shared_actions and not act_draft and getattr(tool, "shared_read_model", None) is not None:
+        schema = tool.shared_read_model.model_json_schema()
     if act_draft and tool_id in MCP_THREAD_MAIL_IDS:
         # The wire schema IS the server-only shared input: no to/subject/quote/
-        # attachment fields exist for the model to fabricate.
+        # raw attachment fields exist for the model to fabricate.
         schema = tool.shared_draft_model.model_json_schema()
     if act_draft and shared_actions and tool_id == MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID:
         # Same contract for the shared new-letter send: replacement locators and
@@ -1204,13 +1215,21 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any, *, shared_actions: bool = Fals
     description = _MCP_DESCRIPTION_OVERRIDES.get(tool_id, str(spec.get("description") or ""))
     if act_draft and tool_id in MCP_THREAD_MAIL_IDS:
         description = (
-            "Draft a reply in the original thread. HUB supplies subject and Reply-To."
+            "Draft one reply in the original thread. HUB supplies subject and Reply-To. "
+            "For new/local files set requires_attachment=true with required_attachment_count=1..5. "
+            "A waiting reply must be completed and confirmed in HUB. Never retry without the requested files."
             if tool_id == MAIL_REPLY_DRAFT else
             "Forward one original message to one verified address. HUB supplies quote and files; body is only a new comment."
         ) + (
-            " Use the exact mailbox_id, message_id and source_ref from office.mail.get_message in this conversation. "
+            " Use exact mailbox_id, id as message_id and source_ref from office.mail.get_message or mail search opened in this conversation. "
             "If the last summary covered multiple messages and the user did not select one, call question ONLY and wait. "
             "Never draft for every message by default."
+        )
+    if shared_actions and tool_id == "office.mail.search":
+        description += (
+            " For a specific reply or forward with exact sender and subject, set open_exact=true along with "
+            "from_filter and subject_filter. When opened is present it already contains the fresh message text, "
+            "mailbox_id, id and source_ref. Do not fetch it again. A limited search cannot establish uniqueness."
         )
     if shared_actions and tool_id == "office.mail.get_message":
         description += " For replies and forwards reuse the returned id as message_id, mailbox_id and source_ref if present."
@@ -1244,19 +1263,41 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any, *, shared_actions: bool = Fals
         "inputSchema": schema,
         "annotations": annotations,
     }
+    if shared_actions and act_draft and tool_id in (MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID, MAIL_FORWARD_DRAFT):
+        entry["_meta"] = {"hub/acceptDraftSource": 1}
+    elif (
+        shared_actions and not act_draft
+        and annotations["readOnlyHint"] is True
+        and annotations["destructiveHint"] is False
+        and annotations["openWorldHint"] is False
+        and tool_id not in _DIRECT_WORK_READS
+    ):
+        # A discovery hint changes presentation only. The caller still passes
+        # through filtering and tool-specific permissions on every read.
+        entry["_meta"] = {"hub/discoverRead": 1}
     with _MCP_TOOL_ENTRY_CACHE_LOCK:
         _MCP_TOOL_ENTRY_CACHE[cache_key] = (tool, entry)
     return entry
 
 
+def _use_shared_schema(tool_id: str, user_payload: dict[str, Any], exposed: list[str] | None = None) -> bool:
+    if not user_payload.get("_shared_actions"):
+        return False
+    if tool_id != "office.mail.search":
+        return True
+    enabled = _exposed_tool_ids_for_user(user_payload) if exposed is None else exposed
+    return "office.mail.get_message" in enabled and bool(MCP_THREAD_MAIL_IDS.intersection(enabled))
+
+
 def _handle_tools_list(user_payload: dict[str, Any]) -> dict[str, Any]:
-    shared_actions = bool(user_payload.get("_shared_actions"))
     tools: list[dict[str, Any]] = []
-    for tool_id in _exposed_tool_ids_for_user(user_payload):
+    exposed = _exposed_tool_ids_for_user(user_payload)
+    for tool_id in exposed:
         tool = ai_tool_registry.get(tool_id)
         if tool is None:
             continue
-        tools.append(_mcp_tool_list_entry(tool_id, tool, shared_actions=shared_actions))
+        allow_shared = _use_shared_schema(tool_id, user_payload, exposed)
+        tools.append(_mcp_tool_list_entry(tool_id, tool, shared_actions=allow_shared))
     return {"tools": tools}
 
 
@@ -2267,6 +2308,13 @@ def _shape_tool_call_result(result, *, tool_id: str) -> dict[str, Any]:
 
     _payload, call_result = _build_call_result_payload(result, data=original_data, sources=original_sources)
     original_size = _serialized_json_bytes(call_result)
+    if (original_size > budget and tool_id == "office.mail.search"
+            and isinstance(original_data, dict) and "opened" in original_data):
+        # Never truncate or transform part of a read receipt or the associated text.
+        original_data = {k: v for k, v in original_data.items() if k != "opened"}
+        original_data["open_skipped"] = "output_budget"
+        _payload, call_result = _build_call_result_payload(result, data=original_data, sources=original_sources)
+        original_size = _serialized_json_bytes(call_result)
     diagnostic = original_data.get("diagnostic") if isinstance(original_data, dict) else None
     diagnostic_meta = {}
     if isinstance(diagnostic, dict) and diagnostic.get("error_code"):
@@ -2303,6 +2351,8 @@ def _shape_tool_call_result(result, *, tool_id: str) -> dict[str, Any]:
                     shaped_data["body_text"] = original_body[:cap]
                     shaped_data["next_body_offset"] = int(original_data.get("body_offset") or 0) + cap
         shaped_data = _reconcile_shaped_data_counts(original_data, shaped_data, notes)
+        if tool_id == "office.tasks.search" and isinstance(shaped_data, dict):
+            limit_task_continuation(shaped_data)
         _payload, call_result = _build_call_result_payload(
             result,
             data=shaped_data,
@@ -2325,6 +2375,85 @@ def _observed_prompt(params, user_id, tool_id):
                                     input_id=meta.get("hub/admittedInputID") if isinstance(meta, dict) else None)
 
 
+def _preview_params(params, user_id, tool_id, shared_actions):
+    observed = _observed_prompt(params, user_id, tool_id)
+    if observed is not None:
+        params_meta = params.get("_meta")
+        current = params_meta.get("hub/admittedInputID") if isinstance(params_meta, dict) else None
+        return {"input_text": observed, **({"preview_input_id": current} if shared_actions and current else {})}
+    if not shared_actions:
+        return {}
+    meta = params.get("_meta")
+    meta = meta if isinstance(meta, dict) else {}
+    if tool_id == "office.mail.contacts.resolve":
+        from .input_observations import start_review_contact
+
+        key = meta.get("hub/admittedInputID") if "hub/draftSourceInputID" not in meta else None
+        if not start_review_contact(user_id=user_id, session_id=source_session(params),
+                                    input_id=key if isinstance(key, str) else None):
+            return {}
+    elif tool_id in (MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID, MAIL_FORWARD_DRAFT) and "hub/admittedInputID" not in meta:
+        # Never replace the original first-step correlation, even when invalid.
+        key = meta.get("hub/draftSourceInputID")
+    else:
+        return {}
+    return {"preview_input_id": key} if isinstance(key, str) and re.fullmatch(INPUT_ID_PATTERN, key) else {}
+
+
+def _observe_contact(result, *, user, session, input_id, arguments):
+    from .input_observations import note_review_contact
+
+    note_review_contact(
+        user_id=int(user.id), session_id=session, input_id=input_id, mailbox_id=arguments.get("mailbox_id"),
+        query=arguments.get("q"), data=result.data if result.ok and isinstance(result.data, dict) else {},
+    )
+
+
+def _bind_preview(context, user, session, input_id, tool_id, arguments, input_text):
+    if input_text is not None:
+        # Keep the original refusal and attachment semantics independent of this check.
+        if latest_input_observation(user_id=int(user.id), session_id=session, input_id=input_id,
+                                    newest_for_review=True) != input_text:
+            context.tool_settings["stale_mail_review"] = True
+        return
+    # A later hint never supplies observed input for file selection.
+    context.tool_settings["later_mail_review"] = _later_preview(
+        user=user, session=session, input_id=input_id, tool_id=tool_id, arguments=arguments,
+    )
+
+
+def _later_preview(*, user, session, input_id, tool_id, arguments):
+    from backend.ai_chat.mail_send_review import followup_mail_review
+    from .input_observations import review_observation
+
+    forward = tool_id == MAIL_FORWARD_DRAFT
+    if forward:
+        recipient = arguments.get("recipient")
+    elif tool_id == MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID:
+        to = arguments.get("to")
+        if (set(arguments) - {"to", "cc", "bcc", "subject", "body", "is_html", "mailbox_id"}
+                or arguments.get("cc", []) != [] or arguments.get("bcc", []) != []
+                or not isinstance(to, list) or len(to) != 1):
+            return None
+        recipient = to[0]
+    else:
+        return None
+    if not isinstance(recipient, str) or not recipient.isascii() or not 1 <= len(recipient) <= 254:
+        return None
+    observed = review_observation(
+        user_id=int(user.id), session_id=session, input_id=input_id,
+        mailbox_id=arguments.get("mailbox_id"), address=recipient,
+    )
+    if not observed:
+        return None
+    text, resolved = observed
+    return followup_mail_review(
+        text=text, resolved=resolved, forward=forward, recipient=recipient,
+        subject="" if forward else str(arguments.get("subject") or ""), body=str(arguments.get("body") or ""),
+    )
+
+
+
 def _attachment_turn_key(*, tool_id: str, arguments: dict, params: dict) -> str | None:
     """Duplicate-suppression correlation hash for one admitted user input.
 
@@ -2332,8 +2461,10 @@ def _attachment_turn_key(*, tool_id: str, arguments: dict, params: dict) -> str 
     never authorization, only a dedupe token so one submission cannot stack sibling
     requires_attachment cards. Missing or malformed ids simply yield no turn.
     """
-    if tool_id != MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID or (
-        arguments.get("requires_attachment") is not True and not arguments.get("report_files")
+    if tool_id != MAIL_REPLY_DRAFT and not (
+        tool_id == MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID and (
+            arguments.get("requires_attachment") is True or arguments.get("report_files")
+        )
     ):
         return None
     if not source_session(params):
@@ -2345,7 +2476,8 @@ def _attachment_turn_key(*, tool_id: str, arguments: dict, params: dict) -> str 
     return hashlib.sha256(key.encode("ascii")).hexdigest()
 
 
-def _bind_shared_tool_session(context: AiToolExecutionContext, tool_id: str, session_id: str | None, input_text: str | None = None) -> None:
+def _bind_shared_tool_session(context: AiToolExecutionContext, tool_id: str, session_id: str | None,
+                              input_text: str | None = None, attachment_turn: str | None = None) -> None:
     """Bind card status and mail receipts to the host-verified OpenCode tab."""
     if tool_id == ASSISTANT_CARD_STATUS and session_id and tool_id in context.enabled_tools:
         context.tool_settings = {**context.tool_settings, "shared_card_session": session_id}
@@ -2356,9 +2488,11 @@ def _bind_shared_tool_session(context: AiToolExecutionContext, tool_id: str, ses
         # prefixes: the pin rides the host-verified session alone, no thread needed.
         context.tool_settings = {**context.tool_settings, "shared_mail_session": session_id}
     if (session_id and context.user_payload.get("_shared_actions")
-            and tool_id in (MAIL_REPLY_DRAFT, MAIL_FORWARD_DRAFT, "office.mail.get_message")
+            and tool_id in (MAIL_REPLY_DRAFT, MAIL_FORWARD_DRAFT, "office.mail.get_message", "office.mail.search")
             and MCP_THREAD_MAIL_IDS.intersection(context.enabled_tools or [])):
         context.tool_settings = {**context.tool_settings, "shared_mail_session": session_id}
+        if tool_id == MAIL_REPLY_DRAFT and attachment_turn:
+            context.tool_settings["attachment_turn"] = attachment_turn
         if tool_id == MAIL_FORWARD_DRAFT:
             context.tool_settings["input_observation"] = input_text or ""
 
@@ -2500,6 +2634,12 @@ def _finalize_act_draft_result(result, *, tool_id: str, surface: dict[str, Any])
                     "Черновик уже существует в другой вкладке или сессии; откройте её для подтверждения.",
                     error_code="act_draft_foreign_surface",
                 )
+            if data.get("mail_review_conflict"):
+                return _tool_error_result(
+                    "Ранее созданное письмо требует другой проверки. Новый черновик не создан. "
+                    "Сверьте получателя и текст прежней карточки. Не повторяйте создание автоматически.",
+                    error_code="mail_draft_review_conflict",
+                )
         try:
             message_id = materialize_draft_card_message(
                 bot_user_id=int(surface["bot_user_id"]),
@@ -2534,7 +2674,9 @@ def _prepare_act_surface_or_error(*, user: User, tool_id: str) -> dict[str, Any]
     return ensure_act_surface(user_id=int(user.id))
 
 
-def _review_mail_send_request(*, user: User, arguments: dict[str, Any], input_text: str | None) -> dict[str, Any]:
+def _review_mail_send_request(*, user: User, arguments: dict[str, Any], input_text: str | None,
+    shared_preview: bool = False,
+) -> dict[str, Any]:
     """Injection-visibility review for the structured send path (owner-approved
     Tier A/B design). The anchor compares the model-chosen recipient against the
     observed user input: literal address first, then declension-matched tokens of
@@ -2553,7 +2695,10 @@ def _review_mail_send_request(*, user: User, arguments: dict[str, Any], input_te
                 if str(row.get("email") or "").strip().lower() == address.lower()]
 
     try:
-        return review_mail_send(to=to, subject=subject, body=body, input_text=input_text, resolve_names=resolve_names)
+        return review_mail_send(
+            to=to, subject=subject, body=body, input_text=input_text,
+            resolve_names=None if shared_preview else resolve_names,
+        )
     except Exception:
         logger.exception("assistant_mcp_mail_review_failed user_id=%s", int(user.id))
         return {"recipient_anchor": "no_input", "warnings": [], "refusal": None}
@@ -2568,6 +2713,7 @@ def _execute_tool_call(
     arguments: dict[str, Any],
     opencode_session_id: str | None = None,
     input_text: str | None = None,
+    preview_input_id: str | None = None,
     attachment_turn: str | None = None,
 ) -> dict[str, Any]:
     """Synchronous execution body retained for compatibility and direct tests."""
@@ -2584,7 +2730,9 @@ def _execute_tool_call(
             )
         context = _build_act_tool_context(claims=claims, user=user, user_payload=user_payload, surface=surface, opencode_session_id=opencode_session_id)
         if tool_id == MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID:
-            review = _review_mail_send_request(user=user, arguments=arguments, input_text=input_text)
+            review = _review_mail_send_request(
+                user=user, arguments=arguments, input_text=input_text, shared_preview=bool(user_payload.get("_shared_actions")),
+            )
             if review.get("refusal"):
                 return _tool_error_result(str(review["refusal"]), error_code="mail_send_review_refused")
             context.tool_settings = {
@@ -2597,7 +2745,10 @@ def _execute_tool_call(
             }
     else:
         context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
-    _bind_shared_tool_session(context, tool_id, opencode_session_id, input_text=input_text)
+    _bind_shared_tool_session(context, tool_id, opencode_session_id, input_text=input_text, attachment_turn=attachment_turn)
+    if (preview_input_id and user_payload.get("_shared_actions") and opencode_session_id
+            and tool_id in (MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID, MAIL_FORWARD_DRAFT)):
+        _bind_preview(context, user, opencode_session_id, preview_input_id, tool_id, arguments, input_text)
     requested_database_id = str(arguments.get("database_id") or "").strip()
     if requested_database_id and (
         normalize_database_id(requested_database_id) is None
@@ -2613,6 +2764,8 @@ def _execute_tool_call(
         raw_args=arguments,
         context=context,
     )
+    if preview_input_id and tool_id == "office.mail.contacts.resolve" and user_payload.get("_shared_actions"):
+        _observe_contact(result, user=user, session=opencode_session_id, input_id=preview_input_id, arguments=arguments)
     if act_draft:
         return _finalize_act_draft_result(result, tool_id=tool_id, surface=surface)
     return _shape_tool_call_result(result, tool_id=tool_id)
@@ -2667,6 +2820,7 @@ async def _execute_tool_call_async(
     mail_claim: MailIntentClaim | None = None,
     opencode_session_id: str | None = None,
     input_text: str | None = None,
+    preview_input_id: str | None = None,
     attachment_turn: str | None = None,
 ) -> dict[str, Any]:
     """Execute through the existing ai-tool executor without a second blocked thread.
@@ -2723,7 +2877,10 @@ async def _execute_tool_call_async(
         # request loop; the tool must schedule onto it instead of improvising
         # a loop inside the registry worker thread.
         context.request_loop = asyncio.get_running_loop()
-    _bind_shared_tool_session(context, tool_id, opencode_session_id, input_text=input_text)
+    _bind_shared_tool_session(context, tool_id, opencode_session_id, input_text=input_text, attachment_turn=attachment_turn)
+    if (preview_input_id and user_payload.get("_shared_actions") and opencode_session_id
+            and tool_id in (MCP_ACT_MAIL_SEND_DRAFT_TOOL_ID, MAIL_FORWARD_DRAFT)):
+        _bind_preview(context, user, opencode_session_id, preview_input_id, tool_id, arguments, input_text)
     if mail_intent_path:
         # The registry execution is constrained to exactly this one draft tool;
         # the capability itself never enters tool arguments or the context.
@@ -2740,6 +2897,7 @@ async def _execute_tool_call_async(
             user=user,
             arguments=arguments,
             input_text=input_text,
+            shared_preview=bool(user_payload.get("_shared_actions")),
         )
         if review.get("refusal"):
             return _tool_error_result(str(review["refusal"]), error_code="mail_send_review_refused")
@@ -2791,6 +2949,8 @@ async def _execute_tool_call_async(
         completion_callback=(lambda lease=slot_lease: _release_slot_off_event_loop(lease)) if slot_lease is not None else None,
         cancellation_handle_callback=cancellation_handle_callback,
     )
+    if preview_input_id and tool_id == "office.mail.contacts.resolve" and user_payload.get("_shared_actions"):
+        _observe_contact(result, user=user, session=opencode_session_id, input_id=preview_input_id, arguments=arguments)
     diagnostic = result.data.get("diagnostic") if isinstance(result.data, dict) else {}
     if not isinstance(diagnostic, dict):
         diagnostic = {}
@@ -2942,7 +3102,7 @@ def _prepare_tools_call(
             False,
         )
     if not intent_candidate:
-        argument_error = _validate_mcp_arguments(tool_id, arguments, shared_actions=bool(user_payload.get("_shared_actions")))
+        argument_error = _validate_mcp_arguments(tool_id, arguments, shared_actions=_use_shared_schema(tool_id, user_payload))
         if argument_error:
             raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, argument_error)
 
@@ -3024,7 +3184,7 @@ def _handle_tools_call(
                 tool_id=prepared.tool_id,
                 arguments=prepared.arguments,
                 **({"opencode_session_id": session} if (session := source_session(params)) else {}),
-                **({"input_text": observed} if (observed := _observed_prompt(params, int(claims.user_id), prepared.tool_id)) is not None else {}),
+                **_preview_params(params, int(claims.user_id), prepared.tool_id, user_payload.get("_shared_actions")),
                 **({"attachment_turn": turn} if (turn := _attachment_turn_key(tool_id=prepared.tool_id, arguments=prepared.arguments, params=params)) else {}),
             ),
         )
@@ -3073,7 +3233,7 @@ async def _handle_tools_call_async(
                 tool_id=prepared.tool_id,
                 arguments=prepared.arguments,
                 **({"opencode_session_id": session} if (session := source_session(params)) else {}),
-                **({"input_text": observed} if (observed := _observed_prompt(params, int(claims.user_id), prepared.tool_id)) is not None else {}),
+                **_preview_params(params, int(claims.user_id), prepared.tool_id, user_payload.get("_shared_actions")),
                 **({"attachment_turn": turn} if (turn := _attachment_turn_key(tool_id=prepared.tool_id, arguments=prepared.arguments, params=params)) else {}),
                 deadline_monotonic=deadline_monotonic,
                 cancellation_event=cancellation_event,

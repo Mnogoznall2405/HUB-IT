@@ -1,8 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, lazy, Suspense, useContext, useLayoutEffect, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Box, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Stack, Typography } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
+import { useAssistantRoute } from '../components/layout/AssistantOutlet';
 import { useAuth } from '../contexts/AuthContext';
+import { takeMailAttachment } from '../api/assistantMailAttachment';
 import { apiClient } from '../api/http';
 import { createAssistantHistoryApi } from '../api/assistantHistory';
 import { chatDirectoryAPI } from '../api/chatDirectory';
@@ -277,8 +279,14 @@ const bridgeErrorPresentation = (bridgeStatus, tokenAvailable, statusDetail, hos
   return null;
 };
 
+const Foreground = createContext(true);
+
 function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, shared = false, desktopHistory = false, mobileEmbedded = false, syncHistory = false }) {
   const iframeRef = useRef(null);
+  const foreground = useContext(Foreground);
+  const { register } = useAssistantRoute();
+  const foregroundRef = useRef(foreground);
+  useLayoutEffect(() => { foregroundRef.current = foreground; }, [foreground]);
   const approvalPanelRef = useRef(null);
   const approvalTargetRef = useRef(null);
   const approvalOwnedFocus = useRef(false);
@@ -298,6 +306,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   const [historyError, setHistoryError] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [stagedHistory, setStagedHistory] = useState(null);
+  const [attachmentError, setAttachmentError] = useState('');
+  const [readingMail, setReadingMail] = useState(false);
+  const incomingMail = useLocation().state?.mailAttachment;
+  const lastMail = useRef(null);
   const stagedHistoryRef = useRef(null);
   const activeSessionRef = useRef(undefined);
   const frameLoadCountsRef = useRef(new Map());
@@ -309,6 +321,8 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   // exactly the way the embedded GUI would resolve it itself.
   const colorScheme = useTheme().palette.mode === 'dark' ? 'dark' : 'light';
   const [frameSession, setFrameSession] = useState(() => createFrameSession(1, colorScheme));
+  // The host transport can reconnect without replacing the conversation.
+  const submittedSessions = useMemo(() => new Set(), [frameSession.token]);
   // Keep the opaque GUI (including its selected tab and unsent text), not its old transport.
   const [resumeToken, setResumeToken] = useState(null);
   const recovery = useRef({ attempts: 0, readyAt: 0 });
@@ -335,10 +349,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   // was staged in. A draft staged before the first session is promoted into it exactly
   // once; any later session switch drops the file rather than leaking it across.
   useEffect(() => {
-    if (activeSessionId === undefined) return;
     setStagedHistory((current) => {
       if (!current) return null;
       if (current.token !== frameSession.token) return null;
+      if (activeSessionId === undefined) return current;
       if (current.sessionId == null && typeof activeSessionId === 'string') {
         return { ...current, sessionId: activeSessionId };
       }
@@ -404,13 +418,15 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
 
   // A portal theme switch cannot reach the cross-origin isolated frame: scoped storage is sealed
   // inside it and the frame bridge carries no live theme channel. The embedded GUI follows the
-  // portal through a full frame reload instead — v1 tradeoff: per-user drafts/tabs survive in
-  // canonical scoped storage, but a running turn's live view restarts. The frame session captures
-  // the scheme at creation, so the in-place iframe never navigates before this reload replaces it.
+  // portal on its next startup. A retained frame can own a live turn, an unsent
+  // draft or an unconfirmed file. Never destroy it for a theme change.
   useEffect(() => {
-    if (frameSession.installPackage || startup.packageStatus?.agentInstalled === false || frameSession.colorScheme === colorScheme) return;
+    if (!foreground || (register && startup.reveal === 'revealed')
+      || frameSession.installPackage || startup.packageStatus?.agentInstalled === false
+      || frameSession.colorScheme === colorScheme) return;
     reloadFrame(colorScheme);
-  }, [colorScheme, frameSession.colorScheme, frameSession.installPackage, startup.packageStatus, reloadFrame]);
+  }, [foreground, register, startup.reveal, colorScheme, frameSession.colorScheme,
+    frameSession.installPackage, startup.packageStatus, reloadFrame]);
 
   useEffect(() => {
     if (!frameSession.token || cancelled) return undefined;
@@ -482,7 +498,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       recovering = true;
       sharedReplyRef.current = null;
       setPermissionState(emptyPermissionState());
-      setStagedHistory(null);
+      setStagedHistory((entry) => (entry?.file.fromMail ? entry : null));
       setBridgeStatus('reconnecting');
       setBridgeStatusDetail(null);
       window.addEventListener('storage', checkRecoveryAccount);
@@ -649,10 +665,12 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
         }
       },
       onTemplateRequest: setTemplateRequest,
+      isForeground: () => foregroundRef.current,
+      submittedSessions,
       shared,
       resumedFrame: resuming ? { sessionId: activeSessionRef.current, streams: resumeToken.streams } : null,
       onSharedUploadRequest: shared ? setUploadApproval : undefined,
-      getStagedAttachment: shared ? () => {
+      getStagedAttachment: () => {
         const entry = stagedHistoryRef.current;
         if (!entry || entry.token !== frameSession.token) return null;
         if (!entry.account.isCurrent() || entry.account.userKey !== String(userId)) return null;
@@ -660,10 +678,11 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
         const currentSession = activeSessionRef.current;
         if (entry.sessionId && typeof currentSession === 'string' && entry.sessionId !== currentSession) return null;
         return entry.file;
-      } : undefined,
-      onStagedForwarded: shared ? (file) => {
+      },
+      onStagedForwarded: (file) => {
         setStagedHistory((current) => (current?.file === file ? null : current));
-      } : undefined,
+        setAttachmentError('');
+      },
       isMailDraftEnabled: () => mailDraftEnabled,
       // Mail-send automation (composer-upload pickup) lives only while this exact
       // account holds an unaborted grant: anything less must never even scan.
@@ -754,16 +773,19 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       setTemplateRequest(null);
       setPreparedMail(null);
       setUploadApproval(null);
-      setStagedHistory(null);
+      // A transport change can reuse this frame. Keep the opaque selection only
+      // for that exact account and frame, never a document buffer or consent.
+      setStagedHistory((entry) => (entry?.file.fromMail && entry.account.isCurrent()
+        && entry.token === frameSession.token ? entry : null));
     };
-  }, [frameSession.token, frameSession.installPackage, cancelled, userBinding, bindingId, onBindingInvalidated, handleFrameStartup, handlePackageProgress, reloadFrame, shared, resuming, resumeToken, syncHistory]);
+  }, [submittedSessions, frameSession.token, frameSession.installPackage, cancelled, userBinding, bindingId, onBindingInvalidated, handleFrameStartup, handlePackageProgress, reloadFrame, shared, resuming, resumeToken, syncHistory]);
 
   // Visibility-driven transcript maintenance: bootstrap re-scan, remote revision
   // discovery and pending recovery run only while the surface is actually visible.
   useEffect(() => {
     if (!syncHistory) return undefined;
     const notify = () => {
-      if (document.visibilityState === 'visible') controllerRef.current?.notifyHistoryVisible();
+      if (foreground && document.visibilityState === 'visible') controllerRef.current?.notifyHistoryVisible();
       else controllerRef.current?.notifyHistoryHidden();
     };
     notify();
@@ -774,7 +796,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       document.removeEventListener('visibilitychange', notify);
       controllerRef.current?.notifyHistoryHidden();
     };
-  }, [syncHistory, frameSession.token, bridgeStatus]);
+  }, [foreground, syncHistory, frameSession.token, bridgeStatus]);
 
   const handleFrameLoad = useCallback(() => {
     const counts = frameLoadCountsRef.current;
@@ -829,6 +851,12 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   // The startup surface exists only where a real runtime can start: inside HUB Desktop with a frame token.
   const covering = hostAvailable && Boolean(frameSession.token) && startup.reveal !== 'revealed';
   const reveal = startup.reveal;
+
+  const canRemember = !mobileEmbedded && !covering && (effectiveBridgeStatus === 'ready' || reconnecting);
+  useEffect(() => {
+    if (!register || !canRemember) return undefined;
+    return register(() => controllerRef.current?.hasRunningTurn() ?? null, !shared);
+  }, [register, canRemember, shared]);
 
   const leaveWithOrphan = useCallback((text) => {
     if (text) setOrphanDraft(text);
@@ -926,6 +954,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   const pendingSessionId = pending?.sessionId;
   useEffect(() => {
     const active = document.activeElement;
+    if (!foreground) return;
     if (pendingId && (active === document.body || active === iframeRef.current || approvalPanelRef.current?.contains(active))) {
       approvalOwnedFocus.current = true;
       approvalTargetRef.current?.focus();
@@ -933,7 +962,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       approvalOwnedFocus.current = false;
       if (active === document.body) iframeRef.current?.focus();
     }
-  }, [pendingId, pendingSessionId]);
+  }, [foreground, pendingId, pendingSessionId]);
   const response = pending && permissionState.reply && sameWebPermission(pending, permissionState.reply) ? permissionState.reply : null;
   // A hidden reply still owns the single native reply slot and its timeout.
   const inFlightReply = permissionState.reply && !permissionState.reply.failed;
@@ -953,7 +982,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
 
   const decide = (event, decision) => {
     // The button is in the trusted top-level HUB document, not in the OpenCode frame.
-    if (!event.nativeEvent.isTrusted || !pending || pending.instanceId !== frameSession.token || inFlightReply) return;
+    if (!foregroundRef.current || !event.nativeEvent.isTrusted || !pending || pending.instanceId !== frameSession.token || inFlightReply) return;
     // Shared consent is strictly scoped to the tab the request arrived on: a stale
     // or detached button never replies for another session.
     if (shared && (!event.currentTarget.isConnected || activeSessionRef.current !== pending.sessionId)) return;
@@ -1029,7 +1058,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   // synthetic or detached click never decides anything, and a stale dialog instance
   // simply finds no held request left in the controller.
   const decideUploadApproval = (event, approved) => {
-    if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected) return;
+    if (!foregroundRef.current || !event.nativeEvent.isTrusted || !event.currentTarget.isConnected) return;
     const info = uploadApproval;
     setUploadApproval(null);
     if (info) controllerRef.current?.decideSharedUpload(info, approved);
@@ -1044,8 +1073,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   // file bytes only now (never at staging or preview), and re-verify everything again
   // inside stillCurrent before the controller is allowed to forward anything.
   const acceptStagedTemplate = async (event) => {
-    if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected) return;
+    if (!foregroundRef.current || !event.nativeEvent.isTrusted || !event.currentTarget.isConnected) return;
+    if (readingMail) return;
     const request = templateRequest;
+    const transfer = controllerRef.current;
     const entry = stagedHistoryRef.current;
     if (!request?.staged || !entry || entry.file !== request.staged) return;
     if (!entry.account.isCurrent() || entry.account.userKey !== String(userId)) return;
@@ -1057,10 +1088,19 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       : activeSessionRef.current == null || activeSessionRef.current === request.sessionId);
     if (!sessionMatches(entry)) return;
     let bytes;
+    if (entry.file.fromMail) {
+      setAttachmentError('');
+      setReadingMail(true);
+    }
     try {
       bytes = new Uint8Array(await entry.file.arrayBuffer());
     } catch {
+      if (entry.file.fromMail && stagedHistoryRef.current?.file === entry.file) {
+        setAttachmentError('Не удалось проверить вложение. Повторите попытку или выберите его заново в почте.');
+      }
       return;
+    } finally {
+      if (entry.file.fromMail) setReadingMail(false);
     }
     // File identity rather than entry identity: the draft promotion replaces the entry
     // object with a pinned copy of the same file, which must not invalidate the transfer.
@@ -1068,14 +1108,15 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     // the bytes has actually been forwarded — never at decision time.
     const stillCurrent = () => {
       const current = stagedHistoryRef.current;
-      return Boolean(current)
+      return foregroundRef.current && controllerRef.current === transfer && Boolean(current)
         && current.file === entry.file
         && current.token === frameSession.token
         && entry.account.isCurrent()
         && entry.account.userKey === getStoredUserKey()
         && sessionMatches(current);
     };
-    controllerRef.current?.decideTemplate(
+    if (!stillCurrent()) return;
+    transfer?.decideTemplate(
       request, { name: entry.file.name, bytes }, stillCurrent,
     );
   };
@@ -1092,6 +1133,29 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     });
     return true;
   }, [frameSession.token, userId]);
+
+  useLayoutEffect(() => {
+    if (!foreground || mobileEmbedded || !incomingMail || lastMail.current === incomingMail
+      || covering || effectiveBridgeStatus !== 'ready') return;
+    lastMail.current = incomingMail;
+    // The last explicit selection replaces the previous one even when two
+    // different messages have identically named attachments. On failure keep neither.
+    if (templateRequest?.staged) controllerRef.current?.decideTemplate(templateRequest, null);
+    stagedHistoryRef.current = null;
+    setStagedHistory(null);
+    const file = takeMailAttachment(incomingMail, userId, bindingId);
+    if (!file || !hasPermission('mail.access') || !hasPermission('chat.ai.use')) {
+      setHistoryError('Выбор вложения недоступен. Повторно откройте его из письма.');
+      return;
+    }
+    if ((templateRequest && !templateRequest.staged) || uploadApproval) {
+      setHistoryError('Уже выбран файл или ожидается подтверждение. Завершите действие и снова откройте вложение.');
+      return;
+    }
+    setAttachmentError('');
+    void stageHistoryFile(file);
+  }, [incomingMail, userId, bindingId, stageHistoryFile, hasPermission, foreground, mobileEmbedded, covering,
+    effectiveBridgeStatus, templateRequest, uploadApproval]);
 
   // A stable close identity: the dialog keeps a live native archive session and an
   // inline arrow would reconnect it on every unrelated state change.
@@ -1165,16 +1229,16 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       onRetry={retryable ? (shared ? onBindingInvalidated : restartStartup) : undefined}
       permission={(
         <>
-          {permission}
-          {effectiveBridgeStatus === 'ready' && frameSession.token ? (
-            <Box sx={{ display: permission ? 'none' : 'contents' }}>
-              {!covering && !templateRequest?.staged && visibleInTab(templateRequest) && templateRequest?.instanceId === frameSession.token && controllerRef.current && (
+          {foreground && !reconnecting && permission}
+          {(effectiveBridgeStatus === 'ready' || reconnecting) && frameSession.token ? (
+            <Box sx={{ display: permission || reconnecting ? 'none' : 'contents' }}>
+              {foreground && !reconnecting && !covering && !templateRequest?.staged && visibleInTab(templateRequest) && templateRequest?.instanceId === frameSession.token && controllerRef.current && (
                 <Suspense fallback={null}>
                   <DesktopTemplateSource key={templateRequest.requestId} request={templateRequest}
                     controller={controllerRef.current} userId={userId} bindingId={bindingId} />
                 </Suspense>
               )}
-              {!covering && sharedDocumentsAvailable && hasPermission('docflow.read') && (
+              {foreground && !reconnecting && !covering && sharedDocumentsAvailable && hasPermission('docflow.read') && (
                 <Suspense fallback={null}>
                   <SharedDocflowTasks
                     key={JSON.stringify([frameSession.token, userId, activeSessionId])}
@@ -1190,7 +1254,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
                 ? typeof activeSessionId === 'string' && /^ses_[A-Za-z0-9]{26}$/.test(activeSessionId)
                 : activeSessionId !== null) && (
                 <Suspense fallback={null}>
-                  <DesktopActions key={JSON.stringify([frameSession.token, activeSessionId])} userId={userId} bindingId={bindingId}
+                  <DesktopActions foreground={foreground && !reconnecting} key={JSON.stringify([frameSession.token, activeSessionId])} userId={userId} bindingId={bindingId}
                     activeSessionId={activeSessionId} preferredId={preparedMailId}
                     getSharedController={shared ? getSharedController : undefined}
                     getReportController={getSharedController}
@@ -1198,7 +1262,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
                     uploadView={uploadView?.sessionId === activeSessionId ? uploadView : null}
                     availableDocuments={transferDocuments.filter((document) => document.instanceId === frameSession.token
                       && document.sessionId === activeSessionId)} />
-                  {sourceRequest && visibleInTab(sourceRequest) && !permission && (
+                  {foreground && !reconnecting && sourceRequest && visibleInTab(sourceRequest) && !permission && (
                     <DesktopMailSource key={`${sourceRequest.sessionId}:${sourceRequest.inputId}`}
                       request={sourceRequest} userId={userId} bindingId={bindingId} activeSessionId={activeSessionId} shared={shared}
                       onClose={() => setSourceRequest(null)}
@@ -1209,7 +1273,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
                   )}
                 </Suspense>
               )}
-              {!shared && (
+              {foreground && !shared && (
                 <SavedDocumentTransfer key={frameSession.token} instanceId={frameSession.token} userId={userId}
                   activeSessionId={activeSessionId} readDocumentMail={controllerRef.current?.readDocumentMail}
                   onDocumentsChange={setTransferDocuments} />
@@ -1273,21 +1337,28 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
               </Box>
             </Box>
           ) : null}
-          {!mobileEmbedded && shared && !covering && effectiveBridgeStatus === 'ready'
+          {foreground && !mobileEmbedded && (shared || stagedHistory?.file.fromMail) && !covering && effectiveBridgeStatus === 'ready'
             && (desktopHistory || stagedHistory || sharedDocumentsAvailable) ? (
             <Box sx={{
               flexShrink: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end',
               gap: 1, px: 1, py: 0.5, bgcolor: 'background.paper', color: 'text.secondary', borderBottom: 1, borderColor: 'divider',
             }}>
-              {!mobileEmbedded && shared && !covering && effectiveBridgeStatus === 'ready'
+              {foreground && !mobileEmbedded && (shared || stagedHistory?.file.fromMail) && !covering && effectiveBridgeStatus === 'ready'
                 && (desktopHistory || stagedHistory || sharedDocumentsAvailable) ? (
                 <>
                   {stagedHistory ? (
                     <Box sx={{ flex: '1 1 200px', minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
                       <Typography component="span" variant="caption" sx={{ overflowWrap: 'anywhere' }}>
-                        {`К следующему сообщению приложен файл: ${stagedHistory.file.name}`}
+                        {stagedHistory.file.fromMail ? (
+                          <>Вложение из почты «{stagedHistory.file.name}»<br />{stagedHistory.file.label}</>
+                        )
+                          : `К следующему сообщению приложен файл: ${stagedHistory.file.name}`}
                       </Typography>
-                      <Button size="small" color="inherit" onClick={() => setStagedHistory(null)}>Убрать</Button>
+                      <Button size="small" color="inherit" onClick={() => {
+                        cancelStagedTemplate();
+                        setStagedHistory(null);
+                        setAttachmentError('');
+                      }}>Убрать</Button>
                     </Box>
                   ) : <Box sx={{ flex: '1 1 200px' }} />}
                   {desktopHistory ? (
@@ -1319,7 +1390,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
                 onLoad={handleFrameLoad}
                 // While covered the frame keeps booting underneath but is inert: it cannot take focus or
                 // keystrokes from the startup draft. It becomes interactive when the handoff starts.
-                {...(reconnecting || (covering && reveal === 'covered') ? { inert: '' } : {})}
+                {...(!foreground || reconnecting || (covering && reveal === 'covered') ? { inert: '' } : {})}
                 style={{ display: 'block', width: '100%', height: '100%', border: 0 }}
               />
             )}
@@ -1368,7 +1439,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
           </Typography>
         </Box>
       )}
-      <Dialog
+      {foreground && <Dialog
         open={Boolean(uploadApproval)}
         onClose={() => {
           // Escape/backdrop is a rejection, never an approval: canceling needs no trusted click.
@@ -1393,16 +1464,26 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
           <Button onClick={(event) => decideUploadApproval(event, false)}>Отмена</Button>
           <Button variant="contained" onClick={(event) => decideUploadApproval(event, true)}>Передать файл</Button>
         </DialogActions>
-      </Dialog>
-      <Dialog
+      </Dialog>}
+      {foreground && <Dialog
         open={Boolean(templateRequest?.staged) && !covering}
         onClose={cancelStagedTemplate}
         aria-labelledby="staged-history-confirm-title"
       >
-        <DialogTitle id="staged-history-confirm-title">Передать историю в общий диалог OpenCode?</DialogTitle>
+        <DialogTitle id="staged-history-confirm-title">
+          {templateRequest?.staged?.fromMail ? 'Передать вложение ассистенту?' : 'Передать историю в общий диалог OpenCode?'}
+        </DialogTitle>
         <DialogContent>
           <Typography variant="body2" sx={{ mb: 1 }}>
-            {templateRequest?.staged ? `Файл «${templateRequest.staged.name}» будет загружен на сервер HUB вместе с сообщением:` : ''}
+            {templateRequest?.staged?.fromMail
+              ? (
+                <>
+                  {templateRequest.staged.label}<br />
+                  <strong>{templateRequest.staged.name}</strong><br />
+                  Ассистент получит выбранный файл и ваше сообщение. Модель может обработать содержимое файла через шлюз HUB.
+                </>
+              )
+              : templateRequest?.staged ? `Файл «${templateRequest.staged.name}» будет загружен на сервер HUB вместе с сообщением:` : ''}
           </Typography>
           <Box component="pre" tabIndex={0} sx={{
             m: 0, maxHeight: '30vh', overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
@@ -1410,13 +1491,18 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
           }}>
             {templateRequest?.text || ''}
           </Box>
+          {attachmentError && templateRequest?.staged?.fromMail && (
+            <Typography role="alert" color="error" sx={{ mt: 1 }}>{attachmentError}</Typography>
+          )}
         </DialogContent>
         <DialogActions>
           <Button onClick={cancelStagedTemplate}>Отмена</Button>
-          <Button variant="contained" onClick={(event) => { void acceptStagedTemplate(event); }}>Передать и отправить</Button>
+          <Button variant="contained" disabled={readingMail} onClick={(event) => { void acceptStagedTemplate(event); }}>
+            {readingMail ? 'Проверяю файл…' : templateRequest?.staged?.fromMail ? 'Передать ассистенту' : 'Передать и отправить'}
+          </Button>
         </DialogActions>
-      </Dialog>
-      {historyOpen && shared && desktopHistory ? (
+      </Dialog>}
+      {foreground && historyOpen && shared && desktopHistory ? (
         <Suspense fallback={null}>
           <DesktopHistoryDialog
             key={frameSession.token}
@@ -1434,10 +1520,24 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   );
 }
 
-function AiAgentBoundSession({ userId, onBindingInvalidated, renderBound }) {
+function AiAgentBoundSession({ userId, onBindingInvalidated, renderBound, primary = false }) {
+  const route = useAssistantRoute();
+  const active = !primary || route.active;
+  const [rechecking, setRechecking] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => {
+    if (!active || !rechecking) {
+      setWaiting(false);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setWaiting(true), 500);
+    return () => window.clearTimeout(timer);
+  }, [active, rechecking]);
+  useLayoutEffect(() => { if (!active) setRechecking(true); }, [active]);
   const [evidence, setEvidence] = useState(undefined);
   const [sessionFailure, setSessionFailure] = useState(null);
   useEffect(() => {
+    if (!active) return undefined;
     const controller = new AbortController();
     let inFlight = false;
     let retryTimer = null;
@@ -1455,7 +1555,7 @@ function AiAgentBoundSession({ userId, onBindingInvalidated, renderBound }) {
       if (inFlight) return;
       inFlight = true;
       try {
-        const { data } = await apiClient.get('/assistant/session-binding', { signal: controller.signal });
+        const { data } = await apiClient.get('/assistant/session-binding', { signal: controller.signal, timeout: 10000 });
         if (controller.signal.aborted) return;
         const binding = createOpencodeUserBinding({
           id: data?.hubUserId,
@@ -1473,6 +1573,7 @@ function AiAgentBoundSession({ userId, onBindingInvalidated, renderBound }) {
         retryAttempt = 0;
         clearRetry();
         setSessionFailure(null);
+        setRechecking(false);
         const sharedOpenCode = data.sharedOpenCode === true;
         const openCodeHistory = data.openCodeHistory === true;
         setEvidence((previous) => (
@@ -1483,6 +1584,21 @@ function AiAgentBoundSession({ userId, onBindingInvalidated, renderBound }) {
         ));
       } catch (error) {
         if (controller.signal.aborted) return;
+        const code = error?.response?.status;
+        const temporary = [408, 500, 502, 503, 504].includes(code)
+          || ['ERR_NETWORK', 'ETIMEDOUT', 'ECONNABORTED'].includes(error?.code);
+        if (primary && temporary) {
+          // A temporary binding failure hides the frame. Only a successful check
+          // can show it again. The grant watchdog still enforces the real expiry.
+          setRechecking(true);
+          if (retryAttempt >= 2) {
+            setSessionFailure('temporary');
+            setEvidence((previous) => previous ?? null);
+          }
+          scheduleRetry();
+          retryAttempt += 1;
+          return;
+        }
         setEvidence(null);
         if ([401, 403].includes(error?.response?.status)) {
           retryAttempt = 0;
@@ -1506,7 +1622,7 @@ function AiAgentBoundSession({ userId, onBindingInvalidated, renderBound }) {
       window.removeEventListener('focus', checkBinding);
       window.removeEventListener('online', checkBinding);
     };
-  }, [userId]);
+  }, [userId, active, primary]);
 
   if (renderBound && !evidence) {
     return (
@@ -1548,6 +1664,21 @@ function AiAgentBoundSession({ userId, onBindingInvalidated, renderBound }) {
   }
   // Archive-style consumers reuse the account/session verification and focus retry but
   // render their own bounded surface: no iframe and no startup draft surface for them.
+  if (primary && renderBound && route.register) {
+    // Keep the frame in place, but never paint the previous user's data or a
+    // confirmation portal until the server has revalidated this particular return.
+    const visible = active && !rechecking;
+    return (
+      <Foreground.Provider value={visible}>
+        {waiting && active && rechecking && (
+          <Typography role="status" sx={{ p: 2 }}>Восстанавливаем соединение…</Typography>
+        )}
+        <div style={{ display: visible ? 'contents' : 'none' }}>
+          {renderBound(evidence)}
+        </div>
+      </Foreground.Provider>
+    );
+  }
   if (renderBound) return renderBound(evidence);
   return (
     <AiAgentFrameSession
@@ -1729,7 +1860,9 @@ const subscribeToCapabilities = (notify) => {
 
 export default function AiAgent({ mobileEmbedded = false } = {}) {
   const { user, loading, hasPermission } = useAuth();
-  const { search } = useLocation();
+  const { active, retainedNative } = useAssistantRoute();
+  const location = useLocation();
+  const search = active ? location.search : '';
   const navigate = useNavigate();
   const userKey = userIdentityKey(user);
   const userId = Number(user?.id);
@@ -1805,7 +1938,7 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
   const explicitLocal = !mobileEmbedded && params.get('mode') === 'local' && !hasReplyLink;
   // ?mode=shared, corporate cards and reply deep links keep the corporate web thread.
   const corporateLink = !mobileEmbedded && (params.get('mode') === 'shared' || hasReplyLink);
-  const archiveHistory = !mobileEmbedded && desktop && !workspaceWindow && hasPermission('chat.write');
+  const archiveHistory = !retainedNative && !mobileEmbedded && desktop && !workspaceWindow && hasPermission('chat.write');
   const fallbackSurface = openCodeOnly ? (
     <AiAgentMessage
       presentation={{ chip: 'OpenCode', description: 'Для этой вкладки нужен доступ к общему OpenCode.' }}
@@ -1850,6 +1983,7 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
     // corporate fallback. A failed shared bind never reroutes into another history.
     surface = (
       <AiAgentBoundSession
+        primary
         key={boundKey}
         userId={userId}
         onBindingInvalidated={invalidateBinding}

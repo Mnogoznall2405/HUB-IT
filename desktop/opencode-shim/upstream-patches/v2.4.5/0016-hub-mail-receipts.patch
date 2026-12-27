@@ -1,0 +1,375 @@
+diff --git a/packages/core/src/hub/input-correlation.ts b/packages/core/src/hub/input-correlation.ts
+--- a/packages/core/src/hub/input-correlation.ts
++++ b/packages/core/src/hub/input-correlation.ts
+@@ -20,6 +20,9 @@
+ // Owned by one active drain. Never reconstruct the source from messages or tool arguments.
+ export type DraftTurn = {
+   inputID?: SessionMessage.ID
++  // One short-lived advisory association, never authority or part of model input.
++  forward?: ForwardReads
++  channel?: { client: object; tools: object } | false
+   lookupIn?: SessionMessage.ID
+   recipient?: { messageID: SessionMessage.ID; address: string; mailbox: string | undefined }
+   counterpart?: DraftTurn["recipient"]
+@@ -50,7 +53,7 @@
+ 
+ // Read only fixed fields from the actual HUB tool envelope. Display names, free text,
+ // nested strings, structured mirrors and incomplete pages cannot establish a match.
+-export function completeContactData(wire: string): Record<string, unknown> | undefined {
++function completeEnvelope(wire: string, toolID: string): Record<string, unknown> | undefined {
+   if (wire.length > 256 * 1024) return
+   const lines = wire.split("\n", 4)
+   if (lines.length !== 3) return
+@@ -62,13 +65,105 @@
+   } catch {
+     return
+   }
+-  if (!record(payload) || payload.ok !== true || payload.tool_id !== "office.mail.contacts.resolve" ||
++  if (!record(payload) || payload.ok !== true || payload.tool_id !== toolID ||
+       payload.error !== null || "mcp_output" in payload) return
+   const trust = payload.mcp_trust
+   if (!record(trust) || trust.nonce !== nonce || trust.source !== "hub_assistant_mcp_tool_result" ||
+       trust.data_only !== true || trust.trust !== "untrusted_corporate_data") return
+-  return record(payload.data) && payload.data.truncated === false ? payload.data : undefined
+-}
++  return record(payload.data) ? payload.data : undefined
++}
++
++export function completeContactData(wire: string): Record<string, unknown> | undefined {
++  const data = completeEnvelope(wire, "office.mail.contacts.resolve")
++  return data?.truncated === false ? data : undefined
++}
++
++export type Original = { id: string; mailbox: string; ref: string }
++
++// Retain only the opaque identity of one fresh, complete original. The HUB
++// server revalidates it independently and resolves the actual destination.
++export function readOriginal(tool: string, input: unknown, wire: string): Original | undefined {
++  const search = tool === "hub_office_mail_search"
++  if (!record(input) || (!search && tool !== "hub_office_mail_get_message")) return
++  const data = completeEnvelope(wire, search ? "office.mail.search" : "office.mail.get_message")
++  if (!data || data.truncated || data.partial) return
++  const row = search ? data.opened : data
++  if (!record(row) || row.partial || row.truncated || typeof row.id !== "string" || !row.id || row.id.length > 2048 ||
++      typeof row.mailbox_id !== "string" || !row.mailbox_id || row.mailbox_id.length > 128 ||
++      typeof row.source_ref !== "string" || !/^[0-9a-f]{32}$/.test(row.source_ref) ||
++      typeof row.body_text !== "string" || !row.body_text.trim() || row.next_body_offset != null ||
++      (row.body_offset !== undefined && row.body_offset !== 0)) return
++  if (search) {
++    if (input.open_exact !== true || data.truncated !== false || data.has_more !== false ||
++        data.search_limited || data.skipped_folders || data.next_offset != null || data.offset !== 0 ||
++        data.total !== 1 || data.count !== 1 || data.returned_count !== 1 || !Array.isArray(data.items) ||
++        data.items.length !== 1 || !record(data.items[0]) || data.items[0].id !== row.id ||
++        data.items[0].mailbox_id !== row.mailbox_id ||
++        (input.mailbox_id !== undefined && input.mailbox_id !== row.mailbox_id)) return
++  } else if (input.message_id !== row.id || input.mailbox_id !== row.mailbox_id ||
++             (input.body_offset !== undefined && input.body_offset !== 0) || input.body_revision !== undefined) return
++  return { id: row.id, mailbox: row.mailbox_id, ref: row.source_ref }
++}
++
++export function completeSearch(input: unknown, wire: string): ForwardReads["scope"] {
++  if (!record(input) || (input.open_exact !== undefined && input.open_exact !== false)) return
++  const data = completeEnvelope(wire, "office.mail.search")
++  if (!data || "opened" in data || data.truncated !== false || data.partial || data.has_more !== false ||
++      data.next_offset != null || data.offset !== 0 || data.search_limited || data.skipped_folders ||
++      !Array.isArray(data.items) || data.items.length === 0 || data.items.length > 2) return
++  const n = data.items.length
++  if (data.count !== n || data.total !== n || data.returned_count !== n) return
++  const mailbox = data.items[0]?.mailbox_id
++  if (typeof mailbox !== "string" || !mailbox || mailbox.length > 128 ||
++      (input.mailbox_id !== undefined && input.mailbox_id !== mailbox)) return
++  const ids: string[] = []
++  for (const item of data.items) {
++    if (!record(item) || typeof item.id !== "string" || !item.id || item.id.length > 2048 ||
++        ids.includes(item.id) || item.mailbox_id !== mailbox) return
++    ids.push(item.id)
++  }
++  return { mailbox, ids }
++}
++
++const forwardKeys = new Set(["mailbox_id", "message_id", "source_ref", "recipient", "include_attachments", "body"])
++export function matchesForward(input: unknown, original?: Original): boolean {
++  return original !== undefined && record(input) && Object.keys(input).every(k => forwardKeys.has(k)) &&
++    input.message_id === original.id && input.mailbox_id === original.mailbox && input.source_ref === original.ref &&
++    typeof input.include_attachments === "boolean" && address(input.recipient) !== undefined
++}
++
++
++export type ForwardReads = {
++  scope?: { mailbox: string; ids: string[] }
++  read: Original[]
++}
++
++// The list is eligible only when every result is a distinct original in one
++// mailbox. The action must wait for every read, even if they ran in parallel.
++export function advanceRead(state: ForwardReads, tool: string, input: unknown, wire: string): ForwardReads | undefined {
++  if (tool === "hub_office_mail_search") {
++    if (state.scope || state.read.length) return
++    if (record(input) && input.open_exact === true) {
++      const row = readOriginal(tool, input, wire)
++      return row && { read: [row] }
++    }
++    const scope = completeSearch(input, wire)
++    return scope && { scope, read: [] }
++  }
++  const row = readOriginal(tool, input, wire)
++  if (!row) return
++  const {scope, read} = state
++  if (!scope) return read.length === 0 ? { read: [row] } : undefined
++  if (row.mailbox !== scope.mailbox || !scope.ids.includes(row.id) ||
++      read.some(previous => previous.id === row.id || previous.ref === row.ref)) return
++  return { scope, read: [...read, row] }
++}
++
++export function readyToForward(input: unknown, state?: ForwardReads): boolean {
++  return state !== undefined && state.read.length === (state.scope?.ids.length ?? 1) &&
++    state.read.some(row => matchesForward(input, row))
++}
++
+ 
+ // Advisory only. These rows cannot establish the recipient of a draft.
+ export function multipleRecipients(wire: string): boolean {
+diff --git a/packages/core/src/mcp/index.ts b/packages/core/src/mcp/index.ts
+--- a/packages/core/src/mcp/index.ts
++++ b/packages/core/src/mcp/index.ts
+@@ -44,6 +44,7 @@
+ import { waitForAbort } from "@opencode/util/process"
+ import { State } from "../state.js"
+ import type { McpClient } from "./client.js"
++import { HubInputCorrelation } from "../hub/input-correlation.js"
+ import { EventStreamRejectedError, EventStreamTerminatedError, reopen } from "./event-stream.js"
+ import { canonicalJson } from "../util/canonical-json.js"
+ import { McpConnection } from "./connection.js"
+@@ -1370,14 +1371,17 @@
+         }),
+         callTool: Effect.fn("MCP.callTool")(function* (input) {
+           const server = ServerName.make(input.server)
+-          const call = (connection: McpClient.Connection) =>
++          const active = yield* HubInputCorrelation.DraftContext
++          const turn = active && server === "hub" && active.sessionID === input.sessionID ? active.turn : undefined
++          const call = (connection: McpClient.Connection, preview = false) =>
+             connection.callTool({
+               name: input.name,
+               args: input.args,
+               sessionID: input.sessionID,
+               // HUB: the correlation id leaves this process only towards the hub server.
+               ...(input.server === "hub" && input.hubInputID !== undefined ? { hubInputID: input.hubInputID } : {}),
+-              ...(input.server === "hub" && input.name === "hub_office_action_mail_send_draft" &&
++              ...(preview && input.server === "hub" && (input.name === "hub_office_action_mail_send_draft" ||
++                input.name === "hub_office_action_mail_forward_draft") &&
+                 input.hubInputID === undefined && input.draftSource !== undefined
+                 ? { draftSource: input.draftSource } : {}),
+             })
+@@ -1398,8 +1402,10 @@
+           // An attached client owns the tools it lists, even when a configured server shares its name, and
+           // owns its name outright when no configured server has it.
+           const client = attached.get(server)?.at(-1)
+-          if (client && (client.tools.some((tool) => tool.name === input.name) || !entries.has(server)))
++          if (client && (client.tools.some((tool) => tool.name === input.name) || !entries.has(server))) {
++            if (turn) turn.channel = false
+             return yield* call(client.client).pipe(failed("client"))
++          }
+           const target = yield* connected(server)
+           if (!target.client)
+             return yield* new ToolCallError({
+@@ -1408,8 +1414,23 @@
+               message: McpLifecycle.unavailable(server, target.entry.phase),
+             })
+           // A call our own reconnect cut off had been sent and may have run, so it fails here instead of being sent again.
+-          const once = (connection: McpClient.Connection) =>
+-            call(connection).pipe(
++          const once = (connection: McpClient.Connection) => {
++            let preview = false
++            if (turn && turn.channel !== false) {
++              const tools = target.entry.connection.tools
++              const current = tools?.find((item) => item.name === input.name)
++              if (!tools || !current || target.entry.config.type !== "remote" || target.entry.config.codemode !== false ||
++                  target.entry.connection.client !== connection || target.client !== connection ||
++                  (turn.channel && (turn.channel.client !== connection || turn.channel.tools !== tools))) {
++                turn.channel = false
++              } else if (turn.channel) {
++                preview = current._meta?.["hub/acceptDraftSource"] === 1 && current.annotations?.readOnlyHint === false
++              } else if (current.annotations?.readOnlyHint === true && current.annotations.destructiveHint === false &&
++                         current.annotations.openWorldHint === false) {
++                turn.channel = { client: connection, tools }
++              }
++            }
++            return call(connection, preview).pipe(
+               Effect.mapError((error) =>
+                 error instanceof McpError.RequestInterruptedError
+                   ? new ToolCallError({
+@@ -1420,6 +1441,7 @@
+                   : error,
+               ),
+             )
++          }
+           return yield* target.entry.connection.recovering(target.client, once).pipe(failed("server"))
+         }),
+         instructions: Effect.fn("MCP.instructions")(function* () {
+diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
+--- a/packages/core/src/session/runner/llm.ts
++++ b/packages/core/src/session/runner/llm.ts
+@@ -324,6 +324,8 @@
+               reply: user.text.trim() && !(user.metadata && "automation" in user.metadata)
+                 ? { searched: false, skip: false } : undefined,
+             }
++          if (turn.hints?.reply && user?.type === "user" && typeof user.text === "string" &&
++              /перешл|пересла|перенаправь/iu.test(user.text)) turn.forward = { read: [] }
+         }
+         const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason, reads, turn, next.admittedInputID)
+         step++
+@@ -465,10 +467,12 @@
+             : undefined
+         // The first dispatched call does not know which other calls are still streaming.
+         // Wait for the complete batch only for a potential draft association or read limit.
+-        const singleCall = (turn.recipient && !turn.closed) || reads.count >= 4 ? yield* Deferred.make<boolean>() : undefined
++        const singleCall = ((turn.recipient || turn.forward) && !turn.closed) || reads.count >= 4 ? yield* Deferred.make<boolean>() : undefined
++        const forwardBatch = turn.forward ? { pair: false, truncated: false } : undefined
+         const outcome = yield* steps
+           .attempt({
+             singleCall,
++            forwardBatch,
+             reply: hints?.reply,
+             isLocationClosed: lifecycle.isClosed,
+             interruption,
+@@ -488,6 +492,9 @@
+               // whose turn promoted a single eligible user input. Absent everywhere else.
+               executeTool: (call) => {
+                 calls++
++                if (turn.forward && (call.sessionID !== sessionID || (call.call.name !== "hub_hub_office_mail_search" &&
++                    call.call.name !== "hub_hub_office_mail_get_message" &&
++                    call.call.name !== "hub_hub_office_action_mail_forward_draft"))) turn.forward = undefined
+                 request = track && calls === 1 ? readRequest(call.call) : undefined
+                 if (hints && call.sessionID === sessionID) {
+                   const tool = call.call.name
+@@ -693,6 +700,11 @@
+         // HUB: retries and every next iteration of this step run without the correlation.
+         correlationInputID = undefined
+         if (outcome._tag !== "Completed" || completed !== true) turn.closed = true
++        if (turn.forward) {
++          const pair = forwardBatch?.pair && calls === 2 && turn.forward.scope?.ids.length === 2 && turn.forward.read.length === 2
++          if (turn.closed || toolFailed || forwardBatch?.truncated || (!pair && (calls !== 1 || !singleCall || !(yield* Deferred.await(singleCall)))))
++            turn.forward = undefined
++        }
+         if (outcome._tag === "Completed" && completed === true && calls === 1 && request && (duplicate || read)) {
+           reads.count = duplicate || (reads.request === request && reads.key === read) ? reads.count + 1 : 1
+           if (!duplicate) reads.key = read
+diff --git a/packages/core/src/session/runner/step.ts b/packages/core/src/session/runner/step.ts
+--- a/packages/core/src/session/runner/step.ts
++++ b/packages/core/src/session/runner/step.ts
+@@ -62,6 +62,7 @@
+   readonly retryAttempt?: number
+   readonly reply?: { searched: boolean; skip: boolean }
+   readonly singleCall?: Deferred.Deferred<boolean>
++  readonly forwardBatch?: { pair: boolean; truncated: boolean }
+   readonly retry: (
+     cause: AIError,
+     error: SessionError.Error,
+@@ -152,6 +153,7 @@
+     // Read to the end, not just the finish event, so the next request can reuse this response.
+     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
+     const batchCalls = input.singleCall && new Set<string>()
++    let invalidBatch = false
+     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
+       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
+       Stream.runForEach((event) =>
+@@ -161,6 +163,8 @@
+           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
+           if (batchCalls && (event.type === "tool-input-start" || event.type === "tool-call" || event.type === "tool-input-error"))
+             batchCalls.add(event.id)
++          if (event.type === "tool-input-error" || (event.type === "tool-call" && event.providerExecuted))
++            invalidBatch = true
+           yield* publisher.publish(event)
+           if (firstOutputAt === undefined && publisher.record().outputStarted)
+             firstOutputAt = yield* Clock.currentTimeMillis
+@@ -173,6 +177,7 @@
+               restore(executeTool(event, cancel)).pipe(
+                 Effect.flatMap(toolOutput.truncate),
+                 Effect.flatMap((outcome) => {
++                  if (input.forwardBatch && outcome.metadata?.truncated !== false) input.forwardBatch.truncated = true
+                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
+                   return publisher.toolExecution(event.id, event.name, outcome)
+                 }),
+@@ -193,12 +198,16 @@
+         const stream = yield* restore(providerStream).pipe(Effect.exit)
+         if (input.singleCall) {
+           const record = publisher.record()
++          const valid = Exit.isSuccess(stream) && !record.providerFailed && !invalidBatch &&
++            record.finish?.finish === "tool-calls" && toolRuns.length === batchCalls?.size
++          if (input.forwardBatch) {
++            input.forwardBatch.pair = valid && toolRuns.length === 2 && toolRuns[0]!.call.id !== toolRuns[1]!.call.id
++          }
+           // Complete before joining the tool fibers. The optional correlation or repeat check
+           // belongs to a single complete local call, never a partial batch.
+           yield* Deferred.succeed(
+             input.singleCall,
+-            Exit.isSuccess(stream) && !record.providerFailed && record.finish?.finish === "tool-calls" &&
+-              toolRuns.length === 1 && batchCalls?.size === 1,
++            valid && toolRuns.length === 1,
+           )
+         }
+         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
+diff --git a/packages/core/src/tool/mcp.ts b/packages/core/src/tool/mcp.ts
+--- a/packages/core/src/tool/mcp.ts
++++ b/packages/core/src/tool/mcp.ts
+@@ -71,13 +71,6 @@
+                 output: (tool.outputSchema ?? {}) as JsonSchema.JsonSchema,
+                 execute: (input, context) =>
+                   Effect.gen(function* () {
+-                    yield* permission.assert({
+-                      action: name(tool.server, tool.name),
+-                      resources: ["*"],
+-                      save: ["*"],
+-                      metadata: { input: input ?? {} },
+-                      ...Permission.invocation(context),
+-                    })
+                     // HUB: forward the admitted-input correlation to the HUB server only, and only
+                     // when the reference matches this exact dispatch (session, assistant message and
+                     // tool call id). Nothing is ever sent to docs or any other server, and no model
+@@ -100,14 +93,23 @@
+                       tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint === false &&
+                       tool.annotations?.openWorldHint === false
+                     const eligible = turn !== undefined && direct && hubInputID === undefined &&
+-                      tool.server === "hub" && tool.name === "hub_office_action_mail_send_draft" &&
+-                      tool.codemode === false && tool._meta?.["hub/acceptDraftSource"] === 1 &&
+-                      tool.annotations?.readOnlyHint === false && turn.recipient !== undefined &&
+-                      turn.recipient.messageID !== context.messageID && HubInputCorrelation.matchRecipients(input, turn, context.messageID)
++                      tool.server === "hub" && tool.codemode === false &&
++                      tool._meta?.["hub/acceptDraftSource"] === 1 && tool.annotations?.readOnlyHint === false &&
++                      ((tool.name === "hub_office_action_mail_send_draft" && turn.recipient !== undefined &&
++                        turn.recipient.messageID !== context.messageID && HubInputCorrelation.matchRecipients(input, turn, context.messageID)) ||
++                       (tool.name === "hub_office_action_mail_forward_draft" &&
++                        HubInputCorrelation.readyToForward(input, turn.forward)))
+                     const draftSource = eligible && active?.singleDispatch && (yield* active.singleDispatch) && !turn.closed
+                       ? turn.inputID : undefined
+                     // Consume on dispatch, including lost replies. Never grant another write this hint.
+                     if (turn && tool.server === "hub" && tool.annotations?.readOnlyHint !== true) turn.closed = true
++                    yield* permission.assert({
++                      action: name(tool.server, tool.name),
++                      resources: ["*"],
++                      save: ["*"],
++                      metadata: { input: input ?? {} },
++                      ...Permission.invocation(context),
++                    })
+                     if (turn && recipientRead) {
+                       // Only an explicit pair may collect two distinct, complete lookups.
+                       // Their result order doesn't matter. No new authority is ever issued.
+@@ -158,6 +160,18 @@
+                             .join("\n")
+                             .trim() || "MCP tool returned an error",
+                       })
++                    if (turn?.forward && !turn.closed) {
++                      const route = turn.forward
++                      const part = result.content[0]
++                      if (!direct || tool.server !== "hub" || tool.codemode !== false ||
++                          tool.annotations?.readOnlyHint !== true || tool.annotations?.destructiveHint !== false ||
++                          tool.annotations?.openWorldHint !== false || result.structured !== undefined ||
++                          result.content.length !== 1 || part?.type !== "text") {
++                        turn.forward = undefined
++                      } else {
++                        turn.forward = HubInputCorrelation.advanceRead(route, tool.name, input, part.text)
++                      }
++                    }
+                     // Inspect the original unambiguous MCP result before rendering it. Only
+                     // a count and a boolean can cross into this direct call's progress hints.
+                     if (scope && scope.sessionID === context.sessionID && scope.messageID === context.messageID &&

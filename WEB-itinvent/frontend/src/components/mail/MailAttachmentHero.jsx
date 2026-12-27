@@ -1,3 +1,4 @@
+import { supportsAssistantAttachment } from '../../api/assistantMailAttachment';
 import { Box, ButtonBase, IconButton, Stack, Typography } from '@mui/material';
 import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded';
 import KeyboardArrowUpRoundedIcon from '@mui/icons-material/KeyboardArrowUpRounded';
@@ -110,6 +111,7 @@ export default function MailAttachmentHero({
   formatFileSize,
   onOpen,
   onDownload,
+  onOpenAssistant,
 }) {
   const theme = useTheme();
   const tokens = useMemo(() => buildMailUiTokens(theme), [theme]);
@@ -270,6 +272,8 @@ export default function MailAttachmentHero({
         anchorEl={fileActionsMenu.anchorEl}
         anchorPosition={fileActionsMenu.anchorPosition}
         fileName={fileActionsMenu.attachment?.name || ''}
+        onOpenAssistant={onOpenAssistant && supportsAssistantAttachment(fileActionsMenu.attachment)
+          ? () => onOpenAssistant(fileActionsMenu.attachment) : undefined}
         canDownload={Boolean(fileActionsMenu.attachment && typeof onDownload === 'function')}
         onPreview={fileActionsMenu.attachment
           ? () => onOpen?.(fileActionsMenu.attachment)

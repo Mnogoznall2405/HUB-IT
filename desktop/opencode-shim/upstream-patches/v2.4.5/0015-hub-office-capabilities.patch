@@ -1,0 +1,1369 @@
+diff --git a/packages/codemode/src/codemode/tool-runtime.ts b/packages/codemode/src/codemode/tool-runtime.ts
+--- a/packages/codemode/src/codemode/tool-runtime.ts
++++ b/packages/codemode/src/codemode/tool-runtime.ts
+@@ -229,11 +229,16 @@
+   text
+     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+     .toLowerCase()
+-    .split(/[^a-z0-9]+/)
++    .replace(/ё/g, "е")
++    .split(/[^a-zа-я0-9]+/)
+     .filter((word) => word.length > 0)
+ 
+ /** Plural endings only, applied the same everywhere: `settings` → `setting`, `statuses` → `status`, `vms` → `vm`. */
+ const stem = (word: string) => {
++  if (/^[а-я]{5,}$/.test(word)) {
++    const stemmed = word.replace(/(?:иями|ями|ами|ого|ему|ому|его|ыми|ими|ая|ое|ые|ий|ый|ой|ую|юю|яя|ее|их|ых|ов|ев|ей|ам|ям|ом|ем|ах|ях|а|у|е|и|ы|о|я|ю|ь)$/, "")
++    return stemmed.length >= 4 ? stemmed : word
++  }
+   if (word.length > 4 && word.endsWith("ies")) return word.slice(0, -3) + "y"
+   if (word.length > 4 && /(?:ss|sh|ch|x|z|us)es$/.test(word)) return word.slice(0, -2)
+   if (word.length > 2 && word.endsWith("s") && !/(?:ss|us|is)$/.test(word)) return word.slice(0, -1)
+@@ -495,6 +500,88 @@
+   return `search(query: string | ${inputTypeScript(tool, true)}): ${outputTypeScript(tool, true)}`
+ })()
+ 
++// Localized search terms for visible HUB entries only. No tools added, no prompt changes.
++const labels: Readonly<Record<string, string>> = {
++  "hub_ad_mailbox_password_status": "Пароль почтового ящика AD",
++  "hub_ad_mailboxes_expiring_soon": "Истекающие пароли ящиков AD",
++  "hub_ad_user_groups": "Группы пользователя AD",
++  "hub_ad_user_lockout_status": "Статус блокировки AD",
++  "hub_ad_user_logon_history": "История входов AD",
++  "hub_ad_user_password_status": "Состояние пароля пользователя AD срок действия пароля пользователя",
++  "hub_ad_users_expiring_soon": "Список истекающих паролей AD",
++  "hub_chat_conversations_search": "Поиск диалогов Hub беседа чат название",
++  "hub_chat_messages_list": "Список сообщений беседы чата",
++  "hub_chat_messages_search": "Поиск сообщений в чатах сообщение переписка текст чата фраза",
++  "hub_chat_unread_summary": "Сводка непрочитанных сообщений в чатах",
++  "hub_chat_users_search": "Поиск пользователей Hub статус пользователя ник имя логин сотрудника в чате коллега подразделение контакт",
++  "hub_directory_department_get": "Оргструктура: руководитель подразделения состав отдела начальник руководитель структура",
++  "hub_directory_people_search": "Справочник сотрудников кадровый справочник телефон контакты коллеги по имени фамилия должность адрес электронной почты почту рабочий кабинет отдел фио справочнику сотрудника сотрудники отпуск",
++  "hub_docflow_tasks_get": "Карточка задания документооборота",
++  "hub_docflow_tasks_search": "Поиск заданий и задач документооборота",
++  "hub_itinvent_acts_pending": "Неподписанные акты передачи",
++  "hub_itinvent_analytics_summary": "Аналитика инвентаря",
++  "hub_itinvent_computers_changes": "Изменения железа (агент инвентаризации)",
++  "hub_itinvent_computers_component_review": "Проверка комплектующих компьютера",
++  "hub_itinvent_computers_get": "Карточка компьютера: аптайм, перезагрузка, диски, PST",
++  "hub_itinvent_computers_search": "Поиск компьютеров (ПК, пользователь, PST, профили)",
++  "hub_itinvent_computers_software_search": "Поиск установленных программ",
++  "hub_itinvent_computers_summary": "Сводка по компьютерам",
++  "hub_itinvent_consumables_search": "Расходники и комплектующие",
++  "hub_itinvent_database_current": "Текущая база",
++  "hub_itinvent_directory_branches": "Справочник филиалов",
++  "hub_itinvent_directory_departments": "Справочник отделов",
++  "hub_itinvent_directory_equipment_types": "Справочник типов оборудования",
++  "hub_itinvent_directory_locations": "Справочник локаций",
++  "hub_itinvent_directory_statuses": "Справочник статусов",
++  "hub_itinvent_directory_vendors": "Справочник вендоров",
++  "hub_itinvent_employee_list_equipment": "Оборудование сотрудника закреплено за сотрудником выданная техника на балансе",
++  "hub_itinvent_employee_search": "Поиск сотрудника",
++  "hub_itinvent_entity_resolve": "Разрешение сущностей",
++  "hub_itinvent_equipment_acts": "Акты по оборудованию",
++  "hub_itinvent_equipment_get_card": "Карточка устройства инвентарная карточка номер модель серийный тип оборудование принадлежность владелец местоположение статус дата списания",
++  "hub_itinvent_equipment_history": "История изменений оборудования",
++  "hub_itinvent_equipment_list_by_branch": "Оборудование филиала",
++  "hub_itinvent_equipment_models_search": "Поиск по моделям",
++  "hub_itinvent_equipment_search": "Поиск оборудования учёт поиск устройства инвентарный номер серийный номер заводской номер серийные номера оборудования",
++  "hub_itinvent_equipment_search_universal": "Универсальный поиск оборудования филиал тип техника марка модель производитель вендор владелец владельца в эксплуатации адрес город кабинет оборудование отдел где находится устройство компьютер сервер ноутбук принтер монитор ИБП МФУ",
++  "hub_itinvent_works_statistics": "Статистика работ по оборудованию",
++  "hub_kb_articles_get": "Открыть статью базы знаний",
++  "hub_kb_articles_search": "Поиск статей базы знаний база знаний статья документ инструкция регламент справка теги текст поиск по вложениям",
++  "hub_kb_attachments_get_text": "Читать текст вложения статьи",
++  "hub_kb_categories_list": "Список категорий базы знаний",
++  "hub_me_account_status": "Моя учётная запись: пароль и блокировка",
++  "hub_me_computer_health": "Состояние моего компьютера здоровье ПК диски место",
++  "hub_me_equipment": "Моя техника",
++  "hub_me_files_search": "Мои файлы: поиск документы файл название",
++  "hub_me_mailbox_quota": "Мой почтовый ящик: заполненность доступное место в почте почта свободно свободное пространство лимит квота занято процент",
++  "hub_memory_list": "Список сохранённых сведений в памяти",
++  "hub_memory_recall": "Вспомнить предпочтения и факты из памяти вспомни сохранилось запомнил",
++  "hub_mfu_device_status": "Статус МФУ (SNMP/ping)",
++  "hub_mfu_devices_list": "Список МФУ / принтеров",
++  "hub_mfu_devices_low_toner": "Заканчивается тонер",
++  "hub_mfu_maintenance_statistics": "Статистика обслуживания принтеров МФУ",
++  "hub_mfu_pages_monthly": "Страницы по месяцам счётчик печати отпечатано страниц месяц",
++  "hub_network_branch_overview": "Обзор филиала (сети)",
++  "hub_network_ports_search": "Поиск портов коммутатора сетевой порт подключение",
++  "hub_network_socket_search": "Поиск розеток",
++  "hub_office_announcements_get": "Открыть объявление",
++  "hub_office_announcements_list": "Список объявлений",
++  "hub_office_mail_search": "Поиск писем письма письмо почта отправитель получатель тема вложения папка входящие непрочитанное",
++  "hub_office_mailbox_quota_report": "Отчёт по квотам почтовых ящиков (IT) почтовые ящики пользователей ёмкость отчёт коллеги",
++  "hub_office_tasks_get": "Открыть карточку задачи",
++  "hub_office_tasks_projects": "Проекты задач",
++  "hub_office_tasks_search": "Поиск задач найти задачу задачи поручения исполнитель сроки просрочено роль статус",
++  "hub_office_workday_summary": "Сводка рабочего дня",
++  "hub_templates_get": "Получение шаблона документа",
++  "hub_templates_list": "Список шаблонов документов",
++  "hub_templates_search": "Поиск шаблонов документов образец форма",
++  "hub_voice_meeting_get": "Карточка совещания с расшифровкой записи",
++  "hub_voice_meetings_search": "Поиск записей совещаний встреча протокол",
++  "hub_warehouse_balances_search": "Остатки на складах 1С наличие склад запас количество",
++  "hub_warehouse_it_requests_get": "Карточка ИТ-заявки",
++  "hub_warehouse_it_requests_search": "ИТ-заявки на закупку"
++}
++
+ const toSearchEntry = <R>(visible: VisibleTool<R>, position: number): SearchEntry => {
+   const segments = visible.path.split(".")
+   const name = segments.at(-1) ?? ""
+@@ -504,7 +591,12 @@
+     text: () => ({
+       namespace: segments.slice(0, -1),
+       name: [name],
+-      description: [visible.tool.description],
++      description: [
++        visible.tool.description,
++        ...(segments.length === 2 && segments[0] === "hub" && Object.hasOwn(labels, name)
++          ? [labels[name]!]
++          : []),
++      ],
+       // Parameter names only: their descriptions are half of all words and didn't improve ranking.
+       parameters: inputProperties(visible.tool).map((property) => property.name),
+       namespaceDescription: visible.namespaces.map((namespace) => namespace.description ?? ""),
+diff --git a/packages/core/src/codemode/tool.ts b/packages/core/src/codemode/tool.ts
+--- a/packages/core/src/codemode/tool.ts
++++ b/packages/core/src/codemode/tool.ts
+@@ -811,7 +811,9 @@
+               Effect.succeed<Settled>({
+                 output: { output, toolCalls: [], files: [], error: true as const },
+                 content: [{ type: "text" as const, text: output }],
+-                metadata: { toolCalls: [], error: true },
++                // This failure happens before the program runs. A runtime error with no
++                // recorded calls, by contrast, does not rule out side effects.
++                metadata: { toolCalls: [], error: true, rejectedBeforeRun: true },
+               }),
+             ),
+             state: () => ({
+diff --git a/packages/core/src/hub/input-correlation.ts b/packages/core/src/hub/input-correlation.ts
+--- a/packages/core/src/hub/input-correlation.ts
++++ b/packages/core/src/hub/input-correlation.ts
+@@ -1,6 +1,6 @@
+ export * as HubInputCorrelation from "./input-correlation.js"
+ 
+-import { Context } from "effect"
++import { Context, type Effect } from "effect"
+ import type { Tool } from "@opencode/schema/tool"
+ import type { SessionMessage } from "../session/message.js"
+ import type { SessionSchema } from "../session/schema.js"
+@@ -16,6 +16,126 @@
+   readonly inputID: SessionMessage.ID
+ }
+ 
++// A separate optional draft association, never evidence of permission.
++// Owned by one active drain. Never reconstruct the source from messages or tool arguments.
++export type DraftTurn = {
++  inputID?: SessionMessage.ID
++  lookupIn?: SessionMessage.ID
++  recipient?: { messageID: SessionMessage.ID; address: string; mailbox: string | undefined }
++  counterpart?: DraftTurn["recipient"]
++  pairMessage?: SessionMessage.ID
++  pairReads?: number
++  lookups?: number
++  hints?: import("./turn-work.js").Hints
++  closed?: boolean
++}
++export type DraftDispatch = Omit<Value, "inputID"> & {
++  readonly turn: DraftTurn
++  readonly singleDispatch?: Effect.Effect<boolean>
++}
++
++const record = (value: unknown): value is Record<string, unknown> =>
++  typeof value === "object" && value !== null && !Array.isArray(value)
++
++function address(value: unknown): string | undefined {
++  if (typeof value !== "string" || value.length > 254 || !/^[!-~]+$/.test(value)) return
++  const parts = value.split("@")
++  if (parts.length !== 2) return
++  const [user, domain] = parts
++  if (!user || !domain || user.length > 64 || !domain.includes(".")) return
++  if (!user.split(".").every((part) => /^[a-zA-Z0-9!#$%&'*+/=?^_~\x60{|}-]+$/.test(part))) return
++  if (!domain.split(".").every((part) => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(part))) return
++  return value.toLowerCase()
++}
++
++// Read only fixed fields from the actual HUB tool envelope. Display names, free text,
++// nested strings, structured mirrors and incomplete pages cannot establish a match.
++export function completeContactData(wire: string): Record<string, unknown> | undefined {
++  if (wire.length > 256 * 1024) return
++  const lines = wire.split("\n", 4)
++  if (lines.length !== 3) return
++  const nonce = /^<<UNTRUSTED_tool_result nonce=([0-9a-f]{8}) source=hub_mcp>>$/.exec(lines[0]!)?.[1]
++  if (!nonce || lines[2] !== "<<END_UNTRUSTED_tool_result nonce=" + nonce + ">>") return
++  let payload: unknown
++  try {
++    payload = JSON.parse(lines[1]!)
++  } catch {
++    return
++  }
++  if (!record(payload) || payload.ok !== true || payload.tool_id !== "office.mail.contacts.resolve" ||
++      payload.error !== null || "mcp_output" in payload) return
++  const trust = payload.mcp_trust
++  if (!record(trust) || trust.nonce !== nonce || trust.source !== "hub_assistant_mcp_tool_result" ||
++      trust.data_only !== true || trust.trust !== "untrusted_corporate_data") return
++  return record(payload.data) && payload.data.truncated === false ? payload.data : undefined
++}
++
++// Advisory only. These rows cannot establish the recipient of a draft.
++export function multipleRecipients(wire: string): boolean {
++  const data = completeContactData(wire)
++  if (!data || data.has_more || data.partial || !Array.isArray(data.items) ||
++      [data.next_cursor, data.next_offset, data.next_page, data.continuation].some(next => next != null)) return false
++  const size = data.items.length
++  if (size < 2 || size > 25 || data.total !== size || data.count !== size || data.returned_count !== size) return false
++  const seen = new Set<string>()
++  for (const item of data.items) {
++    const email = record(item) ? address(item.email) : undefined
++    if (!email || seen.has(email)) return false
++    seen.add(email)
++  }
++  return true
++}
++
++export function singleRecipient(input: unknown, wire: string, messageID: SessionMessage.ID): DraftTurn["recipient"] {
++  if (!record(input)) return
++  const mailbox = input.mailbox_id
++  if (mailbox !== undefined && (typeof mailbox !== "string" || !mailbox.trim() || mailbox.length > 128)) return
++  const data = completeContactData(wire)
++  if (!record(data) || data.has_more || data.next_cursor || data.next_offset || data.partial ||
++      data.next_page || data.continuation || data.total !== 1 || data.count !== 1 || data.returned_count !== 1 ||
++      !Array.isArray(data.items) || data.items.length !== 1 ||
++      !record(data.items[0])) return
++  const email = address(data.items[0].email)
++  return email ? { messageID, address: email, mailbox } : undefined
++}
++
++const plainMailFields = new Set(["to", "cc", "bcc", "subject", "body", "mailbox_id", "is_html"])
++export function isPlainMail(input: unknown, recipient: NonNullable<DraftTurn["recipient"]>): boolean {
++  if (input == null || typeof input !== "object" || Array.isArray(input)) return false
++  const args = input as Record<string, unknown>
++  return Object.keys(args).every((key) => plainMailFields.has(key)) &&
++    Array.isArray(args.to) && args.to.length === 1 && address(args.to[0]) === recipient.address &&
++    args.mailbox_id === recipient.mailbox &&
++    [args.cc, args.bcc].every((list) => list === undefined || (Array.isArray(list) && list.length === 0))
++}
++// Only a hint for the existing server-side review. Never copy it into admittedInputID.
++export function matchRecipients(input: unknown, turn: DraftTurn, current: SessionMessage.ID) {
++  const last = turn.recipient
++  if (!last || !record(input) || !Array.isArray(input.to)) return false
++  const expected = turn.hints?.addresses
++  if (expected === undefined) return isPlainMail(input, last)
++  const previous = turn.counterpart
++  if (!previous || turn.lookups !== 2 || previous.messageID === current ||
++      previous.mailbox !== last.mailbox ||
++      previous.address === last.address || input.to.length !== 2) return false
++  const resolved = [previous.address, last.address]
++  const to = input.to.map(address)
++  return expected.every((a, i) => resolved.includes(a) && to[i] === a) &&
++    isPlainMail({ ...input, to: [last.address] }, last)
++}
++
++export const DraftContext = Context.Reference<DraftDispatch | undefined>("@hub/Stand/DraftContext", {
++  defaultValue: () => undefined,
++})
++
+ export const Reference = Context.Reference<Value | undefined>("@hub/InputCorrelation", {
+   defaultValue: () => undefined,
+ })
++
++// Scoped telemetry only. No user text, admitted input or write authorization.
++export const SearchContext = Context.Reference<{
++  readonly sessionID: SessionSchema.ID
++  readonly messageID: SessionMessage.ID
++  readonly callID: Tool.CallID
++  readonly round: import("./turn-work.js").SearchRound
++} | undefined>("@hub/Stand/SearchContext", { defaultValue: () => undefined })
+diff --git a/packages/core/src/hub/turn-work.ts b/packages/core/src/hub/turn-work.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/core/src/hub/turn-work.ts
+@@ -0,0 +1,448 @@
++// Turn-local safety checks. None of these hints conveys user consent or grants a tool.
++export type Edit = { path: string; cells: ReadonlySet<string> }
++export type Checked = Edit & { sheet: number; sha: string }
++export type Hints = {
++  edit?: Edit
++  inspectionIssue?: 'ambiguous' | 'incomplete' | 'outlineFailed'
++  checked?: Checked
++  advice?: "draft" | "writing" | "distinct" | "docx" | "pdf" | "directory"
++  reply?: { searched: boolean; skip: boolean; reminded?: boolean }
++  mailReady?: boolean
++  contactChoices?: boolean
++  empty: number
++  discovery?: number
++  signal?: "select" | "pause" | "finish" | "review" | undefined
++  addresses?: readonly string[]
++  draftTo?: readonly string[]
++  copies?: Copies
++}
++const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
++function address(value: string) {
++  const match = /^\$?([A-Z]{1,3})\$?([1-9]\d{0,6})$/i.exec(value)
++  if (!match || Number(match[2]) > 1048576) return
++  const col = match[1]!.toUpperCase()
++  if (col.length === 3 && col > "XFD") return
++  return col + match[2]
++}
++
++// This matches only the presentation of a single upload. It does not authenticate a file,
++// replace the broker's upload checks or grant access to any path.
++function filePath(x: unknown) {
++  if (typeof x !== "string") return
++  const path = x.replaceAll("\\", "/").toLowerCase()
++  if (/^input\/[\p{L}\d_.-]{1,128}\.xlsx$/u.test(path)) return path
++}
++export function samePath(a: unknown, b: string) { return filePath(a) === b }
++
++export function composerEdit(text: string, metadata: unknown) {
++  if (metadata === undefined) return exactEdit(text)
++  if (!record(metadata) || "automation" in metadata ||
++      (metadata.comments !== undefined && (!Array.isArray(metadata.comments) || metadata.comments.length))) return
++  if (metadata.attachments === undefined || (Array.isArray(metadata.attachments) && !metadata.attachments.length))
++    return metadata.displayText === undefined || text === metadata.displayText ? exactEdit(text) : undefined
++  if (!Array.isArray(metadata.attachments) || metadata.attachments.length !== 1) return
++  const file = metadata.attachments[0]
++  const display = metadata.displayText
++  if (!record(file) || typeof display !== "string" || !display.trim() ||
++      typeof file.path !== "string" || !/^input\/[a-f0-9]{32}\.xlsx$/.test(file.path) ||
++      typeof file.name !== "string" || !/^[^\\/\p{Cc}\p{Cf}]{1,145}\.xlsx$/iu.test(file.name) ||
++      typeof file.mime !== "string" || file.mime.length > 120 || /^image\//i.test(file.mime) ||
++      /[\p{Cc}\p{Cf}]/u.test(file.mime) ||
++      text !== display + "\nAttached file: \x60" + file.path + "\x60") return
++  return exactEdit(display,file.path)
++}
++
++// Only explicit lists of literal assignments. Keep ordinary formulas, ranges, quotes,
++// implicit targets and mixed requests on the usual planning path.
++const keep = /^(?:(?:прочие|остальные|другие) (?:ячейки|значения|данные)|остальное) не (?:меняй|трогай|изменяй)$/iu
++function housekeeping(clause: string) {
++  // File handling and formatting only. An unknown clause cancels the hint.
++  if (/^(?:Исправь|Измени|Открой) (?:файл )?BOOK(?: и сохрани копию)?$/iu.test(clause)) return true
++  if (/^(?:Нужен|Верни|Сохрани) /iu.test(clause))
++    return clause.toLowerCase().split(" ").slice(1).every(w =>
++      ["один","одну","итоговый","файл","excel","копию","результат","в","копии","отчёт","отчет","документ"].includes(w))
++  if (/^Числа (?:оставь|сохрани) числами$/iu.test(clause)) return true
++  if (!/^(?:Расч[её]ты|Вычисления) (?:только )?формулами(?: |$)/iu.test(clause)) return false
++  return clause.toLowerCase().split(/[, ]+/u).slice(1).every(w =>
++    ["только","формулами","по","адресам","ячеек","функции","на","английском"].includes(w))
++}
++export function exactEdit(text: string, attachment?: string): Edit | undefined {
++  if (!text || text.length > 2000 || /[<>«»"'\x60=!:\[\]\p{Cf}]/u.test(text)) return
++  const paths = text.match(/input[\\/][\p{L}\d_.-]{1,128}\.xlsx\b/giu)
++  const path = filePath(attachment ?? paths?.[0])
++  if (!path || (text.match(/\.xlsx\b/gi) || []).length !== (attachment ? 0 : 1)) return
++  const cells = new Set<string>()
++  const parts = (attachment ? text : text.replace(paths![0]!, "BOOK"))
++    .replace(/\s+/g," ").split(/[.;]\s+|[.;]$/u)
++  let exclusive = false
++  let ambiguousCode = false
++  for (const part of parts) {
++    let clause = part.trim()
++    if (!clause) continue
++    const tail = clause.slice(clause.lastIndexOf(", ") + 2)
++    if (clause.includes(", ") && keep.test(tail)) {
++      clause = clause.slice(0, clause.lastIndexOf(", "))
++      exclusive = true
++    }
++    if (keep.test(clause)) { exclusive = true; continue }
++    if (housekeeping(clause)) continue
++    const verb = /^(?:В (?:файле )?BOOK )?(?:исправь|поменяй|измени|замени) (?:в (?:файле )?BOOK )?(только )?(ячейк[уи] )?(.+)$/iu.exec(clause)
++    if (!verb) return
++    if (verb[1]) exclusive = true
++    for (const item of verb[3]!.split(/,\s+| и /u)) {
++      const match = /^(\$?[A-Z]{1,3}\$?\d{1,7}) на ([\p{L}\d_-]{1,80})$/iu.exec(item)
++      if (!match) return
++      const target = address(match[1]!)
++      if (!target || cells.has(target) || cells.size >= 100) return
++      if (!verb[2] && address(match[2]!)) ambiguousCode = true
++      cells.add(target)
++    }
++  }
++  if (ambiguousCode && cells.size === 1) return
++  return exclusive && cells.size ? { path, cells } : undefined
++}
++
++export function inspectionIssue(text: string, outline: boolean): Hints["inspectionIssue"] {
++  if (text.length <= 250000) {
++    try {
++      const inventory = JSON.parse(text)?.inspection
++      if (Array.isArray(inventory?.nodes) &&
++          inventory.nodes.filter((x: unknown) => record(x) && x.kind === "worksheet").length > 1) return "ambiguous"
++    } catch { /* malformed or partial result */ }
++  }
++  return outline ? "outlineFailed" : "incomplete"
++}
++
++export function inspected(edit: Edit | undefined, text: string): Checked | undefined {
++  if (!edit || text.length > 250000) return
++  try {
++    const info = JSON.parse(text)
++    if (!samePath(info?.path, edit.path) || info.format !== "xlsx" || !/^[a-f0-9]{64}$/i.test(info.sha256) ||
++        info.inspection?.format !== "Excel" || !Array.isArray(info.inspection.nodes) || info.inspection.truncated) return
++    const sheets = info.inspection.nodes.filter((x: unknown) => record(x) && x.kind === "worksheet")
++    const match = sheets.length === 1 && /^sheet#([1-9]\d{0,8})$/.exec(sheets[0].path)
++    if (match) return { ...edit, sheet:Number(match[1]), sha: info.sha256 }
++  } catch { return }
++}
++
++// No automatic repair. Return an explicit tool error before writing so the model can correct its plan.
++export function outside(edit: Checked | Edit | undefined, input: unknown): boolean {
++  if (!edit || !record(input) || !samePath(input.path, edit.path) || input.preview === true ||
++      typeof input.planJson !== "string" || input.planJson.length > 256000) return false
++  if (!("sheet" in edit)) return true
++  try {
++    const plan = JSON.parse(input.planJson)
++    const ops = Array.isArray(plan) ? plan : plan?.operations
++    if (!Array.isArray(ops)) return false
++    if (ops.length !== edit.cells.size) return true
++    const remaining = new Set(edit.cells)
++    for (const op of ops) {
++      if (op?.op !== "setCell" || !record(op.target) || Number(op.target.sheetId) !== edit.sheet ||
++          typeof op.target.address !== "string" || !remaining.delete(address(op.target.address) ?? "")) return true
++    }
++    return remaining.size > 0
++  } catch { return false }
++}
++
++// A final request to wait changes neither recipients nor dispatch permissions.
++const holdForReview = /\. (?:не отправляй|оставь на подтверждение|только на подтверждение|жди подтверждения)[.!]?$/u
++
++export function pairIn(text: string) {
++  if (text.length > 4096 || text.split("@").length !== 3 || /[\p{Cc}\p{Cf}]/u.test(text)) return
++  const prefix = /^(?:подготовь|создай|составь|сделай|оформи) (?:(?:один|единый|общий|совместный) )?черновик (?:письма )?(?:для|адресатам|получателям|коллегам|сотрудникам) /iu
++  const start = prefix.exec(text.trim())
++  if (!start) return
++  const rest = text.trim().slice(start[0].length).toLowerCase().replace(holdForReview, "")
++  const match = /^([a-z0-9._+-]+@[a-z0-9.-]+\.[a-z0-9-]+)(?:, | и )([a-z0-9._+-]+@[a-z0-9.-]+\.[a-z0-9-]+)((?: о | об | про | по |: ).*|[.!]?)$/u.exec(rest)
++  if (!match || match[1] === match[2]) return
++  const tail = match[3]!
++  if (/(?:^|[^\p{L}])(?:кроме|исключ|замен|только|отмен|вместо|копи|скрыт|влож|прикреп|переадрес|перешл|не |cc|bcc)/u.test(tail)) return
++  const topic = tail.replace(/[.!]$/u, "")
++  if (/[.!?,;]/u.test(topic) || /(?:^|[^\p{L}])(?:убер|убра|удал|без |но |кроме|исключ|остав|одном|одну|перв|втор(?!ник(?:а|у|е|ом|и|ов|ам|ами|ах)?(?!\p{L}))|последн|отозв|аннулир)/u.test(topic)) return
++  return [match[1]!,match[2]!]
++}
++
++// Restrict a draft only for an unambiguous list or a literal final correction.
++// Do not use a correction to establish the association used for server-side review.
++export function draftScope(text: string, metadata?: unknown): Pick<Hints, "addresses" | "draftTo" | "copies"> {
++  if (text.length > 40960) return {}
++  if (record(metadata) && Array.isArray(metadata.attachments) && metadata.attachments.length > 0) {
++    const file = metadata.attachments[0]
++    const display = metadata.displayText
++    if ("automation" in metadata || (metadata.comments !== undefined &&
++        (!Array.isArray(metadata.comments) || metadata.comments.length)) ||
++        metadata.attachments.length !== 1 || !record(file) || typeof display !== "string" ||
++        typeof file.path !== "string" || !/^input\/[a-f0-9]{32}\.[a-z0-9]{1,8}$/i.test(file.path) ||
++        typeof file.name !== "string" || !/^[^\\/\p{Cc}\p{Cf}]{1,154}$/u.test(file.name) ||
++        typeof file.mime !== "string" || file.mime.length > 120 || /[\p{Cc}\p{Cf}]/u.test(file.mime) ||
++        text !== display + "\nAttached file: \x60" + file.path + "\x60") return {}
++    const { draftTo, copies } = draftScope(display)
++    return draftTo ? { draftTo, ...(copies && { copies }) } : {}
++  }
++  const addresses = pairIn(text)
++  if (addresses) {
++    const guard = listedRecipients(text)
++    return guard.draftTo?.length === 2 ? { addresses, ...guard } : guard
++  }
++  // Continue an explicit list across wrapped delimiters only. Do not join a
++  // separate message body into the addressees or expand review correlation.
++  const listed = text.replace(/([,;])[ \t]*\r?\n[ \t]*/gu, "$1 ").replace(/([,;])\t+/gu, "$1 ")
++  const [header, ...lines] = listed.split(/\r?\n/u)
++  if (!header || /[\p{Cc}\p{Cf}]/u.test(header)) return {}
++  const scope = listedRecipients(header)
++  if (scope.draftTo && lines.length) {
++    // A separate line can narrow a list but cannot silently add authority.
++    // Unknown changes require clarification. Never derive review from the body.
++    if (lines.some(line => /[@\p{Cc}\p{Cf}]/u.test(line) || changesRecipients(line.toLowerCase()))) return { draftTo: [] }
++  }
++  return scope
++}
++
++type Copies = { cc: string[]; bcc: string[] }
++const ordinals = ["первого", "второго", "третьего", "четвёртого", "пятого"]
++// This is an additional constraint, not confirmation or an expansion of the
++// server review hint. A recognized but contradictory list must be clarified.
++function changesRecipients(text: string) {
++  // A request to replace equipment or cancel a meeting does not change delivery.
++  // A new command after a sentence boundary must not be hidden inside a topic.
++  return /(?:^|[^\p{L}])(?:убери|убрать|исключи|исключить|кроме|вместо|только|лишь|в копию|в скрытую копию|оставь|переадресуй|отправь|добавь)(?!\p{L})/u.test(text) ||
++    /(?:^|[^\p{L}])не (?:пиш|пис|отправ|посыл|включ|став)/u.test(text) ||
++    /(?:^|[.!?;]\s*)(?:замен(?:и|ить)|удал(?:и|ить)|отмен(?:и|ить))(?!\p{L})/u.test(text.trim()) ||
++    /(?:^|[^\p{L}])(?:замен|удал|отмен)\p{L}*\s+(?:\p{L}+\s+){0,2}(?:адресат|получател|копи[юи]|bcc|cc|перв|второго|трет|последн)/u.test(text)
++}
++
++function listedRecipients(text: string): Pick<Hints, "draftTo" | "copies"> {
++  const match = /^(?:подготовь|создай|составь|сделай|оформи) (?:(?:один|единый|общий|совместный) )?черновик (?:письма )?(?:для|адресатам|получателям|коллегам|сотрудникам) (.+)$/iu.exec(text.trim())
++  if (!match || !/^[^\s,;]+@/u.test(match[1]!)) return {}
++  const body = match[1]!.toLowerCase().replace(holdForReview, "")
++  const exclusion = /(?:[.!] (?:убери|исключи|удали) |,? (?:кроме|без) )(первого|второго|третьего|четвертого|четвёртого|пятого|последнего)(?: (?:адресата|получателя))?[.!]?$/u.exec(body)
++  const base = (exclusion ? body.slice(0, exclusion.index) : body).replace(/[.!]$/u, "")
++  const topic = / (?:о|об|про|по|с просьбой|с номером|на тему|с темой|с текстом) |: (?!(?:[^,;\s]+@))/u.exec(base)
++  const list = topic ? base.slice(0, topic.index) : base
++  const rest = base.slice(list.length)
++  const clarify = { draftTo: [] }
++  // Unknown changes to recipients and extra addresses in the tail cannot
++  // silently turn into authority to include or drop a person.
++  if (rest.includes("@") || changesRecipients(rest)) return clarify
++  if (exclusion && rest && /(?:без|кроме) /u.test(exclusion[0]) &&
++      !/(?:адресата|получателя)/u.test(exclusion[0])) return clarify
++  const to: string[] = []
++  const copies: Copies = { cc: [], bcc: [] }
++  const seen = new Set<string>()
++  let target = to
++  for (const raw of list.split(/\s*[,;]\s*|\s+и\s+/u)) {
++    const role = /^(копия|в копию|cc|скрытая копия|в скрытую копию|bcc):\s*/u.exec(raw)
++    if (role) target = ["копия", "в копию", "cc"].includes(role[1]!) ? copies.cc : copies.bcc
++    const address = raw.slice(role?.[0].length ?? 0)
++    if (!address || address.length > 254 || !/^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z0-9-]+$/u.test(address) ||
++        seen.has(address) || target.length >= 50) return clarify
++    const [user, domain] = address.split("@")
++    if (!user || user.length > 64 || user.split(".").some(part => !part) ||
++        !domain || domain.split(".").some(label => !label || label.length > 63 || label.startsWith("-") || label.endsWith("-"))) return clarify
++    seen.add(address)
++    target.push(address)
++  }
++  if (exclusion) {
++    if (copies.cc.length || copies.bcc.length) return clarify
++    const which = exclusion[1]!.replace("четвертого", "четвёртого")
++    const index = which === "последнего" ? to.length - 1 : ordinals.indexOf(which)
++    if (index < 0 || index >= to.length) return clarify
++    to.splice(index, 1)
++  }
++  return copies.cc.length || copies.bcc.length ? { draftTo: to, copies } : { draftTo: to }
++}
++
++function sameRecipients(expected: readonly string[], actual: unknown) {
++  if (!Array.isArray(actual) || actual.length !== expected.length) return false
++  const remaining = new Set(expected)
++  return actual.every(s => typeof s === "string" && /^[!-~]+$/.test(s) && remaining.delete(s.toLowerCase()))
++}
++
++export function conflictsWithDraft(expected: readonly string[] | undefined, input: unknown, copies?: Copies): boolean {
++  if (!expected) return false
++  if (!expected.length || !record(input) || !sameRecipients(expected, input.to)) return true
++  return !sameRecipients(copies?.cc ?? [], input.cc === undefined ? [] : input.cc) ||
++    !sameRecipients(copies?.bcc ?? [], input.bcc === undefined ? [] : input.bcc)
++}
++
++export function emptyResult(tool: string, args: unknown, wire: string) {
++  if (!tool.endsWith(".search") && !tool.endsWith("_search") || !record(args) || ["page","offset","cursor","continuation","skip"].some(k => k in args) ||
++      wire.length > 32768) return false
++  const lines = wire.split("\n",4)
++  const nonce = /^<<UNTRUSTED_tool_result nonce=([a-f0-9]{8}) source=hub_mcp>>$/.exec(lines[0]!)?.[1]
++  if (!nonce || lines.length !== 3 || lines[2] !== "<<END_UNTRUSTED_tool_result nonce="+nonce+">>") return false
++  try {
++    const x = JSON.parse(lines[1]!)
++    const t = x?.mcp_trust
++    if (x?.ok !== true || x.error !== null || typeof x.tool_id !== "string" || !/^[a-z_.]+[._]search$/.test(x.tool_id) ||
++        x.tool_id.replaceAll(".", "_") !== tool.replaceAll(".", "_") || "mcp_output" in x ||
++        t?.data_only !== true || t.trust !== "untrusted_corporate_data" ||
++        t.nonce !== nonce || t.source !== "hub_assistant_mcp_tool_result") return false
++    const d = x.data
++    const arrays = [d?.items,d?.articles,d?.people,d?.equipment].filter(v => v !== undefined)
++    return d?.total === 0 && arrays.length === 1 && Array.isArray(arrays[0]) && arrays[0].length === 0 &&
++      [d.partial, d.truncated, d.has_more].every(flag => flag == null || flag === false) &&
++      [d.next_cursor, d.next_offset, d.next_page, d.continuation, d.page, d.cursor].every(next => next == null) &&
++      [d.count, d.returned_count].every(count => count == null || count === 0)
++  } catch { return false }
++}
++
++// A step can run several calls concurrently. Code Mode can in turn execute several
++// HUB tools within a single call. Count native dispatches, never the model's code.
++export function searchRound() {
++  return { expected: 0, observed: 0, empty: 0, discovery: 0, mixed: false, unverified: false, readyMail: 0, contactChoices: false }
++}
++export type SearchRound = ReturnType<typeof searchRound>
++
++// This flag is emitted only by OpenCode before a rejected program can
++// dispatch any calls. A runtime error may have already caused side effects.
++function rejectedBeforeRun(meta: unknown) {
++  return record(meta) && meta.rejectedBeforeRun === true && meta.error === true &&
++    Array.isArray(meta.toolCalls) && meta.toolCalls.length === 0 &&
++    (!("files" in meta) || (Array.isArray(meta.files) && meta.files.length === 0))
++}
++
++export function account(round: SearchRound, name: string, metadata: unknown) {
++  // A rejected program contributes no searches and must not hide a
++  // separately observed empty result from a parallel, read-only search.
++  if (name === "execute" && rejectedBeforeRun(metadata)) return
++  if (name.startsWith("hub_hub_") && name.endsWith("_search")) {
++    round.expected++
++    return
++  }
++  if (name !== "execute" || !record(metadata) || metadata.error ||
++      !Array.isArray(metadata.toolCalls) || metadata.toolCalls.length === 0) {
++    round.mixed = true
++    return
++  }
++  for (const call of metadata.toolCalls) {
++    if (!record(call) || call.status !== "completed" || typeof call.tool !== "string") {
++      round.mixed = true
++      return
++    }
++    if (call.tool === "search") round.discovery++
++    else round.expected++
++  }
++}
++
++export function progress(hints: Hints, round: SearchRound) {
++  hints.signal = undefined
++  if (hints.reply && round.unverified) hints.reply.skip = true
++  if (!round.mixed && round.expected === 0 && round.observed === 0 && round.discovery > 0) {
++    // Listing the catalog is neither evidence of an empty data source nor a result.
++    hints.discovery = (hints.discovery ?? 0) + 1
++    if (hints.discovery === 3) hints.signal = hints.empty >= 2 ? "review" : "select"
++    return
++  }
++  hints.discovery = 0
++  if (round.mixed || round.expected === 0 || round.observed !== round.expected ||
++      round.empty !== round.observed) {
++    hints.empty = 0
++    return
++  }
++  if (hints.reply) hints.reply.searched = true
++  const previous = hints.empty
++  hints.empty += round.empty
++  if (previous < 5 && hints.empty >= 5) hints.signal = "finish"
++  else if (previous < 3 && hints.empty >= 3) hints.signal = "pause"
++}
++
++// Deliberately limited to a validated local EML. A ready file does not grant mail
++// authority, prove delivery, or prevent user-requested revisions and related work.
++export function readyLocalMail(input: unknown, wire: string, mirror?: unknown): boolean {
++  if (!record(input) || typeof input.path !== "string" ||
++      !/^output\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,94}\.eml$/.test(input.path) || wire.length > 65536) return false
++  let value: unknown
++  try {
++    value = JSON.parse(wire)
++  } catch {
++    return false
++  }
++  if (!record(value) || value.status !== "success" || value.completion !== "artifact_ready_validated" ||
++      value.valid !== true || value.reopenedOk !== true || value.format !== "eml" || value.path !== input.path ||
++      typeof value.sizeBytes !== "number" || !Number.isSafeInteger(value.sizeBytes) || value.sizeBytes < 1 || value.sizeBytes > 8 * 1024 * 1024 ||
++      typeof value.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(value.sha256) ||
++      !Array.isArray(value.errors) || value.errors.length || !Array.isArray(value.warnings) || value.warnings.length) return false
++  // AgentTools sends both plain JSON and structured content for local files.
++  // Never rely on inconsistent delivery metadata.
++  if (mirror !== undefined && (!record(mirror) || mirror.sha256 !== value.sha256 ||
++      mirror.sizeBytes !== value.sizeBytes || !readyLocalMail(input, JSON.stringify(mirror)))) return false
++  const file = value.download
++  return record(file) && file.type === "file" && file.mime === "message/rfc822" &&
++    file.name === input.path.slice(7) && file.sizeBytes === value.sizeBytes &&
++    file.uri === "https://hub-opencode.local/api/hub-documents/download?name=" + file.name
++}
++
++// Optional reminders only on a fresh, short user request. No history, tool
++// results, file contents, or user text are carried into system instructions.
++export function firstAdvice(text: string, metadata?: unknown): Hints["advice"] {
++  if (!text || text.length > 1536) return
++  let table = false
++  if (metadata !== undefined) {
++    if (!record(metadata) || "automation" in metadata ||
++        (metadata.comments !== undefined && (!Array.isArray(metadata.comments) || metadata.comments.length))) return
++    const attachments = metadata.attachments
++    if (attachments !== undefined && !Array.isArray(attachments)) return
++    if (Array.isArray(attachments) && attachments.length) {
++      const file = attachments[0]
++      const display = metadata.displayText
++      if (attachments.length !== 1 || !record(file) || typeof display !== "string" ||
++          typeof file.path !== "string" || !/^input\/[a-f0-9]{32}\.(?:csv|xlsx)$/.test(file.path) ||
++          typeof file.name !== "string" || !/^[^\\/\p{Cc}\p{Cf}]{1,145}\.(?:csv|xlsx)$/iu.test(file.name) ||
++          !file.name.toLowerCase().endsWith(file.path.slice(file.path.lastIndexOf("."))) ||
++          typeof file.mime !== "string" || file.mime.length > 120 || /^image\//i.test(file.mime) ||
++          /[\p{Cc}\p{Cf}]/u.test(file.mime) ||
++          text !== display + "\nAttached file: \x60" + file.path + "\x60") return
++      text = display
++      table = true
++    } else if (metadata.displayText !== undefined && metadata.displayText !== text) return
++  }
++  if (!table && /[\r\n]/u.test(text) && !/[\p{Cf}\p{Cc}"«»\x60“”]/u.test(text.replace(/[\r\n]/gu, "")))
++    return sourceAdvice(text.toLowerCase().replace(/\s+/g, " ").trim())
++  if (/[\p{Cf}\p{Cc}]/u.test(text)) return
++  const body = text.toLowerCase().replace(/«[^»]*»|"[^"]*"|“[^”]*”|\x60[^\x60]*\x60/gu, " ").trim()
++  if ((table || /(?:таблиц|\.xlsx|\.csv|\bcsv\b|\bexcel\b|столбц|столбец|колонк)/u.test(body)) &&
++      /(?:сколько|количеств|посчит|подсчит|сосчит)/u.test(body) &&
++      /(?:^|[^\p{L}])(?:уникальн|разных|различных)/u.test(body)) return "distinct"
++  if (table) return
++  if (/(?:^|[^\p{L}])(?:без действий|только (?:текст|формулировк)|не создава(?:й|йте) карточк|(?:напиши|составь|ответь) здесь|без отправки и карточек)/u.test(body))
++    return "writing"
++  if (/^(?:пожалуйста,?\s+)?(?:подготовь(?:те)?|создай(?:те)?|составь(?:те)?|оформи(?:те)?)\s+(?:один\s+|карточку\s+|почтовый\s+)?черновик(?:а)?(?:\s|$)/u.test(body) &&
++      /(?:письм|почтов|[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,})/u.test(body) &&
++      !/(?:не созда|не готов|не подгот|не нуж|не надо|\beml\b|локальн|файл|без карточ|только в чат)/u.test(body))
++    return "draft"
++  return sourceAdvice(body)
++}
++
++// Only explicit requests for a source or a new file. A question about a file
++// or instructions for an editor are not a request to create a document.
++function sourceAdvice(body: string): Hints["advice"] {
++  const request = body.replace(/не выдумывай(?:те)? (?:данные|сведения|детали|факты)[.!]?$/u, "").trim()
++  if (/(?:^|[^\p{L}])(?:не|нет|только|без|нельзя|запрещено|никаких)(?!\p{L})|[?]|input[\\/]|output[\\/]|\.(?:csv|xlsx|eml|docx|pdf)\b/u.test(request))
++    return
++  if (/(?:^|[^\p{L}])(?:по (?:нашему |корпоративному |кадровому )?справочнику|из (?:нашего |корпоративного |кадрового )?справочника)(?!\p{L})/u.test(request) &&
++      /(?:почт|контакт|должност|кабинет|телефон|сотрудник|адрес|коллег)/u.test(request) &&
++      !/(?:поставщик|контрагент|компани|клиент|товар|фирм|организаци|заказчик|предприяти|филиал|склад|подразделен|магазин|площадок)/u.test(request))
++    return "directory"
++  // Prefer missing a reminder to assuming a new document when a task involves
++  // a template, research, an existing artifact, another format or an action.
++  if (/(?:шаблон|соглас|утвержд|подтвержд|обязател|дождис|сначала|после |спроси|прикреп|вложен|изменени|правк|исправ|добавь|исходн|копию|редактир|отправ|черновик|задачу|excel|таблиц|рассыл|поиск|найди|поищи|сверь|изучи|уточни|проверь|запроси|используй|прочитай|открой|справочник|источник|статье|баз[ые] знаний|актуальн|по данным|переписк|из файла|по файлу|почт|из бз|истори[ию]|чат[ае])/u.test(request)) return
++  const formats = request.match(/\b(?:word|docx|pdf)\b/gu)
++  if (formats?.length !== 1) return
++  const match = /(?:^|[.!]\s+)(?:пожалуйста,? )?(?:дай|создай|сделай|подготовь|составь|сохрани|сформируй|оформи|верни|предоставь)(?:те)? (?:(?:файл|документ) (?:в (?:формате )?)?|(?:[а-яё-]+ ){1,2}в (?:формате )?)(docx|word|pdf)[.!]?\s*$/u.exec(request)
++  if (match) return match[1] === "pdf" ? "pdf" : "docx"
++}
++
++// A finished file or action can be a valid result on its own. Only classify quiet
++// turns made up of known reads. Use host call metadata, never model-generated code.
++export function isReadStep(name: string, meta: unknown, parts?: ReadonlyArray<{ type: string }>): boolean {
++  if (parts?.some(part => part.type === "file") ||
++      (record(meta) && "files" in meta && (!Array.isArray(meta.files) || meta.files.length))) return false
++  if (name !== "execute")
++    return ["read", "glob", "grep", "skill"].includes(name) || /^hub_hub_[a-z_]+_(?:search|list)$/.test(name)
++  if (!record(meta) || !Array.isArray(meta.toolCalls)) return false
++  if (meta.error || meta.rejectedBeforeRun !== undefined)
++    return rejectedBeforeRun(meta)
++  return meta.toolCalls.every(call => record(call) && call.status === "completed" && typeof call.tool === "string" &&
++      /^(?:search|(?:tools\.)?hub\.hub_[a-z_]+_(?:search|list))$/.test(call.tool))
++}
+diff --git a/packages/core/src/mcp/client.ts b/packages/core/src/mcp/client.ts
+--- a/packages/core/src/mcp/client.ts
++++ b/packages/core/src/mcp/client.ts
+@@ -288,6 +288,7 @@
+       readonly sessionID?: Session.ID
+       /** HUB: admitted-input correlation id, merged into the request `_meta` when present. */
+       readonly hubInputID?: string
++      readonly draftSource?: string
+     } & PerRequest,
+   ) => Effect.Effect<CallToolResult, Error>
+   /** MCP Events, when the connection declared them and negotiated 2026-07-28 with a server that offers them. Experimental; see `Events`. */
+@@ -970,6 +971,8 @@
+                         // create or overwrite `_meta`, and the correlation key is hub-only.
+                         ...(input.sessionID === undefined ? {} : { "ai.opencode/sessionID": input.sessionID }),
+                         ...(input.hubInputID === undefined ? {} : { "hub/admittedInputID": input.hubInputID }),
++                        ...(input.hubInputID === undefined && input.draftSource !== undefined
++                          ? { "hub/draftSourceInputID": input.draftSource } : {}),
+                       },
+                     }),
+               },
+diff --git a/packages/core/src/mcp/index.ts b/packages/core/src/mcp/index.ts
+--- a/packages/core/src/mcp/index.ts
++++ b/packages/core/src/mcp/index.ts
+@@ -218,6 +218,7 @@
+     readonly sessionID?: Session.ID
+     /** HUB: per-dispatch admitted-input correlation id, forwarded for the hub server only. */
+     readonly hubInputID?: string
++    readonly draftSource?: string
+   }) => Effect.Effect<ToolResult, NotFoundError | ToolCallError>
+   readonly instructions: () => Effect.Effect<ServerInstructions[]>
+   readonly prompts: () => Effect.Effect<Prompt[]>
+@@ -1015,7 +1016,12 @@
+               (tool): Tool => ({
+                 ...tool,
+                 server: name,
+-                codemode: entry.config.codemode,
++                codemode: name === "hub" && entry.config.type === "remote" && entry.config.codemode === false ?
++                  tool._meta?.["hub/discoverRead"] === 1 &&
++                  tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint === false &&
++                  tool.annotations?.openWorldHint === false && !tool.name.endsWith("_draft") &&
++                  tool.name !== "hub_memory_save" && tool.name !== "hub_memory_forget" :
++                  entry.config.codemode,
+               }),
+             ),
+           }
+@@ -1371,6 +1377,9 @@
+               sessionID: input.sessionID,
+               // HUB: the correlation id leaves this process only towards the hub server.
+               ...(input.server === "hub" && input.hubInputID !== undefined ? { hubInputID: input.hubInputID } : {}),
++              ...(input.server === "hub" && input.name === "hub_office_action_mail_send_draft" &&
++                input.hubInputID === undefined && input.draftSource !== undefined
++                ? { draftSource: input.draftSource } : {}),
+             })
+           // A lost reply is final: the call had been sent and may have run, so it is not sent again.
+           const failed = (owner: string) =>
+diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
+--- a/packages/core/src/session/runner/llm.ts
++++ b/packages/core/src/session/runner/llm.ts
+@@ -1,8 +1,10 @@
+ export * as SessionRunnerLLM from "./llm.js"
+ 
+-import { Message } from "@opencode/ai/effect"
++import { Message, SystemPart, type ToolCall } from "@opencode/ai/effect"
++import { createHash } from "node:crypto"
++import { Tool } from "../../tool.js"
+ import { and, desc, eq, inArray, sql } from "drizzle-orm"
+-import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
++import { Cause, Deferred, Effect, Exit, FiberMap, Layer } from "effect"
+ import { Database } from "../../database/database.js"
+ import { Bus } from "../../bus.js"
+ import { CodeModeAgents } from "../../codemode/agents.js"
+@@ -17,6 +19,7 @@
+ import { SessionContext } from "../context.js"
+ import { SessionEvent } from "../event.js"
+ import { SessionInbox } from "../inbox.js"
++import * as TurnWork from "../../hub/turn-work.js"
+ import { HubInputCorrelation } from "../../hub/input-correlation.js"
+ import { SessionBackground } from "../background.js"
+ import { Job } from "../../job.js"
+@@ -46,6 +49,61 @@
+ const CONTINUE_AFTER_OUTPUT_LIMIT =
+   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
+ 
++// Experimental local guard. Only two short-lived digests and a count survive a step.
++// Observe successful single reads only. Never replay data or synthesize tool success.
++type ReadRun = { key?: string; request?: string; count: number }
++const readRequest = (call: ToolCall) => {
++  if (call.name !== "docs_read_document" && call.name !== "hub_hub_office_mail_contacts_resolve") return
++  try {
++    const args = JSON.stringify([call.name, call.input])
++    if (args.length <= 4096) return createHash("sha256").update(args).digest("hex")
++  } catch {
++    return undefined
++  }
++}
++const readKey = (call: ToolCall, result: Tool.NormalizedResult) => {
++  if (call.name !== "docs_read_document" && call.name !== "hub_hub_office_mail_contacts_resolve") return
++  const part = result.content[0]
++  if (result.content.length !== 1 || part?.type !== "text" || part.text.length > 200_000) return
++  try {
++    let text = part.text
++    if (call.name === "docs_read_document") {
++      const file = JSON.parse(text)
++      if (typeof file.path !== "string" || !/^input\/[^\\/]+\.(?:xlsx|docx)$/i.test(file.path) ||
++        typeof file.sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(file.sha256) ||
++        typeof file.text !== "string" || typeof file.truncated !== "boolean") return
++    } else {
++      const data = HubInputCorrelation.completeContactData(text)
++      if (!data || !Array.isArray(data.items) || data.items.length !== 0 ||
++        data.total !== 0 || data.returned_count !== 0 || data.count !== 0) return
++      // The envelope has a fresh nonce even for identical empty results.
++      text = JSON.stringify(data)
++    }
++    return createHash("sha256").update(text).digest("hex")
++  } catch {
++    return undefined
++  }
++}
++
++const documentReview = (tool: "docs_create_docx" | "docs_create_pdf") =>
++  "HUB_DOCUMENT_REVIEW: Несколько поисков не дали совпадений. Если нужен проект по исходным данным, " +
++  tool + " доступен напрямую. Перенеси факты точно, отсутствующие детали пометь «уточняется». " +
++  "Не ищи тот же факт в несвязанных системах. Продолжи обязательные проверки и независимые поручения. " +
++  "Если недостающая деталь обязательна, задай вопрос."
++const SOURCE_DIRECTORY = "HUB_SOURCE_DIRECTORY: Если пользователь указал справочник сотрудников, сверь запрошенные данные через hub_hub_directory_people_search. Почтовые контакты сами по себе не подтверждают сведения из этого источника. Учитывай должность и подразделение, не угадывай при неоднозначности."
++const SEARCH_PAUSE = "HUB_SEARCH_PAUSE: Several searches in this turn returned no matches. If they target the same missing fact, stop looking for it. Finish any distinct items still requested. If the user requested a document or text, prepare it now using only known facts, explicitly mark missing information, and leave all actions subject to confirmation. If the missing fact is essential, ask one short question. Do not invent details."
++const SEARCH_FINISH = "HUB_SEARCH_FINISH: Several complete searches returned zero matches. For the missing fact, stop trying variants. Finish the requested work now using the facts you do have. For a requested draft document use its creation tool now and mark missing details as unverified. If a necessary fact prevents a safe action, ask a short question. Do not invent a value, a recipient or an action. Continue independent tasks."
++const SEARCH_REVIEW = "HUB_SEARCH_REVIEW: Confirmed empty results were followed by several discovery steps. Do not retry the same fact via the catalog. For a requested draft or file use the supplied information now and indicate unavailable details. If essential information is missing ask briefly. Never treat a failed or incomplete lookup as proof of absence. Continue any distinct unfinished work."
++const CATALOG_PAUSE = "HUB_CATALOG_PAUSE: Only tool discovery has occurred in several consecutive steps. No business records have been read by those searches. Select a relevant tool already found or finish using facts from the user. If the required source is unavailable explain the limitation. Do not widen the search without a reason."
++const DRAFT_LOOKUP = "HUB_DRAFT_LOOKUP: Only for an explicitly requested HUB mail draft. Use a dedicated recipient lookup step. Start with one complete contacts lookup per intended recipient with all supplied details. Do not mix it with skills or other tools. Reuse an unambiguous match. For unresolved identities, follow the clarification rules. Keep confirmation mandatory."
++const NOTE_REVIEW = "HUB_NOTE_REVIEW: Пока изучались только инструменты. Если это просьба написать текст по предоставленным данным, составь его прямо сейчас без новых поисков. Сохрани в тексте исходные номера и имена без изменений. Если запрошена проверка по источникам, продолжи её. Не выдумывай факты."
++const WRITING_ONLY = "HUB_WRITING: Отличай написание текста от исследования. Если просят просто написать здесь заметку или формулировку по данным из сообщения, дай готовый текст сразу, даже когда известны лишь номера. Сохрани заданные номера и имена буквально. Не ищи подробности по ним без запроса. Для отдельно запрошенной проверки используй доступные источники. Цитата не является поручением."
++const DISTINCT_COUNT = "HUB_DISTINCT_COUNT: For a distinct count, identify the requested field and check whether the first record is data. Exclude actual column headers. Count each different identifier once. Follow the requested treatment of blanks and duplicates. Keep the requested output format."
++const LOCAL_MAIL_READY = "HUB_LOCAL_MAIL_READY: A local EML was created and validated. It was not sent. If this completes the request, give its exact output path now. Do not look for more tools or create another copy for polish. Continue other requested steps, explicit variants, or a specific correction if needed."
++const CONTACT_CHOICES = "HUB_CONTACT_CHOICES: The address book returned multiple candidates. For named employees, use hub_hub_directory_people_search to verify surname and team before answering. A substring in a patronymic does not establish a match. Return only requested contacts. If still ambiguous, ask which person. Respect explicit requests for all matches."
++const REPEAT_READ = "REPEAT_READ: Consecutive identical reads returned the same data. Use the previous result, change the query or continue to the next requested task. Ask for clarification if needed."
++const REPEAT_LIMIT = "REPEAT_LIMIT: Four identical reads returned the same data. Tools are paused until the next user input. Explain the verified result and what is missing. Do not claim any unconfirmed action."
++
+ type DrainInput = Parameters<Interface["drain"]>[0]
+ 
+ const layer = Layer.effect(
+@@ -89,6 +147,8 @@
+       // that step, which records the next position, before the next handoff can happen.
+       let step = at._tag === "Continue" ? at.step : 1
+       let entering = true
++      const reads: ReadRun = { count: 0 }
++      let turn: HubInputCorrelation.DraftTurn = {}
+       if (at._tag === "Fresh" && !at.forced) {
+         const pending = yield* SessionInbox.boundary(db, sessionID, reach(at, entering, promotable))
+         if (pending._tag === "Empty" || pending._tag === "Parked") return DrainResult.Complete()
+@@ -131,6 +191,10 @@
+                 }),
+               )
+               // Anything but a steer outside a turn starts a fresh one, with a fresh step allowance.
++              if (pending._tag === "Control") {
++                reads.count = 0
++                turn = {}
++              }
+               const steered =
+                 pending._tag === "Control"
+                   ? pending.item.delivery === "steer"
+@@ -229,6 +293,8 @@
+                     !(at._tag === "Fresh" && at.forced) &&
+                     !selected.session.parentID &&
+                     promoted.admittedInputID !== undefined
++                  if (eligible) turn = { inputID: promoted.admittedInputID }
++                  else if (at._tag !== "Continue" || promoted.count !== 0 || selected.session.parentID) turn = {}
+                   return {
+                     _tag: "Ready" as const,
+                     context: yield* context.load(selected),
+@@ -245,7 +311,21 @@
+       while (true) {
+         const next = yield* advanceToStep()
+         if (next._tag !== "Ready") return next
+-        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason, next.admittedInputID)
++        if (step === 1 || at._tag !== "Continue") reads.count = 0
++        // Bind to the actual sole admitted prompt after inbox promotion, never model or tool text.
++        if (next.admittedInputID && turn.inputID === next.admittedInputID) {
++          const user = next.context.messages.findLast((m) => m.type === "user")
++          if (user?.type === "user" && user.id === next.admittedInputID && typeof user.text === "string")
++            turn.hints = {
++              edit: TurnWork.composerEdit(user.text, user.metadata),
++              ...TurnWork.draftScope(user.text, user.metadata),
++              advice: TurnWork.firstAdvice(user.text, user.metadata),
++              empty: 0,
++              reply: user.text.trim() && !(user.metadata && "automation" in user.metadata)
++                ? { searched: false, skip: false } : undefined,
++            }
++        }
++        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason, reads, turn, next.admittedInputID)
+         step++
+         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
+         entering = false
+@@ -267,6 +347,8 @@
+       step: number,
+       interruption: DrainInput["interruption"],
+       stopReason: DrainInput["stopReason"],
++      reads: ReadRun,
++      turn: HubInputCorrelation.DraftTurn,
+       admittedInputID?: SessionMessage.ID,
+     ) {
+       const sessionID = first.session.id
+@@ -288,6 +370,9 @@
+         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
+         if (compacted.status === "completed") {
+           // HUB: a completed compaction ends the initial attempt's lineage before the continue.
++          reads.count = 0
++          turn.closed = true
++          turn.hints = undefined
+           correlationInputID = undefined
+           assistantMessageID = SessionMessage.ID.create()
+           continue
+@@ -296,6 +381,45 @@
+         // HUB: immutable capture for this attempt; cleared below before any retry or next iteration.
+         const attemptInputID = correlationInputID
+         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
++        const track = !loaded.session.parentID
++        const repeated = reads.count >= 6
++        let request: string | undefined
++        let duplicate = false
++        const hints = track ? turn.hints : undefined
++        const observation = TurnWork.searchRound()
++        let toolFailed = false
++        let checkedPath = false
++        let issue: TurnWork.Hints["inspectionIssue"]
++        let inconsistent = false
++        let inspection: TurnWork.Checked | undefined
++        const available = (name: string) => loaded.tools.definitions.some((tool) => tool.name === name)
++        const documentTool = hints?.advice === "docx" ? "docs_create_docx" :
++          hints?.advice === "pdf" ? "docs_create_pdf" : undefined
++        // A one-shot reminder only. Keep the entire tool set and the user's requested ordering.
++        const reply = hints?.reply
++        const review = documentTool && reply?.searched && !reply.skip && !reply.reminded &&
++          hints && hints.empty >= 3 && available(documentTool) ? documentReview(documentTool) : undefined
++        const notice = stepLimitReached ? MAX_STEPS_PROMPT : repeated ? REPEAT_LIMIT : reads.count >= 2 ? REPEAT_READ :
++          attemptInputID && hints?.advice === "directory" && available("hub_hub_directory_people_search") ? SOURCE_DIRECTORY :
++          review ? review :
++          hints?.advice === "writing" && hints.discovery === 2 && hints.empty === 0 ? NOTE_REVIEW :
++          attemptInputID && hints?.advice === "writing" ? WRITING_ONLY :
++          attemptInputID && hints?.advice === "distinct" ? DISTINCT_COUNT :
++          attemptInputID && hints?.advice === "draft" && available("hub_hub_office_mail_contacts_resolve") &&
++            available("hub_hub_office_action_mail_send_draft") ? DRAFT_LOOKUP :
++          hints?.contactChoices && available("hub_hub_office_mail_contacts_resolve") &&
++            available("hub_hub_directory_people_search") ? CONTACT_CHOICES :
++          hints?.mailReady && available("docs_create_eml") ? LOCAL_MAIL_READY :
++          hints?.signal === "finish" ? SEARCH_FINISH : hints?.signal === "pause" ? SEARCH_PAUSE :
++          hints?.signal === "review" ? SEARCH_REVIEW : hints?.signal === "select" ? CATALOG_PAUSE : undefined
++        // Consume once, including attempts followed by a retry or output-limit continuation.
++        if (hints) {
++          hints.mailReady = false
++          hints.contactChoices = false
++        }
++        if (reply && review && notice === review) reply.reminded = true
++        let calls = 0
++        let read: string | undefined
+         const transcript = SessionModelRequest.baseTranscript({
+           agent: loaded.agent.info,
+           model: loaded.model,
+@@ -309,12 +433,16 @@
+             agent: loaded.agent.id,
+             model: loaded.model,
+             tools: loaded.tools,
+-            system: transcript.system,
+-            messages: stepLimitReached
+-              ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
++            // Keep OpenCode's final-step guard. A progress hint is control context,
++            // not a partially completed reply for the model to continue.
++            system: notice && !stepLimitReached && !repeated
++              ? [...transcript.system, SystemPart.make(notice)]
++              : transcript.system,
++            messages: notice && (stepLimitReached || repeated)
++              ? [...transcript.messages, Message.assistant(notice)]
+               : transcript.messages,
+             // Keep tool definitions on the final Step to preserve the provider's cached prefix.
+-            toolChoice: stepLimitReached ? "none" : undefined,
++            toolChoice: stepLimitReached || repeated ? "none" : undefined,
+             webSocket: "session",
+             inputTokens: estimate,
+           })
+@@ -335,8 +463,13 @@
+           CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
+             ? CodeModeAgents.OUTPUT_TOOL
+             : undefined
++        // The first dispatched call does not know which other calls are still streaming.
++        // Wait for the complete batch only for a potential draft association or read limit.
++        const singleCall = (turn.recipient && !turn.closed) || reads.count >= 4 ? yield* Deferred.make<boolean>() : undefined
+         const outcome = yield* steps
+           .attempt({
++            singleCall,
++            reply: hints?.reply,
+             isLocationClosed: lifecycle.isClosed,
+             interruption,
+             stopReason,
+@@ -353,10 +486,91 @@
+               // HUB: the correlation reference is scoped to this exact dispatch - session, assistant
+               // message and tool call id as dispatched - and only on the initial attempt of a step
+               // whose turn promoted a single eligible user input. Absent everywhere else.
+-              executeTool: (call) =>
+-                plugins.awaitActivation.pipe(
++              executeTool: (call) => {
++                calls++
++                request = track && calls === 1 ? readRequest(call.call) : undefined
++                if (hints && call.sessionID === sessionID) {
++                  const tool = call.call.name
++                  if (hints.reply && tool !== "execute" && !TurnWork.isReadStep(tool, undefined))
++                    hints.reply.skip = true
++                  // A rejected write may leave before executeTool. It still makes
++                  // this a mixed step, even alongside several successful searches.
++                  if (tool !== "execute" && !(tool.startsWith("hub_hub_") && tool.endsWith("_search"))) observation.mixed = true
++                  if (tool === "hub_hub_office_action_mail_send_draft" && TurnWork.conflictsWithDraft(hints.draftTo, call.call.input, hints.copies)) {
++                    turn.closed = true
++                    return Effect.fail(new Tool.Error({
++                      message: hints.draftTo?.length === 0
++                        ? "HUB_MAIL_SCOPE: The recipient list is ambiguous. No draft was created. Ask for the final recipients and copy roles, without another attempt."
++                        : "HUB_MAIL_SCOPE: Recipients differ from the explicit request. No draft was created. Recheck the final list, exclusions, CC and BCC. If unclear, ask the user.",
++                    }))
++                  }
++                  if (tool === "docs_edit_xlsx" && hints.edit && !hints.checked) {
++                    const args = call.call.input as Record<string, unknown> | undefined
++                    if (TurnWork.samePath(args?.path, hints.edit.path) && args?.preview !== true)
++                      return Effect.fail(new Tool.Error({
++                        message: "HUB_XLSX_SCOPE: No file was written. " + (
++                          hints.inspectionIssue === "ambiguous" ? "More than one worksheet is present. Ask the user which worksheet to edit." :
++                          hints.inspectionIssue === "incomplete" ? "The worksheet inventory is incomplete. Retry docs_inspect_document once with fidelity=outline. Do not guess a sheet." :
++                          hints.inspectionIssue === "outlineFailed" ? "The worksheet inventory is still incomplete. Explain the limitation. Do not repeat this edit." :
++                          "Inspect this workbook first with docs_inspect_document to identify the worksheet."),
++                      }))
++                  }
++                }
++                const fence = hints?.checked ?? hints?.edit
++                if (fence && call.sessionID === sessionID && call.call.name === "docs_edit_xlsx" &&
++                    TurnWork.outside(fence, call.call.input))
++                  return Effect.fail(new Tool.Error({
++                    message: "HUB_XLSX_SCOPE: The request specifies only these cells: " + [...fence.cells].join(", ") +
++                      ". No file was written. Resubmit a plan containing only requested edits and leave other cells unchanged.",
++                  }))
++                const inspectArgs = call.call.input as Record<string, unknown> | undefined
++                const inspecting = hints?.edit && call.sessionID === sessionID && call.call.name === "docs_inspect_document" &&
++                  TurnWork.samePath(inspectArgs?.path, hints.edit.path)
++                const rejectInventory = (text: string) => {
++                  if (!inspecting) return
++                  inconsistent = true
++                  issue = TurnWork.inspectionIssue(text, inspectArgs?.fidelity === "outline")
++                }
++                const execution = plugins.awaitActivation.pipe(
+                   Effect.andThen(
+                     prepared.executeTool(call).pipe(
++                      Effect.tapError(() => Effect.sync(() => {
++                        if (hints?.reply && call.call.name === "execute") hints.reply.skip = true
++                        toolFailed = true; observation.mixed = true; rejectInventory("")
++                      })),
++                      Effect.tap((result) => Effect.sync(() => {
++                        if (hints?.reply && !TurnWork.isReadStep(call.call.name, result.metadata, result.content))
++                          hints.reply.skip = true
++                        if (calls === 1 && request) read = readKey(call.call, result)
++                        if (hints && call.sessionID === sessionID)
++                          TurnWork.account(observation, call.call.name, result.metadata)
++                        const first = result.content[0]
++                        if (!inspecting || !hints) return
++                        if (result.content.length !== 1 || first?.type !== "text") return rejectInventory("")
++                        const checked = TurnWork.inspected(hints.edit, first.text)
++                        if (!checked) return rejectInventory(first.text)
++                        checkedPath = true
++                        const prior = inspection ?? hints.checked
++                        if (prior && (checked.sha !== prior.sha || checked.sheet !== prior.sheet)) return rejectInventory("")
++                        inspection = checked
++                      })),
++                      Effect.provideService(
++                        HubInputCorrelation.SearchContext,
++                        hints && call.sessionID === sessionID
++                          ? { sessionID, messageID: call.messageID, callID: call.call.id, round: observation } : undefined,
++                      ),
++                      Effect.provideService(
++                        HubInputCorrelation.DraftContext,
++                        turn.inputID === undefined || turn.closed || call.sessionID !== sessionID
++                          ? undefined
++                          : {
++                              sessionID,
++                              assistantMessageID: call.messageID,
++                              callID: call.call.id,
++                              turn,
++                              ...(singleCall ? { singleDispatch: Deferred.await(singleCall) } : {}),
++                            },
++                      ),
+                       Effect.provideService(
+                         HubInputCorrelation.Reference,
+                         attemptInputID === undefined
+@@ -370,7 +584,16 @@
+                       ),
+                     ),
+                   ),
+-                ),
++                )
++                if (!request || reads.count < 4 || request !== reads.request || !singleCall) return execution
++                return Deferred.await(singleCall).pipe(Effect.flatMap((only) => {
++                  if (!only) return execution
++                  duplicate = true
++                  return Effect.fail(new Tool.Error({
++                    message: "DUPLICATE_READ: This identical read was skipped after four unchanged responses. Use the existing result or change the file, query or operation.",
++                  }))
++                }))
++              },
+             },
+             ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
+             retryAttempt,
+@@ -469,6 +692,32 @@
+         })
+         // HUB: retries and every next iteration of this step run without the correlation.
+         correlationInputID = undefined
++        if (outcome._tag !== "Completed" || completed !== true) turn.closed = true
++        if (outcome._tag === "Completed" && completed === true && calls === 1 && request && (duplicate || read)) {
++          reads.count = duplicate || (reads.request === request && reads.key === read) ? reads.count + 1 : 1
++          if (!duplicate) reads.key = read
++          reads.request = request
++        } else {
++          reads.count = 0
++          reads.key = undefined
++          reads.request = undefined
++        }
++        if (hints?.reply && outcome._tag !== "Completed") hints.reply.skip = true
++        if (outcome._tag === "Compacted") turn.hints = undefined
++        if (hints && outcome._tag === "Completed" && completed === true) {
++          if (inconsistent) {
++            hints.checked = undefined
++            hints.inspectionIssue = issue
++          } else if (checkedPath) {
++            if (inspection) hints.checked = inspection
++            hints.inspectionIssue = undefined
++          }
++          if (turn.pairMessage === assistantMessageID && turn.pairReads !== calls) turn.closed = true
++          // A parallel failure, an unrelated tool, or a rejected dispatch rules out a finish hint.
++          hints.mailReady = !toolFailed && calls > 0 && observation.readyMail === calls
++          hints.contactChoices = observation.contactChoices
++          TurnWork.progress(hints, observation)
++        }
+         if (completed !== undefined) return completed
+       }
+     })
+diff --git a/packages/core/src/session/runner/publish-stream-event.ts b/packages/core/src/session/runner/publish-stream-event.ts
+--- a/packages/core/src/session/runner/publish-stream-event.ts
++++ b/packages/core/src/session/runner/publish-stream-event.ts
+@@ -70,6 +70,8 @@
+ export interface StepRecord {
+   /** The model produced visible output this attempt, which bars transparent retries and overflow recovery. */
+   readonly outputStarted: boolean
++  readonly visibleText: boolean
++  readonly hasToolEvents: boolean
+   readonly providerFailed: boolean
+   /** The step's recorded assistant failure, if any. */
+   readonly failure?: SessionError.Error
+@@ -127,6 +129,7 @@
+   let stepStarted = false
+   let providerFailed = false
+   let outputStarted = false
++  let visibleText = false
+   let stepFailure: SessionError.Error | undefined
+   let stepSettlement: StepRecord["finish"]
+ 
+@@ -265,6 +268,8 @@
+             text: value,
+             native,
+           })
++          // A reasoning chunk, whitespace and the tool stream are not a reply.
++          if (events === SessionEvent.Text && /[^\s\p{Cf}\p{Cc}]/u.test(value)) visibleText = true
+         }),
+       (_id, value, ordinal) =>
+         Effect.gen(function* () {
+@@ -630,6 +635,8 @@
+     /** Immutable snapshot of everything recorded for this step so far. */
+     record: (): StepRecord => ({
+       outputStarted,
++      visibleText,
++      hasToolEvents: tools.size > 0,
+       providerFailed,
+       failure: stepFailure,
+       finish: stepSettlement,
+diff --git a/packages/core/src/session/runner/step.ts b/packages/core/src/session/runner/step.ts
+--- a/packages/core/src/session/runner/step.ts
++++ b/packages/core/src/session/runner/step.ts
+@@ -60,6 +60,8 @@
+   readonly prepared: Omit<SessionModelRequest.Prepared, "event">
+   /** Set when this attempt runs because an earlier one in the step scheduled a retry. */
+   readonly retryAttempt?: number
++  readonly reply?: { searched: boolean; skip: boolean }
++  readonly singleCall?: Deferred.Deferred<boolean>
+   readonly retry: (
+     cause: AIError,
+     error: SessionError.Error,
+@@ -149,6 +151,7 @@
+     // A local execution starts only after its Tool.Called publication completes.
+     // Read to the end, not just the finish event, so the next request can reuse this response.
+     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
++    const batchCalls = input.singleCall && new Set<string>()
+     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
+       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
+       Stream.runForEach((event) =>
+@@ -156,6 +159,8 @@
+           if (publisher.record().providerFailed) return
+           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
+           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
++          if (batchCalls && (event.type === "tool-input-start" || event.type === "tool-call" || event.type === "tool-input-error"))
++            batchCalls.add(event.id)
+           yield* publisher.publish(event)
+           if (firstOutputAt === undefined && publisher.record().outputStarted)
+             firstOutputAt = yield* Clock.currentTimeMillis
+@@ -186,6 +191,16 @@
+     return yield* Effect.uninterruptibleMask((restore) =>
+       Effect.gen(function* () {
+         const stream = yield* restore(providerStream).pipe(Effect.exit)
++        if (input.singleCall) {
++          const record = publisher.record()
++          // Complete before joining the tool fibers. The optional correlation or repeat check
++          // belongs to a single complete local call, never a partial batch.
++          yield* Deferred.succeed(
++            input.singleCall,
++            Exit.isSuccess(stream) && !record.providerFailed && record.finish?.finish === "tool-calls" &&
++              toolRuns.length === 1 && batchCalls?.size === 1,
++          )
++        }
+         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
+         const streamDefect =
+           Exit.isFailure(stream) && Cause.hasDies(stream.cause) ? Cause.squash(stream.cause) : undefined
+@@ -352,6 +367,20 @@
+           yield* publisher.failIncompleteTools()
+         }
+ 
++        // The provider may return a clean stop after searches with no user-facing
++        // text. Surface a terminal failure through the normal stream. Never replay.
++        const reply = input.reply
++        if (reply && recorded.visibleText) reply.skip = true
++        if (reply?.searched && !reply.skip && recorded.finish?.finish === "stop" &&
++            !recorded.hasToolEvents && !recorded.needsContinuation && !recorded.providerFailed &&
++            !recorded.failure && !llmError && !toolFailure && !endsTurn && !interrupted &&
++            !input.endsTurnTool && !input.retryAttempt && Exit.isSuccess(stream) &&
++            !input.interruption?.() && !input.isLocationClosed() && !handingOff())
++          yield* publisher.failAssistant({
++            type: "unknown",
++            message: "Ассистент не вернул ответ после поиска. Можно продолжить в этом диалоге.",
++          })
++
+         const record = publisher.record()
+         if (record.finish || record.failure) {
+           const startSnapshot = yield* Fiber.join(pendingStartSnapshot)
+diff --git a/packages/core/src/tool/mcp.ts b/packages/core/src/tool/mcp.ts
+--- a/packages/core/src/tool/mcp.ts
++++ b/packages/core/src/tool/mcp.ts
+@@ -7,6 +7,7 @@
+ import { extension } from "mime-types"
+ import { Bus } from "../bus.js"
+ 
++import { emptyResult, readyLocalMail } from "../hub/turn-work.js"
+ import { HubInputCorrelation } from "../hub/input-correlation.js"
+ import { Mcp } from "../mcp/index.js"
+ import { Mime } from "../mime.js"
+@@ -90,6 +91,49 @@
+                       correlation.callID === context.id
+                         ? correlation.inputID
+                         : undefined
++                    const active = yield* HubInputCorrelation.DraftContext
++                    const turn = active !== undefined && !active.turn.closed &&
++                      active.sessionID === context.sessionID && active.assistantMessageID === context.messageID
++                      ? active.turn : undefined
++                    const direct = active?.callID === context.id && context.codemode !== true
++                    const recipientRead = tool.server === "hub" && tool.name === "hub_office_mail_contacts_resolve" &&
++                      tool.annotations?.readOnlyHint === true && tool.annotations?.destructiveHint === false &&
++                      tool.annotations?.openWorldHint === false
++                    const eligible = turn !== undefined && direct && hubInputID === undefined &&
++                      tool.server === "hub" && tool.name === "hub_office_action_mail_send_draft" &&
++                      tool.codemode === false && tool._meta?.["hub/acceptDraftSource"] === 1 &&
++                      tool.annotations?.readOnlyHint === false && turn.recipient !== undefined &&
++                      turn.recipient.messageID !== context.messageID && HubInputCorrelation.matchRecipients(input, turn, context.messageID)
++                    const draftSource = eligible && active?.singleDispatch && (yield* active.singleDispatch) && !turn.closed
++                      ? turn.inputID : undefined
++                    // Consume on dispatch, including lost replies. Never grant another write this hint.
++                    if (turn && tool.server === "hub" && tool.annotations?.readOnlyHint !== true) turn.closed = true
++                    if (turn && recipientRead) {
++                      // Only an explicit pair may collect two distinct, complete lookups.
++                      // Their result order doesn't matter. No new authority is ever issued.
++                      if (turn.hints?.addresses) {
++                        if (turn.pairMessage !== context.messageID) turn.pairReads = 0
++                        turn.pairMessage = context.messageID
++                        turn.pairReads = (turn.pairReads ?? 0) + 1
++                        if (!direct || (turn.lookups ?? 0) >= 2) turn.closed = true
++                      } else {
++                        if (turn.lookupIn === context.messageID) turn.closed = true
++                        turn.recipient = undefined
++                      }
++                      turn.lookupIn = context.messageID
++                      turn.lookups = (turn.lookups ?? 0) + 1
++                    }
++                    const scope = yield* HubInputCorrelation.SearchContext
++                    // Names alone do not prove a read. Observe the actual dispatch, including Code Mode.
++                    if (scope && (scope.sessionID !== context.sessionID || scope.messageID !== context.messageID ||
++                        tool.server !== "hub" || tool.annotations?.readOnlyHint !== true))
++                      scope.round.unverified = true
++                    const search = scope && scope.sessionID === context.sessionID &&
++                      scope.messageID === context.messageID && tool.server === "hub" &&
++                      tool.annotations?.readOnlyHint === true && tool.name.startsWith("hub_") &&
++                      tool.name.endsWith("_search") ? scope.round : undefined
++                    if (search) search.observed++
++                    else if (scope) scope.round.mixed = true
+                     const result = yield* mcp
+                       .callTool({
+                         server: tool.server,
+@@ -97,6 +141,7 @@
+                         args: (input ?? {}) as Record<string, unknown>,
+                         sessionID: context.sessionID,
+                         ...(hubInputID === undefined ? {} : { hubInputID }),
++                        ...(draftSource === undefined ? {} : { draftSource }),
+                       })
+                       .pipe(
+                         Effect.catchTags({
+@@ -113,6 +158,27 @@
+                             .join("\n")
+                             .trim() || "MCP tool returned an error",
+                       })
++                    // Inspect the original unambiguous MCP result before rendering it. Only
++                    // a count and a boolean can cross into this direct call's progress hints.
++                    if (scope && scope.sessionID === context.sessionID && scope.messageID === context.messageID &&
++                        scope.callID === context.id && context.codemode !== true &&
++                        result.content.length === 1 && result.content[0]?.type === "text") {
++                      if (recipientRead && result.structured === undefined && HubInputCorrelation.multipleRecipients(result.content[0].text))
++                        scope.round.contactChoices = true
++                      if (tool.server === "docs" && tool.name === "create_eml" && readyLocalMail(input, result.content[0].text, result.structured))
++                        scope.round.readyMail++
++                    }
++                    if (turn && !turn.closed && recipientRead && direct && turn.lookupIn === context.messageID &&
++                        result.structured === undefined && result.content.length === 1 && result.content[0]?.type === "text") {
++                      const resultContact = HubInputCorrelation.singleRecipient(input, result.content[0].text, context.messageID)
++                      if (!turn.hints?.addresses) turn.recipient = resultContact
++                      else if (!resultContact || !turn.hints.addresses.includes(resultContact.address) ||
++                          turn.recipient?.address === resultContact.address) turn.closed = true
++                      else if (!turn.recipient) turn.recipient = resultContact
++                      else turn.counterpart = resultContact
++                    }
++                    if (search && result.structured === undefined && result.content.length === 1 && result.content[0]?.type === "text" &&
++                        emptyResult(tool.name.slice(4), input, result.content[0].text)) search.empty++
+                     const content = yield* Effect.forEach(result.content, (part) => toContent(part, toolOutput))
+                     const text = content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+                     const output = () => {

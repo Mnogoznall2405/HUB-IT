@@ -161,14 +161,19 @@ public sealed partial class DocumentToolService
 
     private static (string Name, WorksheetPart Part) SelectReportSheet(WorkbookPart part, string? sheet)
     {
+        var (name, worksheet) = SelectWorksheet(part, sheet);
+        if (worksheet.Worksheet?.Elements<Spreadsheet.MergeCells>().Any(m => m.HasChildren) == true)
+            throw new DocumentToolException("Merged cells are not supported in XLSX reports.");
+        return (name, worksheet);
+    }
+
+    private static (string Name, WorksheetPart Part) SelectWorksheet(WorkbookPart part, string? sheet)
+    {
         var matches = EnumerateXlsxSheets(part)
             .Where(s => sheet is null || string.Equals(sheet, s.Name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
         if (matches.Length != 1)
             throw new DocumentToolException("Select exactly one worksheet per workbook using sheet.");
-        var (name, worksheet) = matches[0];
-        if (worksheet.Worksheet?.Elements<Spreadsheet.MergeCells>().Any(m => m.HasChildren) == true)
-            throw new DocumentToolException("Merged cells are not supported in XLSX reports.");
-        return (name, worksheet);
+        return matches[0];
     }
 
     private static ComparisonSource ReadComparisonSource(

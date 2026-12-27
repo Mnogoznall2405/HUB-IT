@@ -614,8 +614,10 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
             and shared_actions_enabled(getattr(current_user, "permissions", None))
         )
         login_scoped = run_id_text.startswith(prefix) and payload.get("attachment_scope") == prefix
+        action_type = row.action_type
+        reply = action_type == ACTION_OFFICE_MAIL_REPLY
         invalid = (
-            row.action_type != ACTION_OFFICE_MAIL_SEND
+            (action_type != ACTION_OFFICE_MAIL_SEND and not (reply and shared_scoped))
             or not _normalize_text(row.message_id)
             or row.status != "pending"
             or not (shared_scoped or login_scoped)
@@ -661,6 +663,14 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
     # re-established by the builder or dropped, never inherited from the old payload.
     new_payload = {key: payload[key] for key in ("to", "cc", "bcc", "subject", "body", "mailbox_id", "is_html") if key in payload}
     new_payload["replace_action_id"] = normalized_action_id
+    source = None
+    if reply:
+        # Retain exactly the original pinned by the initial read, never rebase
+        # against a changed email during attachment. Confirmation reads it fresh.
+        source = payload.get("reply_source")
+        if not isinstance(source, dict):
+            raise DesktopMailSourceUnavailable("Откройте исходное письмо заново.")
+        new_payload["reply_to_message_id"] = payload.get("reply_to_message_id")
     original_review: dict[str, Any] = {}
     if isinstance(original_preview, dict):
         warnings = [str(item) for item in list(original_preview.get("warnings") or []) if str(item or "").strip()]
@@ -672,7 +682,9 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
             original_review["recipient_anchor"] = anchor
     try:
         card = build_office_mail_draft(
-            action_type=ACTION_OFFICE_MAIL_SEND,
+            action_type=action_type,
+            reply_source_pin=source,
+            attachment_turn=payload.get("attachment_turn") if reply else None,
             conversation_id=conversation_id,
             run_id=desktop_run_id(
                 DESKTOP_MAIL_RUN_PREFIX.rstrip("-"),
@@ -702,4 +714,4 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
         cancel_orphaned_draft(action_id=card["id"], reason="desktop_mail_attachment_materialization_failed")
         raise
     return {"id": card["id"], "status": card["status"], "conversation_id": conversation_id,
-            "message_id": message_id, "action_type": ACTION_OFFICE_MAIL_SEND}
+            "message_id": message_id, "action_type": action_type}

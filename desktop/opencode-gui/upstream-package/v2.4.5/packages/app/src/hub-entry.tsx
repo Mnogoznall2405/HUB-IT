@@ -17,6 +17,7 @@ import { useGlobal } from "@/runtime/server/runtime"
 import { useTabs } from "@/shell/tabs/tabs"
 import pkg from "../package.json"
 import { createBrowserDraftStore } from "@/runtime/persistence/drafts"
+import { installHubStartup } from "@/runtime/hub-startup"
 import { createHubBridgeFetch, HUB_SERVER_URL } from "./hub-bridge"
 
 // HUB Assistant employee lockdown. Upstream patch 0006 gates model/provider selection, shell mode, dangerous
@@ -229,6 +230,9 @@ if (canonicalOrigin && !hubCanonicalStorageReady()) {
   // WebView2 profile. Chromium normally allows the storage object replacement used by hub-storage.ts.
   throw new Error("HUB OpenCode isolated client storage is unavailable")
 }
+
+// Shared frames have memory-only storage. Keep their startup text in the portal.
+if (canonicalOrigin && hubUserKey) installHubStartup(hubBridgeToken)
 
 const platform: Platform = {
   platform: "web",

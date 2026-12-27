@@ -4109,6 +4109,79 @@ class MailService:
             )
         return payload
 
+    @staticmethod
+    def assistant_attachment_selection(binding_id: str, source: dict, digest: str, size: int) -> str:
+        """Bind the byte version to the exact portal selection even for duplicate content."""
+        import hmac
+        import json
+        from backend.config import config
+
+        key = str(config.jwt.secret_key or "").encode("utf-8")
+        if not key:
+            raise MailServiceError("Selection signing unavailable")
+        data = json.dumps([binding_id, source, digest, size], separators=(",", ":"), sort_keys=True).encode("utf-8")
+        return hmac.new(key, b"hub-portal-assistant-attachment-v1\x00" + data, hashlib.sha256).hexdigest()
+
+    def read_assistant_attachment(
+        self, *, user_id: int, mailbox_id: str, message_id: str, attachment_id: str, name: str, size: int,
+    ) -> tuple[str, bytes]:
+        """Resolve exactly one regular Exchange attachment, bypassing message and preview caches."""
+        import unicodedata
+        from exchangelib.attachments import FileAttachment
+
+        mime_types = {
+            "xlsx": {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+            "docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+            "pdf": {"application/pdf"},
+            "txt": {"text/plain"},
+            "csv": {"text/csv", "text/plain", "application/csv", "application/vnd.ms-excel"},
+            "tsv": {"text/tab-separated-values", "text/plain"},
+        }
+        stem, _, ext = name.rpartition(".")
+        allowed = mime_types.get(ext.lower())
+        if (
+            not allowed or not stem.strip(" .") or name.strip() != name
+            or any(c in '<>:"/\\|?*' or unicodedata.category(c).startswith("C") for c in name)
+        ):
+            raise MailServiceError("Unsupported document name")
+        limit = min(8 * 1024 * 1024, self.max_mail_file_size)
+        if not 0 < size <= limit:
+            raise MailPayloadTooLargeError("Unsupported attachment size")
+        _, exchange_id, encoded_mailbox = self._decode_message_ref(message_id)
+        if not exchange_id or not mailbox_id or encoded_mailbox != mailbox_id:
+            raise MailServiceError("Mailbox mismatch")
+        context = self._get_message_context(
+            user_id=user_id, mailbox_id=mailbox_id, message_id=message_id, only_fields=("attachments", "body"),
+        )
+        item = context["item"]
+        if (
+            context["profile"].get("mailbox_id") != mailbox_id
+            or context["exchange_id"] != exchange_id or getattr(item, "id", None) != exchange_id
+        ):
+            raise MailServiceError("Message mismatch")
+        matches = [
+            part for part in getattr(item, "attachments", None) or []
+            if self._extract_attachment_raw_id(part) == attachment_id
+        ]
+        if len(matches) != 1 or not isinstance(matches[0], FileAttachment):
+            raise MailServiceError("Unknown attachment")
+        part = matches[0]
+        mime = str(part.content_type or "").partition(";")[0].strip().lower()
+        cid = self._normalize_attachment_content_id(part.content_id)
+        if (
+            part.is_inline or cid in referenced_inline_content_ids(getattr(item, "body", None))
+            or name != part.name or size != part.size or mime not in allowed | {"application/octet-stream"}
+        ):
+            raise MailServiceError("Attachment metadata changed")
+        payload = self._build_attachment_download_payload(attachment=part, account=context["account"])
+        if payload is None or payload[0] != name or not payload[2]:
+            raise MailServiceError("Attachment content unavailable")
+        if len(payload[2]) > limit:
+            raise MailPayloadTooLargeError("Unsupported attachment size")
+        if not isinstance(payload[2], bytes):
+            raise MailServiceError("Attachment content unavailable")
+        return hashlib.sha256(payload[2]).hexdigest(), payload[2]
+
     def forward_attachments(
         self, *, user_id: int, mailbox_id: str, message_id: str, message: dict,
     ) -> tuple[list[dict], list[tuple[str, bytes]]]:
@@ -5696,20 +5769,25 @@ class MailService:
             )
             if error_code == "MAIL_EXCHANGELIB_MISSING":
                 raise MailServiceError("exchangelib package is not installed") from exc
-            self._log_message(
-                message_id=message_id,
-                user_id=int(profile["user"]["id"]),
-                username=_normalize_text(profile["user"].get("username")),
-                direction="outgoing",
-                folder_hint="sent",
-                subject=final_subject,
-                recipients=recipients,
-                status="unknown" if outcome_unknown else "failed",
-                error_text=str(exc),
-            )
+            try:
+                self._log_message(
+                    message_id=message_id,
+                    user_id=int(profile["user"]["id"]),
+                    username=_normalize_text(profile["user"].get("username")),
+                    direction="outgoing",
+                    folder_hint="sent",
+                    subject=final_subject,
+                    recipients=recipients,
+                    status="unknown" if outcome_unknown else "failed",
+                    error_text=str(exc),
+                )
+            except Exception:
+                # A local log failure must never change the delivery outcome.
+                logger.warning("Mail send error log unavailable: code=%s", error_code)
             if outcome_unknown:
                 raise MailServiceError(
-                    f"Failed to confirm message delivery (the message may have been sent; check Sent items): {exc}"
+                    f"Failed to confirm message delivery (the message may have been sent; check Sent items): {exc}",
+                    code="MAIL_SEND_UNKNOWN",
                 ) from exc
             if error_code == "MAIL_SEND_SOURCE_UNAVAILABLE":
                 raise MailServiceError(str(exc), code=error_code, status_code=409) from exc

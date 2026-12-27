@@ -141,13 +141,17 @@ class BalancesSearchArgs(BaseModel):
 
 
 class ItRequestsSearchArgs(BaseModel):
+    request_number: Optional[str] = Field(
+        default=None, min_length=1, max_length=200,
+        description="Exact purchase request number. Includes closed requests unless view is explicit. Omit query.",
+    )
     query: Optional[str] = Field(default=None, max_length=200, description="Request number, initiator, department or item")
     view: Literal["active", "history", "all"] = "active"
     overdue_only: bool = False
     limit: int = Field(default=15, ge=1, le=MAX_ROWS)
     cursor: Optional[str] = Field(default=None, max_length=1000, description="Opaque next_cursor returned by the previous page")
 
-    @field_validator("query", mode="before")
+    @field_validator("query", "request_number", mode="before")
     @classmethod
     def _normalize(cls, value):
         return _normalize_text(value) or None
@@ -261,21 +265,42 @@ class BalancesSearchTool(AiTool):
         )
 
 
+def _it_snapshot_info(payload: dict[str, Any]) -> dict[str, Any]:
+    """Expose the age, never the connection error or private cache details."""
+    cache = payload.get("cache") if isinstance(payload.get("cache"), dict) else {}
+    age = payload.get("age_seconds", cache.get("age_seconds"))
+    ttl = cache.get("ttl_seconds")
+    as_of = payload.get("as_of") or cache.get("last_success_at") or payload.get("last_success_at")
+    stale = bool(payload.get("stale") or cache.get("stale") or (
+        type(age) in (float, int) and type(ttl) in (float, int) and age >= ttl
+    ))
+    info = {"as_of": as_of, "stale": stale if as_of or stale else None}
+    if stale:
+        info["notice"] = "Данные 1С устарели. Укажите дату снимка, текущий статус требует проверки."
+    elif not as_of:
+        info["notice"] = "Время обновления данных 1С неизвестно."
+    return info
+
+
 class ItRequestsSearchTool(AiTool):
     tool_id = WAREHOUSE_TOOL_IT_REQUESTS_SEARCH
     description = (
         "1C IT purchase requests (заявки на ИТ-оборудование): stage, progress, required date, overdue, initiator, "
-        "warehouse and items. Use for 'какие ИТ-заявки просрочены', 'статус заявки 123-ИТ', 'заявки отдела продаж'."
+        "warehouse and items. For a known number use request_number, including closed requests. "
+        "Check notice, stale, truncated and the date before reporting status. A draft is not a purchase request."
     )
     input_model = ItRequestsSearchArgs
     stage = "checking_itinvent"
 
     def execute(self, *, context: AiToolExecutionContext, args: ItRequestsSearchArgs) -> AiToolResult:
+        if args.query and args.request_number:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Укажите номер заявки или строку поиска.")
+        view = "all" if args.request_number and "view" not in args.model_fields_set else args.view
         try:
             payload = run_coroutine(
                 _warehouse_service().get_it_requests(
-                    view=args.view,
-                    search=args.query or "",
+                    view=view,
+                    search=args.request_number or args.query or "",
                     overdue=True if args.overdue_only else None,
                     limit=args.limit,
                     cursor=args.cursor,
@@ -285,17 +310,35 @@ class ItRequestsSearchTool(AiTool):
         except Exception as exc:
             logger.warning("ai warehouse.it_requests failed: %s", type(exc).__name__)
             return AiToolResult(tool_id=self.tool_id, ok=False, error=_warehouse_error(exc))
-        items = [_request_summary(item) for item in list((payload or {}).get("items") or []) if isinstance(item, dict)]
+        if not isinstance(payload, dict) or not isinstance(payload.get("items"), list) or any(
+            not isinstance(row, dict) or not row.get("request_ref") for row in payload["items"]
+        ):
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Не удалось проверить список заявок 1С.")
+        rows = payload["items"]
+        if args.request_number:
+            rows = [row for row in rows
+                    if _normalize_text(row.get("request_number")).casefold() == args.request_number.casefold()]
+        items = [_request_summary(row) for row in rows]
+        cursor = payload.get("next_cursor") or None
+        more = bool(cursor or payload.get("has_more"))
+        changed = bool(payload.get("snapshot_changed"))
+        incomplete = bool(payload.get("truncated") or changed or (more and not cursor))
+        info = _it_snapshot_info(payload)
+        if incomplete or (args.request_number and (more or args.cursor)):
+            info["notice"] = (info.get("notice", "") + " Видна только часть списка 1С. Проверьте остальные записи.").strip()
+        total = len(items) if args.request_number else payload.get("total", len(items))
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             data={
-                "view": args.view,
-                "total": (payload or {}).get("total", len(items)),
+                **info,
+                "view": view,
+                "total": None if incomplete or (args.request_number and (more or args.cursor)) else total,
                 "count": len(items),
-                "has_more": bool((payload or {}).get("next_cursor")),
-                "next_cursor": (payload or {}).get("next_cursor") or None,
-                "truncated": bool((payload or {}).get("next_cursor")),
+                "has_more": more,
+                "next_cursor": cursor,
+                "truncated": incomplete or more,
+                "snapshot_changed": changed,
                 "items": items,
             },
         )
@@ -315,7 +358,7 @@ class ItRequestGetTool(AiTool):
             )
         except Exception as exc:
             return AiToolResult(tool_id=self.tool_id, ok=False, error=_warehouse_error(exc))
-        if not isinstance(detail, dict):
+        if not isinstance(detail, dict) or _normalize_text(detail.get("request_ref")).casefold() != args.request_ref.casefold():
             return AiToolResult(tool_id=self.tool_id, ok=False, error="ИТ-заявка не найдена.")
         positions = []
         for position in list(detail.get("positions") or [])[:30]:
@@ -331,6 +374,7 @@ class ItRequestGetTool(AiTool):
                 }
             )
         summary = _request_summary(detail)
+        summary.update(_it_snapshot_info(detail))
         summary["positions"] = positions
         summary["positions_returned"] = len(positions)
         summary["positions_truncated"] = len(detail.get("positions") or []) > 30
