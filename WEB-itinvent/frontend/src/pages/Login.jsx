@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { authAPI } from '../api/auth';
 import { windowsSsoAPI } from '../api/windowsSso';
+import LoginMark from '../components/brand/LoginMark';
 import DesktopInstallerDownload from '../components/desktop/DesktopInstallerDownload';
 import MobileInstallerDownload from '../components/mobile/MobileInstallerDownload';
 import { useAuth } from '../contexts/AuthContext';
@@ -1799,31 +1800,30 @@ function Login() {
   const secondaryButtonClassName = 'flex min-h-12 w-full items-center justify-center rounded-[16px] border border-white/10 bg-white/[0.045] px-5 text-sm font-semibold text-white/78 transition hover:bg-white/[0.08]';
 
   const renderStatusRail = () => (
-    <aside className="hidden min-h-[620px] flex-col rounded-[32px] border border-white/10 bg-white/[0.045] p-8 shadow-[0_28px_90px_rgba(2,6,23,0.38)] backdrop-blur-2xl md:flex">
-      <div className="space-y-8">
+    <aside className="hidden min-w-0 flex-col overflow-hidden rounded-[32px] border border-cyan-100/12 bg-[radial-gradient(ellipse_at_50%_35%,#103255_0%,#091727_49%,#080f19_100%)] p-6 shadow-[0_28px_90px_rgba(2,6,23,0.38)] md:flex lg:p-8">
+      <div className="flex flex-col gap-5">
         <div className="flex items-center justify-between gap-4">
-          <div className="text-sm font-semibold tracking-[0.08em] text-white/76">HUB-IT</div>
+          <div className="text-base font-bold tracking-[0.16em] text-white">HUB<span className="text-cyan-200">-IT</span></div>
           <div className="rounded-full border border-emerald-300/18 bg-emerald-300/10 px-3 py-1 text-xs font-semibold text-emerald-100">
             Защищено
           </div>
         </div>
 
-        <div className="max-w-[38rem] space-y-5">
-          <div className="text-[clamp(2.6rem,5vw,5.4rem)] font-semibold leading-[0.96] tracking-[-0.06em] text-white">
-            Единый вход в рабочие сервисы
-          </div>
-        </div>
+        {!isCompactViewport && <LoginMark checking={loading || trustedDeviceBusy} />}
+        <h1 className="text-center text-[clamp(1.65rem,3.55vw,3.8rem)] font-semibold leading-[1.04] tracking-[-0.045em] text-white">
+          Единый вход в <span className="block text-cyan-200">рабочие сервисы</span>
+        </h1>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="mt-2 grid grid-cols-2 gap-2 xl:grid-cols-4">
           {[
             ['Сеть', networkLabel],
             ['Способ', methodLabel],
             ['2FA', twofaLabel],
             ['Шаг', stageLabel],
           ].map(([label, value]) => (
-            <div key={label} className="rounded-[22px] border border-white/10 bg-black/16 p-4">
-              <div className="text-xs font-semibold uppercase tracking-[0.16em] text-white/36">{label}</div>
-              <div className="mt-2 text-sm font-semibold text-white/84">{value}</div>
+            <div key={label} className="rounded-2xl border border-white/10 bg-white/[0.035] p-3">
+              <div className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-400">{label}</div>
+              <div className="mt-1 text-sm font-semibold text-slate-100">{value}</div>
             </div>
           ))}
         </div>
@@ -2421,7 +2421,7 @@ function Login() {
               'relative overflow-hidden border shadow-[0_24px_80px_rgba(2,6,23,0.48)]',
               isMobileMinimalStep
                 ? 'login-mobile-card rounded-[24px] border border-white/10 bg-[#111820] p-4 shadow-none'
-                : 'rounded-[28px] border-white/10 bg-white/[0.07] p-5 backdrop-blur-xl sm:p-6',
+                : 'rounded-[28px] border-cyan-100/15 bg-[#122033]/75 p-5 backdrop-blur-xl sm:p-6',
             )}
             style={isMobileMinimalStep ? undefined : {
               boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.12), 0 24px 72px rgba(2,6,23,0.52)',
