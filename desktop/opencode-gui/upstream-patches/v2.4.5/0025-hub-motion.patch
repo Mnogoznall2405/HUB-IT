@@ -1,0 +1,55 @@
+--- a/bun.lock
++++ b/bun.lock
+@@ -88,4 +88,5 @@
+         "qr-scanner": "1.4.2",
+         "solid-js": "catalog:",
++        "three": "0.180.0",
+       },
+       "devDependencies": {
+@@ -97,4 +98,5 @@
+         "@types/bun": "catalog:",
+         "@types/node": "catalog:",
++        "@types/three": "0.180.0",
+         "@typescript/native": "catalog:",
+         "diff": "catalog:",
+--- a/packages/app/package.json
++++ b/packages/app/package.json
+@@ -44,4 +44,5 @@
+     "@types/bun": "catalog:",
+     "@types/node": "catalog:",
++    "@types/three": "0.180.0",
+     "@typescript/native": "catalog:",
+     "diff": "catalog:",
+@@ -85,5 +86,6 @@
+     "fuzzysort": "catalog:",
+     "qr-scanner": "1.4.2",
+-    "solid-js": "catalog:"
++    "solid-js": "catalog:",
++    "three": "0.180.0"
+   }
+ }
+--- a/packages/app/src/new-session/view.tsx
++++ b/packages/app/src/new-session/view.tsx
+@@ -42,4 +42,5 @@
+ import { NewSessionBrickBreaker } from "./brick-breaker"
+ import { NewSessionPinBoard } from "./pin-board"
++import { HubOrb } from "@/hub-orb"
+ import { NewSessionWordmark } from "./wordmark"
+ import {
+@@ -117,5 +118,6 @@
+             >
+               <h1 class="hub-assistant-brand">
+-                <img src={`${import.meta.env.BASE_URL}hub-assistant.svg`} alt="" /> HUB Assistant
++                <HubOrb typing={!!props.composer.value()} busy={!!props.composer.view.submit.busy?.()} />
++                HUB Assistant
+               </h1>
+             </Show>
+--- a/packages/session-ui/src/message/message-content.tsx
++++ b/packages/session-ui/src/message/message-content.tsx
+@@ -1164,5 +1164,5 @@
+   return (
+     <Show when={props.text}>
+-      <div data-component="text-part" data-timeline-part-id={props.id}>
++      <div data-component="text-part" data-streaming={props.message.time.completed === undefined} data-timeline-part-id={props.id}>
+         <div data-slot="text-part-body">
+           <PacedMarkdown text={props.text} cacheKey={props.id} streaming={props.message.time.completed === undefined} />

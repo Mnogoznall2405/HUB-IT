@@ -38,19 +38,87 @@ html[data-hub-assistant="employee"] [data-component="workspace-file-tree"] {
 
 /* New conversation heading. */
 .hub-assistant-brand {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 12px;
+  justify-content: center;
+  flex-direction: column;
+  gap: 8px;
   font-size: clamp(24px, 4vw, 36px);
   line-height: 1.2;
   font-weight: 650;
   letter-spacing: -0.02em;
 }
 
-.hub-assistant-brand img {
-  width: 1.15em;
-  height: 1.15em;
-  flex-shrink: 0;
+html[data-hub-assistant="employee"] [data-component="new-session"]:has(.hub-assistant-brand) {
+  background-image: radial-gradient(ellipse at 50% 32%, rgb(32 149 253 / 9%), transparent 57%);
+}
+
+[data-component="new-session"] > div:has(> div > .hub-assistant-brand) {
+  top: clamp(8px, 12vh, 156px);
+}
+
+.hub-orb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: clamp(100px, 23vh, 224px);
+  aspect-ratio: 1;
+  pointer-events: none;
+}
+
+.hub-orb::before {
+  content: "";
+  position: absolute;
+  inset: -30%;
+  background: radial-gradient(closest-side, rgb(40 127 255 / 27%), rgb(16 185 255 / 8%) 60%, transparent);
+}
+
+.hub-orb img { position: relative; width: 55%; }
+.hub-orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hub-orb:has(canvas) img { visibility: hidden; }
+
+/* Preserve the composer's space when the soft keyboard or a split pane is open. */
+@media (max-height: 600px), (max-width: 520px) {
+  .hub-assistant-brand { flex-direction: row; font-size: 22px; }
+  .hub-orb { width: 56px; }
+  [data-component="new-session"] > div:has(> div > .hub-assistant-brand) { top: 4vh; }
+}
+
+/* A CSS-only miniature while OpenCode works. No GPU contexts in the transcript. */
+html[data-hub-assistant="employee"] [data-component="session-working"]::before,
+html[data-hub-assistant="employee"] [data-component="text-part"][data-streaming="true"]::before {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-inline-end: 8px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 25%, #c1ffff, #00c8fc 28%, #2256e6 63%, #4025a9);
+  box-shadow: 0 0 12px #00acfc52;
+}
+
+html[data-hub-assistant="employee"] [data-component="text-part"][data-streaming="true"] {
+  position: relative;
+}
+
+html[data-hub-assistant="employee"] [data-component="text-part"][data-streaming="true"]::before {
+  position: absolute;
+  inset-inline-start: -14px;
+  top: 0.45em;
+  width: 9px;
+  height: 9px;
+}
+
+html[data-hub-assistant="employee"][data-motion="full"] [data-component="session-working"]::before {
+  animation: hub-orb-pulse 1.6s ease-in-out infinite;
+}
+
+html[data-hub-assistant="employee"][data-motion="full"] [data-component="text-part"][data-streaming="true"]::before {
+  animation: hub-orb-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes hub-orb-pulse {
+  50% { transform: scale(.8); opacity: .7; }
 }
 
 /* Defensive hidden state for any surface explicitly annotated by a later host integration. */

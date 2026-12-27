@@ -159,6 +159,12 @@
       "appliesTo": "packages/session-ui/src/message/message-content.tsx",
       "sha256": "41FB9F8EB726BAA3129F00E352E803BFF48AEE75BA3879A0F1BB7667ED5DA396",
       "sizeBytes": 6694
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0025-hub-motion.patch",
+      "appliesTo": "bun.lock, packages/app/package.json, packages/app/src/new-session/view.tsx, packages/session-ui/src/message/message-content.tsx",
+      "sha256": "DB3BDD51679A5F18C76B7F9211D7D73CB8FF4F3CADB455E491CBCAB1943A4AFD",
+      "sizeBytes": 2004
     }
   ],
   "packageOverlay": "upstream-package/v2.4.5",

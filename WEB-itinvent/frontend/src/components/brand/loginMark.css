@@ -1,0 +1,36 @@
+.login-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  flex: none;
+  isolation: isolate;
+  width: 116%;
+  height: clamp(220px, min(38vh, 34vw), 390px);
+  margin: -12px -8%;
+  mask-image: radial-gradient(ellipse closest-side, black 70%, transparent 100%);
+}
+
+.login-mark::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(closest-side, rgb(0 170 255 / 22%), rgb(0 170 255 / 7%) 55%, transparent);
+}
+
+.login-mark canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.login-mark img {
+  position: absolute;
+  height: 94%;
+  width: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 0 26px rgb(0 198 255 / 48%));
+}
+
+.login-mark:has(canvas) img { visibility: hidden; }
