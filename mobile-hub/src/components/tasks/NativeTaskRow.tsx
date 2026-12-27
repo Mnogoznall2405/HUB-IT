@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { HubTask } from '../../api/taskApi';
 import { taskStatusLabel } from '../../tasks/taskActions';
 import { formatTaskDate, taskPerson, taskPriorityLabel, taskSubtaskProgress } from '../../tasks/taskFormat';
-import type { FluentTokens } from '../../theme/fluentTokens';
+import { heading, identityColor, type FluentTokens } from '../../theme/workspaceTokens';
 
 export const NativeTaskRow = memo(function NativeTaskRow({ task, tokens, personRole = 'assignee', onPress }: {
   task: HubTask;
@@ -16,7 +16,9 @@ export const NativeTaskRow = memo(function NativeTaskRow({ task, tokens, personR
   const due = formatTaskDate(task.due_at);
   const overdue = Boolean(task.is_overdue);
   const priority = taskPriorityLabel(task.priority);
-  const accent = overdue ? tokens.error : task.status === 'done' ? tokens.success : tokens.primary;
+  const accent = task.status === 'done' ? tokens.success : task.status === 'in_progress' ? tokens.warning : tokens.accentText;
+  const person = taskPerson(task, personRole);
+  const initials = person.split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
   const title = String(task.title || '').trim() || 'Задача';
   const personLabel = personRole === 'created_by' ? 'Поставил' : 'Исполнители';
   const hasAttachments = Boolean(task.has_attachments) || Boolean(task.attachments?.length);
@@ -28,24 +30,39 @@ export const NativeTaskRow = memo(function NativeTaskRow({ task, tokens, personR
       testID={`native-task-row-${task.id}`}
       onPress={() => onPress(task)}
       accessibilityRole="button"
-      accessibilityLabel={`${title}. ${status}. Срок: ${due}. ${personLabel}: ${taskPerson(task, personRole)}. ${priority}`}
+      accessibilityLabel={[title, status, `${overdue ? 'Просрочено' : 'Срок'}: ${due}`, `${personLabel}: ${person}`, priority,
+        isSubtask && 'Подзадача', subtasks.total > 0 && `Подзадачи ${subtasks.done} из ${subtasks.total}`,
+        task.has_unread_comments && 'Новые комментарии', hasAttachments && 'Есть файлы'].filter(Boolean).join('. ')}
       style={({ pressed }) => [
         styles.row,
-        { borderBottomColor: tokens.borderSoft },
-        pressed && { backgroundColor: tokens.actionHover },
+        { backgroundColor: tokens.panelSolid, boxShadow: tokens.shadowSoft },
+        pressed && { opacity: 0.8 },
       ]}
     >
       <View style={styles.body}>
+        <View style={styles.metaRow}>
+          <Text style={[styles.statusText, { color: accent, backgroundColor: `${accent}14` }]}>{status}</Text>
+          <View style={[styles.signalItem, { marginLeft: 'auto' }]}>
+            <MaterialCommunityIcons name={overdue ? 'clock-alert-outline' : 'calendar-blank-outline'} size={16} color={overdue ? tokens.error : tokens.iconMuted} />
+            <Text style={[styles.metaText, { color: overdue ? tokens.error : tokens.textSecondary }]}>
+              {overdue ? `Просрочено · ${due}` : due}
+            </Text>
+          </View>
+        </View>
         <Text numberOfLines={2} style={[styles.title, { color: tokens.textPrimary }]}>{title}</Text>
         <View style={styles.metaRow}>
-          <Text style={[styles.statusText, { color: accent }]}>{status}</Text>
-          <Text style={[styles.metaText, { color: overdue ? tokens.error : tokens.textSecondary }]}>
-            {overdue ? `Просрочено · ${due}` : due}
-          </Text>
+          <View style={[styles.avatar, { backgroundColor: person === 'Не указан' ? tokens.accentSoft : identityColor(person) }]}>
+            {person === 'Не указан' ? <MaterialCommunityIcons name="account-outline" size={17} color={tokens.iconMuted} />
+              : <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.initials, { color: '#fff' }]}>{initials}</Text>}
+          </View>
+          <Text numberOfLines={2} style={[styles.metaText, { flex: 1, color: tokens.textSecondary }]}>{person}</Text>
+          {task.priority === 'urgent' || task.priority === 'high' || task.priority === 'low' ? (
+            <View style={styles.signalItem}>
+              <MaterialCommunityIcons name="flag-outline" size={16} color={tokens.iconMuted} />
+              <Text style={[styles.metaText, { color: tokens.textSecondary }]}>{priority}</Text>
+            </View>
+          ) : null}
         </View>
-        <Text numberOfLines={2} style={[styles.metaText, { color: tokens.textSecondary }]}>
-          {personLabel}: {taskPerson(task, personRole)} · {priority}
-        </Text>
         {task.has_unread_comments || hasAttachments || subtasks.total > 0 || isSubtask ? (
           <View style={styles.signalRow}>
             {isSubtask ? (
@@ -56,16 +73,16 @@ export const NativeTaskRow = memo(function NativeTaskRow({ task, tokens, personR
             ) : null}
             {subtasks.total > 0 ? (
               <View style={styles.signalItem}>
-                <MaterialCommunityIcons name="source-branch" size={14} color={tokens.primary} />
-                <Text testID={`native-task-row-subtasks-${task.id}`} style={[styles.signalText, { color: tokens.primary }]}>
+                <MaterialCommunityIcons name="source-branch" size={14} color={tokens.accentText} />
+                <Text testID={`native-task-row-subtasks-${task.id}`} style={[styles.signalText, { color: tokens.accentText }]}>
                   Подзадачи {subtasks.done}/{subtasks.total}
                 </Text>
               </View>
             ) : null}
             {task.has_unread_comments ? (
               <View style={styles.signalItem}>
-                <MaterialCommunityIcons name="message-badge-outline" size={14} color={tokens.primary} />
-                <Text style={[styles.signalText, { color: tokens.primary }]}>Новые комментарии</Text>
+                <MaterialCommunityIcons name="message-badge-outline" size={14} color={tokens.accentText} />
+                <Text style={[styles.signalText, { color: tokens.accentText }]}>Новые комментарии</Text>
               </View>
             ) : null}
             {hasAttachments ? (
@@ -77,27 +94,28 @@ export const NativeTaskRow = memo(function NativeTaskRow({ task, tokens, personR
           </View>
         ) : null}
       </View>
-      <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} style={styles.chevron} />
     </Pressable>
   );
 });
 
 const styles = StyleSheet.create({
   row: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderRadius: 17,
+    marginVertical: 5,
     paddingVertical: 12,
-    paddingHorizontal: 4,
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
   },
-  body: { flex: 1, minWidth: 0, gap: 5 },
-  title: { fontSize: 15, lineHeight: 20, fontWeight: '800' },
+  body: { flex: 1, minWidth: 0, gap: 8 },
+  title: { ...heading, fontSize: 17, lineHeight: 23 },
   metaRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 4 },
-  statusText: { fontSize: 12, fontWeight: '800' },
+  statusText: { fontSize: 13, fontWeight: '700', paddingVertical: 4, paddingHorizontal: 9, borderRadius: 9, overflow: 'hidden' },
+  avatar: { width: 27, height: 27, borderRadius: 14, justifyContent: 'center', alignItems: 'center', padding: 2 },
+  initials: { fontSize: 11, fontWeight: '800' },
   metaText: { flexShrink: 1, minWidth: 0, fontSize: 13, fontWeight: '600' },
   signalRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
-  signalItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  signalText: { fontSize: 12, fontWeight: '700' },
-  chevron: { marginTop: 2 },
+  signalItem: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%' },
+  signalText: { fontSize: 12, fontWeight: '700', flexShrink: 1 },
 });

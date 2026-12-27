@@ -42,9 +42,9 @@ export function NativeConsumablePairPanel({
         onPress={onToggleExpanded}
         style={styles.header}
       >
-        <MaterialCommunityIcons name="swap-horizontal" size={20} color={tokens.primary} />
+        <MaterialCommunityIcons name="swap-horizontal" size={20} color={tokens.accentText} />
         <Text style={[styles.title, { color: tokens.textPrimary }]}>Списание расходника в МФУ</Text>
-        {busy ? <ActivityIndicator size="small" color={tokens.primary} /> : null}
+        {busy ? <ActivityIndicator size="small" color={tokens.accentText} /> : null}
         <Pressable
           testID="native-pair-cancel"
           accessibilityRole="button"
@@ -79,7 +79,7 @@ export function NativeConsumablePairPanel({
           </View>
           {consumable && !mfu && onChooseMfu ? (
             <Pressable accessibilityRole="button" disabled={busy} onPress={onChooseMfu} style={styles.chooseMfu}>
-              <Text style={[styles.slotText, { color: tokens.primary }]}>Выбрать МФУ вручную</Text>
+              <Text style={[styles.slotText, { color: tokens.accentText }]}>Выбрать МФУ вручную</Text>
             </Pressable>
           ) : null}
           <Text style={[styles.hint, { color: tokens.textSecondary }]}>

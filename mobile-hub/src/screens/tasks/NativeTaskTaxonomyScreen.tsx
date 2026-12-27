@@ -14,8 +14,10 @@ import {
   type TaskProject,
 } from '../../api/taskApi';
 import { useAuth } from '../../auth/AuthContext';
+import { TaskSheet } from '../../components/tasks/TaskDetailPanels';
+import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import {
   AccountLoading,
   AccountPrimaryButton,
@@ -91,11 +93,25 @@ function TaxonomyFields({ draft, tokens, prefix, onChange }: {
 export function NativeTaskTaxonomyScreen() {
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const allowed = hasPermission('tasks.write');
   const [projects, setProjects] = useState<TaskProject[]>([]);
   const [objects, setObjects] = useState<TaskObject[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [creating, setCreating] = useState<'project' | 'object' | null>(null);
+  const selectedProject = projects.find(item => item.id === selectedProjectId);
+  const back = () => {
+    if (selectedProject) {
+      setSelectedProjectId('');
+      setMessage('');
+      setError('');
+    } else router.back();
+  };
+  useAndroidBackHandler(() => {
+    if (!selectedProject || !allowed) return false;
+    back();
+    return true;
+  });
   const [editingProjectId, setEditingProjectId] = useState('');
   const [editingObjectId, setEditingObjectId] = useState('');
   const [projectDraft, setProjectDraft] = useState<TaxonomyDraft>({ name: '', code: '', description: '', isActive: true });
@@ -109,6 +125,7 @@ export function NativeTaskTaxonomyScreen() {
   const [message, setMessage] = useState('');
 
   const load = useCallback(async (refresh = false) => {
+    if (offlineMode) { setLoading(false); setRefreshing(false); return; }
     refresh ? setRefreshing(true) : setLoading(true);
     setError('');
     try {
@@ -120,14 +137,14 @@ export function NativeTaskTaxonomyScreen() {
       setObjects(nextObjects);
       setSelectedProjectId((current) => current && nextProjects.some((item) => item.id === current)
         ? current
-        : String(nextProjects[0]?.id || ''));
+        : '');
     } catch (cause) {
       setError(formatApiError(cause, 'Не удалось загрузить проекты и объекты.'));
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [offlineMode]);
 
   useEffect(() => {
     if (allowed) void load();
@@ -145,6 +162,7 @@ export function NativeTaskTaxonomyScreen() {
     setMessage('');
     try {
       await operation();
+      setCreating(null);
       setMessage(successMessage);
     } catch (cause) {
       setError(formatApiError(cause, 'Не удалось сохранить справочник.'));
@@ -242,11 +260,16 @@ export function NativeTaskTaxonomyScreen() {
 
   return (
     <AccountScreenScaffold
-      title="Проекты и объекты"
-      onBack={() => router.back()}
+      title={selectedProject ? 'Объекты проекта' : 'Проекты и объекты'}
+      onBack={back}
       tokens={tokens}
       refreshing={refreshing}
-      onRefresh={() => { void load(true); }}
+      onRefresh={offlineMode || saving ? undefined : () => { void load(true); }}
+      footer={!loading ? (
+        <AccountPrimaryButton tokens={tokens} testID="native-task-taxonomy-add"
+          label={selectedProject ? 'Создать объект' : 'Создать проект'} disabled={offlineMode || saving}
+          onPress={() => { setError(''); setMessage(''); setCreating(selectedProject ? 'object' : 'project'); }} />
+      ) : undefined}
     >
       {offlineMode ? <Text accessibilityRole="alert" style={[styles.status, { color: tokens.warning }]}>Офлайн: изменение справочников отключено.</Text> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.status, { color: tokens.error }]}>{error}</Text> : null}
@@ -255,85 +278,108 @@ export function NativeTaskTaxonomyScreen() {
 
       {!loading ? (
         <>
-          <AccountSectionCard tokens={tokens} title="Проекты" description="Отключение сохраняет историю задач и скрывает проект из новых форм.">
-            {projects.map((item) => (
+          <AccountSectionCard tokens={tokens} title={selectedProject ? 'Выбранный проект' : 'Проекты'}>
+            {!projects.length ? <Text style={{ color: tokens.textSecondary }}>Нет доступных проектов.</Text> : null}
+            {(selectedProject ? [selectedProject] : projects).map((item) => (
               <View key={item.id} style={[styles.item, { borderBottomColor: tokens.borderSoft }]}> 
                 {editingProjectId === item.id ? (
-                  <>
+                  <TaskSheet title="Изменить проект" tokens={tokens} busy={saving} onClose={() => setEditingProjectId('')}>
+                    {error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text> : null}
                     <TaxonomyFields draft={projectDraft} tokens={tokens} prefix={`native-task-project-edit-${item.id}`} onChange={setProjectDraft} />
+                    {!projectDraft.isActive ? <Text style={{ color: tokens.warning }}>Проект исчезнет из новых форм. Старые задачи останутся.</Text> : null}
                     <View style={styles.buttonRow}>
                       <View style={styles.flex}><AccountSecondaryButton tokens={tokens} label="Отмена" disabled={saving} onPress={() => setEditingProjectId('')} /></View>
                       <View style={styles.flex}><AccountPrimaryButton testID={`native-task-project-save-${item.id}`} tokens={tokens} label={saving ? 'Сохраняем…' : 'Сохранить'} disabled={saving || offlineMode} onPress={() => { void saveProject(item); }} /></View>
                     </View>
-                  </>
+                  </TaskSheet>
                 ) : (
                   <View style={styles.itemSummary}>
+                    <MaterialCommunityIcons name={selectedProject ? 'folder-open-outline' : 'folder-outline'} size={24} color={tokens.accentText} />
                     <Pressable
                       testID={`native-task-project-${item.id}`}
-                      onPress={() => setSelectedProjectId(String(item.id))}
+                      onPress={() => { if (selectedProject) back(); else { setSelectedProjectId(String(item.id)); setMessage(''); } }}
                       accessibilityRole="button"
+                      accessibilityHint={selectedProject ? 'Вернуться к списку проектов' : 'Открыть объекты проекта'}
                       accessibilityState={{ selected: selectedProjectId === String(item.id) }}
-                      style={styles.flex}
+                      style={[styles.flex, styles.projectButton]}
                     >
                       <Text style={[styles.itemTitle, { color: tokens.textPrimary }]}>{item.name}</Text>
-                      <Text style={[styles.itemMeta, { color: item.is_active === false ? tokens.error : tokens.textSecondary }]}>{item.code || 'Без кода'} · {item.is_active === false ? 'отключён' : 'активен'}</Text>
+                      <Text style={[styles.itemMeta, { color: tokens.textSecondary }]}>{item.code || 'Без кода'} · {draftFrom(item).isActive ? 'активен' : 'отключён'}</Text>
                     </Pressable>
                     <Pressable
                       testID={`native-task-project-edit-open-${item.id}`}
-                      onPress={() => { setEditingProjectId(String(item.id)); setProjectDraft(draftFrom(item)); }}
+                      disabled={offlineMode || saving}
+                      onPress={() => { setError(''); setEditingProjectId(String(item.id)); setProjectDraft(draftFrom(item)); }}
                       accessibilityRole="button"
                       accessibilityLabel={`Редактировать проект ${item.name}`}
                       style={styles.iconButton}
                     >
-                      <MaterialCommunityIcons name="pencil-outline" size={21} color={tokens.primary} />
+                      <MaterialCommunityIcons name="pencil-outline" size={21} color={tokens.accentText} />
                     </Pressable>
                   </View>
                 )}
               </View>
             ))}
-            <Text style={[styles.subheading, { color: tokens.textPrimary }]}>Новый проект</Text>
+          </AccountSectionCard>
+          {creating === 'project' ? (
+            <TaskSheet title="Новый проект" tokens={tokens} busy={saving} onClose={() => setCreating(null)}>
+            {error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text> : null}
             <TaxonomyFields draft={newProject} tokens={tokens} prefix="native-task-project-new" onChange={setNewProject} />
             <AccountPrimaryButton testID="native-task-project-create" tokens={tokens} label={saving ? 'Создаём…' : 'Создать проект'} disabled={saving || offlineMode} onPress={() => { void addProject(); }} />
-          </AccountSectionCard>
+            </TaskSheet>
+          ) : null}
 
-          <AccountSectionCard tokens={tokens} title="Объекты" description={selectedProjectId ? `Проект: ${projects.find((item) => String(item.id) === selectedProjectId)?.name || selectedProjectId}` : 'Сначала выберите проект'}>
+          {selectedProject ? (
+          <AccountSectionCard tokens={tokens} title={`Объекты · ${visibleObjects.length}`}>
+            {!visibleObjects.length ? <Text style={{ color: tokens.textSecondary }}>В проекте пока нет объектов.</Text> : null}
             {visibleObjects.map((item) => (
               <View key={item.id} style={[styles.item, { borderBottomColor: tokens.borderSoft }]}> 
                 {editingObjectId === item.id ? (
-                  <>
+                  <TaskSheet title="Изменить объект" tokens={tokens} busy={saving} onClose={() => setEditingObjectId('')}>
+                    {error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text> : null}
+                    <Text style={{ color: tokens.textSecondary }}>Проект: {selectedProject.name}</Text>
                     <TaxonomyFields draft={objectDraft} tokens={tokens} prefix={`native-task-object-edit-${item.id}`} onChange={setObjectDraft} />
+                    {!objectDraft.isActive ? <Text style={{ color: tokens.warning }}>Объект исчезнет из новых форм. Старые задачи останутся.</Text> : null}
                     <View style={styles.buttonRow}>
                       <View style={styles.flex}><AccountSecondaryButton tokens={tokens} label="Отмена" disabled={saving} onPress={() => setEditingObjectId('')} /></View>
                       <View style={styles.flex}><AccountPrimaryButton testID={`native-task-object-save-${item.id}`} tokens={tokens} label={saving ? 'Сохраняем…' : 'Сохранить'} disabled={saving || offlineMode} onPress={() => { void saveObject(item); }} /></View>
                     </View>
-                  </>
+                  </TaskSheet>
                 ) : (
                   <View style={styles.itemSummary}>
+                    <MaterialCommunityIcons name="map-marker-outline" size={24} color={tokens.accentText} />
                     <View style={styles.flex}>
                       <Text style={[styles.itemTitle, { color: tokens.textPrimary }]}>{item.name}</Text>
-                      <Text style={[styles.itemMeta, { color: item.is_active === false ? tokens.error : tokens.textSecondary }]}>{item.code || 'Без кода'} · {item.is_active === false ? 'отключён' : 'активен'}</Text>
+                      <Text style={[styles.itemMeta, { color: tokens.textSecondary }]}>{item.code || 'Без кода'} · {draftFrom(item).isActive ? 'активен' : 'отключён'}</Text>
                     </View>
                     <Pressable
                       testID={`native-task-object-edit-open-${item.id}`}
-                      onPress={() => { setEditingObjectId(String(item.id)); setObjectDraft(draftFrom(item)); }}
+                      disabled={offlineMode || saving}
+                      onPress={() => { setError(''); setEditingObjectId(String(item.id)); setObjectDraft(draftFrom(item)); }}
                       accessibilityRole="button"
                       accessibilityLabel={`Редактировать объект ${item.name}`}
                       style={styles.iconButton}
                     >
-                      <MaterialCommunityIcons name="pencil-outline" size={21} color={tokens.primary} />
+                      <MaterialCommunityIcons name="pencil-outline" size={21} color={tokens.accentText} />
                     </Pressable>
                   </View>
                 )}
               </View>
             ))}
-            {selectedProjectId ? (
-              <>
-                <Text style={[styles.subheading, { color: tokens.textPrimary }]}>Новый объект</Text>
+            {creating === 'object' ? (
+              <TaskSheet title="Новый объект" tokens={tokens} busy={saving} onClose={() => setCreating(null)}>
+                {error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text> : null}
+                <Text style={{ color: tokens.textSecondary }}>Проект: {selectedProject.name}</Text>
                 <TaxonomyFields draft={newObject} tokens={tokens} prefix="native-task-object-new" onChange={setNewObject} />
                 <AccountPrimaryButton testID="native-task-object-create" tokens={tokens} label={saving ? 'Создаём…' : 'Создать объект'} disabled={saving || offlineMode} onPress={() => { void addObject(); }} />
-              </>
+              </TaskSheet>
             ) : null}
           </AccountSectionCard>
+          ) : null}
+          <View style={[styles.info, { backgroundColor: tokens.accentSoft }]}>
+            <MaterialCommunityIcons name="information-outline" size={21} color={tokens.accentText} />
+            <Text style={[styles.flex, { color: tokens.textSecondary }]}>Отключённые проекты и объекты скрыты в новых формах. История задач сохраняется.</Text>
+          </View>
         </>
       ) : null}
     </AccountScreenScaffold>
@@ -341,6 +387,8 @@ export function NativeTaskTaxonomyScreen() {
 }
 
 const styles = StyleSheet.create({
+  info: { padding: 12, borderRadius: 14, flexDirection: 'row', gap: 10 },
+  projectButton: { minHeight: 44, justifyContent: 'center' },
   flex: { flex: 1, minWidth: 0 },
   status: { fontSize: 13, lineHeight: 18, fontWeight: '700' },
   item: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },

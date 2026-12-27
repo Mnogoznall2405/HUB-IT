@@ -1,9 +1,13 @@
+import { Children } from 'react';
+import { StyleSheet } from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import * as chatApi from '../../api/chatApi';
 import type { ChatConversationSummary, ChatMessage, ChatThreadBootstrapPage } from '../../api/types';
 import { chatSocket } from '../../chat/chatSocket';
 import { getPinnedChatMessageId } from '../../chat/chatPinnedMessages';
 import { NativeChatThreadWithDelivery as NativeChatThreadScreen } from '../../test/NativeChatWithDelivery';
+import { FluentThemeContext, getFluentTokens } from '../../theme/fluentTokens';
+import { getChatTokens } from '../../theme/chatTokens';
 
 const mockSocketHandlers = new Map<string, Set<(payload: unknown) => void>>();
 const emitSocket = (event: string, payload: unknown) => {
@@ -187,6 +191,8 @@ const directConversation: ChatConversationSummary = {
   kind: 'direct',
   title: 'Мария Иванова',
 };
+const lightDoodleSource = require('../../../assets/chat-doodle-light.png');
+const darkDoodleSource = require('../../../assets/chat-doodle-dark.png');
 
 beforeEach(() => {
   mockSocketHandlers.clear();
@@ -197,6 +203,59 @@ beforeEach(() => {
     next_before_attachment_id: null,
   });
   mockedChatApi.markConversationRead.mockResolvedValue(true);
+});
+
+it.each([
+  ['light', lightDoodleSource, 0.13],
+  ['dark', darkDoodleSource, 0.07],
+] as const)('uses the %s Telegram doodle wallpaper with the themed opacity', async (scheme, expectedSource, expectedOpacity) => {
+  mockedChatApi.getThreadBootstrap.mockResolvedValue(livePage([
+    textMessage('m-wallpaper', 'Сообщение на фоне', '2026-08-23T08:00:00Z'),
+  ]));
+
+  const view = await render(
+    <FluentThemeContext.Provider value={getFluentTokens(scheme)}>
+      <NativeChatThreadScreen conversationId="conversation-1" />
+    </FluentThemeContext.Provider>,
+  );
+  await waitFor(() => expect(view.getByText('Сообщение на фоне')).toBeTruthy());
+
+  const patterns = view.container.queryAll((node) => node.props?.resizeMode === 'repeat');
+  expect(patterns).toHaveLength(1);
+  expect(patterns[0].props.source).toBe(expectedSource);
+  expect(StyleSheet.flatten(patterns[0].props.style).opacity).toBe(expectedOpacity);
+});
+
+it('renders the unread separator as a full-bleed bar without divider lines', async () => {
+  mockedChatApi.getThreadBootstrap.mockResolvedValue(livePage([
+    textMessage('m-new', 'Новое сообщение', '2026-08-23T08:02:00Z'),
+    textMessage('m-unread', 'Первое непрочитанное', '2026-08-23T08:01:00Z'),
+    textMessage('m-old', 'Прочитанное', '2026-08-23T08:00:00Z'),
+  ], {
+    has_older: true,
+    older_cursor_message_id: 'm-old',
+    has_newer: true,
+    newer_cursor_message_id: 'm-new',
+    initial_anchor_mode: 'first_unread',
+    initial_anchor_message_id: 'm-unread',
+  }));
+
+  const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+  const bar = await view.findByTestId('chat-unread-separator');
+  const tokens = getChatTokens('light');
+
+  expect(Children.count(bar.props.children)).toBe(1);
+  expect(StyleSheet.flatten(bar.props.style)).toMatchObject({
+    backgroundColor: tokens.panelBg,
+    marginHorizontal: -12,
+    paddingVertical: 5,
+  });
+  expect(StyleSheet.flatten(view.getByText('Непрочитанные сообщения').props.style)).toMatchObject({
+    color: tokens.accentText,
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
+  });
 });
 
 // T1: in selection mode a tap on a photo/video/document must toggle selection

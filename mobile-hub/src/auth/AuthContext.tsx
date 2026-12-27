@@ -154,6 +154,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [sessionRestoreState, setSessionRestoreState] = useState<AuthContextValue['sessionRestoreState']>('idle');
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const restorePending = useRef(true);
+  const unavailableNetwork = useRef<string | null>(null);
   const [loginChallengeId, setLoginChallengeId] = useState<string | null>(null);
   const [twoFactorSetupChallengeId, setTwoFactorSetupChallengeId] = useState<string | null>(null);
   const [biometricEnabled, setBiometricEnabled] = useState(false);
@@ -336,6 +337,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
     void (async () => {
       try {
+        unavailableNetwork.current = null;
         // Warm TCP+TLS while SecureStore reads run; the first authenticated
         // request then skips the handshake.
         warmApiConnection();
@@ -411,7 +413,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         if (!canReachNetwork) {
           setSessionOfflineMode(true);
-          if (hasSession) setSessionRestoreState('unavailable');
+          if (hasSession) {
+            unavailableNetwork.current = '';
+            setSessionRestoreState('unavailable');
+          }
           return;
         }
         if (!hasSession) { setSessionRestoreState('idle'); return; }
@@ -421,6 +426,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             if (!isCurrent()) return;
             const me = await authApi.fetchMe({ timeoutMs });
             if (!isCurrent()) return;
+            if (sessionUserId !== null && Number(me.id) !== Number(sessionUserId)) {
+              await expireStartupSession();
+              return;
+            }
             setUser(me);
             // Cold start without a cached identity must arm the app lock the
             // same way the cached-identity branch above does.
@@ -441,6 +450,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // stored session exactly like a transport failure — the user gets
             // the shell back as soon as they return to an allowed network.
             setSessionNetworkRestricted(isNetworkRestrictedRejection(error));
+            unavailableNetwork.current = initialConnectivity.transport;
             setSessionRestoreState('unavailable');
             setUser(null);
             setSessionOfflineMode(true);
@@ -461,7 +471,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [markApiOnline, restoreAttempt, wipeDeactivatedSession]);
 
   const retrySessionRestore = useCallback(() => {
-    if (restorePending.current || user || loginChallengeId) return;
+    if (restorePending.current || user || loginChallengeId || twoFactorSetupChallengeId || logoutPromise.current) return;
     restorePending.current = true;
     authGenerationRef.current += 1;
     setSessionOfflineMode(false);
@@ -469,7 +479,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSessionRestoreState('checking');
     setLoading(true);
     setRestoreAttempt((attempt) => attempt + 1);
-  }, [user, loginChallengeId]);
+  }, [user, loginChallengeId, twoFactorSetupChallengeId]);
+
+  // Without a cached profile the signed-in recovery loop cannot run. Reuse
+  // bootstrap (including the biometric gate), never replay credentials or OTPs.
+  useEffect(() => {
+    if (sessionRestoreState !== 'unavailable' || unavailableNetwork.current === null || user) return;
+    const generation = authGenerationRef.current;
+    const resume = () => {
+      if (foreground.current && generation === authGenerationRef.current) retrySessionRestore();
+    };
+    const network = subscribeNativeConnectivity(snapshot => {
+      if (!snapshot.available) return;
+      if (!snapshot.connected && !snapshot.online) {
+        unavailableNetwork.current = '';
+      } else if (snapshot.transport !== unavailableNetwork.current) {
+        resume();
+      }
+    });
+    const app = AppState.addEventListener('change', state => {
+      if (state === 'active') resume();
+    });
+    return () => { network.remove(); app.remove(); };
+  }, [retrySessionRestore, sessionRestoreState, user]);
 
   const checkDuringRecovery = useRef<(() => Promise<boolean>) | null>(null);
   // Session recovery never gives up while the app is on screen: attempts run
@@ -545,9 +577,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // the single inFlight flag would reject every fresh attempt. After the
     // attempt deadline we cut the generation so the late reply lands in dead
     // code, abort the socket and let the normal backoff continue.
-    function abandonStaleAttempt(reason: 'deadline' | 'resume'): boolean {
+    function abandonStaleAttempt(reason: 'deadline' | 'resume' | 'network_change'): boolean {
       if (terminalTransitionPending) return false;
-      if (!inFlight || Date.now() - inFlightStartedAt < SESSION_RECOVERY_ATTEMPT_TIMEOUT_MS) return false;
+      if (!inFlight || (reason !== 'network_change' && Date.now() - inFlightStartedAt < SESSION_RECOVERY_ATTEMPT_TIMEOUT_MS)) return false;
       attemptId += 1;
       inFlight = false;
       finishManualChecks(false);
@@ -560,7 +592,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ok: false,
         ms: Date.now() - inFlightStartedAt,
         tries: failedAttempts,
-        code: reason === 'deadline' ? 'deadline' : 'stale_resume',
+        code: reason === 'resume' ? 'stale_resume' : reason,
       });
       if (reason === 'deadline') {
         failedAttempts += 1;
@@ -679,11 +711,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
     if (sessionOfflineMode) setSessionRestoreState('checking');
     void runAttempt();
+    let lastTransport: string | null = null;
     const connectivitySubscription = subscribeNativeConnectivity((snapshot) => {
-      if (snapshot.connected || snapshot.online) {
-        abandonStaleAttempt('resume');
-        void runAttempt();
-      }
+      if (!snapshot.available) return;
+      const transport = snapshot.connected || snapshot.online ? snapshot.transport : '';
+      const changed = lastTransport !== null && lastTransport !== transport;
+      lastTransport = transport;
+      if (!transport) return;
+      abandonStaleAttempt(changed ? 'network_change' : 'resume');
+      void runAttempt();
     });
     const appStateSubscription = AppState.addEventListener('change', (nextState) => {
       const wasActive = appActive;

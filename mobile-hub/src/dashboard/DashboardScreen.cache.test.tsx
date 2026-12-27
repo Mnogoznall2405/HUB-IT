@@ -1,5 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
-import { StyleSheet } from 'react-native';
+import { Dimensions, StyleSheet } from 'react-native';
 import { router } from 'expo-router';
 import * as chatApi from '../api/chatApi';
 import * as docflowApi from '../api/docflowApi';
@@ -17,6 +17,7 @@ import * as nativeUnreadSnapshot from '../notifications/nativeUnreadSnapshot';
 import { DashboardScreen } from './DashboardScreen';
 
 let mockOfflineMode = false;
+let mockThemeMode = 'system';
 const mockProbe = jest.fn();
 const mockSavePreferences = jest.fn(async () => ({}));
 let mockDeniedPermissions: string[] = [];
@@ -68,7 +69,7 @@ jest.mock('../auth/AuthContext', () => ({
 jest.mock('../preferences/PreferencesContext', () => ({
   usePreferences: () => ({
     preferences: {
-      theme_mode: 'system',
+      theme_mode: mockThemeMode,
       dashboard_sections: ['attention', 'tasks', 'absences', 'communication', 'news'],
       dashboard_mobile_sections: [],
     },
@@ -103,6 +104,41 @@ describe('DashboardScreen cache', () => {
     });
   });
 
+
+  it.each(['dark', 'light'])('keeps profile and layout controls reachable at 320px with large text in %s mode', async theme => {
+    const original = Dimensions.get('window');
+    mockThemeMode = theme;
+    try {
+      await act(async () => { Dimensions.set({ window: { ...original, width: 320, height: 640, fontScale: 1.8 } }); });
+      jest.mocked(hubApi.getHubDashboard).mockResolvedValue(emptyDashboard());
+      const view = await render(<DashboardScreen />);
+      await fireEvent.press(view.getByRole('button', { name: 'Мой профиль' }));
+      expect(router.push).toHaveBeenCalledWith('/(shell)/menu/profile');
+      await fireEvent.press(view.getByRole('button', { name: 'Настроить главную' }));
+      expect(await view.findByText('Настроить главную')).toBeTruthy();
+      await view.unmount();
+    } finally {
+      mockThemeMode = 'system';
+      await act(async () => { Dimensions.set({ window: original }); });
+    }
+  });
+
+  it('opens a pending act from the personal dashboard and shows its author only with task access', async () => {
+    const task = {
+      id: 'act-17', title: 'Перемещение оборудования', created_by_full_name: 'Анна Павлова',
+      integration_kind: 'transfer_act_upload', integration_payload: { pending_groups_total: 1 },
+    };
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValue({ ...emptyDashboard(), my_tasks: { items: [task], total: 1 } });
+    const view = await render(<DashboardScreen />);
+    expect(await view.findByText('Нужен подписанный акт')).toBeTruthy();
+    expect(view.getByText('Иван Иванов')).toBeTruthy();
+    expect(view.getByText('Анна Павлова')).toBeTruthy();
+    await fireEvent.press(view.getByTestId('dashboard-task-row'));
+    expect(openPortalPath).toHaveBeenCalledWith('/tasks?task=act-17');
+    mockDeniedPermissions = ['tasks.read'];
+    await view.rerender(<DashboardScreen />);
+    expect(view.queryByText('Анна Павлова')).toBeNull();
+  });
 
 it('QR button navigates to the full inventory scanner route', async () => {
     jest.mocked(hubApi.getHubDashboard).mockResolvedValueOnce({
@@ -200,8 +236,8 @@ it('QR button navigates to the full inventory scanner route', async () => {
 
     expect(title.props.numberOfLines).toBe(2);
     expect(StyleSheet.flatten(title.props.style)).toMatchObject({ flex: 1, minWidth: 0 });
-    expect(StyleSheet.flatten(title.parent?.props.style)).toMatchObject({ gap: 12 });
-    expect(StyleSheet.flatten(view.getByText('Все задачи').parent?.props.style)).toMatchObject({ flexShrink: 0 });
+    expect(StyleSheet.flatten(title.parent?.props.style)).toMatchObject({ gap: 10 });
+    expect(StyleSheet.flatten(view.getAllByText('Все')[0].parent?.props.style)).toMatchObject({ flexShrink: 0 });
   });
 
   it('offline pull refresh must not issue API reads', async () => {
@@ -297,8 +333,8 @@ it('QR button navigates to the full inventory scanner route', async () => {
       notifications_unread_total: 0, announcements_unread: 0, successful_sources: 2, badge_safe: false, missing_mail: true,
     });
     const view = await render(<DashboardScreen />);
-    expect(await view.findByText('Есть непрочитанные письма')).toBeTruthy();
-    expect(view.getByText('Новых сообщений нет')).toBeTruthy();
+    expect(await view.findByLabelText('Почта: 17 непрочитанных')).toBeTruthy();
+    expect(view.getByLabelText('Чат: нет непрочитанных')).toBeTruthy();
     const saved = await readNativeSnapshot<{ communicationCounts: { chat: number; mail: number } }>('dashboard', 1);
     expect(saved?.data.communicationCounts).toEqual({ mail: 17, chat: 0 });
   });
@@ -528,4 +564,27 @@ it('QR button navigates to the full inventory scanner route', async () => {
     await waitFor(() => expect(view.getByText('Нет подключения и сохранённых отсутствий.')).toBeTruthy());
     expect(docflowApi.listDocflowAbsences).not.toHaveBeenCalled();
   });
+
+
+  it('exposes refresh as an accessibility action on the greeting header', async () => {
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValue({
+      announcements: { items: [], total: 0 },
+      my_tasks: { items: [], total: 0 },
+      unread_counts: {},
+      summary: {},
+      absences_today: { count: 0, items: [] },
+    });
+
+    const view = await render(<DashboardScreen />);
+    await act(async () => {});
+    const before = jest.mocked(hubApi.getHubDashboard).mock.calls.length;
+
+    const header = view.getByTestId('dashboard-greeting-block');
+    await act(async () => {
+      header.props.onAccessibilityAction({ nativeEvent: { actionName: 'refresh' } });
+    });
+
+    expect(jest.mocked(hubApi.getHubDashboard).mock.calls.length).toBeGreaterThan(before);
+  });
+
 });

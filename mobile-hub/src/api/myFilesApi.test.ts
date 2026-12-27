@@ -32,6 +32,16 @@ const client = apiClient as unknown as { get: jest.Mock; post: jest.Mock; delete
 
 beforeEach(() => jest.clearAllMocks());
 
+it('rejects personal results from a server ignoring library_id and keeps nested requests scoped', async () => {
+  const library = { id: 'docs', name: 'Документы', my_role: 'view' };
+  client.get.mockResolvedValueOnce({ data: { items: [{ id: 'private' }] } })
+    .mockResolvedValueOnce({ data: { library, items: [{ id: 'shared' }] } });
+  await expect(listMyFiles({ libraryId: 'docs' })).rejects.toThrow('другую папку');
+  const page = await listMyFiles({ libraryId: 'docs', folderId: 'sub' });
+  expect(client.get).toHaveBeenLastCalledWith('/my-files', expect.objectContaining({ params: { library_id: 'docs', folder_id: 'sub' } }));
+  expect(page.items[0]).toMatchObject({ library_id: 'docs', id: 'shared' });
+});
+
 it('normalizes the owner file list and quota', async () => {
   client.get
     .mockResolvedValueOnce({ data: { items: [{ id: 'f-1', original_file_name: 'report.pdf', status: 'READY', original_size_bytes: '1200', is_shared: 1 }] } })

@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { formatApiError } from '../../src/api/formatError';
 import { useAuth } from '../../src/auth/AuthContext';
 import { usePreferences } from '../../src/preferences/PreferencesContext';
-import { useFluentTokens } from '../../src/theme/fluentTokens';
+import { heading, useWorkspaceTokens } from '../../src/theme/workspaceTokens';
 
 const FEATURES = [
   { icon: 'view-dashboard-outline' as const, title: 'Единое рабочее пространство', body: 'Задачи, новости, документы, почта и учёт оборудования доступны в одном приложении.' },
@@ -17,7 +17,7 @@ const FEATURES = [
 export default function NativeAboutOnboardingScreen() {
   const { completeAboutOnboarding } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -44,7 +44,7 @@ export default function NativeAboutOnboardingScreen() {
         <View style={styles.features}>
           {FEATURES.map((feature) => (
             <View key={feature.title} style={[styles.card, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}> 
-              <View style={[styles.icon, { backgroundColor: tokens.accentSoft }]}><MaterialCommunityIcons name={feature.icon} size={24} color={tokens.primary} /></View>
+              <View style={[styles.icon, { backgroundColor: tokens.accentSoft }]}><MaterialCommunityIcons name={feature.icon} size={24} color={tokens.accentText} /></View>
               <View style={styles.cardBody}>
                 <Text style={[styles.cardTitle, { color: tokens.textPrimary }]}>{feature.title}</Text>
                 <Text style={[styles.cardText, { color: tokens.textSecondary }]}>{feature.body}</Text>
@@ -74,10 +74,10 @@ const styles = StyleSheet.create({
   content: { flexGrow: 1, padding: 22, paddingTop: 40, paddingBottom: 36 },
   logo: { width: 62, height: 62, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   logoText: { color: '#fff', fontSize: 30, fontWeight: '900' },
-  title: { marginTop: 22, fontSize: 29, lineHeight: 35, fontWeight: '900' },
+  title: { ...heading, marginTop: 22, fontSize: 29, lineHeight: 38 },
   subtitle: { marginTop: 8, fontSize: 15, lineHeight: 22 },
   features: { marginTop: 28, gap: 10 },
-  card: { minHeight: 112, borderWidth: 1, borderRadius: 17, padding: 14, flexDirection: 'row', gap: 12 },
+  card: { minHeight: 112, borderRadius: 21, padding: 14, flexDirection: 'row', gap: 12 },
   icon: { width: 46, height: 46, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   cardBody: { flex: 1 },
   cardTitle: { fontSize: 15, fontWeight: '900' },

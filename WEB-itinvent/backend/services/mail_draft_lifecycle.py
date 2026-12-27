@@ -19,6 +19,14 @@ class MailDraftLifecycleError(Exception):
     pass
 
 
+class MailDraftAttachmentsUnavailable(MailDraftLifecycleError):
+    """The old draft is gone while the composer still references its files.
+
+    Recreating the draft would silently drop files that existed only in that
+    draft, so the client must re-attach them explicitly.
+    """
+
+
 DRAFT_MUTATION_FIELDS = ("attachments",)
 DRAFT_DELETE_FIELDS = ("subject",)
 
@@ -35,7 +43,7 @@ def _get_folder_item(folder_obj: Any, exchange_id: str, *, only_fields: tuple[st
         return folder_obj.get(id=exchange_id)
 
 
-def _is_item_not_found(exc: BaseException) -> bool:
+def is_item_not_found(exc: BaseException, *, follow_chain: bool = True) -> bool:
     try:
         from exchangelib.errors import DoesNotExist, ErrorItemNotFound
     except Exception:
@@ -45,6 +53,8 @@ def _is_item_not_found(exc: BaseException) -> bool:
     while current is not None and id(current) not in seen:
         if isinstance(current, (DoesNotExist, ErrorItemNotFound)):
             return True
+        if not follow_chain:
+            return False
         seen.add(id(current))
         current = current.__cause__ or current.__context__
     return False
@@ -81,7 +91,7 @@ class MailDraftLifecycle:
                 only_fields=DRAFT_MUTATION_FIELDS,
             )
         except Exception as exc:
-            if _is_item_not_found(exc):
+            if is_item_not_found(exc):
                 return None
             raise
 
@@ -101,6 +111,14 @@ class MailDraftLifecycle:
 
         try:
             existing_item = self._existing_draft(account=account, draft_exchange_id=draft_exchange_id)
+            if (
+                existing_item is None
+                and _normalize_text(draft_exchange_id)
+                and list(getattr(draft_plan, "retain_attachment_ids", None) or ())
+            ):
+                raise MailDraftAttachmentsUnavailable(
+                    "Черновик недоступен. Прикрепите сохранённые в нём файлы заново."
+                )
             if existing_item is None:
                 draft_item = Message(
                     account=account,
@@ -150,6 +168,6 @@ class MailDraftLifecycle:
             )
             item.delete()
         except Exception as exc:
-            if _is_item_not_found(exc):
+            if is_item_not_found(exc):
                 return
             raise MailDraftLifecycleError(str(exc)) from exc

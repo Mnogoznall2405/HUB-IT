@@ -38,8 +38,8 @@ export function NativeEquipmentSection({
           onPress={() => setShowEmpty((current) => !current)}
           style={styles.emptyToggle}
         >
-          <Text style={[styles.emptyToggleText, { color: tokens.primary }]}>{showEmpty ? 'Скрыть пустые' : `Показать пустые (${emptyCount})`}</Text>
-          <MaterialCommunityIcons name={showEmpty ? 'chevron-up' : 'chevron-down'} size={18} color={tokens.primary} />
+          <Text style={[styles.emptyToggleText, { color: tokens.accentText }]}>{showEmpty ? 'Скрыть пустые' : `Показать пустые (${emptyCount})`}</Text>
+          <MaterialCommunityIcons name={showEmpty ? 'chevron-up' : 'chevron-down'} size={18} color={tokens.accentText} />
         </Pressable>
       ) : null}
     </AccountSectionCard>
@@ -113,7 +113,7 @@ export function NativeEquipmentDescriptionField({
             onPress={(event: GestureResponderEvent) => { event.stopPropagation(); setExpanded((current) => !current); }}
             style={styles.moreButton}
           >
-            <Text style={[styles.moreText, { color: tokens.primary }]}>{expanded ? 'Свернуть' : 'Ещё'}</Text>
+            <Text style={[styles.moreText, { color: tokens.accentText }]}>{expanded ? 'Свернуть' : 'Ещё'}</Text>
           </Pressable>
         ) : null}
         <Pressable

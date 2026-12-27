@@ -30,3 +30,17 @@ it('uses current bottom and landscape cutout insets', async () => {
   await view.rerender(wrap(0, 44));
   expect(StyleSheet.flatten(view.getByTestId('chat-forward-sheet').props.style)).toMatchObject({ paddingBottom: 20, paddingLeft: 56 });
 });
+
+it('invalidates a previous recipient on search and requires an explicit send to the new one', async () => {
+  const onForward = jest.fn();
+  const view = await render(<ForwardMessageSheet message={message} conversations={conversations} busy={false} onClose={jest.fn()} onForward={onForward} />);
+  await fireEvent.press(view.getByLabelText('Переслать в Анна'));
+  expect(view.getByLabelText('Переслать → Анна')).toBeTruthy();
+  await fireEvent.changeText(view.getByLabelText('Поиск диалога для пересылки'), 'Борис');
+  expect(view.queryByLabelText('Переслать → Анна')).toBeNull();
+  await fireEvent.press(view.getByLabelText('Переслать в Борис'));
+  expect(onForward).not.toHaveBeenCalled();
+  await fireEvent.press(view.getByLabelText('Переслать → Борис'));
+  expect(onForward).toHaveBeenCalledTimes(1);
+  expect(onForward).toHaveBeenCalledWith(conversations[1]);
+});

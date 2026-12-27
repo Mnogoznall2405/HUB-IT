@@ -8,7 +8,8 @@ import {
   computerStatusTone,
   formatComputerAge,
 } from '../../computers/nativeComputersModel';
-import type { FluentTokens } from '../../theme/fluentTokens';
+import { heading, ink, type FluentTokens } from '../../theme/workspaceTokens';
+import { IconBlock } from '../ui/WorkspaceVisuals';
 
 function toneColor(tone: ReturnType<typeof computerStatusTone>, tokens: FluentTokens): string {
   if (tone === 'success') return tokens.success;
@@ -59,12 +60,10 @@ export const NativeComputerCard = memo(function NativeComputerCard({
         { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft, opacity: pressed ? 0.78 : 1 },
       ]}
     >
-      <View style={[styles.icon, { backgroundColor: tokens.panelInset }]}>
-        <MaterialCommunityIcons name="desktop-tower-monitor" size={25} color={tokens.primary} />
-      </View>
+      <IconBlock icon="desktop-tower-monitor" color={ink.blue} />
       <View style={styles.content}>
         <View style={styles.titleRow}>
-          <Text numberOfLines={1} style={[styles.title, { color: tokens.textPrimary }]}>{computer.hostname}</Text>
+          <Text numberOfLines={2} style={[styles.title, { color: tokens.textPrimary }]}>{computer.hostname}</Text>
           <View style={styles.status}>
             <View style={[styles.statusDot, { backgroundColor: toneColor(statusTone, tokens) }]} />
             <Text style={[styles.statusText, { color: toneColor(statusTone, tokens) }]}>{computerStatusLabel(computer.status)}</Text>
@@ -90,11 +89,10 @@ export const NativeComputerCard = memo(function NativeComputerCard({
 });
 
 const styles = StyleSheet.create({
-  card: { minHeight: 116, borderWidth: 1, borderRadius: 16, padding: 13, flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
-  icon: { width: 44, height: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  card: { minHeight: 104, borderRadius: 19, padding: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
   content: { flex: 1, minWidth: 0 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  title: { flex: 1, fontSize: 15, lineHeight: 20, fontWeight: '800' },
+  titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+  title: { ...heading, flexGrow: 1, flexBasis: 125, fontSize: 16, lineHeight: 22 },
   status: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   statusDot: { width: 7, height: 7, borderRadius: 4 },
   statusText: { fontSize: 11, fontWeight: '800' },

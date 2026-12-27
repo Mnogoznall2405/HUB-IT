@@ -1198,7 +1198,7 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
                         onPress={() => { void runTransfer(result.retry_inv_nos); }}
                         style={[styles.secondary, { borderColor: tokens.primary }]}
                       >
-                        {busy ? <ActivityIndicator color={tokens.primary} /> : <Text style={[styles.secondaryText, { color: tokens.primary }]}>Повторить только неуспешные ({result.retry_inv_nos.length})</Text>}
+                        {busy ? <ActivityIndicator color={tokens.accentText} /> : <Text style={[styles.secondaryText, { color: tokens.accentText }]}>Повторить только неуспешные ({result.retry_inv_nos.length})</Text>}
                       </Pressable>
                     ) : null}
                   </View>
@@ -1224,7 +1224,7 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
                           onPress={() => { void openAct(act); }}
                           style={[styles.actOpen, { borderColor: tokens.primary }]}
                         >
-                          {fileBusy === act.act_id ? <ActivityIndicator color={tokens.primary} /> : <Text style={[styles.actOpenText, { color: tokens.primary }]}>Открыть</Text>}
+                          {fileBusy === act.act_id ? <ActivityIndicator color={tokens.accentText} /> : <Text style={[styles.actOpenText, { color: tokens.accentText }]}>Открыть</Text>}
                         </Pressable>
                       </View>
                     ))}
@@ -1275,7 +1275,7 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
                       onPress={() => { void sendActs(); }}
                       style={[styles.secondary, { borderColor: tokens.primary }]}
                     >
-                      {emailBusy ? <ActivityIndicator color={tokens.primary} /> : <Text style={[styles.secondaryText, { color: tokens.primary }]}>Отправить акт</Text>}
+                      {emailBusy ? <ActivityIndicator color={tokens.accentText} /> : <Text style={[styles.secondaryText, { color: tokens.accentText }]}>Отправить акт</Text>}
                     </Pressable>
                   </View>
                 ) : null}
@@ -1326,7 +1326,7 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
                           onPress={() => { void openDbTransferAct(act); }}
                           style={[styles.actOpen, { borderColor: tokens.primary }]}
                         >
-                          {fileBusy === act.act_id ? <ActivityIndicator color={tokens.primary} /> : <Text style={[styles.actOpenText, { color: tokens.primary }]}>Открыть</Text>}
+                          {fileBusy === act.act_id ? <ActivityIndicator color={tokens.accentText} /> : <Text style={[styles.actOpenText, { color: tokens.accentText }]}>Открыть</Text>}
                         </Pressable>
                       </View>
                     ))}
@@ -1341,7 +1341,7 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
                         onPress={() => { void sendDbTransferActs(); }}
                         style={[styles.secondary, { borderColor: tokens.primary }]}
                       >
-                        {dbEmailBusy ? <ActivityIndicator color={tokens.primary} /> : <Text style={[styles.secondaryText, { color: tokens.primary }]}>Отправить акт</Text>}
+                        {dbEmailBusy ? <ActivityIndicator color={tokens.accentText} /> : <Text style={[styles.secondaryText, { color: tokens.accentText }]}>Отправить акт</Text>}
                       </Pressable>
                     </View>
                   </View>

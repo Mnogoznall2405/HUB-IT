@@ -29,16 +29,22 @@ import { useAuth } from '../../auth/AuthContext';
 import { readNativeSnapshot, writeNativeSnapshot } from '../../cache/nativeSnapshotCache';
 import { HubTextField, type HubTextFieldHandle } from '../../components/ui/HubTextField';
 import { NativeSegmentedControl } from '../../components/ui/NativeFilterControls';
+import { TaskSection } from '../../components/tasks/TaskDetailPanels';
+import { NativeMailDateField } from '../../components/mail/NativeMailDateField';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { consumeIncomingShare } from '../../share/incomingShare';
 import {
   TASK_PRIORITY_OPTIONS,
   normalizeDueDate,
+  taskPriorityLabel,
+  taskFileSize,
+  taskPerson,
   todayProtocolDate,
 } from '../../tasks/taskFormat';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import { pickNativeTaskFile, TASK_FILE_MAX_BYTES } from '../../tasks/nativeTaskFiles';
 import {
+  AccountActionRow,
   AccountLoading,
   AccountPrimaryButton,
   AccountScreenScaffold,
@@ -123,7 +129,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
   // Подзадачу создаёт участник родителя, даже без tasks.create: доступ проверяет сервер.
   const isSubtask = Boolean(parentTaskId);
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const allowed = isSubtask || hasPermission('tasks.create') || hasPermission('tasks.write');
   const canReadDepartments = hasPermission('settings.read') || hasPermission('departments.manage');
   const canCreateObject = hasPermission('tasks.write');
@@ -160,6 +166,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
   const [loadingRefs, setLoadingRefs] = useState(true);
   const [assigneesLoading, setAssigneesLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [createdTasks, setCreatedTasks] = useState<Array<{ id: string; name?: string }>>([]);
   const submitting = useRef(false);
   const [error, setError] = useState('');
   const defaultProjectRef = useRef('');
@@ -168,7 +175,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
     || objectId || departmentId || newProjectName || newObjectName
     || priority !== 'normal' || emailReminder !== 'default' || visibility !== 'private'
     || projectId !== defaultProjectRef.current);
-  const { requestLeave, leaveSaved } = useUnsavedFormGuard(allowed && dirty, allowed && (saving || projectSaving || objectSaving), {
+  const { requestLeave, leaveSaved } = useUnsavedFormGuard(allowed && dirty && !createdTasks.length, allowed && (saving || projectSaving || objectSaving), {
     title: 'Сохранить черновик и выйти?',
     message: 'Форма и вложения останутся на этом устройстве. Отправка на сервер не выполняется.',
     confirmLabel: 'Сохранить и выйти',
@@ -206,6 +213,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
   const [protocolDate, setProtocolDate] = useState(() => todayProtocolDate());
   const [uploadRecovery, setUploadRecovery] = useState<{
     taskIds: string[];
+    createdNames?: Record<string, string>;
     pending: Array<{ taskId: string; file: TaskUploadFile }>;
     uploaded?: string[];
     creating?: boolean;
@@ -217,7 +225,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
   const selectedPeople = useMemo(() => savedAssignees(
     selectedAssigneeIds.flatMap(id => people.get(id) ?? []),
   ), [people, selectedAssigneeIds]);
-  const localState = { title, description, dueDate, emailReminder, priority, selectedAssigneeIds, selectedPeople, assignmentMode, projectId, controllerId, observerIds, objectId, departmentId, visibility, checklistText, checklistItems, files, protocolDate, newProjectName, newObjectName, uploadRecovery };
+  const localState = { hasChanges: dirty, title, description, dueDate, emailReminder, priority, selectedAssigneeIds, selectedPeople, assignmentMode, projectId, controllerId, observerIds, objectId, departmentId, visibility, checklistText, checklistItems, files, protocolDate, newProjectName, newObjectName, uploadRecovery };
   const draft = useNativeFormDraft({
     userId: Number(user?.id || 0),
     scope: isSubtask ? `task-subtask-${parentTaskId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96)}` : 'task-create',
@@ -537,8 +545,14 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
         const failed = new Set((created.failed ?? []).map((item) => Number(item.assignee_user_id)));
         const failedIds = selectedAssigneeIds.filter((id) => failed.has(id));
         const newIds = created.map((task) => String(task.id || '').trim()).filter(Boolean);
+        const createdNames = { ...creating.createdNames };
+        for (const item of created) {
+          const name = taskPerson(item, 'assignee');
+          if (name !== 'Не указан') createdNames[item.id] = name;
+        }
         recovery = {
           taskIds: [...new Set([...creating.taskIds, ...newIds])],
+          createdNames,
           pending: [],
           uploaded: recovery?.uploaded || [],
           payload: { ...common },
@@ -589,6 +603,11 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
       }
       const firstId = recovery.taskIds[0] || '';
       await draft.clear();
+      if (!isSubtask && recovery.taskIds.length > 1) {
+        const names = recovery.createdNames;
+        setCreatedTasks(recovery.taskIds.map(id => ({ id, name: names?.[id] })));
+        return;
+      }
       leaveSaved(() => {
         if (isSubtask) {
           // Родитель уже открыт под формой: возвращаемся к нему, список подзадач обновит realtime.
@@ -625,6 +644,22 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
     );
   }
 
+  if (createdTasks.length) {
+    const toList = () => router.replace('/(shell)/tasks' as never);
+    return (
+      <AccountScreenScaffold title="Задачи созданы" tokens={tokens} onBack={toList}
+        footer={<AccountPrimaryButton label="К списку задач" tokens={tokens} onPress={toList} />}>
+        <AccountSectionCard tokens={tokens} title={title} description={`Создано задач: ${createdTasks.length}. У каждой свой статус.`}>
+          {createdTasks.map(({ id, name }, index) => (
+            <AccountActionRow testID={`native-task-created-${id}`} key={id} tokens={tokens} icon="clipboard-check-outline"
+              label={`${index + 1}. ${name || `Задача №${id}`}`}
+              onPress={() => router.replace({ pathname: '/(shell)/tasks/[taskId]', params: { taskId: id } } as never)} />
+          ))}
+        </AccountSectionCard>
+      </AccountScreenScaffold>
+    );
+  }
+
   if (draft.readFailed) {
     return (
       <AccountScreenScaffold title={isSubtask ? 'Новая подзадача' : 'Новая задача'} tokens={tokens} onBack={goBack}>
@@ -635,20 +670,41 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
     );
   }
 
+  const selectedNames = selectedAssigneeIds.map(id => {
+    const person = people.get(id);
+    return person ? assigneeLabel(person) : `№${id}`;
+  }).join(', ');
+  const selectedProject = projects.find(item => String(item.id) === projectId);
+  const createLabel = multipleAssignees && assignmentMode === 'separate'
+    ? `Создать задач: ${selectedAssigneeIds.length}` : 'Создать задачу';
   return (
     <AccountScreenScaffold
       title={isSubtask ? 'Новая подзадача' : 'Новая задача'}
       footer={(<AccountPrimaryButton
         tokens={tokens}
         testID="native-task-create-submit"
-        label={saving ? 'Сохранение…' : uploadRecovery?.taskIds.length ? 'Повторить загрузку' : isSubtask ? 'Создать подзадачу' : 'Создать задачу'}
+        label={saving ? 'Сохранение…' : uploadRecovery?.creating ? 'Ожидается проверка' : uploadRecovery?.needsCreate ? 'Повторить для оставшихся' : uploadRecovery?.taskIds.length ? 'Повторить загрузку' : isSubtask ? 'Создать подзадачу' : createLabel}
         disabled={saving || offlineMode || !draft.restored || Boolean(uploadRecovery?.creating)}
         onPress={() => { void submit(); }}
       />)}
       tokens={tokens}
       onBack={goBack}
     >
-      {draft.status ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>{draft.status}</Text> : null}
+      {draft.status ? (
+        <View style={[styles.notice, { backgroundColor: tokens.accentSoft }]}>
+          <MaterialCommunityIcons name="content-save-outline" size={20} color={tokens.accentText} />
+          <Text accessibilityLiveRegion="polite" style={{ flex: 1, color: tokens.textSecondary }}>{draft.status}</Text>
+        </View>
+      ) : null}
+      {!saving && uploadRecovery?.taskIds.length && !uploadRecovery.creating ? (
+        <View style={[styles.notice, { backgroundColor: tokens.warningSoft }]}>
+          <MaterialCommunityIcons name="cloud-sync-outline" size={22} color={tokens.warning} />
+          <Text accessibilityLiveRegion="polite" style={{ flex: 1, color: tokens.warning }}>
+            {`Уже создано задач: ${uploadRecovery.taskIds.length}. Не загружено файлов: ${uploadRecovery.pending.length}. `}
+            {uploadRecovery.needsCreate ? 'Повтор затронет только оставшихся исполнителей и файлы.' : 'Повторная загрузка не создаст новую задачу.'}
+          </Text>
+        </View>
+      ) : null}
       {!saving && uploadRecovery?.creating ? <AccountSectionCard tokens={tokens} title="Результат создания неизвестен" description="Сервер мог создать задачу. Сначала проверьте список; повторная отправка автоматически не выполняется.">
         <AccountSecondaryButton tokens={tokens} label="Проверить список задач" onPress={() => { leaveSaved(() => router.replace('/(shell)/tasks' as never)); }} />
         <AccountSecondaryButton tokens={tokens} label="Проверил — задача не создана" onPress={() => {
@@ -661,18 +717,17 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
           ]);
         }} />
       </AccountSectionCard> : null}
-      {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
+      {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error, backgroundColor: tokens.errorSoft, padding: 12, borderRadius: 12 }]}>{error}</Text> : null}
       {offlineMode ? (
-        <Text accessibilityRole="alert" style={[styles.warning, { color: tokens.warning }]}>
-          Создание задачи недоступно без подключения к серверу.
+        <Text accessibilityRole="alert" style={[styles.warning, { color: tokens.warning, backgroundColor: tokens.warningSoft, padding: 12, borderRadius: 12 }]}>
+          Без сети можно заполнить черновик. Отправьте его после подключения.
         </Text>
       ) : null}
       <AccountSectionCard
         tokens={tokens}
-        title="Основное"
         description={isSubtask
           ? `К задаче: ${parentTitle || parentTaskId}. Проект, объект и видимость наследуются от родителя.`
-          : 'Поля со звёздочкой обязательны.'}
+          : undefined}
       >
         <HubTextField
           ref={titleRef}
@@ -688,14 +743,25 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
           maxLength={300}
         />
         <View style={styles.fieldGap} />
+        <HubTextField
+          testID="native-task-create-description"
+          label="Описание"
+          value={description}
+          onChangeText={setDescription}
+          editable={!saving}
+          multiline
+          numberOfLines={3}
+          maxLength={12000}
+          style={styles.descriptionField}
+        />
       </AccountSectionCard>
 
-      <AccountSectionCard
+      <TaskSection
         tokens={tokens}
+        testID="native-task-select-assignees"
+        icon="account-multiple-outline"
         title={`Исполнители * (${selectedAssigneeIds.length})`}
-        description={multipleAssignees && assignmentMode === 'separate'
-          ? `Каждый получит свою задачу: будет создано ${selectedAssigneeIds.length}, статусы независимы.`
-          : 'Все выбранные исполнители работают в одной общей задаче.'}
+        hint={selectedNames || 'Выберите сотрудников'}
       >
         <HubTextField
           testID="native-task-create-assignee-search"
@@ -707,17 +773,17 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
         {offlineMode && people.size > 0 ? (
           <Text style={{ color: tokens.textSecondary }}>Поиск только среди загруженных исполнителей.</Text>
         ) : null}
-        {assigneesLoading ? <ActivityIndicator color={tokens.primary} style={styles.inlineLoader} /> : null}
+        {assigneesLoading ? <ActivityIndicator color={tokens.accentText} style={styles.inlineLoader} /> : null}
         {selectedAssigneeIds.length ? (
           <Text testID="native-task-assignees-selected" style={[styles.selectedSummary, { color: tokens.textSecondary }]}>
-            Выбрано: {selectedAssigneeIds.map((id) => {
-              const person = people.get(id);
-              return person ? assigneeLabel(person) : `№${id}`;
-            }).join(', ')}
+            Выбрано: {selectedNames}
           </Text>
         ) : null}
         {multipleAssignees ? (
           <View style={styles.modeSwitch}>
+            <Text style={{ color: tokens.textSecondary }}>
+              {assignmentMode === 'separate' ? 'У каждого будет своя задача и свой статус.' : 'У всех исполнителей будет одна общая задача.'}
+            </Text>
             <NativeSegmentedControl
               options={[
                 { value: 'shared', label: 'Одна на всех' },
@@ -765,10 +831,11 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
             );
           })}
         </View>
-      </AccountSectionCard>
+      </TaskSection>
 
       {!isSubtask ? (
-      <AccountSectionCard tokens={tokens} title="Проект *">
+      <TaskSection tokens={tokens} title="Проект *" icon="folder-outline" testID="native-task-select-project"
+        hint={selectedProject?.name || selectedProject?.code || projectId || 'Выберите проект'}>
         {loadingRefs ? <AccountLoading tokens={tokens} /> : projects.length === 0 ? (
           <Text style={{ color: tokens.error }}>Нет доступных проектов. Обратитесь к администратору.</Text>
         ) : (
@@ -804,13 +871,14 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
             />
           </View>
         </View>
-      </AccountSectionCard>
+      </TaskSection>
       ) : null}
 
-      <AccountSectionCard tokens={tokens} title="Описание и срок">
+      <TaskSection tokens={tokens} title="Срок" icon="calendar-blank-outline" testID="native-task-select-date" hint={dueDate ? `${dueDate} · 18:00` : 'Без срока'}>
+        <NativeMailDateField testID="native-task-due-picker" value={dueDate} label="Календарь" tokens={tokens} onChange={changeDueDate} />
         <HubTextField
           testID="native-task-create-due"
-          label="Срок"
+          label="Ввести дату вручную"
           value={dueDate}
           onChangeText={changeDueDate}
           placeholder="ГГГГ-ММ-ДД"
@@ -818,7 +886,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
           maxLength={10}
           accessibilityHint="Оставьте пустым, если срок не нужен"
         />
-        <Text style={[styles.helper, { color: tokens.textSecondary }]}>Дата протокола: {protocolDate}</Text>
+        <Text style={[styles.helper, { color: tokens.textSecondary }]}>Дата протокола: {protocolDate}. {dueDate ? 'Время сдачи — 18:00.' : 'Выберите срок, чтобы настроить напоминание.'}</Text>
         {dueDate.trim() ? (
           <View style={styles.subsection}>
             <Text style={[styles.subsectionLabel, { color: tokens.textSecondary }]}>Email-напоминание о сроке</Text>
@@ -836,20 +904,8 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
             </View>
           </View>
         ) : null}
-        <HubTextField
-          testID="native-task-create-description"
-          label="Описание"
-          value={description}
-          onChangeText={setDescription}
-          editable={!saving}
-          multiline
-          numberOfLines={5}
-          maxLength={12000}
-          style={styles.descriptionField}
-        />
-        <View style={styles.fieldGap} />
-      </AccountSectionCard>
-      <AccountSectionCard tokens={tokens} collapsible title="Приоритет">
+      </TaskSection>
+      <TaskSection tokens={tokens} title="Приоритет" icon="flag-outline" hint={taskPriorityLabel(priority)}>
         <View style={styles.choiceWrap}>
           {TASK_PRIORITY_OPTIONS.map((option) => (
             <ChoiceChip
@@ -861,7 +917,9 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
             />
           ))}
         </View>
-      </AccountSectionCard>
+      </TaskSection>
+      <TaskSection tokens={tokens} title="Параметры" testID="native-task-parameters" icon="tune-variant"
+        hint={[controllerId ? 'Назначен контролёр' : '', observerIds.length ? `Наблюдатели: ${observerIds.length}` : '', objectId ? 'Выбран объект' : '', departmentId ? 'Выбран отдел' : ''].filter(Boolean).join(' · ') || 'Участники, объект и доступ'}>
       <AccountSectionCard tokens={tokens} collapsible title="Контролёр">
         <View style={styles.choiceWrap}>
           <ChoiceChip label="Без контролёра" selected={controllerId === null} tokens={tokens} onPress={() => setControllerId(null)} />
@@ -873,6 +931,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
 
       {!isSubtask && projectId && (visibleObjects.length > 0 || canCreateObject) ? (
         <AccountSectionCard tokens={tokens} collapsible title="Объект">
+          <Text style={{ color: tokens.textSecondary }}>Проект: {selectedProject?.name || projectId}</Text>
           <View style={styles.choiceWrap}>
             <ChoiceChip label="Без объекта" selected={!objectId} tokens={tokens} onPress={() => setObjectId('')} />
             {visibleObjects.map((item) => (
@@ -952,7 +1011,8 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
         </AccountSectionCard>
       ) : null}
 
-      <AccountSectionCard tokens={tokens} collapsible title={`Чек-лист (${checklistItems.length})`}>
+      </TaskSection>
+      <TaskSection tokens={tokens} icon="format-list-checks" title={`Чек-лист (${checklistItems.length})`}>
         <HubTextField testID="native-task-create-checklist-input" label="Новый пункт" value={checklistText} onChangeText={setChecklistText} returnKeyType="done" onSubmitEditing={addChecklistItem} />
         <View style={styles.inlineActions}><AccountSecondaryButton tokens={tokens} label="Добавить пункт" disabled={saving || !checklistText.trim()} onPress={addChecklistItem} /></View>
         {checklistItems.map((item) => (
@@ -961,17 +1021,18 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
             <Pressable accessibilityRole="button" accessibilityLabel={`Удалить ${item.text}`} disabled={saving} onPress={() => setChecklistItems((current) => current.filter((entry) => entry.id !== item.id))} style={styles.removeButton}><MaterialCommunityIcons name="close" size={19} color={tokens.error} /></Pressable>
           </View>
         ))}
-      </AccountSectionCard>
+      </TaskSection>
 
-      <AccountSectionCard tokens={tokens} collapsible title={`Файлы (${files.length})`} description="До 20 МБ на файл.">
+      <TaskSection tokens={tokens} icon="paperclip" title={`Файлы (${files.length})`}>
+        <Text style={{ color: tokens.textSecondary }}>До 20 МБ на файл.</Text>
         <AccountSecondaryButton tokens={tokens} label="Добавить файл" disabled={saving} onPress={() => { void addFile(); }} />
         {files.map((file) => (
           <View key={`${file.uri}:${file.name}`} style={[styles.checklistRow, { borderBottomColor: tokens.borderSoft }]}> 
-            <Text numberOfLines={1} style={[styles.checklistText, { color: tokens.textPrimary }]}>{file.name}</Text>
+            <Text numberOfLines={2} style={[styles.checklistText, { color: tokens.textPrimary }]}>{file.name} · {taskFileSize(file.size)}</Text>
             <Pressable accessibilityRole="button" accessibilityLabel={`Убрать ${file.name}`} disabled={saving} onPress={() => setFiles((current) => current.filter((item) => item !== file))} style={styles.removeButton}><MaterialCommunityIcons name="close" size={19} color={tokens.error} /></Pressable>
           </View>
         ))}
-      </AccountSectionCard>
+      </TaskSection>
 
 
     </AccountScreenScaffold>
@@ -999,23 +1060,24 @@ function ChoiceChip({ testID, label, selected, tokens, onPress }: {
         },
       ]}
     >
-      <Text style={{ color: selected ? tokens.primary : tokens.textPrimary, fontWeight: '700' }}>{label}</Text>
+      <Text style={{ color: selected ? tokens.accentText : tokens.textPrimary, fontWeight: '700', flexShrink: 1 }}>{label}</Text>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
+  notice: { flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 14, gap: 10 },
   headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   error: { fontSize: 13, fontWeight: '700' },
   warning: { fontSize: 13, fontWeight: '700' },
   fieldGap: { height: 12 },
-  descriptionField: { minHeight: 112 },
+  descriptionField: { minHeight: 78 },
   helper: { marginTop: 8, fontSize: 13, fontWeight: '600' },
   subsection: { marginTop: 18 },
   subsectionLabel: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '800' },
   choiceWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  choice: { minHeight: 44, borderWidth: 1, borderRadius: 22, paddingHorizontal: 13, alignItems: 'center', justifyContent: 'center' },
-  modeSwitch: { marginTop: 10 },
+  choice: { minHeight: 44, maxWidth: '100%', borderWidth: 1, borderRadius: 22, paddingHorizontal: 13, alignItems: 'center', justifyContent: 'center' },
+  modeSwitch: { marginTop: 10, gap: 8 },
   selectedSummary: { marginTop: 10, fontSize: 13, lineHeight: 18, fontWeight: '700' },
   inlineLoader: { marginVertical: 10 },
   peopleList: { gap: 8, marginTop: 12 },

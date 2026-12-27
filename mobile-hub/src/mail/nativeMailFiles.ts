@@ -7,36 +7,40 @@ import { getSessionUserId } from '../auth/tokenStore';
 import { downloadAuthenticatedFile } from '../files/authenticatedFileDownload';
 import { fitNativeFileName, sanitizeNativeFileName, selectCacheEvictions, validateUploadFile } from '../files/filePolicy';
 import {
+  checkMailAttachmentLimits,
+  DEFAULT_MAIL_LIMITS,
+  type MailAttachmentLimits,
+} from './mailAttachmentLimits';
+import {
   getNativeMailAttachmentKind,
   resolveNativeMailAttachmentMimeType,
 } from './nativeMailAttachmentVisual';
 
-export const MAIL_UPLOAD_MAX_FILES = 10;
-export const MAIL_UPLOAD_MAX_FILE_BYTES = 15 * 1024 * 1024;
-export const MAIL_UPLOAD_MAX_TOTAL_BYTES = 25 * 1024 * 1024;
+export const MAIL_UPLOAD_MAX_FILES = DEFAULT_MAIL_LIMITS.max_files;
+export const MAIL_UPLOAD_MAX_FILE_BYTES = DEFAULT_MAIL_LIMITS.max_file_bytes;
+export const MAIL_UPLOAD_MAX_TOTAL_BYTES = DEFAULT_MAIL_LIMITS.max_total_bytes;
 export const MAIL_IMAGE_PREVIEW_MAX_BYTES = 8 * 1024 * 1024;
 export const MAIL_INLINE_IMAGE_DATA_MAX_BYTES = 4 * 1024 * 1024;
 const MAIL_IMAGE_PREVIEW_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 const MAIL_INLINE_IMAGE_DATA_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
 const MAIL_IMAGE_PREVIEW_MAX_FILES = 8;
 
-export function validateMailUploadFiles(files: MailUploadFile[]): MailUploadFile[] {
-  if (files.length > MAIL_UPLOAD_MAX_FILES) {
-    throw new Error(`К письму можно прикрепить не больше ${MAIL_UPLOAD_MAX_FILES} файлов`);
-  }
+export function validateMailUploadFiles(
+  files: MailUploadFile[],
+  limits: MailAttachmentLimits = DEFAULT_MAIL_LIMITS,
+): MailUploadFile[] {
   const normalized = files.map((file) => {
     const policy = validateUploadFile({ name: file.name, mimeType: file.mimeType, size: file.size });
-    if (policy.size > MAIL_UPLOAD_MAX_FILE_BYTES) {
-      throw new Error(`Файл «${policy.name}» превышает 15 МБ`);
-    }
     return { ...file, name: policy.name, mimeType: policy.mimeType || 'application/octet-stream', size: policy.size };
   });
-  const total = normalized.reduce((sum, file) => sum + file.size, 0);
-  if (total > MAIL_UPLOAD_MAX_TOTAL_BYTES) throw new Error('Общий размер вложений превышает 25 МБ');
+  checkMailAttachmentLimits(normalized, limits);
   return normalized;
 }
 
-export async function pickMailAttachments(existing: MailUploadFile[] = []): Promise<MailUploadFile[]> {
+export async function pickMailAttachments(
+  existing: MailUploadFile[] = [],
+  limits: MailAttachmentLimits = DEFAULT_MAIL_LIMITS,
+): Promise<MailUploadFile[]> {
   const result = await DocumentPicker.getDocumentAsync({
     copyToCacheDirectory: true,
     multiple: true,
@@ -52,7 +56,7 @@ export async function pickMailAttachments(existing: MailUploadFile[] = []): Prom
       size: Number(asset.size || local.size || 0),
     };
   });
-  return validateMailUploadFiles([...existing, ...added]);
+  return validateMailUploadFiles([...existing, ...added], limits);
 }
 
 const MAIL_CACHE_DIRECTORY_NAME = 'hubit-mail-v3';

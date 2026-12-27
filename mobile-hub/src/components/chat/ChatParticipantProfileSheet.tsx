@@ -1,4 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import * as Clipboard from 'expo-clipboard';
 import { useContext } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { initialWindowMetrics, SafeAreaInsetsContext } from 'react-native-safe-area-context';
@@ -7,6 +8,7 @@ import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import { formatChatPresenceText, isChatPresenceOnline } from '../../chat/chatTyping';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { PresenceAvatar } from './PresenceAvatar';
+import { showNativeToast } from '../nativeToast';
 
 function roleLabel(role?: string): string {
   if (role === 'owner') return 'Владелец';
@@ -40,11 +42,17 @@ export function ChatParticipantProfileSheet({
   member,
   isGroup = false,
   onClose,
+  onDirect,
+  onMail,
+  onMaterials,
 }: {
   visible: boolean;
   member: ChatMember | null;
   isGroup?: boolean;
   onClose: () => void;
+  onDirect?: () => void;
+  onMail?: () => void;
+  onMaterials?: () => void;
 }) {
   const { chatTokens, styles } = useChatStyles(createStyles);
   const reduceMotion = useReducedMotion();
@@ -77,7 +85,7 @@ export function ChatParticipantProfileSheet({
           accessibilityRole="button"
           accessibilityLabel="Закрыть карточку участника"
         />
-        <View style={styles.sheet} accessibilityViewIsModal>
+        <View style={styles.sheet} accessibilityViewIsModal onAccessibilityEscape={onClose}>
           <View style={styles.header}>
             <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
             <Pressable
@@ -94,12 +102,24 @@ export function ChatParticipantProfileSheet({
               <PresenceAvatar
                 label={title}
                 avatarUrl={user?.avatar_url}
-                size={72}
+                size={88}
                 online={isChatPresenceOnline(user?.presence)}
               />
               <Text style={styles.name}>{title}</Text>
               {user?.username ? <Text style={styles.username}>@{user.username}</Text> : null}
               <Text style={styles.presence}>{formatChatPresenceText(user?.presence)}</Text>
+            </View>
+            <View style={styles.shortcuts}>
+              {([
+                ['message-outline', 'Написать', onDirect],
+                ['email-outline', 'Почта', onMail],
+                ['file-multiple-outline', 'Материалы', onMaterials],
+              ] as const).map(([icon, label, action]) => action ? (
+                <Pressable key={label} accessibilityRole="button" onPress={action} style={styles.shortcut}>
+                  <MaterialCommunityIcons name={icon} size={24} color={chatTokens.accentText} />
+                  <Text style={styles.shortcutLabel}>{label}</Text>
+                </Pressable>
+              ) : null)}
             </View>
             <View style={styles.card}>
               <ChatPersonProfileFields user={user} role={member?.member_role} isGroup={isGroup} />
@@ -120,13 +140,22 @@ export function ChatParticipantProfileSheet({
 }
 
 function ProfileLine({ label, value, empty }: { label: string; value?: string | null; empty?: string }) {
-  const { styles } = useChatStyles(createStyles);
+  const { styles, chatTokens } = useChatStyles(createStyles);
   const text = String(value || '').trim() || empty || '';
   if (!text) return null;
   return (
-    <View style={styles.line}>
+    <View style={[styles.line, { flexDirection: 'row', alignItems: 'center' }]}>
+      <View style={{ flex: 1 }}>
       <Text style={styles.lineLabel}>{label}</Text>
       <Text style={styles.lineValue} selectable>{text}</Text>
+      </View>
+      {value && label.startsWith('Корпоративн') ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={`Скопировать: ${label}`} style={styles.close}
+          onPress={() => void Clipboard.setStringAsync(text).then(() => showNativeToast('Скопировано', label))
+            .catch(() => showNativeToast('Не удалось скопировать', 'Повторите попытку'))}>
+          <MaterialCommunityIcons name="content-copy" size={20} color={chatTokens.accentText} />
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -134,11 +163,14 @@ function ProfileLine({ label, value, empty }: { label: string; value?: string | 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'center', paddingHorizontal: 18, backgroundColor: chatTokens.overlayBg },
   sheet: {
-    maxHeight: '86%',
+    maxHeight: '96%',
     overflow: 'hidden',
     borderRadius: 22,
     backgroundColor: chatTokens.panelBg,
   },
+  shortcuts: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
+  shortcut: { flex: 1, minWidth: 76, minHeight: 68, alignItems: 'center', justifyContent: 'center', gap: 5, borderRadius: 14, backgroundColor: chatTokens.sidebarSearchBg },
+  shortcutLabel: { color: chatTokens.accentText, fontSize: 13, fontWeight: '600' },
   header: {
     minHeight: 56,
     flexDirection: 'row',

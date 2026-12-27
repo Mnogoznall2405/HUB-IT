@@ -13,10 +13,10 @@ import { postAuthDestination } from '../../src/navigation/postAuthDestination';
 import { HubButton } from '../../src/components/ui/HubButton';
 import { HubCard } from '../../src/components/ui/HubCard';
 import { HubScreen } from '../../src/components/ui/HubScreen';
-import { type FluentTokens, useAppFluentTokens } from '../../src/theme/fluentTokens';
+import { type FluentTokens, useAppWorkspaceTokens } from '../../src/theme/workspaceTokens';
 
 export default function BiometricOptInScreen() {
-  const tokens = useAppFluentTokens();
+  const tokens = useAppWorkspaceTokens();
   const styles = useMemo(() => createStyles(tokens), [tokens]);
   const { biometricEnrollmentAvailable, enableBiometrics, hasPermission, skipBiometrics, user } = useAuth();
   const [capability, setCapability] = useState<BiometricCapability | null>(null);
@@ -81,7 +81,7 @@ export default function BiometricOptInScreen() {
         <MaterialCommunityIcons
           name="fingerprint"
           size={48}
-          color={tokens.primary}
+          color={tokens.accentText}
           style={styles.icon}
           accessibilityElementsHidden
           importantForAccessibility="no"
@@ -129,6 +129,7 @@ const createStyles = (tokens: FluentTokens) => StyleSheet.create({
   card: { width: '100%', maxWidth: 520, alignSelf: 'center', gap: 12 },
   icon: { alignSelf: 'center' },
   title: {
+    fontFamily: 'Manrope',
     color: tokens.textPrimary,
     fontSize: 22,
     fontWeight: '800',

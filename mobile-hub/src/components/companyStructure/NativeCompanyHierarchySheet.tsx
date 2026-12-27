@@ -87,7 +87,7 @@ export const NativeCompanyHierarchySheet = memo(function NativeCompanyHierarchyS
                 </View>
                 {node.children.length ? (
                   <View style={[styles.countBadge, { backgroundColor: tokens.accentSoft }]}>
-                    <Text style={[styles.countText, { color: tokens.primary }]}>{node.children.length}</Text>
+                    <Text style={[styles.countText, { color: tokens.accentText }]}>{node.children.length}</Text>
                   </View>
                 ) : null}
                 <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} />

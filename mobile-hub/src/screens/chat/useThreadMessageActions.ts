@@ -1,13 +1,14 @@
-import { useCallback, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { useCallback, useLayoutEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import * as Clipboard from 'expo-clipboard';
 import * as chatApi from '../../api/chatApi';
 import type { ChatMessage } from '../../api/types';
 import { HUB_WEB_ORIGIN } from '../../api/config';
 import { formatApiError } from '../../api/formatError';
 import { setPinnedChatMessageId } from '../../chat/chatPinnedMessages';
+import { confirmChatAction } from '../../components/chat/ChatConfirmDialog';
 import { showNativeToast } from '../../components/nativeToast';
 
-/** Per-message actions: copy/link/report, read receipts, pin/unpin, AI card actions. */
+/** Per-message actions: copy/link/report, pin/unpin, AI card actions. */
 export function useThreadMessageActions({
   conversationId,
   userId,
@@ -29,8 +30,10 @@ export function useThreadMessageActions({
 }) {
   // Pin responses resolve asynchronously: if the user switched conversations
   // meanwhile, the stale result/revert must not overwrite the new thread's pin.
-  const activeConversationRef = useRef(conversationId);
-  activeConversationRef.current = conversationId;
+  const pinScope = useRef(0);
+  useLayoutEffect(() => {
+    pinScope.current += 1;
+  }, [conversationId, userId]);
 
   const copyMessageText = useCallback((message: ChatMessage) => {
     void Clipboard.setStringAsync(message.body_text || '').then(() => {
@@ -63,38 +66,35 @@ export function useThreadMessageActions({
     });
   }, [conversationId, mountedRef]);
 
-  const showMessageReads = useCallback(async (message: ChatMessage) => {
-    try {
-      const reads = await chatApi.getMessageReads(message.id);
-      if (!mountedRef.current) return;
-      showNativeToast(
-        'Кто прочитал',
-        reads.length
-          ? reads.map((item) => `${item.user.full_name || item.user.username} · ${new Date(item.read_at).toLocaleString('ru-RU')}`).join('\n')
-          : 'Пока никто не прочитал сообщение.',
-      );
-    } catch (cause) {
-      if (mountedRef.current) showNativeToast('Не удалось загрузить прочтения', formatApiError(cause, 'Повторите попытку'));
-    }
-  }, [mountedRef]);
-
-  const togglePinnedMessage = useCallback((message: ChatMessage) => {
+  const togglePinnedMessage = useCallback(async (message: ChatMessage) => {
     const owner = Number(userId || 0);
     if (!owner) return;
+    const scope = pinScope.current;
     const previous = pinnedMessageId;
     const next = previous === message.id ? null : message.id;
+    if (next) {
+      const confirmed = await confirmChatAction({
+        title: 'Закрепить сообщение?',
+        message: 'Сообщение будет закреплено для всех участников беседы.',
+        excerpt: message,
+        own: message.sender_user_id === owner,
+        confirmText: 'Закрепить',
+      });
+      if (!confirmed || !mountedRef.current || pinScope.current !== scope) return;
+    }
     setPinnedMessageId(next);
     void setPinnedChatMessageId(owner, conversationId, next).catch(() => undefined);
     void chatApi.setPinnedMessage(conversationId, next).then((updated) => {
-      if (!mountedRef.current || activeConversationRef.current !== conversationId) return;
+      if (!mountedRef.current || pinScope.current !== scope) return;
       if (updated.pinned_message_id === undefined) return;
       serverPinKnownRef.current = true;
       setPinnedMessageId(updated.pinned_message_id);
       void setPinnedChatMessageId(owner, conversationId, updated.pinned_message_id).catch(() => undefined);
     }).catch(() => {
+      showNativeToast('Не удалось изменить закрепление', 'Попробуйте ещё раз.');
       // The optimistic pin must not survive a rejected write — the banner would
       // show a pin the server never accepted until the next reload.
-      if (!mountedRef.current || activeConversationRef.current !== conversationId) return;
+      if (!mountedRef.current || pinScope.current !== scope) return;
       setPinnedMessageId(previous);
       void setPinnedChatMessageId(owner, conversationId, previous).catch(() => undefined);
     });
@@ -102,18 +102,19 @@ export function useThreadMessageActions({
 
   const unpinMessage = useCallback(() => {
     const owner = Number(userId || 0);
+    const scope = pinScope.current;
     const previous = pinnedMessageId;
     if (!owner || !previous) return;
     setPinnedMessageId(null);
     void setPinnedChatMessageId(owner, conversationId, null).catch(() => undefined);
     void chatApi.setPinnedMessage(conversationId, null).then((updated) => {
-      if (!mountedRef.current || activeConversationRef.current !== conversationId) return;
+      if (!mountedRef.current || pinScope.current !== scope) return;
       serverPinKnownRef.current = true;
       const next = updated.pinned_message_id || null;
       setPinnedMessageId(next);
       void setPinnedChatMessageId(owner, conversationId, next).catch(() => undefined);
     }).catch(() => {
-      if (!mountedRef.current || activeConversationRef.current !== conversationId) return;
+      if (!mountedRef.current || pinScope.current !== scope) return;
       setPinnedMessageId(previous);
       void setPinnedChatMessageId(owner, conversationId, previous).catch(() => undefined);
     });
@@ -147,7 +148,6 @@ export function useThreadMessageActions({
     copyMessageText,
     copyMessageLink,
     prepareReport,
-    showMessageReads,
     togglePinnedMessage,
     unpinMessage,
     runAiAction,

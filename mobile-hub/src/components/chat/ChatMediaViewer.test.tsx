@@ -6,9 +6,17 @@ import { ChatMediaViewer } from './ChatMediaViewer';
 
 const mockImageMount = jest.fn();
 const mockImageUnmount = jest.fn();
-jest.mock('./ChatAuthenticatedImage', () => ({ ChatAuthenticatedImage: ({ uri, onLoad }: { uri: string; onLoad: (event: unknown) => void }) => {
-  require('react').useEffect(() => { mockImageMount(uri); return () => mockImageUnmount(uri); }, [uri]);
-  return require('react').createElement(require('react-native').View, { testID: uri, onLoad });
+const mockImageFailures = new Set<string>();
+jest.mock('./ChatAuthenticatedImage', () => ({ ChatAuthenticatedImage: ({ uri, onLoad, errorFallback }: { uri: string; onLoad: (event: unknown) => void; errorFallback?: React.ReactNode }) => {
+  // Only stage images notify the zoom controller. Strip thumbnails share their URLs.
+  const stage = Boolean(onLoad);
+  require('react').useEffect(() => {
+    if (!stage) return;
+    mockImageMount(uri);
+    return () => mockImageUnmount(uri);
+  }, [stage, uri]);
+  if (!stage && mockImageFailures.has(new URL(uri).searchParams.get('variant') || '')) return errorFallback;
+  return require('react').createElement(require('react-native').View, { testID: stage ? uri : `thumbnail:${uri}:strip`, onLoad });
 } }));
 jest.mock('./ChatVideoPlayer', () => ({ ChatVideoPlayer: () => null }));
 const mockReduced = jest.fn(() => false);
@@ -20,7 +28,7 @@ const items: ChatMediaItem[] = ['a', 'b', 'c'].map((id) => ({
 }));
 const actions = { onClose: jest.fn(), onOpen: jest.fn(), onShare: jest.fn(), onSave: jest.fn(), onForward: jest.fn() };
 
-afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); mockReduced.mockReturnValue(false); });
+afterEach(() => { jest.restoreAllMocks(); jest.useRealTimers(); mockReduced.mockReturnValue(false); mockImageFailures.clear(); });
 
 it('updates the visible zoom action and resets zoom on a second activation', async () => {
   mockReduced.mockReturnValue(true);
@@ -195,6 +203,43 @@ it('updates current top, bottom and side insets without replacing the selected p
   expect(props.onChange).not.toHaveBeenCalled();
 });
 
+
+it('shows variant-only photos, an original-only photo and a video poster in the strip', async () => {
+  const frames = [
+    { ...items[0], attachment: { ...items[0].attachment, preview_url: undefined, variant_urls: { thumbnail: '/api/v1/chat/tiny.jpg' } } },
+    { ...items[1], attachment: { ...items[1].attachment, preview_url: undefined } },
+    { ...items[2], attachment: { ...items[2].attachment, kind: 'video' as const, mime_type: 'video/mp4', preview_url: undefined,
+      original_url: '/api/v1/chat/movie.mp4', variant_urls: { poster: '/api/v1/chat/poster.jpg' } } },
+  ];
+  const view = await render(<ChatMediaViewer {...actions} item={frames[1]} items={frames} onChange={jest.fn()} />);
+  expect(view.getByTestId(/^thumbnail:.*tiny.jpg:strip$/)).toBeTruthy();
+  expect(view.getByTestId(/^thumbnail:.*original-b.jpg:strip$/)).toBeTruthy();
+  expect(view.getByTestId(/^thumbnail:.*poster.jpg:strip$/)).toBeTruthy();
+  expect(view.queryByTestId(/movie.mp4:strip$/)).toBeNull();
+});
+
+it('uses the server thumb, then the preview and finally the active original when a variant is unavailable', async () => {
+  const file = '/api/v1/chat/messages/42/attachments/7/file?inline=1';
+  const frame = { ...items[0], attachment: { ...items[0].attachment, preview_url: undefined, original_url: file,
+    variant_urls: { thumb: `${file}&variant=thumb`, preview: `${file}&variant=preview` } } };
+  const viewer = () => <ChatMediaViewer {...actions} item={frame} items={[frame, items[1]]} onChange={jest.fn()} />;
+  const view = await render(viewer());
+  expect(view.getByTestId(/^thumbnail:.*variant=thumb:strip$/)).toBeTruthy();
+  mockImageFailures.add('thumb');
+  await view.rerender(viewer());
+  expect(view.getByTestId(/^thumbnail:.*variant=preview:strip$/)).toBeTruthy();
+  mockImageFailures.add('preview');
+  await view.rerender(viewer());
+  expect(view.getByTestId(/^thumbnail:.*file\?inline=1:strip$/)).toBeTruthy();
+  expect(view.queryByTestId(/^thumbnail:.*original-b.jpg:strip$/)).toBeNull();
+});
+
+it('opens the selected thumbnail directly even when it is not the adjacent frame', async () => {
+  const onChange = jest.fn();
+  const view = await render(<ChatMediaViewer {...actions} item={items[0]} items={items} onChange={onChange} />);
+  await fireEvent.press(view.getByLabelText('Фото 3 из 3'));
+  expect(onChange).toHaveBeenCalledWith(items[2]);
+});
 
 it('keeps the decoded adjacent preview mounted when it becomes the current photo', async () => {
   const view = await render(<ChatMediaViewer {...actions} item={items[0]} items={items} onChange={jest.fn()} />);

@@ -1,6 +1,6 @@
 import { NativeModal as Modal } from '../ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useCallback, useContext, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
 import {
   ActivityIndicator,
@@ -24,6 +24,7 @@ import {
   pickNativeDatabaseActPdf,
 } from '../../database/nativeDatabaseActUpload';
 import type { FluentTokens } from '../../theme/fluentTokens';
+import { matchesActGroups, type TaskActTarget } from '../../tasks/taskTransferAct';
 
 type DraftForm = {
   fromEmployee: string;
@@ -53,13 +54,15 @@ export function NativeDatabaseActUploadModal({
   tokens,
   onClose,
   onCommitted,
+  target,
 }: {
   visible: boolean;
   databaseId?: string;
   offline: boolean;
   tokens: FluentTokens;
   onClose: () => void;
-  onCommitted: (message: string) => Promise<void> | void;
+  onCommitted: (message: string, result: UploadedActCommitResult, name: string) => Promise<void> | void;
+  target?: TaskActTarget;
 }) {
   const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const [file, setFile] = useState<UploadedActFile | null>(null);
@@ -73,6 +76,7 @@ export function NativeDatabaseActUploadModal({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const busy = parsing || committing;
+  const commitLock = useRef(false);
 
   const reset = useCallback(() => {
     setFile(null);
@@ -151,16 +155,21 @@ export function NativeDatabaseActUploadModal({
   }, []);
 
   const commit = useCallback(async () => {
-    if (!draft || busy || offline || commitRetryBlocked) return;
+    if (!draft || busy || offline || commitRetryBlocked || commitLock.current) return;
     const inventoryNumbers = normalizeUploadedActInventoryInput(form.inventoryText);
     if (!inventoryNumbers.length) {
       setError('Укажите хотя бы один числовой инвентарный номер.');
+      return;
+    }
+    if (target && !matchesActGroups(target.groups, inventoryNumbers)) {
+      setError('Номера не совпадают с ожидаемыми группами техники. Сверьте акт с задачей.');
       return;
     }
     if (!verified) {
       setError('Подтвердите, что инвентарные номера сверены с PDF.');
       return;
     }
+    commitLock.current = true;
     setCommitting(true);
     setCommitRetryBlocked(true);
     setError('');
@@ -172,10 +181,17 @@ export function NativeDatabaseActUploadModal({
         to_employee: form.toEmployee,
         doc_date: form.docDate,
         equipment_inv_nos: inventoryNumbers,
+        ...(target && { source_task_id: target.taskId, reminder_id: target.reminderId }),
       }, databaseId);
+      if (!next.success) throw new Error(next.message || 'Сервер не подтвердил запись акта.');
       setResult(next);
       setNotice('');
-      await onCommitted(next.message || `Акт ${next.doc_number || next.doc_no} записан.`);
+      const resultText = next.message || `Акт ${next.doc_number || next.doc_no} записан.`;
+      try {
+        await onCommitted(next.reminder_warning ? `${resultText} ${next.reminder_warning}` : resultText, next, file?.name || draft.file_name);
+      } catch {
+        setError('Акт записан. Не удалось обновить список документов. Обновите его вручную.');
+      }
     } catch (cause) {
       const status = responseStatus(cause);
       const validationFailure = status === 400 || status === 422;
@@ -185,9 +201,10 @@ export function NativeDatabaseActUploadModal({
         : `${formatApiError(cause, 'Не удалось подтвердить результат записи акта.')} Не повторяйте запись: обновите список актов и проверьте результат.`);
       setNotice('');
     } finally {
+      commitLock.current = false;
       setCommitting(false);
     }
-  }, [busy, commitRetryBlocked, databaseId, draft, form, offline, onCommitted, verified]);
+  }, [busy, commitRetryBlocked, databaseId, draft, file, form, offline, onCommitted, target, verified]);
 
   const canCommit = Boolean(draft)
     && normalizeUploadedActInventoryInput(form.inventoryText).length > 0
@@ -207,6 +224,14 @@ export function NativeDatabaseActUploadModal({
           <View style={styles.headerAction} />
         </View>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+          {target?.groups.length && !result ? (
+            <View style={{ backgroundColor: tokens.panelSolid, borderRadius: 18, padding: 14, gap: 6 }}>
+              <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>Ожидаются акты по группам техники</Text>
+              {target.groups.map((group, index) => <Text key={index} selectable style={{ color: tokens.textSecondary }}>
+                {`${index + 1}. ${group.join(', ')}`}
+              </Text>)}
+            </View>
+          ) : null}
           {offline ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.warning }]}>Загрузка акта недоступна без сети.</Text> : null}
           {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
           {notice ? <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: tokens.textSecondary }]}>{notice}</Text> : null}
@@ -221,7 +246,7 @@ export function NativeDatabaseActUploadModal({
                 onPress={() => { void chooseFile(); }}
                 style={[styles.fileButton, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}
               >
-                <MaterialCommunityIcons name="file-pdf-box" size={25} color={tokens.primary} />
+                <MaterialCommunityIcons name="file-pdf-box" size={25} color={tokens.accentText} />
                 <View style={styles.fileBody}>
                   <Text numberOfLines={1} style={[styles.fileName, { color: tokens.textPrimary }]}>{file?.name || 'Выбрать PDF-акт'}</Text>
                   <Text style={[styles.fileMeta, { color: tokens.textSecondary }]}>{file ? `${(file.size / (1024 * 1024)).toFixed(1)} МБ` : 'До 15 МБ'}</Text>
@@ -235,7 +260,7 @@ export function NativeDatabaseActUploadModal({
                     {parsing ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>Распознать PDF</Text>}
                   </Pressable>
                   <Pressable testID="native-database-act-manual" disabled={busy || offline} accessibilityRole="button" accessibilityState={{ disabled: busy || offline }} onPress={() => { void parse(true); }} style={[styles.secondary, { borderColor: tokens.primary }]}>
-                    <Text style={[styles.secondaryText, { color: tokens.primary }]}>Ручной черновик</Text>
+                    <Text style={[styles.secondaryText, { color: tokens.accentText }]}>Ручной черновик</Text>
                   </Pressable>
                 </View>
               ) : null}
@@ -285,6 +310,10 @@ export function NativeDatabaseActUploadModal({
               <Text style={[styles.successMeta, { color: tokens.textSecondary }]}>№ {result.doc_number || result.doc_no} · DOC_NO {result.doc_no} · FILE_NO {result.file_no}</Text>
               <Text style={[styles.successMeta, { color: tokens.textSecondary }]}>Связано карточек: {result.linked_inv_nos.length}</Text>
               {result.reminder_warning ? <Text accessibilityRole="alert" style={[styles.warning, { color: tokens.warning }]}>{result.reminder_warning}</Text> : null}
+              {target ? <Text style={{ color: tokens.textPrimary }}>
+                {result.reminder_status === 'completed' ? 'Все акты загружены.' : result.reminder_status === 'matched_partial'
+                  ? `Осталось актов: ${result.reminder_pending_groups}` : 'Проверьте привязку документа в задаче. Не загружайте его повторно.'}
+              </Text> : null}
               <Pressable testID="native-database-act-done" accessibilityRole="button" onPress={onClose} style={[styles.commit, { backgroundColor: tokens.primary }]}>
                 <Text style={styles.primaryText}>Готово</Text>
               </Pressable>

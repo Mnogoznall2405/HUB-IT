@@ -45,7 +45,7 @@ import {
   mergeScanPage,
   SCAN_CENTER_SECTIONS,
 } from '../../scanCenter/nativeScanCenterModel';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { NativeFilterChip, NativeSegmentedControl } from '../../components/ui/NativeFilterControls';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
@@ -68,7 +68,7 @@ function scanRowKey(row: ScanRow): string {
 export function NativeScanCenterScreen() {
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
   const canRead = hasPermission('scan.read');
   const canAck = hasPermission('scan.ack');
@@ -112,7 +112,7 @@ export function NativeScanCenterScreen() {
   const canAckRef = useRef(canAck);
   canAckRef.current = canAck;
   const selectionMode = section === 'incidents' && canAck && (selectionRequested || selectedIncidentIds.size > 0);
-  const accentColor = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const accentColor = tokens.accentText;
 
   const clearIncidentSelection = useCallback(() => {
     setSelectionRequested(false);
@@ -550,7 +550,7 @@ export function NativeScanCenterScreen() {
           contentContainerStyle={[styles.overview, { paddingBottom: navInset }]}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refreshCurrent} tintColor={tokens.primary} />}
         >
-          {loading && !dashboard ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем состояние контура…</Text></View> : null}
+          {loading && !dashboard ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем состояние контура…</Text></View> : null}
           {!loading && !dashboard ? (
             <View style={[styles.metricsCard, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
               <Text style={[styles.metricsTitle, { color: tokens.textPrimary }]}>Сводка недоступна</Text>
@@ -596,7 +596,7 @@ export function NativeScanCenterScreen() {
             </View>
           ) : null}
           <View style={[styles.policy, { backgroundColor: tokens.accentSoft, borderColor: tokens.selectedBorder }]}>
-            <MaterialCommunityIcons name="information-outline" size={20} color={tokens.primary} />
+            <MaterialCommunityIcons name="information-outline" size={20} color={tokens.accentText} />
             <Text style={[styles.policyText, { color: tokens.textSecondary }]}>OCR проверяет первые 3 страницы PDF, текстовый слой — до 10 страниц. Неполный анализ никогда не считается чистым.</Text>
           </View>
         </ScrollView>
@@ -740,7 +740,7 @@ export function NativeScanCenterScreen() {
           }}
           ItemSeparatorComponent={() => <View style={styles.separator} />}
           ListEmptyComponent={loading ? (
-            <View style={styles.loading}><ActivityIndicator color={tokens.primary} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем данные…</Text></View>
+            <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем данные…</Text></View>
           ) : error ? (
             <View style={styles.loading}>
               <MaterialCommunityIcons name="cloud-alert-outline" size={40} color={tokens.error} />
@@ -763,7 +763,7 @@ export function NativeScanCenterScreen() {
               </Pressable>
             </View>
           )}
-          ListFooterComponent={loadingMore ? <ActivityIndicator style={styles.footerLoader} color={tokens.primary} /> : null}
+          ListFooterComponent={loadingMore ? <ActivityIndicator style={styles.footerLoader} color={tokens.accentText} /> : null}
         />
       )}
     </AccountScreenScaffold>

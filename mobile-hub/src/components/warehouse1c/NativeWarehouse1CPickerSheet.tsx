@@ -148,7 +148,7 @@ export function NativeWarehouse1CPickerSheet({
               keyExtractor={(item) => item.ref}
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={styles.listContent}
-              ListFooterComponent={loading ? <ActivityIndicator color={tokens.primary} style={styles.spinner} /> : null}
+              ListFooterComponent={loading ? <ActivityIndicator color={tokens.accentText} style={styles.spinner} /> : null}
               renderItem={({ item }) => (
                 <Pressable
                   accessibilityRole="button"
@@ -163,7 +163,7 @@ export function NativeWarehouse1CPickerSheet({
                   <MaterialCommunityIcons
                     name={kind === 'warehouses' ? 'warehouse' : 'package-variant-closed'}
                     size={22}
-                    color={tokens.primary}
+                    color={tokens.accentText}
                   />
                   <View style={styles.rowContent}>
                     <Text numberOfLines={2} style={[styles.rowTitle, { color: tokens.textPrimary }]}>{item.name}</Text>

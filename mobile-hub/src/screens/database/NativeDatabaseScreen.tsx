@@ -123,7 +123,7 @@ import {
 import { offlineEquipmentRecord } from '../../database/offlineEquipmentRecord';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 import { ScanPhotoSessionPanel } from './ScanPhotoSessionPanel';
 
@@ -293,7 +293,7 @@ function DatabaseContent() {
   }>();
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const emptyListInset = useNativeBottomNavInset();
   const accentColor = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   const allowed = hasPermission('database.read');

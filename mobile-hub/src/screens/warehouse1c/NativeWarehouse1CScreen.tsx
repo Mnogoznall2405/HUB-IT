@@ -30,7 +30,7 @@ import {
 import { NativeWarehouse1CPickerSheet } from '../../components/warehouse1c/NativeWarehouse1CPickerSheet';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import {
   downloadNativeWarehouse1cFile,
   downloadNativeWarehouse1cPreview,
@@ -73,7 +73,7 @@ function prefillItem(refValue: string | string[] | undefined, nameValue: string 
 export function NativeWarehouse1CScreen() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const canRead = hasPermission('warehouse_1c.read');
   // POST /warehouse-1c/catalog/sync is admin-only on the backend
   // (get_current_admin_user) — same role gate the web page applies.

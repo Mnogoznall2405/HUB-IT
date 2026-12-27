@@ -2,13 +2,13 @@ import * as Application from 'expo-application';
 import { Platform, Text } from 'react-native';
 import { MOBILE_UPDATE_PACKAGE_NAME } from '../../updates/mobileUpdate';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { AccountField, AccountScreenScaffold, AccountSectionCard } from './AccountChrome';
 import { goBackOrReplace } from './accountBack';
 
 export function NativeAboutSettingsScreen() {
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const version = String(Application.nativeApplicationVersion || '—');
   const build = String(Application.nativeBuildVersion || '—');
   const packageName = String(Application.applicationId || MOBILE_UPDATE_PACKAGE_NAME);

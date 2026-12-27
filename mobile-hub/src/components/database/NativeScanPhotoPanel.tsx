@@ -102,7 +102,7 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
   const narrow = windowWidth / (fontScale || 1) < 340;
   const hasTarget = Boolean(invNo);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const actionColor = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const actionColor = tokens.accentText;
   // Возраст проверки обновляется сам, пока панель на экране.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -224,14 +224,14 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
           ) : null}
           {saving > 0 ? (
             <View style={styles.pendingRow}>
-              <ActivityIndicator size="small" color={tokens.primary} />
+              <ActivityIndicator size="small" color={tokens.accentText} />
               <Text testID="native-scan-photo-saving" style={[styles.counterSmall, { color: tokens.textSecondary }]}>
                 Сохраняем…
               </Text>
             </View>
           ) : pending > 0 ? (
             <View style={styles.pendingRow}>
-              {offline ? null : <ActivityIndicator size="small" color={tokens.primary} />}
+              {offline ? null : <ActivityIndicator size="small" color={tokens.accentText} />}
               <Text testID="native-scan-photo-pending" accessibilityLiveRegion="polite" style={[styles.counterSmall, styles.pendingText, { color: tokens.textSecondary }]}>
                 {offline ? `Ждут сети: ${pending}` : `Отправляется: ${pending}`}
               </Text>
@@ -249,7 +249,7 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
                 onPress={onRetry}
                 style={styles.linkAction}
               >
-                <Text style={[styles.link, { color: tokens.primary }]}>Повторить</Text>
+                <Text style={[styles.link, { color: tokens.accentText }]}>Повторить</Text>
               </Pressable>
               <Pressable
                 testID="native-scan-photo-discard"

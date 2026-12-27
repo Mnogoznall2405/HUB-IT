@@ -7,8 +7,10 @@ import {
   equipmentOwner,
   equipmentSubtitle,
   equipmentTitle,
+  equipmentIcon,
 } from '../../database/nativeDatabaseModel';
 import type { FluentTokens } from '../../theme/fluentTokens';
+import { IconBlock } from '../ui/WorkspaceVisuals';
 
 export const NativeEquipmentRow = memo(function NativeEquipmentRow({
   item,
@@ -26,7 +28,7 @@ export const NativeEquipmentRow = memo(function NativeEquipmentRow({
   selected?: boolean;
 }) {
   const longPressHandledRef = useRef(false);
-  const accentColor = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const accentColor = tokens.accentText;
   const title = equipmentTitle(item);
   const subtitle = equipmentSubtitle(item);
   const owner = equipmentOwner(item);
@@ -56,11 +58,12 @@ export const NativeEquipmentRow = memo(function NativeEquipmentRow({
         styles.row,
         {
           borderBottomColor: selected ? accentColor : tokens.borderSoft,
-          backgroundColor: selected ? tokens.selected : 'transparent',
+          backgroundColor: selected ? tokens.selected : tokens.panelSolid,
           opacity: pressed ? 0.9 : 1,
         },
       ]}
     >
+      <IconBlock icon={equipmentIcon(item)} />
       <View style={styles.body}>
         <Text numberOfLines={2} style={[styles.title, { color: tokens.textPrimary }]}>{title}</Text>
         <Text numberOfLines={1} style={[styles.invNo, { color: accentColor }]}>
@@ -82,15 +85,16 @@ export const NativeEquipmentRow = memo(function NativeEquipmentRow({
 
 const styles = StyleSheet.create({
   row: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderRadius: 17,
+    marginBottom: 6,
     paddingVertical: 10,
-    paddingHorizontal: 2,
+    paddingHorizontal: 10,
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 8,
   },
   body: { flex: 1, minWidth: 0, gap: 3 },
-  title: { fontSize: 15, lineHeight: 20, fontWeight: '800' },
+  title: { fontFamily: 'Manrope', fontSize: 15, lineHeight: 21, fontWeight: '800' },
   invNo: { fontSize: 12, lineHeight: 17, fontWeight: '800', fontVariant: ['tabular-nums'] },
   meta: { fontSize: 12, lineHeight: 17 },
   chevron: { marginTop: 2 },

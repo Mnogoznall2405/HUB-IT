@@ -8,6 +8,7 @@ import {
   isDocflowTaskOverdue,
 } from '../../docflow/nativeDocflowModel';
 import type { FluentTokens } from '../../theme/fluentTokens';
+import { IconBlock } from '../ui/WorkspaceVisuals';
 
 export const NativeDocflowTaskCard = memo(function NativeDocflowTaskCard({
   task,
@@ -20,7 +21,7 @@ export const NativeDocflowTaskCard = memo(function NativeDocflowTaskCard({
 }) {
   const overdue = isDocflowTaskOverdue(task);
   const status = docflowTaskStatus(task);
-  const statusColor = task.completed ? tokens.success : tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const statusColor = task.completed ? tokens.success : tokens.accentText;
   const dateLabel = task.completed ? 'Завершено' : overdue ? 'Просрочено' : task.due_at ? 'Срок' : 'Создано';
   const date = task.completed
     ? formatDocflowDate(task.completed_at)
@@ -41,6 +42,7 @@ export const NativeDocflowTaskCard = memo(function NativeDocflowTaskCard({
       ]}
     >
       <View style={styles.heading}>
+        <IconBlock icon="file-sign" color={overdue ? tokens.error : tokens.primary} size={36} />
         <View style={styles.labels}>
           <Text style={[styles.status, { color: statusColor, backgroundColor: tokens.accentSoft }]}>{status}</Text>
           {task.task_type_label ? (
@@ -67,12 +69,12 @@ export const NativeDocflowTaskCard = memo(function NativeDocflowTaskCard({
 });
 
 const styles = StyleSheet.create({
-  card: { borderRadius: 15, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 10, marginBottom: 10, gap: 5 },
+  card: { borderRadius: 19, borderWidth: 1, padding: 13, marginBottom: 10, gap: 7 },
   heading: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   labels: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 9, rowGap: 4 },
   status: { maxWidth: '100%', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 7, fontSize: 11, fontWeight: '700' },
   type: { maxWidth: '100%', fontSize: 12 },
-  title: { fontSize: 15, lineHeight: 20, fontWeight: '700', marginBottom: 2 },
+  title: { fontFamily: 'Manrope', fontSize: 16, lineHeight: 22, fontWeight: '800', marginBottom: 2 },
   line: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
   author: { flex: 1, minWidth: 0, fontSize: 12 },
   date: { flex: 1, minWidth: 0, fontSize: 12, fontWeight: '600' },

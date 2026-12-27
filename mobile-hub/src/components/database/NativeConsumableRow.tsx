@@ -21,7 +21,7 @@ export const NativeConsumableRow = memo(function NativeConsumableRow({
   onSelect?: (item: ConsumableRecord) => void;
   selected?: boolean;
 }) {
-  const accentColor = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const accentColor = tokens.accentText;
   const title = item.model_name || item.type_name || item.inv_no || `Расходник ${item.id}`;
   const identity = [item.type_name, item.part_no ? `P/N ${item.part_no}` : '', item.inv_no ? `№ ${item.inv_no}` : '']
     .filter(Boolean)

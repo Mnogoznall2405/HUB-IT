@@ -69,7 +69,7 @@ export function NativeWarehouse1CActiveChip({
   onClear: () => void;
   testID?: string;
 }) {
-  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const accent = tokens.accentText;
   return (
     <View
       testID={testID}

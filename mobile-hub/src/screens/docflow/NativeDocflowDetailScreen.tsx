@@ -48,7 +48,7 @@ import {
 import { downloadNativeDocflowFile, downloadNativeDocflowPreview } from '../../docflow/nativeDocflowFiles';
 import { openNativeFile, shareNativeFile } from '../../files/nativeAttachmentDownloads';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { hubRealtimeSocket } from '../../realtime/hubRealtimeSocket';
 import { useFocusedRealtimeRefresh } from '../../realtime/useFocusedRealtimeRefresh';
 import { HubTextField } from '../../components/ui/HubTextField';
@@ -83,8 +83,8 @@ export function NativeDocflowDetailScreen({ taskRef }: { taskRef: string }) {
 function DocflowDetailContent({ taskRef }: { taskRef: string }) {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
-  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
+  const accent = tokens.accentText;
   const { height } = useWindowDimensions();
   const [actionHeight, setActionHeight] = useState(0);
   const safeInsets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
@@ -583,7 +583,7 @@ function DocflowDetailContent({ taskRef }: { taskRef: string }) {
               const busy = fileBusy.endsWith(`-${file.ref}`);
               return (
                 <View key={file.ref} style={[styles.file, { borderColor: tokens.borderSoft }]}>
-                  <MaterialCommunityIcons name="file-outline" size={23} color={tokens.primary} />
+                  <MaterialCommunityIcons name="file-outline" size={23} color={tokens.accentText} />
                   <View style={styles.fileBody}>
                     <Text numberOfLines={2} style={[styles.fileName, { color: tokens.textPrimary }]}>{file.name}</Text>
                     <Text style={[styles.fileMeta, { color: tokens.textSecondary }]}>{busy && fileProgress != null ? `${Math.round(fileProgress * 100)}%` : formatDocflowFileSize(file.size)}</Text>
@@ -595,10 +595,10 @@ function DocflowDetailContent({ taskRef }: { taskRef: string }) {
                   ) : (
                     <>
                       <Pressable testID={`native-docflow-file-open-${file.ref}`} onPress={() => { void handleFile(file, file.preview_supported ? 'preview' : 'open'); }} disabled={offlineMode || Boolean(fileBusy)} accessibilityRole="button" accessibilityLabel={`${file.preview_supported ? 'Предпросмотр' : 'Открыть'} ${file.name}`} style={styles.fileAction}>
-                        <MaterialCommunityIcons name={file.preview_supported ? 'eye-outline' : 'open-in-new'} size={20} color={tokens.primary} />
+                        <MaterialCommunityIcons name={file.preview_supported ? 'eye-outline' : 'open-in-new'} size={20} color={tokens.accentText} />
                       </Pressable>
                       <Pressable testID={`native-docflow-file-share-${file.ref}`} onPress={() => { void handleFile(file, 'share'); }} disabled={offlineMode || Boolean(fileBusy)} accessibilityRole="button" accessibilityLabel={`Поделиться ${file.name}`} style={styles.fileAction}>
-                        <MaterialCommunityIcons name="share-variant-outline" size={20} color={tokens.primary} />
+                        <MaterialCommunityIcons name="share-variant-outline" size={20} color={tokens.accentText} />
                       </Pressable>
                     </>
                   )}

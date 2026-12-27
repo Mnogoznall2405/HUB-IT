@@ -1,6 +1,8 @@
 import { AccessibilityInfo, Animated, StyleSheet } from 'react-native';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { ChatBubble } from './ChatBubble';
+import { chatSenderNameColor } from '../../chat/chatSenderNameColor';
+import { getChatTokens } from '../../theme/chatTokens';
 
 describe('ChatBubble pending delivery', () => {
   const message = { id: 'pending:queued', conversation_id: 'c1', sender_user_id: 1, body_text: 'Проверка' };
@@ -291,4 +293,25 @@ it('opens the exact odd third album entry', async () => {
   expect(view.getAllByTestId('chat-delivery-status')).toHaveLength(1);
   await fireEvent.press(view.getByLabelText('Открыть фото photo-3.jpg'));
   expect(onAlbumAttachmentPress).toHaveBeenCalledWith(album.entries[2]);
+});
+
+it('uses the stable sender palette only for the group sender-name line', async () => {
+  const tokens = getChatTokens('light');
+  const view = await render(<ChatBubble
+    isOwn={false}
+    message={{
+      id: 'group-message',
+      conversation_id: 'c1',
+      sender_user_id: 2,
+      sender: { id: 2, username: 'maria', full_name: 'Мария Иванова' },
+      body_text: 'Проверка цвета',
+      reply_preview: { id: 'reply-1', sender_name: 'Иван Петров', body: 'Исходное сообщение' },
+      forward_preview: { id: 'forward-1', sender_name: 'Олег Сидоров', body: 'Пересланное' },
+    }}
+  />);
+
+  expect(StyleSheet.flatten(view.getByText('Мария Иванова').props.style).color)
+    .toBe(chatSenderNameColor(2, tokens.senderNamePalette));
+  expect(StyleSheet.flatten(view.getByText('Иван Петров').props.style).color).toBe(tokens.accentText);
+  expect(StyleSheet.flatten(view.getByText('Переслано от Олег Сидоров').props.style).color).toBe(tokens.accentText);
 });

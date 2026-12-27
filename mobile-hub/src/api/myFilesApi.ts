@@ -3,6 +3,7 @@ import { normalizeMyFilesRetention } from '../myFiles/nativeMyFilesModel';
 import { createMyFileUploadProtocolError } from '../myFiles/nativeMyFilesUploadErrors';
 
 export type MyFileRecord = {
+  library_id?: string;
   id: string;
   original_file_name: string;
   download_file_name: string;
@@ -30,6 +31,7 @@ export type MyFileRecord = {
 };
 
 export type MyFileFolder = {
+  library_id?: string;
   id: string;
   name: string;
   parent_id: string | null;
@@ -40,7 +42,10 @@ export type MyFileFolder = {
   updated_at: string | null;
 };
 
+export type MyFileLibrary = { id: string; name: string; my_role: string };
+
 export type MyFileListPayload = {
+  library?: MyFileLibrary;
   items: MyFileRecord[];
   folders: MyFileFolder[];
   breadcrumbs: MyFileFolder[];
@@ -103,6 +108,7 @@ export function normalizeMyFile(value: unknown): MyFileRecord | null {
   return {
     id,
     original_file_name: asText(row.original_file_name),
+    library_id: asText(row.library_id) || undefined,
     download_file_name: asText(row.download_file_name),
     mime_type: asText(row.mime_type) || 'application/octet-stream',
     download_mime_type: asText(row.download_mime_type) || asText(row.mime_type) || 'application/octet-stream',
@@ -135,6 +141,7 @@ export function normalizeMyFileFolder(value: unknown): MyFileFolder | null {
   return {
     id,
     name: asText(row.name) || 'Папка',
+    library_id: asText(row.library_id) || undefined,
     parent_id: asText(row.parent_id) || null,
     file_count: Math.max(0, asNumber(row.file_count)),
     is_shared: asBoolean(row.is_shared),
@@ -144,22 +151,40 @@ export function normalizeMyFileFolder(value: unknown): MyFileFolder | null {
   };
 }
 
+function normalizeLibrary(value: unknown): MyFileLibrary | undefined {
+  const row = asRecord(value);
+  const id = asText(row.id);
+  if (!id || id.length > 64) return undefined;
+  return { id, name: asText(row.name) || 'Общая папка', my_role: asText(row.my_role) };
+}
+
+export async function listMyFileLibraries(signal: AbortSignal): Promise<MyFileLibrary[]> {
+  const { data } = await apiClient.get('/my-files/libraries', { signal });
+  const rows = asRecord(data).items;
+  if (!Array.isArray(rows)) throw new Error('Список общих папок недоступен');
+  return rows.map(normalizeLibrary).filter((row): row is MyFileLibrary => Boolean(row));
+}
+
 export async function listMyFiles(
-  options: { folderId?: string | null; view?: MyFilesView; expiring?: boolean; signal?: AbortSignal } = {},
+  options: { folderId?: string | null; libraryId?: string; view?: MyFilesView; expiring?: boolean; signal?: AbortSignal } = {},
 ): Promise<MyFileListPayload> {
   const params: Record<string, string> = {};
+  if (options.libraryId) params.library_id = options.libraryId;
   if (options.folderId) params.folder_id = options.folderId;
   if (options.view === 'recent' || options.view === 'favorites') params.view = options.view;
   if (options.expiring) params.expiring = '1';
   const { data } = await apiClient.get('/my-files', { params, signal: options.signal });
   const payload = asRecord(data);
+  const library = normalizeLibrary(payload.library);
+  if (library?.id !== options.libraryId) throw new Error('Сервер вернул другую папку. Обновите список.');
   const mapRows = <T>(key: string, normalize: (value: unknown) => T | null): T[] =>
     (Array.isArray(payload[key]) ? payload[key] as unknown[] : [])
       .map(normalize)
       .filter((item): item is T => Boolean(item));
   return {
-    items: mapRows('items', normalizeMyFile),
-    folders: mapRows('folders', normalizeMyFileFolder),
+    library,
+    items: mapRows('items', normalizeMyFile).map(item => library ? { ...item, library_id: library.id } : item),
+    folders: mapRows('folders', normalizeMyFileFolder).map(folder => library ? { ...folder, library_id: library.id } : folder),
     breadcrumbs: mapRows('breadcrumbs', normalizeMyFileFolder),
     folder: normalizeMyFileFolder(payload.folder),
   };
@@ -175,12 +200,14 @@ export async function listMyFileFolders(signal?: AbortSignal): Promise<MyFileFol
 export async function createMyFileFolder(input: {
   name: string;
   parentId?: string | null;
+  libraryId?: string;
 }): Promise<MyFileFolder> {
   const name = asText(input.name);
   if (!name) throw new Error('Введите название папки');
   const { data } = await apiClient.post('/my-files/folders', {
     name: name.slice(0, 255),
     parent_id: asText(input.parentId) || null,
+    ...(input.libraryId ? { library_id: input.libraryId } : {}),
   });
   const folder = normalizeMyFileFolder(data);
   if (!folder) throw new Error('Сервер вернул некорректную папку');
@@ -478,6 +505,7 @@ export function normalizeMyFileUploadSession(value: unknown): MyFileUploadSessio
 }
 
 export async function createMyFileUploadSession(input: {
+  libraryId?: string;
   fileName: string;
   fileSize: number;
   retentionDays: number;
@@ -491,6 +519,7 @@ export async function createMyFileUploadSession(input: {
     retention_days: normalizeMyFilesRetention(input.retentionDays),
     mime_type: asText(input.mimeType) || 'application/octet-stream',
     folder_id: asText(input.folderId) || null,
+    ...(input.libraryId ? { library_id: input.libraryId } : {}),
   }, { signal: input.signal });
   // Do not fail fast here: the resumable upload state machine must receive even
   // a malformed session object so it can read file_id first and cancel the

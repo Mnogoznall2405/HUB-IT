@@ -3,7 +3,8 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from backend.services.mail_compose_orchestration import build_reply_forward_reference_headers
-from backend.services.mail_reference_codec import referenced_inline_content_ids
+from backend.services.mail_draft_lifecycle import is_item_not_found
+from backend.services.mail_reference_codec import normalize_attachment_content_id, referenced_inline_content_ids
 from backend.services.mail_outgoing_html import extract_reply_new_body_html
 from backend.services.mail_outgoing_attachment import exchange_attachment_kwargs
 
@@ -169,6 +170,7 @@ class MailSendPipeline:
             else None
         )
 
+        recovered_forward = False
         if send_plan.draft_id:
             draft_folder_key, draft_exchange_id = decode_message_id(send_plan.draft_id)[:2]
             if draft_folder_key != "drafts":
@@ -181,16 +183,33 @@ class MailSendPipeline:
                     only_fields=DRAFT_SOURCE_FIELDS,
                 )
             except Exception as exc:
-                raise MailSendPipelineError(f"Draft source message not found: {exc}") from exc
-            draft_attachment_collector = collect_draft_attachments or collect_forwarded_attachments
-            outgoing_attachments.extend(
-                draft_attachment_collector(
-                    item=draft_item,
-                    account=account,
-                    retain_attachment_ids=retain_attachment_ids,
+                # Only the final lookup error itself may count as a missing draft:
+                # the fallback chain in _get_folder_item runs inside the handler of
+                # the previous attempt, so walking __context__ would misread a
+                # terminal timeout as a missing item.
+                missing = is_item_not_found(exc, follow_chain=False)
+                if not (
+                    missing
+                    and send_plan.forward_message_id
+                    and not send_plan.reply_to_message_id
+                    and retain_existing_attachments == []
+                ):
+                    raise MailSendPipelineError(
+                        "Не удалось открыть черновик. Проверьте сохранённые вложения и повторите попытку.",
+                        code="MAIL_SEND_SOURCE_UNAVAILABLE",
+                    ) from exc
+                # This forward needs no files from the missing draft.
+                recovered_forward = True
+            else:
+                draft_attachment_collector = collect_draft_attachments or collect_forwarded_attachments
+                outgoing_attachments.extend(
+                    draft_attachment_collector(
+                        item=draft_item,
+                        account=account,
+                        retain_attachment_ids=retain_attachment_ids,
+                    )
                 )
-            )
-            validate_attachments(outgoing_attachments)
+                validate_attachments(outgoing_attachments)
 
         if send_plan.reply_to_message_id:
             reply_folder_key, reply_exchange_id = decode_message_id(send_plan.reply_to_message_id)[:2]
@@ -229,7 +248,10 @@ class MailSendPipeline:
                     only_fields=FORWARD_SOURCE_FIELDS,
                 )
             except Exception as exc:
-                raise MailSendPipelineError(f"Forward source message not found: {exc}") from exc
+                raise MailSendPipelineError(
+                    "Не удалось открыть исходное письмо. Проверьте, что оно доступно в выбранном ящике.",
+                    code="MAIL_SEND_SOURCE_UNAVAILABLE",
+                ) from exc
             forward_message_id_value = item_message_id(forward_item)
             outgoing_attachments.extend(
                 collect_forwarded_attachments(
@@ -241,6 +263,16 @@ class MailSendPipeline:
                 )
             )
             validate_attachments(outgoing_attachments)
+            if recovered_forward and send_plan.is_html:
+                supplied_content_ids = {
+                    normalize_attachment_content_id(content_id)
+                    for content_id in _attachment_content_ids(outgoing_attachments)
+                }
+                if referenced_inline_content_ids(send_plan.body) - supplied_content_ids:
+                    raise MailSendPipelineError(
+                        "Не удалось восстановить встроенные изображения. Откройте исходное письмо заново.",
+                        code="MAIL_SEND_SOURCE_UNAVAILABLE",
+                    )
 
         msg_kwargs.update(
             build_reply_forward_reference_headers(

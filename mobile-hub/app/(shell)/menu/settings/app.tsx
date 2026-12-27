@@ -3,5 +3,5 @@ import { NativeAppSettingsScreen } from '../../../../src/screens/account/NativeA
 
 export default function ShellMenuSettingsAppRoute() {
   const { section } = useLocalSearchParams<{ section?: string }>();
-  return <NativeAppSettingsScreen initialSection={section === 'offline' ? 'offline' : undefined} />;
+  return <NativeAppSettingsScreen initialSection={section === 'offline' || section === 'network' ? section : undefined} />;
 }

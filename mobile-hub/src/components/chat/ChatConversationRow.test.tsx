@@ -1,20 +1,18 @@
 import { fireEvent, render } from '@testing-library/react-native';
-import { StyleSheet } from 'react-native';
 import type { ChatConversationSummary } from '../../api/types';
 import { ChatConversationRow } from './ChatConversationRow';
 
-it('offers a visible 44dp conversation menu without opening the conversation', async () => {
+it('opens conversation actions from long press after removing the visible menu button', async () => {
   const onPress = jest.fn();
   const onActions = jest.fn();
   const view = await render(<ChatConversationRow item={{ id: 'c1', kind: 'direct', title: 'Мария' }}
     onPress={onPress} onLongPress={onActions} />);
-  const button = view.getByLabelText('Действия диалога Мария');
-  const stopPropagation = jest.fn();
-  await fireEvent.press(button, { stopPropagation });
+  expect(view.queryByLabelText('Действия диалога Мария')).toBeNull();
+
+  fireEvent(view.getByLabelText(/^Мария\./), 'longPress');
+
   expect(onActions).toHaveBeenCalledTimes(1);
   expect(onPress).not.toHaveBeenCalled();
-  expect(stopPropagation).toHaveBeenCalled();
-  expect(StyleSheet.flatten(button.props.style)).toEqual(expect.objectContaining({ width: 44, height: 44 }));
 });
 
 it('shows the mention mark only while the conversation still has unread messages', async () => {
@@ -69,4 +67,36 @@ it('switches preview priority from typing to draft to the message preview and ke
   fireEvent(row, 'longPress');
   expect(onLongPress).toHaveBeenCalledTimes(1);
   expect(onPress).not.toHaveBeenCalled();
+});
+
+it('renders an inline kind icon for group and task rows but not for direct rows', async () => {
+  const view = await render(<ChatConversationRow
+    item={{ id: 'kind-task', kind: 'task', title: 'Заявка на принтер' } as ChatConversationSummary}
+    onPress={jest.fn()}
+  />);
+  expect(view.getByTestId('chat-row-kind-task')).toBeTruthy();
+  expect(view.queryByText('Задача')).toBeNull();
+
+  await view.rerender(<ChatConversationRow
+    item={{ id: 'kind-group', kind: 'group', title: 'Отдел ИТ' } as ChatConversationSummary}
+    onPress={jest.fn()}
+  />);
+  expect(view.getByTestId('chat-row-kind-group')).toBeTruthy();
+
+  await view.rerender(<ChatConversationRow
+    item={{ id: 'kind-direct', kind: 'direct', title: 'Мария' } as ChatConversationSummary}
+    onPress={jest.fn()}
+  />);
+  expect(view.queryByTestId('chat-row-kind-task')).toBeNull();
+  expect(view.queryByTestId('chat-row-kind-group')).toBeNull();
+});
+
+it('shows the pin only when the conversation has no unread badge', async () => {
+  const base = { id: 'pinned', kind: 'direct', title: 'Закреплённый', is_pinned: true } as ChatConversationSummary;
+  const view = await render(<ChatConversationRow item={base} onPress={jest.fn()} />);
+  expect(view.getByTestId('chat-row-pin')).toBeTruthy();
+
+  await view.rerender(<ChatConversationRow item={{ ...base, unread_count: 2 }} onPress={jest.fn()} />);
+  expect(view.queryByTestId('chat-row-pin')).toBeNull();
+  expect(view.getByText('2')).toBeTruthy();
 });

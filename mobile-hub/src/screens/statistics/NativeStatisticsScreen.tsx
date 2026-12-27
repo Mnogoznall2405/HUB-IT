@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -8,6 +8,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { File, Paths } from 'expo-file-system';
@@ -25,6 +26,7 @@ import {
 } from '../../api/statisticsApi';
 import { formatApiError } from '../../api/formatError';
 import { getCurrentDatabase, listAvailableDatabases, switchDatabase } from '../../api/databaseApi';
+import { NATIVE_COMPUTERS_ENABLED } from '../../computers/nativeComputersFeature';
 import type { CurrentDatabase } from '../../api/databaseApi';
 import type { DatabaseOption } from '../../account/accountFormat';
 import { useAuth } from '../../auth/AuthContext';
@@ -50,9 +52,10 @@ import {
   statisticsCoverageTone,
   statisticsTabTitle,
 } from '../../statistics/nativeStatisticsModel';
-import { useFluentTokens } from '../../theme/fluentTokens';
-import type { FluentTokens } from '../../theme/fluentTokens';
-import { AccountScreenScaffold } from '../account/AccountChrome';
+import { heading, raised, useWorkspaceTokens } from '../../theme/workspaceTokens';
+import { ProgressTrack } from '../../components/ui/WorkspaceVisuals';
+import type { FluentTokens } from '../../theme/workspaceTokens';
+import { AccountNavRow, AccountScreenScaffold } from '../account/AccountChrome';
 import { NativeDatabasePickerSheet } from '../../components/database/NativeDatabasePickerSheet';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
 import { NativePcRemainingSheet } from './NativePcRemainingSheet';
@@ -78,6 +81,38 @@ function toneColor(tokens: FluentTokens, tone: 'success' | 'warning' | 'error'):
   if (tone === 'success') return tokens.success;
   if (tone === 'warning') return tokens.warning;
   return tokens.error;
+}
+
+function CleaningCoverage({ totals, tokens }: { totals: PcCleaningStatistics['totals']; tokens: FluentTokens }) {
+  const { fontScale } = useWindowDimensions();
+  const percent = Math.max(0, Math.min(100, totals.coverage_percent || 0));
+  const color = tokens.scheme === 'dark' ? '#2ec8aa' : '#098472';
+  return (
+    <View accessible accessibilityLabel={`Почищено ${totals.cleaned_pc} из ${totals.total_pc} ПК. Чисток за период: ${totals.cleanings_period}.`}
+      accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: percent }}
+      style={[styles.coverage, { backgroundColor: tokens.panelSolid }]}>
+      <View style={[styles.ring, { backgroundColor: tokens.panelInset }]}>
+        {/* Each clipped half reveals up to 180 degrees clockwise from twelve o'clock. */}
+        {[0, 1].map(half => {
+          const degrees = Math.min(180, Math.max(0, percent * 3.6 - half * 180));
+          return degrees > 0 ? (
+            <View key={half} style={[styles.half, { left: half ? 0 : 48 }]}>
+              <View style={[styles.disc, { left: half ? 0 : -48, transform: [{ rotate: `${degrees + half * 180}deg` }] }]}>
+                <View style={{ width: 48, height: 96, backgroundColor: color }} />
+              </View>
+            </View>
+          ) : null;
+        })}
+        <View style={[styles.ringLabel, { backgroundColor: tokens.panelSolid }]}>
+          <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.3} style={[heading, { color: tokens.textPrimary, fontSize: 20 }]}>{percent}%</Text>
+        </View>
+      </View>
+      <View style={{ flexGrow: 1, flexBasis: 125 * Math.max(1, fontScale), flexShrink: 1, gap: 5 }}>
+        <Text style={[heading, { color: tokens.textPrimary, fontSize: 17 }]}>{totals.cleaned_pc} из {totals.total_pc} ПК</Text>
+        <Text style={{ color: tokens.textSecondary }}>Чисток за период: {totals.cleanings_period}</Text>
+      </View>
+    </View>
+  );
 }
 
 function MetricCard({ label, value, color, tokens }: {
@@ -136,7 +171,7 @@ export function NativeStatisticsScreen() {
 
 function StatisticsContent() {
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const { hasPermission, offlineMode, user } = useAuth();
   const canView = hasPermission('statistics.read');
   const canViewMfu = hasPermission('mfu.read');
@@ -395,7 +430,7 @@ function StatisticsContent() {
       </View>
       <View style={styles.listRowMeta}>
         <View style={[styles.countBadge, { borderColor: tokens.primary }]}>
-          <Text style={[styles.countBadgeText, { color: tokens.primary }]}>{row.operations}</Text>
+          <Text style={[styles.countBadgeText, { color: tokens.accentText }]}>{row.operations}</Text>
         </View>
         <Text style={[styles.rowMeta, { color: tokens.textSecondary }]}>
           {formatStatisticsTimestamp(row.last_timestamp)}
@@ -439,8 +474,8 @@ function StatisticsContent() {
           style={[styles.headerAction, { opacity: exporting || offlineMode || !canView ? 0.4 : 1 }]}
         >
           {exporting
-            ? <ActivityIndicator size="small" color={tokens.primary} />
-            : <MaterialCommunityIcons name="file-excel-outline" size={22} color={tokens.primary} />}
+            ? <ActivityIndicator size="small" color={tokens.accentText} />
+            : <MaterialCommunityIcons name="file-excel-outline" size={22} color={tokens.accentText} />}
         </Pressable>
       )}
     >
@@ -518,8 +553,8 @@ function StatisticsContent() {
         </Text>
       ) : null}
 
-      {loading && !currentStats ? <ActivityIndicator style={styles.loader} color={tokens.primary} /> : null}
-      {loading && currentStats ? <ActivityIndicator size="small" color={tokens.primary} /> : null}
+      {loading && !currentStats ? <ActivityIndicator style={styles.loader} color={tokens.accentText} /> : null}
+      {loading && currentStats ? <ActivityIndicator size="small" color={tokens.accentText} /> : null}
 
       {error && !currentStats ? (
         <View style={styles.errorWrap}>
@@ -539,12 +574,11 @@ function StatisticsContent() {
 
       {tab === 'pc' && pcStats ? (
         <>
+          <CleaningCoverage tokens={tokens} totals={pcStats.totals} />
           <View style={styles.metricGrid}>
             <MetricCard label="ПК всего" value={String(pcStats.totals.total_pc)} tokens={tokens} />
             <MetricCard label="Почищено" value={String(pcStats.totals.cleaned_pc)} color={tokens.success} tokens={tokens} />
-            <MetricCard label="Осталось" value={String(pcStats.totals.remaining_pc)} color={tokens.error} tokens={tokens} />
-            <MetricCard label="Покрытие" value={`${pcStats.totals.coverage_percent}%`} tokens={tokens} />
-            <MetricCard label="Чисток за период" value={String(pcStats.totals.cleanings_period)} tokens={tokens} />
+            <MetricCard label="Осталось" value={String(pcStats.totals.remaining_pc)} color={tokens.warning} tokens={tokens} />
           </View>
 
           <SectionCard title="По филиалам" tokens={tokens}>
@@ -564,6 +598,7 @@ function StatisticsContent() {
                   <Text style={[styles.rowMeta, { color: tokens.textSecondary }]}>
                     {row.cleaned_pc} из {row.total_pc} · чисток за период: {row.cleanings_period}
                   </Text>
+                  <ProgressTrack tokens={tokens} value={row.coverage_percent} color={toneColor(tokens, statisticsCoverageTone(row.coverage_percent))} />
                 </View>
                 <View style={styles.listRowMeta}>
                   <View style={[styles.countBadge, {
@@ -584,6 +619,12 @@ function StatisticsContent() {
               Нажмите филиал, чтобы открыть список ПК без чистки за период.
             </Text>
           </SectionCard>
+          {NATIVE_COMPUTERS_ENABLED && hasPermission('computers.read') ? (
+            <View style={{ borderRadius: 20, backgroundColor: tokens.panelSolid }}>
+              <AccountNavRow icon="desktop-tower-monitor" label="Компьютеры" subtitle="Открыть список"
+                tokens={tokens} onPress={() => router.push('/(shell)/computers' as never)} />
+            </View>
+          ) : null}
         </>
       ) : null}
 
@@ -764,15 +805,20 @@ const styles = StyleSheet.create({
   errorText: { fontSize: 14, textAlign: 'center' },
   primaryAction: { borderRadius: 10, paddingHorizontal: 20, paddingVertical: 10 },
   primaryActionText: { color: '#fff', fontSize: 15, fontWeight: '600' },
+  coverage: { ...raised, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', padding: 16, gap: 16 },
+  ring: { width: 96, height: 96, borderRadius: 48, justifyContent: 'center', alignItems: 'center' },
+  half: { position: 'absolute', width: 48, height: 96, top: 0, overflow: 'hidden' },
+  disc: { position: 'absolute', width: 96, height: 96, borderRadius: 48, overflow: 'hidden' },
+  ringLabel: { width: 78, height: 78, paddingHorizontal: 4, borderRadius: 39, alignItems: 'center', justifyContent: 'center' },
   metricGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4 },
   metricCard: {
     flexGrow: 1, flexBasis: '30%', minWidth: 104,
-    borderWidth: 1, borderRadius: 12, padding: 12, gap: 4,
+    ...raised, padding: 13, gap: 4,
   },
   metricLabel: { fontSize: 12 },
-  metricValue: { fontSize: 22, fontWeight: '700' },
-  card: { borderWidth: 1, borderRadius: 12, padding: 12, marginTop: 8, gap: 6 },
-  cardTitle: { fontSize: 15, fontWeight: '700' },
+  metricValue: { ...heading, fontSize: 24 },
+  card: { borderRadius: 20, padding: 14, marginTop: 8, gap: 6 },
+  cardTitle: { ...heading, fontSize: 17 },
   distributionWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   distributionChip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
   distributionText: { fontSize: 12 },

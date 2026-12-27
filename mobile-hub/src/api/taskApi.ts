@@ -57,7 +57,27 @@ export type TaskUploadFile = {
   size: number;
 };
 
+export type TaskReport = {
+  id: string;
+  comment?: string | null;
+  file_name?: string | null;
+  file_mime?: string | null;
+  file_size?: number | null;
+  uploaded_by_username?: string | null;
+  uploaded_at?: string | null;
+};
+
 export type HubTask = {
+  integration_kind?: string | null;
+  is_observer?: boolean;
+  integration_payload?: {
+    reminder_id?: string;
+    db_id?: string | null;
+    pending_groups_total?: number;
+    completed_groups_total?: number;
+    pending_groups?: { inv_nos?: string[]; old_employee_name?: string }[];
+    upload_url?: string;
+  } | null;
   id: string;
   title?: string;
   description?: string | null;
@@ -92,6 +112,7 @@ export type HubTask = {
   observer_user_ids?: number[];
   email_deadline_remind_hours?: number | null;
   attachments?: TaskAttachment[];
+  latest_report?: TaskReport | null;
   checklist_items?: TaskChecklistItem[];
   comments_count?: number;
   has_unread_comments?: boolean;

@@ -1,13 +1,15 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import type { ComponentProps, ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { FluentTokens } from '../theme/fluentTokens';
+import { Cover } from '../components/ui/WorkspaceVisuals';
+import { heading, identityColor, type FluentTokens } from '../theme/workspaceTokens';
 import { AddressBookHighlight } from './AddressBookHighlight';
 import {
   buildWorkplaceLabel,
   formatAbsenceLabel,
   formatAge,
   formatDate,
+  getInitials,
   isValidEmailRecipient,
   normalizePhoneDigits,
   normalizeText,
@@ -23,7 +25,7 @@ import { isPhoneDeepLinkReady } from './messengerLinks';
 function absenceTint(kind: string | null | undefined, tokens: FluentTokens) {
   const value = String(kind || '').toLowerCase();
   if (value === 'sick') return { bg: 'rgba(197, 15, 31, 0.12)', color: tokens.error };
-  if (value === 'trip') return { bg: tokens.accentSoft, color: tokens.primary };
+  if (value === 'trip') return { bg: tokens.accentSoft, color: tokens.accentText };
   if (value === 'vacation') return { bg: 'rgba(142, 86, 46, 0.14)', color: tokens.warning };
   return { bg: tokens.panelMuted, color: tokens.textSecondary };
 }
@@ -79,7 +81,11 @@ export function AddressBookEntryDetail({
 
   return (
     <View testID="address-book-entry-detail" style={styles.root}>
-      <View style={styles.identityRow}>
+      <View style={[styles.identityRow, { backgroundColor: tokens.panelSolid }]}>
+        <Cover height={98} />
+        <View style={[styles.avatar, { backgroundColor: identityColor(item.full_name || ''), borderColor: tokens.panelSolid }]} accessible={false} importantForAccessibility="no-hide-descendants">
+          <Text style={{ fontSize: 26, fontWeight: '700', color: '#fff' }}>{getInitials(item.full_name)}</Text>
+        </View>
         <View style={styles.identity}>
           <AddressBookHighlight
             value={item.full_name}
@@ -109,7 +115,7 @@ export function AddressBookEntryDetail({
             accessibilityLabel={isFavorite ? 'Убрать из избранного' : 'Добавить в избранное'}
             accessibilityState={{ selected: isFavorite }}
             hitSlop={4}
-            style={styles.favoriteButton}
+            style={[styles.favoriteButton, { backgroundColor: tokens.panelSolid }]}
           >
             <MaterialCommunityIcons
               name={isFavorite ? 'star' : 'star-outline'}
@@ -475,7 +481,7 @@ function IconAction({
         <MaterialCommunityIcons
           name={icon || 'circle-outline'}
           size={20}
-          color={disabled ? tokens.textDisabled : tokens.primary}
+          color={disabled ? tokens.textDisabled : tokens.accentText}
         />
       )}
     </Pressable>
@@ -484,24 +490,27 @@ function IconAction({
 
 const styles = StyleSheet.create({
   root: { gap: 12 },
+  avatar: { alignSelf: 'center', minWidth: 96, minHeight: 96, borderRadius: 48, borderWidth: 4, justifyContent: 'center', alignItems: 'center' },
   identityRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
+    paddingTop: 50, paddingHorizontal: 12, paddingBottom: 15, borderRadius: 22, overflow: 'hidden',
+    alignItems: 'center',
+    gap: 12,
   },
-  identity: { gap: 2, flex: 1, minWidth: 0 },
+  identity: { gap: 4, alignItems: 'center' },
   favoriteButton: {
+    position: 'absolute',
+    right: 10,
+    top: 10,
+    borderRadius: 22,
     width: 44,
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: -10,
-    marginTop: -6,
   },
-  title: { fontSize: 22, fontWeight: '800', lineHeight: 26 },
-  meta: { fontSize: 13, lineHeight: 18 },
+  title: { ...heading, fontSize: 22, lineHeight: 29, textAlign: 'center' },
+  meta: { fontSize: 14, lineHeight: 19, textAlign: 'center' },
   chip: {
-    alignSelf: 'flex-start',
+    alignSelf: 'center',
     borderRadius: 8,
     paddingHorizontal: 8,
     paddingVertical: 4,
@@ -509,14 +518,17 @@ const styles = StyleSheet.create({
   chipText: { fontSize: 12, fontWeight: '800' },
   primaryActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   primaryButton: {
-    minHeight: 40,
+    minHeight: 46,
+    flexGrow: 1,
+    flexBasis: 135,
+    justifyContent: 'center',
     borderRadius: 12,
     paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
-  primaryButtonLabel: { fontWeight: '800', fontSize: 13 },
+  primaryButtonLabel: { fontWeight: '700', fontSize: 13, flexShrink: 1 },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   tag: {
     borderRadius: 8,

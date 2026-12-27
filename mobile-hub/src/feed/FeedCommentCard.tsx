@@ -1,7 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import type { ComponentProps } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { FluentTokens } from '../theme/fluentTokens';
+import { identityColor, type FluentTokens } from '../theme/workspaceTokens';
 import {
   FEED_REACTIONS,
   formatFeedAbsoluteDate,
@@ -82,8 +82,8 @@ export function FeedCommentCard({
         ]}
       >
         <View style={styles.header}>
-          <View style={[styles.avatar, { backgroundColor: tokens.accentSoft }]}>
-            <Text style={{ color: tokens.primary, fontWeight: '700', fontSize: 11 }}>
+          <View style={[styles.avatar, { backgroundColor: identityColor(author) }]}>
+            <Text style={{ color: '#fff', fontWeight: '700', fontSize: 12 }}>
               {getFeedInitials(author)}
             </Text>
           </View>
@@ -131,7 +131,7 @@ export function FeedCommentCard({
             />
             <View style={styles.editActions}>
               <TextAction testID={`feed-comment-edit-cancel-${comment.id}`} label="Отмена" color={tokens.textSecondary} onPress={onCancelEdit} />
-              <TextAction testID={`feed-comment-edit-save-${comment.id}`} label="Сохранить" color={tokens.primary} onPress={onSaveEdit} disabled={busy || !editText.trim()} />
+              <TextAction testID={`feed-comment-edit-save-${comment.id}`} label="Сохранить" color={tokens.accentText} onPress={onSaveEdit} disabled={busy || !editText.trim()} />
             </View>
           </View>
         ) : (
@@ -170,8 +170,8 @@ export function FeedCommentCard({
                   { backgroundColor: tokens.panelMuted, opacity: pressed ? 0.82 : 1 },
                 ]}
               >
-                <MaterialCommunityIcons name="paperclip" size={18} color={tokens.primary} />
-                <Text numberOfLines={2} style={[styles.attachmentText, { color: tokens.primary }]}>
+                <MaterialCommunityIcons name="paperclip" size={18} color={tokens.accentText} />
+                <Text numberOfLines={2} style={[styles.attachmentText, { color: tokens.accentText }]}>
                   {attachment.file_name || 'Вложение'}
                 </Text>
               </Pressable>

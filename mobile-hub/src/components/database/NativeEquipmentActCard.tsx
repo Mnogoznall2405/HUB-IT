@@ -23,7 +23,7 @@ export const NativeEquipmentActCard = memo(function NativeEquipmentActCard({
     <View style={[styles.card, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
       <View style={styles.heading}>
         <View style={[styles.icon, { backgroundColor: tokens.accentSoft }]}>
-          <MaterialCommunityIcons name="file-document-outline" size={22} color={tokens.primary} />
+          <MaterialCommunityIcons name="file-document-outline" size={22} color={tokens.accentText} />
         </View>
         <View style={styles.titleBlock}>
           <Text style={[styles.title, { color: tokens.textPrimary }]}>{equipmentActTitle(act)}</Text>

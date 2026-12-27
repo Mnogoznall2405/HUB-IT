@@ -179,10 +179,8 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
         </View>
       ) : null}
       {decoration?.unreadBoundary ? (
-        <View style={styles.unreadSeparator} accessibilityLiveRegion="polite">
-          <View style={styles.unreadLine} />
+        <View style={styles.unreadSeparator} accessibilityLiveRegion="polite" testID="chat-unread-separator">
           <Text style={styles.unreadText}>Непрочитанные сообщения</Text>
-          <View style={styles.unreadLine} />
         </View>
       ) : null}
     </>

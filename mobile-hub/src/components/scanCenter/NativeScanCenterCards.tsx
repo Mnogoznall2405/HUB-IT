@@ -54,7 +54,7 @@ export const NativeScanIncidentCard = memo(function NativeScanIncidentCard({
   ackBusy?: boolean;
 }) {
   const severityColor = toneForSeverity(item.severity, tokens);
-  const accentColor = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const accentColor = tokens.accentText;
   const title = item.file_name || 'Файл без имени';
   const host = item.hostname || 'Неизвестный компьютер';
   const isNew = String(item.status || '').toLowerCase() === 'new';
@@ -147,7 +147,7 @@ export const NativeScanReviewCard = memo(function NativeScanReviewCard({
   return (
     <View accessible accessibilityLabel={`${title}. ${scanReasonLabel(item.reason)}.`} style={[styles.card, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
       <View style={styles.iconTitle}>
-        <View style={[styles.iconBox, { backgroundColor: tokens.panelInset }]}>
+        <View style={[styles.iconBox, { backgroundColor: tokens.warningSoft }]}>
           <MaterialCommunityIcons name="file-alert-outline" size={22} color={tokens.warning} />
         </View>
         <View style={styles.flex}>
@@ -186,7 +186,7 @@ export const NativeScanAgentCard = memo(function NativeScanAgentCard({
       </View>
       {activeStatus ? (
         <View style={[styles.taskBox, { backgroundColor: tokens.panelInset }]}>
-          <MaterialCommunityIcons name="progress-clock" size={18} color={tokens.primary} />
+          <MaterialCommunityIcons name="progress-clock" size={18} color={tokens.accentText} />
           <Text style={[styles.taskText, { color: tokens.textSecondary }]}>{activeCommand || 'Задание'} · {activeStatus}</Text>
         </View>
       ) : null}
@@ -224,7 +224,7 @@ export const NativeScanHostCard = memo(function NativeScanHostCard({
 });
 
 const styles = StyleSheet.create({
-  card: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 8 },
+  card: { borderWidth: 1, borderRadius: 20, padding: 14, gap: 9 },
   cardRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   cardBody: { flex: 1, minWidth: 0, gap: 8 },
   checkIcon: { marginTop: 2 },
@@ -234,7 +234,7 @@ const styles = StyleSheet.create({
   iconTitle: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   iconBox: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   flex: { flex: 1, minWidth: 0 },
-  title: { fontSize: 15, lineHeight: 20, fontWeight: '800' },
+  title: { fontFamily: 'Manrope', fontSize: 16, lineHeight: 22, fontWeight: '800' },
   meta: { fontSize: 12, lineHeight: 17 },
   description: { fontSize: 13, lineHeight: 18 },
   date: { fontSize: 11, lineHeight: 16 },

@@ -8,6 +8,23 @@ import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { formatShortTime } from '../../utils/formatTime';
 import { PresenceAvatar } from './PresenceAvatar';
 
+function conversationKindIcon(kind?: string | null) {
+  switch (String(kind || '').trim()) {
+    case 'group':
+      return 'account-group-outline';
+    case 'task':
+      return 'clipboard-check-outline';
+    case 'notes':
+      return 'note-text-outline';
+    case 'ai':
+      return 'robot-outline';
+    case 'support':
+      return 'face-agent';
+    default:
+      return null;
+  }
+}
+
 export const ChatConversationRow = React.memo(function ChatConversationRow({
   item,
   active,
@@ -35,9 +52,10 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
   const unread = Number(item.unread_count || 0);
   const mentions = unread > 0 ? Math.max(0, Number(item.unread_mention_count || 0)) : 0;
   const time = formatShortTime(item.last_message_at);
-  const kindLabel = shouldShowConversationKindChip(item.kind) ? conversationKindLabel(item.kind) : '';
+  const kind = String(item.kind || '').trim();
+  const kindLabel = shouldShowConversationKindChip(kind) ? conversationKindLabel(kind) : '';
+  const kindIcon = conversationKindIcon(kind);
   const pinned = Boolean(item.is_pinned);
-  const hasMetadata = Boolean(kindLabel || (stacked && (time || mentions || unread || pinned || muted)));
   const activeText = active ? '#fff' : chatTokens.textPrimary;
   const activeSecondary = active ? 'rgba(255,255,255,0.78)' : chatTokens.textSecondary;
   const accent = active ? '#fff' : chatTokens.accentText;
@@ -79,14 +97,22 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
         <PresenceAvatar label={title} avatarUrl={item.avatar_url} size={stacked ? 44 : 52} />
         <View style={styles.body}>
           <View style={styles.top}>
+            {kindIcon ? (
+              <MaterialCommunityIcons
+                testID={`chat-row-kind-${kind}`}
+                name={kindIcon}
+                size={16}
+                color={activeSecondary}
+              />
+            ) : null}
             <Text
-              style={[styles.title, { color: activeText, fontWeight: unread ? '700' : '600' }]}
+              style={[styles.title, { color: activeText }]}
               numberOfLines={stacked ? 2 : 1}
             >
               {title}
             </Text>
-            {!stacked && muted ? <MaterialCommunityIcons name="bell-off-outline" size={15} color={activeSecondary} /> : null}
-            {!stacked && time ? (
+            {muted ? <MaterialCommunityIcons name="bell-off-outline" size={15} color={activeSecondary} /> : null}
+            {time ? (
               <Text style={[styles.time, { color: unread && !muted ? accent : activeSecondary }]}>{time}</Text>
             ) : null}
           </View>
@@ -102,82 +128,50 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
             >
               {preview}
             </Text>
-            {!stacked && pinned ? <MaterialCommunityIcons name="pin" size={15} color={activeSecondary} /> : null}
-            {!stacked ? badges : null}
+            {pinned && unread === 0 ? (
+              <MaterialCommunityIcons testID="chat-row-pin" name="pin" size={15} color={activeSecondary} />
+            ) : null}
+            {badges}
           </View>
-          {hasMetadata ? (
-            <View style={styles.metadata}>
-              {kindLabel ? (
-                <View style={[styles.kind, active && styles.kindActive]}>
-                  <Text style={[styles.kindText, active && styles.kindTextActive]}>{kindLabel}</Text>
-                </View>
-              ) : null}
-              {stacked && pinned ? <MaterialCommunityIcons name="pin" size={15} color={activeSecondary} /> : null}
-              {stacked && muted ? <MaterialCommunityIcons name="bell-off-outline" size={15} color={activeSecondary} /> : null}
-              {stacked ? <View style={styles.metadataSpace} /> : null}
-              {stacked && time ? (
-                <Text style={[styles.time, { color: unread && !muted ? accent : activeSecondary }]}>{time}</Text>
-              ) : null}
-              {stacked ? badges : null}
-            </View>
-          ) : null}
         </View>
       </Pressable>
-      {onLongPress ? (
-        <Pressable
-          onPress={(event) => { event.stopPropagation(); onLongPress(); }}
-          accessibilityRole="button"
-          accessibilityLabel={`Действия диалога ${title}`}
-          style={({ pressed }) => [styles.actions, pressed && !active && { backgroundColor: chatTokens.sidebarRowSoftActive }]}
-        >
-          <MaterialCommunityIcons
-            name="dots-vertical"
-            size={22}
-            color={active ? '#fff' : chatTokens.textSecondary}
-          />
-        </Pressable>
-      ) : null}
+      <View pointerEvents="none" style={styles.divider} />
     </View>
   );
 });
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   row: {
+    position: 'relative',
     minHeight: 70,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingRight: 4,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: chatTokens.sidebarDivider,
   },
   open: {
     flex: 1,
     minWidth: 0,
     minHeight: 70,
     paddingLeft: 12,
+    paddingRight: 12,
     paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
   },
   body: { flex: 1, minWidth: 0 },
-  actions: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
-  top: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  title: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 21 },
-  kind: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 8,
-    backgroundColor: chatTokens.sidebarSearchBg,
+  divider: {
+    position: 'absolute',
+    left: 76,
+    right: 0,
+    bottom: 0,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: chatTokens.sidebarDivider,
   },
-  kindActive: { backgroundColor: 'rgba(255,255,255,0.18)' },
-  kindText: { color: chatTokens.accentText, fontSize: 11, lineHeight: 15, fontWeight: '700' },
-  kindTextActive: { color: '#fff' },
+  top: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  title: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 21, fontWeight: '600' },
   time: { fontSize: 12, lineHeight: 17, fontVariant: ['tabular-nums'], flexShrink: 0 },
   bottom: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 },
   preview: { flex: 1, minWidth: 0, fontSize: 15, lineHeight: 20 },
-  metadata: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 4 },
-  metadataSpace: { flex: 1 },
   badge: {
     minWidth: 22,
     minHeight: 22,

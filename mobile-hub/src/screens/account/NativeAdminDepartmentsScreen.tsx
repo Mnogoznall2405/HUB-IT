@@ -6,7 +6,8 @@ import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
 import { HubTextField } from '../../components/ui/HubTextField';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
+import { IconBlock } from '../../components/ui/WorkspaceVisuals';
 import {
   AccountLoading,
   AccountPrimaryButton,
@@ -20,7 +21,7 @@ import { goBackOrReplace } from './accountBack';
 export function NativeAdminDepartmentsScreen() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const allowed = canAccessAdminSection('departments', { user, hasPermission });
   const [departments, setDepartments] = useState<departmentsApi.DepartmentRecord[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -244,7 +245,10 @@ export function NativeAdminDepartmentsScreen() {
               },
             ]}
           >
-            <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>{item.name || 'Отдел'}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <IconBlock icon={selected ? 'check' : 'office-building-outline'} size={36} />
+              <Text style={{ flex: 1, color: tokens.textPrimary, fontFamily: 'Manrope', fontSize: 16, fontWeight: '800' }}>{item.name || 'Отдел'}</Text>
+            </View>
             <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>
               Сотрудников: {item.members_count ?? '—'} · руководителей: {item.managers_count ?? '—'}
             </Text>
@@ -289,6 +293,6 @@ export function NativeAdminDepartmentsScreen() {
 
 const styles = StyleSheet.create({
   actions: { gap: 8, marginBottom: 8 },
-  row: { borderWidth: 1, borderRadius: 14, padding: 12, marginTop: 8 },
+  row: { borderWidth: 1, borderRadius: 19, padding: 12, marginTop: 8, gap: 7 },
   member: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8 },
 });

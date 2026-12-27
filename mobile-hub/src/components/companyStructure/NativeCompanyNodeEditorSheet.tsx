@@ -317,7 +317,7 @@ export function NativeCompanyNodeEditorSheet({
               <View style={styles.section}>
                 <Text style={[styles.sectionTitle, { color: tokens.textPrimary }]}>Руководитель</Text>
                 <Field label="Поиск по ФИО" accessibilityLabel="Поиск руководителя" value={leaderQuery} onChangeText={(value) => { setLeaderQuery(value); setDraft((current) => ({ ...current, person_employee_code: null, person_name: '', person_position: '' })); }} tokens={tokens} placeholder="Минимум 2 символа" />
-                {leaderLoading ? <ActivityIndicator color={tokens.primary} /> : null}
+                {leaderLoading ? <ActivityIndicator color={tokens.accentText} /> : null}
                 {leaderError ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{leaderError}</Text> : null}
                 {leaders.map((leader) => (
                   <Pressable key={leader.employee_code} onPress={() => chooseLeader(leader)} accessibilityRole="button" style={[styles.result, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
@@ -325,7 +325,7 @@ export function NativeCompanyNodeEditorSheet({
                     <Text style={[styles.resultMeta, { color: tokens.textSecondary }]}>{[leader.position, leader.department, leader.department_location].filter(Boolean).join(' · ')}</Text>
                   </Pressable>
                 ))}
-                {draft.person_employee_code ? <Text style={[styles.selectedHint, { color: tokens.primary }]}>Выбран сотрудник ЗУП: {draft.person_name}</Text> : null}
+                {draft.person_employee_code ? <Text style={[styles.selectedHint, { color: tokens.accentText }]}>Выбран сотрудник ЗУП: {draft.person_name}</Text> : null}
                 <Field label="Должность на карточке" value={draft.person_position} onChangeText={(person_position) => setDraft((current) => ({ ...current, person_position }))} tokens={tokens} />
               </View>
             ) : null}
@@ -339,13 +339,13 @@ export function NativeCompanyNodeEditorSheet({
                   <View style={styles.selectedCodes}>
                     {draft.department_codes.map((code) => (
                       <Pressable key={code} onPress={() => setDraft((current) => ({ ...current, department_codes: current.department_codes.filter((item) => item !== code) }))} accessibilityRole="button" accessibilityLabel={`Удалить привязку ${code}`} style={[styles.codeChip, { backgroundColor: tokens.accentSoft }]}>
-                        <Text style={[styles.codeText, { color: tokens.primary }]}>{code}</Text>
-                        <MaterialCommunityIcons name="close" size={16} color={tokens.primary} />
+                        <Text style={[styles.codeText, { color: tokens.accentText }]}>{code}</Text>
+                        <MaterialCommunityIcons name="close" size={16} color={tokens.accentText} />
                       </Pressable>
                     ))}
                   </View>
                 ) : null}
-                {codesLoading ? <ActivityIndicator color={tokens.primary} /> : null}
+                {codesLoading ? <ActivityIndicator color={tokens.accentText} /> : null}
                 {codesError ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{codesError}</Text> : null}
                 {codeQuery.trim() ? (
                   <View style={styles.batchActions}>
@@ -358,7 +358,7 @@ export function NativeCompanyNodeEditorSheet({
                       accessibilityState={{ disabled: !officeCodeCount }}
                       style={[styles.batchButton, { borderColor: tokens.border, opacity: officeCodeCount ? 1 : 0.5 }]}
                     >
-                      <Text style={[styles.batchButtonText, { color: tokens.primary }]}>Офис · {officeCodeCount}</Text>
+                      <Text style={[styles.batchButtonText, { color: tokens.accentText }]}>Офис · {officeCodeCount}</Text>
                     </Pressable>
                     <Pressable
                       testID="native-company-select-object-codes"
@@ -369,7 +369,7 @@ export function NativeCompanyNodeEditorSheet({
                       accessibilityState={{ disabled: !objectCodeCount }}
                       style={[styles.batchButton, { borderColor: tokens.border, opacity: objectCodeCount ? 1 : 0.5 }]}
                     >
-                      <Text style={[styles.batchButtonText, { color: tokens.primary }]}>Объект · {objectCodeCount}</Text>
+                      <Text style={[styles.batchButtonText, { color: tokens.accentText }]}>Объект · {objectCodeCount}</Text>
                     </Pressable>
                   </View>
                 ) : null}

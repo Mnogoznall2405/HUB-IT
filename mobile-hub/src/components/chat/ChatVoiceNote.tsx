@@ -238,7 +238,7 @@ function VoicePlayback({
           onSeek={(ratio) => void seekToRatio(ratio)}
         />
         <Text style={[styles.duration, isOwn ? styles.durationOwn : styles.durationOther]}>
-          {label}
+          {(playing || elapsed > 0) && effectiveDuration > 0 ? `${label} / ${formatVoiceDuration(effectiveDuration)}` : label}
         </Text>
         {failed ? (
           <Text accessibilityLiveRegion="polite" style={[styles.failure, isOwn ? styles.durationOwn : styles.durationOther]}>

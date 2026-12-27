@@ -41,7 +41,7 @@ import {
   AccountSectionCard,
   AccountStatusText,
 } from '../account/AccountChrome';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { FeedPostCard } from '../../feed/FeedPostCard';
 import { NativeAppliedChip, NativeFilterButton } from '../../components/ui/NativeFilterControls';
@@ -105,7 +105,7 @@ function useDebouncedValue<T>(value: T, delayMs = SEARCH_DEBOUNCE_MS): T {
 export function NativeFeedInboxScreen() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
   const allowed = hasPermission('dashboard.read');
   const canPublish = hasPermission('announcements.write');
@@ -442,7 +442,7 @@ export function NativeFeedInboxScreen() {
           accessibilityLabel="Создать публикацию"
           style={styles.headerAction}
         >
-          <MaterialCommunityIcons name="plus" size={22} color={tokens.primary} />
+          <MaterialCommunityIcons name="plus" size={22} color={tokens.accentText} />
         </Pressable>
       ) : undefined}
     >
@@ -495,7 +495,7 @@ export function NativeFeedInboxScreen() {
               ]}
             >
               <View style={[styles.unreadDot, { backgroundColor: tokens.primary }]} />
-              <Text style={[styles.unreadChipLabel, { color: tokens.primary }]}>Новое · {unreadTotal}</Text>
+              <Text style={[styles.unreadChipLabel, { color: tokens.accentText }]}>Новое · {unreadTotal}</Text>
             </Pressable>
           ) : null}
           {filter !== 'all' ? (
@@ -557,7 +557,7 @@ export function NativeFeedInboxScreen() {
             title: 'Управление категориями',
             children: (
               <View>
-                <Pressable testID="feed-category-admin-toggle" accessibilityRole="button" accessibilityState={{ expanded: categoryAdminOpen }} onPress={() => setCategoryAdminOpen((value) => !value)} style={[styles.adminToggle, { borderColor: tokens.borderSoft }]}><MaterialCommunityIcons name="shape-outline" size={19} color={tokens.primary} /><Text style={{ color: tokens.primary, fontWeight: '600' }}>Изменить список категорий</Text></Pressable>
+                <Pressable testID="feed-category-admin-toggle" accessibilityRole="button" accessibilityState={{ expanded: categoryAdminOpen }} onPress={() => setCategoryAdminOpen((value) => !value)} style={[styles.adminToggle, { borderColor: tokens.borderSoft }]}><MaterialCommunityIcons name="shape-outline" size={19} color={tokens.accentText} /><Text style={{ color: tokens.accentText, fontWeight: '600' }}>Изменить список категорий</Text></Pressable>
                 {categoryAdminOpen ? (
                   <View style={styles.categoryAdmin}>
                     <View style={styles.categoryForm}>
@@ -567,11 +567,11 @@ export function NativeFeedInboxScreen() {
                     {categories.map((category) => (
                       <View key={category.id} style={[styles.categoryRow, { borderBottomColor: tokens.borderSoft, opacity: category.is_active === false ? 0.55 : 1 }]}>
                         <Text numberOfLines={1} style={{ color: tokens.textPrimary, fontWeight: '600', flex: 1 }}>{category.name}{category.is_active === false ? ' · скрыта' : ''}</Text>
-                        <Pressable accessibilityRole="button" accessibilityLabel={`Переименовать категорию ${category.name}`} onPress={() => { setEditingCategoryId(category.id); setCategoryName(category.name); }} style={styles.iconButton}><MaterialCommunityIcons name="pencil-outline" size={19} color={tokens.primary} /></Pressable>
+                        <Pressable accessibilityRole="button" accessibilityLabel={`Переименовать категорию ${category.name}`} onPress={() => { setEditingCategoryId(category.id); setCategoryName(category.name); }} style={styles.iconButton}><MaterialCommunityIcons name="pencil-outline" size={19} color={tokens.accentText} /></Pressable>
                         {category.is_active !== false ? (
                           <Pressable accessibilityRole="button" accessibilityLabel={`Скрыть категорию ${category.name}`} onPress={() => deactivateCategory(category)} style={styles.iconButton}><MaterialCommunityIcons name="eye-off-outline" size={19} color={tokens.error} /></Pressable>
                         ) : (
-                          <Pressable accessibilityRole="button" accessibilityLabel={`Восстановить категорию ${category.name}`} onPress={() => { void activateCategory(category); }} style={styles.iconButton}><MaterialCommunityIcons name="eye-outline" size={19} color={tokens.primary} /></Pressable>
+                          <Pressable accessibilityRole="button" accessibilityLabel={`Восстановить категорию ${category.name}`} onPress={() => { void activateCategory(category); }} style={styles.iconButton}><MaterialCommunityIcons name="eye-outline" size={19} color={tokens.accentText} /></Pressable>
                         )}
                       </View>
                     ))}
@@ -625,7 +625,7 @@ export function NativeFeedInboxScreen() {
                   }}
                   style={({ pressed }) => [styles.emptyAction, { borderColor: tokens.borderSoft, opacity: pressed ? 0.82 : 1 }]}
                 >
-                  <Text style={[styles.emptyActionLabel, { color: tokens.primary }]}>Сбросить фильтры</Text>
+                  <Text style={[styles.emptyActionLabel, { color: tokens.accentText }]}>Сбросить фильтры</Text>
                 </Pressable>
               ) : canPublish && !offlineMode ? (
                 <Pressable
@@ -635,13 +635,13 @@ export function NativeFeedInboxScreen() {
                   onPress={() => router.push('/(shell)/feed/editor' as never)}
                   style={({ pressed }) => [styles.emptyAction, { borderColor: tokens.borderSoft, opacity: pressed ? 0.82 : 1 }]}
                 >
-                  <Text style={[styles.emptyActionLabel, { color: tokens.primary }]}>Создать публикацию</Text>
+                  <Text style={[styles.emptyActionLabel, { color: tokens.accentText }]}>Создать публикацию</Text>
                 </Pressable>
               ) : null}
             </View>
           )}
           ListFooterComponent={loadingMore ? (
-            <ActivityIndicator color={tokens.primary} style={{ marginVertical: 12 }} />
+            <ActivityIndicator color={tokens.accentText} style={{ marginVertical: 12 }} />
           ) : null}
           renderItem={renderFeedPost}
         />

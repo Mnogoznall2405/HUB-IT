@@ -144,7 +144,7 @@ export function NativeWarehouse1CBalancesPanel({
               pressed && styles.pressed,
             ]}
           >
-            <MaterialCommunityIcons name="filter-variant" size={22} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} />
+            <MaterialCommunityIcons name="filter-variant" size={22} color={tokens.accentText} />
             {filterCount ? (
               <View style={[styles.filterBadge, { backgroundColor: tokens.primary }]}>
                 <Text style={styles.filterBadgeText}>{filterCount}</Text>

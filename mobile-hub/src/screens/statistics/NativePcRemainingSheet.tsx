@@ -25,7 +25,7 @@ import {
   remainingPcKey,
 } from '../../statistics/nativeStatisticsModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { AccountSubpage } from '../account/AccountChrome';
 import { useAuth } from '../../auth/AuthContext';
 
@@ -48,7 +48,7 @@ export function NativePcRemainingSheet({
 }) {
   const { offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<PcCleaningRemainingPc[]>([]);
   const [loading, setLoading] = useState(false);
@@ -194,8 +194,8 @@ export function NativePcRemainingSheet({
           ) : null}
         </View>
 
-        {loading && !items.length ? <ActivityIndicator style={styles.loader} color={tokens.primary} /> : null}
-        {loading && items.length ? <ActivityIndicator size="small" color={tokens.primary} /> : null}
+        {loading && !items.length ? <ActivityIndicator style={styles.loader} color={tokens.accentText} /> : null}
+        {loading && items.length ? <ActivityIndicator size="small" color={tokens.accentText} /> : null}
 
         </>} ListEmptyComponent={!loading ? <Text style={[styles.emptyText, { color: tokens.textSecondary }]}>{emptyMessage}</Text> : null}
           renderItem={({ item, index }) => {
@@ -229,8 +229,8 @@ export function NativePcRemainingSheet({
                   testID={`native-remaining-clean-${index}`}
                   style={[styles.cleanButton, { borderColor: tokens.primary, opacity: canClean && !submitting ? 1 : 0.4 }]}
                 >
-                  <MaterialCommunityIcons name="broom" size={16} color={tokens.primary} />
-                  <Text style={[styles.cleanButtonText, { color: tokens.primary }]}>Чистка</Text>
+                  <MaterialCommunityIcons name="broom" size={16} color={tokens.accentText} />
+                  <Text style={[styles.cleanButtonText, { color: tokens.accentText }]}>Чистка</Text>
                 </Pressable>
               ) : null}
             </View>

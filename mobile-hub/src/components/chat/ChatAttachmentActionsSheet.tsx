@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { ChatAttachment } from '../../api/types';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { ChatBottomSheet } from './ChatBottomSheet';
@@ -29,11 +29,9 @@ export function ChatAttachmentActionsSheet({
   onSave: () => void;
 }) {
   const { styles } = useChatStyles(createStyles);
-  const { fontScale } = useWindowDimensions();
   const fileName = String(attachment?.file_name || 'Вложение').trim() || 'Вложение';
   const extension = getChatFileExtension(fileName, attachment?.mime_type);
   const size = formatChatFileSize(attachment?.file_size);
-  const badgeIcon = fontScale > 1.25 || extension.length > 5;
   const actions: AttachmentAction[] = [
     { icon: 'open-in-new', label: 'Открыть', onPress: onOpen },
     { icon: 'share-variant-outline', label: 'Поделиться', onPress: onShare },
@@ -56,18 +54,18 @@ export function ChatAttachmentActionsSheet({
       onClose={onClose}
       dismissAccessibilityLabel="Закрыть действия с вложением"
       sheetStyle={styles.sheet}
+      contentStyle={styles.content}
       backdropTestID="chat-attachment-actions-backdrop"
     >
+        <ScrollView style={styles.content}>
           <View style={styles.header}>
             <View style={styles.fileBadge}>
-              {badgeIcon
-                ? <MaterialCommunityIcons name="file-document-outline" size={26} color={styles.fileBadgeText.color} />
-                : <Text numberOfLines={1} style={styles.fileBadgeText}>{extension}</Text>}
+              <MaterialCommunityIcons name="file-document-outline" size={25} color={styles.fileBadgeText.color} />
             </View>
             <View style={styles.headerCopy}>
               <Text style={styles.title} numberOfLines={2} ellipsizeMode="middle">{fileName}</Text>
               <Text style={styles.subtitle}>
-                {[extension, size].filter(Boolean).join(' • ')}
+                {[size, extension].filter(Boolean).join(' · ')}
               </Text>
             </View>
           </View>
@@ -88,32 +86,14 @@ export function ChatAttachmentActionsSheet({
               </Pressable>
             ))}
           </View>
-          <Pressable
-            onPress={onClose}
-            style={({ pressed }) => [styles.cancel, pressed && styles.actionPressed]}
-            accessibilityRole="button"
-            accessibilityLabel="Отмена"
-          >
-            <Text style={styles.cancelLabel}>Отмена</Text>
-          </Pressable>
+        </ScrollView>
     </ChatBottomSheet>
   );
 }
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
-  sheet: {
-    marginHorizontal: 10,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: chatTokens.borderSoft,
-    borderRadius: 22,
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
-    borderBottomLeftRadius: 22,
-    borderBottomRightRadius: 22,
-    paddingHorizontal: 10,
-    paddingBottom: 10,
-  },
+  sheet: { maxHeight: '90%', paddingHorizontal: 8, paddingBottom: 18, borderTopLeftRadius: 24, borderTopRightRadius: 24 },
+  content: { flexShrink: 1, flexGrow: 0 },
   header: {
     minHeight: 64,
     flexDirection: 'row',
@@ -127,34 +107,26 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 23,
-    backgroundColor: chatTokens.sidebarRowSoftActive,
+    backgroundColor: chatTokens.composerActionBg,
   },
-  fileBadgeText: { color: chatTokens.accentText, fontSize: 10, fontWeight: '800', letterSpacing: 0.4 },
+  fileBadgeText: { color: chatTokens.composerActionText },
   headerCopy: { minWidth: 0, flex: 1, marginLeft: 12 },
   title: { color: chatTokens.textPrimary, fontSize: 16, lineHeight: 21, fontWeight: '700' },
   subtitle: { marginTop: 2, color: chatTokens.textSecondary, fontSize: 13, lineHeight: 18 },
   actions: {
-    overflow: 'hidden',
-    borderRadius: 15,
-    backgroundColor: chatTokens.sidebarSearchBg,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: chatTokens.borderSoft,
+    paddingTop: 5,
   },
   action: {
-    minHeight: 52,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 8,
   },
   actionPressed: { opacity: 0.72, backgroundColor: chatTokens.sidebarRowSoftActive },
-  actionIcon: { color: chatTokens.accentText },
-  actionLabel: { flexShrink: 1, marginLeft: 14, color: chatTokens.textPrimary, fontSize: 16, lineHeight: 21, fontWeight: '600' },
+  actionIcon: { color: chatTokens.textSecondary },
+  actionLabel: { flexShrink: 1, marginLeft: 14, color: chatTokens.textPrimary, fontSize: 16, lineHeight: 21, fontWeight: '500' },
   offlineNote: { marginTop: 4, marginBottom: 8, paddingHorizontal: 8 },
-  cancel: {
-    minHeight: 50,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 8,
-    borderRadius: 14,
-  },
-  cancelLabel: { color: chatTokens.accentText, fontSize: 16, fontWeight: '700' },
 });

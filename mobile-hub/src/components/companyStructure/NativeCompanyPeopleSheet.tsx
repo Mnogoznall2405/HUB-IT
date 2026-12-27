@@ -58,12 +58,12 @@ export const NativeCompanyPeopleSheet = memo(function NativeCompanyPeopleSheet({
           <View style={styles.errorBody}>
             <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text>
             <Pressable onPress={onRetry} accessibilityRole="button" style={[styles.retry, { borderColor: tokens.primary }]}>
-              <Text style={{ color: tokens.primary, fontWeight: '800' }}>Повторить</Text>
+              <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Повторить</Text>
             </Pressable>
           </View>
         ) : null}
         {loading && !people.length ? (
-          <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View>
+          <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View>
         ) : (
           <SectionList
             testID="native-company-people-list"

@@ -8,7 +8,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { readNativeEntitySnapshot, writeNativeEntitySnapshot, formatNativeSnapshotSavedAt } from '../../cache/nativeSnapshotCache';
 import { constructionHref } from '../../construction/nativeConstructionRoutes';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { AccountActionRow, AccountScreenScaffold, AccountSectionCard, AccountSecondaryButton } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
@@ -30,7 +30,7 @@ export function NativeConstructionScreen(scope: ConstructionScope) {
 function ConstructionContent({ objectId, groupRef, requestRef, tab }: ConstructionScope) {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
   const allowed = hasPermission('construction.read');
   const [query, setQuery] = useState('');
@@ -145,7 +145,7 @@ function ConstructionContent({ objectId, groupRef, requestRef, tab }: Constructi
             : <>{choice('Объекты', 'project', kind, setKind)}{choice('Все', 'all', kind, setKind)}{choice('Общие', 'general', kind, setKind)}{choice('Без объекта', 'unassigned', kind, setKind)}</>}
         </View>
       </> : null}
-      {content?.detail ? <AccountSectionCard tokens={tokens} title={content.detail.object_name || content.detail.name || content.detail.group_name}>
+      {content?.detail ? <AccountSectionCard tokens={tokens} icon="office-building-outline" title={content.detail.object_name || content.detail.name || content.detail.group_name}>
         {(content.detail.team || content.detail.object_team || []).map((member, index) => (
           <Text key={`${member.role_key}:${index}`} style={textStyle}>{roles[member.role_key] || member.role_key}: {member.full_name}</Text>
         ))}
@@ -153,7 +153,7 @@ function ConstructionContent({ objectId, groupRef, requestRef, tab }: Constructi
           label={group.group_name} subtitle={`Активных заявок: ${group.active_request_count ?? '—'}`}
           onPress={() => open({ objectId, groupRef: group.group_ref })} />) : null}
       </AccountSectionCard> : null}
-      {content?.request ? <AccountSectionCard tokens={tokens} title={content.request.current_state?.label || content.request.stage?.label || 'Заявка'}>
+      {content?.request ? <AccountSectionCard tokens={tokens} icon="clipboard-list-outline" title={content.request.current_state?.label || content.request.stage?.label || 'Заявка'}>
         <Text style={mutedStyle}>{content.request.current_state?.description || content.request.progress_label}</Text>
         <Text style={textStyle}>Дата: {dateText(content.request.date)} · Требуется: {dateText(content.request.required_date)}</Text>
         <Text style={textStyle}>Склад: {content.request.warehouse_name || '—'}</Text>
@@ -191,7 +191,7 @@ function ConstructionContent({ objectId, groupRef, requestRef, tab }: Constructi
           onPress={() => open({ objectId, groupRef, requestRef: item.request_ref })} />
       </AccountSectionCard>}
       ListEmptyComponent={allowed && !loading && !error && !requestRef ? <Text style={mutedStyle}>{objectId ? 'Заявки не найдены' : 'Объекты не найдены'}</Text> : null}
-      ListFooterComponent={loading ? <ActivityIndicator color={tokens.primary} /> : content?.page?.has_more && content.page.next_cursor && !offlineMode
+      ListFooterComponent={loading ? <ActivityIndicator color={tokens.accentText} /> : content?.page?.has_more && content.page.next_cursor && !offlineMode
         ? <AccountSecondaryButton tokens={tokens} label="Показать ещё" onPress={() => setCursor(content.page!.next_cursor!)} /> : null} />
   </AccountScreenScaffold>;
 }

@@ -27,7 +27,7 @@ import {
 
 type OnNavigate = (open: () => void) => void;
 
-export function DashboardLocalSearch({ tokens }: { tokens: FluentTokens }) {
+export function DashboardLocalSearch({ tokens, compact = false }: { tokens: FluentTokens; compact?: boolean }) {
   const { user, hasPermission } = useAuth();
   const userId = Number(user?.id || 0);
   const people = hasPermission('address_book.read');
@@ -50,13 +50,13 @@ export function DashboardLocalSearch({ tokens }: { tokens: FluentTokens }) {
         accessibilityLabel="Поиск на устройстве"
         onPress={() => setOpen(true)}
         style={({ pressed }) => [
-          styles.launcher,
-          { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft },
+          compact ? styles.compactLauncher : styles.launcher,
+          !compact && { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft },
           pressed && styles.pressed,
         ]}
       >
-        <MaterialCommunityIcons name="magnify" size={21} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} />
-        <Text style={[styles.launcherText, { color: tokens.textPrimary }]}>Поиск на устройстве</Text>
+        <MaterialCommunityIcons name="magnify" size={compact ? 24 : 21} color={compact ? tokens.textPrimary : tokens.accentText} />
+        {!compact ? <Text style={[styles.launcherText, { color: tokens.textPrimary }]}>Поиск на устройстве</Text> : null}
       </Pressable>
       {open ? (
         <LocalSearchPanel
@@ -245,7 +245,7 @@ function SearchGroup({
     return (
       <GroupShell tokens={tokens} source={source}>
         <View style={styles.statusRow}>
-          <ActivityIndicator size="small" color={tokens.primary} />
+          <ActivityIndicator size="small" color={tokens.accentText} />
           <Text style={[styles.statusText, { color: tokens.textSecondary }]}>Проверяем сохранённые данные…</Text>
         </View>
       </GroupShell>
@@ -328,7 +328,7 @@ function SearchResults({
     <GroupShell tokens={tokens} source={source} count={result ? count : undefined} partial={Boolean(result && index.partial)}>
       {!result && !failed ? (
         <View style={styles.statusRow}>
-          <ActivityIndicator size="small" color={tokens.primary} />
+          <ActivityIndicator size="small" color={tokens.accentText} />
           <Text style={[styles.statusText, { color: tokens.textSecondary }]}>Ищем в разделе…</Text>
         </View>
       ) : null}
@@ -384,7 +384,7 @@ function GroupShell({
     <View style={[styles.group, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
       <View style={styles.groupHeader}>
         <View style={[styles.groupIconWell, { backgroundColor: tokens.accentSoft }]}>
-          <MaterialCommunityIcons name={source.icon} size={18} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} />
+          <MaterialCommunityIcons name={source.icon} size={18} color={tokens.accentText} />
         </View>
         <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={[styles.groupTitle, { color: tokens.textPrimary }]}>
           {source.label}{count === undefined ? '' : ` · ${count}`}
@@ -469,7 +469,7 @@ function RetryButton({
       onPress={onPress}
       style={({ pressed }) => [styles.retryButton, { backgroundColor: tokens.actionBg }, pressed && styles.pressed]}
     >
-      <Text style={[styles.retryText, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>{text}</Text>
+      <Text style={[styles.retryText, { color: tokens.accentText }]}>{text}</Text>
     </Pressable>
   );
 }
@@ -483,6 +483,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  compactLauncher: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   launcherText: { flex: 1, fontSize: 14, lineHeight: 18, fontWeight: '800' },
   panelBody: { flex: 1, gap: 8 },

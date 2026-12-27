@@ -1,4 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import { FileBadge } from '../ui/WorkspaceVisuals';
 import { memo, useCallback, useState, type ComponentProps } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { MyFileRecord } from '../../api/myFilesApi';
@@ -56,7 +57,6 @@ export const NativeMyFileCard = memo(function NativeMyFileCard({
       : tokens.warning;
   const fileName = myFileName(item);
   const isForever = Number(item.retention_days) === 0;
-  const retentionPeriod = isForever ? 'Навсегда' : `${item.retention_days} дн.`;
   const remainingShort = (() => {
     if (isForever) return '';
     const target = new Date(String(item.expires_at || '')).getTime();
@@ -78,6 +78,7 @@ export const NativeMyFileCard = memo(function NativeMyFileCard({
   const handleOpen = useCallback(() => onOpen(item), [item, onOpen]);
   const handleShareFile = useCallback(() => onShareFile(item), [item, onShareFile]);
   const handleMore = useCallback(() => onMore(item), [item, onMore]);
+  const canOpen = !trashed && (ready || Boolean(previewKind));
 
   return (
     <View
@@ -85,9 +86,17 @@ export const NativeMyFileCard = memo(function NativeMyFileCard({
       style={[styles.card, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}
     >
       <View style={styles.heading}>
-        <View style={[styles.icon, { backgroundColor: tokens.accentSoft }]}>
-          <MaterialCommunityIcons name={myFileIcon(item)} size={26} color={tokens.primary} />
-        </View>
+        <Pressable accessible={canOpen} accessibilityRole="button"
+          accessibilityLabel={`${previewKind ? 'Просмотреть' : 'Открыть'} файл ${fileName}`}
+          testID={`native-my-file-badge-${item.id}`} disabled={!canOpen || actionsLocked || busy}
+          onPress={previewKind ? handlePrimary : handleOpen}
+          style={({ pressed }) => ({ minHeight: 46, width: 44, alignItems: 'center', opacity: pressed ? 0.7 : 1 })}>
+        {/\.(xlsx?|docx?|pdf|csv)$/i.test(fileName) ? <FileBadge name={fileName} /> : (
+          <View style={[styles.icon, { backgroundColor: tokens.accentSoft }]}>
+            <MaterialCommunityIcons name={myFileIcon(item)} size={26} color={tokens.accentText} />
+          </View>
+        )}
+        </Pressable>
         <View style={styles.titleBody}>
           {nameTruncated ? (
             <Pressable testID={`native-my-file-expand-${item.id}`} accessibilityRole="button" accessibilityLabel={`${nameExpanded ? 'Свернуть название файла' : 'Показать полное название файла'}: ${fileName}`} accessibilityState={{ expanded: nameExpanded }} onPress={() => setNameExpanded(value => !value)} style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -117,8 +126,8 @@ export const NativeMyFileCard = memo(function NativeMyFileCard({
             ) : null}
             {item.is_shared ? (
               <View style={[styles.sharedBadge, { backgroundColor: tokens.selected }]}>
-                <MaterialCommunityIcons name="link-variant" size={14} color={tokens.primary} />
-                <Text style={[styles.sharedText, { color: tokens.primary }]}>ссылка</Text>
+                <MaterialCommunityIcons name="link-variant" size={14} color={tokens.accentText} />
+                <Text style={[styles.sharedText, { color: tokens.accentText }]}>ссылка</Text>
               </View>
             ) : null}
             {availableOffline ? (
@@ -131,20 +140,9 @@ export const NativeMyFileCard = memo(function NativeMyFileCard({
         </View>
       </View>
 
-      <View style={styles.metaRow}>
-        <View style={styles.metaBlock}>
-          <Text style={[styles.metaLabel, { color: tokens.textTertiary }]}>Размер</Text>
-          <Text style={[styles.metaValue, { color: tokens.textPrimary }]}>{formatMyFileSize(item.original_size_bytes)}</Text>
-        </View>
-        <View style={styles.metaBlock}>
-          <Text style={[styles.metaLabel, { color: tokens.textTertiary }]}>Срок</Text>
-          <Text testID={`native-my-file-retention-${item.id}`} style={[styles.metaValue, { color: tokens.textPrimary }]}>{retentionPeriod}</Text>
-        </View>
-        <View style={styles.metaBlock}>
-          <Text style={[styles.metaLabel, { color: tokens.textTertiary }]}>Хранится до</Text>
-          <Text style={[styles.metaValue, { color: tokens.textPrimary }]}>{storedUntil}</Text>
-        </View>
-      </View>
+      <Text testID={`native-my-file-retention-${item.id}`} style={[styles.metaLabel, { color: tokens.textSecondary }]}>
+        {formatMyFileSize(item.original_size_bytes)} · {isForever ? storedUntil : `до ${storedUntil}`}
+      </Text>
 
       {item.is_shared && !trashed ? (
         <Text style={[styles.shareExpiry, { color: tokens.textSecondary }]}>
@@ -243,17 +241,17 @@ function Action({
       ]}
     >
       {busy ? <ActivityIndicator size="small" color={foreground} /> : <MaterialCommunityIcons name={icon} size={17} color={foreground} />}
-      <Text style={[styles.actionText, { color: foreground }]}>{label}</Text>
+      {primary ? <Text style={[styles.actionText, { color: foreground }]}>{label}</Text> : null}
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { borderRadius: 16, borderWidth: 1, padding: 13, gap: 12, marginBottom: 9 },
+  card: { borderRadius: 18, paddingHorizontal: 11, paddingVertical: 9, gap: 4, marginBottom: 7 },
   heading: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
-  icon: { width: 50, height: 50, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  icon: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   titleBody: { flex: 1, minWidth: 0, gap: 6 },
-  title: { fontSize: 15, lineHeight: 20, fontWeight: '800' },
+  title: { fontFamily: 'Manrope', fontSize: 15, lineHeight: 21, fontWeight: '800' },
   titleMeasure: { position: 'absolute', left: 0, right: 0, top: 0, opacity: 0 },
   statusRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   statusDot: { width: 8, height: 8, borderRadius: 4 },
@@ -262,12 +260,9 @@ const styles = StyleSheet.create({
   sharedText: { fontSize: 12, fontWeight: '800' },
   offlineBadge: { minHeight: 24, borderRadius: 12, paddingHorizontal: 7, flexDirection: 'row', alignItems: 'center', gap: 3 },
   offlineText: { fontSize: 12, fontWeight: '800' },
-  metaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  metaBlock: { flexGrow: 1, flexBasis: 140, minWidth: 0 },
   metaLabel: { fontSize: 12, lineHeight: 18 },
-  metaValue: { marginTop: 2, fontSize: 12, lineHeight: 16, fontWeight: '700' },
   shareExpiry: { fontSize: 11, lineHeight: 16, fontWeight: '700' },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  action: { maxWidth: '100%', minHeight: 44, borderRadius: 11, borderWidth: 1, paddingHorizontal: 11, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  action: { minWidth: 44, maxWidth: '100%', minHeight: 44, borderRadius: 11, borderWidth: 1, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   actionText: { flexShrink: 1, fontSize: 12, fontWeight: '800' },
 });

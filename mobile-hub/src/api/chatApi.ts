@@ -490,10 +490,15 @@ export async function cancelAiAction(actionId: string): Promise<void> {
   await apiClient.post(`/chat/ai/actions/${actionId}/cancel`, {});
 }
 
-export async function searchMessages(conversationId: string, query: string): Promise<ChatMessage[]> {
+export async function searchMessages(conversationId: string, query: string, day?: Date): Promise<ChatMessage[]> {
+  // The API bounds are inclusive. Construct both midnights in the phone's time zone.
+  const range = day && {
+    created_from: new Date(day.getFullYear(), day.getMonth(), day.getDate()).toISOString(),
+    created_to: new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1, 0, 0, 0, -1).toISOString().replace('.999Z', '.999999Z'),
+  };
   const { data } = await apiClient.get<{ items?: unknown[] }>(
     `/chat/conversations/${conversationId}/messages/search`,
-    { params: { q: query } },
+    { params: { q: query, ...range } },
   );
   return (data.items || [])
     .map(normalizeChatMessage)

@@ -24,7 +24,8 @@ import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
 import { HubTextField } from '../../components/ui/HubTextField';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { heading, identityColor, useWorkspaceTokens } from '../../theme/workspaceTokens';
+import { getInitials } from '../../addressBook/addressBookFormat';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import {
   AccountLoading,
@@ -110,7 +111,7 @@ const adminScreenReady = async () => true;
 export function NativeAdminUsersScreen() {
   const access = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const lifecycle = useNativeAdminData('users', adminScreenReady);
   if (!lifecycle.ready) return <AccountScreenScaffold title="Администрирование" tokens={tokens} onBack={() => goBackOrReplace('/(shell)/menu/admin')}><Text style={{ color: tokens.textSecondary }}>Раздел доступен при наличии прав и подключения к сети.</Text></AccountScreenScaffold>;
   return <NativeAdminUsersScreenContent key={`${access.user?.id}:${access.user?.role}`} />;
@@ -121,7 +122,7 @@ function NativeAdminUsersScreenContent() {
 
   const { user, hasPermission } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
   const allowed = canAccessAdminSection('users', { user, hasPermission });
   const [users, setUsers] = useState<userAdminApi.AdminUser[]>([]);
@@ -666,10 +667,16 @@ function NativeAdminUsersScreenContent() {
         renderItem={({ item }) => (
         <Pressable
           key={item.id}
+          accessibilityRole="button"
           onPress={() => { void openUser(item); }}
           style={[styles.userRow, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}
         >
-          <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>{item.full_name || item.username}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View accessible={false} style={[styles.avatar, { backgroundColor: identityColor(item.full_name || item.username) }]}>
+              <Text style={{ fontWeight: '800', color: '#fff' }}>{getInitials(item.full_name || item.username)}</Text>
+            </View>
+            <Text style={[heading, { color: tokens.textPrimary, flex: 1, fontSize: 16 }]}>{item.full_name || item.username}</Text>
+          </View>
           <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>
             @{item.username} · {roleLabel(item.role)} · {summarizePermissions(item)}
           </Text>
@@ -712,7 +719,7 @@ function DelegateAssignmentRow({
 }: {
   candidate: userAdminApi.AdminUser;
   selected: 'assistant' | 'deputy' | null;
-  tokens: ReturnType<typeof useFluentTokens>;
+  tokens: ReturnType<typeof useWorkspaceTokens>;
   onRoleChange: (role: 'assistant' | 'deputy' | null) => void;
 }) {
   const metadata = [candidate.job_title, candidate.department, candidate.username ? `@${candidate.username}` : '']
@@ -739,7 +746,7 @@ function Choice({
   label,
   onPress,
 }: {
-  tokens: ReturnType<typeof useFluentTokens>;
+  tokens: ReturnType<typeof useWorkspaceTokens>;
   selected: boolean;
   label: string;
   onPress: () => void;
@@ -773,7 +780,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 6,
   },
-  userRow: { borderWidth: 1, borderRadius: 14, padding: 12, marginTop: 8 },
+  avatar: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  userRow: { borderRadius: 19, padding: 13, marginTop: 8, gap: 5 },
   rowActions: { marginTop: 8 },
   switchRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
   switchCopy: { flex: 1, minWidth: 0, gap: 2 },

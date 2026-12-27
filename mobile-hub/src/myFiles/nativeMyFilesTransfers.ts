@@ -202,6 +202,7 @@ async function findResumableUploadSession(
   folderId: string | null | undefined,
   retentionDays: number,
   signal?: AbortSignal,
+  libraryId?: string,
 ): Promise<{ kind: 'session'; session: MyFileUploadSession } | { kind: 'completed'; record: MyFileRecord } | null> {
   const entry = (await readUploadResumeMap())[key];
   const fileId = String(entry?.fileId || '').trim();
@@ -216,7 +217,7 @@ async function findResumableUploadSession(
     // whose complete response was lost is already a file under the same id.
     // Only a proven list hit counts as a duplicate — a failed lookup must
     // propagate instead of silently falling back to a new upload session.
-    const record = await findCompletedUploadRecord(fileId, folderId, signal);
+    const record = await findCompletedUploadRecord(fileId, folderId, signal, libraryId);
     return record && record.retention_days === retentionDays ? { kind: 'completed', record } : null;
   }
 }
@@ -225,8 +226,9 @@ async function findCompletedUploadRecord(
   fileId: string,
   folderId: string | null | undefined,
   signal?: AbortSignal,
+  libraryId?: string,
 ): Promise<MyFileRecord | null> {
-  const page = await listMyFiles({ folderId: folderId || null, signal });
+  const page = await listMyFiles({ folderId: folderId || null, libraryId, signal });
   return page.items.find((item) => item.id === fileId) || null;
 }
 
@@ -324,6 +326,7 @@ function capacityRetryDelayMs(error: unknown): number {
 }
 
 async function createUploadSessionWithCapacityRetry(input: {
+  libraryId?: string;
   fileName: string;
   fileSize: number;
   retentionDays: number;
@@ -367,6 +370,7 @@ export async function uploadNativeMyFile(
   options: {
     signal?: AbortSignal;
     folderId?: string | null;
+    libraryId?: string;
     onProgress?: (progress: MyFileTransferProgress) => void;
   } = {},
 ): Promise<MyFileRecord> {
@@ -379,11 +383,12 @@ export async function uploadNativeMyFile(
   const signal = options.signal;
   const safeName = sanitizeNativeFileName(picked.name);
   const mimeType = picked.mimeType || source.type || 'application/octet-stream';
-  const resumeKey = uploadResumeKey(safeName, actualSize, String(options.folderId || ''), Number(source.modificationTime || 0));
+  const scope = options.libraryId ? `library:${options.libraryId}:${options.folderId || ''}` : options.folderId || '';
+  const resumeKey = uploadResumeKey(safeName, actualSize, scope, Number(source.modificationTime || 0));
   let fileId = '';
   emitUploadProgress(options.onProgress, 0, actualSize);
   try {
-    const resumable = await findResumableUploadSession(resumeKey, actualSize, options.folderId, selectedRetention, signal);
+    const resumable = await findResumableUploadSession(resumeKey, actualSize, options.folderId, selectedRetention, signal, options.libraryId);
     if (resumable?.kind === 'completed') {
       // The earlier complete response was lost but the server committed the
       // upload — return its record instead of uploading the file a second time.
@@ -397,6 +402,7 @@ export async function uploadNativeMyFile(
       retentionDays: selectedRetention,
       mimeType,
       folderId: options.folderId || null,
+      libraryId: options.libraryId,
       signal,
     });
     // Capture the reservation id before validating any echoed field. A
@@ -477,7 +483,7 @@ export async function uploadNativeMyFile(
       // The complete response can be lost after the server already committed.
       // A committed session is rejected by the session endpoint, so resolve
       // the record through the file list — the file keeps the session id.
-      const record = await findCompletedUploadRecord(fileId, options.folderId, signal).catch(() => null);
+      const record = await findCompletedUploadRecord(fileId, options.folderId, signal, options.libraryId).catch(() => null);
       if (!record) throw error;
       completed = record;
     }
@@ -616,7 +622,7 @@ export async function downloadNativeMyFile(
   const sessionLease = getSessionGeneration();
   const stale = () => lease !== cacheGeneration || sessionLease !== getSessionGeneration();
   const staleSessionError = () => new Error('Сессия изменилась. Загрузите файл заново.');
-  if (options.userId) {
+  if (options.userId && !item.library_id) {
     const offlineFile = await getNativeMyFilesOfflineFile(options.userId, item);
     if (stale()) throw staleSessionError();
     if (offlineFile) {
@@ -630,12 +636,14 @@ export async function downloadNativeMyFile(
   const expectedSize = Math.max(0, Number(
     item.storage_mode === 'optimized_media' ? item.stored_size_bytes : item.original_size_bytes,
   ));
+  const permissionGrant = item.library_id ? await createMyFileDownloadGrant(item.id) : null;
+  if (stale()) throw staleSessionError();
   if (destination.exists && (!expectedSize || destination.size === expectedSize)) {
     cleanupCache(destination.uri);
     options.onProgress?.({ loaded: destination.size, total: destination.size, progress: 1 });
     return destination;
   }
-  const grant = await createMyFileDownloadGrant(item.id);
+  const grant = permissionGrant || await createMyFileDownloadGrant(item.id);
   if (stale()) throw staleSessionError();
   const sourceUrl = resolveMyFileDownloadGrantUrl(grant.download_path);
   if (destination.exists) destination.delete();

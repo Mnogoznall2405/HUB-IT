@@ -44,6 +44,7 @@ jest.mock('../../myFiles/nativeMyFilesOfflineStore', () => ({
   removeNativeMyFileOffline: jest.fn(async () => undefined),
 }));
 jest.mock('../../api/myFilesApi', () => ({
+  listMyFileLibraries: jest.fn(),
   listMyFiles: jest.fn(),
   listMyFileFolders: jest.fn(),
   listMyFilesTrash: jest.fn(),
@@ -123,6 +124,55 @@ beforeEach(() => {
   (offlineStore.pinNativeMyFileOffline as jest.Mock).mockResolvedValue({ uri: 'file://offline/report.pdf' });
   (myFilesApi.listMyFileFolders as jest.Mock).mockResolvedValue([]);
   (myFilesApi.listMyFilesTrash as jest.Mock).mockResolvedValue({ items: [], folders: [] });
+});
+
+it('uses the current shared folder role, not a stale edit permission or a personal snapshot', async () => {
+  const library = { id: 'team', name: 'Проект', my_role: 'edit' };
+  jest.mocked(myFilesApi.listMyFileLibraries).mockResolvedValue([library]);
+  const view = await render(<NativeMyFilesScreen />);
+  await view.findByText('report.pdf');
+  await pressAndFlush(view.getByTestId('native-my-files-libraries'));
+  const select = await view.findByTestId('native-library-team');
+  jest.clearAllMocks();
+  (myFilesApi.listMyFiles as jest.Mock).mockResolvedValue(listPayload([
+    { ...readyFile, original_file_name: 'team.pdf', download_file_name: 'team.pdf', library_id: 'team' },
+  ], [], { library: { ...library, my_role: 'view' } }));
+  await pressAndFlush(select);
+  await view.findByText('team.pdf');
+  expect(view.queryByText('report.pdf')).toBeNull();
+  expect(view.queryByTestId('native-my-files-open-upload')).toBeNull();
+  expect(view.queryByTestId('native-my-files-create-folder')).toBeNull();
+  expect(snapshotCache.readNativeSnapshot).not.toHaveBeenCalled();
+  expect(snapshotCache.writeNativeCollectionSnapshot).not.toHaveBeenCalled();
+  await pressAndFlush(view.getByTestId('native-my-file-more-f-1'));
+  expect(view.queryByTestId('native-my-file-save-offline-f-1')).toBeNull();
+  expect(view.queryByTestId('native-my-file-share-link-f-1')).toBeNull();
+});
+
+it('uploads consecutive batches into the selected library without a personal expiry', async () => {
+  const library = { id: 'team', name: 'Проект', my_role: 'edit' };
+  jest.mocked(myFilesApi.listMyFileLibraries).mockResolvedValue([library]);
+  const view = await render(<NativeMyFilesScreen />);
+  await view.findByText('report.pdf');
+  await pressAndFlush(view.getByTestId('native-my-files-libraries'));
+  (myFilesApi.listMyFiles as jest.Mock).mockResolvedValue(listPayload([], [], { library }));
+  await pressAndFlush(await view.findByTestId('native-library-team'));
+  await pressAndFlush(await view.findByTestId('native-my-files-open-upload'));
+  expect(view.queryByTestId('native-my-files-retention-expiry')).toBeNull();
+  const file = { uri: 'file://a.txt', name: 'a.txt', mimeType: 'text/plain', size: 10 };
+  (transfers.pickNativeMyFiles as jest.Mock).mockResolvedValue([file]);
+  (transfers.uploadNativeMyFile as jest.Mock).mockResolvedValue({ ...readyFile, retention_days: 0 });
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await pressAndFlush(view.getByTestId('native-my-files-upload'));
+  expect(transfers.uploadNativeMyFile).toHaveBeenCalledWith(file, 0, expect.objectContaining({ libraryId: 'team', folderId: null }));
+
+  const nextFile = { ...file, uri: 'file://b.txt', name: 'b.txt' };
+  (transfers.pickNativeMyFiles as jest.Mock).mockResolvedValueOnce([nextFile]);
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await pressAndFlush(view.getByTestId('native-my-files-upload'));
+  expect(transfers.uploadNativeMyFile).toHaveBeenNthCalledWith(
+    2, nextFile, 0, expect.objectContaining({ libraryId: 'team', folderId: null }),
+  );
 });
 
 it('loads quota and opens a ready file through the native viewer', async () => {

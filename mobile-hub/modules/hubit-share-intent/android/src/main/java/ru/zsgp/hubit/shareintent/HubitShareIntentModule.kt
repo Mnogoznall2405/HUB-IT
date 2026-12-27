@@ -43,6 +43,18 @@ class HubitShareIntentModule : Module() {
       val subject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString().orEmpty().take(MAX_SUBJECT_LENGTH)
       val shareId = UUID.randomUUID().toString()
       val streams = extractStreams(intent, activity.packageName)
+      if (streams.size > MAX_FILES) {
+        // Never silently drop the 51st file: report the overflow instead of a
+        // partial share, and do not keep any pending streams for it.
+        return@AsyncFunction mapOf(
+          "id" to shareId,
+          "receivedAt" to System.currentTimeMillis().toDouble(),
+          "tooManyFiles" to true,
+          "text" to "",
+          "subject" to "",
+          "mimeType" to "text/plain"
+        )
+      }
       val files = ArrayList<Map<String, Any>>()
       for (uri in streams) {
         val meta = readMeta(activity, uri, intent.type)
@@ -182,7 +194,7 @@ class HubitShareIntentModule : Module() {
         }
       }
     }
-    return uris.filter { isTrustedStream(it, ownPackage) }.distinct().take(MAX_FILES)
+    return uris.filter { isTrustedStream(it, ownPackage) }.distinct().take(MAX_FILES + 1)
   }
 
   // Only content:// streams of OTHER apps: a file:// URI or a provider of this very app would let a
@@ -280,7 +292,7 @@ class HubitShareIntentModule : Module() {
     const val MAX_NAME_LENGTH = 180
     const val MAX_NAME_BYTES = 180
     const val MAX_EXTENSION_BYTES = 24
-    const val MAX_FILES = 10
+    const val MAX_FILES = 50
     const val MAX_PENDING_SHARES = 3
     const val MAX_FILE_BYTES = 1024L * 1024L * 1024L
     const val MAX_TOTAL_BYTES = 1024L * 1024L * 1024L

@@ -27,7 +27,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { buildNativeMailFolderOptions } from '../../mail/nativeMailFolders';
 import { applyPendingUnreadToFolderTree } from '../../mail/nativeMailUnreadPending';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
 
@@ -71,12 +71,12 @@ export function NativeMailFoldersScreen() {
 function MailFoldersContent({ initialMailboxId }: { initialMailboxId: string }) {
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const { width, fontScale } = useWindowDimensions();
   const stacked = width / fontScale < 480;
   const createStacked = width / fontScale < 380;
   const allowed = hasPermission('mail.access');
-  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const accent = tokens.accentText;
   const requestRef = useRef(0);
   const resolvedMailboxes = useRef<MailMailbox[] | null>(null);
   const mutating = useRef(false);
@@ -335,7 +335,7 @@ function MailFoldersContent({ initialMailboxId }: { initialMailboxId: string }) 
         <CreateButton testID="native-mail-folder-create" label="Новая папка" disabled={Boolean(busyFolder) || offlineMode || loading || !mailboxId || !mailboxes.some((item) => String(item.id) === mailboxId)} tokens={tokens} onPress={() => openCreate('mailbox')} />
         <CreateButton testID="native-mail-archive-folder-create" label="Новая папка в архиве" disabled={Boolean(busyFolder) || offlineMode || loading || !mailboxId || !mailboxes.some((item) => String(item.id) === mailboxId)} tokens={tokens} onPress={() => openCreate('archive')} />
       </View>
-      {loading && !folderTree.length ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View> : null}
+      {loading && !folderTree.length ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View> : null}
       {!error && !offlineMode && !loading && !customRows.length ? (
         <AccountSectionCard tokens={tokens} title="Пользовательских папок нет" description="Создайте папку в ящике или архиве.">{null}</AccountSectionCard>
       ) : (
@@ -347,13 +347,13 @@ function MailFoldersContent({ initialMailboxId }: { initialMailboxId: string }) 
             return (
               <View key={id} testID={`native-mail-managed-folder-${id}`} style={[styles.folderRow, stacked ? styles.folderRowStacked : null, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
                 <View style={[styles.folderHeading, stacked ? styles.folderHeadingStacked : null]}>
-                  <MaterialCommunityIcons name={node.is_favorite ? 'folder-star' : 'folder-outline'} size={24} color={node.is_favorite ? accent : tokens.iconMuted} />
+                  <MaterialCommunityIcons name={node.is_favorite ? 'folder-star' : 'folder'} size={28} color={node.is_favorite ? tokens.star : tokens.accentText} />
                   <View style={styles.folderText}>
                     <Text numberOfLines={2} style={[styles.folderTitle, { color: tokens.textPrimary }]}>{option.pathLabel}</Text>
                     <Text style={[styles.folderMeta, { color: tokens.textSecondary }]}>{option.unread} непрочитанных · {node.scope === 'archive' ? 'Архив' : 'Ящик'}</Text>
                   </View>
                 </View>
-                {busy ? <ActivityIndicator color={tokens.primary} /> : (
+                {busy ? <ActivityIndicator color={tokens.accentText} /> : (
                   <View style={[styles.folderActions, stacked ? [styles.folderActionsStacked, { borderTopColor: tokens.borderSoft }] : null]}>
                     <FolderAction testID={`native-mail-folder-favorite-${id}`} icon={node.is_favorite ? 'star' : 'star-outline'} label={node.is_favorite ? 'Убрать из избранного' : 'Добавить в избранное'} folderName={option.pathLabel} disabled={disabled} tokens={tokens} onPress={() => { void toggleFavorite(node); }} />
                     <FolderAction testID={`native-mail-folder-child-${id}`} icon="folder-plus-outline" label="Создать вложенную папку" folderName={option.pathLabel} disabled={disabled} tokens={tokens} onPress={() => openCreate(node.scope === 'archive' ? 'archive' : 'mailbox', { id, label: option.pathLabel })} />
@@ -413,11 +413,11 @@ function MailFoldersContent({ initialMailboxId }: { initialMailboxId: string }) 
   );
 }
 
-function CreateButton({ testID, label, disabled, tokens, onPress }: { testID: string; label: string; disabled: boolean; tokens: ReturnType<typeof useFluentTokens>; onPress: () => void }) {
+function CreateButton({ testID, label, disabled, tokens, onPress }: { testID: string; label: string; disabled: boolean; tokens: ReturnType<typeof useWorkspaceTokens>; onPress: () => void }) {
   return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={[styles.createButton, { backgroundColor: tokens.primary, opacity: disabled ? 0.5 : 1 }]}><MaterialCommunityIcons name="folder-plus-outline" size={20} color="#fff" /><Text style={styles.createButtonText}>{label}</Text></Pressable>;
 }
 
-function FolderAction({ testID, icon, label, folderName, danger, disabled, tokens, onPress }: { testID: string; icon: React.ComponentProps<typeof MaterialCommunityIcons>['name']; label: string; folderName: string; danger?: boolean; disabled: boolean; tokens: ReturnType<typeof useFluentTokens>; onPress: () => void }) {
+function FolderAction({ testID, icon, label, folderName, danger, disabled, tokens, onPress }: { testID: string; icon: React.ComponentProps<typeof MaterialCommunityIcons>['name']; label: string; folderName: string; danger?: boolean; disabled: boolean; tokens: ReturnType<typeof useWorkspaceTokens>; onPress: () => void }) {
   return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={`${label}: ${folderName}`} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={[styles.folderAction, { opacity: disabled ? 0.45 : 1 }]}><MaterialCommunityIcons name={icon} size={20} color={danger ? tokens.error : tokens.iconMuted} /></Pressable>;
 }
 
@@ -436,12 +436,12 @@ const styles = StyleSheet.create({
   createButtonText: { flexShrink: 1, color: '#fff', fontSize: 12, fontWeight: '900' },
   loading: { minHeight: 200, alignItems: 'center', justifyContent: 'center' },
   folderRows: { gap: 8 },
-  folderRow: { minHeight: 70, borderWidth: 1, borderRadius: 14, paddingLeft: 12, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  folderRow: { minHeight: 64, borderRadius: 18, paddingLeft: 12, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 10 },
   folderRowStacked: { flexDirection: 'column', alignItems: 'stretch', paddingHorizontal: 12, paddingVertical: 8, gap: 0 },
   folderHeading: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
   folderHeadingStacked: { flex: 0, alignSelf: 'stretch' },
   folderText: { flex: 1, minWidth: 0, paddingVertical: 10 },
-  folderTitle: { fontSize: 13, lineHeight: 18, fontWeight: '900' },
+  folderTitle: { fontFamily: 'Manrope', fontSize: 15, lineHeight: 21, fontWeight: '800' },
   folderMeta: { marginTop: 3, fontSize: 11, lineHeight: 15 },
   folderActions: { flexDirection: 'row', alignItems: 'center' },
   folderActionsStacked: { alignSelf: 'stretch', justifyContent: 'space-around', borderTopWidth: StyleSheet.hairlineWidth },

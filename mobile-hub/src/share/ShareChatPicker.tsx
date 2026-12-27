@@ -86,7 +86,7 @@ export function ShareChatPicker({
         />
       </View>
       {loading && !rows.length ? (
-        <ActivityIndicator style={styles.loader} color={tokens.primary} />
+        <ActivityIndicator style={styles.loader} color={tokens.accentText} />
       ) : (
         <FlatList
           testID="share-chat-list"

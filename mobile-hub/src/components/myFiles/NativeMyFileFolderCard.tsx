@@ -3,7 +3,7 @@ import { memo, useCallback } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { MyFileFolder } from '../../api/myFilesApi';
 import { russianPlural } from '../../utils/russianPlural';
-import type { FluentTokens } from '../../theme/fluentTokens';
+import { identityColor, type FluentTokens } from '../../theme/workspaceTokens';
 
 export const NativeMyFileFolderCard = memo(function NativeMyFileFolderCard({
   folder,
@@ -32,15 +32,15 @@ export const NativeMyFileFolderCard = memo(function NativeMyFileFolderCard({
         accessibilityLabel={`Открыть папку ${folder.name}`}
         style={({ pressed }) => [styles.body, { opacity: pressed ? 0.7 : 1 }]}
       >
-        <View style={[styles.icon, { backgroundColor: tokens.accentSoft }]}>
-          <MaterialCommunityIcons name="folder-outline" size={24} color={tokens.primary} />
+        <View style={[styles.icon, { backgroundColor: identityColor(folder.name) }]}>
+          <MaterialCommunityIcons name="folder" size={25} color="#fff" />
         </View>
         <View style={styles.titleBody}>
           <View style={styles.titleRow}>
             {folder.is_favorite ? (
               <MaterialCommunityIcons name="star" size={15} color={tokens.warning} />
             ) : null}
-            <Text numberOfLines={1} style={[styles.title, { color: tokens.textPrimary }]}>{folder.name}</Text>
+            <Text numberOfLines={2} style={[styles.title, { color: tokens.textPrimary }]}>{folder.name}</Text>
           </View>
           <View style={styles.metaRow}>
             <Text style={[styles.meta, { color: tokens.textSecondary }]}>
@@ -48,8 +48,8 @@ export const NativeMyFileFolderCard = memo(function NativeMyFileFolderCard({
             </Text>
             {folder.is_shared ? (
               <View style={[styles.sharedBadge, { backgroundColor: tokens.selected }]}>
-                <MaterialCommunityIcons name="link-variant" size={13} color={tokens.primary} />
-                <Text style={[styles.sharedText, { color: tokens.primary }]}>ссылка</Text>
+                <MaterialCommunityIcons name="link-variant" size={13} color={tokens.accentText} />
+                <Text style={[styles.sharedText, { color: tokens.accentText }]}>ссылка</Text>
               </View>
             ) : null}
           </View>

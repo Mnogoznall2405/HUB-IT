@@ -40,7 +40,7 @@ import { buildMailQuickReply, mailDateLabel, mailPreviewSender, mailSubject } fr
 import { publishNativeMailUnreadDelta } from '../../mail/nativeMailUnreadEvents';
 import { stageNativeMailUnreadDelta } from '../../mail/nativeMailUnreadPending';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
 
@@ -67,7 +67,7 @@ function NativeMailConversationContent() {
   const folderScope = first(params.folderScope) === 'all' ? 'all' : 'current';
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const allowed = hasPermission('mail.access');
   const [conversation, setConversation] = useState<MailConversationDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -423,7 +423,7 @@ function NativeMailConversationContent() {
         onContentSizeChange={() => scrollToVisibleMessage()}
         ListHeaderComponent={<>
 
-      {loading && !conversation ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View> : null}
+      {loading && !conversation ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
       {offlineMode ? (
         <Text accessibilityRole="alert" style={[styles.warning, { color: tokens.warning }]}>
@@ -443,7 +443,7 @@ function NativeMailConversationContent() {
               if (unread) { scrollPendingRef.current = true; setAllCollapsed(false); setExpandedId(unread.id); }
             }}
             style={styles.readStateAction}
-          ><Text style={{ color: tokens.primary }}>К первому непрочитанному</Text></Pressable> : null}
+          ><Text style={{ color: tokens.accentText }}>К первому непрочитанному</Text></Pressable> : null}
         </>
       ) : null}
         </>}
@@ -514,8 +514,8 @@ function NativeMailConversationContent() {
             onPress={() => { void toggleReadState(); }}
             style={[styles.readStateAction, { borderColor: tokens.borderSoft, backgroundColor: tokens.panelSolid, opacity: readStateBusy || offlineMode ? 0.5 : 1 }]}
           >
-            {readStateBusy ? <ActivityIndicator size="small" color={tokens.primary} /> : <MaterialCommunityIcons name={Number(conversation.unread_count || 0) > 0 ? 'email-open-outline' : 'email-outline'} size={20} color={tokens.primary} />}
-            <Text style={[styles.readStateText, { color: tokens.primary }]}>{Number(conversation.unread_count || 0) > 0 ? 'Отметить прочитанной' : 'Отметить непрочитанной'}</Text>
+            {readStateBusy ? <ActivityIndicator size="small" color={tokens.accentText} /> : <MaterialCommunityIcons name={Number(conversation.unread_count || 0) > 0 ? 'email-open-outline' : 'email-outline'} size={20} color={tokens.accentText} />}
+            <Text style={[styles.readStateText, { color: tokens.accentText }]}>{Number(conversation.unread_count || 0) > 0 ? 'Отметить прочитанной' : 'Отметить непрочитанной'}</Text>
           </Pressable>
           {latest ? (
             <>
@@ -586,8 +586,8 @@ function NativeMailConversationContent() {
   );
 }
 
-function ReplyAction({ icon, label, accessibilityLabel, tokens, onPress }: { accessibilityLabel?: string; icon: React.ComponentProps<typeof MaterialCommunityIcons>['name']; label: string; tokens: ReturnType<typeof useFluentTokens>; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel || label} onPress={onPress} style={({ pressed }) => [styles.replyAction, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft, opacity: pressed ? 0.75 : 1 }]}><MaterialCommunityIcons name={icon} size={21} color={tokens.primary} /><Text style={[styles.replyText, { color: tokens.primary }]}>{label}</Text></Pressable>;
+function ReplyAction({ icon, label, accessibilityLabel, tokens, onPress }: { accessibilityLabel?: string; icon: React.ComponentProps<typeof MaterialCommunityIcons>['name']; label: string; tokens: ReturnType<typeof useWorkspaceTokens>; onPress: () => void }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel || label} onPress={onPress} style={({ pressed }) => [styles.replyAction, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft, opacity: pressed ? 0.75 : 1 }]}><MaterialCommunityIcons name={icon} size={21} color={tokens.accentText} /><Text style={[styles.replyText, { color: tokens.accentText }]}>{label}</Text></Pressable>;
 }
 
 const styles = StyleSheet.create({

@@ -1,4 +1,7 @@
 import React from 'react';
+import { router } from 'expo-router';
+import { createDirectConversation } from '../../api/chatApi';
+import { showNativeToast } from '../../components/nativeToast';
 import { Alert } from 'react-native';
 import type { ChatAttachment, ChatConversationSummary, ChatMessage } from '../../api/types';
 import type { ChatMenuAnchor } from '../../chat/chatMessageMenuLayout';
@@ -51,6 +54,10 @@ export function ChatThreadOverlays({
   userId,
   aiBots,
   actionMessage,
+  onReads,
+  onSearch,
+  offline,
+  canEmail,
   actionAnchor,
   setActionMessage,
   setActionAnchor,
@@ -74,6 +81,10 @@ export function ChatThreadOverlays({
   userId?: number;
   aiBots: ChatAiBot[];
   actionMessage: ChatMessage | null;
+  onReads: (message: ChatMessage) => void;
+  onSearch: () => void;
+  offline: boolean;
+  canEmail: boolean;
   actionAnchor: ChatMenuAnchor | null;
   setActionMessage: React.Dispatch<React.SetStateAction<ChatMessage | null>>;
   setActionAnchor: React.Dispatch<React.SetStateAction<ChatMenuAnchor | null>>;
@@ -179,7 +190,6 @@ export function ChatThreadOverlays({
     copyMessageText,
     copyMessageLink,
     prepareReport,
-    showMessageReads,
     togglePinnedMessage,
   } = messageActions;
   const {
@@ -197,6 +207,15 @@ export function ChatThreadOverlays({
   } = send;
   const { openTask } = sheets;
   // An all-photo draft is edited and sent from the full-screen album editor.
+  const [showMaterials, setShowMaterials] = React.useState(false);
+  const directPending = React.useRef(false);
+  const activeProfile = React.useRef(profileMember);
+  React.useLayoutEffect(() => {
+    activeProfile.current = profileMember;
+    return () => { activeProfile.current = null; };
+  }, [profileMember, userId, conversationId]);
+  React.useEffect(() => { if (!infoVisible) setShowMaterials(false); }, [infoVisible]);
+  const closeProfile = () => { setProfileMember(null); setInfoVisible(false); };
   const editorFileInDraft = Boolean(imageEditorFile && attachmentDraftFiles.includes(imageEditorFile));
   const albumDraft = editorFileInDraft
     && attachmentDraftFiles.every((item) => item.mimeType.startsWith('image/'));
@@ -229,7 +248,7 @@ export function ChatThreadOverlays({
         onCopyText={copyMessageText}
         onCopyLink={copyMessageLink}
         onPin={togglePinnedMessage}
-        onReads={(message) => void showMessageReads(message)}
+        onReads={onReads}
         onOpenTask={(message) => {
           if (message.task_preview?.id) openTask(message.task_preview.id);
         }}
@@ -289,6 +308,7 @@ export function ChatThreadOverlays({
       {/* T8: Telegram-style attachment panel — inline above the composer with
           the media grid, multiselect, caption and the action row. */}
       {attachmentPickerVisible ? <ChatAttachmentPanel
+        recipient={title}
         visible
         onClose={() => setAttachmentPickerVisible(false)}
         onSendFiles={(files, caption) => {
@@ -336,6 +356,7 @@ export function ChatThreadOverlays({
         }}
       />
       {attachmentDraftFiles.length > 0 && !imageEditorFile ? <ChatAttachmentDraftSheet
+        recipient={title}
         visible
         mentions={attachmentMentions}
         replyContext={attachmentContext}
@@ -411,6 +432,8 @@ export function ChatThreadOverlays({
       />
       <ChatConversationInfoSheet
         visible={infoVisible}
+        showMaterials={showMaterials}
+        onSearch={() => { setInfoVisible(false); onSearch(); }}
         conversation={conversation}
         currentUserId={userId}
         busy={conversationBusy}
@@ -431,6 +454,11 @@ export function ChatThreadOverlays({
         onMemberManage={openMemberActions}
         onLeave={requestLeaveGroup}
         onOpenAttachment={(attachment, galleryItems) => {
+          if (attachment.kind === 'file' || attachment.kind === 'audio' || attachment.media_kind === 'file') {
+            setInfoVisible(false);
+            attachments.openAttachmentActions(mediaItemFromConversationAttachment(attachment, conversationId).message, attachment);
+            return;
+          }
           const nextItems = (galleryItems.length ? galleryItems : [attachment])
             .map((item) => mediaItemFromConversationAttachment(item, conversationId));
           setInfoVisible(false);
@@ -442,6 +470,26 @@ export function ChatThreadOverlays({
         member={profileMember}
         isGroup={conversation?.kind === 'group' || conversation?.kind === 'task'}
         onClose={() => setProfileMember(null)}
+        onMaterials={() => { setProfileMember(null); setShowMaterials(true); setInfoVisible(true); }}
+        onMail={canEmail && profileMember?.user.corporate_email ? () => {
+          closeProfile();
+          router.push({ pathname: '/(shell)/mail/compose', params: { mode: 'new', to: profileMember.user.corporate_email } } as never);
+        } : undefined}
+        onDirect={profileMember && profileMember.user.id !== userId && !offline ? async () => {
+          if (directPending.current) return;
+          if (conversation?.direct_peer?.id === profileMember.user.id) { closeProfile(); return; }
+          directPending.current = true;
+          try {
+            const result = await createDirectConversation(profileMember.user.id);
+            if (activeProfile.current !== profileMember) return;
+            closeProfile();
+            router.push({ pathname: '/(shell)/chat/[conversationId]', params: { conversationId: result.id } });
+          } catch {
+            if (activeProfile.current === profileMember) showNativeToast('Не удалось открыть диалог', 'Повторите попытку');
+          } finally {
+            directPending.current = false;
+          }
+        } : undefined}
       />
       <ChatRenameSheet
         visible={renameVisible}
@@ -460,14 +508,17 @@ export function ChatThreadOverlays({
         onClose={() => setMemberPickerVisible(false)}
         onAdd={(userIds) => void addMembers(userIds)}
       />
-      <ChatTaskShareSheet
+      {taskPickerVisible ? <ChatTaskShareSheet
+        key={conversation?.id}
+        recipient={title}
+        busy={composerBusy}
         visible={taskPickerVisible}
         tasks={shareableTasks}
         loading={taskPickerLoading}
         onClose={() => setTaskPickerVisible(false)}
         onSearch={(query) => void loadShareableTasks(query)}
-        onShare={(task) => void shareTask(task)}
-      />
+        onShare={shareTask}
+      /> : null}
       <ChatEmojiPickerSheet
         visible={emojiPickerVisible || stickerPickerVisible}
         tab={stickerPickerVisible ? 'stickers' : 'emoji'}
@@ -493,6 +544,7 @@ export function ChatThreadOverlays({
         onRemoveStickerPack={removeStickerPack}
       />
       <ChatImageEditorSheet
+        recipient={title}
         file={imageEditorFile}
         busy={composerBusy}
         caption={text}

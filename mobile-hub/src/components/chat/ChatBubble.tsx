@@ -45,6 +45,7 @@ import {
   resolveChatBubbleTapAction,
 } from '../../chat/chatVoice';
 import { type ChatTokens, useChatTokens } from '../../theme/chatTokens';
+import { chatSenderNameColor } from '../../chat/chatSenderNameColor';
 import type { ChatMediaAlbum, ChatMediaAlbumEntry } from '../../chat/chatMediaAlbum';
 import { resolveAttachmentUrl } from '../../utils/attachmentUrl';
 import { ChatMarkdownBody } from './ChatMarkdownBody';
@@ -186,6 +187,11 @@ export const ChatBubble = memo(function ChatBubble({
   const showSenderName = Boolean(
     !isOwn && message.sender && (groupPosition === 'single' || groupPosition === 'first'),
   );
+  const senderDisplayName = message.sender?.full_name || message.sender?.username || '';
+  const senderNameColor = chatSenderNameColor(
+    message.sender?.id ?? senderDisplayName,
+    chatTokens.senderNamePalette,
+  ) || chatTokens.accentText;
   const stickerOnly = isStickerOnlyMessage(message);
   // F-GEO / F-CONTACT: structured bodies are JSON cards, not text.
   const locationPayload = !isDeleted && message.kind === 'location'
@@ -387,7 +393,7 @@ export const ChatBubble = memo(function ChatBubble({
               ? `Открыть профиль ${message.sender!.full_name || message.sender!.username}`
               : undefined}
           >
-            <Text style={styles.senderName} numberOfLines={fontScale > 1.3 ? 2 : 1}>
+            <Text style={[styles.senderName, { color: senderNameColor }]} numberOfLines={fontScale > 1.3 ? 2 : 1}>
               {message.sender!.full_name || message.sender!.username}
             </Text>
           </Pressable>

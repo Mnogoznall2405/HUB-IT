@@ -41,6 +41,14 @@ export function formatTaskDate(value: unknown): string {
   }).format(parsed);
 }
 
+export function taskFileSize(value: unknown): string {
+  const bytes = Math.max(0, Number(value || 0));
+  if (!bytes) return 'Размер не указан';
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
 export function taskPerson(task: HubTask, role: 'assignee' | 'controller' | 'created_by'): string {
   if (role === 'assignee') {
     const assignees = Array.isArray(task.assignees) ? task.assignees : [];

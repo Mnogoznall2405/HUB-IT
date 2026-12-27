@@ -6,6 +6,7 @@ import {
   taskAnalyticsPath,
   type TaskAnalyticsParams,
   type TaskAttachment,
+  type TaskReport,
   type TaskUploadFile,
 } from '../api/taskApi';
 import { getSessionUserId } from '../auth/tokenStore';
@@ -79,9 +80,20 @@ export async function downloadNativeTaskAttachment(
 ): Promise<File> {
   assertNativeRuntime();
   const attachmentId = String(attachment.id || '').trim();
-  const sourceUrl = `${API_V1_BASE}${taskAttachmentPath(taskId, attachmentId)}`;
+  return downloadTaskFile(taskAttachmentPath(taskId, attachmentId), `${taskId}-${attachmentId}`, attachment);
+}
+
+export async function downloadNativeTaskReport(report: TaskReport): Promise<File> {
+  assertNativeRuntime();
+  const id = String(report.id || '').trim();
+  if (!id || !report.file_name) throw new Error('У отчёта нет файла');
+  return downloadTaskFile(`/hub/tasks/reports/${encodeURIComponent(id)}/file`, `report-${id}`, report);
+}
+
+async function downloadTaskFile(path: string, key: string, attachment: TaskAttachment | TaskReport): Promise<File> {
+  const sourceUrl = `${API_V1_BASE}${path}`;
   const safeName = sanitizeNativeFileName(attachment.file_name || 'file.bin');
-  const cacheKey = `${taskId}-${attachmentId}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 160);
+  const cacheKey = key.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 160);
   const destination = await taskCacheFile(`${cacheKey}-${safeName}`);
   const expectedSize = Math.max(0, Number(attachment.file_size || 0));
   if (destination.exists && (!expectedSize || destination.size === expectedSize)) return destination;

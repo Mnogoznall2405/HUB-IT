@@ -226,9 +226,15 @@ export function createMailComposeDraftSession(scope: MailComposeDraftScope) {
     hasPendingSend: () => enqueue(async () => { check(); const entries = await readAll(); check(); return entries.some((entry) => entry.key === key && entry.sendAttempt?.status === 'pending'); }),
     // Явное решение пользователя «отправить изменённое как новое письмо»:
     // снимает pending-метку; без неё экран навсегда блокировал сохранение/отправку.
-    resolvePending: () => enqueue(async () => {
+    resolvePending: (expectedKey?: string) => enqueue(async () => {
       check(); const entries = await readAll(); check();
       const entry = entries.find((item) => item.key === key);
+      const attempt = entry?.sendAttempt;
+      // A newer or already resolved send must never be cleared by the
+      // resolution of an older attempt.
+      if (expectedKey !== undefined && (!attempt || attempt.status !== 'pending' || attempt.key !== expectedKey)) {
+        throw new Error('Отправка изменилась. Проверьте «Отправленные» перед повтором.');
+      }
       if (!entry?.sendAttempt || entry.sendAttempt.status !== 'pending') return;
       delete entry.sendAttempt;
       await SecureStore.setItemAsync(KEY, JSON.stringify(entries));

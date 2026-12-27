@@ -8,6 +8,7 @@ let mockOfflineMode = false;
 
 jest.mock('expo-router', () => ({
   router: { push: jest.fn() },
+  useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
   useLocalSearchParams: () => ({}),
   usePathname: () => '/tasks',
 }));

@@ -41,7 +41,7 @@ import {
   formatDocflowDate,
 } from '../../docflow/nativeDocflowModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { hubRealtimeSocket } from '../../realtime/hubRealtimeSocket';
 import { useFocusedRealtimeRefresh } from '../../realtime/useFocusedRealtimeRefresh';
@@ -83,7 +83,7 @@ export function NativeDocflowInboxScreen() {
   const params = useLocalSearchParams<{ scope?: string | string[]; q?: string | string[] }>();
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
   const canRead = hasPermission('docflow.read');
   const canCreate = hasPermission('docflow.create');
@@ -420,7 +420,7 @@ export function NativeDocflowInboxScreen() {
               onPress={() => router.push('/(shell)/docflow/create' as never)}
               style={styles.headerAction}
             >
-              <MaterialCommunityIcons name="plus" size={24} color={tokens.primary} />
+              <MaterialCommunityIcons name="plus" size={24} color={tokens.accentText} />
             </Pressable>
           ) : null}
           <Pressable
@@ -458,7 +458,7 @@ export function NativeDocflowInboxScreen() {
             <Text style={[styles.connectionMeta, { color: tokens.textSecondary }]}>Личная учётная запись 1С</Text>
           </View>
           <Pressable testID="native-docflow-credentials-open" onPress={openCredentials} disabled={offlineMode} accessibilityRole="button" accessibilityState={{ disabled: offlineMode }} style={[styles.connectionAction, { borderColor: tokens.border, opacity: offlineMode ? 0.5 : 1 }]}>
-            <Text style={[styles.connectionActionText, { color: tokens.primary }]}>Подключить</Text>
+            <Text style={[styles.connectionActionText, { color: tokens.accentText }]}>Подключить</Text>
           </Pressable>
         </View>
       ) : null}
@@ -551,7 +551,7 @@ export function NativeDocflowInboxScreen() {
           />
         </>
       ) : loadingProfile ? (
-        <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View>
+        <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View>
       ) : (
         <View style={styles.empty}>
           <MaterialCommunityIcons name="account-lock-outline" size={44} color={tokens.iconMuted} />

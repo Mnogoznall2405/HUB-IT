@@ -11,7 +11,7 @@ import * as notificationApi from '../../api/notificationApi';
 import { useAuth } from '../../auth/AuthContext';
 import { useNativeCommands } from '../../native/useNativeCommands';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import {
   AccountPrimaryButton,
   AccountScreenScaffold,
@@ -32,7 +32,7 @@ const PUSH_STATUS_LABELS: Record<string, string> = {
 export function NativeNotificationsSettingsScreen() {
   const { offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const { execute } = useNativeCommands();
   const [channels, setChannels] = useState<NotificationChannels>(() => normalizeNotificationChannels());
   const [loading, setLoading] = useState(true);
@@ -99,7 +99,7 @@ export function NativeNotificationsSettingsScreen() {
       onBack={() => goBackOrReplace('/(shell)/menu/settings')}
     >
       <AccountStatusText tokens={tokens} error={status.error} message={status.message} />
-      <AccountSectionCard tokens={tokens} title="Каналы" description="Настройки действуют на всех устройствах.">
+      <AccountSectionCard tokens={tokens} icon="bell-outline" title="Каналы" description="Настройки действуют на всех устройствах.">
         {loading ? <Text style={{ color: tokens.textSecondary }}>Загрузка…</Text> : (
           <>
             <ToggleRow
@@ -135,7 +135,7 @@ export function NativeNotificationsSettingsScreen() {
         )}
       </AccountSectionCard>
       {Platform.OS === 'android' ? (
-        <AccountSectionCard tokens={tokens} title="Android push" description="Работают, даже когда HUB-IT закрыт.">
+        <AccountSectionCard tokens={tokens} icon="cellphone-message" title="Android push" description="Работают, даже когда HUB-IT закрыт.">
           <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>
             {PUSH_STATUS_LABELS[String(pushState?.status || '')] || (pushBusy ? 'Проверяем…' : 'Не проверено')}
           </Text>
@@ -185,7 +185,7 @@ function ToggleRow({
   disabled,
   indent,
 }: {
-  tokens: ReturnType<typeof useFluentTokens>;
+  tokens: ReturnType<typeof useWorkspaceTokens>;
   label: string;
   description?: string;
   value: boolean;

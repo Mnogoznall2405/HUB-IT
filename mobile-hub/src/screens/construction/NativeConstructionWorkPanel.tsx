@@ -7,7 +7,8 @@ import { useAuth } from '../../auth/AuthContext';
 import { formatNativeSnapshotSavedAt, readNativeEntitySnapshot, writeNativeEntitySnapshot } from '../../cache/nativeSnapshotCache';
 import { constructionHref } from '../../construction/nativeConstructionRoutes';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
+import { ProgressTrack } from '../../components/ui/WorkspaceVisuals';
 import { AccountActionRow, AccountSectionCard, AccountSecondaryButton } from '../account/AccountChrome';
 
 const today = () => {
@@ -23,7 +24,7 @@ export const constructionWorkSnapshotKey = (objectId: string, groupRef: string |
 export function NativeConstructionWorkPanel({ objectId, groupRef }: { objectId: string; groupRef?: string }) {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const allowed = hasPermission('construction.read');
   const [date, setDate] = useState(today);
   const [draftDate, setDraftDate] = useState(date);
@@ -88,6 +89,7 @@ export function NativeConstructionWorkPanel({ objectId, groupRef }: { objectId: 
   const workCard = ({ item }: { item: ConstructionWorkItem }) => <AccountSectionCard tokens={tokens} title={item.plan.name}>
     <Text style={muted}>{item.plan.section}{!groupRef ? ` · ${data?.directions.find(direction => direction.group_ref === item.group_ref)?.name || 'Направление'}` : ''}</Text>
     <Text style={text}>Выполнение: {percent(item.percent)}{item.overdue ? ' · Просрочено' : ''}{item.plan.archived ? ' · Архив' : ''}</Text>
+    {item.percent != null ? <ProgressTrack tokens={tokens} value={item.percent} color={item.overdue ? tokens.error : tokens.accentText} /> : null}
     <Text style={text}>План: {amount(item.plan.planned_quantity)} {item.plan.unit} · Факт: {amount(item.total_quantity)} {item.plan.unit}</Text>
     <Text style={text}>Осталось: {amount(item.remaining_quantity)} {item.plan.unit}</Text>
     <Text style={muted}>Плановые сроки: {dateLabel(item.plan.planned_start)} — {dateLabel(item.plan.planned_end)}</Text>
@@ -122,6 +124,7 @@ export function NativeConstructionWorkPanel({ objectId, groupRef }: { objectId: 
       {error && !offlineMode ? <AccountSecondaryButton tokens={tokens} label="Повторить загрузку работ" onPress={() => setRevision(value => value + 1)} /> : null}
       {data ? <AccountSectionCard tokens={tokens} title={`Сводка на ${dateLabel(data.as_of)}`}>
         <Text style={text}>Общее выполнение: {percent(data.summary.percent)}</Text>
+        {data.summary.percent != null ? <ProgressTrack tokens={tokens} value={data.summary.percent} /> : null}
         <Text style={muted}>Текущих работ: {data.summary.total} · Завершено: {data.summary.completed} · Просрочено: {data.summary.overdue}</Text>
         <Text style={muted}>Сверх плана: {data.summary.over_plan}</Text>
         {data.summary.missing_weights_or_plan ? <Text style={muted}>Без веса или планового объёма: {data.summary.missing_weights_or_plan}. Сводный процент может быть неполным.</Text> : null}
@@ -137,5 +140,5 @@ export function NativeConstructionWorkPanel({ objectId, groupRef }: { objectId: 
       </View> : null}
     </View>}
     ListEmptyComponent={!loading && !error ? <Text style={muted}>{archived ? 'Архивных работ нет' : 'Работы на эту дату не найдены'}</Text> : null}
-    ListFooterComponent={loading ? <ActivityIndicator accessibilityLabel="Загрузка хода работ" color={tokens.primary} /> : null} />;
+    ListFooterComponent={loading ? <ActivityIndicator accessibilityLabel="Загрузка хода работ" color={tokens.accentText} /> : null} />;
 }

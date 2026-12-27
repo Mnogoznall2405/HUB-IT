@@ -626,3 +626,224 @@ def test_send_error_code_classifies_ambiguous_ews_errors():
     assert send_error_code(ErrorMessageSizeExceeded("x")) == "MAIL_SEND_FAILED"
     assert send_error_code(ValueError("x")) == "MAIL_SEND_FAILED"
     assert send_error_code(RuntimeError("x")) == MAIL_SEND_OUTCOME_UNKNOWN
+
+
+class _NotFoundDraftFolder(_FakeDraftFolder):
+    """Draft folder where every lookup path raises a real EWS not-found error."""
+
+    def __init__(self, error=None):
+        super().__init__({})
+        if error is not None:
+            self.error = error
+        else:
+            from exchangelib.errors import ErrorItemNotFound
+            self.error = ErrorItemNotFound("item not found")
+
+    def all(self):
+        return self
+
+    def only(self, *fields):
+        return self
+
+    def get(self, *, id: str):
+        raise self.error
+
+
+def _recovery_send_kwargs(folder, **overrides):
+    source = SimpleNamespace(message_id="<fwd@example.com>")
+    kwargs = dict(
+        account=SimpleNamespace(sent="sent-folder", drafts=folder),
+        send_plan=_plan(draft_id="encoded-draft", forward_message_id="encoded-forward"),
+        attachments=[],
+        decode_message_id=lambda token: {
+            "encoded-draft": ("drafts", "draft-ex"),
+            "encoded-forward": ("inbox", "fwd-ex"),
+        }[token],
+        resolve_folder=lambda *_args: (folder, "drafts"),
+        locate_message_item=lambda *_args, **_kw: (object(), "inbox", source),
+        collect_forwarded_attachments=lambda **_kw: [],
+        item_message_id=lambda item: item.message_id,
+        resolve_attachment_id=lambda token: token,
+        validate_attachments=lambda _items: None,
+    )
+    kwargs.update(overrides)
+    return kwargs
+
+
+def test_send_pipeline_recovers_missing_draft_for_forward_without_draft_files():
+    folder = _NotFoundDraftFolder()
+    pdfs = [(f"doc{index}.pdf", b"pdf") for index in range(16)]
+    collected = []
+
+    def collect_forwarded_attachments(**kwargs):
+        collected.append(kwargs)
+        return list(pdfs)
+
+    msg = _pipeline().send(
+        **_recovery_send_kwargs(
+            folder,
+            attachments=[("picked.txt", b"local")],
+            retain_existing_attachments=[],
+            collect_forwarded_attachments=collect_forwarded_attachments,
+        )
+    )
+
+    assert msg.sent is True
+    assert len(FakeMessage.created) == 1
+    assert [item.name for item in msg.attachments] == ["picked.txt"] + [f"doc{index}.pdf" for index in range(16)]
+    assert collected and collected[0]["item"].message_id == "<fwd@example.com>"
+
+
+def test_send_pipeline_recovers_missing_draft_inline_images_when_supplied():
+    folder = _NotFoundDraftFolder()
+    body = '<p>Пересылаю</p><div class="quoted-mail"><img src="cid:logo" /></div>'
+
+    def collect_forwarded_attachments(**_kwargs):
+        return [
+            MailOutgoingAttachment(
+                filename="logo.png",
+                content=b"png",
+                content_type="image/png",
+                content_id="logo",
+                is_inline=True,
+            )
+        ]
+
+    msg = _pipeline().send(
+        **_recovery_send_kwargs(
+            folder,
+            send_plan=_plan(draft_id="encoded-draft", forward_message_id="encoded-forward", body=body),
+            retain_existing_attachments=[],
+            collect_forwarded_attachments=collect_forwarded_attachments,
+        )
+    )
+
+    assert msg.sent is True
+    assert [(item.name, item.content_id) for item in msg.attachments] == [("logo.png", "logo")]
+
+
+def test_send_pipeline_recovered_forward_blocks_unresolved_inline_content_id():
+    folder = _NotFoundDraftFolder()
+    body = '<p>Пересылаю</p><div class="quoted-mail"><img src="cid:missing-inline" /></div>'
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        _pipeline().send(
+            **_recovery_send_kwargs(
+                folder,
+                send_plan=_plan(draft_id="encoded-draft", forward_message_id="encoded-forward", body=body),
+                retain_existing_attachments=[],
+                collect_forwarded_attachments=lambda **_kw: [],
+            )
+        )
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+    assert "встроенные изображения" in str(exc_info.value)
+    assert FakeMessage.created == []
+
+
+def test_send_pipeline_missing_draft_without_explicit_empty_retain_is_not_recovered():
+    folder = _NotFoundDraftFolder()
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        _pipeline().send(**_recovery_send_kwargs(folder))
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+    assert "черновик" in str(exc_info.value).lower()
+    assert FakeMessage.created == []
+
+
+def test_send_pipeline_missing_draft_with_retained_refs_is_not_recovered():
+    folder = _NotFoundDraftFolder()
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        _pipeline().send(**_recovery_send_kwargs(folder, retain_existing_attachments=["draft-file-token"]))
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+    assert FakeMessage.created == []
+
+
+def test_send_pipeline_missing_draft_without_forward_is_not_recovered():
+    folder = _NotFoundDraftFolder()
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        _pipeline().send(
+            **_recovery_send_kwargs(
+                folder,
+                send_plan=_plan(draft_id="encoded-draft"),
+                retain_existing_attachments=[],
+            )
+        )
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+    assert FakeMessage.created == []
+
+
+def test_send_pipeline_transient_draft_lookup_error_is_not_a_missing_draft():
+    folder = _NotFoundDraftFolder(TimeoutError("EWS request timed out"))
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        _pipeline().send(**_recovery_send_kwargs(folder, retain_existing_attachments=[]))
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+    assert FakeMessage.created == []
+
+
+def test_send_pipeline_missing_forward_source_uses_source_unavailable_code():
+    from exchangelib.errors import ErrorItemNotFound
+
+    def locate_message_item(*_args, **_kwargs):
+        raise ErrorItemNotFound("item not found")
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        _pipeline().send(
+            account=SimpleNamespace(sent="sent-folder"),
+            send_plan=_plan(forward_message_id="encoded-forward"),
+            attachments=[],
+            decode_message_id=lambda token: ("inbox", "fwd-ex"),
+            resolve_folder=lambda *_args: (SimpleNamespace(), "inbox"),
+            locate_message_item=locate_message_item,
+            collect_forwarded_attachments=lambda **_kw: [],
+            item_message_id=lambda item: item.message_id,
+            resolve_attachment_id=lambda token: token,
+            validate_attachments=lambda _items: None,
+        )
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+    assert "исходное письмо" in str(exc_info.value)
+    assert FakeMessage.created == []
+
+
+class _NotFoundThenTimeoutDraftFolder:
+    """First lookups raise not-found; the final fallback raises a timeout.
+
+    Because the last raise happens inside the previous exception handler, the
+    timeout carries the not-found error as implicit __context__ — exactly like
+    the real fallback chain in _get_folder_item.
+    """
+
+    def __init__(self):
+        self.calls = 0
+
+    def all(self):
+        return self
+
+    def only(self, *fields):
+        return self
+
+    def get(self, *, id: str):
+        self.calls += 1
+        if self.calls <= 2:
+            from exchangelib.errors import ErrorItemNotFound
+            raise ErrorItemNotFound("item not found")
+        raise TimeoutError("EWS request timed out")
+
+
+def test_send_pipeline_timeout_after_not_found_fallbacks_is_not_recovered():
+    folder = _NotFoundThenTimeoutDraftFolder()
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        _pipeline().send(**_recovery_send_kwargs(folder, retain_existing_attachments=[]))
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+    assert "черновик" in str(exc_info.value).lower()
+    assert FakeMessage.created == []

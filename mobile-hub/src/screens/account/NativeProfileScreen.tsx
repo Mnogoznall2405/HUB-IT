@@ -1,4 +1,5 @@
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
+import { Cover } from '../../components/ui/WorkspaceVisuals';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
@@ -34,7 +35,7 @@ import {
 } from '../../dashboard/dashboardFormat';
 import { NativeFilePermissionError, pickNativeAttachment } from '../../files/nativeFilePicker';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { HubTextField } from '../../components/ui/HubTextField';
 import {
   AccountField,
@@ -51,7 +52,7 @@ import { goBackOrReplace } from './accountBack';
 export function NativeProfileScreen() {
   const { user, hasPermission, refreshUser } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const canAccessMail = hasPermission('mail.access');
   const avatarUrl = resolveAvatarUrl(user?.avatar_url);
   const [passwordOpen, setPasswordOpen] = useState(false);
@@ -262,7 +263,8 @@ export function NativeProfileScreen() {
     >
       {!passwordOpen ? <AccountStatusText tokens={tokens} error={status.error} message={status.message} /> : null}
       <View style={[styles.hero, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-        <View>
+        <Cover height={102} />
+        <View style={{ padding: 4, borderRadius: 52, backgroundColor: tokens.panelSolid }}>
           {avatarUrl ? (
             <Image source={{ uri: avatarUrl }} style={styles.avatarImage} />
           ) : (
@@ -458,20 +460,21 @@ export function NativeProfileScreen() {
 
 const styles = StyleSheet.create({
   hero: {
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 12,
-    flexDirection: 'row',
+    borderRadius: 21,
+    overflow: 'hidden',
+    alignItems: 'center',
+    padding: 14,
+    paddingTop: 50,
     gap: 12,
   },
   avatar: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
+    width: 96,
+    height: 96,
+    borderRadius: 48,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarImage: { width: 72, height: 72, borderRadius: 36 },
+  avatarImage: { width: 96, height: 96, borderRadius: 48 },
   avatarText: { color: '#fff', fontWeight: '900', fontSize: 22 },
   avatarBusy: {
     ...StyleSheet.absoluteFill,
@@ -481,10 +484,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   avatarBusyText: { color: '#fff', fontWeight: '800' },
-  heroText: { flex: 1, minWidth: 0 },
-  heroName: { fontWeight: '800', fontSize: 18 },
-  heroSub: { marginTop: 4, fontSize: 13 },
-  heroActions: { marginTop: 10, gap: 8 },
+  heroText: { alignSelf: 'stretch', minWidth: 0 },
+  heroName: { fontFamily: 'Manrope', fontWeight: '800', fontSize: 22, textAlign: 'center' },
+  heroSub: { marginTop: 4, fontSize: 14, textAlign: 'center' },
+  heroActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', marginTop: 10, gap: 8 },
   fieldGap: { height: 10 },
   mailboxRow: { borderTopWidth: 1, paddingVertical: 10 },
   mailboxTitle: { fontWeight: '800', fontSize: 15 },

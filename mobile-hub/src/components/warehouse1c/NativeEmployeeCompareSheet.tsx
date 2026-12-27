@@ -238,7 +238,7 @@ export function NativeEmployeeCompareSheet({
           <ScrollView style={styles.scroll} contentContainerStyle={styles.list} keyboardShouldPersistTaps="handled">
             {tab === 'hub' ? (
               <>
-                {hubLoading ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /><Text style={[styles.hint, { color: tokens.textSecondary }]}>Загружаем технику сотрудника…</Text></View> : null}
+                {hubLoading ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.hint, { color: tokens.textSecondary }]}>Загружаем технику сотрудника…</Text></View> : null}
                 {!hubLoading && !hubItems.length && !hubError ? (
                   <Text style={[styles.empty, { color: tokens.textSecondary }]}>
                     {ownerNo ? 'За сотрудником в Хабе техника не числится.' : 'Нет идентификатора сотрудника — список техники Хаба недоступен.'}
@@ -279,14 +279,14 @@ export function NativeEmployeeCompareSheet({
                         }}
                         style={({ pressed }) => [styles.row, { backgroundColor: tokens.panelInset, borderColor: tokens.borderSoft }, pressed && styles.pressed]}
                       >
-                        <MaterialCommunityIcons name="warehouse" size={20} color={tokens.primary} />
+                        <MaterialCommunityIcons name="warehouse" size={20} color={tokens.accentText} />
                         <Text numberOfLines={2} style={[styles.rowTitle, styles.candidateTitle, { color: tokens.textPrimary }]}>{candidate.name}</Text>
                         <MaterialCommunityIcons name="chevron-right" size={18} color={tokens.iconMuted} />
                       </Pressable>
                     ))}
                   </View>
                 ) : null}
-                {warehouseLoading ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /><Text style={[styles.hint, { color: tokens.textSecondary }]}>Загружаем остатки склада 1С…</Text></View> : null}
+                {warehouseLoading ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.hint, { color: tokens.textSecondary }]}>Загружаем остатки склада 1С…</Text></View> : null}
                 {!warehouseLoading && warehouse?.status === 'matched' && !warehouse.balances.length && !warehouseError ? (
                   <Text style={[styles.empty, { color: tokens.textSecondary }]}>На складе сотрудника в 1С пусто.</Text>
                 ) : null}

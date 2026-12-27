@@ -10,10 +10,11 @@ import { HubButton } from '../../src/components/ui/HubButton';
 import { HubCard } from '../../src/components/ui/HubCard';
 import { HubScreen } from '../../src/components/ui/HubScreen';
 import { HubTextField } from '../../src/components/ui/HubTextField';
-import { type FluentTokens, useAppFluentTokens } from '../../src/theme/fluentTokens';
+import { Cover } from '../../src/components/ui/WorkspaceVisuals';
+import { heading, type FluentTokens, useAppWorkspaceTokens } from '../../src/theme/workspaceTokens';
 
 export default function LoginScreen() {
-  const tokens = useAppFluentTokens();
+  const tokens = useAppWorkspaceTokens();
   const styles = useMemo(() => createStyles(tokens), [tokens]);
   const {
     connectivityOffline,
@@ -133,6 +134,7 @@ export default function LoginScreen() {
   return (
     <HubScreen backgroundColor={tokens.pageBg} scroll keyboardAvoiding>
       <View style={styles.hero}>
+        <Cover art="skyline" height={78} />
         <Image
           source={require('../../assets/icon.png')}
           style={styles.logoBadge}
@@ -257,16 +259,16 @@ export default function LoginScreen() {
 }
 
 const createStyles = (tokens: FluentTokens) => StyleSheet.create({
-  hero: { alignItems: 'center', marginBottom: 24, marginTop: 16 },
+  hero: { alignItems: 'center', marginBottom: 16, borderRadius: 22, paddingTop: 46, paddingBottom: 12, overflow: 'hidden', backgroundColor: tokens.panelSolid },
   logoBadge: {
     width: 64,
     height: 64,
     borderRadius: 16,
     marginBottom: 12,
   },
-  title: { fontSize: 30, fontWeight: '800', color: tokens.textPrimary },
+  title: { ...heading, fontSize: 28, color: tokens.textPrimary },
   subtitle: { fontSize: 14, color: tokens.textSecondary, marginTop: 4 },
-  card: { borderColor: tokens.borderSoft, borderWidth: 1 },
+  card: { backgroundColor: tokens.panelSolid, borderRadius: 22 },
   field: { marginBottom: 12 },
   button: { marginTop: 8 },
   dividerRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 16 },

@@ -490,7 +490,7 @@ def test_regular_attachment_limit_still_applies_next_to_inline_images():
     service = ForwardAttachmentService()
     regular = [
         MailOutgoingAttachment(filename=f"file-{index}.txt", content=b"x", content_type="text/plain")
-        for index in range(11)
+        for index in range(51)
     ]
     inline = [
         MailOutgoingAttachment(
@@ -549,3 +549,125 @@ def test_inline_parts_have_a_separate_abuse_limit():
 
     with pytest.raises(MailPayloadTooLargeError):
         service._validate_outgoing_attachments_dynamic(inline)
+
+
+def test_collect_forwarded_attachments_blocks_missing_selected_ids():
+    from backend.services.mail_send_pipeline import MailSendPipelineError
+
+    service = ForwardAttachmentService()
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        service._collect_forwarded_attachments(
+            item=_forward_item(),
+            account=object(),
+            retain_attachment_ids={"att-report", "att-gone"},
+        )
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+
+
+def test_collect_forwarded_attachments_accepts_materialized_selection():
+    service = ForwardAttachmentService()
+
+    attachments = service._collect_forwarded_attachments(
+        item=_forward_item(),
+        account=object(),
+        retain_attachment_ids={"att-report"},
+    )
+
+    assert [item.filename for item in attachments] == ["report.xlsx"]
+
+
+def test_collect_forwarded_attachments_blocks_none_payload_for_regular_file():
+    from backend.services.mail_send_pipeline import MailSendPipelineError
+
+    service = ForwardAttachmentService()
+    item = SimpleNamespace(attachments=[
+        SimpleNamespace(id="att-broken", name="broken.pdf", downloadable=True, payload=None),
+    ])
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        service._collect_forwarded_attachments(item=item, account=object())
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+
+
+def test_collect_forwarded_attachments_keeps_zero_byte_payload():
+    service = ForwardAttachmentService()
+    item = SimpleNamespace(attachments=[
+        SimpleNamespace(id="att-empty", name="empty.pdf", downloadable=True, payload=("empty.pdf", "application/pdf", b"")),
+    ])
+
+    attachments = service._collect_forwarded_attachments(item=item, account=object())
+
+    assert [(item.filename, item.content) for item in attachments] == [("empty.pdf", b"")]
+
+
+def test_collect_forwarded_attachments_download_error_becomes_source_unavailable():
+    from backend.services.mail_send_pipeline import MailSendPipelineError
+
+    class FailingService(ForwardAttachmentService):
+        @staticmethod
+        def _build_attachment_download_payload(*, attachment, account):
+            raise TimeoutError("EWS request timed out")
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        FailingService()._collect_forwarded_attachments(item=_forward_item(), account=object())
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+
+
+def test_collect_forwarded_attachments_auth_error_is_not_masked():
+    from backend.services.mail_service import MailServiceError
+
+    class AuthFailingService(ForwardAttachmentService):
+        @staticmethod
+        def _build_attachment_download_payload(*, attachment, account):
+            raise MailServiceError("The request failed. The remote server returned an error: (401) Unauthorized.")
+
+    from backend.services.mail_send_pipeline import MailSendPipelineError
+
+    with pytest.raises(MailServiceError) as exc_info:
+        AuthFailingService()._collect_forwarded_attachments(item=_forward_item(), account=object())
+
+    assert not isinstance(exc_info.value, MailSendPipelineError)
+
+
+def test_collect_draft_attachments_blocks_missing_retained_ids():
+    from backend.services.mail_send_pipeline import MailSendPipelineError
+
+    service = ForwardAttachmentService()
+    item = SimpleNamespace(attachments=[
+        SimpleNamespace(id="att-1", name="a.pdf", downloadable=True, payload=("a.pdf", "application/pdf", b"a")),
+    ])
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        service._collect_draft_attachments(item=item, account=object(), retain_attachment_ids={"att-1", "att-gone"})
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+
+
+def test_collect_draft_attachments_blocks_none_payload_for_retained_file():
+    from backend.services.mail_send_pipeline import MailSendPipelineError
+
+    service = ForwardAttachmentService()
+    item = SimpleNamespace(attachments=[
+        SimpleNamespace(id="att-broken", name="broken.pdf", downloadable=True, payload=None),
+    ])
+
+    with pytest.raises(MailSendPipelineError) as exc_info:
+        service._collect_draft_attachments(item=item, account=object(), retain_attachment_ids={"att-broken"})
+
+    assert exc_info.value.code == "MAIL_SEND_SOURCE_UNAVAILABLE"
+
+
+def test_collect_draft_attachments_materializes_all_retained_files():
+    service = ForwardAttachmentService()
+    item = SimpleNamespace(attachments=[
+        SimpleNamespace(id="att-1", name="a.pdf", downloadable=True, payload=("a.pdf", "application/pdf", b"a")),
+        SimpleNamespace(id="att-2", name="b.pdf", downloadable=True, payload=("b.pdf", "application/pdf", b"b")),
+    ])
+
+    attachments = service._collect_draft_attachments(item=item, account=object(), retain_attachment_ids={"att-1", "att-2"})
+
+    assert [part.filename for part in attachments] == ["a.pdf", "b.pdf"]

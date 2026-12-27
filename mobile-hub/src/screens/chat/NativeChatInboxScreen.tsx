@@ -365,18 +365,14 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
         </View>
       ) : (
         <View style={styles.header}>
-          <IconButton
-            icon="arrow-left"
-            onPress={() => router.replace('/(shell)/dashboard')}
-            accessibilityLabel="Вернуться в HUB-IT"
-          />
-          <Pressable style={styles.headerTitleBlock} accessibilityRole="button" accessibilityLabel="Управление папками" onPress={() => setFolderManagerOpen(true)}>
-            <Text style={styles.headerTitle} accessibilityRole="header">Чат ▾</Text>
+          <View style={styles.headerTitleBlock}>
+            <Text style={styles.headerTitle} accessibilityRole="header">Чаты</Text>
             <HubConnectionInline showHub />
-          </Pressable>
+          </View>
 
           <IconButton icon="tray-arrow-up" accessibilityLabel="Очередь отправки" onPress={() => router.push('/(shell)/chat/outbox')} />
           <IconButton icon="magnify" accessibilityLabel="Открыть поиск чатов" onPress={() => setSearchOpen(true)} />
+          <IconButton icon="dots-vertical" accessibilityLabel="Управление папками" onPress={() => setFolderManagerOpen(true)} />
         </View>
       )}
       <ChatFolderTabs
@@ -472,15 +468,21 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
         </Pressable>
       ) : null}
       <ChatFolderManagerSheet
+        key={ownerId}
         visible={folderManagerOpen}
         folders={customFolders}
+        conversations={folderManagerOpen ? items.filter(isRegularSidebarConversation) : undefined}
+        membership={conversationIdsByFolder}
+        onToggle={(folderId, included, chatId) => void toggleFolderMembership(folderId, included, chatId)}
         busy={folderBusy}
         onClose={() => setFolderManagerOpen(false)}
-        onCreate={(name) => void createFolder(name)}
+        onCreate={(name, done) => void createFolder(name, done)}
         onRename={(folderId, name) => void renameFolder(folderId, name)}
         onDelete={deleteFolder}
       />
       <ChatFolderAssignSheet
+        busy={folderBusy}
+        onCreate={() => { setAssignConversation(null); setFolderManagerOpen(true); }}
         conversation={assignConversation}
         folders={customFolders}
         conversationIdsByFolder={conversationIdsByFolder}
@@ -565,7 +567,14 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: chatTokens.sidebarDivider,
   },
-  headerTitleBlock: { flex: 1, minWidth: 0, justifyContent: 'center' },
+  headerTitleBlock: {
+    flex: 1,
+    minWidth: 0,
+    marginLeft: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   headerTitle: { fontSize: 20, lineHeight: 24, fontWeight: '700', color: chatTokens.textPrimary },
   compose: {
     position: 'absolute',

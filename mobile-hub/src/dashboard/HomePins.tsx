@@ -44,7 +44,7 @@ export function HomePinsStatus({ tokens }: { tokens: FluentTokens }) {
           onPress={pins.retry}
           style={({ pressed }) => [styles.retry, { backgroundColor: tokens.actionBg }, pressed && styles.pressed]}
         >
-          <Text style={[styles.retryText, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>Повторить чтение</Text>
+          <Text style={[styles.retryText, { color: tokens.accentText }]}>Повторить чтение</Text>
         </Pressable>
       ) : null}
     </View>
@@ -88,7 +88,7 @@ export function HomePins({ tokens }: { tokens: FluentTokens }) {
               onPress={() => setEditing((value) => !value)}
               style={({ pressed }) => [styles.editButton, { backgroundColor: tokens.actionBg }, pressed && styles.pressed]}
             >
-              <Text style={[styles.editText, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>{editing ? 'Готово' : 'Изменить'}</Text>
+              <Text style={[styles.editText, { color: tokens.accentText }]}>{editing ? 'Готово' : 'Изменить'}</Text>
             </Pressable>
         </View>
         <View style={styles.rows}>
@@ -135,7 +135,7 @@ export function HomePins({ tokens }: { tokens: FluentTokens }) {
               <MaterialCommunityIcons
                 name={item.icon}
                 size={21}
-                color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary}
+                color={tokens.accentText}
               />
               <Text style={[styles.pinLabel, { color: tokens.textPrimary }]}>{item.label}</Text>
             </Pressable>
@@ -150,7 +150,7 @@ export function HomePins({ tokens }: { tokens: FluentTokens }) {
               onPress={() => { setEditing(false); openPortalPath('/menu'); }}
               style={({ pressed }) => [styles.editButton, { backgroundColor: tokens.actionBg }, pressed && styles.pressed]}
             >
-              <Text style={[styles.editText, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>Добавить из меню</Text>
+              <Text style={[styles.editText, { color: tokens.accentText }]}>Добавить из меню</Text>
             </Pressable>
           </View>
         ) : null}

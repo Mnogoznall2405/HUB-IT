@@ -101,8 +101,8 @@ export function NativeWarehouse1CMovementDetailSheet({
                 <Text style={[styles.label, { color: tokens.textSecondary }]}>Маршрут перемещения</Text>
                 <View style={styles.routeRow}>
                   <Text numberOfLines={2} style={[styles.routeText, { color: tokens.textPrimary }]}>{fromName || 'Не указан'}</Text>
-                  <MaterialCommunityIcons name="arrow-right" size={17} color={tokens.primary} />
-                  <Text numberOfLines={2} style={[styles.routeText, { color: tokens.primary }]}>{toName || 'Не указан'}</Text>
+                  <MaterialCommunityIcons name="arrow-right" size={17} color={tokens.accentText} />
+                  <Text numberOfLines={2} style={[styles.routeText, { color: tokens.accentText }]}>{toName || 'Не указан'}</Text>
                 </View>
               </>
             ) : (
@@ -127,7 +127,7 @@ export function NativeWarehouse1CMovementDetailSheet({
             <Text style={[styles.label, { color: tokens.textSecondary }]}>Прикреплённые файлы</Text>
             {loading ? (
               <View style={styles.loadingRow}>
-                <ActivityIndicator size="small" color={tokens.primary} />
+                <ActivityIndicator size="small" color={tokens.accentText} />
                 <Text style={[styles.meta, { color: tokens.textSecondary }]}>Загрузка списка файлов…</Text>
               </View>
             ) : null}
@@ -155,7 +155,7 @@ export function NativeWarehouse1CMovementDetailSheet({
                     <Text numberOfLines={2} style={[styles.fileName, { color: tokens.textPrimary }]}>{file.name}</Text>
                     {formatFileSize(file.size) ? <Text style={[styles.meta, { color: tokens.textTertiary }]}>{formatFileSize(file.size)}</Text> : null}
                   </View>
-                  {busy ? <ActivityIndicator size="small" color={tokens.primary} /> : (
+                  {busy ? <ActivityIndicator size="small" color={tokens.accentText} /> : (
                     <View style={styles.fileActions}>
                       <Pressable
                         accessibilityRole="button"
@@ -164,7 +164,7 @@ export function NativeWarehouse1CMovementDetailSheet({
                         onPress={() => onPreviewFile(registrarRef, file)}
                         style={({ pressed }) => [styles.fileAction, pressed && styles.pressed]}
                       >
-                        <MaterialCommunityIcons name="eye-outline" size={20} color={tokens.primary} />
+                        <MaterialCommunityIcons name="eye-outline" size={20} color={tokens.accentText} />
                       </Pressable>
                       <Pressable
                         accessibilityRole="button"
@@ -173,7 +173,7 @@ export function NativeWarehouse1CMovementDetailSheet({
                         onPress={() => onDownloadFile(registrarRef, file)}
                         style={({ pressed }) => [styles.fileAction, pressed && styles.pressed]}
                       >
-                        <MaterialCommunityIcons name="download-outline" size={20} color={tokens.primary} />
+                        <MaterialCommunityIcons name="download-outline" size={20} color={tokens.accentText} />
                       </Pressable>
                     </View>
                   )}

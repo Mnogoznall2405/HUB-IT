@@ -48,8 +48,8 @@ export function NativeAppliedChip({ label, tokens, onRemove }: {
         pressed && styles.pressed,
       ]}
     >
-      <Text numberOfLines={1} style={[styles.appliedChipText, { color: tokens.primary }]}>{label}</Text>
-      <MaterialCommunityIcons name="close" size={16} color={tokens.primary} />
+      <Text numberOfLines={1} style={[styles.appliedChipText, { color: tokens.accentText }]}>{label}</Text>
+      <MaterialCommunityIcons name="close" size={16} color={tokens.accentText} />
     </Pressable>
   );
 }

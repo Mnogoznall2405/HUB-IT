@@ -209,3 +209,22 @@ it('records a compact fingerprint without duplicating a large letter in the quot
   expect(prepared.sendAttempt?.fingerprint).toMatch(/^[a-f0-9]{64}$/);
   expect((await session.read())?.body).toBe(large.body);
 });
+
+it('refuses to resolve a pending send with a mismatched key and resolves with the exact key', async () => {
+  const session = createMailComposeDraftSession(scope);
+  await session.prepareSend(state, () => 'synthetic-key-a');
+
+  await expect(session.resolvePending('superseded-key')).rejects.toThrow('Отправка изменилась');
+
+  // The pending attempt survives a mismatched resolution attempt.
+  const next = createMailComposeDraftSession(scope);
+  const restored = await next.read();
+  const retry = await next.prepareSend(restored!, () => 'must-not-be-used');
+  expect(retry.sendAttempt?.key).toBe('synthetic-key-a');
+  expect(retry.retry).toBe(true);
+
+  await next.resolvePending('synthetic-key-a');
+  const fresh = await createMailComposeDraftSession(scope).prepareSend(state, () => 'synthetic-key-b');
+  expect(fresh.sendAttempt?.key).toBe('synthetic-key-b');
+  expect(fresh.retry).toBe(false);
+});

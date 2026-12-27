@@ -30,7 +30,7 @@ import {
 } from '../../computers/nativeComputersModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
-import { type FluentTokens, useFluentTokens } from '../../theme/fluentTokens';
+import { heading, type FluentTokens, useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { NativeFilterButton } from '../../components/ui/NativeFilterControls';
 import { NativeFilterSheet } from '../../components/ui/NativeFilterSheet';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
@@ -101,7 +101,7 @@ function ComputerSearch({ query, onSearch, offline, tokens }: {
 function ComputersContent({ initialQuery }: { initialQuery: string }) {
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const emptyListInset = useNativeBottomNavInset();
   const canRead = hasPermission('computers.read');
   const canReadAll = hasPermission('computers.read_all');
@@ -273,7 +273,7 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
   ), [openDetail, tokens]);
 
   const summaryCards = useMemo(() => [
-    { label: 'Всего', value: summary?.total || 0, color: tokens.primary },
+    { label: 'Всего', value: summary?.total || 0, color: tokens.accentText },
     { label: 'В сети', value: summary?.statuses.online || 0, color: tokens.success },
     { label: 'Давно', value: summary?.statuses.stale || 0, color: tokens.warning },
     { label: 'Не в сети', value: summary?.statuses.offline || 0, color: tokens.error },
@@ -291,6 +291,18 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
     <View style={styles.headerContent}>
       {offlineMode ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Автономный режим: уже загруженный список остаётся на экране, обновление недоступно.</Text> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{error}</Text> : null}
+      {summary ? (
+        <View style={[styles.totals, { backgroundColor: tokens.panelSolid }]}>
+          {summaryCards.map(card => (
+            <View key={card.label} style={styles.metric} accessible accessibilityLabel={`${card.label}: ${card.value}`}>
+              <Text style={[heading, { color: card.color, fontSize: 21 }]}>{card.value}</Text>
+              <Text style={{ color: tokens.textSecondary, textAlign: 'center', fontSize: 13 }}>{card.label}</Text>
+            </View>
+          ))}
+        </View>
+      ) : summaryError && !error ? (
+        <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>{summaryError}</Text>
+      ) : null}
       <ComputerSearch query={query} onSearch={setQuery} offline={offlineMode} tokens={tokens} />
       <NativeTabPicker
         options={COMPUTER_STATUS_OPTIONS.map((option) => ({
@@ -304,11 +316,6 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
         testIDPrefix="native-computers-status"
         title="Статус компьютера"
       />
-      {summary ? (
-        <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>{summaryCards.map((card) => `${card.label}: ${card.value}`).join(' · ')}</Text>
-      ) : summaryError && !error ? (
-        <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>{summaryError}</Text>
-      ) : null}
       <View>
         <NativeFilterButton
           testID="native-computers-filters"
@@ -327,10 +334,10 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
           accessibilityState={{ disabled: offlineMode || loading }}
           style={styles.iconButton}
         >
-          <MaterialCommunityIcons name="refresh" size={20} color={tokens.primary} />
+          <MaterialCommunityIcons name="refresh" size={20} color={tokens.accentText} />
         </Pressable>
       </View>
-      {loading && items.length === 0 ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем компьютеры…</Text></View> : null}
+      {loading && items.length === 0 ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем компьютеры…</Text></View> : null}
       {!loading && error && items.length === 0 ? (
         <Pressable testID="native-computers-retry" onPress={() => { void load({ reset: true }); }} disabled={offlineMode} accessibilityRole="button" style={[styles.retry, { backgroundColor: tokens.primary, opacity: offlineMode ? 0.5 : 1 }]}>
           <Text style={styles.retryText}>Повторить</Text>
@@ -362,7 +369,7 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
         onRefresh={refreshList}
         onEndReached={loadNextPage}
         onEndReachedThreshold={0.35}
-        ListFooterComponent={loadingMore ? <ActivityIndicator color={tokens.primary} style={styles.footerLoader} /> : null}
+        ListFooterComponent={loadingMore ? <ActivityIndicator color={tokens.accentText} style={styles.footerLoader} /> : null}
       />
       <NativeFilterSheet
         visible={filtersOpen}
@@ -401,6 +408,8 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
 const styles = StyleSheet.create({
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerContent: { gap: 9, paddingBottom: 10 },
+  totals: { flexDirection: 'row', flexWrap: 'wrap', borderRadius: 19, paddingVertical: 12, rowGap: 10 },
+  metric: { flexBasis: '25%', flexGrow: 1, alignItems: 'center', paddingHorizontal: 3, gap: 3 },
   notice: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
   searchBox: { minHeight: 48, borderRadius: 13, borderWidth: 1, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   searchInput: { flex: 1, minHeight: 46, fontSize: 15 },

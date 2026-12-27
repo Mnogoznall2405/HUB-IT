@@ -1,4 +1,6 @@
 import { router } from 'expo-router';
+import { Text, View } from 'react-native';
+import { Cover } from '../../components/ui/WorkspaceVisuals';
 import {
   accountNavTone,
   canAccessAdminArea,
@@ -6,7 +8,7 @@ import {
 } from '../../account/accountNavigation';
 import { useAuth } from '../../auth/AuthContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import {
   AccountNavGroup,
   AccountNavRow,
@@ -23,7 +25,7 @@ const SECTION_GROUPS: Array<{ title: string; keys: string[] }> = [
 export function NativeAdminHubScreen() {
   const { user, hasPermission } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const sections = getAvailableAdminSections({ user, hasPermission });
   const allowed = canAccessAdminArea({ user, hasPermission });
 
@@ -38,7 +40,15 @@ export function NativeAdminHubScreen() {
           {null}
         </AccountSectionCard>
       ) : (
-        SECTION_GROUPS.map((group) => {
+        <>
+        <View style={{ backgroundColor: '#113560', borderRadius: 22, overflow: 'hidden', padding: 16, paddingTop: 92 }}>
+          <Cover art="skyline" height={84} />
+          <Text style={{ fontFamily: 'Manrope', fontWeight: '800', fontSize: 20, color: '#fff' }}>
+            {user?.role === 'admin' ? 'Администратор' : 'Делегированные права'}
+          </Text>
+          <Text style={{ color: '#deedff' }}>Доступно разделов: {sections.length}</Text>
+        </View>
+        {SECTION_GROUPS.map((group) => {
           const groupSections = sections.filter((section) => group.keys.includes(section.key));
           if (!groupSections.length) return null;
           return (
@@ -61,7 +71,8 @@ export function NativeAdminHubScreen() {
               })}
             </AccountNavGroup>
           );
-        })
+        })}
+        </>
       )}
     </AccountScreenScaffold>
   );

@@ -721,3 +721,158 @@ def test_cancelled_requests_keep_the_exchange_permit_until_the_call_finishes(mon
     assert result == "done"
     assert peak == 1
     assert waited >= 0.3  # waited out the still-running abandoned call, then ran its own
+
+def _multipart_send(client, files, monkeypatch=None):
+    return client.post(
+        "/mail/messages/send-multipart",
+        data={"to": "dest@example.com", "subject": "s", "body": "b"},
+        files=files,
+    )
+
+
+def test_attachment_limits_endpoint_returns_dynamic_defaults(monkeypatch):
+    for name in ("MAIL_MAX_FILES", "MAIL_MAX_FILE_SIZE_MB", "MAIL_MAX_TOTAL_SIZE_MB"):
+        monkeypatch.delenv(name, raising=False)
+    client = _build_client()
+    response = client.get("/mail/attachment-limits")
+    assert response.status_code == 200
+    assert response.json() == {
+        "max_files": 50,
+        "max_file_bytes": 15 * 1024 * 1024,
+        "max_total_bytes": 25 * 1024 * 1024,
+    }
+
+
+def test_attachment_limits_endpoint_reflects_env_override(monkeypatch):
+    monkeypatch.setenv("MAIL_MAX_FILES", "7")
+    monkeypatch.setenv("MAIL_MAX_FILE_SIZE_MB", "2")
+    monkeypatch.setenv("MAIL_MAX_TOTAL_SIZE_MB", "3")
+    client = _build_client()
+    response = client.get("/mail/attachment-limits")
+    assert response.status_code == 200
+    assert response.json() == {
+        "max_files": 7,
+        "max_file_bytes": 2 * 1024 * 1024,
+        "max_total_bytes": 3 * 1024 * 1024,
+    }
+
+
+def test_attachment_limits_requires_authentication():
+    app = FastAPI()
+    app.include_router(mail_api_module.router, prefix="/mail")
+    client = TestClient(app)
+    response = client.get("/mail/attachment-limits")
+    assert response.status_code in (401, 403)
+
+
+def test_attachment_limits_denies_user_without_mail_permission():
+    from backend.api import deps as deps_module
+
+    current_user = _build_mail_user()
+    current_user.use_custom_permissions = True
+    current_user.custom_permissions = ["permissions.exact", "tasks.read"]
+    app = FastAPI()
+    app.include_router(mail_api_module.router, prefix="/mail")
+    app.dependency_overrides[deps_module.get_current_active_user] = lambda: current_user
+    app.dependency_overrides[deps_module.get_current_session_id] = lambda: "test-session"
+    client = TestClient(app)
+    response = client.get("/mail/attachment-limits")
+    assert response.status_code == 403
+
+
+def test_send_multipart_rejects_attachment_count_over_default_50_before_sending(monkeypatch):
+    monkeypatch.delenv("MAIL_MAX_FILES", raising=False)
+    service = mail_api_module.mail_service
+    sent = []
+    monkeypatch.setattr(service, "send_message", lambda **kwargs: sent.append(kwargs) or {"ok": True})
+    client = _build_client()
+    files = [("files", (f"file-{index}.txt", b"x", "text/plain")) for index in range(51)]
+    response = _multipart_send(client, files)
+    assert response.status_code == 413
+    assert "Maximum is 50" in response.json()["detail"]
+    assert sent == []
+
+
+def test_send_multipart_rejects_cumulative_total_before_sending(monkeypatch):
+    monkeypatch.setenv("MAIL_MAX_TOTAL_SIZE_MB", "2")
+    service = mail_api_module.mail_service
+    sent = []
+    monkeypatch.setattr(service, "send_message", lambda **kwargs: sent.append(kwargs) or {"ok": True})
+    client = _build_client()
+    chunk = b"x" * (1200 * 1024)
+    files = [
+        ("files", ("first.bin", chunk, "application/octet-stream")),
+        ("files", ("second.bin", chunk, "application/octet-stream")),
+    ]
+    response = _multipart_send(client, files)
+    assert response.status_code == 413
+    assert "Total attachment size exceeds 2MB" in response.json()["detail"]
+    assert sent == []
+
+
+def test_dynamic_attachment_validation_accepts_50_and_rejects_51(monkeypatch):
+    from backend.services.mail_service import MailPayloadTooLargeError
+
+    monkeypatch.delenv("MAIL_MAX_FILES", raising=False)
+    service = mail_api_module.mail_service
+    small = [("file.txt", b"x")]
+    service._validate_outgoing_attachments_dynamic(small * 50)
+    with pytest.raises(MailPayloadTooLargeError):
+        service._validate_outgoing_attachments_dynamic(small * 51)
+    monkeypatch.setenv("MAIL_MAX_FILES", "10")
+    with pytest.raises(MailPayloadTooLargeError):
+        service._validate_outgoing_attachments_dynamic(small * 11)
+
+
+def test_send_multipart_source_unavailable_maps_to_409_and_fails_claim(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.services.mail_send_pipeline import MailSendPipelineError
+
+    service = mail_api_module.mail_service
+    claim = object()
+    completed = []
+    monkeypatch.setattr(service, "_resolve_outbound_mailbox_id", lambda **kwargs: "mbox-1")
+    monkeypatch.setattr(service, "_claim_send_idempotency", lambda **kwargs: claim)
+    monkeypatch.setattr(service, "_apply_send_idempotency_claim", lambda _claim: None)
+    monkeypatch.setattr(
+        service,
+        "_complete_send_idempotency",
+        lambda _claim, **kwargs: completed.append(kwargs),
+    )
+    monkeypatch.setattr(service, "_resolve_mail_profile", lambda **kwargs: {
+        "mailbox_id": "mbox-1",
+        "email": "user@example.com",
+        "login": "user@example.com",
+        "password": "secret",
+        "signature": "",
+        "user": {"id": 100, "username": "mail-user"},
+    })
+    monkeypatch.setattr(service, "_create_account", lambda **kwargs: SimpleNamespace(sent="sent-folder"))
+    monkeypatch.setattr(service, "_log_message", lambda **kwargs: None)
+    monkeypatch.setattr(service, "invalidate_user_cache", lambda **kwargs: None)
+
+    def failing_pipeline_send(**kwargs):
+        raise MailSendPipelineError(
+            "Не удалось получить все вложения. Проверьте файлы и откройте исходное письмо заново.",
+            code="MAIL_SEND_SOURCE_UNAVAILABLE",
+        )
+
+    monkeypatch.setattr(service, "_mail_send_pipeline", lambda: SimpleNamespace(send=failing_pipeline_send))
+
+    response = _build_client().post(
+        "/mail/messages/send-multipart",
+        data={
+            "from_mailbox_id": "mbox-1",
+            "to": "user@example.com",
+            "subject": "Fwd",
+            "body": "<p>Body</p>",
+            "forward_message_id": "msg-1",
+        },
+        headers={"Idempotency-Key": "fixture-source-unavailable-key"},
+    )
+
+    assert response.status_code == 409
+    assert response.headers.get("x-mail-error-code") == "MAIL_SEND_SOURCE_UNAVAILABLE"
+    assert response.json()["detail"] == "Не удалось получить все вложения. Проверьте файлы и откройте исходное письмо заново."
+    assert completed == [{"status": "failed", "error_code": "MAIL_SEND_SOURCE_UNAVAILABLE"}]

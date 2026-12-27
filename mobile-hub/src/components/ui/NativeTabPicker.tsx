@@ -56,7 +56,7 @@ export function NativeTabPicker<T extends string>({
         ]}
       >
         {currentIcon ? (
-          <MaterialCommunityIcons name={currentIcon as never} size={19} color={tokens.primary} />
+          <MaterialCommunityIcons name={currentIcon as never} size={19} color={tokens.accentText} />
         ) : null}
         <Text numberOfLines={1} style={[styles.currentLabel, { color: tokens.textPrimary }]}>{current?.label || ''}</Text>
         <MaterialCommunityIcons name={open ? 'chevron-up' : 'chevron-down'} size={20} color={tokens.iconMuted} />
@@ -109,7 +109,7 @@ export function NativeTabPicker<T extends string>({
                     <Text style={[styles.menuLabel, { color: active ? tokens.primary : tokens.textPrimary }]}>
                       {option.label}
                     </Text>
-                    {active ? <MaterialCommunityIcons name="check" size={20} color={tokens.primary} /> : null}
+                    {active ? <MaterialCommunityIcons name="check" size={20} color={tokens.accentText} /> : null}
                   </Pressable>
                 );
               })}

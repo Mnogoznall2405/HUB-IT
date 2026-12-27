@@ -45,7 +45,7 @@ import { pickNativeFeedFiles, pickNativeFeedImages } from '../../feed/nativeFeed
 import { FeedMarkdownText } from '../../feed/FeedMarkdownText';
 import { createFeedClientRequestId } from '../../feed/feedRequestId';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import {
   AccountLoading,
   AccountPrimaryButton,
@@ -123,7 +123,7 @@ function booleanOption({
   onPress: () => void;
   disabled: boolean;
   testID: string;
-  tokens: ReturnType<typeof useFluentTokens>;
+  tokens: ReturnType<typeof useWorkspaceTokens>;
 }) {
   return (
     <Pressable
@@ -159,11 +159,11 @@ function AttachmentEditorRow({
   onMoveUp?: () => void;
   onMoveDown?: () => void;
   onRemove: () => void;
-  tokens: ReturnType<typeof useFluentTokens>;
+  tokens: ReturnType<typeof useWorkspaceTokens>;
 }) {
   return (
     <View style={[styles.attachmentRow, { borderColor: tokens.borderSoft }]}>
-      <MaterialCommunityIcons name={image ? 'file-image-outline' : 'file-outline'} size={20} color={tokens.primary} />
+      <MaterialCommunityIcons name={image ? 'file-image-outline' : 'file-outline'} size={20} color={tokens.accentText} />
       <Text numberOfLines={2} style={[styles.attachmentName, { color: tokens.textPrimary }]}>{name}</Text>
       {image && onCover ? (
         <Pressable
@@ -199,7 +199,7 @@ export function NativeFeedEditorScreen() {
   const postId = String(Array.isArray(params.postId) ? params.postId[0] : params.postId || '').trim();
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const canWrite = hasPermission('announcements.write');
   const canModerate = hasPermission('announcements.moderate');
   const canEdit = canWrite || (Boolean(postId) && canModerate);
@@ -763,10 +763,10 @@ export function NativeFeedEditorScreen() {
             <TextInput testID="feed-editor-preview" value={preview} onChangeText={setPreview} maxLength={500} multiline accessibilityLabel="Короткое описание публикации" style={[styles.previewInput, { color: tokens.textPrimary, borderColor: tokens.border }]} />
             <Text style={[styles.label, { color: tokens.textSecondary }]}>Основной текст</Text>
             <View style={styles.markdownActions}>
-              <Pressable accessibilityRole="button" accessibilityLabel="Добавить маркированный список" onPress={() => appendBodyTemplate('- Первый пункт\n- Второй пункт')} style={[styles.markdownAction, { borderColor: tokens.borderSoft }]}><Text style={{ color: tokens.primary, fontWeight: '800' }}>Список</Text></Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel="Добавить нумерованные шаги" onPress={() => appendBodyTemplate('1. Первый шаг\n2. Второй шаг')} style={[styles.markdownAction, { borderColor: tokens.borderSoft }]}><Text style={{ color: tokens.primary, fontWeight: '800' }}>Шаги</Text></Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel="Добавить чек-лист" onPress={() => appendBodyTemplate('- [ ] Задача\n- [ ] Ещё одна задача')} style={[styles.markdownAction, { borderColor: tokens.borderSoft }]}><Text style={{ color: tokens.primary, fontWeight: '800' }}>Чек-лист</Text></Pressable>
-              <Pressable testID="feed-editor-preview-toggle" accessibilityRole="button" accessibilityState={{ selected: bodyPreview }} onPress={() => setBodyPreview((value) => !value)} style={[styles.markdownAction, { borderColor: tokens.borderSoft, backgroundColor: bodyPreview ? tokens.accentSoft : 'transparent' }]}><Text style={{ color: tokens.primary, fontWeight: '800' }}>{bodyPreview ? 'Редактор' : 'Предпросмотр'}</Text></Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel="Добавить маркированный список" onPress={() => appendBodyTemplate('- Первый пункт\n- Второй пункт')} style={[styles.markdownAction, { borderColor: tokens.borderSoft }]}><Text style={{ color: tokens.accentText, fontWeight: '800' }}>Список</Text></Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel="Добавить нумерованные шаги" onPress={() => appendBodyTemplate('1. Первый шаг\n2. Второй шаг')} style={[styles.markdownAction, { borderColor: tokens.borderSoft }]}><Text style={{ color: tokens.accentText, fontWeight: '800' }}>Шаги</Text></Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel="Добавить чек-лист" onPress={() => appendBodyTemplate('- [ ] Задача\n- [ ] Ещё одна задача')} style={[styles.markdownAction, { borderColor: tokens.borderSoft }]}><Text style={{ color: tokens.accentText, fontWeight: '800' }}>Чек-лист</Text></Pressable>
+              <Pressable testID="feed-editor-preview-toggle" accessibilityRole="button" accessibilityState={{ selected: bodyPreview }} onPress={() => setBodyPreview((value) => !value)} style={[styles.markdownAction, { borderColor: tokens.borderSoft, backgroundColor: bodyPreview ? tokens.accentSoft : 'transparent' }]}><Text style={{ color: tokens.accentText, fontWeight: '800' }}>{bodyPreview ? 'Редактор' : 'Предпросмотр'}</Text></Pressable>
             </View>
             {bodyPreview ? (
               <View testID="feed-editor-markdown-preview" style={[styles.markdownPreview, { borderColor: tokens.border, backgroundColor: tokens.panelMuted }]}>
@@ -783,8 +783,8 @@ export function NativeFeedEditorScreen() {
               onPress={() => { void transformBody(); }}
               style={[styles.outlineButton, { borderColor: tokens.borderSoft, opacity: body.trim().length < 3 || transformingBody || offlineMode ? 0.5 : 1 }]}
             >
-              {transformingBody ? <ActivityIndicator color={tokens.primary} /> : <MaterialCommunityIcons name="format-text" size={19} color={tokens.primary} />}
-              <Text style={{ color: tokens.primary, fontWeight: '800' }}>Преобразовать в Markdown</Text>
+              {transformingBody ? <ActivityIndicator color={tokens.accentText} /> : <MaterialCommunityIcons name="format-text" size={19} color={tokens.accentText} />}
+              <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Преобразовать в Markdown</Text>
             </Pressable>
             <Text style={[styles.label, { color: tokens.textSecondary }]}>Теги через запятую</Text>
             <TextInput testID="feed-editor-tags" value={tagsText} onChangeText={setTagsText} maxLength={500} accessibilityLabel="Теги публикации" style={[styles.input, { color: tokens.textPrimary, borderColor: tokens.border }]} />
@@ -855,7 +855,7 @@ export function NativeFeedEditorScreen() {
                 );
               })}
             </View>
-            {recipientsLoading ? <ActivityIndicator color={tokens.primary} accessibilityLabel="Загрузка аудитории" /> : null}
+            {recipientsLoading ? <ActivityIndicator color={tokens.accentText} accessibilityLabel="Загрузка аудитории" /> : null}
             {audienceScope === 'roles' ? (
               <View style={styles.selectionList}>
                 {recipientRoles.map((role) => {
@@ -903,10 +903,10 @@ export function NativeFeedEditorScreen() {
                           onPress={() => setAudienceUserIds((current) => current.filter((id) => id !== userId))}
                           style={[styles.selectedRecipient, { backgroundColor: tokens.accentSoft }]}
                         >
-                          <Text numberOfLines={1} style={{ color: tokens.primary, fontSize: 12, fontWeight: '700', maxWidth: 180 }}>
+                          <Text numberOfLines={1} style={{ color: tokens.accentText, fontSize: 12, fontWeight: '700', maxWidth: 180 }}>
                             {user ? recipientName(user) : `#${userId}`}
                           </Text>
-                          <MaterialCommunityIcons name="close" size={16} color={tokens.primary} />
+                          <MaterialCommunityIcons name="close" size={16} color={tokens.accentText} />
                         </Pressable>
                       );
                     })}
@@ -1068,8 +1068,8 @@ export function NativeFeedEditorScreen() {
                   onPress={() => setPollOptions((current) => [...current, ''])}
                   style={[styles.outlineButton, { borderColor: tokens.borderSoft }]}
                 >
-                  <MaterialCommunityIcons name="plus" size={19} color={tokens.primary} />
-                  <Text style={{ color: tokens.primary, fontWeight: '800' }}>Добавить вариант</Text>
+                  <MaterialCommunityIcons name="plus" size={19} color={tokens.accentText} />
+                  <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Добавить вариант</Text>
                 </Pressable>
                 {booleanOption({ label: 'Разрешить несколько вариантов', value: pollAllowsMultiple, onPress: () => setPollAllowsMultiple((value) => !value), disabled: busy || offlineMode || pollLocked, testID: 'feed-editor-poll-multiple', tokens })}
                 {booleanOption({ label: 'Анонимный опрос', value: pollAnonymous, onPress: () => setPollAnonymous((value) => !value), disabled: busy || offlineMode || pollLocked, testID: 'feed-editor-poll-anonymous', tokens })}
@@ -1119,8 +1119,8 @@ export function NativeFeedEditorScreen() {
                 onPress={() => { void pickAttachments('photos'); }}
                 style={[styles.outlineButton, { borderColor: tokens.borderSoft }]}
               >
-                <MaterialCommunityIcons name="image-multiple-outline" size={19} color={tokens.primary} />
-                <Text style={{ color: tokens.primary, fontWeight: '800' }}>Фото</Text>
+                <MaterialCommunityIcons name="image-multiple-outline" size={19} color={tokens.accentText} />
+                <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Фото</Text>
               </Pressable>
               <Pressable
                 testID="feed-editor-attachments-pick"
@@ -1131,8 +1131,8 @@ export function NativeFeedEditorScreen() {
                 onPress={() => { void pickAttachments('files'); }}
                 style={[styles.outlineButton, { borderColor: tokens.borderSoft }]}
               >
-                <MaterialCommunityIcons name="paperclip" size={19} color={tokens.primary} />
-                <Text style={{ color: tokens.primary, fontWeight: '800' }}>Файл</Text>
+                <MaterialCommunityIcons name="paperclip" size={19} color={tokens.accentText} />
+                <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Файл</Text>
               </Pressable>
             </View>
           </AccountSectionCard>
@@ -1150,7 +1150,7 @@ export function NativeFeedEditorScreen() {
                 <AccountPrimaryButton tokens={tokens} label="Опубликовать" onPress={() => { void save('published'); }} disabled={busy || offlineMode} testID="feed-editor-publish" />
               </>
             )}
-            {busy ? <ActivityIndicator color={tokens.primary} accessibilityLabel="Сохранение публикации" /> : null}
+            {busy ? <ActivityIndicator color={tokens.accentText} accessibilityLabel="Сохранение публикации" /> : null}
           </View>
         </>
       )}

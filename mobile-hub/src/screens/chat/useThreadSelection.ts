@@ -100,6 +100,8 @@ export function useThreadSelection({
       : `Удалить ${deletable.length} сообщений?`;
     void confirmChatAction({
       title: confirmLabel,
+      excerpt: deletable.length === 1 ? deletable[0] : undefined,
+      own: deletable[0]?.sender_user_id === userId,
       message: 'Текст и вложения будут скрыты у всех участников диалога.',
       confirmText: 'Удалить',
       destructive: true,

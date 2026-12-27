@@ -26,8 +26,8 @@ export const NativePasswordEntryCard = memo(function NativePasswordEntryCard({
         { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft, opacity: pressed ? 0.78 : 1 },
       ]}
     >
-      <View style={[styles.icon, { backgroundColor: tokens.panelInset }]}>
-        <MaterialCommunityIcons name={entry.is_archived ? 'archive-lock-outline' : 'key-outline'} size={24} color={entry.is_archived ? tokens.textTertiary : tokens.primary} />
+      <View style={[styles.icon, { backgroundColor: entry.is_archived ? tokens.panelInset : tokens.accentSoft }]}>
+        <MaterialCommunityIcons name={entry.is_archived ? 'archive-lock-outline' : 'key-outline'} size={24} color={entry.is_archived ? tokens.textTertiary : tokens.accentText} />
       </View>
       <View style={styles.content}>
         <View style={styles.titleRow}>
@@ -38,7 +38,7 @@ export const NativePasswordEntryCard = memo(function NativePasswordEntryCard({
         {entry.description ? <Text numberOfLines={2} style={[styles.description, { color: tokens.textSecondary }]}>{entry.description}</Text> : null}
         {entry.tags.length ? (
           <View style={styles.tags}>
-            {entry.tags.slice(0, 4).map((tag) => <Text key={tag} style={[styles.tag, { color: tokens.primary, backgroundColor: tokens.accentSoft }]}>#{tag}</Text>)}
+            {entry.tags.slice(0, 4).map((tag) => <Text key={tag} style={[styles.tag, { color: tokens.accentText, backgroundColor: tokens.accentSoft }]}>#{tag}</Text>)}
           </View>
         ) : null}
       </View>
@@ -48,7 +48,7 @@ export const NativePasswordEntryCard = memo(function NativePasswordEntryCard({
 });
 
 const styles = StyleSheet.create({
-  card: { minHeight: 96, borderWidth: 1, borderRadius: 16, padding: 13, flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
+  card: { minHeight: 84, borderRadius: 19, padding: 13, flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
   icon: { width: 44, height: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   content: { flex: 1, minWidth: 0 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

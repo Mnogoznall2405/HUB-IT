@@ -8,6 +8,7 @@ import type { ChatConversationSummary } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { NATIVE_CHAT_ENABLED } from '../chat/nativeChatFeature';
 import { validateMailUploadFiles } from '../mail/nativeMailFiles';
+import { checkMailAttachmentLimits, DEFAULT_MAIL_LIMITS, loadMailAttachmentLimits } from '../mail/mailAttachmentLimits';
 import { NATIVE_MAIL_ENABLED } from '../mail/nativeMailFeature';
 import type { NativePickedFile } from '../files/nativeFilePicker';
 import { openPortalPath } from '../navigation/moduleRegistry';
@@ -143,7 +144,7 @@ export function IncomingShareGate() {
       }
       shareRef.current = next;
       setStep('choose');
-      setError('');
+      setError(next.tooManyFiles ? 'Выберите не более 50 файлов и повторите отправку.' : '');
       setShare(next);
     }
   }, []);
@@ -301,7 +302,20 @@ export function IncomingShareGate() {
             : 'Нет активного почтового ящика. Проверьте настройки почты.');
           return;
         }
-        if (current.files?.length) setMailStatus('Подготавливаем вложения…');
+        let limits = DEFAULT_MAIL_LIMITS;
+        if (current.files?.length) {
+          limits = offlineModeRef.current ? DEFAULT_MAIL_LIMITS : await loadMailAttachmentLimits();
+          if (stale()) return;
+          try {
+            // Metadata is known before copying: reject an oversized batch
+            // without pulling every stream into the cache first.
+            checkMailAttachmentLimits(current.files, limits);
+          } catch (cause) {
+            setError(cause instanceof Error ? cause.message : 'Вложения не подходят для письма.');
+            return;
+          }
+          setMailStatus('Подготавливаем вложения…');
+        }
         const copiedFiles = await copyFilesOnce(current, ticket);
         if (stale()) {
           // Cleared or handed to another account while copying — the copies
@@ -318,7 +332,7 @@ export function IncomingShareGate() {
         try {
           uploadFiles = validateMailUploadFiles(copiedFiles.map((file) => ({
             name: file.name, uri: file.uri, mimeType: file.mimeType, size: file.size,
-          })));
+          })), limits);
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : 'Вложения не подходят для письма.');
           return;
@@ -391,14 +405,14 @@ export function IncomingShareGate() {
       </View>
       <Text style={[styles.choiceLabel, { color: tokens.textPrimary }]}>{args.label}</Text>
       {activeTarget === args.target ? (
-        <ActivityIndicator size="small" color={tokens.primary} />
+        <ActivityIndicator size="small" color={tokens.accentText} />
       ) : (
         <MaterialCommunityIcons name="chevron-right" size={22} color={tokens.iconMuted} />
       )}
     </Pressable>
   );
 
-  const primary = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const primary = tokens.accentText;
 
   return (
     <Modal
@@ -441,6 +455,7 @@ export function IncomingShareGate() {
                   </View>
                 ) : null}
                 <Text style={[styles.hint, { color: tokens.textSecondary }]}>Отправка только после подтверждения.</Text>
+                {share?.tooManyFiles ? null : (
                 <View style={styles.actions}>
                   {canChat ? choiceRow({
                     target: 'chatList',
@@ -467,6 +482,7 @@ export function IncomingShareGate() {
                     <Text style={[styles.hint, { color: tokens.textSecondary }]}>Нет доступных разделов для этого содержимого. Проверьте права доступа.</Text>
                   ) : null}
                 </View>
+                )}
               </ScrollView>
               <View style={[styles.footer, { borderTopColor: tokens.borderSoft }]}>
                 {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
@@ -492,7 +508,7 @@ export function IncomingShareGate() {
               <Text style={[styles.title, styles.chatTitle, { color: tokens.textPrimary }]}>В какой чат отправить?</Text>
               {busy ? (
                 <View style={styles.busyRow}>
-                  <ActivityIndicator color={tokens.primary} />
+                  <ActivityIndicator color={tokens.accentText} />
                   <Text style={[styles.hint, { color: tokens.textSecondary }]}>Подготавливаем файлы…</Text>
                 </View>
               ) : null}

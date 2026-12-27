@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { HUB_WEB_ORIGIN } from '../../api/config';
 import { useAuth } from '../../auth/AuthContext';
 import { HubConnectionInline } from '../../components/layout/HubConnectionHeader';
+import { Cover, IconBlock } from '../../components/ui/WorkspaceVisuals';
 import {
   getAccountDisplayName,
   getAccountInitials,
@@ -18,10 +19,10 @@ import {
   type MobileNavItem,
   type NavIconName,
 } from '../../navigation/mobileNavItems';
-import { openPortalPath } from '../../navigation/moduleRegistry';
+import { openNativeNotifications, openPortalPath } from '../../navigation/moduleRegistry';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { heading, ink, raised, useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import { formatMobileUpdateSize } from '../../updates/mobileUpdate';
 import {
   hasPendingMobileUpdate,
@@ -70,7 +71,7 @@ export function NativeMenuScreen() {
   const [search, setSearch] = useState('');
   const query = search.trim().toLocaleLowerCase('ru');
   const { preferences, homePins } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const bottomInset = useNativeBottomNavInset();
   const updater = useMobileUpdater();
   const visibleItems = getVisibleNavigationItems({ user, hasPermission }).filter(item =>
@@ -85,8 +86,10 @@ export function NativeMenuScreen() {
   const avatarUrl = resolveAvatarUrl(user?.avatar_url);
   const showOffline = !query || 'офлайн-данные автономная работа очередь отправки без сети синхронизация кэш'.includes(query);
   const showSettings = !query || 'настройки'.includes(query);
+  const showEvents = (!query || 'события уведомления'.includes(query))
+    && ['dashboard.read', 'tasks.read', 'chat.read', 'mail.access'].some((key) => hasPermission(key));
   const showAdmin = showAdminArea && (!query || 'администрирование'.includes(query));
-  const noResults = !showOffline && !showSettings && !showAdmin && !workItems.length && !toolItems.length;
+  const noResults = !showEvents && !showOffline && !showSettings && !showAdmin && !workItems.length && !toolItems.length;
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: tokens.pageBg }]} edges={['top', 'left', 'right']}>
@@ -104,7 +107,9 @@ export function NativeMenuScreen() {
           accessibilityHint="Открывает данные учётной записи и фотографию профиля"
           style={({ pressed }) => [styles.profileHero, pressed && styles.pressed]}
         >
-          <View style={[styles.avatarShell, { borderColor: tokens.borderStrong }]}>
+          <Cover />
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: '#09244159' }]} />
+          <View style={[styles.avatarShell, { borderColor: '#ffffff99' }]}>
             {avatarUrl ? (
               <Image source={{ uri: avatarUrl }} style={styles.avatarImage} />
             ) : (
@@ -117,16 +122,16 @@ export function NativeMenuScreen() {
             </View>
           </View>
           <View style={styles.profileDetails}>
-            <Text numberOfLines={2} style={[styles.profileName, { color: tokens.textPrimary }]}>
+            <Text style={[styles.profileName, { color: '#fff' }]}>
               {getAccountDisplayName(user)}
             </Text>
-            <Text numberOfLines={1} style={[styles.profileUsername, { color: tokens.textTertiary }]}>
+            <Text style={[styles.profileUsername, { color: '#e5f1ff' }]}>
               @{String(user?.username || 'hub').replace(/^@/, '')}
             </Text>
-            <Text numberOfLines={2} style={[styles.profileSub, { color: tokens.textSecondary }]}>
+            <Text style={[styles.profileSub, { color: '#fff' }]}>
               {getAccountSubtitle(user)}
             </Text>
-            <HubConnectionInline showHub style={styles.connectionStatus} />
+            <HubConnectionInline showHub style={[styles.connectionStatus, { backgroundColor: tokens.panelSolid }]} />
           </View>
         </Pressable>
 
@@ -150,6 +155,24 @@ export function NativeMenuScreen() {
               </Pressable>
             ) : null}
           </View>
+          {!query || showEvents ? (
+            <View style={styles.shortcuts}>
+              {showEvents ? <Pressable accessibilityRole="button" accessibilityLabel="Центр уведомлений" onPress={openNativeNotifications} style={[styles.shortcut, { backgroundColor: tokens.panelSolid }]}>
+                <IconBlock icon="bell-outline" color={ink.coral} />
+                <Text style={[styles.shortLabel, { color: tokens.textPrimary }]}>События</Text>
+              </Pressable> : null}
+              {!query && visibleItems.some(item => item.path === '/my-files') ? (
+                <Pressable accessibilityRole="button" onPress={() => openPortalPath('/my-files')} style={[styles.shortcut, { backgroundColor: tokens.panelSolid }]}>
+                  <IconBlock icon="folder-open-outline" color={ink.blue} />
+                  <Text style={[styles.shortLabel, { color: tokens.textPrimary }]}>Мой диск</Text>
+                </Pressable>
+              ) : null}
+              {!query ? <Pressable accessibilityRole="button" accessibilityLabel="Быстрый переход к настройкам" onPress={() => router.push('/(shell)/menu/settings' as never)} style={[styles.shortcut, { backgroundColor: tokens.panelSolid }]}>
+                <IconBlock icon="cog-outline" color={ink.slate} />
+                <Text style={[styles.shortLabel, { color: tokens.textPrimary }]}>Настройки</Text>
+              </Pressable> : null}
+            </View>
+          ) : null}
           <HomePinsStatus tokens={tokens} />
           {showOffline ? (
             <Pressable
@@ -159,7 +182,7 @@ export function NativeMenuScreen() {
               style={({ pressed }) => [styles.offline, { backgroundColor: tokens.panelSolid, borderColor: tokens.selectedBorder }, pressed && styles.pressed]}
             >
               <View style={[styles.offlineTile, { backgroundColor: tokens.accentSoft }]}>
-                <MaterialCommunityIcons name={offlineMode ? 'cloud-off-outline' : 'cloud-download-outline'} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} size={22} />
+                <MaterialCommunityIcons name={offlineMode ? 'cloud-off-outline' : 'cloud-download-outline'} color={tokens.accentText} size={22} />
               </View>
               <View style={styles.profileDetails}>
                 <Text style={[styles.offlineTitle, { color: tokens.textPrimary }]}>Офлайн-данные</Text>
@@ -285,7 +308,7 @@ export function MobileUpdateMenuRow({
     >
       <View style={[styles.updateMain, !narrow && styles.updateMainFill]}>
         <View style={[styles.rowIcon, { backgroundColor: tokens.accentSoft }]}>
-          <MaterialCommunityIcons name="cellphone-arrow-down" size={23} color={tokens.primary} />
+          <MaterialCommunityIcons name="cellphone-arrow-down" size={23} color={tokens.accentText} />
         </View>
         <View style={styles.updateBody}>
           <Text style={[styles.updateTitle, { color: tokens.textPrimary }]}>Обновление HUB-IT</Text>
@@ -305,11 +328,11 @@ export function MobileUpdateMenuRow({
       </View>
       {busy ? (
         <View style={styles.updateBusySlot}>
-          <ActivityIndicator testID="mobile-menu-update-spinner" size="small" color={tokens.primary} />
+          <ActivityIndicator testID="mobile-menu-update-spinner" size="small" color={tokens.accentText} />
         </View>
       ) : (
         <View style={[styles.updateAction, { backgroundColor: tokens.accentSoft }]}>
-          <Text style={[styles.updateActionText, { color: tokens.primary }]}>{action}</Text>
+          <Text style={[styles.updateActionText, { color: tokens.accentText }]}>{action}</Text>
         </View>
       )}
     </Pressable>
@@ -368,7 +391,7 @@ function ModuleRow({ item, tokens }: { item: MobileNavItem; tokens: FluentTokens
         <MaterialCommunityIcons
           name={checked ? 'star' : 'star-outline'}
           size={23}
-          color={checked ? (tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary) : tokens.iconMuted}
+          color={checked ? (tokens.accentText) : tokens.iconMuted}
         />
       </Pressable>
     </View>
@@ -431,7 +454,10 @@ function MenuRow({
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  scroll: { paddingHorizontal: 14, paddingTop: 12, gap: 22 },
+  scroll: { paddingHorizontal: 14, paddingTop: 12, gap: 15 },
+  shortcuts: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  shortcut: { ...raised, flex: 1, minWidth: 82, paddingVertical: 12, paddingHorizontal: 3, alignItems: 'center', gap: 7 },
+  shortLabel: { fontFamily: 'Manrope', fontWeight: '700', fontSize: 13, textAlign: 'center' },
   pressed: { opacity: 0.82 },
   find: { gap: 10 },
   search: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 12, minHeight: 48, borderWidth: 1, borderRadius: 14 },
@@ -440,7 +466,7 @@ const styles = StyleSheet.create({
   offline: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 18, borderWidth: 1 },
   offlineTile: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   offlineTitle: { fontSize: 16, lineHeight: 21, fontWeight: '800' },
-  profileHero: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 8, paddingVertical: 8 },
+  profileHero: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, overflow: 'hidden', borderRadius: 23 },
   profileDetails: { flex: 1, minWidth: 0 },
   avatarShell: {
     width: 58,
@@ -464,20 +490,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  profileName: { fontSize: 18, lineHeight: 24, fontWeight: '900' },
+  profileName: { ...heading, fontSize: 20, lineHeight: 26 },
   profileUsername: { marginTop: 3, fontSize: 14, lineHeight: 18, fontWeight: '600' },
   profileSub: { marginTop: 4, fontSize: 13, lineHeight: 18 },
-  connectionStatus: { alignSelf: 'flex-start', marginTop: 7 },
+  connectionStatus: { alignSelf: 'flex-start', marginTop: 7, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 },
   section: { gap: 7 },
   sectionTitle: {
-    paddingHorizontal: 8,
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    ...heading, paddingHorizontal: 2, fontSize: 17, lineHeight: 24,
   },
-  sectionCard: { borderRadius: 22, borderWidth: 1, overflow: 'hidden', paddingVertical: 5 },
+  sectionCard: { ...raised, overflow: 'hidden', paddingVertical: 5 },
   row: {
     minHeight: 58,
     paddingHorizontal: 14,

@@ -7,6 +7,7 @@ import {
 } from '../../chat/chatFolders';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { ChatBottomSheet } from './ChatBottomSheet';
+import { PresenceAvatar } from './PresenceAvatar';
 
 export function ChatFolderAssignSheet({
   conversation,
@@ -15,6 +16,7 @@ export function ChatFolderAssignSheet({
   busy = false,
   onClose,
   onToggle,
+  onCreate,
 }: {
   conversation: ChatConversationSummary | null;
   folders: ChatCustomFolder[];
@@ -22,6 +24,7 @@ export function ChatFolderAssignSheet({
   busy?: boolean;
   onClose: () => void;
   onToggle: (folderId: string, included: boolean) => void;
+  onCreate?: () => void;
 }) {
   const { styles, chatTokens } = useChatStyles(createStyles);
   const visible = Boolean(conversation);
@@ -35,7 +38,13 @@ export function ChatFolderAssignSheet({
       sheetStyle={styles.sheet}
     >
       <Text style={styles.title} numberOfLines={1}>Добавить в папку</Text>
-      <Text style={styles.subtitle} numberOfLines={1}>{title}</Text>
+      <View style={styles.row}>
+        <PresenceAvatar label={title} avatarUrl={conversation?.avatar_url} size={40} />
+        <View style={{ flex: 1 }}>
+          <Text style={styles.folderName} numberOfLines={1}>{title}</Text>
+          <Text style={styles.subtitle}>Изменения сохраняются сразу</Text>
+        </View>
+      </View>
       <ScrollView contentContainerStyle={styles.list}>
         {folders.map((folder) => {
           const included = isConversationInFolder(
@@ -53,18 +62,19 @@ export function ChatFolderAssignSheet({
               accessibilityLabel={folder.name}
               accessibilityState={{ checked: included, disabled: busy }}
             >
-              {included ? (
-                <MaterialCommunityIcons name="check" size={20} color={chatTokens.composerActionBg} />
-              ) : (
-                <View style={styles.check} />
-              )}
+              <MaterialCommunityIcons name="folder-outline" size={23} color={chatTokens.accentText} />
               <Text style={styles.folderName}>{folder.name}</Text>
+              <MaterialCommunityIcons name={included ? 'check-circle' : 'circle-outline'} size={23} color={chatTokens.accentText} />
             </Pressable>
           );
         })}
         {!folders.length ? (
           <Text style={styles.empty}>Сначала создайте папку</Text>
         ) : null}
+        {onCreate ? <Pressable style={styles.row} accessibilityRole="button" onPress={onCreate}>
+          <MaterialCommunityIcons name="folder-plus-outline" size={23} color={chatTokens.accentText} />
+          <Text style={{ color: chatTokens.accentText, fontSize: 16 }}>Управление папками</Text>
+        </Pressable> : null}
       </ScrollView>
     </ChatBottomSheet>
   );
@@ -73,9 +83,9 @@ export function ChatFolderAssignSheet({
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   sheet: { maxHeight: '72%' },
   title: { paddingHorizontal: 16, paddingTop: 8, color: chatTokens.textPrimary, fontSize: 19, fontWeight: '700' },
-  subtitle: { paddingHorizontal: 16, paddingTop: 4, color: chatTokens.textSecondary, fontSize: 14 },
+  subtitle: { paddingTop: 4, color: chatTokens.textSecondary, fontSize: 14 },
   list: { paddingHorizontal: 8, paddingTop: 8, paddingBottom: 24 },
-  row: { minHeight: 54, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, borderRadius: 12 },
+  row: { minHeight: 58, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 12, borderRadius: 12 },
   rowActive: { backgroundColor: chatTokens.sidebarRowSoftActive },
   check: { width: 30 },
   folderName: { flex: 1, color: chatTokens.textPrimary, fontSize: 16 },

@@ -53,7 +53,7 @@ import {
   AccountStatusText,
 } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { FeedPostCard } from '../../feed/FeedPostCard';
 import { FeedCommentCard } from '../../feed/FeedCommentCard';
 import {
@@ -102,7 +102,7 @@ function FeedPostContent() {
   ).trim();
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const bottomInset = (useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets)?.bottom ?? 0;
   const allowed = hasPermission('dashboard.read');
   const canWrite = hasPermission('announcements.write');
@@ -861,7 +861,7 @@ function FeedPostContent() {
                 accessibilityState={{ expanded: analyticsOpen }}
                 style={styles.headerAction}
               >
-                <MaterialCommunityIcons name="chart-box-outline" size={20} color={tokens.primary} />
+                <MaterialCommunityIcons name="chart-box-outline" size={20} color={tokens.accentText} />
               </Pressable>
               <Pressable
                 testID="feed-edit"
@@ -870,7 +870,7 @@ function FeedPostContent() {
                 accessibilityLabel="Редактировать публикацию"
                 style={styles.headerAction}
               >
-                <MaterialCommunityIcons name="pencil-outline" size={20} color={tokens.primary} />
+                <MaterialCommunityIcons name="pencil-outline" size={20} color={tokens.accentText} />
               </Pressable>
             </>
           ) : null}
@@ -892,7 +892,7 @@ function FeedPostContent() {
             accessibilityLabel="Поделиться публикацией"
             style={styles.headerAction}
           >
-            <MaterialCommunityIcons name="share-variant" size={20} color={tokens.primary} />
+            <MaterialCommunityIcons name="share-variant" size={20} color={tokens.accentText} />
           </Pressable>
         </View>
       )}
@@ -926,7 +926,7 @@ function FeedPostContent() {
             {analyticsOpen ? (
               <AccountSectionCard tokens={tokens} title="Статистика публикации">
                 {analyticsLoading ? (
-                  <ActivityIndicator accessibilityLabel="Загрузка статистики публикации" color={tokens.primary} />
+                  <ActivityIndicator accessibilityLabel="Загрузка статистики публикации" color={tokens.accentText} />
                 ) : analyticsError ? (
                   <Text accessibilityRole="alert" style={{ color: tokens.error }}>{analyticsError}</Text>
                 ) : analytics ? (
@@ -973,7 +973,7 @@ function FeedPostContent() {
                         onPress={() => { void loadMoreAnalytics(); }}
                         style={[styles.detailsToggle, { borderColor: tokens.borderSoft }]}
                       >
-                        <Text style={{ color: tokens.primary, fontWeight: '800' }}>Показать ещё получателей</Text>
+                        <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Показать ещё получателей</Text>
                       </Pressable>
                     ) : null}
                   </View>
@@ -1059,8 +1059,8 @@ function FeedPostContent() {
                 onPress={() => setReactionDetailsOpen((value) => !value)}
                 style={[styles.detailsToggle, { borderColor: tokens.borderSoft }]}
               >
-                <MaterialCommunityIcons name="account-multiple-outline" size={19} color={tokens.primary} />
-                <Text style={{ color: tokens.primary, fontWeight: '800' }}>Кто отреагировал · {reactionTotal}</Text>
+                <MaterialCommunityIcons name="account-multiple-outline" size={19} color={tokens.accentText} />
+                <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Кто отреагировал · {reactionTotal}</Text>
               </Pressable>
             ) : null}
 
@@ -1091,7 +1091,7 @@ function FeedPostContent() {
                   ))}
                 </View>
                 {reactionUsersLoading ? (
-                  <ActivityIndicator accessibilityLabel="Загрузка списка реакций" color={tokens.primary} />
+                  <ActivityIndicator accessibilityLabel="Загрузка списка реакций" color={tokens.accentText} />
                 ) : reactionUsersError ? (
                   <Text accessibilityRole="alert" style={{ color: tokens.error }}>{reactionUsersError}</Text>
                 ) : reactionUsers.length > 0 ? reactionUsers.map((item) => {
@@ -1100,7 +1100,7 @@ function FeedPostContent() {
                   return (
                     <View key={`${item.user_id}-${item.reaction_type}`} style={styles.reactionUser}>
                       <View style={[styles.reactionAvatar, { backgroundColor: tokens.accentSoft }]}>
-                        <Text style={{ color: tokens.primary, fontSize: 12, fontWeight: '800' }}>{getFeedInitials(name)}</Text>
+                        <Text style={{ color: tokens.accentText, fontSize: 12, fontWeight: '800' }}>{getFeedInitials(name)}</Text>
                       </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text numberOfLines={1} style={{ color: tokens.textPrimary, fontWeight: '700' }}>{name}</Text>
@@ -1119,7 +1119,7 @@ function FeedPostContent() {
                     onPress={() => { void loadMoreReactionUsers(); }}
                     style={[styles.detailsToggle, { borderColor: tokens.borderSoft }]}
                   >
-                    <Text style={{ color: tokens.primary, fontWeight: '800' }}>Показать ещё реакции</Text>
+                    <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Показать ещё реакции</Text>
                   </Pressable>
                 ) : null}
               </AccountSectionCard>
@@ -1139,8 +1139,8 @@ function FeedPostContent() {
                     onPress={() => { void handleOpenAttachment(attachment); }}
                     style={[styles.attachmentButton, { backgroundColor: tokens.panelMuted }]}
                   >
-                    <MaterialCommunityIcons name="paperclip" size={18} color={tokens.primary} />
-                    <Text numberOfLines={2} style={[styles.attachmentButtonText, { color: tokens.primary }]}>
+                    <MaterialCommunityIcons name="paperclip" size={18} color={tokens.accentText} />
+                    <Text numberOfLines={2} style={[styles.attachmentButtonText, { color: tokens.accentText }]}>
                       {attachment.file_name || 'Вложение'}
                     </Text>
                   </Pressable>
@@ -1178,7 +1178,7 @@ function FeedPostContent() {
               </View>
             </View>
             </>}
-            ListEmptyComponent={commentsLoading ? <ActivityIndicator color={tokens.primary} /> : <Text style={{ color: tokens.textSecondary }}>Пока нет комментариев.</Text>}
+            ListEmptyComponent={commentsLoading ? <ActivityIndicator color={tokens.accentText} /> : <Text style={{ color: tokens.textSecondary }}>Пока нет комментариев.</Text>}
             renderItem={({ item: row }) => {
               const comment = row.comment;
               if (row.isReply) {
@@ -1262,12 +1262,12 @@ function FeedPostContent() {
                         }}
                         style={styles.repliesButton}
                       >
-                        <Text style={{ color: tokens.primary, fontSize: 13, fontWeight: '800' }}>
+                        <Text style={{ color: tokens.accentText, fontSize: 13, fontWeight: '800' }}>
                           {expanded ? 'Скрыть ответы' : `Показать ответы · ${replyCount}`}
                         </Text>
                       </Pressable>
                     ) : null}
-                    {expanded && loadingReplies.has(comment.id) ? <ActivityIndicator color={tokens.primary} /> : null}
+                    {expanded && loadingReplies.has(comment.id) ? <ActivityIndicator color={tokens.accentText} /> : null}
                   </View>
                 );
             }}
@@ -1283,9 +1283,9 @@ function FeedPostContent() {
                 style={[styles.loadMoreButton, { borderColor: tokens.borderSoft }]}
               >
                 {commentsLoading ? (
-                  <ActivityIndicator color={tokens.primary} />
+                  <ActivityIndicator color={tokens.accentText} />
                 ) : (
-                  <Text style={{ color: tokens.primary, fontWeight: '800' }}>Показать ещё</Text>
+                  <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Показать ещё</Text>
                 )}
               </Pressable>
             ) : null}
@@ -1405,7 +1405,7 @@ function FeedPostContent() {
                     }}
                     style={({ pressed }) => [styles.attachOption, pressed && { backgroundColor: tokens.actionHover }]}
                   >
-                    <MaterialCommunityIcons name={option.icon} size={22} color={tokens.primary} />
+                    <MaterialCommunityIcons name={option.icon} size={22} color={tokens.accentText} />
                     <View style={styles.attachOptionText}>
                       <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>{option.title}</Text>
                       <Text style={{ color: tokens.textSecondary, fontSize: 12, marginTop: 1 }}>{option.subtitle}</Text>

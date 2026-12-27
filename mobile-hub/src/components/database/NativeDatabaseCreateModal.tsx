@@ -170,7 +170,7 @@ export function NativeDatabaseCreateModal({
           </Pressable>
           <Text accessibilityRole="header" style={[styles.title, { color: tokens.textPrimary }]}>Добавление</Text>
           <Pressable testID="native-database-create-save" disabled={busy} accessibilityRole="button" accessibilityState={{ disabled: busy }} onPress={() => { void submit(); }} style={styles.headerAction}>
-            {busy ? <ActivityIndicator size="small" color={tokens.primary} /> : <Text style={[styles.headerText, { color: tokens.primary }]}>Сохранить</Text>}
+            {busy ? <ActivityIndicator size="small" color={tokens.accentText} /> : <Text style={[styles.headerText, { color: tokens.accentText }]}>Сохранить</Text>}
           </Pressable>
         </View>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
@@ -185,7 +185,7 @@ export function NativeDatabaseCreateModal({
             })}
           </View>
           {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
-          {loadingOptions ? <ActivityIndicator style={styles.loader} color={tokens.primary} /> : null}
+          {loadingOptions ? <ActivityIndicator style={styles.loader} color={tokens.accentText} /> : null}
           <OptionStrip label="Филиал" items={branches.map((item) => ({ id: item.id, name: item.name }))} selected={branchNo} onSelect={(id) => { setBranchNo(id); setLocationNo(null); }} tokens={tokens} />
           <OptionStrip label="Размещение" items={locations.map((item) => ({ id: item.id, name: item.name }))} selected={locationNo} onSelect={setLocationNo} tokens={tokens} />
           <OptionStrip label="Тип" items={types.map((item) => ({ id: item.type_no, name: item.type_name }))} selected={typeNo} onSelect={(id) => setTypeNo(Number(id))} tokens={tokens} />

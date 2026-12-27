@@ -121,12 +121,22 @@ async def _read_compose_attachments(
     inline_files: list[UploadFile],
     inline_content_ids_json: str,
 ) -> list[MailOutgoingAttachment]:
+    if len(files or []) > mail_service.max_mail_files:
+        raise MailPayloadTooLargeError(
+            f"Too many attachments. Maximum is {mail_service.max_mail_files}"
+        )
     attachments: list[MailOutgoingAttachment] = []
     max_file_size = mail_service.max_mail_file_size
+    total_bytes = 0
     for file in files or []:
         content = await read_upload_limited(file, max_file_size, too_large=_mail_file_too_large)
         if not content:
             continue
+        total_bytes += len(content)
+        if total_bytes > mail_service.max_mail_total_size:
+            raise MailPayloadTooLargeError(
+                f"Total attachment size exceeds {mail_service.max_mail_total_size // (1024 * 1024)}MB limit"
+            )
         attachments.append(
             MailOutgoingAttachment(
                 filename=file.filename or "attachment.bin",
@@ -150,6 +160,11 @@ async def _read_compose_attachments(
         content = await read_upload_limited(file, max_file_size, too_large=_mail_file_too_large)
         if not content:
             raise MailServiceError("Inline image must not be empty")
+        total_bytes += len(content)
+        if total_bytes > mail_service.max_mail_total_size:
+            raise MailPayloadTooLargeError(
+                f"Total attachment size exceeds {mail_service.max_mail_total_size // (1024 * 1024)}MB limit"
+            )
         attachments.append(
             MailOutgoingAttachment(
                 filename=filename,
@@ -708,6 +723,12 @@ class MailboxUpdatePayload(BaseModel):
     is_primary: Optional[bool] = None
     is_active: Optional[bool] = None
     selected: Optional[bool] = None
+
+
+class MailAttachmentLimits(BaseModel):
+    max_files: int
+    max_file_bytes: int
+    max_total_bytes: int
 
 
 class UpdateMailPreferencesPayload(BaseModel):
@@ -1827,6 +1848,17 @@ async def get_mail_notifications_feed(
         )
     except MailServiceError as exc:
         raise _mail_http_exception(exc, current_user=current_user) from exc
+
+
+@router.get("/attachment-limits", response_model=MailAttachmentLimits)
+async def get_mail_attachment_limits(
+    current_user: User = Depends(get_current_mail_user),
+):
+    return MailAttachmentLimits(
+        max_files=mail_service.max_mail_files,
+        max_file_bytes=mail_service.max_mail_file_size,
+        max_total_bytes=mail_service.max_mail_total_size,
+    )
 
 
 @router.get("/preferences")

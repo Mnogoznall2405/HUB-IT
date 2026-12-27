@@ -10,10 +10,10 @@ import { HubButton } from '../../src/components/ui/HubButton';
 import { HubCard } from '../../src/components/ui/HubCard';
 import { HubScreen } from '../../src/components/ui/HubScreen';
 import { HubTextField } from '../../src/components/ui/HubTextField';
-import { type FluentTokens, useAppFluentTokens } from '../../src/theme/fluentTokens';
+import { heading, type FluentTokens, useAppWorkspaceTokens } from '../../src/theme/workspaceTokens';
 
 export default function SetupRequiredScreen() {
-  const tokens = useAppFluentTokens();
+  const tokens = useAppWorkspaceTokens();
   const styles = useMemo(() => createStyles(tokens), [tokens]);
   const { loginChallengeId, startTwoFactorSetup, verifyTwoFactorSetup } = useAuth();
   const [setup, setSetup] = useState<TwoFactorSetupResponse | null>(null);
@@ -178,7 +178,7 @@ export default function SetupRequiredScreen() {
 }
 
 const createStyles = (tokens: FluentTokens) => StyleSheet.create({
-  title: { fontSize: 20, fontWeight: '600', marginBottom: 12, color: tokens.textPrimary },
+  title: { ...heading, fontSize: 21, marginBottom: 12, color: tokens.textPrimary },
   body: { fontSize: 15, lineHeight: 22, color: tokens.textSecondary, marginBottom: 16 },
   btn: { marginBottom: 8 },
   secretCard: { borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 10 },

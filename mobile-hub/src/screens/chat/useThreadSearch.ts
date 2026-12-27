@@ -25,11 +25,17 @@ export function useThreadSearch({
   const [searchResults, setSearchResults] = useState<ChatMessage[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchCompleted, setSearchCompleted] = useState(false);
+  const [searchDay, setSearchDay] = useState<Date>();
+  const [resultIndex, setResultIndex] = useState<number | null>(null);
   const searchRequestRef = useRef(0);
 
   useEffect(() => {
     searchRequestRef.current += 1;
     setSearching(false);
+    setResultIndex(null);
+    setSearchResults([]);
+    setSearchCompleted(false);
+    if (!searchOpen) setSearchDay(undefined);
     return () => { searchRequestRef.current += 1; };
   }, [searchQuery, searchOpen, offlineMode, conversationId, userId]);
 
@@ -40,9 +46,12 @@ export function useThreadSearch({
     setSearchCompleted(false);
   }, [conversationId, userId]);
 
-  const runSearch = useCallback(async () => {
+  const runSearch = useCallback(async (day = searchDay) => {
     const query = searchQuery.trim();
-    if (!query || searching) return;
+    if ((!query && !day) || searching) return;
+    setSearchDay(day);
+    setResultIndex(null);
+    setSearchResults([]);
     const request = ++searchRequestRef.current;
     const currentSearch = () => mountedRef.current && searchRequestRef.current === request;
     setSearching(true);
@@ -52,15 +61,17 @@ export function useThreadSearch({
       const corpus = accumulatedMessagesRef.current.length
         ? accumulatedMessagesRef.current
         : messages;
-      setSearchResults(corpus.filter((message) => (
-        String(message.body_text || '').toLocaleLowerCase('ru-RU').includes(normalizedQuery)
-      )));
+      setSearchResults(corpus.filter((message) => !message.is_deleted
+        && (!day || new Date(message.created_at || '').toDateString() === day.toDateString())
+        && String(message.body_text || '').toLocaleLowerCase('ru-RU').includes(normalizedQuery)
+      ).reverse());
       setSearchCompleted(true);
       setSearching(false);
       return;
     }
     try {
-      const results = await chatApi.searchMessages(conversationId, query);
+      const results = day ? await chatApi.searchMessages(conversationId, query, day)
+        : await chatApi.searchMessages(conversationId, query);
       if (currentSearch()) {
         setSearchResults(results);
         setSearchCompleted(true);
@@ -72,7 +83,7 @@ export function useThreadSearch({
     } finally {
       if (currentSearch()) setSearching(false);
     }
-  }, [accumulatedMessagesRef, conversationId, messages, mountedRef, offlineMode, searchQuery, searching]);
+  }, [accumulatedMessagesRef, conversationId, messages, mountedRef, offlineMode, searchQuery, searchDay, searching]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
@@ -81,6 +92,18 @@ export function useThreadSearch({
   }, []);
 
   return {
+    searchDay,
+    clearDay: () => {
+      searchRequestRef.current += 1;
+      setSearchDay(undefined);
+      setSearching(false);
+      setSearchResults([]);
+      setSearchCompleted(false);
+      setResultIndex(null);
+    },
+    resultIndex,
+    setResultIndex,
+    searchRequestRef,
     searchOpen,
     setSearchOpen,
     searchQuery,

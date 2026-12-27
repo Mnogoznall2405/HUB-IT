@@ -49,6 +49,7 @@ beforeEach(async () => {
 
 it('reopens the first page and a selected search-only assignee offline without asking the server', async () => {
   const first = await openForm();
+  await fireEvent.press(first.getByTestId('native-task-select-assignees'));
   jest.mocked(taskApi.searchTaskAssignees).mockResolvedValueOnce([{ id: 99, full_name: 'Антон Орлов' }]);
   await fireEvent.changeText(first.getByTestId('native-task-create-assignee-search'), 'Орлов');
   await fireEvent.press(await first.findByTestId('native-task-assignee-99'));
@@ -56,6 +57,7 @@ it('reopens the first page and a selected search-only assignee offline without a
   mockAuth.offlineMode = true;
   jest.mocked(taskApi.searchTaskAssignees).mockClear();
   const reopened = await render(<NativeTaskCreateScreen />);
+  await fireEvent.press(await reopened.findByTestId('native-task-select-assignees'));
   expect(await reopened.findByTestId('native-task-assignees-selected')).toHaveTextContent('Выбрано: Антон Орлов');
   await reopened.findByTestId('native-task-assignee-7');
   await fireEvent.changeText(reopened.getByTestId('native-task-create-assignee-search'), 'орлов');
@@ -65,6 +67,7 @@ it('reopens the first page and a selected search-only assignee offline without a
   expect(reopened.getByTestId(submitId)).toBeDisabled();
   mockAuth.user.id = 2;
   await reopened.rerender(<NativeTaskCreateScreen />);
+  await fireEvent.press(await reopened.findByTestId('native-task-select-assignees'));
   expect(reopened.queryByTestId('native-task-assignee-7')).toBeNull();
   expect(reopened.queryByTestId('native-task-assignee-99')).toBeNull();
   expect(taskApi.searchTaskAssignees).not.toHaveBeenCalled();
@@ -78,6 +81,7 @@ it('keeps the cached task candidates after a failed refresh but replaces them wi
   await failed.unmount();
   mockAuth.offlineMode = true;
   const offline = await render(<NativeTaskCreateScreen />);
+  await fireEvent.press(await offline.findByTestId('native-task-select-assignees'));
   await offline.findByTestId('native-task-assignee-7');
   await offline.unmount();
   mockAuth.offlineMode = false;
@@ -86,6 +90,7 @@ it('keeps the cached task candidates after a failed refresh but replaces them wi
   await empty.unmount();
   mockAuth.offlineMode = true;
   const again = await render(<NativeTaskCreateScreen />);
+  await fireEvent.press(await again.findByTestId('native-task-select-assignees'));
   await again.findByText('Подключитесь к сети, чтобы загрузить исполнителей.');
   expect(again.queryByTestId('native-task-assignee-7')).toBeNull();
 });
@@ -171,6 +176,10 @@ it('keeps all created IDs and only the last failed assignee through two partial 
   const restored = await openForm();
   expect(taskApi.createTask).toHaveBeenCalledTimes(2);
   await fireEvent.press(restored.getByTestId(submitId));
+  expect(await restored.findByTestId('native-task-created-second')).toBeEnabled();
+  expect(restored.getByTestId('native-task-created-third')).toBeEnabled();
+  expect(restored.queryByTestId(submitId)).toBeNull();
+  await fireEvent.press(restored.getByTestId('native-task-created-first'));
   await waitFor(() => expect(router.replace).toHaveBeenCalledWith({ pathname: '/(shell)/tasks/[taskId]', params: { taskId: 'first' } }));
   expect(jest.mocked(taskApi.createTask).mock.calls.map(([payload]) => payload.assignee_user_ids)).toEqual([[7, 8, 9], [8, 9], [9]]);
   expect(jest.mocked(taskApi.createTask).mock.calls[2][0]).not.toHaveProperty('assignment_mode');
@@ -202,7 +211,8 @@ it('resumes a partial create interrupted during upload without repeating a compl
   expect(upload).toHaveBeenCalledTimes(2);
   expect(taskApi.createTask).toHaveBeenCalledTimes(1);
   await fireEvent.press(restored.getByTestId(submitId));
-  await waitFor(() => expect(router.replace).toHaveBeenCalled());
+  await fireEvent.press(await restored.findByTestId('native-task-created-second'));
+  await waitFor(() => expect(router.replace).toHaveBeenCalledWith({ pathname: '/(shell)/tasks/[taskId]', params: { taskId: 'second' } }));
   expect(taskApi.createTask).toHaveBeenLastCalledWith(expect.objectContaining({ assignee_user_ids: [8] }));
   expect(upload.mock.calls.slice(2).map(([id, file]) => [id, file.name])).toEqual([
     ['first', 'b.txt'], ['second', 'a.txt'], ['second', 'b.txt'],

@@ -3,7 +3,7 @@ import { memo } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { MailConversationPreview, MailMessagePreview } from '../../api/mailApi';
 import { mailCorrespondent, mailDateLabel, mailPersonDisplay, mailSubject, type NativeMailSwipeAction, type NativeMailSwipeSetting } from '../../mail/nativeMailModel';
-import type { FluentTokens } from '../../theme/fluentTokens';
+import { identityColor as senderColor, type FluentTokens } from '../../theme/workspaceTokens';
 import { NativeMailSwipeRow } from './NativeMailSwipeRow';
 
 type MessageRowProps = {
@@ -29,13 +29,6 @@ type MessageRowProps = {
   onAction: (item: MailMessagePreview, action: Exclude<NativeMailSwipeAction, null>) => void | Promise<void>;
 };
 
-const avatarColors = ['#3367a8', '#00796b', '#7b4e9a', '#ae453f', '#526298', '#8a582d'];
-
-function senderColor(label: string) {
-  let index = 0;
-  for (const letter of label.slice(0, 24)) index = (index * 31 + letter.charCodeAt(0)) % avatarColors.length;
-  return avatarColors[index];
-}
 
 function MailRowHeading({
   sender,
@@ -54,15 +47,14 @@ function MailRowHeading({
   const stacked = width / fontScale < 340 || (date.length > 10 && width / fontScale < 420);
   const countBadge = count && count > 1 ? (
     <View style={[styles.countBadge, { backgroundColor: unread ? tokens.accentSoft : tokens.panelInset }]}>
-      <Text style={[styles.count, { color: unread ? tokens.primary : tokens.textSecondary }]}>{count}</Text>
+      <Text style={[styles.count, { color: unread ? tokens.accentText : tokens.textSecondary }]}>{count}</Text>
     </View>
   ) : null;
   const dateText = (
-    <Text numberOfLines={stacked ? undefined : 1} style={[styles.date, { color: unread ? tokens.primary : tokens.textSecondary }]}>{date}</Text>
+    <Text numberOfLines={stacked ? undefined : 1} style={[styles.date, { color: unread ? tokens.accentText : tokens.textSecondary, fontWeight: unread ? '600' : '400' }]}>{date}</Text>
   );
   const senderText = (
     <View style={[styles.senderLine, stacked && { flex: 0, alignSelf: 'stretch' }]}>
-      {unread ? <View accessibilityLabel="Непрочитанное" style={[styles.unreadDot, { backgroundColor: tokens.primary }]} /> : null}
       <Text numberOfLines={stacked ? 2 : 1} maxFontSizeMultiplier={2} style={[styles.sender, { color: tokens.textPrimary, fontWeight: unread ? '700' : '400' }]}>{sender}</Text>
     </View>
   );
@@ -85,6 +77,34 @@ function MailRowHeading({
         {dateText}
       </View>
     </View>
+  );
+}
+
+function RowStar({
+  tokens,
+  testID,
+  flagged,
+  disabled,
+  onPress,
+}: {
+  tokens: FluentTokens;
+  testID: string;
+  flagged?: boolean | null;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      testID={testID}
+      onPress={(event) => { event.stopPropagation(); onPress(); }}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={flagged ? 'Снять пометку со звёздочки' : 'Пометить звёздочкой'}
+      accessibilityState={{ disabled, selected: Boolean(flagged) }}
+      style={[styles.star, { opacity: disabled ? 0.45 : 1 }]}
+    >
+      <MaterialCommunityIcons name={flagged ? 'star' : 'star-outline'} size={20} color={flagged ? tokens.star : tokens.iconMuted} />
+    </Pressable>
   );
 }
 
@@ -116,6 +136,7 @@ export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow
   const date = mailDateLabel(item.received_at);
   const activate = () => selectionMode ? onToggleSelected(item.id) : onOpen(item);
   const actionsUnavailable = busy || selectionMode || actionsDisabled;
+  const starDisabled = Boolean(actionsDisabled || selectionMode || busy);
   return (
     <NativeMailSwipeRow
       isRead={!unread}
@@ -175,28 +196,31 @@ export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow
             if (event.nativeEvent.actionName === 'delete-forever' && canDeleteForever) onAction(item, 'delete-forever');
           }}
           android_ripple={{ color: tokens.actionHover }}
-          style={[styles.openRow, compact && styles.openRowCompact]}
+          style={styles.openRow}
         >
           <View style={styles.body}>
             <MailRowHeading sender={sender} date={date} unread={unread} tokens={tokens} />
             <View style={styles.subjectLine}>
               {item.importance === 'high' ? <MaterialCommunityIcons accessible={false} importantForAccessibility="no" name="alert-circle" size={14} color={tokens.error} /> : null}
-              <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={2} style={[styles.subject, { color: tokens.textPrimary, fontWeight: unread ? '600' : '500' }]}>{subject}</Text>
-              {item.has_attachments ? <MaterialCommunityIcons accessibilityLabel="Есть вложения" name="paperclip" size={15} color={tokens.iconMuted} /> : null}
+              <Text numberOfLines={1} maxFontSizeMultiplier={2} style={[styles.subject, { color: tokens.textPrimary, fontWeight: unread ? '600' : '400' }]}>{subject}</Text>
             </View>
-            {busy ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>Изменяем письмо…</Text> : showPreview ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={2} style={[styles.preview, { color: tokens.textSecondary }]}>{String(item.body_preview || 'Без текста')}</Text> : null}
+            <View style={styles.previewLine}>
+              {busy ? (
+                <Text accessibilityLiveRegion="polite" numberOfLines={1} style={[styles.preview, { color: tokens.textSecondary }]}>Изменяем письмо…</Text>
+              ) : showPreview ? (
+                <Text numberOfLines={1} maxFontSizeMultiplier={2} style={[styles.preview, { color: tokens.textSecondary }]}>{String(item.body_preview || 'Без текста')}</Text>
+              ) : <View style={styles.previewSpacer} />}
+              {item.has_attachments ? <MaterialCommunityIcons accessibilityLabel="Есть вложения" name="paperclip" size={16} color={tokens.iconMuted} /> : null}
+              <RowStar
+                tokens={tokens}
+                testID={`native-mail-star-${item.id}`}
+                flagged={item.is_flagged}
+                disabled={starDisabled}
+                onPress={() => { void onAction(item, 'toggle-flag'); }}
+              />
+              {unread ? <View accessibilityLabel="Непрочитанное" style={[styles.unreadDot, { backgroundColor: tokens.accentText }]} /> : null}
+            </View>
           </View>
-        </Pressable>
-        <Pressable
-          testID={`native-mail-star-${item.id}`}
-          onPress={(event) => { event.stopPropagation(); void onAction(item, 'toggle-flag'); }}
-          disabled={actionsDisabled || selectionMode || busy}
-          accessibilityRole="button"
-          accessibilityLabel={item.is_flagged ? 'Снять пометку со звёздочки' : 'Пометить звёздочкой'}
-          accessibilityState={{ disabled: actionsDisabled || selectionMode || busy, selected: Boolean(item.is_flagged) }}
-          style={[styles.star, { opacity: actionsDisabled || selectionMode || busy ? 0.45 : 1 }]}
-        >
-          <MaterialCommunityIcons name={item.is_flagged ? 'star' : 'star-outline'} size={21} color={item.is_flagged ? '#f4b400' : tokens.iconMuted} />
         </Pressable>
       </View>
     </NativeMailSwipeRow>
@@ -234,6 +258,7 @@ export const NativeMailInboxConversationRow = memo(function NativeMailInboxConve
   ) : (
     <Text maxFontSizeMultiplier={1.18} style={styles.avatarText}>{Array.from(people)[0]?.toUpperCase()}</Text>
   );
+  const starDisabled = Boolean(flagDisabled || selectionMode || !onFlag);
   return (
     <View style={[styles.row, compact && styles.rowCompact, { backgroundColor: tokens.panelSolid }]}>
       {selected ? (
@@ -259,27 +284,28 @@ export const NativeMailInboxConversationRow = memo(function NativeMailInboxConve
         accessibilityState={{ selected }}
         accessibilityRole="button"
         accessibilityLabel={`${unread ? `Непрочитанных: ${unread}. ` : ''}${item.is_flagged ? 'Помечено звёздочкой. ' : ''}${item.has_attachments ? 'Есть вложения. ' : ''}${people}. ${subject}. Сообщений: ${count}`}
-        style={[styles.openRow, compact && styles.openRowCompact]}
+        style={styles.openRow}
       >
         <View style={styles.body}>
           <MailRowHeading sender={people} date={date} unread={Boolean(unread)} tokens={tokens} count={count} />
           <View style={styles.subjectLine}>
-            <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={2} style={[styles.subject, { color: tokens.textPrimary, fontWeight: unread ? '600' : '500' }]}>{subject}</Text>
-            {item.has_attachments ? <MaterialCommunityIcons accessibilityLabel="Есть вложения" name="paperclip" size={15} color={tokens.iconMuted} /> : null}
+            <Text numberOfLines={1} maxFontSizeMultiplier={2} style={[styles.subject, { color: tokens.textPrimary, fontWeight: unread ? '600' : '400' }]}>{subject}</Text>
           </View>
-          {showPreview ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={2} style={[styles.preview, { color: tokens.textSecondary }]}>{String(item.preview || 'Без текста')}</Text> : null}
+          <View style={styles.previewLine}>
+            {showPreview ? (
+              <Text numberOfLines={1} maxFontSizeMultiplier={2} style={[styles.preview, { color: tokens.textSecondary }]}>{String(item.preview || 'Без текста')}</Text>
+            ) : <View style={styles.previewSpacer} />}
+            {item.has_attachments ? <MaterialCommunityIcons accessibilityLabel="Есть вложения" name="paperclip" size={16} color={tokens.iconMuted} /> : null}
+            <RowStar
+              tokens={tokens}
+              testID={`native-mail-star-${item.conversation_id}`}
+              flagged={item.is_flagged}
+              disabled={starDisabled}
+              onPress={() => { onFlag?.(item); }}
+            />
+            {unread ? <View accessibilityLabel="Непрочитанное" style={[styles.unreadDot, { backgroundColor: tokens.accentText }]} /> : null}
+          </View>
         </View>
-      </Pressable>
-      <Pressable
-        testID={`native-mail-star-${item.conversation_id}`}
-        onPress={(event) => { event.stopPropagation(); onFlag?.(item); }}
-        disabled={flagDisabled || selectionMode || !onFlag}
-        accessibilityRole="button"
-        accessibilityLabel={item.is_flagged ? 'Снять пометку со звёздочки' : 'Пометить звёздочкой'}
-        accessibilityState={{ disabled: flagDisabled || selectionMode || !onFlag, selected: Boolean(item.is_flagged) }}
-        style={[styles.star, { opacity: flagDisabled || selectionMode || !onFlag ? 0.45 : 1 }]}
-      >
-        <MaterialCommunityIcons name={item.is_flagged ? 'star' : 'star-outline'} size={21} color={item.is_flagged ? '#f4b400' : tokens.iconMuted} />
       </Pressable>
     </View>
   );
@@ -290,25 +316,26 @@ export function NativeMailInboxDivider({ tokens }: { tokens: FluentTokens }) {
 }
 
 const styles = StyleSheet.create({
-  row: { minHeight: 78, paddingLeft: 12, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  rowCompact: { minHeight: 64 },
-  openRow: { flex: 1, minWidth: 0, minHeight: 60, paddingVertical: 8 },
-  openRowCompact: { paddingVertical: 5 },
+  row: { paddingVertical: 10, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  rowCompact: { paddingVertical: 6 },
+  openRow: { flex: 1, minWidth: 0 },
   avatar: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  avatarText: { color: '#fff', fontSize: 19, fontWeight: '500' },
+  avatarText: { color: '#fff', fontFamily: 'Manrope', fontSize: 18, fontWeight: '800' },
   body: { flex: 1, minWidth: 0 },
   headingStacked: { gap: 1 },
   topLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   dateRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flexShrink: 0 },
   senderLine: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  unreadDot: { width: 6, height: 6, borderRadius: 3, flexShrink: 0 },
-  sender: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 20 },
-  date: { flexShrink: 0, textAlign: 'right', fontSize: 12, lineHeight: 17, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  sender: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 21 },
+  date: { flexShrink: 0, textAlign: 'right', fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'] },
   countBadge: { minWidth: 22, minHeight: 20, borderRadius: 10, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
-  subjectLine: { marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 5 },
-  subject: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19 },
-  preview: { marginTop: 2, fontSize: 13, lineHeight: 18 },
-  star: { width: 44, height: 44, alignSelf: 'flex-end', alignItems: 'center', justifyContent: 'center', flexShrink: 0, borderRadius: 22 },
-  count: { fontSize: 11, lineHeight: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  subjectLine: { marginTop: 1, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  subject: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20 },
+  previewLine: { marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  preview: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19 },
+  previewSpacer: { flex: 1 },
+  unreadDot: { width: 9, height: 9, borderRadius: 9, flexShrink: 0 },
+  star: { width: 44, height: 44, margin: -10, alignItems: 'center', justifyContent: 'center', flexShrink: 0, borderRadius: 22 },
+  count: { fontSize: 11, lineHeight: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
   divider: { height: StyleSheet.hairlineWidth, marginLeft: 70 },
 });

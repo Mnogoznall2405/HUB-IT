@@ -1,7 +1,7 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { isValidMailRecipient, splitMailRecipients } from '../../mail/nativeMailModel';
+import { isValidMailRecipient } from '../../mail/nativeMailModel';
 import type { FluentTokens } from '../../theme/fluentTokens';
 
 export function recipientInputValue(values: string[]): string {
@@ -14,48 +14,64 @@ export function NativeMailRecipientInput({ disabled = false, label, value, token
 }) {
   const input = useRef<TextInput>(null);
   const { width, fontScale } = useWindowDimensions();
-  const parts = value.split(/[;,\n]/);
-  const draft = parts.pop() || '';
-  const recipients = splitMailRecipients(parts.join(';'));
-  const inline = width / fontScale >= 310 && !wideAction && recipients.length === 0;
-  const update = (items: string[], tail = '') => onChangeText(`${recipientInputValue(items)}${tail}`);
-  const commit = () => {
-    if (!disabled && draft.trim()) update(splitMailRecipients(value));
-  };
+  const [focused, setFocused] = useState(false);
+  // The raw string is the single source of truth: chips are a display-only
+  // rendering of the parsed segments, and text that does not parse into a
+  // recipient is shown raw instead of being dropped.
+  const segments = value.split(/[;,\n]/).map((entry) => entry.trim()).filter(Boolean);
+  const showChips = !focused && segments.length > 0;
+  const inline = width / fontScale >= 310 && !wideAction && segments.length === 0;
   return <View style={[styles.field, inline && styles.inline, { borderBottomColor: tokens.borderSoft }]}>
     <View style={[styles.heading, width / fontScale < 260 && styles.headingStacked]}>
       <Text style={[styles.label, { color: tokens.textSecondary }]}>{label}</Text>
       {!inline && rightAction}
     </View>
-    <View style={[styles.box, inline && styles.inlineBox]}>
-      {recipients.map((address, index) => {
-        const valid = isValidMailRecipient(address);
-        return <View key={`${index}:${address}`} style={[styles.chip, { backgroundColor: valid ? tokens.panelInset : tokens.panelSolid, borderColor: valid ? tokens.borderSoft : tokens.error }]}>
-          <Pressable disabled={disabled} accessibilityRole="button" accessibilityLabel={`Изменить адрес ${address}`}
-            accessibilityHint={valid ? undefined : 'Некорректный адрес. Исправьте перед отправкой.'}
-            accessibilityState={{ disabled }} style={styles.address}
-            onPress={() => {
-              if (disabled) return;
-              update([...recipients.filter((_, position) => position !== index), ...splitMailRecipients(draft)], address);
-              onFocus();
-              input.current?.focus();
-            }}>
-            <Text style={{ color: valid ? tokens.textPrimary : tokens.error, fontSize: 14, lineHeight: 19 }}>{address}</Text>
-            {!valid ? <Text style={{ color: tokens.error }}>Проверьте адрес</Text> : null}
-          </Pressable>
-          <Pressable disabled={disabled} accessibilityRole="button" accessibilityLabel={`Удалить адрес ${address}`}
-            accessibilityState={{ disabled }} style={styles.remove}
-            onPress={() => { if (!disabled) update(recipients.filter((_, position) => position !== index), draft); }}>
-            <MaterialCommunityIcons name="close" size={19} color={tokens.textSecondary} />
-          </Pressable>
-        </View>;
-      })}
-      <TextInput ref={input} editable={!disabled} testID={testID} value={draft.trimStart()}
-        onFocus={onFocus} onBlur={commit} onSubmitEditing={commit} submitBehavior="submit"
-        onChangeText={(text) => { if (!disabled) update(recipients, text); }}
+    {showChips ? (
+      <Pressable
+        testID={testID ? `${testID}-chips` : undefined}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}: ${segments.join(', ')}`}
+        accessibilityHint="Нажмите, чтобы изменить адреса"
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        onPress={() => {
+          if (disabled) return;
+          onFocus();
+          setFocused(true);
+        }}
+        style={styles.chipsRow}
+      >
+        {segments.map((segment, index) => {
+          const valid = isValidMailRecipient(segment);
+          return (
+            <View key={`${index}:${segment}`} style={[styles.chip, { backgroundColor: valid ? tokens.panelInset : tokens.panelSolid, borderColor: valid ? tokens.borderSoft : tokens.error }]}>
+              {valid ? (
+                <View style={[styles.chipAvatar, { backgroundColor: tokens.accentSoft }]}>
+                  <Text style={[styles.chipAvatarText, { color: tokens.accentText }]}>{Array.from(segment)[0]?.toUpperCase() || '·'}</Text>
+                </View>
+              ) : null}
+              <Text numberOfLines={1} style={[styles.chipText, { color: valid ? tokens.textPrimary : tokens.error }]}>{segment}</Text>
+            </View>
+          );
+        })}
+        <MaterialCommunityIcons name="chevron-down" size={18} color={tokens.iconMuted} />
+      </Pressable>
+    ) : null}
+    <View style={[styles.box, inline && styles.inlineBox, showChips ? styles.boxHidden : null]}>
+      <TextInput
+        ref={input}
+        editable={!disabled}
+        testID={testID}
+        value={value}
+        autoFocus={focused && segments.length > 0}
+        onFocus={() => { setFocused(true); onFocus(); }}
+        onBlur={() => setFocused(false)}
+        onChangeText={(text) => { if (!disabled) onChangeText(text); }}
         autoCapitalize="none" autoCorrect={false} keyboardType="email-address" returnKeyType="done"
         accessibilityLabel={label} placeholder="Добавить адрес" placeholderTextColor={tokens.textTertiary}
-        style={[styles.input, { color: tokens.textPrimary }]} />
+        multiline={false}
+        style={[styles.input, { color: tokens.textPrimary }]}
+      />
     </View>
     {inline && rightAction}
   </View>;
@@ -69,8 +85,11 @@ const styles = StyleSheet.create({
   headingStacked: { flexDirection: 'column', alignItems: 'flex-start', gap: 0 },
   label: { minWidth: 48, fontSize: 14, fontWeight: '600' },
   box: { gap: 4 },
-  chip: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 10 },
-  address: { flex: 1, minWidth: 0, minHeight: 44, justifyContent: 'center', paddingHorizontal: 8, paddingVertical: 6 },
-  remove: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  boxHidden: { height: 0, overflow: 'hidden' as const, opacity: 0 },
+  chipsRow: { minHeight: 44, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingVertical: 4 },
+  chip: { maxWidth: '100%', minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderRadius: 16, paddingRight: 10 },
+  chipAvatar: { width: 24, height: 24, marginLeft: 3, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  chipAvatarText: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
+  chipText: { flexShrink: 1, fontSize: 14, lineHeight: 19 },
   input: { minHeight: 44, paddingHorizontal: 0, fontSize: 16, lineHeight: 22 },
 });

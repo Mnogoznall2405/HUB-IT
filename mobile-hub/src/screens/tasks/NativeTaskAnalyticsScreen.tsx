@@ -3,6 +3,8 @@ import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatApiError } from '../../api/formatError';
+import { TaskSection, TaskSheet } from '../../components/tasks/TaskDetailPanels';
+import { russianDateFormat } from '../../utils/formatTime';
 import {
   getTaskAnalytics,
   getTaskObjects,
@@ -20,7 +22,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { shareNativeFile } from '../../files/nativeAttachmentDownloads';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { downloadNativeTaskAnalytics } from '../../tasks/nativeTaskFiles';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import {
   AccountLoading,
   AccountPrimaryButton,
@@ -107,6 +109,30 @@ function toggleValue<T extends string | number>(items: T[], value: T): T[] {
   return items.includes(value) ? items.filter((item) => item !== value) : [...items, value];
 }
 
+function CompletionRing({ percent, tokens }: { percent: number; tokens: FluentTokens }) {
+  const angle = Math.min(100, Math.max(0, percent)) * 3.6;
+  return (
+    <View accessibilityRole="progressbar" accessible accessibilityLabel="Выполнение"
+      accessibilityValue={{ min: 0, max: 100, now: Math.round(angle / 3.6) }}
+      style={[styles.ring, { backgroundColor: tokens.borderSoft }]}>
+      {/* Each half clips a rotating semicircle around the same centre. */}
+      {[0, 180].map(start => (
+        <View key={start} style={[styles.half, { left: start ? 0 : 50 }]}>
+          <View style={[styles.disk, {
+            left: start ? 0 : -50,
+            transform: [{ rotate: `${Math.max(start, Math.min(start + 180, angle))}deg` }],
+          }]}>
+            <View style={[styles.half, { left: 0, backgroundColor: tokens.success }]} />
+          </View>
+        </View>
+      ))}
+      <View style={[styles.ringCenter, { backgroundColor: tokens.panelSolid }]}>
+        <Text adjustsFontSizeToFit numberOfLines={1} style={[styles.metricValue, { color: tokens.textPrimary }]}>{percent}%</Text>
+      </View>
+    </View>
+  );
+}
+
 function Metric({ label, value, color, tokens }: {
   label: string;
   value: string | number;
@@ -182,8 +208,8 @@ function AnalyticsGroupSection({ title, rows, label, tokens }: {
   tokens: FluentTokens;
 }) {
   return (
-    <AccountSectionCard tokens={tokens} title={title}>
-      {rows.length ? rows.slice(0, 20).map((row, index) => (
+    <TaskSection tokens={tokens} title={title} icon={title === 'По исполнителям' ? 'account-group-outline' : title === 'По проектам' ? 'folder-outline' : 'map-marker-outline'}>
+      {rows.length ? rows.map((row, index) => (
         <View key={`${title}-${index}-${label(row)}`} style={[styles.groupRow, { borderBottomColor: tokens.borderSoft }]}> 
           <View style={styles.flex}>
             <Text numberOfLines={2} style={[styles.groupName, { color: tokens.textPrimary }]}>{label(row)}</Text>
@@ -192,20 +218,20 @@ function AnalyticsGroupSection({ title, rows, label, tokens }: {
             </Text>
           </View>
           <View style={[styles.groupTotal, { backgroundColor: tokens.selected }]}> 
-            <Text style={[styles.groupTotalText, { color: tokens.primary }]}>{row.total || 0}</Text>
+            <Text style={[styles.groupTotalText, { color: tokens.accentText }]}>{row.total || 0}</Text>
           </View>
         </View>
       )) : (
         <Text style={[styles.empty, { color: tokens.textSecondary }]}>Нет данных за выбранный период.</Text>
       )}
-    </AccountSectionCard>
+    </TaskSection>
   );
 }
 
 export function NativeTaskAnalyticsScreen() {
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const allowed = hasPermission('tasks.read');
   const requestRef = useRef(0);
   const [filters, setFilters] = useState<AnalyticsFilters>(initialFilters);
@@ -222,6 +248,7 @@ export function NativeTaskAnalyticsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [filtersVisible, setFiltersVisible] = useState(false);
+  const [confirmExport, setConfirmExport] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
@@ -283,11 +310,13 @@ export function NativeTaskAnalyticsScreen() {
       setError(validationError);
       return;
     }
+    setFiltersVisible(false);
     void load(filters);
   };
 
   const exportExcel = async () => {
     if (offlineMode || exporting) return;
+    setConfirmExport(false);
     setExporting(true);
     setError('');
     setMessage('');
@@ -311,9 +340,20 @@ export function NativeTaskAnalyticsScreen() {
   }
 
   const summary = payload?.summary;
+  const period = [applied.startDate, applied.endDate].map(date =>
+    russianDateFormat({ day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(`${date}T00:00:00`)),
+  ).join(' — ');
+  const basis = DATE_BASIS_OPTIONS.find(item => item.value === applied.dateBasis)?.label;
+  const openFilters = () => { setFilters(applied); setFiltersVisible(true); };
   return (
     <AccountScreenScaffold
-      title="Аналитика задач"
+      title="Аналитика"
+      footer={payload ? (
+        <AccountSecondaryButton testID="native-task-analytics-export" tokens={tokens}
+          label={exporting ? 'Формируем Excel…' : 'Экспортировать Excel'}
+          disabled={offlineMode || exporting || loading || refreshing}
+          onPress={() => setConfirmExport(true)} />
+      ) : undefined}
       onBack={() => router.back()}
       tokens={tokens}
       refreshing={refreshing}
@@ -321,25 +361,51 @@ export function NativeTaskAnalyticsScreen() {
       rightAction={(
         <Pressable
           testID="native-task-analytics-filters-toggle"
-          onPress={() => setFiltersVisible((value) => !value)}
+          onPress={openFilters}
           accessibilityRole="button"
           accessibilityLabel={filtersVisible ? 'Скрыть фильтры' : 'Показать фильтры'}
           accessibilityState={{ expanded: filtersVisible }}
           style={styles.headerAction}
         >
-          <MaterialCommunityIcons name="tune-variant" size={22} color={tokens.primary} />
+          <MaterialCommunityIcons name="tune-variant" size={22} color={tokens.accentText} />
         </Pressable>
       )}
     >
       {offlineMode ? (
         <View accessibilityRole="alert" style={[styles.banner, { backgroundColor: `${tokens.warning}18` }]}> 
           <MaterialCommunityIcons name="cloud-off-outline" size={18} color={tokens.warning} />
-          <Text style={[styles.bannerText, { color: tokens.warning }]}>Офлайн: доступны последние загруженные данные, экспорт отключён.</Text>
+          <Text style={[styles.bannerText, { color: tokens.warning }]}>{payload ? 'Офлайн: доступны последние загруженные данные, экспорт отключён.' : 'Подключитесь к сети, чтобы загрузить аналитику.'}</Text>
         </View>
       ) : null}
 
+      <Pressable accessibilityRole="button" onPress={openFilters}
+        style={({ pressed }) => [styles.period, { backgroundColor: tokens.panelSolid, opacity: pressed ? 0.8 : 1 }]}>
+        <MaterialCommunityIcons name="calendar-range" size={23} color={tokens.accentText} />
+        <View style={styles.flex}>
+          <Text style={[styles.filterLabel, { color: tokens.textPrimary }]}>{period}</Text>
+          <Text style={[styles.filterSubtitle, { color: tokens.textSecondary }]}>
+            {PERIOD_OPTIONS.find(item => item.value === applied.preset)?.label} · {basis}
+          </Text>
+        </View>
+        <MaterialCommunityIcons name="chevron-right" size={21} color={tokens.iconMuted} />
+      </Pressable>
+      {confirmExport ? (
+        <TaskSheet title="Экспортировать Excel?" tokens={tokens} onClose={() => setConfirmExport(false)}>
+          <View style={[styles.period, { backgroundColor: tokens.panelInset }]}>
+            <MaterialCommunityIcons name="file-excel-outline" size={28} color={tokens.success} />
+            <View style={styles.flex}>
+              <Text style={[styles.filterLabel, { color: tokens.textPrimary }]}>{period}</Text>
+              <Text style={{ color: tokens.textSecondary }}>{basis} · Задач: {summary?.total ?? 0}</Text>
+            </View>
+          </View>
+          <Text style={{ color: tokens.textSecondary }}>Отчёт учитывает применённые фильтры. Выберите приложение для отправки или сохранения файла.</Text>
+          <AccountPrimaryButton testID="native-task-analytics-export-confirm" label="Сформировать Excel"
+            tokens={tokens} disabled={offlineMode || exporting || loading || refreshing} onPress={() => { void exportExcel(); }} />
+        </TaskSheet>
+      ) : null}
       {filtersVisible ? (
-        <AccountSectionCard tokens={tokens} title="Фильтры" description="Период и разрез совпадают с web-аналитикой.">
+        <TaskSheet title="Фильтры аналитики" tokens={tokens} busy={loading} onClose={() => setFiltersVisible(false)}>
+          {offlineMode ? <Text accessibilityRole="alert" style={{ color: tokens.warning }}>Для применения фильтров нужна сеть.</Text> : null}
           <Text style={[styles.fieldTitle, { color: tokens.textSecondary }]}>Период</Text>
           <View accessibilityRole="radiogroup" style={styles.wrapRow}>
             {PERIOD_OPTIONS.map((item) => (
@@ -462,12 +528,12 @@ export function NativeTaskAnalyticsScreen() {
                 testID="native-task-analytics-apply"
                 tokens={tokens}
                 label={loading ? 'Загрузка…' : 'Применить'}
-                disabled={loading || Boolean(validationError)}
+                disabled={offlineMode || loading || Boolean(validationError)}
                 onPress={applyFilters}
               />
             </View>
           </View>
-        </AccountSectionCard>
+        </TaskSheet>
       ) : null}
 
       {error ? <Text accessibilityRole="alert" style={[styles.statusText, { color: tokens.error }]}>{error}</Text> : null}
@@ -482,22 +548,27 @@ export function NativeTaskAnalyticsScreen() {
               <Text style={[styles.bannerText, { color: tokens.warning }]}>Разрез ограничен серверным лимитом. Уточните период или фильтры.</Text>
             </View>
           ) : null}
-          <AccountSectionCard tokens={tokens} title="Итоги" description={`${applied.startDate} — ${applied.endDate}`}>
+          <AccountSectionCard tokens={tokens} title="Итоги">
+            <View style={styles.totals}>
+              <CompletionRing percent={summary?.completion_percent ?? 0} tokens={tokens} />
+              <View style={{ flexGrow: 1, flexBasis: 114, gap: 4 }}>
+                <Text style={[styles.metricValue, { color: tokens.textPrimary }]}>{summary?.done || 0} из {summary?.total || 0}</Text>
+                <Text style={{ color: tokens.textPrimary }}>задач выполнено</Text>
+                <Text style={{ color: tokens.textSecondary }}>Из них в срок: {summary?.done_on_time ?? 0}</Text>
+              </View>
+            </View>
             <View style={styles.metricsGrid}>
-              <Metric label="Всего" value={summary?.total || 0} tokens={tokens} />
-              <Metric label="Открыто" value={summary?.open || 0} color={tokens.primary} tokens={tokens} />
-              <Metric label="Выполнено" value={summary?.done || 0} color={tokens.success} tokens={tokens} />
+              <Metric label="Открыто" value={summary?.open || 0} color={tokens.accentText} tokens={tokens} />
               <Metric label="Просрочено" value={summary?.overdue || 0} color={tokens.error} tokens={tokens} />
-              <Metric label="Выполнение" value={`${summary?.completion_percent || 0}%`} tokens={tokens} />
-              <Metric label="В срок" value={`${summary?.completion_on_time_percent || 0}%`} tokens={tokens} />
+              <Metric label="В срок" value={`${summary?.completion_on_time_percent || 0}%`} color={tokens.success} tokens={tokens} />
             </View>
           </AccountSectionCard>
 
-          <AccountSectionCard tokens={tokens} title="Статусы">
+          <TaskSection tokens={tokens} title="Динамика и статусы" icon="chart-line">
             <View style={styles.statusList}>
               {(payload.status_breakdown || []).map((item) => {
                 const max = Math.max(1, summary?.total || 0);
-                const width = `${Math.max(3, Math.round((Number(item.value || 0) / max) * 100))}%` as `${number}%`;
+                const width = `${Math.min(100, Math.round((Number(item.value || 0) / max) * 100))}%` as `${number}%`;
                 return (
                   <View key={item.status} style={styles.statusItem}>
                     <View style={styles.statusHeader}>
@@ -511,30 +582,23 @@ export function NativeTaskAnalyticsScreen() {
                 );
               })}
             </View>
-          </AccountSectionCard>
-
-          <AccountSectionCard tokens={tokens} title="Динамика" description={`Группировка: ${payload.trend?.granularity || 'day'}`}>
+            <Text style={[styles.fieldTitle, { color: tokens.textSecondary }]}>
+              Динамика · {({ day: 'по дням', week: 'по неделям', month: 'по месяцам', quarter: 'по кварталам' })[payload.trend?.granularity || 'day']}
+            </Text>
             {(payload.trend?.items || []).length ? payload.trend.items.slice(-24).map((item) => (
               <View key={item.bucket_key} style={[styles.trendRow, { borderBottomColor: tokens.borderSoft }]}> 
                 <Text style={[styles.trendLabel, { color: tokens.textSecondary }]}>{item.bucket_label}</Text>
-                <Text style={[styles.trendValue, { color: tokens.primary }]}>+{item.created || 0}</Text>
+                <Text style={[styles.trendValue, { color: tokens.accentText }]}>+{item.created || 0}</Text>
                 <Text style={[styles.trendValue, { color: tokens.success }]}>✓ {item.completed || 0}</Text>
                 <Text style={[styles.trendValue, { color: tokens.textSecondary }]}>в срок {item.completed_on_time || 0}</Text>
               </View>
             )) : <Text style={[styles.empty, { color: tokens.textSecondary }]}>Нет динамики за выбранный период.</Text>}
-          </AccountSectionCard>
+          </TaskSection>
 
           <AnalyticsGroupSection title="По исполнителям" rows={payload.by_participant || []} label={(row) => row.participant_name || 'Не назначен'} tokens={tokens} />
           <AnalyticsGroupSection title="По проектам" rows={payload.by_project || []} label={(row) => row.project_name || 'Без проекта'} tokens={tokens} />
           <AnalyticsGroupSection title="По объектам" rows={payload.by_object || []} label={(row) => row.object_name || 'Без объекта'} tokens={tokens} />
 
-          <AccountPrimaryButton
-            testID="native-task-analytics-export"
-            tokens={tokens}
-            label={exporting ? 'Формируем Excel…' : 'Экспортировать Excel'}
-            disabled={offlineMode || exporting}
-            onPress={() => { void exportExcel(); }}
-          />
         </>
       ) : null}
     </AccountScreenScaffold>
@@ -542,6 +606,12 @@ export function NativeTaskAnalyticsScreen() {
 }
 
 const styles = StyleSheet.create({
+  period: { borderRadius: 16, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  totals: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 16, marginBottom: 14 },
+  ring: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  half: { position: 'absolute', top: 0, height: 100, width: 50, overflow: 'hidden' },
+  disk: { position: 'absolute', top: 0, height: 100, width: 100 },
+  ringCenter: { width: 84, height: 84, borderRadius: 42, alignItems: 'center', justifyContent: 'center', padding: 4 },
   flex: { flex: 1, minWidth: 0 },
   headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   banner: { minHeight: 42, borderRadius: 12, padding: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },

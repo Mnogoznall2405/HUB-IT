@@ -7,10 +7,10 @@ import { HubButton } from '../../src/components/ui/HubButton';
 import { HubCard } from '../../src/components/ui/HubCard';
 import { HubTextField } from '../../src/components/ui/HubTextField';
 import { HubScreen } from '../../src/components/ui/HubScreen';
-import { type FluentTokens, useAppFluentTokens } from '../../src/theme/fluentTokens';
+import { heading, type FluentTokens, useAppWorkspaceTokens } from '../../src/theme/workspaceTokens';
 
 export default function TwoFactorScreen() {
-  const tokens = useAppFluentTokens();
+  const tokens = useAppWorkspaceTokens();
   const styles = useMemo(() => createStyles(tokens), [tokens]);
   const { verifyTwoFactor, loginChallengeId, resetLoginChallenge } = useAuth();
   const [code, setCode] = useState('');
@@ -112,7 +112,7 @@ export default function TwoFactorScreen() {
 }
 
 const createStyles = (tokens: FluentTokens) => StyleSheet.create({
-  title: { fontSize: 20, fontWeight: '600', marginBottom: 12, color: tokens.textPrimary },
+  title: { ...heading, fontSize: 21, marginBottom: 12, color: tokens.textPrimary },
   hint: { color: tokens.textSecondary, fontSize: 14, lineHeight: 21, marginBottom: 12 },
   field: { marginBottom: 12 },
   error: { color: tokens.error, marginBottom: 8 },

@@ -385,7 +385,7 @@ const styles = StyleSheet.create({
   heroConnection: { fontSize: 13, lineHeight: 18, fontWeight: '700', flexShrink: 1 },
   heroSpacer: { flex: 1 },
   heroBodyRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  heading: { fontSize: 23, lineHeight: 29, fontWeight: '800', letterSpacing: -0.4, flexShrink: 1, flexGrow: 1 },
+  heading: { fontFamily: 'Manrope', fontSize: 23, lineHeight: 31, fontWeight: '800', letterSpacing: -0.4, flexShrink: 1, flexGrow: 1 },
   heroGlyphWrap: { marginLeft: 'auto', position: 'relative', width: 54, height: 54, alignItems: 'center', justifyContent: 'center' },
   heroMeta: { fontSize: 12, lineHeight: 16 },
   heroProgress: { gap: 6 },
