@@ -68,7 +68,7 @@ it('does not start password login during biometric authentication', async () => 
   const view = await render(<LoginScreen />);
   await fireEvent.changeText(view.getAllByTestId('text-input-outlined')[0], 'synthetic-user');
   await fireEvent.changeText(view.getAllByTestId('text-input-outlined')[1], 'synthetic-password');
-  await fireEvent.press(view.getByText('Войти по отпечатку'));
+  await fireEvent.press(view.getByText('Войти по биометрии'));
   await fireEvent(view.getAllByTestId('text-input-outlined')[1], 'submitEditing');
   expect(mockUnlock).toHaveBeenCalledTimes(1);
   expect(mockLogin).not.toHaveBeenCalled();

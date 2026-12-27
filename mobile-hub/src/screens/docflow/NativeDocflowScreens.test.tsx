@@ -1,6 +1,6 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { AppState, StyleSheet } from 'react-native';
+import { AppState, Dimensions, StyleSheet } from 'react-native';
 import * as messengerLinks from '../../addressBook/messengerLinks';
 import * as docflowApi from '../../api/docflowApi';
 import type { DocflowTaskDetail } from '../../api/docflowApi';
@@ -235,6 +235,30 @@ it('restores a previously opened 1C DO task card offline', async () => {
   await fireEvent.press(await view.findByRole('button', { name: 'Связанный документ' }));
   expect(await view.findByText('Договор №7')).toBeTruthy();
   expect(docflowApi.getDocflowTask).not.toHaveBeenCalled();
+});
+
+it('switches the task list to one column at large text sizes without reloading', async () => {
+  const window = Dimensions.get('window');
+  const second = { ...task, ref: '22222222-2222-2222-2222-222222222222', title: 'Проверить акт' };
+  (docflowApi.listDocflowTasks as jest.Mock).mockResolvedValueOnce({
+    items: [task, second], returned: 2, scope: 'inbox', source: 'live_1c', as_of: '', truncated: false,
+  });
+  Dimensions.set({ window: { ...window, width: 820, fontScale: 1 } });
+  try {
+    const view = await render(<NativeDocflowInboxScreen />);
+    await view.findByText('Согласовать договор');
+    const row = (ref: string) => view.getByTestId(`native-docflow-task-${ref}`).parent?.parent;
+    expect(row(task.ref)).toBeTruthy();
+    expect(row(task.ref) === row(second.ref)).toBe(true);
+    expect(StyleSheet.flatten(row(task.ref)?.props.style)?.flexDirection).toBe('row');
+    await act(async () => { Dimensions.set({ window: { ...window, width: 820, fontScale: 1.5 } }); });
+    expect(row(task.ref) === row(second.ref)).toBe(false);
+    expect(view.getByText('Согласовать договор')).toBeTruthy();
+    expect(docflowApi.listDocflowTasks).toHaveBeenCalledTimes(1);
+    await view.unmount();
+  } finally {
+    await act(async () => { Dimensions.set({ window }); });
+  }
 });
 
 it('loads the configured inbox and opens an internal native detail route', async () => {

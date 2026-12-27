@@ -1,4 +1,5 @@
-import { Platform } from 'react-native';
+import { clearAppleShares, copyAppleShare, discardAppleShare, takeAppleShare } from './appleIncomingShare';
+import { Linking, Platform } from 'react-native';
 import HubitShareIntentModule, {
   type HubitNativeSharePayload,
 } from '../../modules/hubit-share-intent';
@@ -7,7 +8,7 @@ import type { NativePickedFile } from '../files/nativeFilePicker';
 
 export type IncomingShareFileInfo = { name: string; mimeType: string; size: number };
 
-/** Text and/or files received from another app through the Android share sheet. */
+/** Text and/or files received from another app through the system share sheet. */
 export type IncomingShare = HubitNativeSharePayload & {
   files?: IncomingShareFileInfo[];
 };
@@ -70,11 +71,18 @@ export function normalizeIncomingTextShare(value: unknown): IncomingShare | null
 }
 
 export async function getPendingIncomingTextShare(): Promise<IncomingShare | null> {
+  if (Platform.OS === 'ios') return normalizeIncomingTextShare(takeAppleShare(INCOMING_SHARE_MAX_FILES));
   if (Platform.OS !== 'android' || !HubitShareIntentModule) return null;
   return normalizeIncomingTextShare(await HubitShareIntentModule.getPendingShareAsync());
 }
 
 export function subscribeIncomingTextShare(listener: () => void): () => void {
+  if (Platform.OS === 'ios') {
+    const subscription = Linking.addEventListener('url', ({ url }) => {
+      if (url === 'hubit://expo-sharing') listener();
+    });
+    return () => subscription.remove();
+  }
   if (Platform.OS !== 'android' || !HubitShareIntentModule) return () => undefined;
   const subscription = HubitShareIntentModule.addListener('onShareIntent', (event) => {
     if (event?.available) listener();
@@ -85,6 +93,7 @@ export function subscribeIncomingTextShare(listener: () => void): () => void {
 /** Copies the shared files into the app cache (done once a destination is chosen) and
  * applies the same upload policy as the pickers: blocked types and empty files are dropped. */
 export async function copyIncomingShareFiles(share: IncomingShare): Promise<NativePickedFile[]> {
+  if (Platform.OS === 'ios' && share.files?.length) return copyAppleShare(share.id);
   if (!share.files?.length || Platform.OS !== 'android' || !HubitShareIntentModule) return [];
   const copied = await HubitShareIntentModule.copySharedFilesAsync(share.id);
   const accepted: NativePickedFile[] = [];
@@ -107,6 +116,7 @@ export async function copyIncomingShareFiles(share: IncomingShare): Promise<Nati
 }
 
 export function discardIncomingShare(share: IncomingShare): void {
+  if (Platform.OS === 'ios') return discardAppleShare(share.id);
   if (Platform.OS !== 'android' || !HubitShareIntentModule || !share.files?.length) return;
   void HubitShareIntentModule.discardSharedFilesAsync(share.id).catch(() => undefined);
 }
@@ -142,6 +152,7 @@ export function consumeIncomingShare(
  * switch must not hand user A's text or files to whoever signs in next. */
 export function clearIncomingShare(): Promise<void> {
   shareGeneration += 1;
+  if (Platform.OS === 'ios') clearAppleShares();
   if (queuedNativeShare) discardIncomingShare(queuedNativeShare);
   queuedNativeShare = null;
   // A share that arrived but was never read into JS still sits in the native

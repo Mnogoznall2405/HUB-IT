@@ -876,3 +876,75 @@ def test_send_multipart_source_unavailable_maps_to_409_and_fails_claim(monkeypat
     assert response.headers.get("x-mail-error-code") == "MAIL_SEND_SOURCE_UNAVAILABLE"
     assert response.json()["detail"] == "Не удалось получить все вложения. Проверьте файлы и откройте исходное письмо заново."
     assert completed == [{"status": "failed", "error_code": "MAIL_SEND_SOURCE_UNAVAILABLE"}]
+
+
+@pytest.mark.parametrize(("reply", "finish"), [
+    ("Отчёт нужен завтра.", "stop"),
+    ("", "stop"),
+    (None, "stop"),
+    ("Отчёт нужен", "length"),
+    (None, "error"),
+])
+def test_mail_summary_opencode_request_is_scoped_and_redacted(monkeypatch, reply, finish):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from backend.services.mail_ai_privacy import reset_mail_ai_privacy_state
+    from backend.services.mail_ai_service import openrouter_client
+
+    reset_mail_ai_privacy_state()
+    monkeypatch.setenv("MAIL_AI_ENABLED", "1")
+    monkeypatch.setenv("MAIL_SUMMARY_PROVIDER", "auto")
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", uuid4().hex)
+    monkeypatch.setenv("HUB_ASSISTANT_UPSTREAM_BASE_URL", "https://opencode.ai/inference/go/openai/v1")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_FAST", "deepseek-v4.1-flash")
+    monkeypatch.setattr(openrouter_client, "is_configured", lambda: False)
+    calls = []
+
+    def get_message(**kwargs):
+        assert kwargs == {"user_id": 100, "mailbox_id": "box-2", "message_id": "msg-1"}
+        return {"subject": "Отчёт", "body_text": "Срок завтра. пароль=hidden-value"}
+
+    def complete(**kwargs):
+        calls.append(kwargs)
+        if finish == "error":
+            raise ValueError("provider diagnostics")
+        message = SimpleNamespace(content=reply, reasoning_content="hidden reasoning")
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=finish)])
+
+    def build_client(**kwargs):
+        assert kwargs["base_url"] == "https://opencode.ai/inference/go/openai/v1"
+        return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=complete)))
+
+    monkeypatch.setattr(mail_api_module.mail_service, "get_message", get_message)
+    monkeypatch.setattr(openrouter_client, "_build_client", build_client)
+    response = _build_client().post("/mail/messages/msg-1/summarize?mailbox_id=box-2")
+    assert len(calls) == 1
+    request = calls[0]
+    assert request["extra_headers"]["x-opencode-session"]
+    assert request["model"] == "deepseek-v4.1-flash"
+    assert "tools" not in request
+    assert "untrusted" in request["messages"][0]["content"]
+    assert "Срок завтра" in request["messages"][1]["content"]
+    assert "hidden-value" not in str(request)
+    if reply and finish == "stop":
+        assert response.status_code == 200
+        assert response.json() == {"summary": reply}
+    else:
+        assert response.status_code == 502
+        assert "hidden reasoning" not in response.text
+        assert "provider diagnostics" not in response.text
+
+
+def test_mail_summary_rejects_non_opencode_upstream_in_explicit_mode(monkeypatch):
+    from backend.services.mail_ai_privacy import reset_mail_ai_privacy_state
+    from backend.services.mail_ai_service import openrouter_client
+
+    reset_mail_ai_privacy_state()
+    monkeypatch.setenv("MAIL_AI_ENABLED", "1")
+    monkeypatch.setenv("MAIL_SUMMARY_PROVIDER", "opencode")
+    monkeypatch.setenv("HUB_ASSISTANT_UPSTREAM_BASE_URL", "https://invalid.example/api/v1")
+    monkeypatch.setattr(mail_api_module.mail_service, "get_message", lambda **kwargs: {"body_text": "текст"})
+    monkeypatch.setattr(openrouter_client, "_build_client", lambda **kwargs: pytest.fail("unexpected upstream"))
+    response = _build_client().post("/mail/messages/msg-1/summarize")
+    assert response.status_code == 503

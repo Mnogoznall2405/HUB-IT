@@ -23,7 +23,7 @@ jest.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({
     user: { id: 1, username: 'ivanov', role: 'user' },
     offlineMode: false,
-    hasPermission: (permission: string) => permission === 'dashboard.read',
+    hasPermission: (permission: string) => permission === 'announcements.read',
   }),
 }));
 

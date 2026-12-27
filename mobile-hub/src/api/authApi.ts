@@ -127,7 +127,7 @@ export async function enrollMobileBiometricSession(enrollmentCode: string): Prom
     { headers: withMobileAuthHeaders(clientDeviceId) },
   );
   const renewalToken = String(data.renewal_token || '').trim();
-  if (!renewalToken) throw new Error('Сервер не выдал ключ входа по отпечатку');
+  if (!renewalToken) throw new Error('Сервер не выдал ключ входа по биометрии');
   return renewalToken;
 }
 

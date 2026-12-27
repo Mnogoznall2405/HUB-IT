@@ -15,7 +15,12 @@ function deliveryLabel(row: Row) {
   if (row.delivery?.confirmed) return 'Отправлено. Сохраняется в истории';
   if (row.busy) return 'Отправляется…';
   if (row.delivery?.state === 'queued') return 'Ожидает доставки';
-  if (row.delivery?.state === 'retry') return 'Связь прервалась. Ожидает повтора';
+  if (row.delivery?.state === 'retry') {
+    const { notBefore } = row.delivery;
+    return notBefore > Date.now()
+      ? 'Автоповтор не раньше ' + new Date(notBefore).toLocaleTimeString('ru-RU')
+      : 'Автоповтор при восстановлении связи';
+  }
   if (row.delivery?.state === 'cancelled') return 'Отправка отменена';
   return 'Ожидает ручного повтора';
 }
@@ -100,6 +105,8 @@ export function NativeChatOutboxScreen() {
       }
     }
   }, [userId]);
+  const retryDisabled = (row: Row) => !canSend || row.busy || Boolean(busyId)
+    || Boolean(row.delivery?.confirmed) || ['queued', 'retry'].includes(row.delivery?.state || '');
   const cancel = (row: Row) => {
     if (!active.current || row.userId !== access.current.userId || !access.current.allowed) return;
     void createNativeChatOutbox(row.userId, row.message.conversation_id).cancelDelivery(row.message.client_message_id!).catch(() => {
@@ -173,7 +180,11 @@ export function NativeChatOutboxScreen() {
             {item.delivery?.replyMissing ? <Pressable accessibilityRole="button" accessibilityLabel="Отправить без цитаты"
               disabled={!canSend || item.busy || Boolean(busyId)} style={styles.action}
               onPress={() => withoutQuote(item)}><Text style={{ color: tokens.accentText }}>Без цитаты</Text></Pressable> : null}
-            <Pressable accessibilityRole="button" accessibilityLabel="Повторить отправку" disabled={!canSend || item.busy || Boolean(busyId) || Boolean(item.delivery?.confirmed) || ['queued', 'retry'].includes(item.delivery?.state || '')} style={styles.action} onPress={() => { void run(item); }}><Text style={{ color: !canSend || item.busy || busyId ? tokens.textSecondary : tokens.accentText }}>Повторить</Text></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Повторить отправку"
+              disabled={retryDisabled(item)} accessibilityState={{ disabled: retryDisabled(item) }}
+              style={styles.action} onPress={() => { void run(item); }}>
+              <Text style={{ color: retryDisabled(item) ? tokens.textSecondary : tokens.accentText }}>Повторить</Text>
+            </Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel="Убрать сообщение из очереди" disabled={item.busy || Boolean(busyId) || Boolean(item.delivery?.confirmed)} style={styles.action} onPress={() => discard(item)}><Text style={{ color: tokens.textSecondary }}>Убрать</Text></Pressable>
           </View>
         </View>}

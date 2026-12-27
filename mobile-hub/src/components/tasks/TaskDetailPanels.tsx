@@ -1,45 +1,20 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useContext, useState, type ComponentProps, type ReactNode } from 'react';
-import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
+import { useImperativeHandle, useRef, useState, type Ref, type ComponentProps, type ReactNode } from 'react';
+import { Pressable, type ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { HubTask, TaskReport } from '../../api/taskApi';
-import { chatKeyboardAvoidingProps } from '../../chat/chatKeyboard';
 import { formatTaskDate, taskFileSize, taskPerson } from '../../tasks/taskFormat';
 import { identityColor, type FluentTokens } from '../../theme/workspaceTokens';
-import { NativeSheetHeader } from '../ui/NativeFilterControls';
-import { NativeModal } from '../ui/NativeModal';
 
 type IconName = ComponentProps<typeof MaterialCommunityIcons>['name'];
 
-export function TaskSheet({ title, tokens, busy, onClose, children }: {
-  title: string;
-  tokens: FluentTokens;
-  busy?: boolean;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
-  return (
-    <NativeModal visible transparent animationType="slide" onRequestClose={() => { if (!busy) onClose(); }}>
-      <KeyboardAvoidingView style={styles.backdrop} {...chatKeyboardAvoidingProps()}>
-        <Pressable style={StyleSheet.absoluteFill} accessible={false} disabled={busy} onPress={onClose} />
-        <View accessibilityViewIsModal style={[styles.sheet, {
-          backgroundColor: tokens.panelSolid,
-          paddingBottom: (insets?.bottom || 0) + 12,
-          paddingHorizontal: Math.max(insets?.left || 0, insets?.right || 0),
-        }]}>
-          <View style={[styles.handle, { backgroundColor: tokens.borderStrong }]} />
-          <NativeSheetHeader title={title} tokens={tokens} onClose={onClose} closeDisabled={busy} />
-          <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
-            {children}
-          </ScrollView>
-        </View>
-      </KeyboardAvoidingView>
-    </NativeModal>
-  );
-}
+export { NativeActionSheet as TaskSheet } from '../ui/NativeActionSheet';
 
-export function TaskSection({ title, icon, hint, progress, tokens, children, testID }: {
+export type TaskSectionHandle = { reveal: (scroll: ScrollView | null) => void };
+
+export function TaskSection({ title, icon, hint, progress, tokens, children, testID, sectionRef, error, compact }: {
+  sectionRef?: Ref<TaskSectionHandle>;
+  error?: string;
+  compact?: boolean;
   testID?: string;
   title: string;
   icon: IconName;
@@ -49,20 +24,32 @@ export function TaskSection({ title, icon, hint, progress, tokens, children, tes
   children: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const top = useRef(0);
+  useImperativeHandle(sectionRef, () => ({
+    reveal(scroll) {
+      setExpanded(true);
+      requestAnimationFrame(() => scroll?.scrollTo({ y: Math.max(0, top.current - 6), animated: true }));
+    },
+  }), []);
+  const detail = error || hint;
   return (
-    <View style={[styles.panel, { backgroundColor: tokens.panelSolid }]}>
+    <View
+      onLayout={sectionRef ? event => { top.current = event.nativeEvent.layout.y; } : undefined}
+      style={[styles.panel, compact && styles.compact, { backgroundColor: tokens.panelSolid }]}
+    >
       <Pressable
         testID={testID}
         accessibilityRole="button"
-        accessibilityLabel={hint ? `${title}. ${hint}` : title}
+        accessibilityLabel={detail ? `${title}. ${detail}` : title}
         accessibilityState={{ expanded }}
         onPress={() => setExpanded(value => !value)}
         style={({ pressed }) => [styles.row, pressed && styles.pressed]}
       >
         <MaterialCommunityIcons name={icon} color={tokens.accentText} size={22} />
-        <View style={styles.grow}>
+        <View style={[styles.grow, compact && !error && styles.inline]}>
           <Text style={[styles.label, { color: tokens.textPrimary }]}>{title}</Text>
-          {hint ? <Text numberOfLines={2} style={{ color: tokens.textSecondary }}>{hint}</Text> : null}
+          {error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text>
+            : hint ? <Text numberOfLines={2} style={{ color: tokens.textSecondary }}>{hint}</Text> : null}
           {progress && progress.total > 0 ? (
             <View style={[styles.track, { backgroundColor: tokens.border }]}>
               <View style={[styles.fill, {
@@ -152,10 +139,8 @@ export function TaskResult({ report, tokens, busy, offline, onOpen }: {
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: 'rgba(7, 18, 33, 0.48)', justifyContent: 'flex-end' },
-  sheet: { maxHeight: '92%', borderTopLeftRadius: 24, borderTopRightRadius: 24 },
-  handle: { width: 38, height: 4, borderRadius: 2, marginTop: 9, alignSelf: 'center' },
-  body: { paddingHorizontal: 16, gap: 10, paddingBottom: 8 },
+  compact: { paddingVertical: 1 },
+  inline: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: 10 },
   panel: { borderRadius: 16, paddingHorizontal: 14, paddingVertical: 5 },
   result: { gap: 9, paddingVertical: 14 },
   row: { flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingVertical: 6, gap: 10 },

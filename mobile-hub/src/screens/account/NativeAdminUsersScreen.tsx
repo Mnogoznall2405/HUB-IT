@@ -1,3 +1,6 @@
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
+import { HeaderCreateButton } from '../../components/ui/HeaderCreateButton';
+import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
 import { useNativeAdminData } from './useNativeAdminData';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -613,6 +616,14 @@ function NativeAdminUsersScreenContent() {
   return (
     <AccountScreenScaffold
       title="Пользователи"
+      rightAction={<HeaderCreateButton backgroundColor={tokens.primary} color="#fff" label="Новый пользователь" onPress={() => {
+        delegatesRequestRef.current += 1;
+        setDelegateLinks([]);
+        setDelegateSearch('');
+        setDelegateCandidates([]);
+        setDelegateSearchResults([]);
+        setDraft(emptyDraft());
+      }} />}
       tokens={tokens}
       onBack={() => goBackOrReplace('/(shell)/menu/admin')}
       onRefresh={() => { void loadUsers(0); }}
@@ -623,38 +634,22 @@ function NativeAdminUsersScreenContent() {
       <FlatList data={users} keyExtractor={item => String(item.id)} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={7}
         keyboardShouldPersistTaps="handled" refreshing={loading} onRefresh={() => { void loadUsers(0); }}
         contentContainerStyle={{ gap: 10, paddingBottom: navInset }} ListHeaderComponent={<View style={{ gap: 10 }}>
-      <AccountStatusText tokens={tokens} error={status.error} message={status.message} />
-      <HubTextField label="Поиск" value={search} onChangeText={setSearch} />
-      <View style={styles.filters}>
-        {(['all', 'active', 'inactive'] as const).map((value) => (
-          <Choice
-            key={value}
-            tokens={tokens}
-            selected={statusFilter === value}
-            label={value === 'all' ? 'Все' : value === 'active' ? 'Активны' : 'Отключены'}
-            onPress={() => setStatusFilter(value)}
-          />
-        ))}
-        <Choice tokens={tokens} selected={roleFilter === 'all'} label="Все роли" onPress={() => setRoleFilter('all')} />
-        {ROLE_OPTIONS.map((option) => (
-          <Choice
-            key={option.value}
-            tokens={tokens}
-            selected={roleFilter === option.value}
-            label={option.label}
-            onPress={() => setRoleFilter(option.value)}
-          />
-        ))}
-      </View>
-      <AccountPrimaryButton tokens={tokens} label="Новый пользователь" onPress={() => {
-        delegatesRequestRef.current += 1;
-        setDelegateLinks([]);
-        setDelegateSearch('');
-        setDelegateCandidates([]);
-        setDelegateSearchResults([]);
-        setDraft(emptyDraft());
-      }} />
-      <Text style={[styles.resultMeta, { color: tokens.textSecondary }]}>Показано: {users.length} из {usersTotal}</Text>
+          <AccountStatusText tokens={tokens} error={status.error} message={status.message} />
+          <NativeSearchRow tokens={tokens} accessibilityLabel="Поиск пользователей" placeholder="Поиск пользователей"
+            value={search} onChangeText={setSearch} onClear={() => setSearch('')} />
+          <View style={styles.filters}>
+            <NativeTabPicker tokens={tokens} title="Статус" style={styles.filterPicker}
+              testIDPrefix="admin-users-status" selected={statusFilter} onSelect={setStatusFilter}
+              options={[
+                { value: 'all', label: 'Все' },
+                { value: 'active', label: 'Активны' },
+                { value: 'inactive', label: 'Отключены' },
+              ]} />
+            <NativeTabPicker tokens={tokens} title="Роль" style={styles.filterPicker}
+              testIDPrefix="admin-users-role" selected={roleFilter} onSelect={setRoleFilter}
+              options={[{ value: 'all', label: 'Все роли' }, ...ROLE_OPTIONS]} />
+          </View>
+          <Text style={[styles.resultMeta, { color: tokens.textSecondary }]}>Показано: {users.length} из {usersTotal}</Text>
         </View>}
         ListEmptyComponent={(
           <View>
@@ -771,7 +766,8 @@ function Choice({
 
 const styles = StyleSheet.create({
   gap: { height: 10 },
-  filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: 8 },
+  filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  filterPicker: { flexBasis: 154, flexGrow: 1 },
   choice: {
     minHeight: 44,
     borderRadius: 10,

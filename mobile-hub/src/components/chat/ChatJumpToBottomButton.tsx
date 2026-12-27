@@ -52,10 +52,10 @@ export function ChatJumpToBottomButton({
   if (!visible) return null;
   return (
     <Animated.View
-      style={[styles.wrap, {
+      style={{
         opacity: appear,
         transform: [{ scale: appear.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1] }) }],
-      }]}
+      }}
     >
       <Pressable
         onPress={onPress}
@@ -77,11 +77,6 @@ export function ChatJumpToBottomButton({
 }
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
-  wrap: {
-    position: 'absolute',
-    right: 16,
-    bottom: 76,
-  },
   button: {
     minWidth: 48,
     height: 48,

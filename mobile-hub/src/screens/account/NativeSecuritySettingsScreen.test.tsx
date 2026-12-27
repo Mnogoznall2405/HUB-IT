@@ -95,7 +95,7 @@ describe('NativeSecuritySettingsScreen biometric enrollment', () => {
 
     await waitFor(() => expect(mockExecute).toHaveBeenCalledWith('appLock.getState'));
     expect(view.getByText('Подтвердить вход и 2FA')).toBeTruthy();
-    expect(view.queryByText('Включить вход по отпечатку')).toBeNull();
+    expect(view.queryByText('Включить вход по биометрии')).toBeNull();
     expect(view.getByText(/До успешного подтверждения текущая сессия и настройки не изменятся/)).toBeTruthy();
 
     await act(async () => {
@@ -110,7 +110,7 @@ describe('NativeSecuritySettingsScreen biometric enrollment', () => {
     mockAuth.biometricEnrollmentAvailable = true;
     const view = await render(<NativeSecuritySettingsScreen />);
 
-    await waitFor(() => expect(view.getByText('Включить вход по отпечатку')).toBeTruthy());
+    await waitFor(() => expect(view.getByText('Включить вход по биометрии')).toBeTruthy());
     await act(async () => {
       fireEvent.press(view.getByTestId('native-security-biometric-action'));
     });
@@ -124,7 +124,7 @@ describe('NativeSecuritySettingsScreen biometric enrollment', () => {
     const view = await render(<NativeSecuritySettingsScreen />);
 
     await waitFor(() => expect(view.getByText('Сначала настройте 2FA')).toBeTruthy());
-    expect(view.getByText(/Вход по отпечатку недоступен без 2FA/)).toBeTruthy();
+    expect(view.getByText(/Вход по биометрии недоступен без 2FA/)).toBeTruthy();
 
     await act(async () => {
       fireEvent.press(view.getByTestId('native-security-biometric-action'));

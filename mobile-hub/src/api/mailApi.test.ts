@@ -43,11 +43,12 @@ it('marks exactly one mailbox-scoped message read', async () => {
 
 it('uses the existing mailbox-scoped AI summary endpoint', async () => {
   mockedClient.post.mockResolvedValueOnce({ data: { summary: 'Кратко' } });
-  await expect(summarizeMailMessage('message/7', 'box-1')).resolves.toEqual({ summary: 'Кратко' });
+  const { signal } = new AbortController();
+  await expect(summarizeMailMessage('message/7', 'box-1', signal)).resolves.toEqual({ summary: 'Кратко' });
   expect(mockedClient.post).toHaveBeenCalledWith(
     '/mail/messages/message%2F7/summarize',
     null,
-    { params: { mailbox_id: 'box-1' } },
+    { params: { mailbox_id: 'box-1' }, signal },
   );
 });
 

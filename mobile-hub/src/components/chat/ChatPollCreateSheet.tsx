@@ -161,9 +161,9 @@ function createStyles(chatTokens: ReturnType<typeof useChatTokens>) {
     optionInput: { flex: 1 },
     removeOption: {
       marginLeft: 6,
-      width: 34,
-      height: 34,
-      borderRadius: 17,
+      width: 44,
+      height: 44,
+      borderRadius: 22,
       alignItems: 'center',
       justifyContent: 'center',
     },

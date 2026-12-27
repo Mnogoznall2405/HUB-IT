@@ -449,6 +449,7 @@ function NotificationCenterContent() {
   return (
     <AccountScreenScaffold
       title="Уведомления"
+      subtitle={loading ? 'Обновляем…' : error && items.length === 0 ? 'Данные недоступны' : `Непрочитанных: ${totalUnread}`}
       tokens={tokens}
       scroll={false}
       onBack={() => goBackOrReplace('/(shell)/dashboard')}
@@ -467,14 +468,21 @@ function NotificationCenterContent() {
       )}
     >
       <View style={styles.summaryRow}>
-        <View style={styles.summaryText}>
-          <Text
-            accessibilityLiveRegion="polite"
-            style={[styles.count, { color: tokens.textPrimary }]}
-          >
-            {loading ? 'Обновляем…' : error && items.length === 0 ? 'Данные недоступны' : `Непрочитанных: ${totalUnread}`}
-          </Text>
-        </View>
+        <NativeTabPicker
+          style={styles.picker}
+          options={[
+            { value: 'all', label: 'Все', icon: 'bell-outline' },
+            { value: 'task', label: 'Задачи', icon: 'clipboard-text-outline' },
+            { value: 'chat', label: 'Чат', icon: 'forum-outline' },
+            { value: 'mail', label: 'Почта', icon: 'email-outline' },
+            { value: 'announcement', label: 'Лента', icon: 'bullhorn-outline' },
+          ]}
+          selected={sourceFilter}
+          onSelect={(value) => setSourceFilter(value)}
+          tokens={tokens}
+          testIDPrefix="native-notifications-filter"
+          title="Показать уведомления"
+        />
         <Pressable
           testID="native-notifications-mark-all"
           onPress={() => { void markAll(); }}
@@ -494,24 +502,8 @@ function NotificationCenterContent() {
           {markingAll ? <ActivityIndicator size="small" color={tokens.accentText} /> : (
             <MaterialCommunityIcons name="check-all" size={20} color={tokens.accentText} />
           )}
-          <Text style={[styles.markAllText, { color: tokens.accentText }]}>Отметить всё прочитанным</Text>
+          <Text style={[styles.markAllText, { color: tokens.accentText }]}>Прочитать все</Text>
         </Pressable>
-      </View>
-      <View style={{ marginBottom: 10 }}>
-        <NativeTabPicker
-          options={[
-            { value: 'all', label: 'Все', icon: 'bell-outline' },
-            { value: 'task', label: 'Задачи', icon: 'clipboard-text-outline' },
-            { value: 'chat', label: 'Чат', icon: 'forum-outline' },
-            { value: 'mail', label: 'Почта', icon: 'email-outline' },
-            { value: 'announcement', label: 'Лента', icon: 'bullhorn-outline' },
-          ]}
-          selected={sourceFilter}
-          onSelect={(value) => setSourceFilter(value)}
-          tokens={tokens}
-          testIDPrefix="native-notifications-filter"
-          title="Показать уведомления"
-        />
       </View>
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
       {error && !offlineMode ? <Pressable testID="native-notifications-retry" accessibilityRole="button" accessibilityLabel="Повторить загрузку уведомлений" disabled={loading || refreshing} onPress={() => { void load(true); }} style={[styles.markAll, { alignSelf: 'flex-start', marginBottom: 8, borderColor: tokens.actionBorder }]}><Text style={[styles.markAllText, { color: tokens.accentText }]}>Повторить загрузку</Text></Pressable> : null}
@@ -550,10 +542,9 @@ function NotificationCenterContent() {
 const styles = StyleSheet.create({
   headerActions: { flexDirection: 'row', alignItems: 'center' },
   headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  summaryRow: { flexDirection: 'column', alignSelf: 'stretch', alignItems: 'center', gap: 10, marginBottom: 10 },
-  summaryText: { alignSelf: 'stretch', minWidth: 0 },
-  count: { fontSize: 15, fontWeight: '800' },
-  hint: { marginTop: 2, fontSize: 12, lineHeight: 16 },
+  summaryRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 8 },
+  picker: { flexGrow: 1, flexBasis: 164 },
+
   markAll: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6 },
   markAllText: { flexShrink: 1, fontSize: 12, fontWeight: '800' },
   banner: { minHeight: 40, borderRadius: 12, paddingHorizontal: 10, marginBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 8 },

@@ -9,10 +9,10 @@ import { openNativeFile } from '../../files/nativeAttachmentDownloads';
 import type { FluentTokens } from '../../theme/workspaceTokens';
 import { AccountSectionCard } from '../account/AccountChrome';
 
-export type SignedAct = { docNo: number; name: string; invNo?: string };
+export type SignedAct = { docNo: number; docNumber?: string; name: string; invNo?: string };
 
-export function TaskSignedActs({ taskId, reminderId, databaseId, recent, tokens, revision }: {
-  taskId: string; reminderId: string; databaseId?: string; recent: SignedAct[]; tokens: FluentTokens; revision: number;
+export function TaskSignedActs({ taskId, reminderId, databaseId, recent, tokens, revision, fileTerm }: {
+  taskId: string; reminderId: string; databaseId?: string; recent: SignedAct[]; tokens: FluentTokens; revision: number; fileTerm: string;
 }) {
   const [documents, setDocuments] = useState<SignedAct[]>([]);
   const [error, setError] = useState('');
@@ -62,11 +62,17 @@ export function TaskSignedActs({ taskId, reminderId, databaseId, recent, tokens,
   };
   // A single PDF may close several groups; keep the picked filename for this session.
   const unique = new Map([...documents, ...recent].map(act => [act.docNo, act]));
+  const visible = Array.from(unique.values()).filter(act =>
+    !fileTerm || `${act.name} ${act.docNumber || ''} Документ № ${act.docNo}`.toLowerCase().includes(fileTerm),
+  );
   return (
     <AccountSectionCard title="Подписанные акты" tokens={tokens}>
       {loading ? <ActivityIndicator color={tokens.accentText} /> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text> : null}
-      {Array.from(unique.values()).map(act => (
+      {!loading && !error && !visible.length ? (
+        <Text style={{ color: tokens.textSecondary }}>{fileTerm ? 'Акты не найдены.' : 'Подписанных актов пока нет.'}</Text>
+      ) : null}
+      {visible.map(act => (
         <Pressable key={act.docNo} accessibilityRole="button" disabled={!!opening} onPress={() => { void open(act); }}
           style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 60 }}>
           <FileBadge name={act.name} />

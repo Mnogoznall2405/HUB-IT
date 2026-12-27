@@ -1,3 +1,4 @@
+import { HeaderCreateButton } from '../../components/ui/HeaderCreateButton';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -265,8 +266,8 @@ export function NativeTaskTaxonomyScreen() {
       tokens={tokens}
       refreshing={refreshing}
       onRefresh={offlineMode || saving ? undefined : () => { void load(true); }}
-      footer={!loading ? (
-        <AccountPrimaryButton tokens={tokens} testID="native-task-taxonomy-add"
+      rightAction={!loading ? (
+        <HeaderCreateButton backgroundColor={tokens.primary} color="#fff" testID="native-task-taxonomy-add"
           label={selectedProject ? 'Создать объект' : 'Создать проект'} disabled={offlineMode || saving}
           onPress={() => { setError(''); setMessage(''); setCreating(selectedProject ? 'object' : 'project'); }} />
       ) : undefined}
@@ -391,7 +392,7 @@ const styles = StyleSheet.create({
   projectButton: { minHeight: 44, justifyContent: 'center' },
   flex: { flex: 1, minWidth: 0 },
   status: { fontSize: 13, lineHeight: 18, fontWeight: '700' },
-  item: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  item: { paddingVertical: 4, borderBottomWidth: StyleSheet.hairlineWidth },
   itemSummary: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8 },
   itemTitle: { fontSize: 15, lineHeight: 20, fontWeight: '800' },
   itemMeta: { marginTop: 2, fontSize: 12, fontWeight: '600' },

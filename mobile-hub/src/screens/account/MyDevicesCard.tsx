@@ -80,7 +80,7 @@ export function MyDevicesCard({ tokens }: { tokens: FluentTokens }) {
           <View key={device.id} style={{ gap: 8, paddingVertical: 12, borderTopWidth: 1, borderColor: tokens.borderSoft }}>
             <Text style={{ color: tokens.textPrimary, fontWeight: '700' }}>{device.label}{device.is_current ? ' · Это устройство' : ''}</Text>
             <Text style={{ color: tokens.textSecondary }}>Последняя активность: {formatDateTime(device.last_seen_at)}</Text>
-            {device.biometric_enabled ? <Text style={{ color: tokens.textSecondary }}>Биометрия Android</Text> : null}
+            {device.biometric_enabled ? <Text style={{ color: tokens.textSecondary }}>Биометрия</Text> : null}
             {!device.sessions.length ? <Text style={{ color: tokens.textSecondary }}>Активного сеанса нет. Сохранён вход по биометрии.</Text> : null}
             {device.sessions.map(session => (
               <View key={session.session_id} style={{ gap: 8 }}>

@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import apiClient from './client';
 import * as Application from 'expo-application';
 import { subscribeAccessTokenChanges } from '../auth/tokenStore';
@@ -46,7 +47,7 @@ export async function registerNativePushToken(
     '/settings/notifications/native-push-token',
     {
       token,
-      platform: 'android',
+      platform: Platform.OS === 'ios' ? 'ios' : 'android',
       device_id: deviceId,
       app_version: [version, build && `(${build})`].filter(Boolean).join(' ') || undefined,
     },

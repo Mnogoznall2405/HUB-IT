@@ -47,7 +47,7 @@ export function HubScreen({
   return (
     <SafeAreaView
       style={[styles.safe, { backgroundColor: backgroundColor ?? tokens.pageBg }]}
-      edges={['top', 'left', 'right']}
+      edges={['top', 'left', 'right', 'bottom']}
     >
       {body}
     </SafeAreaView>
@@ -58,5 +58,5 @@ const styles = StyleSheet.create({
   safe: { flex: 1 },
   keyboard: { flex: 1 },
   inner: { flex: 1, padding: 16 },
-  scroll: { flexGrow: 1, padding: 16 },
+  scroll: { flexGrow: 1, paddingHorizontal: 12, paddingVertical: 10 },
 });

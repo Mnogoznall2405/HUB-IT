@@ -1,3 +1,5 @@
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
+import { HeaderCreateButton } from '../../components/ui/HeaderCreateButton';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Pressable, Switch, Text, View } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
@@ -56,12 +58,14 @@ function AdUsersScreen() {
   ]);
   return <AccountScreenScaffold title="Пользователи AD" tokens={tokens} onBack={back} scroll={false} contentUnderNav>
     <FlatList
+      keyboardShouldPersistTaps="handled"
       initialNumToRender={12}
       maxToRenderPerBatch={10}
       windowSize={7}
-      data={rows} keyExtractor={item => item.login} contentContainerStyle={{ gap: 12, paddingBottom: navInset }}
-      ListHeaderComponent={<View style={{ gap: 12 }}><AdminStatus state={state} />
-        {state.ready ? <HubTextField label="Поиск пользователей AD" value={search} onChangeText={setSearch} /> : null}
+      data={rows} keyExtractor={item => item.login} contentContainerStyle={{ gap: 8, paddingBottom: navInset }}
+      ListHeaderComponent={<View style={{ gap: 8 }}><AdminStatus state={state} />
+        {state.ready ? <NativeSearchRow tokens={tokens} accessibilityLabel="Поиск пользователей AD" placeholder="Поиск пользователей AD"
+          value={search} onChangeText={setSearch} onClear={() => setSearch('')} /> : null}
         {state.ready && result ? <Text style={{ color: tokens.textPrimary }}>{result}</Text> : null}</View>}
       ListEmptyComponent={state.ready && !state.busy && !state.error ? <Text style={{ color: tokens.textSecondary }}>Пользователи не найдены</Text> : null}
       renderItem={({ item }) => <AccountSectionCard tokens={tokens} icon="account-sync-outline" title={item.display_name || item.full_name || item.login} description={`${item.login} · ${item.department || 'Отдел не указан'}`}>
@@ -140,13 +144,12 @@ function AiBotsScreen() {
       ...(!draft.id ? { slug: draft.slug } : {}) };
     void state.run(() => api.saveAdminAiBot(draft.id || null, fields)).then(saved => { if (saved) setDraft(null); });
   };
-  return <AccountScreenScaffold title="AI-боты" tokens={tokens} onBack={back} scroll={false} contentUnderNav>
+  return <AccountScreenScaffold title="AI-боты" tokens={tokens} onBack={back} scroll={false} contentUnderNav
+    rightAction={state.ready ? <HeaderCreateButton backgroundColor={tokens.primary} color="#fff"
+      label="Создать бота" onPress={() => openDraft({ ...emptyBot })} disabled={state.busy} /> : undefined}>
     <FlatList data={state.data || []} keyExtractor={bot => bot.id} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={7}
-      contentContainerStyle={{ paddingBottom: navInset }}
-      ListHeaderComponent={<View style={{ gap: 12 }}>
-    <AdminStatus state={state} />
-    {state.ready ? <AccountPrimaryButton tokens={tokens} label="Создать бота" onPress={() => openDraft({ ...emptyBot })} disabled={state.busy} /> : null}
-      </View>} renderItem={({ item: bot }) => (<AccountSectionCard key={bot.id} tokens={tokens} icon="robot-outline" title={bot.title} description={`${bot.model || 'Модель по умолчанию'} · ${bot.is_enabled ? 'Включён' : 'Выключен'}`}>
+      contentContainerStyle={{ paddingBottom: navInset, gap: 8 }}
+      ListHeaderComponent={<AdminStatus state={state} />} renderItem={({ item: bot }) => (<AccountSectionCard key={bot.id} tokens={tokens} icon="robot-outline" title={bot.title} description={`${bot.model || 'Модель по умолчанию'} · ${bot.is_enabled ? 'Включён' : 'Выключен'}`}>
       <AccountSecondaryButton tokens={tokens} label={`Настроить ${bot.title}`} onPress={() => openDraft(bot)} disabled={!state.ready || state.busy} />
       <AccountSecondaryButton tokens={tokens} label={`Доступ к ${bot.title}`} onPress={() => setAccessFor(bot)} disabled={!state.ready || state.busy} />
       <AccountSecondaryButton tokens={tokens} label={`Запуски ${bot.title}`} onPress={() => setRunsFor(bot.id)} />
@@ -408,7 +411,7 @@ function SystemScreen() {
     <AdminStatus state={state} />
     {state.data && state.ready ? <>
       {state.data.warning ? <Text style={{ color: tokens.error }}>{state.data.warning}</Text> : null}
-      <AccountSectionCard tokens={tokens} icon="file-check-outline" title="Контролёр актов" description="Получатель напоминаний о незагруженных актах.">
+      <AccountSectionCard tokens={tokens} icon="file-check-outline" title="Контролёр актов" description="Кому напоминать о незагруженных актах">
         <AccountActionRow tokens={tokens} icon={controller === null ? 'radiobox-marked' : 'radiobox-blank'} label="По умолчанию" onPress={() => setController(null)} />
         {state.data.available_controllers.map(item => <AccountActionRow key={item.username} tokens={tokens} icon={controller === item.username ? 'radiobox-marked' : 'radiobox-blank'} label={item.full_name || item.username} onPress={() => setController(item.username)} />)}
       </AccountSectionCard>

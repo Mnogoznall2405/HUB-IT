@@ -7,12 +7,34 @@ import {
   resolveActiveBottomNavPath,
   resolveMobileNavigationItems,
 } from './mobileNavItems';
+import { resolveShellTabPath } from './nativeAccountRoutes';
 import { hrefForPortalPath } from './moduleRegistry';
 
 const admin = { role: 'admin' };
 const allow = () => true;
 
 describe('resolveMobileNavigationItems', () => {
+  it('highlights each destination when pinned and Menu when unpinned', () => {
+    const auth = { user: admin, hasPermission: allow };
+    const all = getVisibleNavigationItems(auth);
+    for (const item of all) {
+      const current = resolveShellTabPath(item.path);
+      const pinned = resolveMobileNavigationItems({ ...auth, selectedPaths: [item.path, '/dashboard'] });
+      const unpinned = resolveMobileNavigationItems({ ...auth, selectedPaths: [item.path === '/dashboard' ? '/chat' : '/dashboard'] });
+      expect(resolveActiveBottomNavPath(current, pinned, all)).toBe(item.path);
+      expect(resolveActiveBottomNavPath(current, unpinned, all)).toBe('/menu');
+    }
+  });
+
+  it('keeps dashboard and feed visibility independent for custom roles', () => {
+    const visible = (grant: string) => getVisibleNavigationItems({
+      user: { role: 'user' }, hasPermission: key => key === grant,
+    }).map(item => item.path);
+    expect(visible('dashboard.read')).not.toContain('/feed');
+    expect(visible('announcements.read')).toContain('/feed');
+    expect(visible('announcements.read')).not.toContain('/dashboard');
+  });
+
   it('routes the OpenCode portal path to the embedded shell screen', () => {
     expect(hrefForPortalPath('/ai-agent')).toEqual({ pathname: '/(shell)/ai-agent' });
   });

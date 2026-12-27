@@ -1,7 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatApiError } from '../../api/formatError';
 import { TaskSection, TaskSheet } from '../../components/tasks/TaskDetailPanels';
 import { russianDateFormat } from '../../utils/formatTime';
@@ -348,27 +348,38 @@ export function NativeTaskAnalyticsScreen() {
   return (
     <AccountScreenScaffold
       title="Аналитика"
-      footer={payload ? (
-        <AccountSecondaryButton testID="native-task-analytics-export" tokens={tokens}
-          label={exporting ? 'Формируем Excel…' : 'Экспортировать Excel'}
-          disabled={offlineMode || exporting || loading || refreshing}
-          onPress={() => setConfirmExport(true)} />
-      ) : undefined}
       onBack={() => router.back()}
       tokens={tokens}
       refreshing={refreshing}
       onRefresh={() => { void load(applied, true); }}
       rightAction={(
-        <Pressable
-          testID="native-task-analytics-filters-toggle"
-          onPress={openFilters}
-          accessibilityRole="button"
-          accessibilityLabel={filtersVisible ? 'Скрыть фильтры' : 'Показать фильтры'}
-          accessibilityState={{ expanded: filtersVisible }}
-          style={styles.headerAction}
-        >
-          <MaterialCommunityIcons name="tune-variant" size={22} color={tokens.accentText} />
-        </Pressable>
+        <View style={styles.headerActions}>
+          {payload ? (
+            <Pressable
+              testID="native-task-analytics-export"
+              disabled={offlineMode || exporting || loading || refreshing}
+              accessibilityRole="button"
+              accessibilityLabel={exporting ? 'Формируем Excel…' : 'Экспортировать Excel'}
+              accessibilityState={{ busy: exporting, disabled: offlineMode || exporting || loading || refreshing }}
+              onPress={() => setConfirmExport(true)}
+              style={styles.headerAction}
+            >
+              {exporting ? <ActivityIndicator color={tokens.accentText} /> : (
+                <MaterialCommunityIcons name="file-excel-outline" size={22} color={offlineMode || loading || refreshing ? tokens.iconMuted : tokens.accentText} />
+              )}
+            </Pressable>
+          ) : null}
+          <Pressable
+            testID="native-task-analytics-filters-toggle"
+            onPress={openFilters}
+            accessibilityRole="button"
+            accessibilityLabel={filtersVisible ? 'Скрыть фильтры' : 'Показать фильтры'}
+            accessibilityState={{ expanded: filtersVisible }}
+            style={styles.headerAction}
+          >
+            <MaterialCommunityIcons name="tune-variant" size={22} color={tokens.accentText} />
+          </Pressable>
+        </View>
       )}
     >
       {offlineMode ? (
@@ -613,6 +624,7 @@ const styles = StyleSheet.create({
   disk: { position: 'absolute', top: 0, height: 100, width: 100 },
   ringCenter: { width: 84, height: 84, borderRadius: 42, alignItems: 'center', justifyContent: 'center', padding: 4 },
   flex: { flex: 1, minWidth: 0 },
+  headerActions: { flexDirection: 'row' },
   headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   banner: { minHeight: 42, borderRadius: 12, padding: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
   bannerText: { flex: 1, fontSize: 13, lineHeight: 18, fontWeight: '700' },

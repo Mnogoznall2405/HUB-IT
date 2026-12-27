@@ -1,3 +1,4 @@
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -9,7 +10,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import {
@@ -721,59 +721,63 @@ export function NativeCompanyStructureScreen() {
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
       {mutationError && !editorOpen ? <Text accessibilityRole="alert" style={[styles.mutationError, { color: tokens.error }]}>{mutationError}</Text> : null}
       {mutationMessage ? <Text accessibilityRole="text" accessibilityLiveRegion="polite" style={[styles.mutationMessage, { color: tokens.success }]}>{mutationMessage}</Text> : null}
-      <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-        <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
-        <TextInput
-          testID="native-company-search"
-          value={query}
-          onChangeText={(value) => { setQuery(value); setError(''); }}
-          editable
-          placeholder="Сотрудник или подразделение"
-          placeholderTextColor={tokens.textTertiary}
-          accessibilityLabel="Поиск по структуре компании"
-          returnKeyType="search"
-          style={[styles.searchInput, { color: tokens.textPrimary }]}
-        />
-        {searchLoading ? <ActivityIndicator size="small" color={tokens.accentText} /> : query ? (
-          <Pressable onPress={() => setQuery('')} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.clearSearch}>
-            <MaterialCommunityIcons name="close" size={18} color={tokens.iconMuted} />
-          </Pressable>
+      <View style={styles.searchControls}>
+        <View style={styles.searchField}>
+          <NativeSearchRow
+            tokens={tokens}
+            testID="native-company-search"
+            editable
+            value={query}
+            onChangeText={(value) => { setQuery(value); setError(''); }}
+            onClear={() => { setQuery(''); setError(''); }}
+            busy={searchLoading}
+            placeholder="Сотрудник или подразделение"
+            accessibilityLabel="Поиск по структуре компании"
+          />
+        </View>
+        {!searchMode && selectedPath.length <= 1 && blocks.length ? (
+          <ScrollView horizontal style={styles.pathStrip} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.blockTabs} accessibilityRole="tablist">
+            {blocks.map((block) => {
+              const selected = block.id === activeBlockId;
+              return (
+                <Pressable
+                  key={block.id}
+                  onPress={() => selectNode(block.id)}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected }}
+                  style={[styles.blockTab, { backgroundColor: selected ? tokens.primary : tokens.panelSolid, borderColor: selected ? tokens.primary : tokens.border }]}
+                >
+                  <Text numberOfLines={1} style={[styles.blockText, { color: selected ? '#fff' : tokens.textPrimary }]}>{companyNodeTitle(block)}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
+
+        {!searchMode && selectedPath.length > 1 ? (
+          <ScrollView horizontal style={styles.pathStrip} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.breadcrumbs} accessibilityLabel="Путь по структуре компании">
+            {selectedPath.length > 2 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={fullPathOpen ? 'Свернуть путь' : 'Показать полный путь'}
+                accessibilityState={{ expanded: fullPathOpen }}
+                onPress={() => setFullPathOpen((value) => !value)}
+                style={styles.pathToggle}
+              >
+                <MaterialCommunityIcons name={fullPathOpen ? 'chevron-double-right' : 'dots-horizontal'} size={22} color={tokens.accentText} />
+              </Pressable>
+            ) : null}
+            {(fullPathOpen ? selectedPath : selectedPath.slice(-2)).map((node, index, visiblePath) => (
+              <View key={node.id} style={styles.breadcrumbItem}>
+                {index ? <MaterialCommunityIcons name="chevron-right" size={17} color={tokens.iconMuted} /> : null}
+                <Pressable onPress={() => selectNode(node.id)} disabled={index === visiblePath.length - 1} accessibilityRole="button" accessibilityState={{ disabled: index === visiblePath.length - 1 }} style={styles.breadcrumbButton}>
+                  <Text style={[styles.breadcrumbText, { color: index === visiblePath.length - 1 ? tokens.textPrimary : tokens.primary }]}>{companyNodeTitle(node)}</Text>
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
         ) : null}
       </View>
-
-      {!searchMode && selectedPath.length <= 1 && blocks.length ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.blockTabs} accessibilityRole="tablist">
-          {blocks.map((block) => {
-            const selected = block.id === activeBlockId;
-            return (
-              <Pressable
-                key={block.id}
-                onPress={() => selectNode(block.id)}
-                accessibilityRole="tab"
-                accessibilityState={{ selected }}
-                style={[styles.blockTab, { backgroundColor: selected ? tokens.primary : tokens.panelSolid, borderColor: selected ? tokens.primary : tokens.border }]}
-              >
-                <Text numberOfLines={1} style={[styles.blockText, { color: selected ? '#fff' : tokens.textPrimary }]}>{companyNodeTitle(block)}</Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      ) : null}
-
-      {!searchMode && selectedPath.length > 2 ? <Pressable accessibilityRole="button" accessibilityLabel="Показать полный путь" accessibilityState={{ expanded: fullPathOpen }} onPress={() => setFullPathOpen((value) => !value)} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: tokens.accentText }}>{fullPathOpen ? 'Свернуть путь' : 'Полный путь'}</Text></Pressable> : null}
-      {!searchMode && selectedPath.length > 1 ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.breadcrumbs} accessibilityLabel="Путь по структуре компании">
-          {(fullPathOpen ? selectedPath : selectedPath.slice(-2)).map((node, index, visiblePath) => (
-            <View key={node.id} style={styles.breadcrumbItem}>
-              {index ? <MaterialCommunityIcons name="chevron-right" size={17} color={tokens.iconMuted} /> : null}
-              <Pressable onPress={() => selectNode(node.id)} disabled={index === visiblePath.length - 1} accessibilityRole="button" accessibilityState={{ disabled: index === visiblePath.length - 1 }} style={styles.breadcrumbButton}>
-                <Text style={[styles.breadcrumbText, { color: index === visiblePath.length - 1 ? tokens.textPrimary : tokens.primary }]}>{companyNodeTitle(node)}</Text>
-              </Pressable>
-            </View>
-          ))}
-        </ScrollView>
-      ) : null}
-
       {loading && !tree.length ? (
         <View accessibilityRole="progressbar" accessibilityLabel="Загрузка структуры компании" style={styles.loading}>
           <ActivityIndicator color={tokens.accentText} />
@@ -807,11 +811,9 @@ export function NativeCompanyStructureScreen() {
               {canWrite ? (
                 <View style={styles.editorActions}>
                   <Pressable testID="native-company-create" disabled={offlineMode || mutating} onPress={openCreate} accessibilityRole="button" accessibilityLabel={`Добавить узел внутри ${companyNodeTitle(selectedNode)}`} style={[styles.editorPrimary, { backgroundColor: tokens.primary, opacity: offlineMode || mutating ? 0.5 : 1 }]}>
-                    <MaterialCommunityIcons name="plus" size={20} color="#fff" />
                     <Text style={styles.editorPrimaryText}>Добавить</Text>
                   </Pressable>
                   <Pressable testID="native-company-import-zup" disabled={offlineMode || mutating} onPress={() => { setMutationError(''); setMutationMessage(''); setImportOpen(true); }} accessibilityRole="button" accessibilityLabel={`Добавить подразделения из ЗУП внутри ${companyNodeTitle(selectedNode)}`} style={[styles.editorSecondary, { borderColor: tokens.border, opacity: offlineMode || mutating ? 0.5 : 1 }]}>
-                    <MaterialCommunityIcons name="database-import-outline" size={20} color={tokens.accentText} />
                     <Text style={[styles.editorSecondaryText, { color: tokens.accentText }]}>Из ЗУП</Text>
                   </Pressable>
                   <Pressable testID="native-company-edit" disabled={offlineMode || mutating} onPress={openEdit} accessibilityRole="button" accessibilityLabel={`Изменить ${companyNodeTitle(selectedNode)}`} style={[styles.editorIcon, { borderColor: tokens.border }]}>
@@ -944,13 +946,14 @@ const styles = StyleSheet.create({
   error: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
   mutationError: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   mutationMessage: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '700' },
-  searchBox: { minHeight: 48, borderRadius: 14, borderWidth: 1, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
-  searchInput: { flex: 1, minWidth: 0, fontSize: 14, paddingVertical: 8 },
-  clearSearch: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: -10 },
-  blockTabs: { gap: 7, paddingBottom: 8 },
+  searchControls: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6, alignItems: 'center' },
+  searchField: { flexBasis: 320, minWidth: 0, flexGrow: 1, flexShrink: 1 },
+  pathStrip: { flexBasis: 320, minWidth: 0, flexGrow: 1, flexShrink: 1 },
+  blockTabs: { gap: 7 },
   blockTab: { minHeight: 44, maxWidth: 240, borderRadius: 22, borderWidth: 1, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
   blockText: { fontSize: 12, fontWeight: '800' },
-  breadcrumbs: { alignItems: 'center', paddingBottom: 8 },
+  pathToggle: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  breadcrumbs: { alignItems: 'center' },
   breadcrumbItem: { flexDirection: 'row', alignItems: 'center' },
   breadcrumbButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 5 },
   breadcrumbText: { fontSize: 12, fontWeight: '700' },
@@ -958,10 +961,10 @@ const styles = StyleSheet.create({
   list: { paddingBottom: 12 },
   emptyList: { flexGrow: 1, paddingBottom: 12 },
   listHeader: { paddingBottom: 5 },
-  editorActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 12 },
-  editorPrimary: { minHeight: 44, borderRadius: 12, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  editorActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4, marginBottom: 8 },
+  editorPrimary: { minHeight: 44, borderRadius: 12, minWidth: 48, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
   editorPrimaryText: { color: '#fff', fontSize: 12, fontWeight: '900' },
-  editorSecondary: { minHeight: 44, borderRadius: 12, borderWidth: 1, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  editorSecondary: { minHeight: 44, borderRadius: 12, borderWidth: 1, minWidth: 48, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
   editorSecondaryText: { fontSize: 12, fontWeight: '900' },
   editorIcon: { width: 44, height: 44, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   sectionTitle: { marginBottom: 8, fontSize: 15, fontWeight: '900' },

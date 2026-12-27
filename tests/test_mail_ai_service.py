@@ -21,7 +21,8 @@ class _FakeOpenRouterClient:
 
 
 @pytest.fixture(autouse=True)
-def _reset_mail_ai_privacy_metrics():
+def _reset_mail_ai_privacy_metrics(monkeypatch):
+    monkeypatch.setenv("MAIL_SUMMARY_PROVIDER", "routerai")
     reset_mail_ai_privacy_state()
     yield
     reset_mail_ai_privacy_state()

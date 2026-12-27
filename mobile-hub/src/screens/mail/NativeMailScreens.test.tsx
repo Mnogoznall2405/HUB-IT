@@ -24,6 +24,7 @@ import { IncomingShareGate } from '../../share/IncomingShareGate';
 import { NativeMailComposeScreen } from './NativeMailComposeScreen';
 import { NativeMailConversationScreen } from './NativeMailConversationScreen';
 import { NativeMailInboxScreen } from './NativeMailInboxScreen';
+import { MailReadingOrderContext } from '../../mail/mailReadingOrder';
 import { NativeMailMessageScreen } from './NativeMailMessageScreen';
 
 const mockRichInject = jest.fn();
@@ -1050,6 +1051,7 @@ it('archives selected messages from the compact selection header', async () => {
   const row = await view.findByTestId('native-mail-message-message-1');
   fireEvent(row, 'onLongPress');
   await waitFor(() => expect(view.getByTestId('native-mail-selection-header')).toBeTruthy());
+  expect(view.queryByLabelText('Написать письмо')).toBeNull();
   fireEvent.press(view.getByLabelText('Архивировать'));
   await waitFor(() => expect(mailApi.bulkMailMessageAction).toHaveBeenCalledWith({
     mailboxId: 'box-1', action: 'move', messageIds: ['message-1'], targetFolder: 'archive', permanent: false,
@@ -1597,7 +1599,7 @@ it('opens a targeted message and can reveal the first unread message', async () 
 it('loads a conversation and replies to its latest message', async () => {
   mockedParams.mockReturnValue({ conversationId: 'thread-1', mailboxId: 'box-1', folder: 'inbox' });
   const view = await render(<NativeMailConversationScreen />);
-  await waitFor(() => expect(view.getByText('1 сообщений · 1 участников')).toBeTruthy());
+  await waitFor(() => expect(view.getByText('Сообщений: 1 · Участников: 1')).toBeTruthy());
   fireEvent.press(view.getByLabelText('Ответить'));
   expect(router.push).toHaveBeenCalledWith({
     pathname: '/(shell)/mail/compose',
@@ -2131,8 +2133,52 @@ it('loads the existing AI summary inside the native reader', async () => {
 
   fireEvent.press(view.getByTestId('native-mail-summarize'));
 
-  await waitFor(() => expect(mailApi.summarizeMailMessage).toHaveBeenCalledWith('message-1', 'box-1'));
+  await waitFor(() => expect(mailApi.summarizeMailMessage).toHaveBeenCalledWith('message-1', 'box-1', expect.any(AbortSignal)));
   expect(await view.findByText('Короткий пересказ письма.')).toBeTruthy();
+});
+
+it('retries an empty summary and reopens the result without another AI call', async () => {
+  mockedParams.mockReturnValue({ messageId: 'message-1', mailboxId: 'box-1', folder: 'inbox' });
+  (mailApi.summarizeMailMessage as jest.Mock).mockResolvedValueOnce({ summary: '   ' });
+  const view = await render(<NativeMailMessageScreen />);
+  await fireEvent.press(await view.findByLabelText('Пересказать письмо'));
+  await fireEvent.press(await view.findByLabelText('Повторить пересказ'));
+  expect(await view.findByText('Короткий пересказ письма.')).toBeTruthy();
+  await fireEvent.press(view.getByLabelText('Скрыть пересказ письма'));
+  expect(view.queryByTestId('native-mail-summary')).toBeNull();
+  await fireEvent.press(view.getByLabelText('Показать пересказ письма'));
+  expect(view.getByText('Короткий пересказ письма.')).toBeTruthy();
+  expect(mailApi.summarizeMailMessage).toHaveBeenCalledTimes(2);
+});
+
+it('cancels a pending summary when the reader moves to another message', async () => {
+  mockedParams.mockReturnValue({ messageId: 'message-1', mailboxId: 'box-1', folder: 'inbox' });
+  (mailApi.summarizeMailMessage as jest.Mock).mockReturnValueOnce(new Promise(() => {}));
+  const view = await render(<NativeMailMessageScreen />);
+  await fireEvent.press(await view.findByLabelText('Пересказать письмо'));
+  expect(view.getByText('Готовим пересказ…')).toBeTruthy();
+  const signal = (mailApi.summarizeMailMessage as jest.Mock).mock.calls[0][2];
+  mockedParams.mockReturnValue({ messageId: 'message-2', mailboxId: 'box-1', folder: 'inbox' });
+  await view.rerender(<NativeMailMessageScreen />);
+  expect(signal.aborted).toBe(true);
+  expect(view.queryByText('Готовим пересказ…')).toBeNull();
+});
+
+it('moves past the original five-message window and keeps route parameters bounded', async () => {
+  const ids = Array.from({ length: 7 }, (_, index) => 'message-' + index);
+  const scope = { mailboxId: 'box-1', folder: 'inbox' };
+  mockedParams.mockReturnValue({ ...scope, messageId: ids[2], sequence: JSON.stringify(ids.slice(0, 5)) });
+  const view = await render(
+    <MailReadingOrderContext.Provider value={{ current: { ...scope, userId: 1, ids } }}>
+      <NativeMailMessageScreen />
+    </MailReadingOrderContext.Provider>,
+  );
+  await fireEvent.press(await view.findByTestId('native-mail-message-file-actions'));
+  await fireEvent.press(await view.findByTestId('native-mail-next-message'));
+  expect(router.replace).toHaveBeenCalledWith({
+    pathname: '/(shell)/mail/[messageId]',
+    params: { ...scope, messageId: ids[3], sequence: JSON.stringify(ids.slice(1, 6)) },
+  });
 });
 
 it('moves to the next loaded inbox message from the reference-style top navigation', async () => {

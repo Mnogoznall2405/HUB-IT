@@ -107,7 +107,7 @@ export function NativeFeedInboxScreen() {
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
-  const allowed = hasPermission('dashboard.read');
+  const allowed = hasPermission('announcements.read');
   const canPublish = hasPermission('announcements.write');
   const canModerate = hasPermission('announcements.moderate');
   const canManage = canPublish || canModerate;
@@ -122,6 +122,9 @@ export function NativeFeedInboxScreen() {
   const [categoryAdminOpen, setCategoryAdminOpen] = useState(false);
   const [categoryName, setCategoryName] = useState('');
   const [editingCategoryId, setEditingCategoryId] = useState('');
+  const [categoryError, setCategoryError] = useState('');
+  const [tagSearch, setTagSearch] = useState('');
+  const [showAllTags, setShowAllTags] = useState(false);
   const [categoryBusy, setCategoryBusy] = useState(false);
   const [reactionPickerPostId, setReactionPickerPostId] = useState('');
   const [items, setItems] = useState<FeedPost[]>([]);
@@ -331,11 +334,31 @@ export function NativeFeedInboxScreen() {
     }
   }, [offlineMode, patchPost]);
 
+  const resetCategory = () => {
+    setEditingCategoryId('');
+    setCategoryName('');
+    setCategoryError('');
+  };
+  const closeFilters = () => {
+    resetCategory();
+    setCategoryAdminOpen(false);
+    setTagSearch('');
+    setShowAllTags(false);
+    setFiltersOpen(false);
+  };
+  const editingCategory = categories.find(item => item.id === editingCategoryId);
+  const saveDisabled = categoryName.trim().length < 2 || categoryBusy || offlineMode;
+  const tagQuery = tagSearch.trim().replace(/^#/, '').toLowerCase();
+  const matchingTags = tagQuery ? tags.filter(item => item.name.toLowerCase().includes(tagQuery)) : tags;
+  const visibleTags = showAllTags ? matchingTags : matchingTags.slice(0, 20);
+  const selectedTag = matchingTags.find(item => item.name === tag);
+  if (selectedTag && !visibleTags.includes(selectedTag)) visibleTags.push(selectedTag);
+
   const saveCategory = useCallback(async () => {
     const name = categoryName.trim();
     if (name.length < 2 || categoryBusy || offlineMode) return;
     setCategoryBusy(true);
-    setError('');
+    setCategoryError('');
     try {
       if (editingCategoryId) {
         const current = categories.find((item) => item.id === editingCategoryId);
@@ -348,7 +371,7 @@ export function NativeFeedInboxScreen() {
       setCategoryName('');
       setEditingCategoryId('');
     } catch (cause) {
-      setError(formatApiError(cause, 'Не удалось сохранить категорию.'));
+      setCategoryError(formatApiError(cause, 'Не удалось сохранить категорию.'));
     } finally {
       setCategoryBusy(false);
     }
@@ -359,10 +382,11 @@ export function NativeFeedInboxScreen() {
     Alert.alert('Скрыть категорию?', category.name, [
       { text: 'Отмена', style: 'cancel' },
       { text: 'Скрыть', style: 'destructive', onPress: () => {
+        setCategoryError('');
         setCategoryBusy(true);
         void deleteFeedCategory(category.id)
           .then(() => setCategories((items) => items.map((item) => item.id === category.id ? { ...item, is_active: false } : item)))
-          .catch((cause) => setError(formatApiError(cause, 'Не удалось скрыть категорию.')))
+          .catch((cause) => setCategoryError(formatApiError(cause, 'Не удалось скрыть категорию.')))
           .finally(() => setCategoryBusy(false));
       } },
     ]);
@@ -371,12 +395,12 @@ export function NativeFeedInboxScreen() {
   const activateCategory = useCallback(async (category: FeedCategory) => {
     if (categoryBusy || offlineMode) return;
     setCategoryBusy(true);
-    setError('');
+    setCategoryError('');
     try {
       const updated = await updateFeedCategory(category.id, { name: category.name, is_active: true });
       setCategories((items) => items.map((item) => item.id === category.id ? { ...item, ...updated, is_active: true } : item));
     } catch (cause) {
-      setError(formatApiError(cause, 'Не удалось восстановить категорию.'));
+      setCategoryError(formatApiError(cause, 'Не удалось восстановить категорию.'));
     } finally {
       setCategoryBusy(false);
     }
@@ -420,7 +444,7 @@ export function NativeFeedInboxScreen() {
         <AccountSectionCard
           tokens={tokens}
           title="Нет доступа"
-          description="Раздел доступен сотрудникам с правом чтения главной / ленты."
+          description="Раздел доступен сотрудникам с правом чтения ленты."
         >
           {null}
         </AccountSectionCard>
@@ -521,8 +545,8 @@ export function NativeFeedInboxScreen() {
         title="Фильтры ленты"
         subtitle="Публикации, категории и теги"
         tokens={tokens}
-        onClose={() => setFiltersOpen(false)}
-        onReset={() => { setFilter('all'); setCategoryId(''); setTag(''); }}
+        onClose={closeFilters}
+        onReset={() => { setFilter('all'); setCategoryId(''); setTag(''); setTagSearch(''); setShowAllTags(false); }}
         sections={[
           {
             kind: 'options' as const,
@@ -542,6 +566,16 @@ export function NativeFeedInboxScreen() {
             testIDPrefix: 'feed-category',
             options: [{ value: '', label: 'Все' }, ...categories.filter((item) => item.is_active !== false).map((item) => ({ value: item.id, label: item.name }))],
           },
+          ...(tags.length > 20 ? [{
+            kind: 'custom' as const,
+            key: 'tag-search',
+            title: 'Поиск по тегам',
+            children: (
+              <TextInput value={tagSearch} onChangeText={value => { setTagSearch(value); setShowAllTags(false); }}
+                accessibilityLabel="Поиск по тегам" placeholder="Название тега" placeholderTextColor={tokens.textTertiary}
+                style={[styles.categoryInput, { flex: 0, color: tokens.textPrimary, borderColor: tokens.border }]} />
+            ),
+          }] : []),
           ...(tags.length ? [{
             kind: 'options' as const,
             key: 'tag',
@@ -549,7 +583,17 @@ export function NativeFeedInboxScreen() {
             selected: tag,
             onSelect: setTag,
             testIDPrefix: 'feed-tag',
-            options: [{ value: '', label: 'Все' }, ...tags.slice(0, 20).map((item) => ({ value: item.name, label: `#${item.name}` }))],
+            options: [{ value: '', label: 'Все' }, ...visibleTags.map((item) => ({ value: item.name, label: `#${item.name}` }))],
+          }] : []),
+          ...(matchingTags.length > visibleTags.length ? [{
+            kind: 'custom' as const,
+            key: 'more-tags',
+            title: '',
+            children: (
+              <Pressable accessibilityRole="button" onPress={() => setShowAllTags(true)} style={[styles.adminToggle, { borderColor: tokens.borderSoft }]}>
+                <Text style={{ color: tokens.accentText }}>Показать все теги ({matchingTags.length})</Text>
+              </Pressable>
+            ),
           }] : []),
           ...(canModerate ? [{
             kind: 'custom' as const,
@@ -557,17 +601,32 @@ export function NativeFeedInboxScreen() {
             title: 'Управление категориями',
             children: (
               <View>
-                <Pressable testID="feed-category-admin-toggle" accessibilityRole="button" accessibilityState={{ expanded: categoryAdminOpen }} onPress={() => setCategoryAdminOpen((value) => !value)} style={[styles.adminToggle, { borderColor: tokens.borderSoft }]}><MaterialCommunityIcons name="shape-outline" size={19} color={tokens.accentText} /><Text style={{ color: tokens.accentText, fontWeight: '600' }}>Изменить список категорий</Text></Pressable>
+                <Pressable testID="feed-category-admin-toggle" accessibilityRole="button" accessibilityState={{ expanded: categoryAdminOpen }} onPress={() => { resetCategory(); setCategoryAdminOpen(value => !value); }} style={[styles.adminToggle, { borderColor: tokens.borderSoft }]}><MaterialCommunityIcons name="shape-outline" size={19} color={tokens.accentText} /><Text style={{ color: tokens.accentText, fontWeight: '600' }}>Изменить список категорий</Text></Pressable>
                 {categoryAdminOpen ? (
                   <View style={styles.categoryAdmin}>
+                    <Text style={{ color: tokens.textPrimary, fontWeight: '700' }}>
+                      {editingCategory ? `Переименовать «${editingCategory.name}»` : 'Новая категория'}
+                    </Text>
                     <View style={styles.categoryForm}>
-                      <TextInput testID="feed-category-name" value={categoryName} onChangeText={setCategoryName} placeholder="Название категории" placeholderTextColor={tokens.textTertiary} style={[styles.categoryInput, { color: tokens.textPrimary, borderColor: tokens.border }]} />
-                      <Pressable testID="feed-category-save" accessibilityRole="button" accessibilityState={{ disabled: categoryName.trim().length < 2 || categoryBusy || offlineMode }} disabled={categoryName.trim().length < 2 || categoryBusy || offlineMode} onPress={() => { void saveCategory(); }} style={[styles.categorySave, { backgroundColor: tokens.primary }]}><MaterialCommunityIcons name="check" size={20} color={tokens.onPrimary} /></Pressable>
+                      <TextInput testID="feed-category-name" editable={!categoryBusy && !offlineMode} accessibilityLabel="Название категории" value={categoryName} onChangeText={setCategoryName} placeholder="Название категории" placeholderTextColor={tokens.textTertiary} style={[styles.categoryInput, { color: tokens.textPrimary, borderColor: tokens.border }]} />
+                      <Pressable testID="feed-category-save" accessibilityRole="button"
+                        accessibilityLabel={editingCategoryId ? 'Сохранить новое название' : 'Создать категорию'}
+                        accessibilityState={{ disabled: saveDisabled, busy: categoryBusy }}
+                        disabled={saveDisabled} onPress={() => { void saveCategory(); }}
+                        style={[styles.categorySave, { backgroundColor: tokens.primary, opacity: saveDisabled ? 0.5 : 1 }]}>
+                        <MaterialCommunityIcons name="check" size={20} color={tokens.onPrimary} />
+                      </Pressable>
                     </View>
+                    {categoryError ? <AccountStatusText tokens={tokens} error={categoryError} /> : null}
+                    {editingCategoryId ? (
+                      <Pressable accessibilityRole="button" disabled={categoryBusy} onPress={resetCategory} style={[styles.adminToggle, { borderColor: tokens.borderSoft }]}>
+                        <Text style={{ color: tokens.accentText }}>Отменить переименование</Text>
+                      </Pressable>
+                    ) : null}
                     {categories.map((category) => (
                       <View key={category.id} style={[styles.categoryRow, { borderBottomColor: tokens.borderSoft, opacity: category.is_active === false ? 0.55 : 1 }]}>
                         <Text numberOfLines={1} style={{ color: tokens.textPrimary, fontWeight: '600', flex: 1 }}>{category.name}{category.is_active === false ? ' · скрыта' : ''}</Text>
-                        <Pressable accessibilityRole="button" accessibilityLabel={`Переименовать категорию ${category.name}`} onPress={() => { setEditingCategoryId(category.id); setCategoryName(category.name); }} style={styles.iconButton}><MaterialCommunityIcons name="pencil-outline" size={19} color={tokens.accentText} /></Pressable>
+                        <Pressable accessibilityRole="button" accessibilityLabel={`Переименовать категорию ${category.name}`} disabled={categoryBusy || offlineMode} onPress={() => { setCategoryError(''); setEditingCategoryId(category.id); setCategoryName(category.name); }} style={styles.iconButton}><MaterialCommunityIcons name="pencil-outline" size={19} color={tokens.accentText} /></Pressable>
                         {category.is_active !== false ? (
                           <Pressable accessibilityRole="button" accessibilityLabel={`Скрыть категорию ${category.name}`} onPress={() => deactivateCategory(category)} style={styles.iconButton}><MaterialCommunityIcons name="eye-off-outline" size={19} color={tokens.error} /></Pressable>
                         ) : (

@@ -183,6 +183,7 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.82 },
   backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.48)' },
   sheet: {
+    width: '100%', maxWidth: 640, alignSelf: 'center',
     maxHeight: '88%',
     borderWidth: 1,
     borderBottomWidth: 0,

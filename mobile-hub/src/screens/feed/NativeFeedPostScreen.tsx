@@ -91,7 +91,7 @@ type NativeFeedPostSnapshot = {
 export function NativeFeedPostScreen() {
   const params = useLocalSearchParams<{ postId?: string | string[] }>();
   const { user, hasPermission } = useAuth();
-  return <FeedPostContent key={JSON.stringify([user?.id, params.postId, hasPermission('dashboard.read')])} />;
+  return <FeedPostContent key={JSON.stringify([user?.id, params.postId, hasPermission('announcements.read')])} />;
 }
 
 function FeedPostContent() {
@@ -104,7 +104,7 @@ function FeedPostContent() {
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const bottomInset = (useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets)?.bottom ?? 0;
-  const allowed = hasPermission('dashboard.read');
+  const allowed = hasPermission('announcements.read');
   const canWrite = hasPermission('announcements.write');
   const canModerate = hasPermission('announcements.moderate');
   const canManage = canWrite || canModerate;

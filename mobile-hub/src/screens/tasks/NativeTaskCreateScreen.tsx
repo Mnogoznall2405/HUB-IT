@@ -1,9 +1,10 @@
+import { useTaskPeopleSearch } from '../../tasks/useTaskPeopleSearch';
 import { useNativeFormDraft } from '../../drafts/useNativeFormDraft';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
 import { useUnsavedFormGuard } from '../../navigation/useUnsavedFormGuard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, type ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatApiError } from '../../api/formatError';
 import { listDepartments, type DepartmentRecord } from '../../api/departmentsApi';
 import {
@@ -29,7 +30,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { readNativeSnapshot, writeNativeSnapshot } from '../../cache/nativeSnapshotCache';
 import { HubTextField, type HubTextFieldHandle } from '../../components/ui/HubTextField';
 import { NativeSegmentedControl } from '../../components/ui/NativeFilterControls';
-import { TaskSection } from '../../components/tasks/TaskDetailPanels';
+import { TaskSection, type TaskSectionHandle } from '../../components/tasks/TaskDetailPanels';
 import { NativeMailDateField } from '../../components/mail/NativeMailDateField';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { consumeIncomingShare } from '../../share/incomingShare';
@@ -133,6 +134,12 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
   const allowed = isSubtask || hasPermission('tasks.create') || hasPermission('tasks.write');
   const canReadDepartments = hasPermission('settings.read') || hasPermission('departments.manage');
   const canCreateObject = hasPermission('tasks.write');
+  const scrollRef = useRef<ScrollView>(null);
+  const descriptionRef = useRef<HubTextFieldHandle>(null);
+  const assigneeSection = useRef<TaskSectionHandle>(null);
+  const projectSection = useRef<TaskSectionHandle>(null);
+  const dueSection = useRef<TaskSectionHandle>(null);
+  const [invalid, setInvalid] = useState<{ field: 'title' | 'assignees' | 'project' | 'due'; message: string } | null>(null);
   const titleRef = useRef<HubTextFieldHandle>(null);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -151,6 +158,8 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
   const [newProjectName, setNewProjectName] = useState('');
   const [projectSaving, setProjectSaving] = useState(false);
   const [controllers, setControllers] = useState<TaskAssignee[]>([]);
+  const [controllerQuery, setControllerQuery] = useState('');
+  const controllerSearch = useTaskPeopleSearch(controllers, controllerQuery, searchTaskControllers, allowed && !offlineMode);
   const [controllerId, setControllerId] = useState<number | null>(null);
   const [observerIds, setObserverIds] = useState<number[]>([]);
   const [objects, setObjects] = useState<TaskObject[]>([]);
@@ -376,6 +385,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
   }, []);
 
   const changeDueDate = useCallback((value: string) => {
+    setInvalid(current => current?.field === 'due' ? null : current);
     setDueDate(value);
     if (!value.trim()) setEmailReminder('default');
   }, []);
@@ -463,18 +473,22 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
 
   const submit = useCallback(async () => {
     if (submitting.current || saving || offlineMode || !draft.restored || uploadRecovery?.creating) return;
+    setError('');
     const normalizedTitle = title.trim();
     if (normalizedTitle.length < 3) {
-      setError('Название должно содержать не меньше трёх символов.');
+      setInvalid({ field: 'title', message: 'Название должно содержать не меньше трёх символов.' });
+      scrollRef.current?.scrollTo({ y: 0 });
       titleRef.current?.focus();
       return;
     }
     if (selectedAssigneeIds.length === 0) {
-      setError('Выберите хотя бы одного исполнителя.');
+      setInvalid({ field: 'assignees', message: 'Выберите хотя бы одного исполнителя.' });
+      assigneeSection.current?.reveal(scrollRef.current);
       return;
     }
     if (!isSubtask && !projectId) {
-      setError('Выберите проект задачи.');
+      setInvalid({ field: 'project', message: 'Выберите проект задачи.' });
+      projectSection.current?.reveal(scrollRef.current);
       return;
     }
 
@@ -482,13 +496,14 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
     try {
       normalizedDueAt = normalizeDueDate(dueDate);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Проверьте срок задачи.');
+      setInvalid({ field: 'due', message: cause instanceof Error ? cause.message : 'Проверьте срок задачи.' });
+      dueSection.current?.reveal(scrollRef.current);
       return;
     }
 
+    setInvalid(null);
     submitting.current = true;
     setSaving(true);
-    setError('');
     try {
       let savedDraft = await draft.write();
       // A submit can beat autosave. Keep the durable URIs used in upload keys on retry.
@@ -680,6 +695,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
   return (
     <AccountScreenScaffold
       title={isSubtask ? 'Новая подзадача' : 'Новая задача'}
+      scrollRef={scrollRef}
       footer={(<AccountPrimaryButton
         tokens={tokens}
         testID="native-task-create-submit"
@@ -734,7 +750,12 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
           testID="native-task-create-title"
           label="Название *"
           value={title}
-          onChangeText={setTitle}
+          error={invalid?.field === 'title'}
+          onChangeText={value => {
+            setTitle(value);
+            if (invalid?.field === 'title') setInvalid(null);
+          }}
+          onSubmitEditing={() => descriptionRef.current?.focus()}
           // Edits after «Создать» never reach the request snapshot — lock the
           // field while saving instead of silently dropping them.
           editable={!saving}
@@ -742,8 +763,12 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
           returnKeyType="next"
           maxLength={300}
         />
+        {invalid?.field === 'title' ? (
+          <Text accessibilityRole="alert" style={[styles.helper, { color: tokens.error }]}>{invalid.message}</Text>
+        ) : null}
         <View style={styles.fieldGap} />
         <HubTextField
+          ref={descriptionRef}
           testID="native-task-create-description"
           label="Описание"
           value={description}
@@ -758,6 +783,8 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
 
       <TaskSection
         tokens={tokens}
+        sectionRef={assigneeSection}
+        error={invalid?.field === 'assignees' && !selectedAssigneeIds.length ? invalid.message : undefined}
         testID="native-task-select-assignees"
         icon="account-multiple-outline"
         title={`Исполнители * (${selectedAssigneeIds.length})`}
@@ -835,6 +862,8 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
 
       {!isSubtask ? (
       <TaskSection tokens={tokens} title="Проект *" icon="folder-outline" testID="native-task-select-project"
+        sectionRef={projectSection}
+        error={invalid?.field === 'project' && !projectId ? invalid.message : undefined}
         hint={selectedProject?.name || selectedProject?.code || projectId || 'Выберите проект'}>
         {loadingRefs ? <AccountLoading tokens={tokens} /> : projects.length === 0 ? (
           <Text style={{ color: tokens.error }}>Нет доступных проектов. Обратитесь к администратору.</Text>
@@ -874,7 +903,8 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
       </TaskSection>
       ) : null}
 
-      <TaskSection tokens={tokens} title="Срок" icon="calendar-blank-outline" testID="native-task-select-date" hint={dueDate ? `${dueDate} · 18:00` : 'Без срока'}>
+      <TaskSection compact sectionRef={dueSection} error={invalid?.field === 'due' ? invalid.message : undefined}
+        tokens={tokens} title="Срок" icon="calendar-blank-outline" testID="native-task-select-date" hint={dueDate ? `${dueDate} · 18:00` : 'Без срока'}>
         <NativeMailDateField testID="native-task-due-picker" value={dueDate} label="Календарь" tokens={tokens} onChange={changeDueDate} />
         <HubTextField
           testID="native-task-create-due"
@@ -905,7 +935,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
           </View>
         ) : null}
       </TaskSection>
-      <TaskSection tokens={tokens} title="Приоритет" icon="flag-outline" hint={taskPriorityLabel(priority)}>
+      <TaskSection compact tokens={tokens} title="Приоритет" icon="flag-outline" hint={taskPriorityLabel(priority)}>
         <View style={styles.choiceWrap}>
           {TASK_PRIORITY_OPTIONS.map((option) => (
             <ChoiceChip
@@ -921,10 +951,17 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
       <TaskSection tokens={tokens} title="Параметры" testID="native-task-parameters" icon="tune-variant"
         hint={[controllerId ? 'Назначен контролёр' : '', observerIds.length ? `Наблюдатели: ${observerIds.length}` : '', objectId ? 'Выбран объект' : '', departmentId ? 'Выбран отдел' : ''].filter(Boolean).join(' · ') || 'Участники, объект и доступ'}>
       <AccountSectionCard tokens={tokens} collapsible title="Контролёр">
+        <HubTextField label="Поиск контролёра" value={controllerQuery} onChangeText={setControllerQuery} />
+        {controllerSearch.pending ? <ActivityIndicator color={tokens.accentText} /> : null}
+        {controllerSearch.failed ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>Не удалось обновить список контролёров.</Text> : null}
         <View style={styles.choiceWrap}>
           <ChoiceChip label="Без контролёра" selected={controllerId === null} tokens={tokens} onPress={() => setControllerId(null)} />
-          {controllers.map((item) => (
-            <ChoiceChip testID={`native-task-controller-${item.id}`} key={item.id} label={assigneeLabel(item)} selected={controllerId === Number(item.id)} tokens={tokens} onPress={() => setControllerId(Number(item.id))} />
+          {controllerSearch.people.map((item) => (
+            <ChoiceChip testID={`native-task-controller-${item.id}`} key={item.id} label={assigneeLabel(item)} selected={controllerId === Number(item.id)} tokens={tokens}
+              onPress={() => {
+                setControllers(current => current.some(person => person.id === item.id) ? current : [item, ...current]);
+                setControllerId(Number(item.id));
+              }} />
           ))}
         </View>
       </AccountSectionCard>
@@ -1012,7 +1049,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
       ) : null}
 
       </TaskSection>
-      <TaskSection tokens={tokens} icon="format-list-checks" title={`Чек-лист (${checklistItems.length})`}>
+      <TaskSection compact tokens={tokens} icon="format-list-checks" title={`Чек-лист (${checklistItems.length})`}>
         <HubTextField testID="native-task-create-checklist-input" label="Новый пункт" value={checklistText} onChangeText={setChecklistText} returnKeyType="done" onSubmitEditing={addChecklistItem} />
         <View style={styles.inlineActions}><AccountSecondaryButton tokens={tokens} label="Добавить пункт" disabled={saving || !checklistText.trim()} onPress={addChecklistItem} /></View>
         {checklistItems.map((item) => (
@@ -1023,7 +1060,7 @@ function TaskCreateForm({ parentTaskId = '', parentTitle = '' }: CreateScreenPro
         ))}
       </TaskSection>
 
-      <TaskSection tokens={tokens} icon="paperclip" title={`Файлы (${files.length})`}>
+      <TaskSection compact tokens={tokens} icon="paperclip" title={`Файлы (${files.length})`}>
         <Text style={{ color: tokens.textSecondary }}>До 20 МБ на файл.</Text>
         <AccountSecondaryButton tokens={tokens} label="Добавить файл" disabled={saving} onPress={() => { void addFile(); }} />
         {files.map((file) => (
@@ -1070,7 +1107,7 @@ const styles = StyleSheet.create({
   headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   error: { fontSize: 13, fontWeight: '700' },
   warning: { fontSize: 13, fontWeight: '700' },
-  fieldGap: { height: 12 },
+  fieldGap: { height: 6 },
   descriptionField: { minHeight: 78 },
   helper: { marginTop: 8, fontSize: 13, fontWeight: '600' },
   subsection: { marginTop: 18 },

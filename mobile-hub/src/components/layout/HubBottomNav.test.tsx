@@ -96,7 +96,7 @@ describe('HubBottomNav update badge', () => {
 
 it('grows the bar and label allowance with system text size and hides it from accessibility when closed', async () => {
   const view = await render(<HubBottomNav currentPath="/menu" />);
-  expect(StyleSheet.flatten(view.getByTestId('hub-bottom-nav-row').props.style).height).toBe(66);
+  expect(StyleSheet.flatten(view.getByTestId('hub-bottom-nav-row').props.style).height).toBe(58);
   mockFontScale = 2;
   await view.rerender(<HubBottomNav currentPath="/menu" />);
   expect(StyleSheet.flatten(view.getByTestId('hub-bottom-nav-row').props.style).height).toBe(104);

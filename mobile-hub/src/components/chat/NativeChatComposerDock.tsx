@@ -130,7 +130,7 @@ export function NativeChatComposerDock({
       if (cause instanceof NativeMicrophonePermissionError) {
         Alert.alert(
           'Нет доступа к микрофону',
-          'Разрешите HUB-IT записывать звук в настройках Android.',
+          'Разрешите HUB-IT записывать звук в настройках устройства.',
           [
             { text: 'Отмена', style: 'cancel' },
             { text: 'Открыть настройки', onPress: () => void openAppPermissionSettings() },

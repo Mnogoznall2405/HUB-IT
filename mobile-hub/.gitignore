@@ -13,6 +13,10 @@ dist/
 .env
 .env.local
 google-services.json
+GoogleService-Info*.plist
+*.ipa
+*.p8
+*.mobileprovision
 *.keystore
 *.jks
 .expo-web-test/

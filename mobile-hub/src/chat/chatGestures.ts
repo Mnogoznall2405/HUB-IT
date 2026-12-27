@@ -51,6 +51,8 @@ export const FOLDER_SWIPE_FLICK_MIN_DP = 36;
 
 export function shouldTriggerFolderSwipe(dx: number, velocityX = 0): boolean {
   'worklet';
+  // A decisive flick back towards the starting folder cancels even a long drag.
+  if (Math.abs(velocityX) >= FOLDER_SWIPE_FLICK_VELOCITY && dx * velocityX < 0) return false;
   return Math.abs(dx) >= FOLDER_SWIPE_TRIGGER_DP
     || (
       Math.abs(dx) >= FOLDER_SWIPE_FLICK_MIN_DP

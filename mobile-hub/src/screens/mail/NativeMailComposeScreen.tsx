@@ -1551,7 +1551,7 @@ function AttachmentRow({ disabled, name, size, file, saved, note, tokens, onRemo
 const styles = StyleSheet.create({
   composeCard: { borderRadius: 19, paddingHorizontal: 12, paddingVertical: 4, overflow: 'hidden' },
   bodyCard: { flexGrow: 1, minHeight: 196, paddingVertical: 10, marginBottom: 0 },
-  sendButton: { minHeight: 40, minWidth: 44, borderRadius: 20, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  sendButton: { minHeight: 44, minWidth: 44, borderRadius: 20, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   sendButtonText: { color: '#fff', fontSize: 14, lineHeight: 19, fontWeight: '600' },
   toolbar: { minHeight: 48, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 2 },
   toolbarSpacer: { flex: 1 },

@@ -27,7 +27,7 @@ export default function Index() {
       // pending deep link — without waiting for the network session check.
       await unlockWithBiometrics();
     } catch (cause: unknown) {
-      setUnlockError(formatApiError(cause, 'Не удалось войти по отпечатку'));
+      setUnlockError(formatApiError(cause, 'Не удалось войти по биометрии'));
     } finally {
       setUnlocking(false);
     }
@@ -45,9 +45,9 @@ export default function Index() {
               onPress={() => { void onBiometricUnlock(); }}
               loading={unlocking}
               disabled={unlocking}
-              accessibilityLabel="Войти по отпечатку пальца"
+              accessibilityLabel="Войти по биометрии"
             >
-              Войти по отпечатку
+              Войти по биометрии
             </HubButton>
             {unlockError ? (
               <Text accessibilityRole="alert" style={[styles.unlockError, { color: tokens.error }]}>

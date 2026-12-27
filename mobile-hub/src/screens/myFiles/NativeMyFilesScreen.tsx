@@ -2044,7 +2044,7 @@ const styles = StyleSheet.create({
   pendingMeta: { flex: 1, minWidth: 0 },
   pendingName: { fontSize: 13, fontWeight: '700' },
   pendingSize: { marginTop: 1, fontSize: 11 },
-  pendingRemove: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  pendingRemove: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   uploadProgress: { marginTop: 8 },
   progressName: { fontSize: 12, fontWeight: '700' },
   progressValue: { marginTop: 2, fontSize: 11 },

@@ -23,8 +23,8 @@ import { goBackOrReplace } from './accountBack';
 
 const PUSH_STATUS_LABELS: Record<string, string> = {
   unsupported: 'Не поддерживаются',
-  disabled: 'Не настроены на сервере',
-  denied: 'Запрещены в Android',
+  disabled: 'Не настроены',
+  denied: 'Запрещены в настройках устройства',
   registered: 'Включены',
   error: 'Ошибка',
 };
@@ -60,7 +60,7 @@ export function NativeNotificationsSettingsScreen() {
       const next = await execute(command) as { status?: string; message?: string };
       setPushState(next);
     } catch (error) {
-      setStatus({ error: formatApiError(error, 'Не удалось получить состояние Android push.'), message: '' });
+      setStatus({ error: formatApiError(error, 'Не удалось проверить уведомления.'), message: '' });
     } finally {
       setPushBusy(false);
     }
@@ -68,7 +68,7 @@ export function NativeNotificationsSettingsScreen() {
 
   useEffect(() => {
     void loadChannels();
-    if (Platform.OS === 'android') void loadPush();
+    if (Platform.OS !== 'web') void loadPush();
   }, [loadChannels, loadPush]);
 
   const toggleChannel = useCallback(async (key: string, enabled: boolean) => {
@@ -134,8 +134,8 @@ export function NativeNotificationsSettingsScreen() {
           </>
         )}
       </AccountSectionCard>
-      {Platform.OS === 'android' ? (
-        <AccountSectionCard tokens={tokens} icon="cellphone-message" title="Android push" description="Работают, даже когда HUB-IT закрыт.">
+      {Platform.OS !== 'web' ? (
+        <AccountSectionCard tokens={tokens} icon="cellphone-message" title={Platform.OS === 'ios' ? 'Уведомления iOS' : 'Android push'} description="Работают, даже когда HUB-IT закрыт.">
           <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>
             {PUSH_STATUS_LABELS[String(pushState?.status || '')] || (pushBusy ? 'Проверяем…' : 'Не проверено')}
           </Text>
@@ -152,24 +152,26 @@ export function NativeNotificationsSettingsScreen() {
             <AccountSecondaryButton
               tokens={tokens}
               disabled={pushBusy}
-              label="Настройки Android"
+              label={Platform.OS === 'ios' ? 'Настройки iOS' : 'Настройки Android'}
               onPress={() => { void execute('notifications.openSettings'); }}
             />
           </View>
-          <Text style={{ color: tokens.textSecondary, marginTop: 10, marginBottom: 8, fontSize: 12 }}>
-            Звук и вибрация настраиваются отдельно для каждого типа.
-          </Text>
-          <View style={styles.actions}>
-            {ANDROID_PUSH_CHANNELS.map(([channelId, label]) => (
-              <AccountSecondaryButton
-                key={channelId}
-                tokens={tokens}
-                disabled={pushBusy}
-                label={label}
-                onPress={() => { void execute('notifications.openChannelSettings', { channelId }); }}
-              />
-            ))}
-          </View>
+          {Platform.OS === 'android' ? <>
+            <Text style={{ color: tokens.textSecondary, marginTop: 10, marginBottom: 8, fontSize: 12 }}>
+              Звук и вибрация настраиваются отдельно для каждого типа.
+            </Text>
+            <View style={styles.actions}>
+              {ANDROID_PUSH_CHANNELS.map(([channelId, label]) => (
+                <AccountSecondaryButton
+                  key={channelId}
+                  tokens={tokens}
+                  disabled={pushBusy}
+                  label={label}
+                  onPress={() => { void execute('notifications.openChannelSettings', { channelId }); }}
+                />
+              ))}
+            </View>
+          </> : null}
         </AccountSectionCard>
       ) : null}
     </AccountScreenScaffold>
@@ -197,7 +199,7 @@ function ToggleRow({
     <View style={indent ? styles.toggleIndent : null}>
       <View style={styles.toggle}>
         <Text style={{ color: tokens.textPrimary, fontWeight: '700', flex: 1 }}>{label}</Text>
-        <Switch value={value} onValueChange={onValueChange} disabled={disabled} />
+        <Switch accessibilityLabel={label} value={value} onValueChange={onValueChange} disabled={disabled} />
       </View>
       {description ? (
         <Text style={{ color: tokens.textSecondary, fontSize: 12, marginTop: -4, marginBottom: 6, paddingRight: 52 }}>

@@ -74,7 +74,7 @@ it('edits bot settings without replacing existing tool or access configuration',
 it('does not fetch server variables before fingerprint confirmation', async () => {
   const view = await render(<NativeAdminEnvEditor />);
   expect(api.getAdminEnvSettings).not.toHaveBeenCalled();
-  await fireEvent.press(view.getByText('Открыть по отпечатку'));
+  await fireEvent.press(view.getByText('Открыть по биометрии'));
   await waitFor(() => expect(view.getByText('TEST_SETTING')).toBeTruthy());
   expect(unlockBiometricAppLock).toHaveBeenCalledTimes(1);
   expect(api.getAdminEnvSettings).toHaveBeenCalledTimes(1);
@@ -83,8 +83,8 @@ it('does not fetch server variables before fingerprint confirmation', async () =
 it('keeps server variables locked if screen capture protection fails', async () => {
   (ScreenCapture.preventScreenCaptureAsync as jest.Mock).mockRejectedValueOnce(new Error('unavailable'));
   const view = await render(<NativeAdminEnvEditor />);
-  await fireEvent.press(view.getByText('Открыть по отпечатку'));
-  await waitFor(() => expect(view.getByText('Не удалось подтвердить отпечаток или включить защиту экрана.')).toBeTruthy());
+  await fireEvent.press(view.getByText('Открыть по биометрии'));
+  await waitFor(() => expect(view.getByText('Не удалось подтвердить личность или включить защиту экрана.')).toBeTruthy());
   expect(api.getAdminEnvSettings).not.toHaveBeenCalled();
 });
 
@@ -96,12 +96,12 @@ it('clears server variables on background and requires a new unlock', async () =
   });
   try {
     const view = await render(<NativeAdminEnvEditor />);
-    await fireEvent.press(view.getByText('Открыть по отпечатку'));
+    await fireEvent.press(view.getByText('Открыть по биометрии'));
     await waitFor(() => expect(view.getByText('TEST_SETTING')).toBeTruthy());
     await act(async () => { AppState.currentState = 'background'; listeners.forEach(listener => listener('background')); });
     expect(view.queryByText('TEST_SETTING')).toBeNull();
     await act(async () => { AppState.currentState = 'active'; listeners.forEach(listener => listener('active')); });
-    expect(view.getByText('Открыть по отпечатку')).toBeTruthy();
+    expect(view.getByText('Открыть по биометрии')).toBeTruthy();
     expect(api.getAdminEnvSettings).toHaveBeenCalledTimes(1);
   } finally { listen.mockRestore(); }
 });

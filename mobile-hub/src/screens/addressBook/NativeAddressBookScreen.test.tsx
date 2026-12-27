@@ -416,7 +416,7 @@ describe('NativeAddressBookScreen', () => {
 
     await waitFor(() => expect(view.getByText('Ivanov Ivan Ivanovich')).toBeTruthy());
     await waitFor(
-      () => expect(view.getByText('Адресная книга загружена, но offline-копию обновить не удалось.')).toBeTruthy(),
+      () => expect(view.getByText('Адресная книга загружена, но офлайн-копию обновить не удалось.')).toBeTruthy(),
       { timeout: 3000 },
     );
   });
@@ -425,7 +425,7 @@ describe('NativeAddressBookScreen', () => {
     setViewerAuth();
     jest.mocked(addressBookSnapshot.writeNativeAddressBookSnapshot).mockResolvedValueOnce(false);
     const view = await render(<NativeAddressBookScreen />);
-    await view.findByText(/offline-копию обновить не удалось/, {}, { timeout: 3000 });
+    await view.findByText(/офлайн-копию обновить не удалось/, {}, { timeout: 3000 });
     mockAuth.offlineMode = true;
     await view.rerender(<NativeAddressBookScreen />);
     expect(listData(view)).toEqual([sampleItem]);
@@ -433,7 +433,7 @@ describe('NativeAddressBookScreen', () => {
     await view.rerender(<NativeAddressBookScreen />);
     await waitFor(() => expect(addressBookSnapshot.writeNativeAddressBookSnapshot).toHaveBeenCalledTimes(2));
     expect(addressBookSnapshot.writeNativeAddressBookSnapshot).toHaveBeenLastCalledWith(2, expect.objectContaining({ items: [sampleItem] }));
-    expect(view.queryByText(/offline-копию обновить не удалось/)).toBeNull();
+    expect(view.queryByText(/офлайн-копию обновить не удалось/)).toBeNull();
     expect(addressBookApi.getCompleteAddressBook).toHaveBeenCalledTimes(1);
   });
 

@@ -1189,87 +1189,81 @@ export function NativeChatThreadScreen({
           </View>
         ) : (
           <Animated.View style={[styles.listWrap, listKeyboardStyle]}>
-          <Image
-            source={CHAT_THREAD_PATTERN_SOURCE[chatTokens.scheme]}
-            style={styles.pattern}
-            resizeMode="repeat"
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-          />
-          <FlatList
-            ref={listRef}
-            testID="native-chat-message-list"
-            data={messages}
-            keyExtractor={chatMessageKey}
-            inverted
-            contentContainerStyle={styles.list}
-            renderItem={renderMessage}
-            extraData={`${unreadBoundaryId}|${canWrite}|${offlineMode}`}
-            onEndReached={handleMessageListEndReached}
-            onEndReachedThreshold={0.35}
-            onScroll={handleMessageListScroll}
-            onViewableItemsChanged={handleViewableItemsChanged.current}
-            viewabilityConfig={CHAT_LIST_VIEWABILITY_CONFIG}
-            onLayout={handleMessageListLayoutChange}
-            onContentSizeChange={handleMessageContentSizeChange}
-            scrollEventThrottle={32}
-            maintainVisibleContentPosition={
-              shouldUseMaintainVisibleContentPosition(holdVisiblePosition, !showJumpToBottom)
-                ? CHAT_LIST_MAINTAIN_VISIBLE_POSITION
-                : undefined
-            }
-            onScrollToIndexFailed={handleMessageScrollFailure}
-            initialNumToRender={16}
-            maxToRenderPerBatch={8}
-            windowSize={7}
-            updateCellsBatchingPeriod={50}
-            // Android can detach the contents of variable-height inverted rows after
-            // scrollToIndex/highlight updates, leaving an empty message bubble.
-            removeClippedSubviews={false}
-            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-            keyboardShouldPersistTaps="handled"
-            ListEmptyComponent={listEmptyComponent}
-            ListFooterComponent={olderMessagesLoader}
-          />
+            {/* Keep jump actions inside the actual list viewport, above the keyboard and any composer height. */}
+            <View style={styles.listWrap}>
+              <Image
+                source={CHAT_THREAD_PATTERN_SOURCE[chatTokens.scheme]}
+                style={styles.pattern}
+                resizeMode="repeat"
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+              />
+              <FlatList
+                ref={listRef}
+                testID="native-chat-message-list"
+                data={messages}
+                keyExtractor={chatMessageKey}
+                inverted
+                contentContainerStyle={styles.list}
+                renderItem={renderMessage}
+                extraData={`${unreadBoundaryId}|${canWrite}|${offlineMode}`}
+                onEndReached={handleMessageListEndReached}
+                onEndReachedThreshold={0.35}
+                onScroll={handleMessageListScroll}
+                onViewableItemsChanged={handleViewableItemsChanged.current}
+                viewabilityConfig={CHAT_LIST_VIEWABILITY_CONFIG}
+                onLayout={handleMessageListLayoutChange}
+                onContentSizeChange={handleMessageContentSizeChange}
+                scrollEventThrottle={32}
+                maintainVisibleContentPosition={
+                  shouldUseMaintainVisibleContentPosition(holdVisiblePosition, !showJumpToBottom)
+                    ? CHAT_LIST_MAINTAIN_VISIBLE_POSITION
+                    : undefined
+                }
+                onScrollToIndexFailed={handleMessageScrollFailure}
+                initialNumToRender={16}
+                maxToRenderPerBatch={8}
+                windowSize={7}
+                updateCellsBatchingPeriod={50}
+                // Android can detach the contents of variable-height inverted rows after
+                // scrollToIndex/highlight updates, leaving an empty message bubble.
+                removeClippedSubviews={false}
+                keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+                keyboardShouldPersistTaps="handled"
+                ListEmptyComponent={listEmptyComponent}
+                ListFooterComponent={olderMessagesLoader}
+              />
+              <View pointerEvents="box-none" style={styles.jumpRow}>
+                {returnAnchorId ? (
+                  <Pressable
+                    style={styles.returnAnchorChip}
+                    onPress={() => void returnToAnchor()}
+                    accessibilityRole="button"
+                    accessibilityLabel="Вернуться к исходному сообщению"
+                  >
+                    <MaterialCommunityIcons name="arrow-u-left-top" size={18} color={chatTokens.accentText} />
+                    <Text numberOfLines={1} style={styles.returnAnchorText}>Назад к сообщению</Text>
+                  </Pressable>
+                ) : null}
+                {unreadMentionMessageId ? (
+                  <Pressable
+                    style={styles.mentionJumpButton}
+                    onPress={() => void focusMessageById(unreadMentionMessageId)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Перейти к упоминанию"
+                  >
+                    <Text style={styles.mentionJumpText}>@</Text>
+                  </Pressable>
+                ) : null}
+                <ChatJumpToBottomButton
+                  visible={showJumpToBottom}
+                  count={newMessageCount}
+                  onPress={() => void jumpToBottom()}
+                />
+              </View>
+            </View>
           </Animated.View>
         )}
-
-        {!loading ? (
-          <ChatJumpToBottomButton
-            visible={showJumpToBottom}
-            count={newMessageCount}
-            onPress={() => void jumpToBottom()}
-          />
-        ) : null}
-
-        {/* F-MENTION-JUMP: "@" chip → first unread mention. */}
-        {unreadMentionMessageId ? (
-          <Pressable
-            style={styles.mentionJumpButton}
-            onPress={() => void focusMessageById(unreadMentionMessageId)}
-            accessibilityRole="button"
-            accessibilityLabel="Перейти к упоминанию"
-          >
-            <Text style={styles.mentionJumpText}>@</Text>
-          </Pressable>
-        ) : null}
-
-        {/* F-JUMPBACK: "back to where I was" chip after a reply/search jump. */}
-        {returnAnchorId ? (
-          <Pressable
-            style={styles.returnAnchorChip}
-            onPress={() => void returnToAnchor()}
-            accessibilityRole="button"
-            accessibilityLabel="Вернуться к исходному сообщению"
-          >
-            <MaterialCommunityIcons
-              name="arrow-u-left-top"
-              size={16}
-              color={chatTokens.accentText}
-            />
-            <Text style={styles.returnAnchorText}>Назад к сообщению</Text>
-          </Pressable>
-        ) : null}
 
         <KeyboardStickyView>
         {searchOpen && searchState.resultIndex !== null ? (
@@ -1429,10 +1423,13 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   errorTitle: { color: chatTokens.textPrimary, fontSize: 18, fontWeight: '700', textAlign: 'center' },
   draftError: { color: chatTokens.textPrimary, fontSize: 13, lineHeight: 18, paddingHorizontal: 14, paddingVertical: 8 },
+  jumpRow: {
+    position: 'absolute', right: 12, left: 12, bottom: 10,
+    flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8,
+  },
   returnAnchorChip: {
-    position: 'absolute',
-    right: 16,
-    bottom: 136,
+    flexShrink: 1,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -1448,11 +1445,8 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     shadowRadius: 6,
     shadowOffset: { width: 0, height: 3 },
   },
-  returnAnchorText: { color: chatTokens.accentText, fontSize: 13, fontWeight: '600' },
+  returnAnchorText: { flexShrink: 1, color: chatTokens.accentText, fontSize: 13, fontWeight: '600' },
   mentionJumpButton: {
-    position: 'absolute',
-    right: 76,
-    bottom: 76,
     width: 44,
     height: 44,
     borderRadius: 22,

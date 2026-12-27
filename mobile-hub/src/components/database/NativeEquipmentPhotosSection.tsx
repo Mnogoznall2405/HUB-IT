@@ -341,7 +341,7 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
   const [addSheetOpen, setAddSheetOpen] = useState(false);
   const { width, fontScale } = useWindowDimensions();
   const narrowHeader = width / (fontScale || 1) < 340;
-  const columns = width >= 560 ? 4 : 3;
+  const columns = width >= 560 ? 4 : width >= 388 ? 3 : 2;
   // Поворачивать могут и те, кто загружает, и проверяющие (право database.photo_verify).
   const canRotate = !offline && photos.length > 0 && (canWrite || photos.some((entry) => Boolean(entry.verify_permitted)));
 
@@ -956,14 +956,14 @@ const styles = StyleSheet.create({
   thumbButton: { flex: 1 },
   thumbState: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   thumbDelete: {
-    position: 'absolute', top: 6, right: 6,
-    width: 30, height: 30, borderRadius: 15,
+    position: 'absolute', top: 2, right: 2,
+    width: 44, height: 44, borderRadius: 22,
     backgroundColor: 'rgba(0,0,0,0.55)',
     alignItems: 'center', justifyContent: 'center',
   },
   thumbRotate: {
-    position: 'absolute', top: 6, left: 6,
-    width: 30, height: 30, borderRadius: 15,
+    position: 'absolute', top: 2, left: 2,
+    width: 44, height: 44, borderRadius: 22,
     backgroundColor: 'rgba(0,0,0,0.55)',
     alignItems: 'center', justifyContent: 'center',
   },

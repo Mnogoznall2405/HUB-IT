@@ -20,7 +20,7 @@ it('shows the enabled local lock when trusted devices cannot be loaded', async (
   const view = await render(<NativeSecuritySettingsScreen />);
   await waitFor(() => expect(view.getByText(/Offline devices/)).toBeTruthy());
   expect(view.getByRole('switch', { checked: true })).toBeTruthy();
-  expect(view.getByText('Отключить вход по отпечатку')).toBeTruthy();
+  expect(view.getByText('Отключить вход по биометрии')).toBeTruthy();
   expect(view.queryByText('Подтвердить вход и 2FA')).toBeNull();
 });
 
@@ -28,5 +28,5 @@ it('shows local lock settings without waiting for the server request', async () 
   jest.mocked(listTrustedDevices).mockImplementationOnce(() => new Promise(() => {}));
   const view = await render(<NativeSecuritySettingsScreen />);
   await waitFor(() => expect(view.getByRole('switch', { checked: true })).toBeTruthy());
-  expect(view.getByText('Отключить вход по отпечатку')).toBeTruthy();
+  expect(view.getByText('Отключить вход по биометрии')).toBeTruthy();
 });

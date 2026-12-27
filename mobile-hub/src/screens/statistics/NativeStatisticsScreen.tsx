@@ -7,7 +7,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -57,6 +56,7 @@ import { ProgressTrack } from '../../components/ui/WorkspaceVisuals';
 import type { FluentTokens } from '../../theme/workspaceTokens';
 import { AccountNavRow, AccountScreenScaffold } from '../account/AccountChrome';
 import { NativeDatabasePickerSheet } from '../../components/database/NativeDatabasePickerSheet';
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
 import { NativePcRemainingSheet } from './NativePcRemainingSheet';
 
@@ -89,6 +89,7 @@ function CleaningCoverage({ totals, tokens }: { totals: PcCleaningStatistics['to
   const color = tokens.scheme === 'dark' ? '#2ec8aa' : '#098472';
   return (
     <View accessible accessibilityLabel={`Почищено ${totals.cleaned_pc} из ${totals.total_pc} ПК. Чисток за период: ${totals.cleanings_period}.`}
+      accessibilityHint={`Осталось ПК: ${totals.remaining_pc}`}
       accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: percent }}
       style={[styles.coverage, { backgroundColor: tokens.panelSolid }]}>
       <View style={[styles.ring, { backgroundColor: tokens.panelInset }]}>
@@ -108,7 +109,20 @@ function CleaningCoverage({ totals, tokens }: { totals: PcCleaningStatistics['to
         </View>
       </View>
       <View style={{ flexGrow: 1, flexBasis: 125 * Math.max(1, fontScale), flexShrink: 1, gap: 5 }}>
-        <Text style={[heading, { color: tokens.textPrimary, fontSize: 17 }]}>{totals.cleaned_pc} из {totals.total_pc} ПК</Text>
+        <View style={styles.coverageCounts}>
+          <View style={styles.countColumn}>
+            <Text style={[styles.metricLabel, { color: tokens.textSecondary }]}>ПК всего</Text>
+            <Text style={[styles.countNumber, { color: tokens.textPrimary }]}>{totals.total_pc}</Text>
+          </View>
+          <View style={styles.countColumn}>
+            <Text style={[styles.metricLabel, { color: tokens.textSecondary }]}>Почищено</Text>
+            <Text style={[styles.countNumber, { color: tokens.success }]}>{totals.cleaned_pc}</Text>
+          </View>
+          <View style={styles.countColumn}>
+            <Text style={[styles.metricLabel, { color: tokens.textSecondary }]}>Осталось</Text>
+            <Text style={[styles.countNumber, { color: tokens.warning }]}>{totals.remaining_pc}</Text>
+          </View>
+        </View>
         <Text style={{ color: tokens.textSecondary }}>Чисток за период: {totals.cleanings_period}</Text>
       </View>
     </View>
@@ -179,6 +193,8 @@ function StatisticsContent() {
   const userId = Number(user?.id || 0);
 
   const [tab, setTab] = useState<StatisticsTab>('pc');
+  const { width, fontScale } = useWindowDimensions();
+  const wide = width / Math.max(1, fontScale) >= 760;
   const [periodDays, setPeriodDays] = useState(90);
   const [query, setQuery] = useState('');
   const [payloads, setPayloads] = useState<Record<string, StatisticsPayload>>({});
@@ -489,62 +505,58 @@ function StatisticsContent() {
         </Text>
       ) : null}
 
-      <View style={styles.controls}>
-        <Pressable
-          onPress={() => setDbPickerOpen(true)}
-          disabled={offlineMode || dbSwitching || databases.length < 2}
-          accessibilityRole="button"
-          accessibilityLabel={`База данных: ${currentDatabase?.name || currentDatabase?.id || 'не выбрана'}`}
-          testID="native-statistics-db"
-          style={[styles.dbChip, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}
-        >
-          <MaterialCommunityIcons name="database-outline" size={16} color={tokens.iconMuted} />
-          <Text numberOfLines={1} style={[styles.dbChipText, { color: tokens.textPrimary }]}>
-            {dbSwitching ? 'Переключение…' : (currentDatabase?.name || currentDatabase?.id || 'База не выбрана')}
-          </Text>
-          {databases.length > 1 ? <MaterialCommunityIcons name="chevron-down" size={16} color={tokens.iconMuted} /> : null}
-        </Pressable>
+      <View style={[styles.toolbar, wide && styles.toolbarWide]}>
+        <View style={[styles.controls, wide && styles.toolbarHalf]}>
+          <Pressable
+            onPress={() => setDbPickerOpen(true)}
+            disabled={offlineMode || dbSwitching || databases.length < 2}
+            accessibilityRole="button"
+            accessibilityLabel={`База данных: ${currentDatabase?.name || currentDatabase?.id || 'не выбрана'}`}
+            testID="native-statistics-db"
+            style={[styles.dbChip, { flexBasis: 136 * Math.max(1, fontScale), backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}
+          >
+            <MaterialCommunityIcons name="database-outline" size={16} color={tokens.iconMuted} />
+            <Text numberOfLines={2} style={[styles.dbChipText, { color: tokens.textPrimary }]}>
+              {dbSwitching ? 'Переключение…' : (currentDatabase?.name || currentDatabase?.id || 'База не выбрана')}
+            </Text>
+            {databases.length > 1 ? <MaterialCommunityIcons name="chevron-down" size={16} color={tokens.iconMuted} /> : null}
+          </Pressable>
 
-        <View style={[styles.search, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
-          <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
-          <TextInput
-            testID="native-statistics-search"
-            value={query}
-            onChangeText={(value) => setQuery(value.slice(0, 200))}
-            placeholder={tab === 'pc' ? 'Фильтр по филиалу' : 'Фильтр по филиалу/локации'}
-            placeholderTextColor={tokens.textTertiary}
-            accessibilityLabel="Фильтр статистики"
-            style={[styles.searchInput, { color: tokens.textPrimary }]}
-          />
-          {query ? (
-            <Pressable onPress={() => setQuery('')} accessibilityRole="button" accessibilityLabel="Очистить фильтр" style={styles.iconButton}>
-              <MaterialCommunityIcons name="close" size={18} color={tokens.iconMuted} />
-            </Pressable>
-          ) : null}
+          <View style={[styles.search, { flexBasis: 174 * Math.max(1, fontScale) }]}>
+            <NativeSearchRow
+              tokens={tokens}
+              testID="native-statistics-search"
+              value={query}
+              onChangeText={value => setQuery(value.slice(0, 200))}
+              onClear={() => setQuery('')}
+              placeholder={tab === 'pc' ? 'Филиал' : 'Филиал или локация'}
+              accessibilityLabel="Фильтр статистики"
+            />
+          </View>
         </View>
-      </View>
 
-      <View style={styles.pickerRow}>
-        <NativeTabPicker
-          options={visibleTabs.map((option) => ({ ...option, icon: STATISTICS_TAB_ICONS[option.value] }))}
-          selected={tab}
-          onSelect={(value) => setTab(value as StatisticsTab)}
-          tokens={tokens}
-          testIDPrefix="native-statistics-tab"
-          title="Раздел статистики"
-          style={styles.pickerFlex}
-        />
+        <View style={[styles.pickerRow, wide && styles.toolbarHalf]}>
+          <NativeTabPicker
+            options={visibleTabs.map((option) => ({ ...option, icon: STATISTICS_TAB_ICONS[option.value] }))}
+            selected={tab}
+            onSelect={(value) => setTab(value as StatisticsTab)}
+            tokens={tokens}
+            testIDPrefix="native-statistics-tab"
+            title="Раздел статистики"
+            style={[styles.pickerFlex, { flexBasis: 140 * Math.max(1, fontScale) }]}
+          />
 
-        <NativeTabPicker
-          options={STATISTICS_PERIOD_OPTIONS.map((option) => ({ value: String(option.value), label: option.label }))}
-          selected={String(periodDays)}
-          onSelect={(value) => setPeriodDays(Number(value))}
-          tokens={tokens}
-          testIDPrefix="native-statistics-period"
-          title="Период"
-          fallbackIcon="calendar-outline"
-          style={styles.pickerFlex}
-        />
+          <NativeTabPicker
+            options={STATISTICS_PERIOD_OPTIONS.map((option) => ({ value: String(option.value), label: option.label }))}
+            selected={String(periodDays)}
+            onSelect={(value) => setPeriodDays(Number(value))}
+            tokens={tokens}
+            testIDPrefix="native-statistics-period"
+            title="Период"
+            fallbackIcon="calendar-outline"
+            style={[styles.pickerFlex, { flexBasis: 140 * Math.max(1, fontScale) }]}
+          />
+        </View>
       </View>
 
       {currentStats && currentStats.period_days === periodDays ? (
@@ -575,12 +587,6 @@ function StatisticsContent() {
       {tab === 'pc' && pcStats ? (
         <>
           <CleaningCoverage tokens={tokens} totals={pcStats.totals} />
-          <View style={styles.metricGrid}>
-            <MetricCard label="ПК всего" value={String(pcStats.totals.total_pc)} tokens={tokens} />
-            <MetricCard label="Почищено" value={String(pcStats.totals.cleaned_pc)} color={tokens.success} tokens={tokens} />
-            <MetricCard label="Осталось" value={String(pcStats.totals.remaining_pc)} color={tokens.warning} tokens={tokens} />
-          </View>
-
           <SectionCard title="По филиалам" tokens={tokens}>
             {filteredBranches.length === 0 ? (
               <Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Нет данных по выбранному фильтру</Text>
@@ -782,30 +788,29 @@ function StatisticsContent() {
 
 const styles = StyleSheet.create({
   notice: { fontSize: 13, marginBottom: 8, paddingHorizontal: 2 },
-  controls: { gap: 8, marginBottom: 8 },
+  toolbar: { gap: 8 },
+  toolbarWide: { flexDirection: 'row', alignItems: 'center' },
+  toolbarHalf: { flex: 1, minWidth: 0 },
+  controls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   dbChip: {
     flexDirection: 'row', alignItems: 'center', gap: 6,
-    borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8,
-    alignSelf: 'flex-start', maxWidth: '100%',
+    borderWidth: 1, paddingHorizontal: 10, paddingVertical: 8,
+    minHeight: 48, borderRadius: 13, maxWidth: '100%', flexGrow: 1, flexShrink: 1,
   },
   dbChipText: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
-  search: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    borderWidth: 1, borderRadius: 10, paddingHorizontal: 10,
-  },
-  searchInput: { flex: 1, fontSize: 15, paddingVertical: 8 },
-  iconButton: { padding: 4 },
-
-  pickerRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
-  pickerFlex: { flex: 1, minWidth: 0 },
-
-  periodCaption: { fontSize: 12, marginBottom: 8 },
+  search: { flexShrink: 1, flexGrow: 2, minWidth: 0 },
+  pickerRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  pickerFlex: { flexShrink: 1, flexGrow: 1, minWidth: 0 },
+  periodCaption: { fontSize: 12 },
   loader: { marginVertical: 24 },
   errorWrap: { alignItems: 'center', gap: 12, paddingVertical: 24 },
   errorText: { fontSize: 14, textAlign: 'center' },
   primaryAction: { borderRadius: 10, paddingHorizontal: 20, paddingVertical: 10 },
   primaryActionText: { color: '#fff', fontSize: 15, fontWeight: '600' },
-  coverage: { ...raised, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', padding: 16, gap: 16 },
+  coverage: { ...raised, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', padding: 12, gap: 12 },
+  coverageCounts: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  countColumn: { flexGrow: 1, gap: 2 },
+  countNumber: { ...heading, fontSize: 20, fontVariant: ['tabular-nums'] },
   ring: { width: 96, height: 96, borderRadius: 48, justifyContent: 'center', alignItems: 'center' },
   half: { position: 'absolute', width: 48, height: 96, top: 0, overflow: 'hidden' },
   disc: { position: 'absolute', width: 96, height: 96, borderRadius: 48, overflow: 'hidden' },
@@ -817,7 +822,7 @@ const styles = StyleSheet.create({
   },
   metricLabel: { fontSize: 12 },
   metricValue: { ...heading, fontSize: 24 },
-  card: { borderRadius: 20, padding: 14, marginTop: 8, gap: 6 },
+  card: { borderRadius: 16, padding: 12, gap: 6 },
   cardTitle: { ...heading, fontSize: 17 },
   distributionWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   distributionChip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
@@ -848,5 +853,5 @@ const styles = StyleSheet.create({
   recentCellItem: { flex: 1 },
   hint: { fontSize: 12, marginTop: 4 },
   emptyText: { fontSize: 14, textAlign: 'center', paddingVertical: 16 },
-  headerAction: { padding: 6 },
+  headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
 });

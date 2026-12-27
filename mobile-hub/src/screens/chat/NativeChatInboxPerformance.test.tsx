@@ -132,3 +132,16 @@ it('does not rerender mounted conversation rows for a search keystroke or refres
     refreshSpinnerRenders: 0,
   });
 });
+
+it('updates only the changed conversation after a successful refresh of 30 records', async () => {
+  const view = await render(<NativeChatInboxScreen />);
+  await view.findByText('Conversation 29');
+  mockConversationRowRender.mockClear();
+  mockedChatApi.getConversationPage.mockResolvedValueOnce({
+    items: conversations.map((item, index) => ({ ...item, title: index === 29 ? 'Edited chat' : item.title })),
+    has_more: false, next_cursor: null,
+  });
+  await act(async () => { view.getByTestId('native-chat-inbox-list').props.refreshControl.props.onRefresh(); });
+  expect(await view.findByText('Edited chat')).toBeTruthy();
+  expect(mockConversationRowRender.mock.calls).toEqual([['conversation-29']]);
+});

@@ -37,9 +37,9 @@ ASSISTANT_ALIAS_ENV: dict[str, str] = {
     "reasoning": "HUB_ASSISTANT_MODEL_REASONING",
     "vision": "HUB_ASSISTANT_MODEL_VISION",
 }
-# Assistant-scoped upstream: only the assistant gateway routes here; every other
-# shared/llm consumer (mail, OCR, docflow, scan review) stays on the global
-# RouterAI resolution. OpenCode Go is the default because the deployment key
+# The mail summary service can reuse the Go endpoint and fast alias. Other
+# consumers (smart replies, OCR, docflow, scan review) keep global routing.
+# OpenCode Go is the default because the deployment key
 # (OPENCODE_GO_API_KEY) authorizes the Go subscription catalog on the documented
 # stock OpenAI-compatible endpoint — verified live. The legacy /zen/go/v1 shape
 # remains an accepted operator override, but it is not the default.

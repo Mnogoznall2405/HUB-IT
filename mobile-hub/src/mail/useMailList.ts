@@ -1,3 +1,5 @@
+import { earlyListSnapshot } from '../cache/earlyListSnapshot';
+import { reuseListRows } from '../utils/reuseListRows';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
 import {
@@ -115,8 +117,9 @@ export function useMailList(options: {
   const [summary, setSummary, summaryRef] = useListState<MailFolderSummary>({});
   const [folderTree, setFolderTree, folderTreeRef] = useListState<MailFolderNode[]>([]);
   const [mailboxes, setMailboxes, mailboxesRef] = useListState<MailMailbox[]>([]);
-  const [mailViewPreferences, setMailViewPreferences] = useState<NativeMailPreferences>(DEFAULT_NATIVE_MAIL_PREFERENCES);
+  const [mailViewPreferences, setMailViewPreferences, preferencesRef] = useListState<NativeMailPreferences>(DEFAULT_NATIVE_MAIL_PREFERENCES);
   const requestRef = useRef(0);
+  const pendingPageRef = useRef<number | null>(null);
   const unreadSourceRef = useRef<symbol>(Symbol('mail-list'));
   const lastFocusLoadRef = useRef<{ key: string; pending: boolean; finishedAt: number } | null>(null);
   const loadedScopeRef = useRef('');
@@ -145,22 +148,11 @@ export function useMailList(options: {
   const listGeneration = listGenerationRef.current;
   useEffect(() => () => { listGenerationRef.current += 1; }, []);
 
-  const load = useCallback(async ({ reset, refresh = false, silent = false }: { reset: boolean; refresh?: boolean; silent?: boolean }) => {
-    const requestId = ++requestRef.current;
-    if (!silent) {
-      if (refresh) setRefreshing(true);
-      else if (reset) setLoading(true);
-      else setLoadingMore(true);
-    }
-    setError('');
-    // A reset also clears the server cursor: a stale next_offset from the
-    // previous scope would skip the head of the new list on the next page.
-    if (reset) nextOffsetRef.current = 0;
-    const offset = nextOffsetRef.current;
+  const pageFilters = useCallback((targetFolder: string, offset: number) => {
     const parsedQuery = parseNativeMailSearchQuery(debouncedQuery);
-    const filters = {
+    return {
       mailboxId,
-      folder,
+      folder: targetFolder,
       folderScope: advancedFilters.folderScope,
       q: parsedQuery.q,
       unreadOnly,
@@ -175,9 +167,52 @@ export function useMailList(options: {
       limit: MAIL_PAGE_SIZE,
       offset,
     };
+  }, [advancedFilters, debouncedQuery, hasAttachments, mailboxId, unreadOnly]);
+
+  // One first-page request, valid only for the immediately following scope.
+  // Never apply it directly: load owns the cursor, offline cache and stale-response checks.
+  const prepared = useRef<{
+    scope: string;
+    generation: number;
+    started: number;
+    page: ReturnType<typeof getMailMessages> | ReturnType<typeof getMailConversations>;
+  } | null>(null);
+  const prepareFolder = useCallback((targetFolder: string) => {
+    if (!allowed || offlineMode || !userId || targetFolder === folder || advancedFilters.folderScope === 'all') return;
+    const filters = pageFilters(targetFolder, 0);
+    const scope = `${userId}:${nativeCollectionSignature({ ...filters, view })}`;
+    const page = view === 'conversations' ? getMailConversations(filters) : getMailMessages(filters);
+    // A resize or a mailbox change can cancel the transition before load runs.
+    void page.catch(() => undefined);
+    prepared.current = { scope, generation: listGenerationRef.current + 1, started: Date.now(), page };
+  }, [advancedFilters.folderScope, allowed, folder, offlineMode, pageFilters, userId, view]);
+
+  const load = useCallback(async ({ reset, refresh = false, silent = false }: { reset: boolean; refresh?: boolean; silent?: boolean }) => {
+    // FlatList may fire twice before the loading state reaches the screen.
+    // A reset can replace a pending page, but pagination cannot replace a reset.
+    if (!reset && pendingPageRef.current === requestRef.current) return;
+    const requestId = ++requestRef.current;
+    pendingPageRef.current = requestId;
+    if (!silent) {
+      if (refresh) setRefreshing(true);
+      else if (reset) setLoading(true);
+      else setLoadingMore(true);
+    }
+    setError('');
+    // A reset also clears the server cursor: a stale next_offset from the
+    // previous scope would skip the head of the new list on the next page.
+    if (reset) nextOffsetRef.current = 0;
+    const offset = nextOffsetRef.current;
+    const filters = pageFilters(folder, offset);
     const signature = nativeCollectionSignature({ ...filters, view });
     const owner = Number(userId || 0);
     const dataScope = `${owner}:${signature}`;
+    const pending = prepared.current;
+    const reuse = reset && !refresh && pending?.scope === dataScope
+      && pending.generation === listGenerationRef.current && Date.now() - pending.started < 1000;
+    if (pending && pending.generation <= listGenerationRef.current) prepared.current = null;
+    const livePage = offlineMode ? null : reuse ? pending.page
+      : view === 'conversations' ? getMailConversations(filters) : getMailMessages(filters);
     let cached = loadedScopeRef.current === dataScope;
     if (reset && !cached) {
       // The scope changed: drop the selection whether a snapshot fills the
@@ -185,10 +220,9 @@ export function useMailList(options: {
       onScopeResetRef.current?.();
       let snapshotHit = false;
       if (owner) {
-        const snapshot = await readNativeCollectionSnapshot<NativeMailInboxSnapshot>(
-          'mail-inbox',
-          owner,
-          signature,
+        const snapshot = await earlyListSnapshot(
+          readNativeCollectionSnapshot<NativeMailInboxSnapshot>('mail-inbox', owner, signature),
+          livePage,
         );
         if (requestId !== requestRef.current) return;
         if (snapshot?.data.signature === signature) {
@@ -215,8 +249,9 @@ export function useMailList(options: {
         setHasMore(false);
       }
     }
-    if (offlineMode) {
+    if (!livePage) {
       if (requestId === requestRef.current) {
+        pendingPageRef.current = null;
         if (!cached) setError('Нет подключения и сохранённой почты.');
         setLoading(false);
         setRefreshing(false);
@@ -240,10 +275,10 @@ export function useMailList(options: {
       const metadata = Promise.all([
         reset ? optional(getMailFolderSummary(mailboxId), 'Не обновлены счётчики папок.') : Promise.resolve(null),
         reloadFolderTree ? optional(getMailFolderTree(mailboxId), 'Не обновлён список папок.') : Promise.resolve(null),
-        reset && mailboxes.length === 0 ? optional(listMailboxes(true), 'Не обновлён список почтовых ящиков.') : Promise.resolve(null),
+        reset && mailboxesRef.current.length === 0 ? optional(listMailboxes(true), 'Не обновлён список почтовых ящиков.') : Promise.resolve(null),
         reloadMetadata ? optional(getNativeMailPreferences(), 'Не обновлены настройки отображения.') : Promise.resolve(null),
       ]);
-      const pageResult = await (view === 'conversations' ? getMailConversations(filters) : getMailMessages(filters));
+      const pageResult = await livePage;
       if (requestId !== requestRef.current) return;
       const nextItems: MailListItem[] = view === 'conversations'
         ? (pageResult.items as MailConversationPreview[]).map((value) => ({ kind: 'conversation' as const, key: `c:${value.conversation_id}`, value }))
@@ -252,12 +287,13 @@ export function useMailList(options: {
       nextOffsetRef.current = Number(pageResult.next_offset ?? offset + nextItems.length);
       loadedScopeRef.current = dataScope;
       setItems((current) => {
-        if (reset) return nextItems;
+        if (reset) return reuseListRows(current, nextItems, item => item.key);
         const existingKeys = new Set(current.map((item) => item.key));
         return [...current, ...nextItems.filter((item) => !existingKeys.has(item.key))];
       });
       setTotal(pageResult.total);
       setHasMore(pageResult.has_more);
+      pendingPageRef.current = null;
       setLoading(false);
       setRefreshing(false);
       setLoadingMore(false);
@@ -295,7 +331,7 @@ export function useMailList(options: {
           summary: summaryRef.current,
           folderTree: folderTreeRef.current,
           mailboxes: mailboxesRef.current,
-          preferences: viewPreferencesResult || mailViewPreferences,
+          preferences: preferencesRef.current,
         });
       }
     } catch (cause) {
@@ -305,15 +341,16 @@ export function useMailList(options: {
         : formatApiError(cause, 'Не удалось загрузить почту.'));
     } finally {
       if (requestId === requestRef.current) {
+        pendingPageRef.current = null;
         setLoading(false);
         setRefreshing(false);
         setLoadingMore(false);
       }
     }
   }, [
-    advancedFilters, debouncedQuery, folder, folderTreeRef, hasAttachments, itemsRef, mailboxId,
-    mailViewPreferences, mailboxes.length, mailboxesRef, offlineMode, setFolderTree, setItems,
-    setMailboxes, setSummary, summaryRef, unreadOnly, userId, view,
+    folder, folderTreeRef, itemsRef, mailboxId, pageFilters,
+    preferencesRef, setMailViewPreferences, mailboxesRef, offlineMode, setFolderTree, setItems,
+    setMailboxes, setSummary, summaryRef, userId, view,
   ]);
 
   // Only real navigation focus (or a user/mailbox switch) invalidates the
@@ -415,6 +452,7 @@ export function useMailList(options: {
 
   return {
     items,
+    itemsRef,
     setItems,
     total,
     setTotal,
@@ -433,6 +471,7 @@ export function useMailList(options: {
     mailViewPreferences,
     setMailViewPreferences,
     load,
+    prepareFolder,
     listScope,
     listScopeRef,
     listGeneration,

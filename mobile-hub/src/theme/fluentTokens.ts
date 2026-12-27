@@ -1,10 +1,11 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { bottomNavMetrics } from '../navigation/bottomNavMetrics';
 import { Appearance, type ColorSchemeName } from 'react-native';
 
 export type FluentColorScheme = 'light' | 'dark';
 export type FluentThemeMode = 'light' | 'dark' | 'system';
 
-export const NATIVE_BOTTOM_NAV_CONTENT_HEIGHT = 72;
+export const NATIVE_BOTTOM_NAV_CONTENT_HEIGHT = bottomNavMetrics(1).contentHeight;
 
 const LIGHT = {
   scheme: 'light' as const,

@@ -97,7 +97,7 @@ export function NativeWarehouse1CBalanceCard({
       >
         <View style={styles.content}>
           <Text selectable={expanded} numberOfLines={expanded ? undefined : 1} style={[styles.title, { color: tokens.textPrimary }]}>{item.nomenclatureName || 'Без названия'}</Text>
-          <Text numberOfLines={1} style={[styles.meta, { color: tokens.textSecondary }]}>{headLine}</Text>
+          <Text selectable={expanded} numberOfLines={expanded ? undefined : 1} style={[styles.meta, { color: tokens.textSecondary }]}>{headLine}</Text>
         </View>
         <View style={styles.qtyBlock}>
           <Text style={[styles.qty, { color: accent }]}>{formatWarehouse1cNumber(item.qtyBalance)}</Text>
@@ -111,11 +111,11 @@ export function NativeWarehouse1CBalanceCard({
           onLayout={() => detailsRef.current?.measureInWindow((_x, y, _width, height) => onExpand?.(y + height))}
           style={styles.balanceDetails}
         >
-          {item.characteristicName ? <Text numberOfLines={2} style={[styles.meta, { color: tokens.textSecondary }]}>Характеристика: {item.characteristicName}</Text> : null}
-          {seriesLabel ? <Text numberOfLines={2} style={[styles.meta, { color: tokens.textSecondary }]}>Серия: {seriesLabel}</Text> : null}
-          <Text numberOfLines={1} style={[styles.meta, { color: tokens.textSecondary }]}>Бух: {formatWarehouse1cNumber(item.costAccountingBalance)} · Ср. цена: {formatWarehouse1cNumber(item.avgPrice)}</Text>
-          {badges ? <Text numberOfLines={2} style={[styles.meta, { color: tokens.textTertiary }]}>{badges}</Text> : null}
-          {docs ? <Text numberOfLines={2} style={[styles.meta, { color: tokens.textTertiary }]}>{docs}</Text> : null}
+          {item.characteristicName ? <Text selectable style={[styles.meta, { color: tokens.textSecondary }]}>Характеристика: {item.characteristicName}</Text> : null}
+          {seriesLabel ? <Text selectable style={[styles.meta, { color: tokens.textSecondary }]}>Серия: {seriesLabel}</Text> : null}
+          <Text selectable style={[styles.meta, { color: tokens.textSecondary }]}>Бух: {formatWarehouse1cNumber(item.costAccountingBalance)} · Ср. цена: {formatWarehouse1cNumber(item.avgPrice)}</Text>
+          {badges ? <Text selectable style={[styles.meta, { color: tokens.textTertiary }]}>{badges}</Text> : null}
+          {docs ? <Text selectable style={[styles.meta, { color: tokens.textTertiary }]}>{docs}</Text> : null}
           {onMovements && item.nomenclatureRef ? (
             <Pressable
               accessibilityRole="button"
@@ -248,7 +248,7 @@ const styles = StyleSheet.create({
   rowWithIcon: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9 },
   rowPressable: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9 },
   balanceHead: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 7 },
-  qtyBlock: { alignItems: 'flex-end', gap: 0 },
+  qtyBlock: { maxWidth: '40%', flexDirection: 'row', alignItems: 'center', gap: 4 },
   balanceDetails: { paddingBottom: 9, paddingTop: 2, paddingLeft: 2, gap: 3 },
   icon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   content: { flex: 1, minWidth: 0 },
@@ -258,7 +258,7 @@ const styles = StyleSheet.create({
   meta: { marginTop: 3, fontSize: 11, lineHeight: 16 },
   metaStrong: { marginTop: 3, fontSize: 12, lineHeight: 17, fontWeight: '700', flexShrink: 1 },
   rowBetween: { marginTop: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  qty: { fontSize: 16, lineHeight: 21, fontWeight: '900', fontVariant: ['tabular-nums'] },
+  qty: { flexShrink: 1, textAlign: 'right', fontSize: 16, lineHeight: 21, fontWeight: '900', fontVariant: ['tabular-nums'] },
   routeRow: { marginTop: 3, flexDirection: 'row', alignItems: 'center', gap: 6 },
   routeText: { flexShrink: 1, fontSize: 11, lineHeight: 16, fontWeight: '700' },
   movementTitleRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },

@@ -144,3 +144,18 @@ it('warns when the server skipped folders during search', async () => {
   await act(async () => { fireEvent.press(view.getByTestId('reset')); });
   expect(view.getByTestId('error').props.children).toContain('недоступн');
 });
+
+it('ignores repeated end-of-list events while the same mail page is in flight', async () => {
+  let finish!: (result: ReturnType<typeof page>) => void;
+  const pending = new Promise<ReturnType<typeof page>>(resolve => { finish = resolve; });
+  mockedMessages
+    .mockResolvedValueOnce(page({ items: [{ id: 'a' }], total: 2, has_more: true, next_offset: 5 }))
+    .mockReturnValue(pending);
+  const view = await render(<Harness />);
+  await fireEvent.press(view.getByTestId('reset'));
+  await fireEvent.press(view.getByTestId('more'));
+  await fireEvent.press(view.getByTestId('more'));
+  await act(async () => { finish(page({ items: [{ id: 'b' }], total: 2 })); });
+  expect(view.getByTestId('keys').props.children).toBe('m:a,m:b');
+  expect(mockedMessages).toHaveBeenCalledTimes(2);
+});

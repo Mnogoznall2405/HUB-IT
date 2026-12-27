@@ -13,7 +13,7 @@ jest.mock('./AuthContext', () => ({
   }),
 }));
 jest.mock('./biometricAuth', () => ({
-  getBiometricCapability: async () => ({ available: true, enrolled: true, fingerprint: true }),
+  getBiometricCapability: async () => ({ available: true, enrolled: true, method: 'faceId' }),
 }));
 import BiometricOptInScreen from '../../app/(auth)/biometric-opt-in';
 

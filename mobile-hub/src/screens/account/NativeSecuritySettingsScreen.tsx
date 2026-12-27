@@ -180,10 +180,10 @@ export function NativeSecuritySettingsScreen() {
       setLockState(next);
       setStatus({
         error: '',
-        message: biometricEnabled ? 'Вход по отпечатку отключён.' : 'Вход по отпечатку включён.',
+        message: biometricEnabled ? 'Вход по биометрии отключён.' : 'Вход по биометрии включён.',
       });
     } catch (error) {
-      setStatus({ error: formatApiError(error, 'Не удалось изменить вход по отпечатку.'), message: '' });
+      setStatus({ error: formatApiError(error, 'Не удалось изменить вход по биометрии.'), message: '' });
     } finally {
       setBusy('');
     }
@@ -228,16 +228,16 @@ export function NativeSecuritySettingsScreen() {
         ) : null}
       </AccountSectionCard>
 
-      <AccountSectionCard tokens={tokens} icon="fingerprint" title="Блокировка приложения" description="Вход по отпечатку включается только после подтверждения пароля и 2FA. Блокировка после сворачивания выключена по умолчанию.">
+      <AccountSectionCard tokens={tokens} icon="fingerprint" title="Блокировка приложения" description="Вход по биометрии включается только после подтверждения пароля и 2FA. Блокировка после сворачивания выключена по умолчанию.">
         <View style={styles.actions}>
           <AccountPrimaryButton
             tokens={tokens}
             disabled={Boolean(busy) || (!biometricEnabled && !biometricEnrollmentAvailable && !canReauthenticateForBiometrics)}
             loading={busy === 'bio'}
             label={biometricEnabled
-              ? 'Отключить вход по отпечатку'
+              ? 'Отключить вход по биометрии'
               : biometricEnrollmentAvailable
-                ? 'Включить вход по отпечатку'
+                ? 'Включить вход по биометрии'
                 : canReauthenticateForBiometrics
                   ? 'Подтвердить вход и 2FA'
                   : 'Сначала настройте 2FA'}
@@ -252,7 +252,7 @@ export function NativeSecuritySettingsScreen() {
           >
             {canReauthenticateForBiometrics
               ? 'Для включения повторно войдите по логину и паролю и подтвердите 2FA. До успешного подтверждения текущая сессия и настройки не изменятся.'
-              : 'Вход по отпечатку недоступен без 2FA. Сначала настройте двухфакторную аутентификацию.'}
+              : 'Вход по биометрии недоступен без 2FA. Сначала настройте двухфакторную аутентификацию.'}
           </Text>
         ) : null}
         <View style={styles.switchRow}>

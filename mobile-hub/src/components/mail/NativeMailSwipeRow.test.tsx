@@ -1,6 +1,7 @@
-import { act, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import { Animated, PanResponder, Text, type PanResponderCallbacks, type PanResponderGestureState, type GestureResponderEvent } from 'react-native';
 import { getFluentTokens } from '../../theme/fluentTokens';
+import { NativeMailInboxMessageRow } from './NativeMailInboxRow';
 import { NativeMailSwipeRow } from './NativeMailSwipeRow';
 
 let mockReduceMotion = false;
@@ -108,4 +109,27 @@ it('honours configured swipe targets and ignores a direction set to «Выкл.�
   expect(onAction).toHaveBeenLastCalledWith('archive');
   await act(async () => handlers.onPanResponderRelease?.(event, gesture(-90)));
   expect(onAction).toHaveBeenCalledTimes(1);
+});
+
+it('performs the swipe without opening the letter, then accepts a fresh tap', async () => {
+  const item = { id: 'm1', subject: 'Заявка', folder: 'inbox', is_read: false };
+  const onAction = jest.fn();
+  const onOpen = jest.fn();
+  const view = await render(
+    <NativeMailInboxMessageRow item={item} selected={false} selectionMode={false}
+      tokens={base.tokens} canDelete canArchive canDeleteForever={false}
+      showPreview compact={false} actionsDisabled={false} onToggleSelected={jest.fn()}
+      onAction={onAction} onOpen={onOpen} />
+  );
+  const message = view.getByTestId('native-mail-message-m1');
+  await act(async () => {
+    handlers.onPanResponderGrant?.(event, gesture(20));
+    handlers.onPanResponderRelease?.(event, gesture(90));
+  });
+  await fireEvent.press(message);
+  expect(onAction).toHaveBeenCalledWith(item, 'toggle-read');
+  expect(onOpen).not.toHaveBeenCalled();
+  handlers.onStartShouldSetPanResponderCapture?.(event, gesture(0));
+  await fireEvent.press(message);
+  expect(onOpen).toHaveBeenCalledWith(item);
 });

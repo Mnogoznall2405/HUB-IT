@@ -1,6 +1,16 @@
 {
-  "platforms": ["android"],
+  "platforms": [
+    "android",
+    "apple"
+  ],
   "android": {
-    "modules": ["ru.zsgp.hubit.folderzip.HubitFolderZipModule"]
+    "modules": [
+      "ru.zsgp.hubit.folderzip.HubitFolderZipModule"
+    ]
+  },
+  "apple": {
+    "modules": [
+      "HubitFolderZipModule"
+    ]
   }
 }

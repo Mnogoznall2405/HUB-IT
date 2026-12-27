@@ -19,9 +19,9 @@ it('updates content clearance when the current system inset changes', async () =
     </SafeAreaInsetsContext.Provider>
   );
   const view = await render(wrap(0));
-  expect(view.getByText('81')).toBeTruthy();
+  expect(view.getByText('73')).toBeTruthy();
   await view.rerender(wrap(34));
-  expect(view.getByText('106')).toBeTruthy();
+  expect(view.getByText('98')).toBeTruthy();
   mockFontScale = 2;
   await view.rerender(wrap(34));
   expect(view.getByText('144')).toBeTruthy();

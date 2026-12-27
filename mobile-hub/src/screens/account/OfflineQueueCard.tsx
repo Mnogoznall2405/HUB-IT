@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { readChatQueueSummary, subscribeNativeChatOutbox } from '../../chat/nativeChatOutbox';
 import { getPendingChatReplyCount, subscribePendingChatReplies } from '../../notifications/pendingNotificationReplies';
 import { getOfflineCommandCount, subscribeOfflineCommandQueue } from '../../offline/offlineCommandQueue';
@@ -29,6 +29,7 @@ export function OfflineQueueCard({ userId, tokens, canReadChat, offline, busy, r
   onBattery: () => void;
   onClear: () => void;
 }) {
+  const backgroundLabel = Platform.OS === 'ios' ? 'Настройки приложения в iOS' : 'Настройки батареи и фона';
   const [state, setState] = useState<QueueState>();
   const [refresh, setRefresh] = useState(0);
 
@@ -127,14 +128,14 @@ export function OfflineQueueCard({ userId, tokens, canReadChat, offline, busy, r
           </View>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Настройки батареи и фона"
+            accessibilityLabel={backgroundLabel}
             accessibilityState={{ busy: batteryBusy, disabled: batteryBusy }}
             disabled={batteryBusy}
             onPress={onBattery}
             style={({ pressed }) => [styles.storageAction, pressed && { backgroundColor: tokens.actionHover }]}
           >
             <MaterialCommunityIcons name="battery-outline" size={20} color={tokens.accentText} />
-            <Text style={[styles.storageLabel, { color: tokens.textPrimary }]}>Настройки батареи и фона</Text>
+            <Text style={[styles.storageLabel, { color: tokens.textPrimary }]}>{backgroundLabel}</Text>
             <MaterialCommunityIcons name="open-in-new" size={17} color={tokens.iconMuted} />
           </Pressable>
           <Pressable

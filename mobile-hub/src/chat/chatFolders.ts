@@ -129,6 +129,14 @@ export function buildConversationIdsByFolder(
   return result;
 }
 
+// Keep the original API order for pagination and equal timestamps.
+export function sortInboxConversations(items: ChatConversationSummary[]): ChatConversationSummary[] {
+  return items
+    .map(item => ({ item, pinned: Number(Boolean(item.is_pinned)), time: Date.parse(item.last_message_at || '') || 0 }))
+    .sort((a, b) => b.pinned - a.pinned || b.time - a.time)
+    .map(entry => entry.item);
+}
+
 export function filterConversationsByFolder(
   conversations: ChatConversationSummary[],
   activeFolderKey: string,
@@ -175,27 +183,28 @@ export function buildFolderUnreadCounts(
   conversationIdsByFolder: Record<string, string[]> = {},
   serverSystemCounts: Record<string, number> | null = null,
 ): Record<string, number> {
-  const items = (Array.isArray(conversations) ? conversations : [])
-    .filter(isRegularSidebarConversation)
-    // A3-2: muted conversations stay out of folder badges like on the server;
-    // the server never sends an 'unread' key, so its fallback must match too.
-    .filter((item) => !isConversationEffectivelyMuted(item));
-  const activeItems = items.filter((item) => !item?.is_archived);
-  const sumUnread = (list: ChatConversationSummary[]) => (
-    list.reduce((total, item) => total + Number(item?.unread_count || 0), 0)
-  );
-  const counts: Record<string, number> = {
-    personal: takeServerUnreadCount(serverSystemCounts, 'personal')
-      ?? sumUnread(activeItems.filter(isPersonalSidebarConversation)),
-    unread: takeServerUnreadCount(serverSystemCounts, UNREAD_CHAT_FOLDER_KEY)
-      ?? sumUnread(activeItems),
-    groups: takeServerUnreadCount(serverSystemCounts, 'groups')
-      ?? sumUnread(activeItems.filter(isGroupConversation)),
-    tasks: takeServerUnreadCount(serverSystemCounts, 'tasks')
-      ?? sumUnread(activeItems.filter(isTaskConversation)),
-    archived: takeServerUnreadCount(serverSystemCounts, 'archived')
-      ?? sumUnread(items.filter((item) => Boolean(item?.is_archived))),
-  };
+  const counts: Record<string, number> = { personal: 0, unread: 0, groups: 0, tasks: 0, archived: 0 };
+  const unreadById = new Map<string, number>();
+  const now = Date.now();
+  for (const item of Array.isArray(conversations) ? conversations : []) {
+    const unread = Number(item?.unread_count || 0);
+    if (!unread || !isRegularSidebarConversation(item) || isConversationEffectivelyMuted(item, now)) continue;
+    if (item.is_archived) {
+      counts.archived += unread;
+      continue;
+    }
+    counts.unread += unread;
+    if (isPersonalSidebarConversation(item)) counts.personal += unread;
+    if (isGroupConversation(item)) counts.groups += unread;
+    if (isTaskConversation(item)) counts.tasks += unread;
+    if (customFolders?.length) {
+      const id = String(item.id || '').trim();
+      unreadById.set(id, (unreadById.get(id) || 0) + unread);
+    }
+  }
+  for (const key of Object.keys(counts)) {
+    counts[key] = takeServerUnreadCount(serverSystemCounts, key) ?? counts[key];
+  }
 
   (Array.isArray(customFolders) ? customFolders : []).forEach((folder) => {
     const folderId = String(folder?.id || '').trim();
@@ -210,7 +219,9 @@ export function buildFolderUnreadCounts(
         .map((item) => String(item || '').trim())
         .filter(Boolean),
     );
-    counts[folderId] = sumUnread(activeItems.filter((item) => allowedIds.has(String(item?.id || '').trim())));
+    let unread = 0;
+    for (const id of allowedIds) unread += unreadById.get(id) ?? 0;
+    counts[folderId] = unread;
   });
 
   return counts;

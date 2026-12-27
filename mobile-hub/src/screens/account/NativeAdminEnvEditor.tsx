@@ -39,7 +39,7 @@ export function NativeAdminEnvEditor() {
       if (lease !== epoch.current) { await ScreenCapture.allowScreenCaptureAsync(CAPTURE_KEY); return; }
       await unlockBiometricAppLock();
       if (lease === epoch.current && AppState.currentState === 'active') setUnlocked(true);
-    } catch { if (lease === epoch.current) setError('Не удалось подтвердить отпечаток или включить защиту экрана.'); }
+    } catch { if (lease === epoch.current) setError('Не удалось подтвердить личность или включить защиту экрана.'); }
     finally { setUnlocking(false); }
   };
   const changes = Object.entries(draft).filter(([key, value]) => state.data?.items.find(item => item.key === key)?.value !== value).map(([key, value]) => ({ key, value }));
@@ -53,8 +53,8 @@ export function NativeAdminEnvEditor() {
   };
   return <View style={{ gap: 12 }}>
     {!state.allowed ? <Text style={{ color: tokens.error }}>Нет доступа.</Text> : !biometricEnabled
-      ? <Text style={{ color: tokens.textPrimary }}>Включите вход по отпечатку в настройках безопасности для работы с серверными переменными.</Text>
-      : !unlocked ? <AccountPrimaryButton tokens={tokens} label="Открыть по отпечатку" onPress={() => { void unlock(); }} disabled={offlineMode || unlocking} /> : null}
+      ? <Text style={{ color: tokens.textPrimary }}>Включите вход по биометрии в настройках безопасности для работы с серверными переменными.</Text>
+      : !unlocked ? <AccountPrimaryButton tokens={tokens} label="Открыть по биометрии" onPress={() => { void unlock(); }} disabled={offlineMode || unlocking} /> : null}
     {error || state.error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error || state.error}</Text> : null}
     {state.ready && state.data ? <>
       <HubTextField label="Поиск переменных" value={search} onChangeText={setSearch} />

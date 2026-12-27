@@ -1,8 +1,9 @@
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import { SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
 import * as Print from 'expo-print';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import {
   getCurrentDatabase,
@@ -194,6 +195,7 @@ function EquipmentDetailContent() {
   const checkingRef = useRef(false);
   const actionsRef = useRef<NativeEquipmentActionsHandle>(null);
   const { width, fontScale } = useWindowDimensions();
+  const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const compact = width / Math.max(fontScale, 1) < 360;
 
   const checkConnection = useCallback(async () => {
@@ -807,21 +809,44 @@ function EquipmentDetailContent() {
   return (
     <>
     <AccountScreenScaffold
-      title={equipment ? equipmentTitle(equipment) : 'Карточка оборудования'}
+      title={equipment ? (
+        <Pressable
+          testID="native-equipment-title"
+          onLongPress={copyModelTitle}
+          accessibilityRole="header"
+          accessibilityLabel={equipmentTitle(equipment)}
+          accessibilityHint="Долгое нажатие — скопировать модель"
+          style={styles.headerTitle}
+        >
+          <Text numberOfLines={2} style={[styles.heroTitle, { color: tokens.textPrimary }]}>{equipmentTitle(equipment)}</Text>
+        </Pressable>
+      ) : 'Карточка оборудования'}
       tokens={tokens}
       onBack={goBack}
       refreshing={refreshing}
       onRefresh={() => { void refresh(); }}
       rightAction={equipment ? (
-        <Pressable
-          testID="native-equipment-menu"
-          accessibilityRole="button"
-          accessibilityLabel="Меню карточки оборудования"
-          onPress={() => setMenuOpen(true)}
-          style={styles.headerAction}
-        >
-          <MaterialCommunityIcons name="dots-vertical" size={22} color={tokens.textPrimary} />
-        </Pressable>
+        <View style={styles.headerActions}>
+          <Pressable
+            testID="native-equipment-copy-title"
+            accessibilityRole="button"
+            accessibilityLabel={`Скопировать модель: ${String(equipment.model_name || '').trim() || equipmentTitle(equipment)}`}
+            onPress={copyModelTitle}
+            onLongPress={copyModelTitle}
+            style={styles.headerAction}
+          >
+            <MaterialCommunityIcons name="content-copy" size={19} color={tokens.iconMuted} />
+          </Pressable>
+          <Pressable
+            testID="native-equipment-menu"
+            accessibilityRole="button"
+            accessibilityLabel="Меню карточки оборудования"
+            onPress={() => setMenuOpen(true)}
+            style={styles.headerAction}
+          >
+            <MaterialCommunityIcons name="dots-vertical" size={22} color={tokens.textPrimary} />
+          </Pressable>
+        </View>
       ) : undefined}
       footer={equipment && canWrite && !offlineMode ? (
         <NativeEquipmentActionBar
@@ -876,60 +901,43 @@ function EquipmentDetailContent() {
       {equipment ? (
         <>
           <View style={[styles.hero, { backgroundColor: tokens.panelSolid }]}>
-            {compact ? null : <IconBlock icon={equipmentIcon(equipment)} size={56} />}
-            <View style={styles.heroBody}>
-              <Pressable
-                testID="native-equipment-title"
-                onLongPress={copyModelTitle}
-                accessibilityLabel={equipmentTitle(equipment)}
-                accessibilityHint="Долгое нажатие — скопировать модель"
-                style={styles.heroTitleRow}
+            <View style={styles.heroRow}>
+              {compact ? null : <IconBlock icon={equipmentIcon(equipment)} size={36} />}
+              <Text style={[styles.heroMeta, { color: tokens.textSecondary }]}>
+                {[equipment.vendor_name, equipment.type_name].filter(Boolean).join(' · ') || 'Производитель и тип не указаны'}
+              </Text>
+              <View
+                accessible
+                accessibilityLabel={`Статус: ${equipment.status_name || 'не указан'}`}
+                style={[styles.pill, { backgroundColor: tokens.panelInset }]}
               >
-                <Text style={[styles.heroTitle, { color: tokens.textPrimary }]}>{equipmentTitle(equipment)}</Text>
-                <Pressable
-                  testID="native-equipment-copy-title"
-                  accessibilityRole="button"
-                  accessibilityLabel={`Скопировать модель: ${String(equipment.model_name || '').trim() || equipmentTitle(equipment)}`}
-                  onPress={copyModelTitle}
-                  onLongPress={copyModelTitle}
-                  style={styles.heroCopyButton}
-                >
-                  <MaterialCommunityIcons name="content-copy" size={18} color={tokens.iconMuted} />
-                </Pressable>
+                <View style={[styles.statusDot, { backgroundColor: statusToneColor(equipmentStatusTone(equipment.status_name), tokens) }]} />
+                <Text style={[styles.pillText, { color: tokens.textSecondary, flexShrink: 1 }]}>{equipment.status_name || 'Статус не указан'}</Text>
+              </View>
+            </View>
+            <View style={styles.pillRow}>
+              <Pressable
+                testID="native-equipment-copy-inv"
+                accessibilityRole="button"
+                accessibilityLabel={`Инвентарный номер ${equipment.inv_no}. Нажмите, чтобы скопировать`}
+                onPress={() => { void copyNativeFieldValue(equipment.inv_no, 'Инвентарный номер скопирован'); }}
+                style={({ pressed }) => [styles.invPill, compact && styles.invPillCompact, { backgroundColor: tokens.accentSoft, opacity: pressed ? 0.75 : 1 }]}
+              >
+                <Text style={[styles.invNo, { color: tokens.accentText, flexShrink: 1, minWidth: 0 }]}>Инв. № {equipment.inv_no}</Text>
+                <MaterialCommunityIcons name="content-copy" size={14} color={tokens.accentText} />
               </Pressable>
-              <Text style={[styles.heroMeta, { color: tokens.textSecondary }]}>{[equipment.vendor_name, equipment.type_name].filter(Boolean).join(' · ') || 'Производитель и тип не указаны'}</Text>
-              <View style={styles.pillRow}>
+              {equipment.serial_no ? (
                 <Pressable
-                  testID="native-equipment-copy-inv"
+                  testID="native-equipment-copy-serial"
                   accessibilityRole="button"
-                  accessibilityLabel={`Инвентарный номер ${equipment.inv_no}. Нажмите, чтобы скопировать`}
-                  onPress={() => { void copyNativeFieldValue(equipment.inv_no, 'Инвентарный номер скопирован'); }}
+                  accessibilityLabel={`Серийный номер ${equipment.serial_no}. Нажмите, чтобы скопировать`}
+                  onPress={() => { void copyNativeFieldValue(equipment.serial_no, 'Серийный номер скопирован'); }}
                   style={({ pressed }) => [styles.invPill, compact && styles.invPillCompact, { backgroundColor: tokens.accentSoft, opacity: pressed ? 0.75 : 1 }]}
                 >
-                  <Text style={[styles.invNo, { color: tokens.accentText, flexShrink: 1, minWidth: 0 }]}>Инв. № {equipment.inv_no}</Text>
+                  <Text style={[styles.invNo, { color: tokens.accentText, flexShrink: 1, minWidth: 0 }]}>S/N {breakLongTokens(equipment.serial_no)}</Text>
                   <MaterialCommunityIcons name="content-copy" size={14} color={tokens.accentText} />
                 </Pressable>
-                <View
-                  accessible
-                  accessibilityLabel={`Статус: ${equipment.status_name || 'не указан'}`}
-                  style={[styles.pill, { backgroundColor: tokens.panelInset }]}
-                >
-                  <View style={[styles.statusDot, { backgroundColor: statusToneColor(equipmentStatusTone(equipment.status_name), tokens) }]} />
-                  <Text style={[styles.pillText, { color: tokens.textSecondary, flexShrink: 1 }]}>{equipment.status_name || 'Статус не указан'}</Text>
-                </View>
-                {equipment.serial_no ? (
-                  <Pressable
-                    testID="native-equipment-copy-serial"
-                    accessibilityRole="button"
-                    accessibilityLabel={`Серийный номер ${equipment.serial_no}. Нажмите, чтобы скопировать`}
-                    onPress={() => { void copyNativeFieldValue(equipment.serial_no, 'Серийный номер скопирован'); }}
-                    style={({ pressed }) => [styles.invPill, compact && styles.invPillCompact, { backgroundColor: tokens.accentSoft, opacity: pressed ? 0.75 : 1 }]}
-                  >
-                    <Text style={[styles.invNo, { color: tokens.accentText, flexShrink: 1, minWidth: 0 }]}>S/N {breakLongTokens(equipment.serial_no)}</Text>
-                    <MaterialCommunityIcons name="content-copy" size={14} color={tokens.accentText} />
-                  </Pressable>
-                ) : null}
-              </View>
+              ) : null}
             </View>
           </View>
 
@@ -1364,7 +1372,10 @@ function EquipmentDetailContent() {
         <View style={styles.menuRoot}>
           <Pressable accessibilityRole="button" accessibilityLabel="Закрыть меню карточки" style={styles.menuScrim} onPress={() => setMenuOpen(false)} />
           <View style={[styles.menuSheet, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderStrong }]}>
-            <ScrollView contentContainerStyle={styles.menuSheetContent}>
+            <ScrollView contentContainerStyle={{
+              paddingBottom: (insets?.bottom || 0) + 12,
+              paddingHorizontal: Math.max(14, insets?.left || 0, insets?.right || 0),
+            }}>
               <NativeActionSheetItem testID="native-equipment-copy-all" icon="content-copy" label="Скопировать всё" onPress={copyAllCard} tokens={tokens} />
               <NativeActionSheetItem testID="native-equipment-share" icon="share-variant-outline" label="Поделиться" onPress={shareCard} tokens={tokens} />
               <NativeActionSheetItem testID="native-equipment-print-qr" icon="qrcode" label="Печать QR-этикетки" onPress={() => { void printEquipmentQr(); }} tokens={tokens} disabled={qrPrinting} />
@@ -1472,16 +1483,16 @@ const styles = StyleSheet.create({
   error: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
   workNotice: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '600' },
   retry: { minHeight: 44, borderWidth: 1, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  hero: { flexDirection: 'row', gap: 12, alignItems: 'center', padding: 14, borderRadius: 21 },
-  heroBody: { flex: 1, minWidth: 0, gap: 3 },
-  heroTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 },
-  heroTitle: { flexShrink: 1, fontFamily: 'Manrope', fontSize: 21, lineHeight: 28, fontWeight: '800' },
-  heroCopyButton: { width: 44, height: 44, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
+  headerTitle: { minHeight: 44, justifyContent: 'center' },
+  headerActions: { flexDirection: 'row' },
+  heroTitle: { fontFamily: 'Manrope', fontSize: 19, lineHeight: 25, fontWeight: '800' },
+  hero: { gap: 8, padding: 10, borderRadius: 16 },
+  heroRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   invNo: { fontSize: 13, fontWeight: '900' },
-  invPill: { alignSelf: 'flex-start', maxWidth: '100%', minHeight: 44, borderRadius: 9, paddingHorizontal: 9, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  invPill: { flexGrow: 1, justifyContent: 'space-between', maxWidth: '100%', minHeight: 44, borderRadius: 9, paddingHorizontal: 9, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
   invPillCompact: { width: '100%' },
   inlineCopyButton: { width: 44, height: 44, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
-  heroMeta: { fontSize: 12 },
+  heroMeta: { flexGrow: 1, flexShrink: 1, flexBasis: 112, fontSize: 14, fontWeight: '600' },
   pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 },
   pill: { maxWidth: '100%', minHeight: 34, borderRadius: 9, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', gap: 6 },
   statusDot: { width: 8, height: 8, borderRadius: 4 },
@@ -1496,8 +1507,7 @@ const styles = StyleSheet.create({
   webActionText: { marginTop: 3, fontSize: 11, lineHeight: 16 },
   menuRoot: { flex: 1, justifyContent: 'flex-end' },
   menuScrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.48)' },
-  menuSheet: { maxHeight: '72%', borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: 1, paddingTop: 8 },
-  menuSheetContent: { paddingHorizontal: 14, paddingBottom: 26 },
+  menuSheet: { width: '100%', maxWidth: 640, alignSelf: 'center', maxHeight: '72%', borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: 1, paddingTop: 8 },
   editor: { flex: 1 },
   editorHeader: { minHeight: 58, borderBottomWidth: 1, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center' },
   editorHeaderAction: { width: 88, minHeight: 48, alignItems: 'center', justifyContent: 'center' },

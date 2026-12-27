@@ -449,6 +449,7 @@ class NativePushService:
         data: dict[str, Any],
         tag: str,
         notification_count: int | None = None,
+        platform: str = "android",
         native_channel: Optional[str] = None,
     ) -> None:
         try:
@@ -531,6 +532,28 @@ class NativePushService:
                 "body": body_text,
             }
             android_config["notification"] = android_notification
+        if platform == "ios":
+            # Expo Notifications reads remote iOS notification data from
+            # userInfo["body"]. Keep reply routing scoped to this recipient.
+            aps: dict[str, Any] = {
+                "alert": {"title": title_text, "body": body_text},
+                "sound": "default",
+            }
+            if logical_channel == "chat" or actionable_mail:
+                aps["category"] = string_data["categoryId"]
+            if notification_count is not None:
+                aps["badge"] = min(999, max(0, int(notification_count)))
+            message_payload = {
+                "token": token,
+                "apns": {
+                    "headers": {
+                        "apns-push-type": "alert",
+                        "apns-priority": "10",
+                        "apns-expiration": str(int(time.time()) + ttl_seconds),
+                    },
+                    "payload": {"aps": aps, "body": string_data},
+                },
+            }
         message = {"message": message_payload}
         raw_payload = json.dumps(message, ensure_ascii=False, default=str).encode("utf-8")
         request = urllib.request.Request(
@@ -611,6 +634,7 @@ class NativePushService:
                     service_account=service_account,
                     project_id=project_id,
                     token=token_row.token_text,
+                    platform=getattr(token_row, "platform", "android"),
                     title=title,
                     body=body,
                     data=payload_data,

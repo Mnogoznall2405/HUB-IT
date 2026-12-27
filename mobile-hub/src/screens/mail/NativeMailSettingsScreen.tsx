@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  ScrollView,
   Pressable,
   StyleSheet,
   Switch,
@@ -264,7 +265,7 @@ export function NativeMailSettingsScreen() {
   return (
     <AccountScreenScaffold title="Настройки почты" tokens={tokens} onBack={() => goBackOrReplace('/(shell)/mail')} refreshing={loading} onRefresh={() => { void load(); }}>
       {mailboxes.length > 1 ? (
-        <View style={styles.mailboxes}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.mailboxes}>
           {mailboxes.map((mailbox) => (
             <Pressable
               key={mailbox.id}
@@ -292,7 +293,7 @@ export function NativeMailSettingsScreen() {
               <Text style={[styles.mailboxChipText, { color: mailboxId === String(mailbox.id) ? accent : tokens.textSecondary }]}>{mailbox.label || mailbox.mailbox_email || 'Ящик'}</Text>
             </Pressable>
           ))}
-        </View>
+        </ScrollView>
       ) : null}
       {loading && !config ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
@@ -609,7 +610,7 @@ function PreferenceSwitch({ label, hint, value, disabled, tokens, testID, onValu
 }
 
 const styles = StyleSheet.create({
-  mailboxes: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
+  mailboxes: { gap: 8 },
   mailboxChip: { minHeight: 44, borderWidth: 1, borderRadius: 22, paddingHorizontal: 13, alignItems: 'center', justifyContent: 'center' },
   mailboxChipText: { fontSize: 12, fontWeight: '800' },
   loading: { minHeight: 180, alignItems: 'center', justifyContent: 'center' },
@@ -623,7 +624,7 @@ const styles = StyleSheet.create({
   inlineError: { marginTop: 4, fontSize: 11, lineHeight: 15, fontWeight: '700' },
   primaryAction: { minHeight: 52, borderRadius: 14, marginTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   primaryActionText: { color: '#fff', fontSize: 14, fontWeight: '900' },
-  secondaryAction: { minHeight: 70, borderWidth: 1, borderRadius: 14, marginTop: 9, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  secondaryAction: { minHeight: 56, borderWidth: 1, borderRadius: 14, marginTop: 6, paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
   secondaryText: { flex: 1, minWidth: 0 },
   secondaryTitle: { fontSize: 14, fontWeight: '900' },
   secondaryHint: { marginTop: 3, fontSize: 11, lineHeight: 16 },
@@ -642,7 +643,7 @@ const styles = StyleSheet.create({
   densityAction: { flex: 1, minHeight: 48, borderWidth: 1, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   densityActionText: { fontSize: 13, fontWeight: '900' },
   preferenceRows: { borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
-  preferenceRow: { minHeight: 70, paddingHorizontal: 12, paddingVertical: 9, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  preferenceRow: { minHeight: 56, paddingHorizontal: 12, paddingVertical: 9, flexDirection: 'row', alignItems: 'center', gap: 10 },
   preferenceText: { flex: 1, minWidth: 0 },
   preferenceLabel: { fontSize: 13, lineHeight: 18, fontWeight: '900' },
   preferenceHint: { marginTop: 2, fontSize: 11, lineHeight: 15 },

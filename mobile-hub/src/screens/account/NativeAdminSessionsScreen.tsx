@@ -166,9 +166,9 @@ function NativeAdminSessionsScreenContent() {
         contentContainerStyle={{ paddingBottom: navInset }}
         ListHeaderComponent={<View>
       <AccountStatusText tokens={tokens} error={status.error} message={status.message} />
-      <AccountSectionCard tokens={tokens} title="Обслуживание" icon="shield-sync-outline">
+      <AccountSectionCard tokens={tokens} title="Обслуживание" icon="shield-sync-outline" collapsible summary={`Активных: ${activeCount}`}>
         <Text style={{ color: tokens.textSecondary, marginBottom: 8 }}>
-          Активных: {activeCount}. Cleanup: удалено {cleanup.deleted ?? 0}, деактивировано {cleanup.deactivated ?? 0}.
+          При очистке удалено {cleanup.deleted ?? 0}, деактивировано {cleanup.deactivated ?? 0}.
         </Text>
         <View style={styles.actions}>
           <AccountSecondaryButton

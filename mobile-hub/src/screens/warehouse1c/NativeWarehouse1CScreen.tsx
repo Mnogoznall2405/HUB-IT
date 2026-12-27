@@ -1,6 +1,6 @@
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, StyleSheet, View } from 'react-native';
+import { AppState, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { openNativeFile, shareNativeFile } from '../../files/nativeAttachmentDownloads';
 import {
   getWarehouse1CBalances,
@@ -74,6 +74,8 @@ export function NativeWarehouse1CScreen() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
+  const { width, fontScale } = useWindowDimensions();
+  const inlineTab = width / Math.max(1, fontScale) >= 350;
   const canRead = hasPermission('warehouse_1c.read');
   // POST /warehouse-1c/catalog/sync is admin-only on the backend
   // (get_current_admin_user) — same role gate the web page applies.
@@ -462,18 +464,26 @@ export function NativeWarehouse1CScreen() {
     setPickerTarget(null);
   };
 
+  const tabPicker = (
+    <NativeTabPicker
+      options={TAB_OPTIONS}
+      selected={tab}
+      onSelect={(value) => setTab(value as Warehouse1cTab)}
+      tokens={tokens}
+      testIDPrefix="native-warehouse-1c-tab"
+      title="Раздел склада 1С"
+      style={inlineTab ? { width: Math.min(width * 0.53, 280 * Math.max(1, fontScale)) } : undefined}
+    />
+  );
   return (
-    <AccountScreenScaffold title="Склад 1С" tokens={tokens} scroll={false} contentUnderNav={tab !== 'balances'}>
-      <View style={styles.tabs}>
-        <NativeTabPicker
-          options={TAB_OPTIONS}
-          selected={tab}
-          onSelect={(value) => setTab(value as Warehouse1cTab)}
-          tokens={tokens}
-          testIDPrefix="native-warehouse-1c-tab"
-          title="Раздел склада 1С"
-        />
-      </View>
+    <AccountScreenScaffold
+      title="Склад 1С"
+      tokens={tokens}
+      scroll={false}
+      contentUnderNav={tab !== 'balances'}
+      rightAction={inlineTab ? tabPicker : undefined}
+    >
+      {inlineTab ? null : <View style={styles.tabs}>{tabPicker}</View>}
       {tab === 'balances' ? (
         <NativeWarehouse1CBalancesPanel
           tokens={tokens}

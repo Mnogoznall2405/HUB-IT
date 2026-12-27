@@ -1,6 +1,7 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { Dimensions, StyleSheet } from 'react-native';
 import { getFluentTokens } from '../../theme/fluentTokens';
+import { NativeSearchRow } from './NativeSearchRow';
 import { NativeSegmentedControl } from './NativeFilterControls';
 
 const tokens = getFluentTokens('light');
@@ -32,4 +33,22 @@ it('uses a balanced grid for long statistics choices and respects a 200 percent 
   expect(StyleSheet.flatten(view.getByTestId('stats-МФУ').props.style).flexBasis).toBeCloseTo(188);
   await act(async () => { Dimensions.set({ window: { ...originalWindow, width: 412, fontScale: 2 } }); });
   expect(StyleSheet.flatten(view.getByTestId('stats-МФУ').props.style).flexBasis).toBe(380);
+});
+
+it('keeps clear and active filters independently accessible in the search row', async () => {
+  const onClear = jest.fn();
+  const onPress = jest.fn();
+  const view = await render(<NativeSearchRow
+    tokens={tokens} value="офис" onChangeText={jest.fn()} onClear={onClear}
+    filter={{ count: 2, testID: 'filters', onPress }}
+  />);
+  const button = view.getByRole('button', { name: 'Фильтры. Активно: 2' });
+  expect(button.props.accessibilityState.selected).toBe(true);
+  await fireEvent.press(view.getByRole('button', { name: 'Очистить поиск' }));
+  expect(onClear).toHaveBeenCalledTimes(1);
+  expect(onPress).not.toHaveBeenCalled();
+  await fireEvent.press(button);
+  expect(onPress).toHaveBeenCalledTimes(1);
+  await view.rerender(<NativeSearchRow tokens={tokens} value="" onChangeText={jest.fn()} onClear={onClear} />);
+  expect(view.queryByRole('button')).toBeNull();
 });

@@ -141,7 +141,7 @@ export async function pickNativeMyFiles(): Promise<NativeMyFileUpload[]> {
 export async function pickNativeMyFilesFolder(): Promise<NativeMyFileUpload | null> {
   assertNativeRuntime();
   if (!HubitFolderZip) {
-    throw new Error('Упаковка папок недоступна в этой версии приложения. Обновите APK');
+    throw new Error('Упаковка папок недоступна в этой версии приложения. Обновите приложение');
   }
   const result = await HubitFolderZip.pickAndZipFolderAsync();
   if (result.canceled || !result.asset) return null;

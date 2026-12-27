@@ -263,7 +263,7 @@ describe('native snapshot cache', () => {
 
     await expect(getNativeSnapshotInventory(
       7,
-      getRequiredNativeOfflineScopes(['dashboard.read']),
+      getRequiredNativeOfflineScopes(['dashboard.read', 'announcements.read']),
     )).resolves.toEqual(expect.objectContaining({
       ready: false,
       missingScopes: ['dashboard'],

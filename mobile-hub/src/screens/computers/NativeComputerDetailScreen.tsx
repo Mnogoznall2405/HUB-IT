@@ -122,6 +122,10 @@ function ComputerDetailContent({ effectiveScope }: { effectiveScope: ComputerSco
 
   const disks = computer ? [...computer.logical_disks, ...computer.storage] : [];
   const user = computer?.user_full_name || computer?.user_login || computer?.current_user || '';
+  const systemSummary = [
+    computer?.cpu_load_percent != null ? `CPU ${computer.cpu_load_percent}%` : '',
+    computer?.ram_used_percent != null ? `RAM ${computer.ram_used_percent}%` : '',
+  ].filter(Boolean).join(' · ');
   const diskWarnings = computer ? computerDiskWarningCount(computer) : 0;
 
   return (
@@ -145,18 +149,18 @@ function ComputerDetailContent({ effectiveScope }: { effectiveScope: ComputerSco
       {computer ? (
         <>
           <View style={[styles.hero, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-            <View style={[styles.heroIcon, { backgroundColor: tokens.primary }]}><MaterialCommunityIcons name="desktop-tower-monitor" size={30} color={tokens.onPrimary} /></View>
+            <View style={[styles.heroIcon, { backgroundColor: tokens.primary }]}><MaterialCommunityIcons name="desktop-tower-monitor" size={24} color={tokens.onPrimary} /></View>
             <View style={styles.flex}>
-              <Text style={[styles.heroTitle, { color: tokens.textPrimary }]}>{computer.hostname}</Text>
+              <Text selectable style={[styles.heroTitle, { color: tokens.textPrimary }]}>{user || 'Сотрудник не указан'}</Text>
               <Text style={[styles.heroStatus, { color: statusColor(computer.status, tokens) }]}>{computerStatusLabel(computer.status)} · {formatComputerAge(computer.age_seconds)}</Text>
               <Text selectable style={[styles.heroMeta, { color: tokens.textSecondary }]}>{computer.ip_primary || 'IP не указан'} · {computer.mac_address}</Text>
+              <Text style={[styles.heroMeta, { color: tokens.textSecondary }]}>Последний отчёт · {formatComputerTimestamp(computer.last_seen_at)}</Text>
             </View>
           </View>
 
-          <AccountField tokens={tokens} label="Сотрудник" value={user} />
-          <AccountField tokens={tokens} label="Последний отчёт" value={formatComputerTimestamp(computer.last_seen_at)} />
+
           {diskWarnings ? <Text accessibilityRole="alert" style={{ color: tokens.warning, marginBottom: 12 }}>Диски требуют внимания: {diskWarnings}. Откройте раздел «Диски».</Text> : null}
-          <AccountSectionCard tokens={tokens} collapsible title="Привязка и пользователь">
+          <AccountSectionCard tokens={tokens} collapsible title="Привязка и пользователь" summary={computer.location_name || computer.branch_name}>
             <AccountField tokens={tokens} label="Пользователь" value={user} />
             <AccountField tokens={tokens} label="Филиал" value={computer.branch_name} />
             <AccountField tokens={tokens} label="Расположение" value={computer.location_name} />
@@ -165,7 +169,7 @@ function ComputerDetailContent({ effectiveScope }: { effectiveScope: ComputerSco
             <AccountField tokens={tokens} label="Модель по учёту" value={computer.inventory_model_name} />
           </AccountSectionCard>
 
-          <AccountSectionCard tokens={tokens} collapsible title="Система">
+          <AccountSectionCard tokens={tokens} collapsible title="Система" summary={systemSummary}>
             <AccountField tokens={tokens} label="Процессор" value={computer.cpu_model} />
             <AccountField tokens={tokens} label="Оперативная память" value={computer.ram_gb === null ? '' : `${computer.ram_gb} ГБ`} />
             <AccountField tokens={tokens} label="Загрузка CPU" value={computer.cpu_load_percent === null ? '' : `${computer.cpu_load_percent}%`} />
@@ -176,7 +180,7 @@ function ComputerDetailContent({ effectiveScope }: { effectiveScope: ComputerSco
             <AccountField tokens={tokens} label="Серийный номер" value={computer.system_serial} />
           </AccountSectionCard>
 
-          <AccountSectionCard tokens={tokens} collapsible title="Сеть" description={computer.ip_list.length ? `IP-адресов: ${computer.ip_list.length}` : undefined}>
+          <AccountSectionCard tokens={tokens} collapsible title="Сеть" summary={computer.ip_list.length ? `IP-адресов: ${computer.ip_list.length}` : undefined} description={computer.ip_list.length ? `IP-адресов: ${computer.ip_list.length}` : undefined}>
             <AccountField tokens={tokens} label="Основной IP" value={computer.ip_primary} />
             <AccountField tokens={tokens} label="Все IP" value={computer.ip_list.join(', ')} />
             <AccountField tokens={tokens} label="MAC" value={computer.mac_address} />
@@ -188,12 +192,14 @@ function ComputerDetailContent({ effectiveScope }: { effectiveScope: ComputerSco
             ))}
           </AccountSectionCard>
 
-          <AccountSectionCard tokens={tokens} collapsible title="Диски" description={diskWarnings ? `Требуют внимания: ${diskWarnings}` : undefined}>
+          <AccountSectionCard tokens={tokens} collapsible title="Диски" summary={diskWarnings ? `Проверить: ${diskWarnings}` : disks.length ? `Всего: ${disks.length}` : undefined} description={diskWarnings ? `Требуют внимания: ${diskWarnings}` : undefined}>
             {disks.length ? disks.slice(0, 12).map((disk, index) => (
               <View key={`${disk.serial_number}:${disk.mountpoint}:${index}`} style={[styles.subCard, { backgroundColor: tokens.panelInset }]}>
                 <Text style={[styles.subTitle, { color: tokens.textPrimary }]}>{disk.name || disk.mountpoint || `Диск ${index + 1}`}</Text>
                 <Text style={[styles.muted, { color: tokens.textSecondary }]}>{[
-                  disk.total_gb !== null ? `${disk.free_gb ?? 0} из ${disk.total_gb} ГБ свободно` : disk.size_gb !== null ? `${disk.size_gb} ГБ` : '',
+                  disk.total_gb != null && disk.free_gb != null
+                    ? `${disk.free_gb} из ${disk.total_gb} ГБ свободно`
+                    : (disk.total_gb ?? disk.size_gb) != null ? `${disk.total_gb ?? disk.size_gb} ГБ` : '',
                   disk.health_status,
                   disk.media_type,
                 ].filter(Boolean).join(' · ')}</Text>
@@ -201,7 +207,7 @@ function ComputerDetailContent({ effectiveScope }: { effectiveScope: ComputerSco
             )) : <Text style={[styles.muted, { color: tokens.textSecondary }]}>Данные о дисках не получены.</Text>}
           </AccountSectionCard>
 
-          <AccountSectionCard tokens={tokens} collapsible title="Outlook и изменения">
+          <AccountSectionCard tokens={tokens} collapsible title="Outlook и изменения" summary={computer.outlook_total_size_bytes != null ? formatComputerBytes(computer.outlook_total_size_bytes) : undefined}>
             <AccountField tokens={tokens} label="Состояние Outlook" value={computer.outlook_status} />
             <AccountField tokens={tokens} label="Размер файлов Outlook" value={formatComputerBytes(computer.outlook_total_size_bytes)} />
             <AccountField tokens={tokens} label="Архивов" value={String(computer.outlook_archives_count)} />
@@ -219,12 +225,12 @@ const styles = StyleSheet.create({
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   notice: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   loading: { minHeight: 160, alignItems: 'center', justifyContent: 'center', gap: 10 },
-  hero: { borderRadius: 21, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  heroIcon: { width: 54, height: 54, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  heroTitle: { fontFamily: 'Manrope', fontSize: 19, lineHeight: 26, fontWeight: '800' },
+  hero: { borderRadius: 16, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  heroIcon: { width: 44, height: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  heroTitle: { fontFamily: 'Manrope', fontSize: 17, lineHeight: 22, fontWeight: '800' },
   heroStatus: { marginTop: 2, fontSize: 12, lineHeight: 17, fontWeight: '800' },
   heroMeta: { marginTop: 3, fontSize: 12, lineHeight: 17 },
-  retry: { alignSelf: 'flex-start', minHeight: 42, borderRadius: 12, marginTop: 10, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },
+  retry: { alignSelf: 'flex-start', minHeight: 44, borderRadius: 12, marginTop: 10, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },
   retryText: { color: '#fff', fontSize: 13, fontWeight: '800' },
   subCard: { borderRadius: 12, padding: 11, marginBottom: 7 },
   subTitle: { fontSize: 13, lineHeight: 18, fontWeight: '800' },

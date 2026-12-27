@@ -12,6 +12,10 @@
         "gradleCommand": ":app:assembleDebug"
       }
     },
+    "ios-simulator": {
+      "extends": "preview",
+      "ios": { "simulator": true }
+    },
     "preview": {
       "distribution": "internal",
       "android": {

@@ -31,7 +31,7 @@ export default function BiometricOptInScreen() {
     }
     void getBiometricCapability()
       .then(setCapability)
-      .catch(() => setCapability({ available: false, enrolled: false, fingerprint: false }));
+      .catch(() => setCapability({ available: false, enrolled: false, method: null }));
   }, [user]);
 
   const continueToPortal = () => {
@@ -48,7 +48,7 @@ export default function BiometricOptInScreen() {
       await enableBiometrics();
       continueToPortal();
     } catch (cause: unknown) {
-      setError(formatApiError(cause, 'Не удалось включить вход по отпечатку'));
+      setError(formatApiError(cause, 'Не удалось включить вход по биометрии'));
     } finally {
       actionInProgressRef.current = false;
       setSubmitting(false);
@@ -71,24 +71,26 @@ export default function BiometricOptInScreen() {
     }
   };
 
+  const icon = capability?.method === 'faceId' ? 'face-recognition' : 'fingerprint';
   const supported = Boolean(
-    capability?.available && capability.enrolled && capability.fingerprint && biometricEnrollmentAvailable,
+    capability?.available && capability.enrolled && capability.method && biometricEnrollmentAvailable,
   );
 
   return (
     <HubScreen scroll>
       <HubCard style={styles.card}>
         <MaterialCommunityIcons
-          name="fingerprint"
+          name={icon}
           size={48}
           color={tokens.accentText}
           style={styles.icon}
           accessibilityElementsHidden
           importantForAccessibility="no"
         />
-        <Text style={styles.title} accessibilityRole="header">Вход по отпечатку</Text>
+        <Text style={styles.title} accessibilityRole="header">Вход по биометрии</Text>
         <Text style={styles.body}>
-          Входите по отпечатку на этом телефоне. Его можно отключить в настройках приложения.
+          {Platform.OS === 'ios' ? 'Входите с помощью Face ID или Touch ID.' : 'Входите по отпечатку пальца.'}
+          {' '}Биометрию можно отключить в настройках приложения.
           Иногда потребуется снова подтвердить вход паролем и кодом.
         </Text>
         <Text style={styles.body}>
@@ -98,8 +100,10 @@ export default function BiometricOptInScreen() {
         {capability && !supported ? (
           <Text style={styles.notice} accessibilityRole="alert" accessibilityLiveRegion="assertive">
             {!biometricEnrollmentAvailable
-              ? 'Сервер не выдал подтверждение для включения отпечатка. Войдите заново или продолжите без него.'
-              : 'На телефоне не найден настроенный отпечаток. Добавьте его в настройках Android, затем войдите снова.'}
+              ? 'Сервер не выдал подтверждение для включения биометрии. Войдите заново или продолжите без него.'
+              : Platform.OS === 'ios'
+                ? 'Настройте Face ID или Touch ID в настройках устройства и войдите снова.'
+                : 'Добавьте отпечаток в настройках Android и войдите снова.'}
           </Text>
         ) : null}
         {error ? (
@@ -109,13 +113,13 @@ export default function BiometricOptInScreen() {
         ) : null}
         <HubButton
           mode="contained"
-          icon="fingerprint"
+          icon={icon}
           onPress={onEnable}
           loading={submitting && supported}
           disabled={!supported || submitting}
-          accessibilityLabel="Включить вход по отпечатку пальца"
+          accessibilityLabel="Включить вход по биометрии"
         >
-          Включить вход по отпечатку
+          Включить вход по биометрии
         </HubButton>
         <HubButton mode="text" onPress={onSkip} disabled={submitting}>
           Не сейчас

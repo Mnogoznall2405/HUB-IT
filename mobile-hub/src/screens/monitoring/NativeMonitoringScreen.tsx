@@ -1,7 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import {
   fetchMonitoringOverview,
   getMonitoringEvents,
@@ -10,6 +10,7 @@ import {
 } from '../../api/monitoringApi';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { NativeFilterChip, NativeSegmentedControl } from '../../components/ui/NativeFilterControls';
 import {
   MONITORING_FILTER_OPTIONS,
@@ -46,6 +47,8 @@ function MonitoringContent() {
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const { hasPermission, offlineMode } = useAuth();
+  const { width, fontScale } = useWindowDimensions();
+  const wide = width / Math.max(1, fontScale) >= 760;
   const canView = hasPermission('monitoring.read');
 
   const [data, setData] = useState<MonitoringOverview | null>(null);
@@ -211,93 +214,103 @@ function MonitoringContent() {
         ) : null}
         {section === 'targets' ? (
           <>
-        {data && targets.length > 0 ? <View style={styles.summary}>
-          <View style={styles.cardHead}>
-            <Text style={[styles.cardMain, styles.cardTitle, { color: '#fff' }]}>На связи</Text>
-            <MaterialCommunityIcons name="pulse" size={25} color="#fff" />
-          </View>
-          <Text style={[heading, { color: '#fff', fontSize: 30 }]}>{online} из {targets.length}</Text>
-          <View accessible={false} style={styles.availability}>
-            {online > 0 ? <View style={{ flex: online, backgroundColor: '#57e0c5' }} /> : null}
-            {issues > 0 ? <View style={{ flex: issues, backgroundColor: '#ffc16a' }} /> : null}
-            {paused > 0 ? <View style={{ flex: paused, backgroundColor: '#a2b8d6' }} /> : null}
-          </View>
-          <Text style={{ color: '#fff', fontWeight: '600' }}>Требуют внимания: {issues}{paused ? ` · Приостановлено: ${paused}` : ''}</Text>
-          {data.checked_at ? <Text style={{ color: '#e0edff', fontSize: 13 }}>Последняя проверка: {formatTime(data.checked_at)}</Text> : null}
-        </View> : null}
-        <View style={[styles.search, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
-          <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
-          <TextInput
-            testID="native-monitoring-search"
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Название или IP"
-            placeholderTextColor={tokens.textTertiary}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={[styles.searchInput, { color: tokens.textPrimary }]}
-          />
-        </View>
-        <View style={styles.chips}>
-          {MONITORING_FILTER_OPTIONS.map((option) => (
-            <NativeFilterChip
-              key={option.value}
-              label={option.label}
-              selected={filter === option.value}
-              count={option.value === 'issues' ? issues : undefined}
-              tokens={tokens}
-              onPress={() => setFilter(option.value)}
-              testID={`native-monitoring-filter-${option.value}`}
-            />
-          ))}
-        </View>
-        {!targets.length ? (
-          <Text style={[styles.notice, { color: tokens.textSecondary }]}>
-            {data ? 'Устройств в мониторинге пока нет.' : 'Данные мониторинга недоступны.'}
-          </Text>
-        ) : null}
-        {targets.length && !visible.length ? (
-          <Text style={[styles.notice, { color: tokens.textSecondary }]}>По этому запросу устройств нет.</Text>
-        ) : null}
-        {visible.map((target) => {
-          const status = targetStatus(target);
-          const color = toneColor(tokens, status.tone);
-          const summary = target.summary;
-          const fresh = summary && !isStale(summary.checked_at);
-          const notice = outageNotice(target);
-          return (
-            <Pressable
-              key={target.id}
-              testID={`native-monitoring-target-${target.id}`}
-              accessibilityRole="button"
-              accessibilityLabel={`Открыть ${displayTargetName(target)}. ${status.label}`}
-              onPress={() => setSelectedId(target.id)}
-              style={({ pressed }) => [
-                styles.card,
-                { backgroundColor: tokens.panelSolid, borderColor: status.tone === 'success' || status.tone === 'neutral' ? tokens.borderSoft : color },
-                pressed && { backgroundColor: tokens.actionHover },
-              ]}
-            >
-              <View style={styles.cardHead}>
-                <View style={[styles.dot, { backgroundColor: color }]} />
-                <View style={styles.cardMain}>
-                  <Text numberOfLines={1} style={[styles.cardTitle, { color: tokens.textPrimary }]}>{displayTargetName(target)}</Text>
-                  <Text numberOfLines={1} style={[styles.cardMeta, { color: tokens.textSecondary }]}>{target.address}</Text>
+            {data && targets.length > 0 ? <View style={styles.summary}>
+              <View style={styles.summaryRow}>
+                <View style={styles.online}>
+                  <Text style={{ color: '#fff', fontWeight: '600' }}>На связи</Text>
+                  <Text style={[heading, { color: '#fff', fontSize: 20 }]}>{online} из {targets.length}</Text>
                 </View>
-                <Text style={[styles.cardStatus, { color }]}>{status.label}</Text>
+                <Text style={styles.attention}>Требуют внимания: {issues}</Text>
               </View>
-              {notice && status.tone !== 'success' ? (
-                <Text numberOfLines={2} style={[styles.cardMeta, { color: status.tone === 'error' ? tokens.error : tokens.textSecondary }]}>{notice}</Text>
+              <View accessible={false} style={styles.availability}>
+                {online > 0 ? <View style={{ flex: online, backgroundColor: '#57e0c5' }} /> : null}
+                {issues > 0 ? <View style={{ flex: issues, backgroundColor: '#ffc16a' }} /> : null}
+                {paused > 0 ? <View style={{ flex: paused, backgroundColor: '#a2b8d6' }} /> : null}
+              </View>
+              {data.checked_at || paused ? (
+                <View style={styles.summaryRow}>
+                  {data.checked_at ? <Text style={styles.timestamp}>Последняя проверка: {formatTime(data.checked_at)}</Text> : null}
+                  {paused ? <Text style={styles.timestamp}>Приостановлено: {paused}</Text> : null}
+                </View>
               ) : null}
-              {summary ? (
-                <Text style={[styles.cardMeta, { color: tokens.textSecondary }]}>
-                  ↓ {formatBps(fresh ? summary.rx_bps : undefined)} · ↑ {formatBps(fresh ? summary.tx_bps : undefined)}
-                  {summary.name ? ` · ${summary.name}` : ''}
-                </Text>
-              ) : null}
-            </Pressable>
-          );
-        })}
+            </View> : null}
+            <View style={[styles.stack, wide && styles.wideSearch]}>
+              <View style={wide && styles.cardMain}>
+                <NativeSearchRow
+                  tokens={tokens}
+                  testID="native-monitoring-search"
+                  value={query}
+                  onChangeText={setQuery}
+                  onClear={() => setQuery('')}
+                  autoCapitalize="none"
+                  accessibilityLabel="Поиск устройства по названию или IP"
+                  placeholder="Название или IP"
+                />
+              </View>
+              <View style={styles.chips}>
+                {MONITORING_FILTER_OPTIONS.map((option) => (
+                  <NativeFilterChip
+                    key={option.value}
+                    label={option.label}
+                    selected={filter === option.value}
+                    count={option.value === 'issues' ? issues : undefined}
+                    tokens={tokens}
+                    onPress={() => setFilter(option.value)}
+                    testID={`native-monitoring-filter-${option.value}`}
+                  />
+                ))}
+              </View>
+            </View>
+            {!targets.length ? (
+              <Text style={[styles.notice, { color: tokens.textSecondary }]}>
+                {data ? 'Устройств в мониторинге пока нет.' : 'Данные мониторинга недоступны.'}
+              </Text>
+            ) : null}
+            {targets.length && !visible.length ? (
+              <Text style={[styles.notice, { color: tokens.textSecondary }]}>По этому запросу устройств нет.</Text>
+            ) : null}
+            <View style={[styles.stack, wide && styles.grid]}>
+              {visible.map((target) => {
+                const status = targetStatus(target);
+                const color = toneColor(tokens, status.tone);
+                const summary = target.summary;
+                const fresh = summary && !isStale(summary.checked_at);
+                const notice = outageNotice(target);
+                return (
+                  <Pressable
+                    key={target.id}
+                    testID={`native-monitoring-target-${target.id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Открыть ${displayTargetName(target)}. ${status.label}`}
+                    onPress={() => setSelectedId(target.id)}
+                    style={({ pressed }) => [
+                      styles.card,
+                      wide && styles.gridCard,
+                      { backgroundColor: tokens.panelSolid, borderColor: status.tone === 'success' || status.tone === 'neutral' ? tokens.borderSoft : color },
+                      pressed && { backgroundColor: tokens.actionHover },
+                    ]}
+                  >
+                    <View style={styles.cardHead}>
+                      <View style={[styles.dot, { backgroundColor: color }]} />
+                      <View style={styles.cardMain}>
+                        <Text numberOfLines={2} style={[styles.cardTitle, { color: tokens.textPrimary }]}>{displayTargetName(target)}</Text>
+                        <Text numberOfLines={1} style={[styles.cardMeta, { color: tokens.textSecondary }]}>{target.address}</Text>
+                      </View>
+                      <Text style={[styles.cardStatus, { color }]}>{status.label}</Text>
+                    </View>
+                    {notice && status.tone !== 'success' ? (
+                      <Text numberOfLines={2} style={[styles.cardMeta, { color: status.tone === 'error' ? tokens.error : tokens.textSecondary }]}>{notice}</Text>
+                    ) : null}
+                    {summary ? (
+                      <Text style={[styles.cardMeta, { color: tokens.textSecondary }]}>
+                        ↓ {formatBps(fresh ? summary.rx_bps : undefined)} · ↑ {formatBps(fresh ? summary.tx_bps : undefined)}
+                        {summary.name ? ` · ${summary.name}` : ''}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
           </>
         ) : null}
       </View>
@@ -318,20 +331,25 @@ function MonitoringContent() {
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: 10 },
+  stack: { gap: 8 },
+  wideSearch: { flexDirection: 'row', alignItems: 'center' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap' },
+  gridCard: { flexBasis: '48%', flexGrow: 1, minWidth: 0 },
   loader: { marginVertical: 24 },
   notice: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
-  search: { minHeight: 44, borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  searchInput: { flex: 1, fontSize: 15, paddingVertical: 8 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  summary: { gap: 5, padding: 16, borderRadius: 21, backgroundColor: '#15569c' },
-  availability: { height: 10, flexDirection: 'row', borderRadius: 5, gap: 2, overflow: 'hidden', marginVertical: 6 },
-  card: { borderWidth: 1, borderRadius: 18, padding: 13, gap: 6 },
+  summary: { gap: 7, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 16, backgroundColor: '#15569c' },
+  summaryRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 5 },
+  online: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 7 },
+  attention: { color: '#fff', fontSize: 13, fontWeight: '700' },
+  timestamp: { color: '#e0edff', fontSize: 12, lineHeight: 17 },
+  availability: { height: 7, flexDirection: 'row', borderRadius: 5, gap: 2, overflow: 'hidden' },
+  card: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 10, gap: 4 },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   cardMain: { flex: 1, minWidth: 0 },
   cardTitle: { fontFamily: 'Manrope', fontSize: 16, fontWeight: '800' },
   cardMeta: { fontSize: 12, lineHeight: 17, fontWeight: '600' },
-  cardStatus: { fontSize: 12, fontWeight: '800' },
+  cardStatus: { maxWidth: '42%', textAlign: 'right', fontSize: 12, fontWeight: '800' },
   eventRow: { borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingVertical: 8 },
   eventBadge: { flexShrink: 1, maxWidth: '45%', fontSize: 12, lineHeight: 17, fontWeight: '800', textAlign: 'right' },
   dot: { width: 10, height: 10, borderRadius: 5 },

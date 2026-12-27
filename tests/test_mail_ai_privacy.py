@@ -49,7 +49,8 @@ class _FakeOpenRouterClient:
 
 
 @pytest.fixture(autouse=True)
-def _reset_mail_ai_privacy():
+def _reset_mail_ai_privacy(monkeypatch):
+    monkeypatch.setenv("MAIL_SUMMARY_PROVIDER", "routerai")
     reset_mail_ai_privacy_state()
     yield
     reset_mail_ai_privacy_state()
@@ -158,7 +159,7 @@ def test_summarize_failure_does_not_log_email_body(monkeypatch, caplog):
     monkeypatch.setattr("backend.services.mail_ai_service.openrouter_client", fake_client)
     caplog.set_level(logging.DEBUG)
 
-    with pytest.raises(MailAiServiceError, match="upstream failed"):
+    with pytest.raises(MailAiServiceError, match="Не удалось получить пересказ"):
         service.summarize_message(
             {
                 "subject": "Status",

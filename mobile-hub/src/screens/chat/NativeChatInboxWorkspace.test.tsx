@@ -157,6 +157,7 @@ it('keeps chat search accessible across reconnects', async () => {
   mockAuth.offlineMode = false;
   await view.rerender(<NativeChatInboxScreen />);
   expect(view.getByLabelText('Поиск чатов')).toBeEnabled();
+  expect(view.queryByLabelText('Создать диалог')).toBeNull();
   await fireEvent.press(view.getByLabelText('Закрыть поиск чатов'));
   expect(view.queryByLabelText('Поиск чатов')).toBeNull();
   expect(view.getByLabelText('Открыть поиск чатов')).toBeEnabled();
@@ -167,4 +168,20 @@ it('keeps chat search accessible across reconnects', async () => {
   expect(view.getByLabelText('Создать диалог')).toBeEnabled();
   await fireEvent.press(view.getByLabelText('Открыть поиск чатов'));
   expect(view.getByLabelText('Поиск чатов').props.value).toBe('');
+});
+
+it('keeps pinned conversations above recent messages and preserves ties', async () => {
+  api.getConversationPage.mockResolvedValue({
+    items: [
+      { id: 'one', kind: 'direct', title: 'Older', last_message_at: '2026-03-20T08:30:00Z' },
+      { id: 'two', kind: 'direct', title: 'First tie', last_message_at: '2026-03-21T08:30:00Z' },
+      { id: 'three', kind: 'direct', title: 'Second tie', last_message_at: '2026-03-21T08:30:00Z' },
+      { id: 'four', kind: 'direct', title: 'Pinned', is_pinned: true },
+    ],
+    has_more: false, next_cursor: null,
+  });
+  const view = await render(<NativeChatInboxScreen />);
+  await view.findByText('Older');
+  expect(view.getAllByText(/^(Older|First tie|Second tie|Pinned)$/).map(node => node.props.children))
+    .toEqual(['Pinned', 'First tie', 'Second tie', 'Older']);
 });

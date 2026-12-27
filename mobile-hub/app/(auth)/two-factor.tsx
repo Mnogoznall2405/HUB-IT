@@ -61,7 +61,7 @@ export default function TwoFactorScreen() {
         <Text style={styles.title} accessibilityRole="header">Двухфакторная аутентификация</Text>
         <Text style={styles.hint}>
           {useBackup
-            ? 'Введите один из резервных кодов, сохранённых при настройке 2FA. Каждый код работает один раз.'
+            ? 'Введите сохранённый резервный код. Каждый код работает один раз.'
             : 'Введите шесть цифр из приложения-аутентификатора.'}
         </Text>
         <HubTextField
@@ -78,14 +78,6 @@ export default function TwoFactorScreen() {
           onSubmitEditing={() => void onSubmit()}
           style={styles.field}
         />
-        <HubButton
-          mode="text"
-          disabled={submitting || expired}
-          onPress={() => { setUseBackup((v) => !v); setCode(''); setError(''); }}
-          accessibilityHint="Меняет способ подтверждения, введённый код не отправляется"
-        >
-          {useBackup ? 'Использовать код приложения' : 'Использовать резервный код'}
-        </HubButton>
         {error ? (
           <Text style={styles.error} accessibilityRole="alert" accessibilityLiveRegion="assertive">
             {error}
@@ -93,6 +85,14 @@ export default function TwoFactorScreen() {
         ) : null}
         <HubButton mode="contained" onPress={onSubmit} loading={submitting} disabled={submitting || expired}>
           Подтвердить
+        </HubButton>
+        <HubButton
+          mode="text"
+          disabled={submitting || expired}
+          onPress={() => { setUseBackup((v) => !v); setCode(''); setError(''); }}
+          accessibilityHint="Меняет способ подтверждения, введённый код не отправляется"
+        >
+          {useBackup ? 'Использовать код приложения' : 'Использовать резервный код'}
         </HubButton>
         <HubButton
           mode="text"
@@ -112,8 +112,8 @@ export default function TwoFactorScreen() {
 }
 
 const createStyles = (tokens: FluentTokens) => StyleSheet.create({
-  title: { ...heading, fontSize: 21, marginBottom: 12, color: tokens.textPrimary },
-  hint: { color: tokens.textSecondary, fontSize: 14, lineHeight: 21, marginBottom: 12 },
-  field: { marginBottom: 12 },
+  title: { ...heading, fontSize: 21, marginBottom: 8, color: tokens.textPrimary },
+  hint: { color: tokens.textSecondary, fontSize: 14, lineHeight: 21, marginBottom: 8 },
+  field: { marginBottom: 8 },
   error: { color: tokens.error, marginBottom: 8 },
 });

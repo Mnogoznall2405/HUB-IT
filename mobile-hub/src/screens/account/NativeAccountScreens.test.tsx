@@ -1,4 +1,4 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { router } from 'expo-router';
 import { NativeAdminHubScreen } from './NativeAdminHubScreen';
 import { NativeAppearanceSettingsScreen } from './NativeAppearanceSettingsScreen';
@@ -118,12 +118,32 @@ describe('native appearance settings', () => {
   it('previews and saves the explicit navigation order', async () => {
     mockPreferences.preferences.mobile_bottom_nav_items = ['/dashboard', '/tasks'];
     const view = await render(<NativeAppearanceSettingsScreen />);
-    expect(view.getByTestId('native-nav-preview')).toBeTruthy();
+    expect(within(view.getByTestId('native-nav-preview')).getByText('ИИ')).toBeTruthy();
+    expect(view.getByTestId('native-nav-item-dashboard')).toBeChecked();
     expect(view.getByTestId('native-nav-move-0--1')).toBeDisabled();
     await fireEvent.press(view.getByTestId('native-nav-move-1--1'));
     expect(mockPreferences.savePreferences).not.toHaveBeenCalled();
     await fireEvent.press(view.getByRole('button', { name: 'Сохранить меню' }));
     await waitFor(() => expect(mockPreferences.savePreferences).toHaveBeenCalledWith({ mobile_bottom_nav_items: ['/tasks', '/dashboard'] }));
+  });
+
+  it('keeps the menu draft on failure and only offers save for an actual change', async () => {
+    mockPreferences.preferences.mobile_bottom_nav_items = ['/dashboard'];
+    const view = await render(<NativeAppearanceSettingsScreen />);
+    const save = () => view.getByRole('button', { name: 'Сохранить меню' });
+    expect(view.queryByLabelText('Сохранить меню')).toBeNull();
+    await fireEvent.press(view.getByTestId('native-nav-item-dashboard'));
+    expect(save()).toBeDisabled();
+    expect(view.getByText('Выберите хотя бы один раздел')).toBeTruthy();
+    await fireEvent.press(view.getByTestId('native-nav-item-tasks'));
+    mockPreferences.savePreferences.mockRejectedValueOnce(new Error('Ошибка сохранения'));
+    await fireEvent.press(save());
+    expect(view.getByTestId('native-nav-item-tasks')).toBeChecked();
+    expect(save()).toBeEnabled();
+    await fireEvent.press(save());
+    expect(mockPreferences.savePreferences).toHaveBeenLastCalledWith({ mobile_bottom_nav_items: ['/tasks'] });
+    expect(await view.findByText('Нижнее меню сохранено.')).toBeTruthy();
+    expect(view.queryByLabelText('Сохранить меню')).toBeNull();
   });
 
   it('saves the selected theme immediately', async () => {

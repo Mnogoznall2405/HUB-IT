@@ -1,6 +1,6 @@
 import { NativeModal as Modal } from '../ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
 import {
   ActivityIndicator,
@@ -20,7 +20,7 @@ import {
 } from '../../api/databaseApi';
 import { formatApiError } from '../../api/formatError';
 import {
-  normalizeUploadedActInventoryInput,
+  parseActInventory,
   pickNativeDatabaseActPdf,
 } from '../../database/nativeDatabaseActUpload';
 import type { FluentTokens } from '../../theme/fluentTokens';
@@ -154,9 +154,15 @@ export function NativeDatabaseActUploadModal({
     if (key === 'inventoryText') setVerified(false);
   }, []);
 
+  const inventory = useMemo(() => parseActInventory(form.inventoryText), [form.inventoryText]);
+  const inventoryValid = inventory.numbers.length > 0 && !inventory.invalid.length;
+  const inventoryEdited = draft && form.inventoryText !== draft.equipment_inv_nos.join(', ');
+  const verifyDisabled = busy || commitRetryBlocked || !inventoryValid;
+
   const commit = useCallback(async () => {
     if (!draft || busy || offline || commitRetryBlocked || commitLock.current) return;
-    const inventoryNumbers = normalizeUploadedActInventoryInput(form.inventoryText);
+    if (inventory.invalid.length) return;
+    const inventoryNumbers = inventory.numbers;
     if (!inventoryNumbers.length) {
       setError('Укажите хотя бы один числовой инвентарный номер.');
       return;
@@ -204,10 +210,10 @@ export function NativeDatabaseActUploadModal({
       commitLock.current = false;
       setCommitting(false);
     }
-  }, [busy, commitRetryBlocked, databaseId, draft, file, form, offline, onCommitted, target, verified]);
+  }, [busy, commitRetryBlocked, databaseId, draft, file, form, inventory, offline, onCommitted, target, verified]);
 
   const canCommit = Boolean(draft)
-    && normalizeUploadedActInventoryInput(form.inventoryText).length > 0
+    && inventoryValid
     && verified
     && !busy
     && !offline
@@ -273,10 +279,22 @@ export function NativeDatabaseActUploadModal({
                   <Field label="Дата и время" value={form.docDate} onChange={(value) => updateForm('docDate', value)} tokens={tokens} testID="native-database-act-date" />
                   <Field label="Инвентарные номера" value={form.inventoryText} onChange={(value) => updateForm('inventoryText', value)} tokens={tokens} testID="native-database-act-inventory" multiline />
 
-                  {draft.resolved_items.length ? (
+                  {inventory.invalid.length ? (
+                    <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>
+                      Исправьте инвентарные номера: {inventory.invalid.join(', ')}
+                    </Text>
+                  ) : (
+                    <Text style={{ color: tokens.textPrimary }}>
+                      {inventoryValid ? 'К записи: ' + inventory.numbers.join(', ') : 'Укажите инвентарные номера.'}
+                    </Text>
+                  )}
+                  {inventoryEdited && draft.resolved_items.length > 0 ? (
+                    <Text style={{ color: tokens.textSecondary }}>Номера изменены. Карточки из PDF скрыты до возврата исходного списка.</Text>
+                  ) : null}
+                  {!inventoryEdited && draft.resolved_items.length ? (
                     <View style={[styles.resolved, { backgroundColor: tokens.panelInset }]}> 
                       <Text style={[styles.resolvedTitle, { color: tokens.textPrimary }]}>Найдено карточек: {draft.resolved_items.length}</Text>
-                      {draft.resolved_items.slice(0, 20).map((item) => (
+                      {draft.resolved_items.map((item) => (
                         <Text key={`${item.item_id}:${item.inv_no}`} style={[styles.resolvedItem, { color: tokens.textSecondary }]}>№ {item.inv_no} · {item.model_name || item.serial_no || `ID ${item.item_id}`}</Text>
                       ))}
                     </View>
@@ -288,8 +306,8 @@ export function NativeDatabaseActUploadModal({
                   <Pressable
                     testID="native-database-act-verify"
                     accessibilityRole="checkbox"
-                    accessibilityState={{ checked: verified, disabled: busy || commitRetryBlocked }}
-                    disabled={busy || commitRetryBlocked}
+                    accessibilityState={{ checked: verified, disabled: verifyDisabled }}
+                    disabled={verifyDisabled}
                     onPress={() => setVerified((value) => !value)}
                     style={[styles.verify, { borderColor: verified ? tokens.primary : tokens.border, backgroundColor: verified ? tokens.selected : tokens.panelSolid }]}
                   >

@@ -1,6 +1,4 @@
 import { router } from 'expo-router';
-import { Text, View } from 'react-native';
-import { Cover } from '../../components/ui/WorkspaceVisuals';
 import {
   accountNavTone,
   canAccessAdminArea,
@@ -32,6 +30,7 @@ export function NativeAdminHubScreen() {
   return (
     <AccountScreenScaffold
       title="Администрирование"
+      subtitle={allowed ? `${user?.role === 'admin' ? 'Администратор' : 'Делегированные права'} · Разделов: ${sections.length}` : undefined}
       tokens={tokens}
       onBack={() => goBackOrReplace('/(shell)/menu')}
     >
@@ -41,13 +40,6 @@ export function NativeAdminHubScreen() {
         </AccountSectionCard>
       ) : (
         <>
-        <View style={{ backgroundColor: '#113560', borderRadius: 22, overflow: 'hidden', padding: 16, paddingTop: 92 }}>
-          <Cover art="skyline" height={84} />
-          <Text style={{ fontFamily: 'Manrope', fontWeight: '800', fontSize: 20, color: '#fff' }}>
-            {user?.role === 'admin' ? 'Администратор' : 'Делегированные права'}
-          </Text>
-          <Text style={{ color: '#deedff' }}>Доступно разделов: {sections.length}</Text>
-        </View>
         {SECTION_GROUPS.map((group) => {
           const groupSections = sections.filter((section) => group.keys.includes(section.key));
           if (!groupSections.length) return null;

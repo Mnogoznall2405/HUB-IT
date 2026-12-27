@@ -39,6 +39,7 @@ describe('native chat gesture thresholds', () => {
     expect(shouldTriggerFolderSwipe(-40, -900)).toBe(true);
     // A slow drag (velocities are points per second) must not switch the folder.
     expect(shouldTriggerFolderSwipe(-40, -120)).toBe(false);
+    expect(shouldTriggerFolderSwipe(-110, 1100)).toBe(false);
     expect(shouldTriggerFolderSwipe(-40, 900)).toBe(false);
     expect(shouldTriggerFolderSwipe(-12, -2000)).toBe(false);
     expect(shouldTriggerFolderSwipe(-36, 0.8)).toBe(false);

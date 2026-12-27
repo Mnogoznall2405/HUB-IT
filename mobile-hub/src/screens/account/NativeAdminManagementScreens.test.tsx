@@ -82,7 +82,7 @@ it('filters departments locally and displays backend counter names', async () =>
   expect(departmentMocks.listDepartments).toHaveBeenCalledWith();
 
   await act(async () => {
-    fireEvent.changeText(view.getByTestId('text-input-outlined'), 'фин');
+    fireEvent.changeText(view.getByLabelText('Поиск отдела'), 'фин');
   });
 
   await waitFor(() => expect(view.queryByText('ИТ')).toBeNull());
@@ -129,6 +129,24 @@ it('shows an existing username as immutable', async () => {
 
   await waitFor(() => expect(view.getByDisplayValue('ivanov').props.editable).toBe(false));
   expect(view.getByText('Логин существующей учётной записи изменить нельзя.')).toBeTruthy();
+});
+
+it('combines status and role filters when searching users', async () => {
+  mockUserDirectory([
+    { id: 9, username: 'ivanov', full_name: 'Иванов Иван', role: 'viewer', permissions: [], is_active: true },
+    { id: 10, username: 'petrova', full_name: 'Петрова Анна', role: 'operator', permissions: [], is_active: false },
+    { id: 11, username: 'sidorov', full_name: 'Сидоров Пётр', role: 'viewer', permissions: [], is_active: false },
+  ]);
+  const view = await render(<NativeAdminUsersScreen />);
+  expect(await view.findByText('Показано: 3 из 3')).toBeTruthy();
+  await fireEvent.press(view.getByTestId('admin-users-status-current'));
+  await fireEvent.press(await view.findByTestId('admin-users-status-inactive'));
+  expect(await view.findByText('Показано: 2 из 2')).toBeTruthy();
+  await fireEvent.press(view.getByTestId('admin-users-role-current'));
+  await fireEvent.press(await view.findByTestId('admin-users-role-viewer'));
+  expect(await view.findByText('Показано: 1 из 1')).toBeTruthy();
+  expect(view.getByText('Сидоров Пётр')).toBeTruthy();
+  expect(userMocks.searchUsers).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'inactive', role: 'viewer' }));
 });
 
 it('keeps assigned delegates visible and searches other candidates by name', async () => {
@@ -231,6 +249,8 @@ it('previews session-limit normalization before applying it', async () => {
     .mockResolvedValueOnce({ limit: 3, users_affected: 1, sessions_to_close: 2, sessions_closed: 2 });
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
   const view = await render(<NativeAdminSessionsScreen />);
+  expect(view.queryByText('Проверить лимит сессий')).toBeNull();
+  await fireEvent.press(await view.findByRole('button', { name: 'Обслуживание' }));
   await waitFor(() => expect(view.getByText('Проверить лимит сессий')).toBeTruthy());
 
   await act(async () => {
@@ -302,7 +322,7 @@ it('late department members must not replace selected department managers', asyn
   departmentMocks.getDepartmentMembers.mockImplementation((id:string | number)=>id==='it'?new Promise(resolve=>{finish=resolve;}):Promise.resolve([member(2,'FINANCE-MANAGER')]));
   const view=await render(<NativeAdminDepartmentsScreen />);
   await waitFor(()=>expect(departmentMocks.getDepartmentMembers).toHaveBeenCalledWith('it'));
-  await fireEvent.changeText(view.getByTestId('text-input-outlined'),'фин');
+  await fireEvent.changeText(view.getByLabelText('Поиск отдела'),'фин');
   await waitFor(()=>expect(view.getByText('FINANCE-MANAGER')).toBeTruthy());
   await act(async()=>{finish([member(1,'IT-MANAGER')]);});
   await fireEvent.press(view.getByText('Сохранить руководителей'));

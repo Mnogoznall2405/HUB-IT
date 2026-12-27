@@ -50,7 +50,7 @@ async function runBackgroundRefresh(
     signal: options.signal,
     isAdmin: options.isAdmin || allowed.has('tasks.manage_all'),
     dashboard: dashboardAllowed && due('dashboard'),
-    feed: dashboardAllowed && due('feed'),
+    feed: allowed.has('announcements.read') && due('feed'),
     tasks: allowed.has('tasks.read') && due('tasks'),
     chat: false,
     notifications: false,

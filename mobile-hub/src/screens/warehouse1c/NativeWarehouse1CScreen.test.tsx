@@ -165,6 +165,8 @@ it('moves from a balance row to the movements segment and queries movements', as
   await waitFor(() => expect(view.getByText('Движения по позиции')).toBeTruthy());
   expect(view.getByText('Монитор').props.numberOfLines).toBeUndefined();
   expect(view.getByText('Монитор').props.selectable).toBe(true);
+  expect(view.getByText(/Склад Иванов/).props.numberOfLines).toBeUndefined();
+  expect(view.getByText(/Склад Иванов/).props.selectable).toBe(true);
   await fireEvent.press(view.getByText('Движения по позиции'));
   await waitFor(() => expect(warehouseApi.getWarehouse1CMovements).toHaveBeenCalledWith(expect.objectContaining({
     nomenclatureRef: 'nom-1', warehouseRef: 'wh-1',

@@ -55,7 +55,7 @@ export function ChatHeader({
 
   return (
     <View style={styles.wrap}>
-      <IconButton icon="arrow-left" onPress={onBack || (() => router.back())} accessibilityLabel="Назад к чатам" />
+      <IconButton style={styles.action} icon="arrow-left" onPress={onBack || (() => router.back())} accessibilityLabel="Назад к чатам" />
       <Pressable
         onPress={onOpenInfo}
         disabled={!onOpenInfo}
@@ -88,13 +88,14 @@ export function ChatHeader({
         </View>
       </Pressable>
       {onSearch ? (
-        <IconButton icon="magnify" onPress={onSearch} accessibilityLabel="Поиск в диалоге" />
+        <IconButton style={styles.action} icon="magnify" onPress={onSearch} accessibilityLabel="Поиск в диалоге" />
       ) : null}
     </View>
   );
 }
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
+  action: { width: 44, height: 44, margin: 0 },
   wrap: {
     flexDirection: 'row',
     alignItems: 'center',

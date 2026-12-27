@@ -1,3 +1,4 @@
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useFocusEffect } from 'expo-router';
@@ -12,14 +13,13 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { getMfuDevices, type MfuDevice, type MfuDevicesPayload } from '../../api/mfuApi';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
 import { NativeMfuDeviceCard } from '../../components/mfu/NativeMfuDeviceCard';
-import { NativeFilterButton, NativeFilterChip } from '../../components/ui/NativeFilterControls';
+import { NativeFilterChip } from '../../components/ui/NativeFilterControls';
 import { NativeFilterSheet } from '../../components/ui/NativeFilterSheet';
 import { filterMfuDevices, mfuSnmpStatusLabel, type MfuPingFilter, type MfuSnmpFilter } from '../../mfu/nativeMfuModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
@@ -203,15 +203,30 @@ export function NativeMfuScreen() {
       {offlineMode ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Требуется сеть: снимок МФУ не сохраняется на устройстве.</Text> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{error}</Text> : null}
       {(payload?.list_truncated || payload?.source_maybe_truncated) ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Список может быть неполным. Уточните фильтр и повторите запрос.</Text> : null}
-      <View style={[styles.search, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}><MaterialCommunityIcons name="magnify" size={21} color={tokens.iconMuted} /><TextInput testID="native-mfu-search" value={query} onChangeText={(value) => setQuery(value.slice(0, 200))} editable={!offlineMode} placeholder="Модель, номер, IP или сотрудник" placeholderTextColor={tokens.textTertiary} accessibilityLabel="Поиск МФУ" style={[styles.searchInput, { color: tokens.textPrimary }]} />{query ? <Pressable onPress={() => setQuery('')} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.iconButton}><MaterialCommunityIcons name="close" size={20} color={tokens.iconMuted} /></Pressable> : null}</View>
+      <NativeSearchRow
+        tokens={tokens}
+        testID="native-mfu-search"
+        value={query}
+        onChangeText={value => setQuery(value.slice(0, 200))}
+        onClear={() => setQuery('')}
+        editable={!offlineMode}
+        placeholder="Модель, номер, IP или сотрудник"
+        accessibilityLabel="Поиск МФУ"
+        filter={{
+          testID: 'native-mfu-filters',
+          count: [branch !== 'all', ping !== 'all', snmp !== 'all'].filter(Boolean).length,
+          onPress: () => setFiltersOpen(true),
+        }}
+      />
       <View style={styles.quickFilters}>
         <NativeFilterChip label="Все" selected={ping === 'all' && snmp === 'all' && branch === 'all'} onPress={() => { setPing('all'); setSnmp('all'); setBranch('all'); }} tokens={tokens} />
         <NativeFilterChip label="Оффлайн" selected={ping === 'offline'} onPress={() => setPing(ping === 'offline' ? 'all' : 'offline')} tokens={tokens} />
         <NativeFilterChip label="Расходник < 20%" selected={snmp === 'low_toner'} onPress={() => setSnmp(snmp === 'low_toner' ? 'all' : 'low_toner')} tokens={tokens} />
-        <NativeFilterButton testID="native-mfu-filters" count={[branch !== 'all', ping !== 'all', snmp !== 'all'].filter(Boolean).length} tokens={tokens} onPress={() => setFiltersOpen(true)} />
       </View>
-      {payload ? <Text style={[styles.updated, { color: tokens.textSecondary }]}>Всего {payload.totals.devices} · В сети {payload.totals.online} · Оффлайн {payload.totals.offline}</Text> : null}
-      <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>Показано: {filtered.length}</Text>
+      <View style={styles.countRow}>
+        {payload ? <Text style={[styles.updated, { color: tokens.textSecondary }]}>Всего {payload.totals.devices} · В сети {payload.totals.online} · Оффлайн {payload.totals.offline}</Text> : null}
+        <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>Показано: {filtered.length}</Text>
+      </View>
       {loading && !payload ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем состояние устройств…</Text></View> : null}
       {!loading && error && !payload ? <Pressable testID="native-mfu-retry" onPress={refresh} disabled={offlineMode} accessibilityRole="button" style={[styles.primaryAction, { backgroundColor: tokens.primary, opacity: offlineMode ? 0.5 : 1 }]}><Text style={styles.primaryActionText}>Повторить</Text></Pressable> : null}
     </View>
@@ -285,11 +300,10 @@ const styles = StyleSheet.create({
   header: { gap: 9, paddingBottom: 10 },
   notice: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
   updated: { fontSize: 12, lineHeight: 18 },
-  search: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  searchInput: { flex: 1, minHeight: 46, fontSize: 15 },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   quickFilters: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  count: { minHeight: 24, fontSize: 12, lineHeight: 18, fontWeight: '700' },
+  countRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 8 },
+  count: { fontSize: 12, lineHeight: 18, fontWeight: '700' },
   loading: { minHeight: 110, alignItems: 'center', justifyContent: 'center', gap: 9 },
   list: { gap: 9, paddingBottom: 8 },
   emptyList: { flexGrow: 1 },

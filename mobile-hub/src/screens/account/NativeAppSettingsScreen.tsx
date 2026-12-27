@@ -150,7 +150,7 @@ function AppSettingsContent({ initialSection }: AppSettingsProps) {
       }
       return result;
     } catch (error) {
-      if (current()) setStatusFor(group, { error: formatApiError(error, 'Не удалось выполнить действие Android.'), message: '' });
+      if (current()) setStatusFor(group, { error: formatApiError(error, 'Не удалось выполнить действие.'), message: '' });
       return null;
     } finally {
       if (commands.current.get(command) === lease) {
@@ -240,6 +240,7 @@ function AppSettingsContent({ initialSection }: AppSettingsProps) {
   )
     ? (diagnosticsState?.summary as DiagnosticSummary).sections
     : [];
+  const canPrepareFeed = hasPermission('announcements.read');
   const canPrepareDashboard = hasPermission('dashboard.read');
   const canPrepareTasks = hasPermission('tasks.read');
   const canPrepareChat = hasPermission('chat.read');
@@ -250,10 +251,10 @@ function AppSettingsContent({ initialSection }: AppSettingsProps) {
   const canPrepareMyFiles = hasPermission('my_files.read');
   const canPrepareCompanyStructure = hasPermission('company_structure.read');
   const canPrepareNotifications = canPrepareDashboard || canPrepareTasks || canPrepareChat || canPrepareMail;
-  const canPrepareAnything = canPrepareDashboard || canPrepareTasks || canPrepareChat || canPrepareMail || canPrepareDocflow || canPrepareAddressBook || canPrepareDatabase || canPrepareMyFiles || canPrepareCompanyStructure;
+  const canPrepareAnything = canPrepareFeed || canPrepareDashboard || canPrepareTasks || canPrepareChat || canPrepareMail || canPrepareDocflow || canPrepareAddressBook || canPrepareDatabase || canPrepareMyFiles || canPrepareCompanyStructure;
   const allowedModules: Record<ModuleKey, boolean> = {
     dashboard: canPrepareDashboard,
-    feed: canPrepareDashboard,
+    feed: canPrepareFeed,
     tasks: canPrepareTasks,
     chat: NATIVE_CHAT_ENABLED && canPrepareChat,
     notifications: canPrepareNotifications,
@@ -311,7 +312,7 @@ function AppSettingsContent({ initialSection }: AppSettingsProps) {
     };
     const result = await run('offline.prepareNative', {
       dashboard: requested('dashboard', canPrepareDashboard),
-      feed: requested('feed', canPrepareDashboard),
+      feed: requested('feed', canPrepareFeed),
       tasks: requested('tasks', canPrepareTasks),
       chat: requested('chat', NATIVE_CHAT_ENABLED && canPrepareChat),
       notifications: requested('notifications', canPrepareNotifications),
@@ -349,7 +350,7 @@ function AppSettingsContent({ initialSection }: AppSettingsProps) {
     setStatusFor('offline', hasProblems
       ? { error: 'Часть разделов не готова. Проверьте список ниже.', message: '' }
       : { error: '', message: 'Списки обновлены.' });
-  }, [canPrepareAddressBook, canPrepareAnything, canPrepareChat, canPrepareCompanyStructure, canPrepareDashboard, canPrepareDatabase, canPrepareDocflow, canPrepareMail, canPrepareMyFiles, canPrepareNotifications, canPrepareTasks, handleOfflinePreparationProgress, hasPermission, offlineMode, offlinePreparation, run, setStatusFor, user?.role]);
+  }, [canPrepareAddressBook, canPrepareAnything, canPrepareChat, canPrepareCompanyStructure, canPrepareDashboard, canPrepareFeed, canPrepareDatabase, canPrepareDocflow, canPrepareMail, canPrepareMyFiles, canPrepareNotifications, canPrepareTasks, handleOfflinePreparationProgress, hasPermission, offlineMode, offlinePreparation, run, setStatusFor, user?.role]);
 
   const confirmClearFileCache = useCallback(() => {
     if (offlineBusy || commands.current.has('offline.clearFileCache')) return;

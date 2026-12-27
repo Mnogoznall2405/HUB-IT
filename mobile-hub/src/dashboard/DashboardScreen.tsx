@@ -115,7 +115,8 @@ function DashboardContent() {
   const canCreateTasks = hasPermission('tasks.create') || hasPermission('tasks.write');
   const canReadMail = hasPermission('mail.access');
   const canReadChat = NATIVE_CHAT_ENABLED && hasPermission('chat.read');
-  const canReadNews = hasPermission('dashboard.read');
+  const canReadAbsences = hasPermission('dashboard.read');
+  const canReadNews = hasPermission('announcements.read');
   const canReadDocflow = hasPermission('docflow.read');
   const canScanInventoryQr = NATIVE_DATABASE_ENABLED && hasPermission('database.read');
 
@@ -136,7 +137,7 @@ function DashboardContent() {
     );
     return normalized.filter((key) => {
       if (key === 'tasks') return canReadTasks;
-      if (key === 'absences') return canReadNews;
+      if (key === 'absences') return canReadAbsences;
       if (key === 'communication') {
         return canReadMail || canReadChat || hasPermission('notifications.read');
       }
@@ -147,6 +148,7 @@ function DashboardContent() {
     canReadChat,
     canReadMail,
     canReadNews,
+    canReadAbsences,
     canReadTasks,
     hasPermission,
     preferences.dashboard_mobile_sections,
@@ -311,8 +313,8 @@ function DashboardContent() {
   const nearestTasks = useMemo(() => nearestOpenTasks(taskItems), [taskItems]);
   const newsItems = useMemo(() => latestNews(announcementItems), [announcementItems]);
   const absences = useMemo(
-    () => (canReadNews ? listDashboardAbsences(payload) : { count: 0, items: [] }),
-    [canReadNews, payload],
+    () => (canReadAbsences ? listDashboardAbsences(payload) : { count: 0, items: [] }),
+    [canReadAbsences, payload],
   );
   const unreadCounts = payload.unread_counts || {};
 
@@ -558,7 +560,7 @@ function TodayHeader({
         }}
       >
         <Text style={[typeScale.caption, { color: '#e3efff', marginRight: stacked ? 44 : 0 }]}>{todayLabel}</Text>
-        <Text style={styles.welcome}>{greeting}</Text>
+        <Text style={[styles.welcome, stacked && { marginRight: 40 }]}>{greeting}</Text>
         {summary ? <Text style={styles.summary}>{summary}</Text> : null}
         </View>
         {stacked ? <View style={[styles.compactCustomize, { backgroundColor: tokens.panelSolid }]}>
@@ -1110,12 +1112,12 @@ function RoundButton({
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  scroll: { padding: 12, gap: 12 },
+  scroll: { paddingHorizontal: 10, paddingTop: 6, gap: 10 },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingTop: 8,
+    paddingTop: 2,
     paddingLeft: 4,
   },
   headerText: { flex: 1, minWidth: 0 },
@@ -1128,8 +1130,8 @@ const styles = StyleSheet.create({
   taskAuthor: { flexDirection: 'row', alignItems: 'center', flexGrow: 1, flexBasis: 145, gap: 8 },
   authorAvatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   openTask: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, minHeight: 44, borderRadius: 15, maxWidth: '100%' },
-  greeting: { borderRadius: 23, overflow: 'hidden', minHeight: 154, padding: 17, justifyContent: 'center', gap: 6 },
-  welcome: { ...heading, fontSize: 25, lineHeight: 32, maxWidth: '72%', color: '#fff', textShadowColor: '#122b49', textShadowRadius: 5 },
+  greeting: { borderRadius: 23, overflow: 'hidden', minHeight: 118, padding: 14, justifyContent: 'center', gap: 6 },
+  welcome: { ...heading, fontSize: 25, lineHeight: 32, maxWidth: '90%', color: '#fff', textShadowColor: '#122b49', textShadowRadius: 5 },
   summary: { alignSelf: 'flex-start', backgroundColor: '#071f42bb', color: '#fff', paddingVertical: 7, paddingHorizontal: 12, borderRadius: 13, marginTop: 5, fontWeight: '700' },
   roundButton: {
     width: 44,

@@ -24,6 +24,7 @@ export function NativeTabPicker<T extends string>({
   testIDPrefix,
   title = 'Раздел',
   fallbackIcon,
+  compact = false,
   style,
 }: {
   options: NativeTabPickerOption<T>[];
@@ -33,6 +34,7 @@ export function NativeTabPicker<T extends string>({
   testIDPrefix: string;
   title?: string;
   fallbackIcon?: string;
+  compact?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
   const [open, setOpen] = useState(false);
@@ -51,14 +53,15 @@ export function NativeTabPicker<T extends string>({
         style={({ pressed }) => [
           styles.current,
           style,
+          compact && styles.compact,
           { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft },
           pressed && styles.pressed,
         ]}
       >
-        {currentIcon ? (
+        {currentIcon && !compact ? (
           <MaterialCommunityIcons name={currentIcon as never} size={19} color={tokens.accentText} />
         ) : null}
-        <Text numberOfLines={1} style={[styles.currentLabel, { color: tokens.textPrimary }]}>{current?.label || ''}</Text>
+        <Text numberOfLines={2} style={[styles.currentLabel, { color: tokens.textPrimary }]}>{current?.label || ''}</Text>
         <MaterialCommunityIcons name={open ? 'chevron-up' : 'chevron-down'} size={20} color={tokens.iconMuted} />
       </Pressable>
       <NativeModal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
@@ -87,7 +90,7 @@ export function NativeTabPicker<T extends string>({
                 return (
                   <Pressable
                     key={option.value}
-                    testID={`${testIDPrefix}-${option.value}`}
+                    testID={`${testIDPrefix}-${option.value || 'all'}`}
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
                     accessibilityLabel={`${title} ${option.label}`}
@@ -132,9 +135,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
+  compact: { paddingHorizontal: 6, gap: 4, paddingVertical: 3 },
   currentLabel: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19, fontWeight: '800' },
   backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.48)' },
   menu: {
+    width: '100%',
+    maxWidth: 640,
+    alignSelf: 'center',
     maxHeight: '90%',
     borderWidth: 1,
     borderBottomWidth: 0,

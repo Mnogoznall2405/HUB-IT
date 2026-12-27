@@ -35,8 +35,8 @@ export const SwipeableConversationRow = memo(function SwipeableConversationRow(p
     <ChatConversationRow
       item={item}
       active={active}
-      onPress={() => onPress(item)}
-      onLongPress={onLongPress ? () => onLongPress(item) : undefined}
+      onPress={() => { if (!folderSwipe.suppressRowPress?.()) onPress(item); }}
+      onLongPress={onLongPress ? () => { if (!folderSwipe.suppressRowPress?.()) onLongPress(item); } : undefined}
       typingText={typingText}
       draftText={draftText}
     />
