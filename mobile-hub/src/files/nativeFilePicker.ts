@@ -19,7 +19,7 @@ export class NativeFilePermissionError extends Error {
   readonly canAskAgain: boolean;
 
   constructor(canAskAgain: boolean) {
-    super('Для камеры нужно разрешение Android');
+    super('Разрешите доступ к камере в настройках устройства');
     this.name = 'NativeFilePermissionError';
     this.canAskAgain = canAskAgain;
   }

@@ -71,18 +71,18 @@ export default function NativeAboutOnboardingScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  content: { flexGrow: 1, padding: 22, paddingTop: 40, paddingBottom: 36 },
+  content: { flexGrow: 1, paddingHorizontal: 16, paddingVertical: 16 },
   logo: { width: 62, height: 62, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   logoText: { color: '#fff', fontSize: 30, fontWeight: '900' },
-  title: { ...heading, marginTop: 22, fontSize: 29, lineHeight: 38 },
+  title: { ...heading, marginTop: 14, fontSize: 29, lineHeight: 38 },
   subtitle: { marginTop: 8, fontSize: 15, lineHeight: 22 },
-  features: { marginTop: 28, gap: 10 },
-  card: { minHeight: 112, borderRadius: 21, padding: 14, flexDirection: 'row', gap: 12 },
+  features: { marginTop: 18, gap: 10 },
+  card: { minHeight: 92, borderRadius: 21, padding: 12, flexDirection: 'row', gap: 12 },
   icon: { width: 46, height: 46, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   cardBody: { flex: 1 },
   cardTitle: { fontSize: 15, fontWeight: '900' },
   cardText: { marginTop: 5, fontSize: 13, lineHeight: 19 },
   error: { marginTop: 14, fontSize: 13, lineHeight: 18, fontWeight: '700' },
-  button: { minHeight: 54, marginTop: 26, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  button: { minHeight: 54, marginTop: 16, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   buttonText: { color: '#fff', fontSize: 15, fontWeight: '900' },
 });

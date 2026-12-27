@@ -2,6 +2,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import {
   NATIVE_DATABASE_ACT_MAX_BYTES,
   normalizeUploadedActInventoryInput,
+  parseActInventory,
   pickNativeDatabaseActPdf,
   validateNativeDatabaseActPdf,
 } from './nativeDatabaseActUpload';
@@ -37,4 +38,10 @@ it('opens the native picker for one cached PDF and validates the server size lim
 
 it('normalizes the numeric inventory format used by the existing web act wizard', () => {
   expect(normalizeUploadedActInventoryInput('№001, 2.0; 2 invalid 003')).toEqual(['1', '2', '3']);
+});
+
+it('reports malformed items alongside valid inventory numbers without rounding long IDs', () => {
+  expect(parseActInventory('№ 007, 77O; 7.0  9007199254740993')).toEqual({
+    numbers: ['7', '9007199254740993'], invalid: ['77O'],
+  });
 });

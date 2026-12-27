@@ -2,7 +2,7 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { FluentTokens } from '../../theme/fluentTokens';
 import { showNativeToast } from '../nativeToast';
 
@@ -42,6 +42,8 @@ export function NativeCopyableField({
   multiline?: boolean;
   trailing?: ReactNode;
 }) {
+  const { width, fontScale } = useWindowDimensions();
+  const inline = !multiline && !trailing && width / Math.max(1, fontScale) >= 370;
   if (value === null || value === undefined) return null;
   const shown = String(value);
   const display = shown.trim();
@@ -51,8 +53,8 @@ export function NativeCopyableField({
 
   if (!display) {
     return (
-      <View testID={testID} accessible accessibilityLabel={`${label}: не указано`} style={[styles.row, { borderBottomColor: tokens.borderSoft }]}>
-        <Text style={[styles.label, { color: tokens.textSecondary }]}>{label}</Text>
+      <View testID={testID} accessible accessibilityLabel={`${label}: не указано`} style={[styles.row, inline && styles.inline, { borderBottomColor: tokens.borderSoft }]}>
+        <Text style={[styles.label, inline && styles.inlineLabel, { color: tokens.textSecondary }]}>{label}</Text>
         <Text style={[styles.value, { color: tokens.textPrimary }]}>—</Text>
       </View>
     );
@@ -66,10 +68,10 @@ export function NativeCopyableField({
       accessibilityHint={canCopy ? 'Долгое нажатие — скопировать' : undefined}
       accessibilityActions={canCopy ? [{ name: 'copy', label: 'Скопировать' }] : undefined}
       onAccessibilityAction={canCopy ? (event) => { if (event.nativeEvent.actionName === 'copy') copy(); } : undefined}
-      style={({ pressed }) => [styles.row, { borderBottomColor: tokens.borderSoft }, pressed && canCopy ? styles.rowPressed : null]}
+      style={({ pressed }) => [styles.row, inline && styles.inline, { borderBottomColor: tokens.borderSoft }, pressed && canCopy ? styles.rowPressed : null]}
     >
-      <Text style={[styles.label, { color: tokens.textSecondary }]}>{label}</Text>
-      <View style={styles.valueRow}>
+      <Text style={[styles.label, inline && styles.inlineLabel, { color: tokens.textSecondary }]}>{label}</Text>
+      <View style={[styles.valueRow, inline && styles.inlineValue]}>
         <Text selectable={multiline} style={[styles.value, { color: tokens.textPrimary }]}>{shown}</Text>
         {canCopy ? (
           <Pressable
@@ -91,6 +93,9 @@ export function NativeCopyableField({
 
 const styles = StyleSheet.create({
   row: { minHeight: 48, paddingVertical: 8, gap: 2, borderBottomWidth: StyleSheet.hairlineWidth },
+  inline: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
+  inlineLabel: { width: '32%' },
+  inlineValue: { flex: 1, justifyContent: 'space-between' },
   rowPressed: { opacity: 0.72 },
   label: { fontSize: 12, lineHeight: 16, fontWeight: '600' },
   valueRow: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 },

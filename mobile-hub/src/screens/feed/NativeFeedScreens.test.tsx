@@ -1,7 +1,7 @@
 import { File, Paths } from 'expo-file-system';
 import { useEffect } from 'react';
 import { clearNativeFormDrafts } from '../../drafts/nativeFormDrafts';
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Alert, Share } from 'react-native';
 import { NativeFeedInboxScreen } from './NativeFeedInboxScreen';
@@ -107,8 +107,8 @@ describe('NativeFeedInboxScreen', () => {
     (snapshotCache.readNativeCollectionSnapshot as jest.Mock).mockResolvedValue(null);
     (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue(null);
     mockAuth = {
-      user: { id: 1, username: 'user', role: 'user', permissions: ['dashboard.read', 'announcements.write'] },
-      hasPermission: (permission) => ['dashboard.read', 'announcements.write'].includes(permission),
+      user: { id: 1, username: 'user', role: 'user', permissions: ['announcements.read', 'announcements.write'] },
+      hasPermission: (permission) => ['announcements.read', 'announcements.write'].includes(permission),
     };
     mockPreferences = {
       preferences: { ...DEFAULT_PREFERENCES },
@@ -124,6 +124,43 @@ describe('NativeFeedInboxScreen', () => {
     (feedApi.listManagedFeedPosts as jest.Mock).mockResolvedValue({ items: [], total: 0 });
     (feedApi.listFeedCategories as jest.Mock).mockResolvedValue([]);
     (feedApi.listFeedTags as jest.Mock).mockResolvedValue([]);
+  });
+
+  it('clears rename mode when closing filters and keeps errors in the reopened sheet', async () => {
+    mockAuth.hasPermission = () => true;
+    (feedApi.listFeedCategories as jest.Mock).mockResolvedValue([{ id: 'cat-A', name: 'Офис', is_active: true }]);
+    (feedApi.createFeedCategory as jest.Mock).mockRejectedValueOnce(new Error('Ошибка сохранения'));
+    const view = await render(<NativeFeedInboxScreen />);
+    await view.findByText('Новости компании');
+    const openEditor = async () => {
+      await fireEvent.press(view.getByTestId('feed-taxonomy-toggle'));
+      await fireEvent.press(await view.findByTestId('feed-category-admin-toggle'));
+      return within(view.getByTestId('native-filter-sheet'));
+    };
+    const sheet = await openEditor();
+    await fireEvent.press(sheet.getByLabelText('Переименовать категорию Офис'));
+    expect(sheet.getByLabelText('Сохранить новое название')).toBeTruthy();
+    await fireEvent.press(sheet.getByLabelText('Закрыть'));
+    const reopened = await openEditor();
+    expect(reopened.getByTestId('feed-category-name').props.value).toBe('');
+    await fireEvent.changeText(reopened.getByTestId('feed-category-name'), 'Обучение');
+    await fireEvent.press(reopened.getByLabelText('Создать категорию'));
+    expect(feedApi.updateFeedCategory).not.toHaveBeenCalled();
+    expect(feedApi.createFeedCategory).toHaveBeenCalledWith('Обучение');
+    expect(await reopened.findByRole('alert')).toBeTruthy();
+  });
+
+  it('allows selecting tags beyond the initial twenty by search or expansion', async () => {
+    (feedApi.listFeedTags as jest.Mock).mockResolvedValue(Array.from({ length: 21 }, (_, i) => ({ name: 'tag' + (i + 1) })));
+    const view = await render(<NativeFeedInboxScreen />);
+    await view.findByText('Новости компании');
+    await fireEvent.press(view.getByTestId('feed-taxonomy-toggle'));
+    await fireEvent.press(await view.findByText('Показать все теги (21)'));
+    expect(view.getByTestId('feed-tag-tag21')).toBeTruthy();
+    await fireEvent.changeText(view.getByLabelText('Поиск по тегам'), '#TAG21');
+    expect(view.queryByTestId('feed-tag-tag20')).toBeNull();
+    await fireEvent.press(view.getByTestId('feed-tag-tag21'));
+    expect(view.getByTestId('feed-tag-tag21').props.accessibilityState.selected).toBe(true);
   });
 
   it('renders feed posts and opens the native editor for publishers', async () => {
@@ -216,8 +253,8 @@ describe('NativeFeedInboxScreen', () => {
 
   it('hides create without announcements.write', async () => {
     mockAuth = {
-      user: { id: 2, username: 'reader', role: 'viewer', permissions: ['dashboard.read'] },
-      hasPermission: (permission) => permission === 'dashboard.read',
+      user: { id: 2, username: 'reader', role: 'viewer', permissions: ['announcements.read'] },
+      hasPermission: (permission) => permission === 'announcements.read',
     };
     const view = await render(<NativeFeedInboxScreen />);
     await waitFor(() => {
@@ -362,8 +399,8 @@ describe('NativeFeedEditorScreen', () => {
     (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue(null);
     mockedUseLocalSearchParams.mockReturnValue({});
     mockAuth = {
-      user: { id: 1, username: 'publisher', role: 'user', permissions: ['dashboard.read', 'announcements.write'] },
-      hasPermission: (permission) => ['dashboard.read', 'announcements.write'].includes(permission),
+      user: { id: 1, username: 'publisher', role: 'user', permissions: ['announcements.read', 'announcements.write'] },
+      hasPermission: (permission) => ['announcements.read', 'announcements.write'].includes(permission),
       offlineMode: false,
     };
     mockPreferences = {
@@ -660,7 +697,7 @@ describe('NativeFeedPostScreen', () => {
     (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue(null);
     mockedUseLocalSearchParams.mockReturnValue({ postId: 'post-1' });
     mockAuth = {
-      user: { id: 1, username: 'user', role: 'user', permissions: ['dashboard.read'] },
+      user: { id: 1, username: 'user', role: 'user', permissions: ['announcements.read'] },
       hasPermission: () => true,
     };
     mockPreferences = {
@@ -932,8 +969,8 @@ it('late post A must not replace post B', async () => {
 
   it('stages a multi-select poll, uses system share and gates permanent delete by moderation', async () => {
     mockAuth = {
-      user: { id: 1, username: 'moderator', role: 'admin', permissions: ['dashboard.read', 'announcements.write', 'announcements.moderate'] },
-      hasPermission: (permission) => ['dashboard.read', 'announcements.write', 'announcements.moderate'].includes(permission),
+      user: { id: 1, username: 'moderator', role: 'admin', permissions: ['announcements.read', 'announcements.write', 'announcements.moderate'] },
+      hasPermission: (permission) => ['announcements.read', 'announcements.write', 'announcements.moderate'].includes(permission),
     };
     const pollPost = {
       ...samplePost,

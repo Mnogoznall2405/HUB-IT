@@ -1,3 +1,4 @@
+import { MailReadingOrderContext, messageWindow } from '../../mail/mailReadingOrder';
 import { useMailQuickReplyDraft } from '../../mail/useMailQuickReplyDraft';
 import { useUnsavedFormGuard } from '../../navigation/useUnsavedFormGuard';
 import { createMailComposeTransfer } from '../../mail/nativeMailComposeTransfer';
@@ -110,11 +111,20 @@ function NativeMailMessageContent() {
   const messageId = first(params.messageId);
   const mailboxIdParam = first(params.mailboxId);
   const folderParam = first(params.folder);
-  const sequence = useMemo(() => parseMessageSequence(params.sequence), [params.sequence]);
+  const { user, hasPermission, offlineMode } = useAuth();
+  const readingOrder = useContext(MailReadingOrderContext);
+  const sequence = useMemo(() => {
+    const fallback = parseMessageSequence(params.sequence);
+    const saved = readingOrder?.current;
+    if (saved && saved.userId === user?.id && saved.mailboxId === mailboxIdParam && saved.folder === folderParam
+      && saved.ids.includes(messageId) && JSON.stringify(messageWindow(saved.ids, messageId)) === JSON.stringify(fallback)) {
+      return saved.ids;
+    }
+    return fallback;
+  }, [folderParam, mailboxIdParam, messageId, params.sequence, readingOrder, user?.id]);
   const sequenceIndex = sequence.indexOf(messageId);
   const previousMessageId = sequenceIndex > 0 ? sequence[sequenceIndex - 1] : '';
   const nextMessageId = sequenceIndex >= 0 && sequenceIndex < sequence.length - 1 ? sequence[sequenceIndex + 1] : '';
-  const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const safeInsets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
@@ -134,6 +144,11 @@ function NativeMailMessageContent() {
   const [headers, setHeaders] = useState<MailMessageHeaders>({ items: [] });
   const [summary, setSummary] = useState('');
   const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
+  const [summaryError, setSummaryError] = useState('');
+  const summaryRequest = useRef<AbortController | null>(null);
+  const summaryDisabled = summaryLoading || (offlineMode && !summary);
+  useLayoutEffect(() => () => summaryRequest.current?.abort(), []);
   const [threadStats, setThreadStats] = useState<{ messages: number; unread: number } | null>(null);
   const reduceMotion = useReducedMotion();
   const readerScrollRef = useRef<ScrollView>(null);
@@ -195,7 +210,12 @@ function NativeMailMessageContent() {
     }
     if (!silent) {
       setLoading(true);
+      summaryRequest.current?.abort();
+      summaryRequest.current = null;
+      setSummaryLoading(false);
       setSummary('');
+      setSummaryError('');
+      setSummaryExpanded(false);
       setTextMode(false);
       setThreadStats(null);
     }
@@ -419,30 +439,39 @@ function NativeMailMessageContent() {
         messageId: targetMessageId,
         mailboxId: mailboxIdParam,
         folder: folderParam,
-        sequence: JSON.stringify(sequence),
+        sequence: JSON.stringify(readingOrder?.current?.ids === sequence
+          ? messageWindow(sequence, targetMessageId) : sequence),
       },
     } as never);
-  }, [folderParam, mailboxIdParam, sequence]);
+  }, [folderParam, mailboxIdParam, readingOrder, sequence]);
 
   const loadSummary = useCallback(async () => {
-    if (!message || summaryLoading || offlineMode) return;
+    if (!message || summaryRequest.current) return;
     if (summary) {
-      setSummary('');
+      setSummaryExpanded((visible) => !visible);
       return;
     }
+    if (offlineMode) return;
+    const controller = new AbortController();
+    summaryRequest.current = controller;
     setSummaryLoading(true);
-    setError('');
+    setSummaryError('');
     try {
-      const result = await summarizeMailMessage(message.id, String(message.mailbox_id || mailboxIdParam));
-      const nextSummary = String(result.summary || '').trim();
-      if (!nextSummary) throw new Error('AI вернул пустой пересказ.');
+      const result = await summarizeMailMessage(message.id, String(message.mailbox_id || mailboxIdParam), controller.signal);
+      if (controller.signal.aborted) return;
+      const nextSummary = typeof result?.summary === 'string' ? result.summary.trim() : '';
+      if (!nextSummary) throw new Error('ИИ вернул пустой пересказ.');
       setSummary(nextSummary);
+      setSummaryExpanded(true);
     } catch (cause) {
-      setError(formatApiError(cause, 'Не удалось пересказать письмо.'));
+      if (!controller.signal.aborted) setSummaryError(formatApiError(cause, 'Не удалось пересказать письмо.'));
     } finally {
-      setSummaryLoading(false);
+      if (summaryRequest.current === controller) {
+        summaryRequest.current = null;
+        setSummaryLoading(false);
+      }
     }
-  }, [mailboxIdParam, message, offlineMode, summary, summaryLoading]);
+  }, [mailboxIdParam, message, offlineMode, summary]);
 
   const toggleImportance = useCallback(() => {
     if (!message) return;
@@ -587,11 +616,11 @@ function NativeMailMessageContent() {
         <View style={styles.readerTopSpacer} />
         {message ? (
           <Pressable testID="native-mail-summarize" accessibilityRole="button"
-            accessibilityLabel={summary ? 'Скрыть пересказ письма' : 'Пересказать письмо'}
-            accessibilityState={{ disabled: summaryLoading || offlineMode, busy: summaryLoading, expanded: Boolean(summary) }}
-            disabled={summaryLoading || offlineMode}
+            accessibilityLabel={summaryExpanded ? 'Скрыть пересказ письма' : summary ? 'Показать пересказ письма' : 'Пересказать письмо'}
+            accessibilityState={{ disabled: summaryDisabled, busy: summaryLoading, expanded: summaryExpanded }}
+            disabled={summaryDisabled}
             onPress={() => { readerScrollRef.current?.scrollTo({ y: 0 }); void loadSummary(); }}
-            style={[styles.readerTopAction, { borderRadius: 15, backgroundColor: tokens.accentSoft, opacity: offlineMode ? 0.5 : 1 }]}>
+            style={[styles.readerTopAction, { borderRadius: 15, backgroundColor: tokens.accentSoft, opacity: summaryDisabled ? 0.5 : 1 }]}>
             {summaryLoading ? <ActivityIndicator size="small" color={tokens.accentText} /> : <MaterialCommunityIcons name="creation" size={23} color={tokens.accentText} />}
           </Pressable>
         ) : null}
@@ -666,7 +695,7 @@ function NativeMailMessageContent() {
         ref={readerScrollRef}
         onScroll={(event) => { readerScrollOffsetRef.current = event.nativeEvent.contentOffset.y; }}
         scrollEventThrottle={32}
-        style={styles.readerScroll}
+        style={[styles.readerScroll, { backgroundColor: tokens.panelSolid }]}
         contentContainerStyle={styles.readerScrollContent}
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={loading} onRefresh={() => { void load(); }} tintColor={tokens.primary} />}
@@ -690,7 +719,6 @@ function NativeMailMessageContent() {
                 accessibilityRole="button"
                 accessibilityLabel={message.is_flagged ? 'Снять пометку со звёздочки' : 'Пометить звёздочкой'}
                 accessibilityState={{ disabled: busy || offlineMode, selected: Boolean(message.is_flagged) }}
-                hitSlop={8}
                 style={styles.starButton}
               >
                 <MaterialCommunityIcons name={message.is_flagged ? 'star' : 'star-outline'} size={26} color={message.is_flagged ? '#f4b400' : tokens.iconMuted} />
@@ -727,7 +755,21 @@ function NativeMailMessageContent() {
             reader
             readerTextMode={message.folder === 'drafts' || message.draft_context ? undefined : textMode}
             attachmentsAnchorRef={attachmentsAnchorRef}
-            readerAccessory={summary ? (
+            readerAccessory={summaryLoading ? (
+              <Text accessibilityLiveRegion="polite" style={[styles.summaryResult, { color: tokens.accentText }]}>
+                Готовим пересказ…
+              </Text>
+            ) : summaryError ? (
+              <View style={[styles.summaryResult, { backgroundColor: tokens.accentSoft }]}>
+                <Text accessibilityRole="alert" style={{ color: tokens.error }}>{summaryError}</Text>
+                {!offlineMode ? (
+                  <Pressable accessibilityRole="button" accessibilityLabel="Повторить пересказ"
+                    style={styles.summaryRetry} onPress={() => void loadSummary()}>
+                    <Text style={{ color: tokens.accentText, fontWeight: '700' }}>Повторить пересказ</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : summaryExpanded && summary ? (
               <View testID="native-mail-summary" style={[styles.summaryResult, { backgroundColor: tokens.accentSoft }]}>
                 <Text style={{ color: tokens.accentText, fontWeight: '700', marginBottom: 6 }}>Кратко · ИИ</Text>
                 <Text selectable accessibilityLiveRegion="polite" style={[styles.summaryText, { color: tokens.textPrimary }]}>{summary}</Text>
@@ -768,13 +810,19 @@ function NativeMailMessageContent() {
                   {previousMessageId ? (
                     <ActionRow testID="native-mail-previous-message" icon="chevron-up" label="Предыдущее письмо" disabled={false} tokens={tokens} onPress={() => {
                       setFileActionsOpen(false);
-                      openAdjacentMessage(previousMessageId);
+                      requestLeave(() => openAdjacentMessage(previousMessageId));
                     }} />
                   ) : null}
                   {nextMessageId ? (
                     <ActionRow testID="native-mail-next-message" icon="chevron-down" label="Следующее письмо" disabled={false} tokens={tokens} onPress={() => {
                       setFileActionsOpen(false);
-                      openAdjacentMessage(nextMessageId);
+                      requestLeave(() => openAdjacentMessage(nextMessageId));
+                    }} />
+                  ) : null}
+                  {sequenceIndex >= 0 && !nextMessageId ? (
+                    <ActionRow icon="format-list-bulleted" label="Вернуться к списку писем" disabled={false} tokens={tokens} onPress={() => {
+                      setFileActionsOpen(false);
+                      requestLeave(() => goBackOrReplace('/(shell)/mail'));
                     }} />
                   ) : null}
                   {message.folder !== 'drafts' && !message.draft_context ? (
@@ -996,7 +1044,7 @@ function BottomAction({ testID, icon, label, active, disabled, danger, filled, t
       onPress={onPress}
       style={({ pressed }) => [styles.bottomAction, filled ? [styles.bottomActionFilled, { backgroundColor: tokens.primary }] : null, { opacity: disabled ? 0.45 : pressed ? 0.62 : 1 }]}
     >
-      <MaterialCommunityIcons name={icon} size={25} color={color} />
+      <MaterialCommunityIcons name={icon} size={22} color={color} />
       <Text style={[styles.bottomActionLabel, { color }]}>{label}</Text>
     </Pressable>
   );
@@ -1009,36 +1057,37 @@ function ActionRow({ testID, icon, label, disabled, danger, tokens, onPress }: {
 
 const styles = StyleSheet.create({
   readerSafe: { flex: 1 },
-  readerTopBar: { minHeight: 54, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
+  readerTopBar: { minHeight: 50, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
   readerTopAction: { width: 46, height: 46, alignItems: 'center', justifyContent: 'center' },
   readerTopActionDisabled: { opacity: 0.3 },
   readerTopSpacer: { flex: 1 },
   readerMain: { flex: 1 },
   readerScroll: { flex: 1 },
-  readerScrollContent: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 30 },
+  readerScrollContent: { width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 12, paddingTop: 6, paddingBottom: 24 },
   loading: { minHeight: 220, alignItems: 'center', justifyContent: 'center' },
   error: { marginBottom: 8, fontSize: 13, lineHeight: 18, fontWeight: '700' },
   warning: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '700' },
-  subjectBlock: { marginBottom: 13, paddingHorizontal: 4 },
+  subjectBlock: { marginBottom: 8, paddingHorizontal: 4 },
   subjectRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   subject: { fontFamily: 'Manrope', fontSize: 22, lineHeight: 29, fontWeight: '800' },
   subjectFlex: { flex: 1, minWidth: 0 },
-  starButton: { paddingTop: 5 },
-  metaRow: { marginTop: 13, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 9 },
+  starButton: { width: 44, height: 44, marginRight: -6, marginTop: -4, alignItems: 'center', justifyContent: 'center' },
+  metaRow: { marginTop: 4, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 9 },
   threadMetaText: { fontSize: 14, lineHeight: 19 },
   newChip: { minHeight: 24, borderRadius: 12, paddingHorizontal: 9, alignItems: 'center', justifyContent: 'center' },
   newChipText: { fontSize: 12, lineHeight: 16, fontWeight: '500' },
-  attachmentsJump: { minHeight: 44, marginVertical: -10, marginLeft: 'auto', paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  attachmentsJump: { minHeight: 44, marginLeft: 'auto', paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', gap: 4 },
   attachmentsJumpText: { fontSize: 14, lineHeight: 19, fontWeight: '500' },
   unreadDot: { width: 9, height: 9, borderRadius: 5 },
   summaryResult: { width: '100%', marginTop: 10, borderRadius: 14, padding: 14 },
+  summaryRetry: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' },
   summaryText: { fontSize: 15, lineHeight: 23 },
   primaryAction: { minHeight: 50, borderRadius: 13, marginTop: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   primaryActionText: { color: '#fff', fontSize: 14, fontWeight: '700' },
   bottomZone: { borderTopWidth: StyleSheet.hairlineWidth, flexShrink: 0 },
-  bottomActions: { minHeight: 72, padding: 7, gap: 4, flexDirection: 'row', alignItems: 'stretch' },
+  bottomActions: { minHeight: 60, padding: 4, gap: 4, flexDirection: 'row', alignItems: 'stretch' },
   bottomActionFilled: { borderRadius: 16 },
-  bottomAction: { flex: 1, minWidth: 0, minHeight: 57, alignItems: 'center', justifyContent: 'center', gap: 4, padding: 4 },
+  bottomAction: { flex: 1, minWidth: 0, minHeight: 50, alignItems: 'center', justifyContent: 'center', gap: 2, padding: 3 },
   bottomActionLabel: { textAlign: 'center', fontSize: 12, lineHeight: 16, fontWeight: '600' },
   actionRow: { minHeight: 48, borderRadius: 10, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 10 },
   actionText: { flex: 1, fontSize: 13, fontWeight: '700' },

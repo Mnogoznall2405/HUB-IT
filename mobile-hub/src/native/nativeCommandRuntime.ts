@@ -1,4 +1,4 @@
-import { Linking } from 'react-native';
+import { Linking, Platform } from 'react-native';
 import {
   APP_LOCK_TIMEOUT_OPTIONS,
   getAppLockSettings,
@@ -285,6 +285,10 @@ export async function executeNativeCommand(
       return getNativeConnectivitySnapshot();
     case 'system.openBackgroundSettings':
       if (Object.keys(payload).length > 0) throw new Error('Invalid background settings payload');
+      if (Platform.OS === 'ios') {
+        await Linking.openSettings();
+        return { opened: true };
+      }
       return openAndroidBackgroundSettings();
     case 'haptics.perform':
       return performPortalHaptic(payload);

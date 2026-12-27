@@ -376,34 +376,34 @@ export function NativeDocflowAssignmentScreen() {
         </AccountSectionCard>
       ) : (
         <>
-          <AccountSectionCard tokens={tokens} title="Выберите документ" description="Документ должен уже существовать в 1С. Поиск запускается только от трёх символов.">
+          <AccountSectionCard tokens={tokens} title="Документ из 1С" description="Для поиска введите от 3 символов.">
             <View style={styles.searchRow}>
-              <View style={styles.flex}><HubTextField testID="native-docflow-assignment-document-query" label="Название или номер" value={documentQuery} onChangeText={(value) => { setDocumentQuery(value.slice(0, 200)); setDocumentHint(''); }} onSubmitEditing={() => { void searchDocuments(); }} /></View>
+              <View style={styles.flex}><HubTextField dense returnKeyType="search" autoCorrect={false} testID="native-docflow-assignment-document-query" label="Название или номер" value={documentQuery} onChangeText={(value) => { setDocumentQuery(value.slice(0, 200)); setDocumentHint(''); }} onSubmitEditing={() => { void searchDocuments(); }} /></View>
               <Pressable testID="native-docflow-assignment-document-search" onPress={() => { void searchDocuments(); }} disabled={loadingDocuments || documentQuery.trim().length < 3} accessibilityRole="button" accessibilityLabel="Найти документ 1С" style={[styles.searchButton, { backgroundColor: tokens.primary, opacity: loadingDocuments || documentQuery.trim().length < 3 ? 0.5 : 1 }]}>
                 {loadingDocuments ? <ActivityIndicator color="#fff" /> : <MaterialCommunityIcons name="magnify" size={22} color="#fff" />}
               </Pressable>
             </View>
             {documentHint ? <Text style={[styles.hint, { color: tokens.textSecondary }]}>{documentHint}</Text> : null}
-            <View accessibilityRole="radiogroup" style={styles.options}>{documents.map((item, index) => <FadeInRow key={`${item.document_type}-${item.ref}`} index={index}><DocumentOption item={item} selected={selectedDocument?.ref === item.ref} tokens={tokens} onPress={() => { setSelectedDocument(item); setError(''); }} /></FadeInRow>)}</View>
+            <View accessibilityRole="radiogroup" style={documents.length ? styles.options : undefined}>{documents.map((item, index) => <FadeInRow key={`${item.document_type}-${item.ref}`} index={index}><DocumentOption item={item} selected={selectedDocument?.ref === item.ref} tokens={tokens} onPress={() => { setSelectedDocument(item); setError(''); }} /></FadeInRow>)}</View>
           </AccountSectionCard>
 
-          <AccountSectionCard tokens={tokens} title="Исполнитель" description="Выберите одного исполнителя поручения.">
+          <AccountSectionCard tokens={tokens} title="Исполнитель">
             <View style={styles.searchRow}>
-              <View style={styles.flex}><HubTextField testID="native-docflow-assignment-assignee-query" label="ФИО" value={assigneeQuery} onChangeText={(value) => setAssigneeQuery(value.slice(0, 200))} onSubmitEditing={() => { void searchPeople('assignee'); }} /></View>
+              <View style={styles.flex}><HubTextField dense returnKeyType="search" autoCorrect={false} testID="native-docflow-assignment-assignee-query" label="ФИО" value={assigneeQuery} onChangeText={(value) => setAssigneeQuery(value.slice(0, 200))} onSubmitEditing={() => { void searchPeople('assignee'); }} /></View>
               <Pressable testID="native-docflow-assignment-assignee-search" onPress={() => { void searchPeople('assignee'); }} disabled={loadingAssignees} accessibilityRole="button" accessibilityLabel="Найти исполнителя" style={[styles.searchButton, { backgroundColor: tokens.primary, opacity: loadingAssignees ? 0.5 : 1 }]}>{loadingAssignees ? <ActivityIndicator color="#fff" /> : <MaterialCommunityIcons name="magnify" size={22} color="#fff" />}</Pressable>
             </View>
             {assigneeHint ? <Text style={[styles.hint, { color: tokens.textSecondary }]}>{assigneeHint}</Text> : null}
-            <View accessibilityRole="radiogroup" style={styles.options}>{assignees.map((item) => <PersonOption key={item.ref} item={item} selected={selectedAssignee?.ref === item.ref} tokens={tokens} onPress={() => { setSelectedAssignee(item); setError(''); }} />)}</View>
+            <View accessibilityRole="radiogroup" style={assignees.length ? styles.options : undefined}>{assignees.map((item) => <PersonOption key={item.ref} item={item} selected={selectedAssignee?.ref === item.ref} tokens={tokens} onPress={() => { setSelectedAssignee(item); setError(''); }} />)}</View>
           </AccountSectionCard>
 
-          <AccountSectionCard tokens={tokens} title="Контролёр" description="Необязательно. Поиск контролёра выполняется отдельно.">
+          <AccountSectionCard tokens={tokens} title="Контролёр (необязательно)">
             <View style={styles.searchRow}>
-              <View style={styles.flex}><HubTextField testID="native-docflow-assignment-controller-query" label="ФИО контролёра" value={controllerQuery} onChangeText={(value) => setControllerQuery(value.slice(0, 200))} onSubmitEditing={() => { void searchPeople('controller'); }} /></View>
+              <View style={styles.flex}><HubTextField dense returnKeyType="search" autoCorrect={false} testID="native-docflow-assignment-controller-query" label="ФИО контролёра" value={controllerQuery} onChangeText={(value) => setControllerQuery(value.slice(0, 200))} onSubmitEditing={() => { void searchPeople('controller'); }} /></View>
               <Pressable testID="native-docflow-assignment-controller-search" onPress={() => { void searchPeople('controller'); }} disabled={loadingControllers} accessibilityRole="button" accessibilityLabel="Найти контролёра" style={[styles.searchButton, { backgroundColor: tokens.primary, opacity: loadingControllers ? 0.5 : 1 }]}>{loadingControllers ? <ActivityIndicator color="#fff" /> : <MaterialCommunityIcons name="magnify" size={22} color="#fff" />}</Pressable>
             </View>
             {selectedController ? <AccountSecondaryButton tokens={tokens} label="Убрать контролёра" onPress={() => setSelectedController(null)} /> : null}
             {controllerHint ? <Text style={[styles.hint, { color: tokens.textSecondary }]}>{controllerHint}</Text> : null}
-            <View accessibilityRole="radiogroup" style={styles.options}>{controllers.map((item) => <PersonOption key={item.ref} item={item} optional selected={selectedController?.ref === item.ref} tokens={tokens} onPress={() => { setSelectedController(item); setError(''); }} />)}</View>
+            <View accessibilityRole="radiogroup" style={controllers.length ? styles.options : undefined}>{controllers.map((item) => <PersonOption key={item.ref} item={item} optional selected={selectedController?.ref === item.ref} tokens={tokens} onPress={() => { setSelectedController(item); setError(''); }} />)}</View>
           </AccountSectionCard>
 
           <AccountSectionCard tokens={tokens} title="Срок и важность">
@@ -441,7 +441,7 @@ const styles = StyleSheet.create({
   searchButton: { width: 48, height: 48, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   hint: { marginTop: 6, fontSize: 11, lineHeight: 16 },
   options: { marginTop: 9, gap: 7 },
-  option: { minHeight: 58, borderWidth: 1, borderRadius: 13, padding: 10, flexDirection: 'row', alignItems: 'center', gap: 9 },
+  option: { minHeight: 52, borderWidth: 1, borderRadius: 13, paddingHorizontal: 10, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 9 },
   optionTitle: { fontSize: 13, lineHeight: 18, fontWeight: '800' },
   optionMeta: { marginTop: 2, fontSize: 11, lineHeight: 15 },
   dateRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

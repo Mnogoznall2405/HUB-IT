@@ -13,6 +13,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import {
@@ -84,6 +85,8 @@ export function NativeDocflowInboxScreen() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
+  const { width, fontScale } = useWindowDimensions();
+  const twoColumns = width / Math.max(1, fontScale) >= 760;
   const navInset = useNativeBottomNavInset();
   const canRead = hasPermission('docflow.read');
   const canCreate = hasPermission('docflow.create');
@@ -374,14 +377,14 @@ export function NativeDocflowInboxScreen() {
   }, []);
 
   const renderTask = useCallback(({ item, index }: ListRenderItemInfo<DocflowTaskSummary>) => (
-    <FadeInRow index={index}>
+    <FadeInRow index={index} style={twoColumns ? styles.column : undefined}>
       <NativeDocflowTaskCard
         task={item}
         tokens={tokens}
         onPress={openTask}
       />
     </FadeInRow>
-  ), [openTask, tokens]);
+  ), [openTask, tokens, twoColumns]);
 
   if (!canRead) {
     return (
@@ -520,7 +523,10 @@ export function NativeDocflowInboxScreen() {
             </View>
           </View>
           <FlatList
-            initialNumToRender={12}
+            key={twoColumns ? 'grid' : 'list'}
+            numColumns={twoColumns ? 2 : 1}
+            columnWrapperStyle={twoColumns ? styles.columnRow : undefined}
+            initialNumToRender={twoColumns ? 8 : 12}
             maxToRenderPerBatch={10}
             windowSize={7}
             testID="native-docflow-list"
@@ -641,14 +647,16 @@ const styles = StyleSheet.create({
   connectionActionText: { fontSize: 11, fontWeight: '800' },
 
   search: { marginBottom: 8, minHeight: 48, borderRadius: 14, borderWidth: 1, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 7 },
-  searchInput: { flex: 1, minWidth: 0, fontSize: 14, paddingVertical: 8 },
+  searchInput: { flex: 1, minWidth: 0, minHeight: 44, fontSize: 14, paddingVertical: 8 },
   searchAction: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  listMeta: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 10 },
-  scope: { flex: 1.15, minWidth: 0, paddingHorizontal: 10 },
-  summary: { flex: 1, minWidth: 0, gap: 2 },
+  listMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 8 },
+  scope: { flexGrow: 1.15, flexBasis: 154, minWidth: 0, paddingHorizontal: 10 },
+  summary: { flexGrow: 1, flexBasis: 130, minWidth: 0, gap: 2 },
   count: { fontSize: 13, fontWeight: '700', textAlign: 'right' },
   metaText: { fontSize: 11, textAlign: 'right' },
   taskList: { flex: 1 },
+  columnRow: { gap: 10 },
+  column: { flex: 1, minWidth: 0 },
   list: { paddingBottom: 12 },
   emptyList: { flexGrow: 1 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },

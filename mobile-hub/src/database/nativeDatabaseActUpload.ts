@@ -5,20 +5,20 @@ import { sanitizeNativeFileName } from '../files/filePolicy';
 
 export const NATIVE_DATABASE_ACT_MAX_BYTES = 15 * 1024 * 1024;
 
+export function parseActInventory(value: string) {
+  const numbers = new Set<string>();
+  const invalid = new Set<string>();
+  for (const token of value.trim().replace(/№\s+(?=\d)/g, '№').split(/[\s,;]+/)) {
+    if (!token) continue;
+    const match = /^№?(\d+)(?:\.0+)?$/.exec(token);
+    if (!match) invalid.add(token);
+    else numbers.add(match[1].replace(/^0+(?=\d)/, ''));
+  }
+  return { numbers: [...numbers], invalid: [...invalid] };
+}
+
 export function normalizeUploadedActInventoryInput(value: string): string[] {
-  const result: string[] = [];
-  String(value || '')
-    .split(/[\s,;]+/g)
-    .map((token) => token.trim().replace(/^№/, '').replace(/^[.,:|]+|[.,:|]+$/g, ''))
-    .filter(Boolean)
-    .forEach((token) => {
-      const normalized = /^\d+[.,]0+$/.test(token) ? token.split(/[.,]/, 1)[0] : token;
-      if (/^\d+$/.test(normalized)) {
-        const invNo = String(Number.parseInt(normalized, 10));
-        if (!result.includes(invNo)) result.push(invNo);
-      }
-    });
-  return result;
+  return parseActInventory(value).numbers;
 }
 
 export function validateNativeDatabaseActPdf(file: UploadedActFile): UploadedActFile {

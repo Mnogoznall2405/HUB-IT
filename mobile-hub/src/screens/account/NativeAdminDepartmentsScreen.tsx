@@ -1,10 +1,10 @@
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { canAccessAdminSection } from '../../account/accountNavigation';
 import * as departmentsApi from '../../api/departmentsApi';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
-import { HubTextField } from '../../components/ui/HubTextField';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { IconBlock } from '../../components/ui/WorkspaceVisuals';
@@ -225,7 +225,8 @@ export function NativeAdminDepartmentsScreen() {
           onPress={() => confirmSync('ad')}
         />
       </View>
-      <HubTextField label="Поиск отдела" value={search} onChangeText={setSearch} />
+      <NativeSearchRow tokens={tokens} accessibilityLabel="Поиск отдела" placeholder="Поиск отдела"
+        value={search} onChangeText={setSearch} onClear={() => setSearch('')} />
       {loading && departments.length === 0 ? <AccountLoading tokens={tokens} /> : filteredDepartments.length === 0 ? (
         <Text style={{ color: tokens.textSecondary, marginTop: 12 }}>Отделы не найдены.</Text>
       ) : filteredDepartments.map((item) => {
@@ -292,7 +293,7 @@ export function NativeAdminDepartmentsScreen() {
 }
 
 const styles = StyleSheet.create({
-  actions: { gap: 8, marginBottom: 8 },
+  actions: { gap: 6 },
   row: { borderWidth: 1, borderRadius: 19, padding: 12, marginTop: 8, gap: 7 },
   member: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8 },
 });

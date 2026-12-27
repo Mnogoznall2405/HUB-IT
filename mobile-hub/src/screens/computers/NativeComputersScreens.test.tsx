@@ -118,6 +118,21 @@ it('does not request inventory data without computers.read', async () => {
   expect(computersApi.searchComputers).not.toHaveBeenCalled();
 });
 
+it('does not report zero free space when a disk has no free space reading', async () => {
+  params.mockReturnValue({ macAddress: computer.mac_address });
+  (computersApi.getComputerDetail as jest.Mock).mockResolvedValueOnce({
+    ...computer, logical_disks: [{ ...computer.logical_disks[0], free_gb: null }],
+  });
+  const view = await render(<NativeComputerDetailScreen />);
+  await fireEvent.press(await view.findByRole('button', { name: 'Диски' }));
+  expect(view.getByText('CPU 12% · RAM 45%')).toBeTruthy();
+  await fireEvent.press(view.getByRole('button', { name: 'Система' }));
+  expect(view.queryByText('CPU 12% · RAM 45%')).toBeNull();
+  expect(view.getByText('Intel Core i5')).toBeTruthy();
+  expect(view.getByText(/500 ГБ/)).toBeTruthy();
+  expect(view.queryByText(/0 из 500/)).toBeNull();
+});
+
 it('loads a read-only detail without exposing hide or change-history actions', async () => {
   params.mockReturnValue({ macAddress: computer.mac_address, scope: 'all', q: computer.hostname });
   const view = await render(<NativeComputerDetailScreen />);

@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { memo } from 'react';
+import { memo, useRef } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { MailConversationPreview, MailMessagePreview } from '../../api/mailApi';
 import { mailCorrespondent, mailDateLabel, mailPersonDisplay, mailSubject, type NativeMailSwipeAction, type NativeMailSwipeSetting } from '../../mail/nativeMailModel';
@@ -134,11 +134,18 @@ export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow
   const subject = mailSubject(item);
   const unread = item.is_read === false;
   const date = mailDateLabel(item.received_at);
-  const activate = () => selectionMode ? onToggleSelected(item.id) : onOpen(item);
+  const blockPressUntil = useRef(0);
+  const allowTap = () => Date.now() >= blockPressUntil.current;
+  const activate = () => {
+    if (!allowTap()) return;
+    if (selectionMode) onToggleSelected(item.id);
+    else onOpen(item);
+  };
   const actionsUnavailable = busy || selectionMode || actionsDisabled;
   const starDisabled = Boolean(actionsDisabled || selectionMode || busy);
   return (
     <NativeMailSwipeRow
+      blockPressUntil={blockPressUntil}
       isRead={!unread}
       canArchive={canArchive}
       canDelete={canDelete}
@@ -155,7 +162,7 @@ export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow
         ) : null}
         <Pressable
           testID={`native-mail-avatar-${item.id}`}
-          onPress={(event) => { event.stopPropagation(); onToggleSelected(item.id); }}
+          onPress={(event) => { event.stopPropagation(); if (allowTap()) onToggleSelected(item.id); }}
           disabled={busy}
           accessibilityRole="checkbox"
           accessibilityLabel={`Выбрать письмо: ${subject}`}
@@ -173,7 +180,7 @@ export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow
         <Pressable
           testID={`native-mail-message-${item.id}`}
           onPress={activate}
-          onLongPress={() => onToggleSelected(item.id)}
+          onLongPress={() => { if (allowTap()) onToggleSelected(item.id); }}
           delayLongPress={350}
           accessibilityRole="button"
           disabled={busy}
@@ -216,7 +223,7 @@ export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow
                 testID={`native-mail-star-${item.id}`}
                 flagged={item.is_flagged}
                 disabled={starDisabled}
-                onPress={() => { void onAction(item, 'toggle-flag'); }}
+                onPress={() => { if (allowTap()) void onAction(item, 'toggle-flag'); }}
               />
               {unread ? <View accessibilityLabel="Непрочитанное" style={[styles.unreadDot, { backgroundColor: tokens.accentText }]} /> : null}
             </View>

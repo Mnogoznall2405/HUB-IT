@@ -102,7 +102,7 @@ export function DashboardCustomizeSheet({
   return (
     <Modal visible={open} animationType="slide" transparent onRequestClose={() => { if (!saving) onClose(); }}>
       <View style={styles.backdrop}>
-        <Pressable style={StyleSheet.absoluteFill} disabled={saving} onPress={onClose} accessibilityLabel="Закрыть" />
+        <Pressable style={StyleSheet.absoluteFill} disabled={saving} onPress={onClose} accessibilityRole="button" accessibilityLabel="Закрыть" />
         <View style={[styles.sheet, { backgroundColor: tokens.panelSolid }]}>
           <Text style={[styles.title, { color: tokens.textPrimary }]}>Настроить главную</Text>
           <ScrollView contentContainerStyle={styles.list}>

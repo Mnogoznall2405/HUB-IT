@@ -1,3 +1,4 @@
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Clipboard from 'expo-clipboard';
@@ -228,24 +229,17 @@ function DatabaseSearchHeader({ initialQuery, onCommit, replaceRef, mode, offlin
   return (
     <>
       <View style={styles.searchRow}>
-        <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
-          <MaterialCommunityIcons name="magnify" size={22} color={tokens.iconMuted} />
-          <TextInput
+        <View style={styles.searchBox}>
+          <NativeSearchRow
+            tokens={tokens}
+            onClear={() => setQuery('')}
             testID="native-database-search"
             value={query}
             onChangeText={setQuery}
             editable
             placeholder={mode === 'acts' ? 'Номер акта или сотрудник' : mode === 'consumables' ? 'Модель, P/N, размещение' : 'Инв. №, S/N, модель, сотрудник'}
-            placeholderTextColor={tokens.textTertiary}
             accessibilityLabel={mode === 'acts' ? 'Поиск актов' : mode === 'consumables' ? 'Фильтр расходников' : 'Поиск оборудования'}
-            returnKeyType="search"
-            style={[styles.searchInput, { color: tokens.textPrimary }]}
           />
-          {query ? (
-            <Pressable onPress={() => setQuery('')} accessibilityRole="button" accessibilityLabel="Очистить поиск" hitSlop={4} style={styles.clearButton}>
-              <MaterialCommunityIcons name="close" size={20} color={tokens.iconMuted} />
-            </Pressable>
-          ) : null}
         </View>
         {scanAction}
       </View>
@@ -2084,6 +2078,17 @@ function DatabaseContent() {
       >
         {(emptyQuery) => <>
       <View testID="native-database-toolbar" style={styles.toolbar}>
+          <View style={styles.countRow}>
+            <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>
+              {mode === 'acts' ? `Актов: ${displayTotal}` : mode === 'consumables' ? `Расходников: ${displayTotal}` : `Найдено: ${displayTotal}`}
+            </Text>
+            {emptyQuery && !selectionMode && mode !== 'consumables' && (mode === 'acts' ? recentActs.length : recentCards.length) ? (
+              <Pressable accessibilityRole="button" accessibilityLabel="Недавние карточки" accessibilityState={{ expanded: recentOpen }} onPress={() => setRecentOpen(!recentOpen)} style={styles.recentToggle}>
+                <Text style={[styles.recentLabel, { color: tokens.textSecondary }]}>Недавние</Text>
+                <MaterialCommunityIcons name={recentOpen ? 'chevron-up' : 'chevron-down'} size={20} color={tokens.iconMuted} />
+              </Pressable>
+            ) : null}
+          </View>
           {canWrite && mode !== 'acts' ? (
             <Pressable testID="native-database-create" onPress={() => setCreateOpen(true)} disabled={offlineMode} accessibilityRole="button" accessibilityLabel={mode === 'consumables' ? 'Добавить расходник' : 'Добавить оборудование'} accessibilityState={{ disabled: offlineMode }} style={({ pressed }) => [styles.resultAction, styles.toolbarAction, { backgroundColor: tokens.panelInset, borderColor: tokens.border, opacity: offlineMode ? 0.5 : pressed ? 0.75 : 1 }]}>
               <MaterialCommunityIcons name="plus" size={19} color={accentColor} />
@@ -2122,17 +2127,6 @@ function DatabaseContent() {
             <Text style={[styles.resultActionText, { color: accentColor }]}>Обновить</Text>
           </Pressable>
       </View> : null}
-      <View style={styles.countRow}>
-        <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>
-          {mode === 'acts' ? `Актов: ${displayTotal}` : mode === 'consumables' ? `Расходников: ${displayTotal}` : `Найдено: ${displayTotal}`}
-        </Text>
-        {emptyQuery && !selectionMode && mode !== 'consumables' && (mode === 'acts' ? recentActs.length : recentCards.length) ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Недавние карточки" accessibilityState={{ expanded: recentOpen }} onPress={() => setRecentOpen(!recentOpen)} style={styles.recentToggle}>
-            <Text style={[styles.recentLabel, { color: tokens.textSecondary }]}>Недавние</Text>
-            <MaterialCommunityIcons name={recentOpen ? 'chevron-up' : 'chevron-down'} size={20} color={tokens.iconMuted} />
-          </Pressable>
-        ) : null}
-      </View>
       {mode === 'consumables' && consumableSelectionOpen && selectedConsumables.length > 0 ? (
         <View testID="native-consumable-qr-selection" style={styles.countActions}>
           <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>Выбрано: {selectedConsumables.length}</Text>
@@ -2854,7 +2848,7 @@ function DatabaseContent() {
 
 const styles = StyleSheet.create({
   headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  headerDatabaseSelector: { minHeight: 40, maxWidth: 184, borderRadius: 12, borderWidth: 1, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6 },
+  headerDatabaseSelector: { minHeight: 44, maxWidth: 184, borderRadius: 12, borderWidth: 1, paddingHorizontal: 9, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6 },
   headerDatabaseText: { flexShrink: 1, fontSize: 12, lineHeight: 16, fontWeight: '800' },
   warning: { marginBottom: 7, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   error: { marginBottom: 7, fontSize: 12, lineHeight: 17, fontWeight: '700' },
@@ -2873,14 +2867,12 @@ const styles = StyleSheet.create({
   modeTab: { flex: 1, minHeight: 42, borderRadius: 10, paddingHorizontal: 4, paddingVertical: 7, alignItems: 'center', justifyContent: 'center' },
   modeText: { flexShrink: 1, textAlign: 'center', fontSize: 13, lineHeight: 17, fontWeight: '800' },
   searchRow: { flexDirection: 'row', alignItems: 'stretch', gap: 7 },
-  searchBox: { flex: 1, minWidth: 0, minHeight: 48, borderRadius: 13, borderWidth: 1, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  searchInput: { flex: 1, minWidth: 0, minHeight: 46, paddingVertical: 8, fontSize: 16, lineHeight: 21 },
-  clearButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  searchBox: { flex: 1, minWidth: 0 },
   searchAction: { width: 48, minHeight: 48, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  toolbar: { marginTop: 10, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', gap: 8 },
-  toolbarAction: { flexGrow: 1, flexBasis: 100, minWidth: 0 },
-  moreAction: { minWidth: 44, marginLeft: 'auto' },
-  countRow: { minHeight: 44, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  toolbar: { marginVertical: 6, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', gap: 8 },
+  toolbarAction: { flexGrow: 1, paddingHorizontal: 8, minWidth: 0 },
+  moreAction: { width: 44, paddingHorizontal: 0, marginLeft: 'auto' },
+  countRow: { flexGrow: 1, alignSelf: 'center', minHeight: 28, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   count: { flexGrow: 1, fontSize: 12, lineHeight: 17, fontWeight: '700', fontVariant: ['tabular-nums'] },
   countActions: { marginTop: 8, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   resultAction: { minHeight: 44, maxWidth: '100%', borderRadius: 11, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 },
@@ -2925,7 +2917,7 @@ const styles = StyleSheet.create({
   scanCardMfuList: { maxHeight: 190, flexGrow: 0 },
   scanCardMfuRow: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, marginBottom: 6 },
   scanCardMfuSelected: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1.5, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
-  scanCardMfuClear: { minWidth: 40, minHeight: 40, alignItems: 'center', justifyContent: 'center' },
+  scanCardMfuClear: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   scanDialog: { flexGrow: 0, maxHeight: '100%', padding: 0 },
   componentOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   dialogActions: { marginTop: 18, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 9 },

@@ -1,6 +1,8 @@
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
+import { NativeFilterChip } from '../../components/ui/NativeFilterControls';
 import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native';
 import * as constructionApi from '../../api/constructionApi';
 import type { ConstructionDetail, ConstructionObject, ConstructionPage, ConstructionRequest, ConstructionScope } from '../../api/constructionApi';
 import { formatApiError } from '../../api/formatError';
@@ -115,11 +117,8 @@ function ConstructionContent({ objectId, groupRef, requestRef, tab }: Constructi
   const refresh = () => { setCursor(''); setRevision(value => value + 1); };
   const back = () => goBackOrReplace(objectId ? '/(shell)/construction' : '/(shell)/menu');
   const choice = (label: string, value: string, selected: string, select: (value: string) => void) => (
-    <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: selected === value }}
-      onPress={() => { select(value); setCursor(''); }}
-      style={{ padding: 10, borderRadius: 10, borderWidth: 1, borderColor: tokens.border, backgroundColor: selected === value ? tokens.selected : tokens.panelSolid }}>
-      <Text style={textStyle}>{label}</Text>
-    </Pressable>
+    <NativeFilterChip key={value} tokens={tokens} label={label} selected={selected === value}
+      onPress={() => { select(value); setCursor(''); }} />
   );
   const tabs = allowed && objectId && !requestRef ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
     {choice('Заявки', 'requests', activeTab, setActiveTab)}
@@ -131,15 +130,20 @@ function ConstructionContent({ objectId, groupRef, requestRef, tab }: Constructi
       <NativeConstructionWorkPanel objectId={objectId} groupRef={groupRef} />
     </AccountScreenScaffold>
   );
-  const header = <View style={{ gap: 12 }}>
+  const header = <View style={{ gap: 8 }}>
     {!allowed ? <AccountSectionCard tokens={tokens} title="Нет доступа" description="Требуется право просмотра объектов строительства.">{null}</AccountSectionCard> : <>
       {offlineMode || cachedAt ? <Text style={mutedStyle}>Сохранённая копия{cachedAt ? ` · ${formatNativeSnapshotSavedAt(cachedAt)}` : ''}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text> : null}
       {error && !offlineMode ? <AccountSecondaryButton tokens={tokens} label="Повторить" onPress={refresh} /> : null}
       {!requestRef ? <>
-        <TextInput accessibilityLabel={objectId ? 'Поиск заявок' : 'Поиск объектов'} placeholder={objectId ? 'Номер заявки, материал' : 'Название объекта'}
-          placeholderTextColor={tokens.textSecondary} value={draft} onChangeText={setDraft}
-          style={{ ...textStyle, borderColor: tokens.border, borderWidth: 1, borderRadius: 12, padding: 12 }} />
+        <NativeSearchRow
+          tokens={tokens}
+          accessibilityLabel={objectId ? 'Поиск заявок' : 'Поиск объектов'}
+          placeholder={objectId ? 'Номер заявки, материал' : 'Название объекта'}
+          value={draft}
+          onChangeText={setDraft}
+          onClear={() => setDraft('')}
+        />
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           {objectId ? <>{choice('Активные', 'active', view, setView)}{choice('История', 'history', view, setView)}</>
             : <>{choice('Объекты', 'project', kind, setKind)}{choice('Все', 'all', kind, setKind)}{choice('Общие', 'general', kind, setKind)}{choice('Без объекта', 'unassigned', kind, setKind)}</>}
@@ -174,11 +178,13 @@ function ConstructionContent({ objectId, groupRef, requestRef, tab }: Constructi
   return <AccountScreenScaffold title={title} tokens={tokens} onBack={back} scroll={false} contentUnderNav>
     {tabs}
     <FlatList
+      keyboardDismissMode="on-drag"
+      keyboardShouldPersistTaps="handled"
       initialNumToRender={12}
       maxToRenderPerBatch={10}
       windowSize={7}
       data={allowed ? content?.page?.items || [] : []} keyExtractor={row => 'object_ref' in row ? row.object_ref : row.request_ref}
-      ListHeaderComponent={header} contentContainerStyle={{ gap: 12, paddingBottom: navInset + 16 }}
+      ListHeaderComponent={header} contentContainerStyle={{ gap: 8, paddingBottom: navInset }}
       refreshing={loading && Boolean(content)} onRefresh={allowed && !offlineMode ? refresh : undefined}
       renderItem={({ item }) => 'object_ref' in item ? <AccountSectionCard tokens={tokens}>
         {item.kind === 'project' ? <AccountActionRow tokens={tokens} icon="office-building-outline" label={item.name}

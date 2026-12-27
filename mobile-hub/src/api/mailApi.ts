@@ -349,12 +349,12 @@ export async function getMailMessage(messageId: string, mailboxId = '', signal?:
   return data;
 }
 
-export async function summarizeMailMessage(messageId: string, mailboxId = ''): Promise<MailMessageSummary> {
+export async function summarizeMailMessage(messageId: string, mailboxId = '', signal?: AbortSignal): Promise<MailMessageSummary> {
   const id = normalizeId(messageId, 'Не указан идентификатор письма', 8_192);
   const { data } = await apiClient.post<MailMessageSummary>(
     `/mail/messages/${encodeURIComponent(id)}/summarize`,
     null,
-    { params: mailboxParams(mailboxId) },
+    { params: mailboxParams(mailboxId), signal },
   );
   return data;
 }

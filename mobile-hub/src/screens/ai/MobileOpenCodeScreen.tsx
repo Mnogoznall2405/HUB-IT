@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Keyboard,
+  Platform,
+  type KeyboardEvent,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -21,10 +23,11 @@ import {
 } from '../../api/mobileOpenCode';
 import { useAuth } from '../../auth/AuthContext';
 import { getSessionGeneration, subscribeAccessTokenChanges } from '../../auth/tokenStore';
+import { isBottomNavHiddenPath } from '../../navigation/bottomNavVisibility';
+import { goBackOrReplace } from '../account/accountBack';
 import { bottomNavMetrics } from '../../navigation/bottomNavMetrics';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
-import { OpenCodeActions } from './OpenCodeActions';
 
 const WATCHDOG_MS = 35_000;
 
@@ -113,8 +116,6 @@ function MobileOpenCodeSession({
 }) {
   const [bootstrapUri, setBootstrapUri] = useState('');
   const [sourceUri, setSourceUri] = useState('');
-  const { hasPermission } = useAuth();
-  const canMail = hasPermission('mail.access');
   const [phase, setPhase] = useState<Phase>('bootstrap');
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -251,7 +252,6 @@ function MobileOpenCodeSession({
 
   return (
     <View style={styles.webWrap}>
-      {ready ? <OpenCodeActions key={String(canMail)} userId={userId} tokens={tokens} mail={canMail} /> : null}
       {sourceUri ? (
         // Route every scheme through our guard instead of letting WebView open unlisted URLs externally.
         <WebView
@@ -261,6 +261,8 @@ function MobileOpenCodeSession({
           pointerEvents={ready ? 'auto' : 'none'}
           accessibilityElementsHidden={!ready}
           importantForAccessibility={ready ? 'auto' : 'no-hide-descendants'}
+          automaticallyAdjustContentInsets={false}
+          contentInsetAdjustmentBehavior="never"
           originWhitelist={['*']}
           onShouldStartLoadWithRequest={(request) => isAllowedOpenCodeNavigation(
             request.url,
@@ -307,21 +309,40 @@ export function MobileOpenCodeScreen() {
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const insets = useSafeAreaInsets();
-  const { fontScale } = useWindowDimensions();
-  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const { height, fontScale } = useWindowDimensions();
+  const bottomClearance = isBottomNavHiddenPath('/ai-agent')
+    ? insets.bottom
+    : bottomNavMetrics(fontScale).contentHeight + Math.max(insets.bottom, 9);
+  const [keyboard, setKeyboard] = useState(() => Keyboard.metrics());
   const [retryEpoch, setRetryEpoch] = useState(0);
 
   useEffect(() => {
-    const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
-    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardVisible(false));
+    if (!focused) return;
+    const update = (event: KeyboardEvent) => setKeyboard(event.endCoordinates);
+    const show = Keyboard.addListener('keyboardDidShow', update);
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboard(undefined));
+    const frame = Platform.OS === 'ios'
+      ? Keyboard.addListener('keyboardWillChangeFrame', update) : undefined;
+    const dismiss = Platform.OS === 'ios'
+      ? Keyboard.addListener('keyboardWillHide', () => setKeyboard(undefined)) : undefined;
+    setKeyboard(Keyboard.metrics());
     return () => {
       show.remove();
       hide.remove();
+      frame?.remove();
+      dismiss?.remove();
     };
-  }, []);
+  }, [focused]);
 
-  const metrics = bottomNavMetrics(fontScale);
-  const bottomClearance = keyboardVisible ? 0 : metrics.contentHeight + Math.max(insets.bottom, 9);
+  // This tab starts at the top of the window (the status inset is inside it).
+  // Bound the WebView by the IME's top edge. A resized parent can already be
+  // shorter, so subtracting the keyboard height again would leave a large gap.
+  // A floating iPad keyboard does not cover the whole bottom edge.
+  const docked = Platform.OS !== 'ios' || (keyboard && keyboard.screenY < height
+    && keyboard.screenY + keyboard.height >= height - 1);
+  const keyboardTop = docked && keyboard && keyboard.screenY > insets.top && keyboard.height > 0
+    ? Math.min(height, keyboard.screenY)
+    : undefined;
   const userId = Number(user?.id || 0);
   const sessionKey = `${userId}:${getSessionGeneration()}:${retryEpoch}`;
 
@@ -360,12 +381,27 @@ export function MobileOpenCodeScreen() {
 
   return (
     <View
+      testID="mobile-opencode-screen"
       style={[styles.screen, {
         backgroundColor: tokens.pageBg,
         paddingTop: insets.top,
-        paddingBottom: bottomClearance,
+        paddingLeft: insets.left,
+        paddingRight: insets.right,
+        maxHeight: keyboardTop,
+        paddingBottom: keyboardTop === undefined ? bottomClearance : 0,
       }]}
     >
+      {Platform.OS === 'ios' ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Назад из OpenCode"
+          onPress={() => goBackOrReplace('/(shell)/menu')}
+          style={styles.iosBack}
+        >
+          <MaterialCommunityIcons name="chevron-left" size={24} color={tokens.accentText} />
+          <Text style={{ color: tokens.accentText, fontSize: 16 }}>Назад</Text>
+        </Pressable>
+      ) : null}
       {content}
     </View>
   );
@@ -373,6 +409,7 @@ export function MobileOpenCodeScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  iosBack: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', minHeight: 44, paddingLeft: 6, paddingRight: 14 },
   webWrap: { flex: 1, minHeight: 0 },
   webView: { flex: 1 },
   hiddenWebView: { opacity: 0 },

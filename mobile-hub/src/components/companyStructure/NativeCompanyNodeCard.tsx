@@ -87,8 +87,8 @@ export const NativeCompanyNodeCard = memo(function NativeCompanyNodeCard({
 });
 
 const styles = StyleSheet.create({
-  card: { borderRadius: 16, borderWidth: 1, overflow: 'hidden', marginBottom: 9 },
-  body: { minHeight: 102, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 11 },
+  card: { borderRadius: 16, borderWidth: 1, overflow: 'hidden', marginBottom: 7 },
+  body: { minHeight: 64, paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 11 },
   avatar: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   initials: { fontSize: 15, fontWeight: '900' },
   textBody: { flex: 1, minWidth: 0, gap: 2 },
@@ -96,8 +96,8 @@ const styles = StyleSheet.create({
   person: { fontSize: 12, lineHeight: 16, fontWeight: '700' },
   meta: { fontSize: 11, lineHeight: 15 },
   type: { marginTop: 2, fontSize: 11, lineHeight: 15 },
-  footer: { minHeight: 46, borderTopWidth: 1, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  count: { fontSize: 11 },
+  footer: { minHeight: 44, flexWrap: 'wrap', borderTopWidth: 1, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  count: { fontSize: 12, paddingVertical: 4 },
   peopleAction: { minHeight: 44, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6 },
   peopleText: { fontSize: 12, fontWeight: '800' },
 });

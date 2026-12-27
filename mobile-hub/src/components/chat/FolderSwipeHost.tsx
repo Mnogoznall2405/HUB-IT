@@ -1,7 +1,8 @@
-import { createContext, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector, State } from 'react-native-gesture-handler';
 import Animated, {
+  cancelAnimation,
   Easing,
   runOnJS,
   type SharedValue,
@@ -19,323 +20,260 @@ import {
 } from '../../chat/chatGestures';
 
 export type FolderSwipeGestureSync = {
-  /** 1 while the current touch began inside a conversation row (CHAT-INBOX-06). */
   rowTouchActive: SharedValue<number>;
-  /** Decide before touch-down: a row can claim the drag before the pager activates. */
   pageOverRows: boolean;
+  suppressRowPress?: () => boolean;
 };
 
-/** Row ↔ folder-pager coordination channel; null outside a FolderSwipeHost. */
 export const FolderSwipeGestureContext = createContext<FolderSwipeGestureSync | null>(null);
 
 type Side = 'prev' | 'next';
-
-const SPRING = { damping: 20, stiffness: 260 };
-const COMMIT_MS = 170;
+const SPRING = { damping: 32, stiffness: 340, overshootClamping: true };
 const COMMIT_FALLBACK_MS = 500;
-// Past the first/last folder the list only gives a little, like a rubber band.
-const EDGE_RESISTANCE = 0.22;
-const EDGE_MAX_DP = 64;
+
+function FolderPage({ index, position, width, side, children }: {
+  index: number;
+  position: SharedValue<number>;
+  width: number;
+  side: Side | null;
+  children: ReactNode;
+}) {
+  const style = useAnimatedStyle(() => ({
+    transform: [{ translateX: (index - position.value) * width }],
+  }));
+  return (
+    <Animated.View
+      testID={side ? `folder-swipe-preview-${side}` : undefined}
+      style={[StyleSheet.absoluteFill, style]}
+      pointerEvents={side ? 'none' : 'auto'}
+      aria-hidden={Boolean(side)}
+      accessibilityElementsHidden={Boolean(side)}
+      importantForAccessibility={side ? 'no-hide-descendants' : 'auto'}
+    >
+      {children}
+    </Animated.View>
+  );
+}
 
 /**
- * Folder pager (Telegram style): the list follows the finger and the neighbouring
- * folder slides in beside it, so the swipe shows where it leads. On release the
- * pages finish sliding, the folder is switched, and the (identical) new list takes
- * the place of the preview without a flash.
- *
- * `renderNeighbor` draws the preview of a neighbouring folder; it is mounted only
- * while a swipe is in progress, so the idle list costs nothing extra.
+ * Keep the active folder and its immediate neighbours keyed by folder, not slot.
+ * The incoming list stays mounted at the same coordinate through the handoff.
+ * Position is in pages, so the tab indicator can follow the same animation.
  */
 export function FolderSwipeHost({
   enabled = true,
   capture = false,
-  fill = true,
-  folderKey,
-  hasPrev = true,
-  hasNext = true,
+  folderKey = 'current',
+  pageIndex = 0,
+  pagePosition,
+  prevKey = 'prev',
+  nextKey = 'next',
   renderNeighbor,
   onSwipeFolder,
+  onSwipeCommit,
   onSwipeEngage,
   children,
 }: {
   enabled?: boolean;
   capture?: boolean;
-  fill?: boolean;
-  /** Active folder; a change after a committed swipe ends the transition. */
   folderKey?: string;
-  hasPrev?: boolean;
-  hasNext?: boolean;
+  pageIndex?: number;
+  pagePosition?: SharedValue<number>;
+  prevKey?: string | null;
+  nextKey?: string | null;
   renderNeighbor?: (side: Side) => ReactNode;
   onSwipeFolder: (direction: Side) => void;
+  /** Start optional I/O during the glide, before the visible folder changes. */
+  onSwipeCommit?: (direction: Side) => void;
   onSwipeEngage?: (engaged: boolean) => void;
   children: ReactNode;
 }) {
-  const onSwipeFolderRef = useRef(onSwipeFolder);
-  const onSwipeEngageRef = useRef(onSwipeEngage);
-  onSwipeFolderRef.current = onSwipeFolder;
-  onSwipeEngageRef.current = onSwipeEngage;
-  const translateX = useSharedValue(0);
-  const engagedFlag = useSharedValue(0);
-  // A commit owns translateX until the new folder is on screen; onFinalize must
-  // not interrupt it with a spring-back (that was the "big bounce" bug).
-  const committedFlag = useSharedValue(0);
+  const reduceMotion = useReducedMotion();
+  const window = useWindowDimensions();
+  const [layoutWidth, setLayoutWidth] = useState(0);
+  const width = layoutWidth || window.width || 1;
+  const localPosition = useSharedValue(pageIndex);
+  const position = pagePosition ?? localPosition;
+  const rowTouchActive = useSharedValue(0);
+  const locked = useSharedValue(false);
+  const settling = useSharedValue(false);
   const originX = useSharedValue(-1);
   const originY = useSharedValue(-1);
-  // -1 / 0 / 1: which neighbour the finger is currently pulling in.
-  const pullSide = useSharedValue(0);
-  const hasPrevSV = useSharedValue(hasPrev ? 1 : 0);
-  const hasNextSV = useSharedValue(hasNext ? 1 : 0);
-  const reduceMotion = useReducedMotion();
-  const { width: screenWidth } = useWindowDimensions();
-  // JS-side origin for the refresh-lock heuristic (RN touch props run on JS).
-  const jsOrigin = useRef<{ x: number; y: number } | null>(null);
-  const rowTouchActive = useSharedValue(0);
+  const startPosition = useSharedValue(pageIndex);
   const pageOverRows = enabled && capture;
-  const gestureSync = useMemo<FolderSwipeGestureSync>(
-    () => ({ rowTouchActive, pageOverRows }),
-    [rowTouchActive, pageOverRows],
-  );
+  // A press may be delivered in the same event sequence as the pan release.
+  const blockPressUntil = useSharedValue(0);
+  const gestureSync = useMemo(() => ({
+    rowTouchActive, pageOverRows, suppressRowPress: () => Date.now() < blockPressUntil.value,
+  }), [blockPressUntil, rowTouchActive, pageOverRows]);
 
-  const [preview, setPreview] = useState<{ prev: boolean; next: boolean }>({ prev: false, next: false });
-  const committing = useRef(false);
-  const commitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => { hasPrevSV.value = hasPrev ? 1 : 0; }, [hasPrev, hasPrevSV]);
-  useEffect(() => { hasNextSV.value = hasNext ? 1 : 0; }, [hasNext, hasNextSV]);
-
-  const setEngaged = useCallback((next: boolean) => {
-    onSwipeEngageRef.current?.(next);
+  const swipe = useRef(onSwipeFolder);
+  const commit = useRef(onSwipeCommit);
+  const prepare = Boolean(onSwipeCommit);
+  const engage = useRef(onSwipeEngage);
+  swipe.current = onSwipeFolder;
+  commit.current = onSwipeCommit;
+  engage.current = onSwipeEngage;
+  const engaged = useRef(false);
+  const setEngaged = useCallback((value: boolean) => {
+    if (engaged.current === value) return;
+    engaged.current = value;
+    engage.current?.(value);
   }, []);
 
-  const showPreview = useCallback((side: Side) => {
-    if (!renderNeighbor || reduceMotion) return;
-    setPreview((current) => (current[side] ? current : { ...current, [side]: true }));
-  }, [reduceMotion, renderNeighbor]);
+  // Ignore a queued UI-thread completion after a tab tap, account change or resize.
+  const scope = useMemo(() => ({ active: false, timer: null as ReturnType<typeof setTimeout> | null }),
+    [folderKey, prevKey, nextKey, width, enabled, pageIndex, reduceMotion]);
+  useLayoutEffect(() => {
+    scope.active = enabled;
+    position.value = pageIndex;
+    originX.value = -1;
+    settling.value = false;
+    locked.value = false;
+    if (blockPressUntil.value === Infinity) blockPressUntil.value = 0;
+    return () => {
+      scope.active = false;
+      if (scope.timer) clearTimeout(scope.timer);
+      cancelAnimation(position);
+      setEngaged(false);
+    };
+  }, [scope, blockPressUntil, enabled, pageIndex, position, originX, locked, settling, setEngaged]);
 
-  const hidePreview = useCallback(() => {
-    setPreview((current) => (current.prev || current.next ? { prev: false, next: false } : current));
-  }, []);
-
-  const clearCommitTimer = useCallback(() => {
-    if (commitTimer.current) clearTimeout(commitTimer.current);
-    commitTimer.current = null;
-  }, []);
-
-  /** The new folder is on screen: put the pages back at rest and drop the preview. */
-  const finishCommit = useCallback(() => {
-    clearCommitTimer();
-    committing.current = false;
-    committedFlag.value = 0;
-    translateX.value = 0;
-    hidePreview();
-  }, [clearCommitTimer, committedFlag, hidePreview, translateX]);
+  const prepareSwipe = useCallback((direction: Side) => {
+    if (scope.active) commit.current?.(direction);
+  }, [scope]);
 
   const fireSwipe = useCallback((direction: Side) => {
-    committing.current = true;
-    onSwipeFolderRef.current(direction);
-    clearCommitTimer();
-    // The target folder may refuse (stale key, offline): never leave the list parked off-screen.
-    commitTimer.current = setTimeout(() => {
-      if (!committing.current) return;
-      committing.current = false;
-      committedFlag.value = 0;
-      translateX.value = withSpring(0, SPRING);
-      hidePreview();
+    if (!scope.active) return;
+    // A folder may disappear between the gesture and the state update.
+    scope.timer = setTimeout(() => {
+      settling.value = false;
+      position.value = reduceMotion ? pageIndex : withSpring(pageIndex, SPRING);
     }, COMMIT_FALLBACK_MS);
-  }, [clearCommitTimer, committedFlag, hidePreview, translateX]);
+    swipe.current(direction);
+  }, [pageIndex, position, reduceMotion, scope, settling]);
 
-  const cancelCommit = useCallback(() => {
-    clearCommitTimer();
-    committing.current = false;
-    hidePreview();
-  }, [clearCommitTimer, hidePreview]);
-
-  // The previous folder key changed after a committed swipe: the new list is rendered.
-  const finishCommitRef = useRef(finishCommit);
-  finishCommitRef.current = finishCommit;
-  useEffect(() => {
-    if (committing.current) finishCommitRef.current();
-  }, [folderKey]);
-
-  useEffect(() => () => clearCommitTimer(), [clearCommitTimer]);
-
-  useEffect(() => {
-    if (enabled) return;
-    translateX.value = 0;
-    engagedFlag.value = 0;
-    committedFlag.value = 0;
-    onSwipeEngageRef.current?.(false);
-    cancelCommit();
-  }, [cancelCommit, committedFlag, enabled, engagedFlag, translateX]);
-
-  // B-T2-1: the folder swipe lives in Gesture Handler — the same UI-thread
-  // stack as message/back swipes — so it no longer fights the responder lock.
-  const gesture = Gesture.Pan()
+  const gesture = useMemo(() => Gesture.Pan()
     .enabled(enabled)
     .manualActivation(true)
-    .onTouchesDown((event) => {
+    .maxPointers(1)
+    .onTouchesDown((event, manager) => {
       'worklet';
+      if (settling.value || event.allTouches.length !== 1) {
+        originX.value = -1;
+        manager.fail();
+        return;
+      }
+      // A fresh tap can open a row immediately. The timeout only applies to
+      // synthesized clicks from the previous release with no new touch-down.
+      blockPressUntil.value = 0;
       const touch = event.allTouches[0];
-      if (touch) { originX.value = touch.x; originY.value = touch.y; }
+      originX.value = touch.x;
+      originY.value = touch.y;
     })
     .onTouchesMove((event, manager) => {
       'worklet';
-      if (committedFlag.value === 1) { manager.fail(); return; }
-      if (event.allTouches.length > 1 || originX.value < 0) { manager.fail(); return; }
-      if (!pageOverRows && rowTouchActive.value === 1) { manager.fail(); return; }
+      if (settling.value || originX.value < 0 || event.allTouches.length !== 1) {
+        originX.value = -1;
+        manager.fail();
+        return;
+      }
+      if (event.state === State.ACTIVE) return;
       const touch = event.changedTouches[0];
       if (!touch) return;
       const dx = touch.x - originX.value;
       const dy = touch.y - originY.value;
-      if (shouldStartFolderSwipe(dx, dy)) {
-        manager.activate();
-      } else if (Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx)) {
-        manager.fail();
+      if (!locked.value && shouldLockInboxRefresh(dx, dy)) {
+        locked.value = true;
+        runOnJS(setEngaged)(true);
       }
+      if ((!pageOverRows && rowTouchActive.value === 1) || (Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx))) {
+        manager.fail();
+      } else if (shouldStartFolderSwipe(dx, dy)) {
+        manager.activate();
+      }
+    })
+    .onStart(() => {
+      'worklet';
+      blockPressUntil.value = Infinity;
+      if (!locked.value) {
+        locked.value = true;
+        runOnJS(setEngaged)(true);
+      }
+      // Catch a returning page where the previous drag left it.
+      cancelAnimation(position);
+      startPosition.value = position.value;
     })
     .onUpdate((event) => {
       'worklet';
-      if (engagedFlag.value === 0) {
-        engagedFlag.value = 1;
-        runOnJS(setEngaged)(true);
-      }
-      const dx = event.translationX;
-      // Finger moving right pulls the previous folder in from the left.
-      const side = dx > 0 ? 1 : dx < 0 ? -1 : 0;
-      const available = side > 0 ? hasPrevSV.value === 1 : side < 0 ? hasNextSV.value === 1 : true;
-      if (side !== 0 && side !== pullSide.value && available) {
-        pullSide.value = side;
-        runOnJS(showPreview)(side > 0 ? 'prev' : 'next');
-      }
-      if (reduceMotion) return;
-      // DEV-FOLDER-1: follow the finger 1:1 (pager style).
-      translateX.value = available
-        ? Math.max(-screenWidth, Math.min(screenWidth, dx))
-        : Math.max(-EDGE_MAX_DP, Math.min(EDGE_MAX_DP, dx * EDGE_RESISTANCE));
+      if (reduceMotion || settling.value || originX.value < 0) return;
+      const dx = (pageIndex - startPosition.value) * width + event.translationX;
+      const available = dx > 0 ? prevKey : nextKey;
+      const offset = available
+        ? Math.max(-width, Math.min(width, dx))
+        : Math.max(-64, Math.min(64, dx * 0.22));
+      position.value = pageIndex - offset / width;
     })
-    .onEnd((event) => {
+    .onEnd((event, success) => {
       'worklet';
-      if (!enabled) {
-        engagedFlag.value = 0;
-        if (reduceMotion) translateX.value = 0;
-        else translateX.value = withSpring(0, SPRING);
-        return;
-      }
-      const available = event.translationX > 0 ? hasPrevSV.value === 1 : hasNextSV.value === 1;
-      const commit = available
-        && shouldTriggerFolderSwipe(event.translationX, event.velocityX)
-        && shouldStartFolderSwipe(event.translationX, event.translationY);
-      if (engagedFlag.value) runOnJS(setEngaged)(false);
-      engagedFlag.value = 0;
-      pullSide.value = 0;
-      const direction = folderSwipeDirection(event.translationX);
-      if (commit && !reduceMotion) {
-        committedFlag.value = 1;
-        const target = event.translationX > 0 ? screenWidth : -screenWidth;
-        translateX.value = withTiming(
-          target,
-          { duration: COMMIT_MS, easing: Easing.out(Easing.cubic) },
-          (finished) => {
-            'worklet';
-            if (finished) {
-              // Stay parked on the preview until the new folder is rendered (finishCommit).
-              runOnJS(fireSwipe)(direction);
-            } else {
-              committedFlag.value = 0;
-              runOnJS(cancelCommit)();
-            }
-          },
-        );
-        return;
-      }
+      if (!enabled || success === false || originX.value < 0 || settling.value) return;
+      const dx = event.translationX;
+      const direction = folderSwipeDirection(dx);
+      if (!(dx > 0 ? prevKey : nextKey) || !shouldTriggerFolderSwipe(dx, event.velocityX)
+        || !shouldStartFolderSwipe(dx, event.translationY)) return;
+      settling.value = true;
       if (reduceMotion) {
-        translateX.value = 0;
-        if (commit) runOnJS(fireSwipe)(direction);
+        runOnJS(fireSwipe)(direction);
         return;
       }
-      // Released short of the threshold: spring back, then drop the preview.
-      translateX.value = withSpring(0, SPRING, (finished) => {
+      if (prepare) runOnJS(prepareSwipe)(direction);
+      const target = pageIndex + (dx > 0 ? -1 : 1);
+      const remaining = Math.abs(target - position.value);
+      // Shorten the glide for a fast flick or an almost completed drag.
+      const duration = Math.max(75, Math.min(240, 280 * remaining,
+        1800 * remaining * width / Math.max(1, Math.abs(event.velocityX))));
+      position.value = withTiming(target, { duration, easing: Easing.out(Easing.cubic) }, (finished) => {
         'worklet';
-        if (finished) runOnJS(hidePreview)();
+        if (finished) runOnJS(fireSwipe)(direction);
       });
     })
     .onFinalize(() => {
       'worklet';
       originX.value = -1;
-      originY.value = -1;
-      engagedFlag.value = 0;
-      pullSide.value = 0;
-      // The JS refresh-lock heuristic (onTouchMove → setEngaged) can fire even
-      // when the gesture never activated (e.g. denied by a row touch), so the
-      // release must be unconditional — otherwise RefreshControl stays hidden.
-      runOnJS(setEngaged)(false);
-      if (committedFlag.value) return; // the commit owns translateX now
-      if (translateX.value !== 0) {
-        translateX.value = reduceMotion ? 0 : withSpring(0, SPRING, (finished) => {
-          'worklet';
-          if (finished) runOnJS(hidePreview)();
-        });
+      if (locked.value) {
+        blockPressUntil.value = Date.now() + 500;
+        locked.value = false;
+        runOnJS(setEngaged)(false);
       }
-    });
+      // A failed pan (e.g. vertical scrolling) must never interrupt a commit.
+      if (!settling.value && position.value !== pageIndex) {
+        position.value = reduceMotion ? pageIndex : withSpring(pageIndex, SPRING);
+      }
+    }), [blockPressUntil, enabled, fireSwipe, locked, nextKey, originX, originY, pageIndex, pageOverRows, position,
+    prepare, prepareSwipe, prevKey, reduceMotion, rowTouchActive, setEngaged, settling, startPosition, width]);
 
-  const pagesStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: translateX.value }],
-  }));
-
+  const preload = enabled && !reduceMotion && renderNeighbor;
   return (
     <FolderSwipeGestureContext.Provider value={gestureSync}>
       <GestureDetector gesture={gesture}>
-        <View
-          style={[fill ? styles.fill : undefined, styles.clip]}
-          onTouchStart={(event) => {
-            if (!enabled) return;
-            const touch = event.nativeEvent.touches[0];
-            jsOrigin.current = touch ? { x: touch.pageX, y: touch.pageY } : null;
-          }}
-          onTouchMove={(event) => {
-            if (!enabled || !jsOrigin.current) return;
-            const touch = event.nativeEvent.touches[0];
-            if (!touch || event.nativeEvent.touches.length > 1) return;
-            const dx = touch.pageX - jsOrigin.current.x;
-            const dy = touch.pageY - jsOrigin.current.y;
-            if (shouldLockInboxRefresh(dx, dy)) setEngaged(true);
-          }}
-          onTouchEnd={() => { jsOrigin.current = null; }}
-          onTouchCancel={() => { jsOrigin.current = null; }}
-        >
-          <Animated.View style={[fill ? styles.fill : undefined, pagesStyle]}>
+        <View style={styles.host} onLayout={event => setLayoutWidth(event.nativeEvent.layout.width)}>
+          {preload && prevKey ? (
+            <FolderPage key={prevKey} index={pageIndex - 1} position={position} width={width} side="prev">
+              {renderNeighbor('prev')}
+            </FolderPage>
+          ) : null}
+          <FolderPage key={folderKey} index={pageIndex} position={position} width={width} side={null}>
             {children}
-            {renderNeighbor && preview.prev ? (
-              <View
-                testID="folder-swipe-preview-prev"
-                style={[styles.page, { left: -screenWidth, width: screenWidth }]}
-                pointerEvents="none"
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-              >
-                {renderNeighbor('prev')}
-              </View>
-            ) : null}
-            {renderNeighbor && preview.next ? (
-              <View
-                testID="folder-swipe-preview-next"
-                style={[styles.page, { left: screenWidth, width: screenWidth }]}
-                pointerEvents="none"
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-              >
-                {renderNeighbor('next')}
-              </View>
-            ) : null}
-          </Animated.View>
+          </FolderPage>
+          {preload && nextKey ? (
+            <FolderPage key={nextKey} index={pageIndex + 1} position={position} width={width} side="next">
+              {renderNeighbor('next')}
+            </FolderPage>
+          ) : null}
         </View>
       </GestureDetector>
     </FolderSwipeGestureContext.Provider>
   );
 }
 
-const styles = StyleSheet.create({
-  fill: { flex: 1 },
-  clip: { overflow: 'hidden' },
-  page: { position: 'absolute', top: 0, bottom: 0, overflow: 'hidden' },
-});
+const styles = StyleSheet.create({ host: { flex: 1, overflow: 'hidden' } });

@@ -150,3 +150,16 @@ it('does not rerender mounted mail rows for the refresh spinner', async () => {
 
   expect(mockMailMessageRowRender).toHaveBeenCalledTimes(0);
 });
+
+it('updates only the changed message after a successful refresh of 30 records', async () => {
+  const view = await render(<NativeMailInboxScreen />);
+  await view.findByText('Mail 00');
+  mockMailMessageRowRender.mockClear();
+  mockedMailApi.getMailMessages.mockResolvedValueOnce({
+    items: messages.map((item, index) => ({ ...item, subject: index === 0 ? 'Edited subject' : item.subject })),
+    folder: 'inbox', limit: 50, offset: 0, total: messages.length, has_more: false,
+  });
+  await act(async () => { view.getByTestId('native-mail-list').props.onRefresh(); });
+  expect(await view.findByText('Edited subject')).toBeTruthy();
+  expect(mockMailMessageRowRender.mock.calls).toEqual([['mail-0']]);
+});

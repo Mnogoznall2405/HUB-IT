@@ -20,7 +20,7 @@ const protectedStoreOptions: SecureStore.SecureStoreOptions = {
 export type BiometricCapability = {
   available: boolean;
   enrolled: boolean;
-  fingerprint: boolean;
+  method: 'fingerprint' | 'faceId' | null;
 };
 
 export type BiometricCredential = {
@@ -95,7 +95,7 @@ function parseCredential(raw: string): StoredBiometricCredential | null {
 
 export async function getBiometricCapability(): Promise<BiometricCapability> {
   if (Platform.OS === 'web') {
-    return { available: false, enrolled: false, fingerprint: false };
+    return { available: false, enrolled: false, method: null };
   }
   const [available, enrolled, authenticationTypes] = await Promise.all([
     LocalAuthentication.hasHardwareAsync(),
@@ -105,7 +105,10 @@ export async function getBiometricCapability(): Promise<BiometricCapability> {
   return {
     available,
     enrolled,
-    fingerprint: authenticationTypes.includes(LocalAuthentication.AuthenticationType.FINGERPRINT),
+    method: authenticationTypes.includes(LocalAuthentication.AuthenticationType.FINGERPRINT)
+      ? 'fingerprint'
+      : Platform.OS === 'ios' && authenticationTypes.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION)
+        ? 'faceId' : null,
   };
 }
 
@@ -133,8 +136,8 @@ async function enableBiometricLoginInternal(
   renewalToken: string,
 ): Promise<BiometricCredential> {
   const capability = await getBiometricCapability();
-  if (!capability.available || !capability.enrolled || !capability.fingerprint) {
-    throw new Error('На устройстве не настроен вход по отпечатку');
+  if (!capability.available || !capability.enrolled || !capability.method) {
+    throw new Error('На устройстве не настроен вход по биометрии');
   }
   const credential: BiometricCredential = {
     version: CREDENTIAL_VERSION,
@@ -144,7 +147,7 @@ async function enableBiometricLoginInternal(
     createdAt: new Date().toISOString(),
   };
   if (!/^mb1\.[0-9a-f]{32}\.[A-Za-z0-9_-]{40,128}$/.test(credential.renewalToken)) {
-    throw new Error('Сервер не выдал корректный ключ входа по отпечатку');
+    throw new Error('Сервер не выдал корректный ключ входа по биометрии');
   }
   try {
     await SecureStore.setItemAsync(
@@ -179,7 +182,7 @@ export async function unlockBiometricLogin(): Promise<StoredBiometricCredential>
     const credential = raw ? parseCredential(raw) : null;
     if (!credential) {
       await disableBiometricLoginInternal();
-      throw new BiometricUnavailableError('Вход по отпечатку недоступен. Войдите по логину и паролю.');
+      throw new BiometricUnavailableError('Вход по биометрии недоступен. Войдите по логину и паролю.');
     }
     return credential;
   });
@@ -227,7 +230,7 @@ async function getAppLockSettingsInternal(): Promise<AppLockSettings> {
 
 async function setAppLockSettingsInternal(settings: AppLockSettings): Promise<AppLockSettings> {
   if (settings.enabled && !(await isBiometricLoginEnabledInternal())) {
-    throw new Error('Сначала включите вход по отпечатку');
+    throw new Error('Сначала включите вход по биометрии');
   }
   const normalized = {
     enabled: Boolean(settings.enabled),

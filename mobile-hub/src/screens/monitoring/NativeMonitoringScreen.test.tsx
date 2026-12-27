@@ -97,6 +97,17 @@ describe('NativeMonitoringScreen', () => {
     expect(screen.getByTestId('native-monitoring-target-down')).toBeTruthy();
   });
 
+  it('clears only the search term while keeping the selected status filter', async () => {
+    const screen = await render(<NativeMonitoringScreen />);
+    await screen.findByTestId('native-monitoring-target-ok');
+    await fireEvent.press(screen.getByTestId('native-monitoring-filter-issues'));
+    await fireEvent.changeText(screen.getByTestId('native-monitoring-search'), '10.0.0.2');
+    expect(screen.queryByTestId('native-monitoring-target-down')).toBeNull();
+    await fireEvent.press(screen.getByLabelText('Очистить поиск'));
+    expect(screen.getByTestId('native-monitoring-target-down')).toBeTruthy();
+    expect(screen.queryByTestId('native-monitoring-target-ok')).toBeNull();
+  });
+
   it('opens a device with its state, charts and events, and returns to the list', async () => {
     const screen = await render(<NativeMonitoringScreen />);
     await fireEvent.press(await screen.findByTestId('native-monitoring-target-down'));

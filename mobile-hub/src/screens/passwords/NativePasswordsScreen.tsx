@@ -1,3 +1,4 @@
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Clipboard from 'expo-clipboard';
@@ -41,7 +42,7 @@ import { generateVaultPasswordWithCrypto } from '../../passwords/vaultPasswordGe
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
-import { NativeAppliedChip, NativeFilterButton } from '../../components/ui/NativeFilterControls';
+import { NativeAppliedChip } from '../../components/ui/NativeFilterControls';
 import { NativeFilterSheet } from '../../components/ui/NativeFilterSheet';
 import { AccountField, AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 
@@ -336,16 +337,16 @@ export function NativePasswordsScreen() {
     const isCurrent = () => mountedRef.current && generation === secretGeneration.current;
     if (offlineMode) throw new Error('Для доступа к паролю требуется подключение к HUB.');
     if (!biometricEnabled) {
-      throw new Error('Включите вход по отпечатку в разделе «Настройки → Безопасность».');
+      throw new Error('Включите вход по биометрии в разделе «Настройки → Безопасность».');
     }
     if (hasActiveUnlock()) return unlockedUntil;
     const credential = await unlockBiometricLogin();
     if (!isCurrent()) throw new Error('Защищённая операция отменена.');
     if (credential.version !== 2 || !credential.renewalToken) {
-      throw new Error('Переподключите вход по отпечатку в разделе «Настройки → Безопасность».');
+      throw new Error('Переподключите вход по биометрии в разделе «Настройки → Безопасность».');
     }
     if (Number(credential.user.id) !== Number(user?.id)) {
-      throw new Error('Отпечаток настроен для другой учётной записи. Войдите заново.');
+      throw new Error('Вход по биометрии настроен для другой учётной записи. Войдите заново.');
     }
     const result = await unlockPasswordVaultWithBiometrics(credential.renewalToken);
     if (!isCurrent()) throw new Error('Защищённая операция отменена.');
@@ -368,7 +369,7 @@ export function NativePasswordsScreen() {
     } catch (cause) {
       if (!isCurrent()) return;
       setUnlockedUntil('');
-      setActionError(formatApiError(cause, 'Не удалось подтвердить отпечаток.'));
+      setActionError(formatApiError(cause, 'Не удалось подтвердить личность.'));
     } finally {
       if (isCurrent()) setActionBusy('');
     }
@@ -432,7 +433,7 @@ export function NativePasswordsScreen() {
     } catch (cause) {
       if (!isCurrent()) return;
       setUnlockedUntil('');
-      setActionError(formatApiError(cause, 'Не удалось подтвердить отпечаток.'));
+      setActionError(formatApiError(cause, 'Не удалось подтвердить личность.'));
     } finally {
       if (isCurrent()) setActionBusy('');
     }
@@ -743,40 +744,32 @@ export function NativePasswordsScreen() {
       {error ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{error}</Text> : null}
       {actionError ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{actionError}</Text> : null}
       {actionMessage ? <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: tokens.success }]}>{actionMessage}</Text> : null}
-      <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
-        <MaterialCommunityIcons name="magnify" size={21} color={tokens.iconMuted} />
-        <TextInput
-          testID="native-passwords-search"
-          value={queryDraft}
-          onChangeText={setQueryDraft}
-          editable={!offlineMode}
-          placeholder="Логин, описание или тег"
-          placeholderTextColor={tokens.textTertiary}
-          accessibilityLabel="Поиск в хранилище паролей"
-          returnKeyType="search"
-          style={[styles.searchInput, { color: tokens.textPrimary }]}
-        />
-        {queryDraft ? <Pressable onPress={() => { setQueryDraft(''); setQuery(''); }} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.iconButton}><MaterialCommunityIcons name="close" size={19} color={tokens.iconMuted} /></Pressable> : null}
-      </View>
+      <NativeSearchRow
+        tokens={tokens}
+        testID="native-passwords-search"
+        value={queryDraft}
+        onChangeText={setQueryDraft}
+        onClear={() => { setQueryDraft(''); setQuery(''); }}
+        editable={!offlineMode}
+        placeholder="Логин, описание или тег"
+        accessibilityLabel="Поиск в хранилище паролей"
+        filter={{
+          testID: 'native-passwords-filters',
+          count: [group, tag, includeArchived].filter(Boolean).length,
+          onPress: () => setFiltersOpen(true),
+        }}
+      />
       {(group || tag) ? (
         <View style={styles.appliedRow}>
           {group ? <NativeAppliedChip label={`Группа: ${group}`} tokens={tokens} onRemove={() => setGroup('')} /> : null}
           {tag ? <NativeAppliedChip label={`#${tag}`} tokens={tokens} onRemove={() => setTag('')} /> : null}
         </View>
       ) : null}
-      <View style={styles.countRow}>
-        <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>
-          {listMeta.truncated || listMeta.total > entries.length
-            ? `Записей: ${entries.length} из ${listMeta.total} — уточните поиск для остальных`
-            : `Записей: ${entries.length}`}
-        </Text>
-        <NativeFilterButton
-          testID="native-passwords-filters"
-          count={[group, tag, includeArchived].filter(Boolean).length}
-          tokens={tokens}
-          onPress={() => setFiltersOpen(true)}
-        />
-      </View>
+      <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>
+        {listMeta.truncated || listMeta.total > entries.length
+          ? `Записей: ${entries.length} из ${listMeta.total} — уточните поиск для остальных`
+          : `Записей: ${entries.length}`}
+      </Text>
       {loading && entries.length === 0 ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем метаданные…</Text></View> : null}
       {!loading && error && entries.length === 0 ? <Pressable testID="native-passwords-retry" onPress={() => { void load(); }} disabled={offlineMode} accessibilityRole="button" style={[styles.primaryAction, { backgroundColor: tokens.primary, opacity: offlineMode ? 0.5 : 1 }]}><Text style={styles.primaryActionText}>Повторить</Text></Pressable> : null}
     </View>
@@ -801,7 +794,7 @@ export function NativePasswordsScreen() {
               <MaterialCommunityIcons name="plus" size={25} color={tokens.accentText} />
             </Pressable>
           ) : null}
-          <Pressable accessibilityRole="button" accessibilityLabel="Защита паролей" onPress={() => Alert.alert('Защищено отпечатком', 'Пароль загружается после подтверждения личности. Он не сохраняется в офлайн-кэше и скрывается при сворачивании приложения.')} style={styles.iconButton}><MaterialCommunityIcons name="shield-lock-outline" size={23} color={tokens.accentText} /></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Защита паролей" onPress={() => Alert.alert('Защищено биометрией', 'Пароль загружается после подтверждения личности. Он не сохраняется в офлайн-кэше и скрывается при сворачивании приложения.')} style={styles.iconButton}><MaterialCommunityIcons name="shield-lock-outline" size={23} color={tokens.accentText} /></Pressable>
         </View>
       )}
       scroll={false}
@@ -1090,7 +1083,7 @@ export function NativePasswordsScreen() {
                     <View style={[styles.unlockBanner, { backgroundColor: tokens.panelInset, borderColor: tokens.borderSoft }]}>
                       <MaterialCommunityIcons name={vaultUnlocked ? 'lock-open-check-outline' : 'fingerprint'} size={25} color={vaultUnlocked ? tokens.success : tokens.primary} />
                       <View style={styles.flex}>
-                        <Text style={[styles.unlockTitle, { color: tokens.textPrimary }]}>{vaultUnlocked ? `Доступ до ${new Date(unlockedUntil).toLocaleTimeString('ru-RU')}` : 'Требуется отпечаток'}</Text>
+                        <Text style={[styles.unlockTitle, { color: tokens.textPrimary }]}>{vaultUnlocked ? `Доступ до ${new Date(unlockedUntil).toLocaleTimeString('ru-RU')}` : 'Подтвердите личность'}</Text>
                         <Text style={[styles.unlockDescription, { color: tokens.textSecondary }]}>{vaultUnlocked ? 'Можно показать, скопировать или изменить запись.' : 'Подтвердите личность перед доступом к секрету.'}</Text>
                       </View>
                       {!vaultUnlocked ? (
@@ -1099,7 +1092,7 @@ export function NativePasswordsScreen() {
                           onPress={() => { void unlockVault(); }}
                           disabled={Boolean(actionBusy) || offlineMode}
                           accessibilityRole="button"
-                          accessibilityLabel="Разблокировать хранилище отпечатком"
+                          accessibilityLabel="Разблокировать хранилище с помощью биометрии"
                           accessibilityState={{ disabled: Boolean(actionBusy) || offlineMode }}
                           style={({ pressed }) => [styles.unlockIconButton, { backgroundColor: tokens.primary, opacity: actionBusy || offlineMode ? 0.5 : 1, transform: [{ scale: pressed ? 0.96 : 1 }] }]}
                         >
@@ -1287,10 +1280,7 @@ const styles = StyleSheet.create({
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerContent: { gap: 9, paddingBottom: 10 },
   notice: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
-  searchBox: { minHeight: 48, borderRadius: 13, borderWidth: 1, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  searchInput: { flex: 1, minHeight: 46, fontSize: 15 },
   appliedRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  countRow: { flexWrap: 'wrap', minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   count: { fontSize: 12, fontWeight: '700' },
   loading: { minHeight: 120, alignItems: 'center', justifyContent: 'center', gap: 9 },
   list: { gap: 9, paddingBottom: 8 },

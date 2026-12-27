@@ -66,7 +66,7 @@ export function NativeFilterSheet({ visible, title, subtitle, sections, tokens, 
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
             {sections.map((section) => (
               <View key={section.key} style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: tokens.textSecondary }]}>{section.title}</Text>
+                {section.title ? <Text style={[styles.sectionTitle, { color: tokens.textSecondary }]}>{section.title}</Text> : null}
                 {section.kind === 'custom' ? section.children : section.kind === 'options' ? (
                   <View style={styles.wrapRow}>
                     {section.options.map((option) => (
@@ -127,6 +127,9 @@ const styles = StyleSheet.create({
   root: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.48)' },
   pressed: { opacity: 0.82 },
   sheet: {
+    width: '100%',
+    maxWidth: 640,
+    alignSelf: 'center',
     maxHeight: '82%',
     borderWidth: 1,
     borderBottomWidth: 0,

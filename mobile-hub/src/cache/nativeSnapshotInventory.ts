@@ -20,7 +20,7 @@ export type NativeOfflineSnapshotScope = NativeSnapshotScope | 'database-catalog
 
 const PREPARED_SCOPE_BY_PERMISSION = [
   ['dashboard.read', 'dashboard'],
-  ['dashboard.read', 'feed-inbox'],
+  ['announcements.read', 'feed-inbox'],
   ['dashboard.read', 'notifications'],
   ['tasks.read', 'tasks-inbox'],
   ['tasks.read', 'notifications'],

@@ -90,7 +90,7 @@ jest.mock('../../api/databaseApi', () => ({
 
 jest.mock('../../database/nativeDatabaseFiles', () => ({ downloadEquipmentAct: jest.fn(), downloadGeneratedTransferAct: jest.fn(), downloadDbTransferAct: jest.fn() }));
 jest.mock('../../database/nativeDatabaseActUpload', () => ({
-  normalizeUploadedActInventoryInput: (value: string) => String(value || '').split(/[\s,;]+/).map((item) => item.trim()).filter((item) => /^\d+$/.test(item)),
+  ...jest.requireActual('../../database/nativeDatabaseActUpload'),
   pickNativeDatabaseActPdf: jest.fn(),
 }));
 jest.mock('../../files/nativeAttachmentDownloads', () => ({ openNativeFile: jest.fn() }));
@@ -721,7 +721,7 @@ it('keeps the inventory toolbar and equipment card readable without icon-only pr
   const view = await render(<NativeDatabaseScreen />);
   await waitFor(() => expect(view.getByText('OptiPlex')).toBeTruthy());
 
-  expect(view.getByTestId('native-database-header-selector')).toBeTruthy();
+  expect(StyleSheet.flatten(view.getByTestId('native-database-header-selector').props.style).minHeight).toBeGreaterThanOrEqual(44);
   expect(view.getByTestId('native-database-header-selector').props.accessibilityLabel).toContain('Основная');
   expect(view.getByText('Добавить')).toBeTruthy();
   expect(view.queryByText('Обновить')).toBeNull();
@@ -2478,6 +2478,12 @@ it('applies the top safe-area inset to the action modal header', async () => {
 });
 
 it('picks, recognizes, verifies and commits a signed PDF act natively', async () => {
+  const numbers = Array.from({ length: 21 }, (_, i) => String(i + 1));
+  (databaseApi.parseUploadedEquipmentAct as jest.Mock).mockResolvedValueOnce({
+    draft_id: 'draft-1', file_name: 'signed.pdf', from_employee: 'Иванов', to_employee: 'Петров',
+    doc_date: '2026-08-25 10:00:00', equipment_inv_nos: numbers, warnings: [],
+    resolved_items: numbers.map(inv_no => ({ inv_no, item_id: Number(inv_no), model_name: 'Принтер ' + inv_no })),
+  });
   mockPermissions = ['database.read', 'database.write'];
   params.mockReturnValue({ mode: 'acts' });
   const view = await render(<NativeDatabaseScreen />);
@@ -2486,11 +2492,21 @@ it('picks, recognizes, verifies and commits a signed PDF act natively', async ()
   await act(async () => { fireEvent.press(view.getByTestId('native-database-act-pick')); });
   await waitFor(() => expect(view.getByText('signed.pdf')).toBeTruthy());
   await act(async () => { fireEvent.press(view.getByTestId('native-database-act-parse')); });
-  await waitFor(() => expect(view.getByTestId('native-database-act-inventory').props.value).toBe('1'));
+  await waitFor(() => expect(view.getByTestId('native-database-act-inventory').props.value).toBe(numbers.join(', ')));
   expect(databaseApi.parseUploadedEquipmentAct).toHaveBeenCalledWith(
     expect.objectContaining({ name: 'signed.pdf' }),
     { manualMode: false, databaseId: 'ITINVENT' },
   );
+  expect(view.getByText(/Принтер 21/)).toBeTruthy();
+  const inventory = view.getByTestId('native-database-act-inventory');
+  await fireEvent.changeText(inventory, '1, 77O');
+  expect(view.getByText(/Исправьте инвентарные номера: 77O/)).toBeTruthy();
+  expect(view.queryByText(/Принтер 21/)).toBeNull();
+  expect(view.getByTestId('native-database-act-verify')).toBeDisabled();
+  expect(view.getByTestId('native-database-act-commit')).toBeDisabled();
+  expect(databaseApi.commitUploadedEquipmentAct).not.toHaveBeenCalled();
+  await fireEvent.changeText(inventory, '1');
+  expect(view.getByText(/К записи: 1/)).toBeTruthy();
   await act(async () => { fireEvent.press(view.getByTestId('native-database-act-verify')); });
   await act(async () => { fireEvent.press(view.getByTestId('native-database-act-commit')); });
   await waitFor(() => expect(databaseApi.commitUploadedEquipmentAct).toHaveBeenCalledWith(
@@ -4106,7 +4122,7 @@ it('adds the bottom nav inset to the selection and scan batch panels (Ш5-6)', a
 
   await act(async () => { fireEvent(view.getByTestId('native-equipment-INV-1'), 'longPress'); });
   await waitFor(() => expect(view.getByTestId('native-database-selection')).toBeTruthy());
-  // inset = bottomNavMetrics(fontScale).contentHeight (≥72) + max(insets.bottom, 9)
+  // inset = bottomNavMetrics(fontScale).contentHeight (≥64) + max(insets.bottom, 9)
   const selectionPadding = StyleSheet.flatten(view.getByTestId('native-database-selection').props.style)?.paddingBottom ?? 0;
   expect(selectionPadding).toBeGreaterThanOrEqual(66);
 

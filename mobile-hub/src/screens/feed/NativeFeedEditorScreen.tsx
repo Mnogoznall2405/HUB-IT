@@ -756,7 +756,7 @@ export function NativeFeedEditorScreen() {
         <AccountSectionCard tokens={tokens} title="Нет доступа" description="Редактировать публикацию может автор или модератор.">{null}</AccountSectionCard>
       ) : (
         <>
-          <AccountSectionCard tokens={tokens} title="Содержание" description="Текст синхронизируется с общей web-лентой HUB-IT.">
+          <AccountSectionCard tokens={tokens} title="Содержание">
             <Text style={[styles.label, { color: tokens.textSecondary }]}>Заголовок</Text>
             <TextInput testID="feed-editor-title" value={title} onChangeText={setTitle} maxLength={200} accessibilityLabel="Заголовок публикации" style={[styles.input, { color: tokens.textPrimary, borderColor: tokens.border }]} />
             <Text style={[styles.label, { color: tokens.textSecondary }]}>Короткое описание</Text>
@@ -828,7 +828,7 @@ export function NativeFeedEditorScreen() {
           <AccountSectionCard
             tokens={tokens}
             title="Аудитория"
-            description="Выберите, кому будет доступна публикация. Поиск показывает не больше 20 совпадений."
+            description="Поиск показывает до 20 совпадений."
           >
             {recipientsError ? <Text accessibilityRole="alert" style={[styles.status, { color: tokens.error }]}>{recipientsError}</Text> : null}
             <View accessibilityRole="radiogroup" style={styles.choiceWrap}>
@@ -1162,20 +1162,20 @@ const styles = StyleSheet.create({
   status: { fontSize: 13, lineHeight: 18, fontWeight: '700' },
   label: { marginTop: 4, fontSize: 12, lineHeight: 17, fontWeight: '800' },
   input: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 15 },
-  previewInput: { minHeight: 72, maxHeight: 120, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 15, textAlignVertical: 'top' },
+  previewInput: { minHeight: 56, maxHeight: 120, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 15, textAlignVertical: 'top' },
   bodyInput: { minHeight: 180, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
   markdownActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  markdownAction: { minHeight: 40, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' },
+  markdownAction: { minHeight: 44, borderWidth: 1, borderRadius: 10, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center' },
   markdownPreview: { minHeight: 180, borderWidth: 1, borderRadius: 12, padding: 12 },
   priorityRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  priorityChip: { minHeight: 42, borderWidth: 1, borderRadius: 21, paddingHorizontal: 13, alignItems: 'center', justifyContent: 'center' },
+  priorityChip: { minHeight: 44, borderWidth: 1, borderRadius: 21, paddingHorizontal: 13, alignItems: 'center', justifyContent: 'center' },
   choiceWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   choiceChip: { minHeight: 44, borderWidth: 1, borderRadius: 22, paddingHorizontal: 13, alignItems: 'center', justifyContent: 'center' },
   selectionList: { gap: 4 },
   selectionRow: { minHeight: 48, borderBottomWidth: 1, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 },
   selectionLabel: { flex: 1, fontSize: 14, lineHeight: 20, fontWeight: '700' },
   selectedRecipients: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  selectedRecipient: { minHeight: 40, borderRadius: 20, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  selectedRecipient: { minHeight: 44, borderRadius: 20, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6 },
   pollEditor: { gap: 8 },
   pollOptionRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   pollOptionInput: { flex: 1 },

@@ -36,7 +36,7 @@ function whenNative(enabled: boolean, item: MobileNavItem): MobileNavItem[] {
 export const navigationItems: MobileNavItem[] = [
   { path: '/construction', label: 'Объекты строительства', shortLabel: 'Объекты', icon: 'office-building-outline', permission: 'construction.read', group: 'tools' },
   { path: '/dashboard', label: 'Главная', shortLabel: 'Главная', icon: 'view-dashboard', permission: 'dashboard.read', group: 'main' },
-  { path: '/feed', label: 'Лента', shortLabel: 'Лента', icon: 'newspaper-variant-outline', permission: 'dashboard.read', group: 'main' },
+  { path: '/feed', label: 'Лента', shortLabel: 'Лента', icon: 'newspaper-variant-outline', permission: 'announcements.read', group: 'main' },
   ...whenNative(NATIVE_TASKS_ENABLED, { path: '/tasks', label: 'Задачи', shortLabel: 'Задачи', icon: 'check-circle-outline', permission: 'tasks.read', group: 'main' }),
   ...whenNative(NATIVE_CHAT_ENABLED, {
     path: '/chat',
@@ -112,7 +112,7 @@ export function getVisibleNavigationItems({
   return navigationItems.filter((item) => canAccessNavigationItem(item, { user, hasPermission }));
 }
 
-const assistantTab: MobileNavItem = {
+export const assistantTab: MobileNavItem = {
   path: '/ai-agent',
   label: 'OpenCode',
   shortLabel: 'ИИ',

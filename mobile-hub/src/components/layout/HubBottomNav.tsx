@@ -87,10 +87,10 @@ export function HubBottomNav({
       style={[
         styles.wrap,
         {
-          backgroundColor: tokens.navBg,
-          borderColor: tokens.borderSoft,
-          bottom: Math.max(insets.bottom, 9),
-          shadowColor: tokens.scheme === 'dark' ? '#000' : '#0f172a',
+          backgroundColor: tokens.pageBg,
+          paddingBottom: Math.max(insets.bottom, 9),
+          paddingLeft: insets.left + 10,
+          paddingRight: insets.right + 10,
           opacity: navOffset.interpolate({ inputRange: [0, 0.85, 1], outputRange: [1, 0.4, 0] }),
           transform: [{
             translateY: navOffset.interpolate({ inputRange: [0, 1], outputRange: [0, hiddenOffset] }),
@@ -99,19 +99,25 @@ export function HubBottomNav({
       ]}
       testID="hub-bottom-nav"
     >
-      <View testID="hub-bottom-nav-row" style={[styles.row, { height: metrics.rowHeight }]}>
-        {items.map((item) => (
-          <NavAction
-            key={item.path}
-            item={item}
-            labelLines={items.length > 5 ? 1 : metrics.lines}
-            active={activePath === item.path}
-            reduceMotion={reduceMotion}
-            unreadCounts={unreadCounts}
-            updateState={updateState}
-            tokens={tokens}
-          />
-        ))}
+      <View style={[styles.surface, {
+        backgroundColor: tokens.navBg,
+        borderColor: tokens.borderSoft,
+        shadowColor: tokens.scheme === 'dark' ? '#000' : '#0f172a',
+      }]}>
+        <View testID="hub-bottom-nav-row" style={[styles.row, { height: metrics.rowHeight }]}>
+          {items.map((item) => (
+            <NavAction
+              key={item.path}
+              item={item}
+              labelLines={items.length > 5 ? 1 : metrics.lines}
+              active={activePath === item.path}
+              reduceMotion={reduceMotion}
+              unreadCounts={unreadCounts}
+              updateState={updateState}
+              tokens={tokens}
+            />
+          ))}
+        </View>
       </View>
     </Animated.View>
   );
@@ -239,18 +245,21 @@ const NavAction = memo(function NavAction({
 const styles = StyleSheet.create({
   wrap: {
     position: 'absolute',
-    left: 10,
-    right: 10,
+    left: 0,
+    right: 0,
+    bottom: 0,
     zIndex: 20,
-    elevation: 12,
+    paddingTop: 4,
+  },
+  surface: {
+    elevation: 6,
     borderRadius: 28,
     borderWidth: 1,
-    shadowOpacity: 0.22,
-    shadowRadius: 18,
-    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 4 },
   },
   row: {
-    height: 66,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 4,

@@ -907,7 +907,7 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   chipActive: { backgroundColor: chatTokens.composerActionBg },
   chipText: { color: '#fff', fontWeight: '600', fontSize: 13 },
   chipTextActive: { color: '#fff' },
-  color: { width: 36, height: 36, borderRadius: 18, borderWidth: 2, borderColor: 'rgba(255,255,255,0.25)' },
+  color: { width: 44, height: 44, borderRadius: 22, borderWidth: 2, borderColor: 'rgba(255,255,255,0.25)' },
   colorActive: { borderColor: chatTokens.composerActionBg, borderWidth: 3 },
   textRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
   fieldLabel: { color: 'rgba(255,255,255,0.6)', fontSize: 12 },

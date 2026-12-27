@@ -119,23 +119,24 @@ function endOfDay(value: Date): Date {
   return result;
 }
 
-function compareTasksByDueThenUpdated(left: HubTask, right: HubTask): number {
-  const leftDue = parseDate(left.due_at)?.getTime() ?? Number.POSITIVE_INFINITY;
-  const rightDue = parseDate(right.due_at)?.getTime() ?? Number.POSITIVE_INFINITY;
-  if (leftDue !== rightDue) return leftDue - rightDue;
-  const leftUpdated = parseDate(left.updated_at || left.created_at)?.getTime() ?? 0;
-  const rightUpdated = parseDate(right.updated_at || right.created_at)?.getTime() ?? 0;
-  return rightUpdated - leftUpdated;
+// Parse each timestamp once per sort, outside the O(n log n) comparator.
+function taskSortKey(task: HubTask) {
+  return {
+    task,
+    due: parseDate(task.due_at)?.getTime() ?? Infinity,
+    updated: parseDate(task.updated_at || task.created_at)?.getTime() ?? 0,
+  };
 }
 
-function mobileTaskFeedRank(task: HubTask, now: Date): number {
-  if (String(task.status || '').trim().toLowerCase() === 'done') return 6;
-  const dueAt = parseDate(task.due_at);
-  const todayStart = startOfDay(now);
-  const todayEnd = endOfDay(now);
-  const status = String(task.status || '').trim().toLowerCase();
-  if (task.is_overdue || (dueAt && dueAt < todayStart)) return 0;
-  if (dueAt && dueAt <= todayEnd) return 1;
+type TaskSortKey = ReturnType<typeof taskSortKey>;
+
+function compareDue(left: TaskSortKey, right: TaskSortKey): number {
+  return left.due === right.due ? right.updated - left.updated : left.due - right.due;
+}
+
+function mobileTaskFeedRank(task: HubTask, status: string, due: number, todayStart: number, todayEnd: number) {
+  if (task.is_overdue || due < todayStart) return 0;
+  if (due <= todayEnd) return 1;
   if (task.has_unread_comments) return 2;
   if (status === 'review') return 3;
   if (status === 'in_progress') return 4;
@@ -145,15 +146,27 @@ function mobileTaskFeedRank(task: HubTask, now: Date): number {
 export function buildNativeTaskListSections(
   tasks: HubTask[],
   now = new Date(),
+  sortByDue = false,
 ): NativeTaskListSections {
-  const sortFeed = (source: HubTask[]) => [...source].sort((left, right) => {
-    const rankDifference = mobileTaskFeedRank(left, now) - mobileTaskFeedRank(right, now);
-    return rankDifference || compareTasksByDueThenUpdated(left, right);
-  });
-  const source = Array.isArray(tasks) ? tasks : [];
+  const todayStart = startOfDay(now).getTime();
+  const todayEnd = endOfDay(now).getTime();
+  const active: Array<TaskSortKey & { rank: number }> = [];
+  const completed: TaskSortKey[] = [];
+  for (const task of Array.isArray(tasks) ? tasks : []) {
+    const status = String(task.status || '').trim().toLowerCase();
+    const key = taskSortKey(task);
+    if (status === 'done') {
+      completed.push(key);
+    } else {
+      const rank = sortByDue ? 0 : mobileTaskFeedRank(task, status, key.due, todayStart, todayEnd);
+      active.push({ ...key, rank });
+    }
+  }
+  active.sort((a, b) => a.rank - b.rank || compareDue(a, b));
+  completed.sort(compareDue);
   return {
-    active: { items: sortFeed(source.filter((task) => String(task.status || '').trim().toLowerCase() !== 'done')) },
-    completed: { items: sortFeed(source.filter((task) => String(task.status || '').trim().toLowerCase() === 'done')) },
+    active: { items: active.map(item => item.task) },
+    completed: { items: completed.map(item => item.task) },
   };
 }
 
@@ -185,7 +198,7 @@ export function nativeTaskDateKey(value: unknown): string {
 }
 
 function sortTasksByDue(items: HubTask[]): HubTask[] {
-  return [...items].sort(compareTasksByDueThenUpdated);
+  return items.length < 2 ? items : items.map(taskSortKey).sort(compareDue).map(item => item.task);
 }
 
 export type NativeTaskCalendarDay = {
@@ -213,6 +226,7 @@ export function buildNativeTaskCalendar(
   const monthEnd = endOfDay(new Date(sourceMonth.getFullYear(), sourceMonth.getMonth() + 1, 0));
   const gridStart = startOfWeek(monthStart);
   const byDate = new Map<string, NativeTaskCalendarDay>();
+  const todayKey = nativeTaskDateKey(now);
   const days = Array.from({ length: 42 }, (_, index) => {
     const date = addDays(gridStart, index);
     const dateKey = nativeTaskDateKey(date);
@@ -220,7 +234,7 @@ export function buildNativeTaskCalendar(
       date,
       dateKey,
       inMonth: date.getMonth() === monthStart.getMonth(),
-      isToday: dateKey === nativeTaskDateKey(now),
+      isToday: dateKey === todayKey,
       items: [],
     };
     byDate.set(dateKey, day);

@@ -80,7 +80,7 @@ function MailCardContent({
         ? styles.reader
         : [styles.card, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}
     >
-      <View style={[styles.header, showFlatReader ? styles.readerHeader : null]}>
+      <View style={[styles.header, showFlatReader ? [styles.readerHeader, { borderBottomColor: tokens.borderSoft }] : null]}>
         <View style={[styles.avatar, showFlatReader ? (narrow ? styles.readerAvatarCompact : styles.readerAvatar) : null, { backgroundColor: identityColor(sender) }]}>
           <Text maxFontSizeMultiplier={1.15} style={[styles.avatarText, showFlatReader && !narrow ? styles.readerAvatarText : null, { color: '#fff' }]}>
             {sender.slice(0, 1).toUpperCase() || 'П'}
@@ -312,7 +312,7 @@ const styles = StyleSheet.create({
   card: { borderWidth: 1, borderRadius: 16, padding: 14 },
   reader: { paddingHorizontal: 4 },
   header: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  readerHeader: { gap: 14, alignItems: 'center' },
+  readerHeader: { paddingBottom: 6, borderBottomWidth: StyleSheet.hairlineWidth, alignItems: 'center' },
   avatar: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   readerAvatar: { width: 48, height: 48, borderRadius: 24 },
   readerAvatarCompact: { width: 44, height: 44, borderRadius: 22 },
@@ -338,7 +338,7 @@ const styles = StyleSheet.create({
   recipientDetailValue: { minWidth: 0, fontSize: 12, lineHeight: 18 },
   subject: { marginTop: 15, fontSize: 20, lineHeight: 26, fontWeight: '700' },
   body: { marginTop: 18, fontSize: 16, lineHeight: 25 },
-  readerBody: { marginTop: 28 },
+  readerBody: { marginTop: 10, lineHeight: 24 },
   attachments: { marginTop: 20, gap: 8 },
   attachmentsCard: { marginTop: 18, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 10 },
   attachmentsHeader: { minHeight: 44, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },

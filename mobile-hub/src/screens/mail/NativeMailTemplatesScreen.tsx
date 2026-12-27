@@ -1,3 +1,4 @@
+import { HeaderCreateButton } from '../../components/ui/HeaderCreateButton';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -341,6 +342,10 @@ export function NativeMailTemplatesScreen() {
   return (
     <AccountScreenScaffold
       title="Шаблоны IT-заявок"
+      rightAction={(
+        <HeaderCreateButton testID="native-mail-template-create" label="Новый шаблон"
+          backgroundColor={tokens.primary} color="#fff" disabled={offlineMode} onPress={startCreate} />
+      )}
       tokens={tokens}
       onBack={() => goBackOrReplace('/(shell)/mail/settings')}
       refreshing={loading}
@@ -350,18 +355,6 @@ export function NativeMailTemplatesScreen() {
         {offlineMode ? <Text accessibilityRole="alert" style={[styles.warning, { color: tokens.warning }]}>Автономный режим: управление шаблонами недоступно.</Text> : null}
         {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
         {status ? <Text accessibilityLiveRegion="polite" style={[styles.success, { color: tokens.success }]}>{status}</Text> : null}
-        <Pressable
-          testID="native-mail-template-create"
-          accessibilityRole="button"
-          accessibilityLabel="Новый шаблон"
-          accessibilityState={{ disabled: offlineMode }}
-          disabled={offlineMode}
-          onPress={startCreate}
-          style={({ pressed }) => [styles.createButton, { backgroundColor: tokens.primary, opacity: offlineMode ? 0.5 : pressed ? 0.88 : 1 }]}
-        >
-          <MaterialCommunityIcons name="file-plus-outline" size={20} color="#fff" />
-          <Text style={styles.createButtonText}>Новый шаблон</Text>
-        </Pressable>
         {loading && !templates.length ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View> : null}
         {!loading && !templates.length ? (
           <AccountSectionCard tokens={tokens} title="Шаблонов нет" description="Создайте первый шаблон, чтобы заявки в IT отправлялись по готовой форме.">{null}</AccountSectionCard>
@@ -578,12 +571,10 @@ const styles = StyleSheet.create({
   warning: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
   error: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
   success: { fontSize: 12, lineHeight: 17, fontWeight: '800' },
-  createButton: { minHeight: 48, borderRadius: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
-  createButtonText: { color: '#fff', fontSize: 13, fontWeight: '900' },
   loading: { minHeight: 200, alignItems: 'center', justifyContent: 'center' },
   rows: { gap: 8 },
-  row: { minHeight: 64, borderWidth: 1, borderRadius: 14, paddingLeft: 12, paddingRight: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  rowText: { flex: 1, minWidth: 0, paddingVertical: 10 },
+  row: { minHeight: 56, borderWidth: 1, borderRadius: 14, paddingLeft: 12, paddingRight: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  rowText: { flex: 1, minWidth: 0, paddingVertical: 7 },
   rowTitle: { fontSize: 13, lineHeight: 18, fontWeight: '900' },
   rowMeta: { marginTop: 3, fontSize: 11, lineHeight: 15 },
   inactiveBadge: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 7, paddingVertical: 3 },

@@ -1,6 +1,7 @@
 import { NativeModal as Modal } from '../ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useState, type ComponentProps } from 'react';
+import { SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
+import { useContext, useState, type ComponentProps } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import type { EquipmentWorkKind } from '../../api/databaseApi';
 import { equipmentWorkKindLabel } from '../../database/nativeDatabaseModel';
@@ -66,6 +67,7 @@ export function NativeEquipmentActionBar({
 }) {
   const [open, setOpen] = useState(false);
   const { width, fontScale } = useWindowDimensions();
+  const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const stacked = width / Math.max(fontScale, 1) < 330;
   const pick = (kind: NativeEquipmentActionKind) => {
     setOpen(false);
@@ -104,7 +106,10 @@ export function NativeEquipmentActionBar({
         <View style={styles.modalRoot}>
           <Pressable accessibilityRole="button" accessibilityLabel="Закрыть список действий" style={styles.scrim} onPress={() => setOpen(false)} />
           <View style={[styles.sheet, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderStrong }]}>
-            <ScrollView contentContainerStyle={styles.sheetContent} keyboardShouldPersistTaps="handled">
+            <ScrollView contentContainerStyle={{
+              paddingBottom: (insets?.bottom || 0) + 12,
+              paddingHorizontal: Math.max(14, insets?.left || 0, insets?.right || 0),
+            }} keyboardShouldPersistTaps="handled">
               <NativeActionSheetItem testID="native-equipment-transfer-owner" icon="account-arrow-right-outline" label="Передать сотруднику" onPress={() => pick('owner')} tokens={tokens} />
               <NativeActionSheetItem testID="native-equipment-transfer-location" icon="map-marker-right-outline" label="Сменить размещение" onPress={() => pick('location')} tokens={tokens} />
               <NativeActionSheetItem testID="native-equipment-transfer-act-only" icon="file-document-edit-outline" label="Сформировать акт" onPress={() => pick('act-only')} tokens={tokens} />
@@ -140,8 +145,7 @@ const styles = StyleSheet.create({
   actionsButtonText: { fontSize: 14, fontWeight: '900' },
   modalRoot: { flex: 1, justifyContent: 'flex-end' },
   scrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.48)' },
-  sheet: { maxHeight: '72%', borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: 1, paddingTop: 8 },
-  sheetContent: { paddingHorizontal: 14, paddingBottom: 26 },
+  sheet: { width: '100%', maxWidth: 640, alignSelf: 'center', maxHeight: '72%', borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: 1, paddingTop: 8 },
   sheetItem: { minHeight: 52, borderRadius: 12, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 12 },
   sheetItemLabel: { flex: 1, fontSize: 14, lineHeight: 19, fontWeight: '800' },
   sheetDivider: { height: StyleSheet.hairlineWidth, marginVertical: 6, marginHorizontal: 10 },

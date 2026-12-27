@@ -60,7 +60,7 @@ export function normalizeNativeConnectivitySnapshot(
 
 export async function getNativeConnectivitySnapshot(): Promise<NativeConnectivitySnapshot> {
   if (
-    Platform.OS !== 'android'
+    (Platform.OS !== 'android' && Platform.OS !== 'ios')
     || !HubitDeviceHealthModule
     || typeof HubitDeviceHealthModule.getConnectivityAsync !== 'function'
   ) return unavailableSnapshot();
@@ -77,7 +77,7 @@ export function subscribeNativeConnectivity(
   listener: (snapshot: NativeConnectivitySnapshot) => void,
 ): { remove(): void } {
   if (
-    Platform.OS !== 'android'
+    (Platform.OS !== 'android' && Platform.OS !== 'ios')
     || !HubitDeviceHealthModule
     || typeof HubitDeviceHealthModule.addListener !== 'function'
     || typeof HubitDeviceHealthModule.getConnectivityAsync !== 'function'

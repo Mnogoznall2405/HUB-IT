@@ -1,7 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, AppState, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   getGroupsAccessStatus,
   listGroupsAccessGroups,
@@ -14,7 +14,9 @@ import { NativeGroupsAccessGroupCard } from '../../components/groupsAccess/Nativ
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { useWorkspaceTokens } from '../../theme/workspaceTokens';
-import { NativeAppliedChip, NativeFilterButton } from '../../components/ui/NativeFilterControls';
+import { NativeActionSheet } from '../../components/ui/NativeActionSheet';
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
+import { NativeAppliedChip } from '../../components/ui/NativeFilterControls';
 import { NativeFilterSheet } from '../../components/ui/NativeFilterSheet';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 
@@ -33,6 +35,7 @@ export function NativeGroupsAccessScreen() {
   const emptyListInset = useNativeBottomNavInset();
   const canRead = hasPermission('groups_access.read');
   const [branch, setBranch] = useState('');
+  const [infoOpen, setInfoOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [queryDraft, setQueryDraft] = useState('');
   const [query, setQuery] = useState('');
@@ -198,56 +201,27 @@ export function NativeGroupsAccessScreen() {
       {error ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{error}</Text> : null}
       {statusError ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{statusError}</Text> : null}
       {status?.error ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Последняя синхронизация: {status.error}</Text> : null}
-      <View style={[styles.search, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
-        <MaterialCommunityIcons name="magnify" size={21} color={tokens.iconMuted} />
-        <TextInput
-          testID="native-groups-access-search"
-          value={queryDraft}
-          onChangeText={setQueryDraft}
-          editable={!offlineMode}
-          placeholder="Папка, путь или группа"
-          placeholderTextColor={tokens.textTertiary}
-          accessibilityLabel="Поиск папки или группы доступа"
-          returnKeyType="search"
-          style={[styles.searchInput, { color: tokens.textPrimary }]}
-        />
-        {queryDraft ? <Pressable onPress={() => { setQueryDraft(''); setQuery(''); }} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.iconButton}><MaterialCommunityIcons name="close" size={19} color={tokens.iconMuted} /></Pressable> : null}
-      </View>
-      <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>Снимок AD: {formatDateTime(status?.last_sync_at || '')}</Text>
+      <NativeSearchRow
+        tokens={tokens}
+        testID="native-groups-access-search"
+        value={queryDraft}
+        onChangeText={setQueryDraft}
+        onClear={() => { setQueryDraft(''); setQuery(''); }}
+        editable={!offlineMode}
+        placeholder="Папка, путь или группа"
+        accessibilityLabel="Поиск папки или группы доступа"
+        filter={branches.length ? {
+          testID: 'native-groups-access-filters', count: branch ? 1 : 0, onPress: () => setFiltersOpen(true),
+        } : undefined}
+      />
       {branch ? (
         <View style={styles.appliedRow}>
           <NativeAppliedChip label={`Филиал: ${branch}`} tokens={tokens} onRemove={() => setBranch('')} />
         </View>
       ) : null}
-      <AccountSectionCard tokens={tokens} title="О данных доступа" collapsible>
-      <View style={[styles.boundaryBanner, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-        <MaterialCommunityIcons name="shield-check-outline" size={23} color={tokens.accentText} />
-        <View style={styles.flex}>
-          <Text style={[styles.boundaryTitle, { color: tokens.textPrimary }]}>Безопасный просмотр снимка AD</Text>
-          <Text style={[styles.boundaryText, { color: tokens.textSecondary }]}>Доступны постраничный поиск папок и уровни доступа. Сотрудники, состав групп, Excel и синхронизация пока не поддерживаются на мобильном устройстве.</Text>
-        </View>
-      </View>
-      <View style={[styles.summary, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
-        <View style={styles.summaryCounts}>
-          <View style={styles.summaryCell}><Text style={[styles.summaryValue, { color: tokens.textPrimary }]}>{status?.summary.group_count ?? '—'}</Text><Text style={[styles.summaryLabel, { color: tokens.textSecondary }]}>групп</Text></View>
-          <View style={styles.summaryCell}><Text style={[styles.summaryValue, { color: tokens.textPrimary }]}>{status?.summary.user_count ?? '—'}</Text><Text style={[styles.summaryLabel, { color: tokens.textSecondary }]}>сотрудников</Text></View>
-        </View>
-        <View style={[styles.summaryTimestamp, { borderTopColor: tokens.borderSoft }]}>
-          <Text style={[styles.summaryLabel, { color: tokens.textSecondary }]}>Обновление снимка AD</Text>
-          <Text selectable style={[styles.summaryDate, { color: tokens.textPrimary }]}>{formatDateTime(status?.last_sync_at || '')}</Text>
-        </View>
-      </View>
-      </AccountSectionCard>
-      <View style={styles.countRow}>
+      <View style={styles.results}>
         <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>Найдено: {total}</Text>
-        {branches.length ? (
-          <NativeFilterButton
-            testID="native-groups-access-filters"
-            count={branch ? 1 : 0}
-            tokens={tokens}
-            onPress={() => setFiltersOpen(true)}
-          />
-        ) : null}
+        <Text style={[styles.timestamp, { color: tokens.textSecondary }]}>Снимок AD: {formatDateTime(status?.last_sync_at || '')}</Text>
       </View>
       {loading && groups.length === 0 ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View> : null}
       {!loading && error && groups.length === 0 ? <Pressable testID="native-groups-access-retry" onPress={refresh} disabled={offlineMode} accessibilityRole="button" style={[styles.primaryAction, { backgroundColor: tokens.primary, opacity: offlineMode ? 0.5 : 1 }]}><Text style={styles.primaryActionText}>Повторить</Text></Pressable> : null}
@@ -255,7 +229,34 @@ export function NativeGroupsAccessScreen() {
   );
 
   return (
-    <AccountScreenScaffold title="Доступ к папкам" tokens={tokens} scroll={false} contentUnderNav>
+    <AccountScreenScaffold title="Доступ к папкам" tokens={tokens} scroll={false} contentUnderNav rightAction={(
+      <Pressable accessibilityRole="button" accessibilityLabel="О данных доступа" onPress={() => setInfoOpen(true)} style={styles.infoButton}>
+        <MaterialCommunityIcons name="information-outline" size={23} color={tokens.iconMuted} />
+      </Pressable>
+    )}>
+      {infoOpen ? (
+        <NativeActionSheet title="О данных доступа" tokens={tokens} onClose={() => setInfoOpen(false)}>
+          <Text style={[styles.description, { color: tokens.textSecondary }]}>
+            Здесь можно найти папку и посмотреть права группы. Состав групп, экспорт в Excel и синхронизация недоступны в мобильном приложении.
+          </Text>
+          <View style={[styles.summary, { borderColor: tokens.borderSoft }]}>
+            <View style={styles.summaryCounts}>
+              <View style={styles.summaryCell}>
+                <Text style={[styles.summaryValue, { color: tokens.textPrimary }]}>{status?.summary.group_count ?? '—'}</Text>
+                <Text style={[styles.summaryLabel, { color: tokens.textSecondary }]}>групп</Text>
+              </View>
+              <View style={styles.summaryCell}>
+                <Text style={[styles.summaryValue, { color: tokens.textPrimary }]}>{status?.summary.user_count ?? '—'}</Text>
+                <Text style={[styles.summaryLabel, { color: tokens.textSecondary }]}>сотрудников</Text>
+              </View>
+            </View>
+            <View style={[styles.summaryTimestamp, { borderTopColor: tokens.borderSoft }]}>
+              <Text style={[styles.summaryLabel, { color: tokens.textSecondary }]}>Обновление снимка AD</Text>
+              <Text selectable style={[styles.summaryDate, { color: tokens.textPrimary }]}>{formatDateTime(status?.last_sync_at || '')}</Text>
+            </View>
+          </View>
+        </NativeActionSheet>
+      ) : null}
       <FlatList
         initialNumToRender={12}
         maxToRenderPerBatch={10}
@@ -295,12 +296,12 @@ export function NativeGroupsAccessScreen() {
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   header: { gap: 9, paddingBottom: 10 },
   notice: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
-  boundaryBanner: { minHeight: 82, borderWidth: 1, borderRadius: 15, padding: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  boundaryTitle: { fontSize: 14, lineHeight: 19, fontWeight: '800' },
-  boundaryText: { marginTop: 2, fontSize: 11, lineHeight: 16 },
+  infoButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  results: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 6 },
+  timestamp: { fontSize: 12, lineHeight: 17 },
+  description: { fontSize: 15, lineHeight: 22 },
   summary: { borderWidth: 1, borderRadius: 16, padding: 12, gap: 12 },
   summaryCounts: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   summaryTimestamp: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12, gap: 4 },
@@ -309,13 +310,7 @@ const styles = StyleSheet.create({
   summaryDate: { fontSize: 14, lineHeight: 20, fontWeight: '600' },
   summaryLabel: { fontSize: 13, lineHeight: 19 },
   appliedRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  search: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  searchInput: { flex: 1, minHeight: 46, fontSize: 15 },
-  iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  countRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  count: { flex: 1, fontSize: 12, fontWeight: '700' },
-  webAction: { minHeight: 44, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center', gap: 5 },
-  webActionText: { fontSize: 11, fontWeight: '800' },
+  count: { fontSize: 12, fontWeight: '700' },
   loading: { minHeight: 86, alignItems: 'center', justifyContent: 'center' },
   list: { gap: 9, paddingBottom: 8 },
   emptyList: { flexGrow: 1 },

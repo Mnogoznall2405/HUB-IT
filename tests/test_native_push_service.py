@@ -116,6 +116,39 @@ def test_native_push_rotation_revokes_only_the_previous_token_on_that_device(tmp
     assert by_token["fcm-phone-b"].is_active is True
 
 
+def test_ios_push_preserves_expo_action_context_and_android_delivery(tmp_path, monkeypatch):
+    service, _ = _isolated_service(tmp_path, monkeypatch)
+    service.upsert_token(user_id=38, token="apple-fcm", platform="ios", device_id="iphone")
+    service.upsert_token(user_id=38, token="android-fcm", device_id="android")
+    messages = {}
+
+    def capture(request, timeout):
+        message = json.loads(request.data)["message"]
+        messages[message["token"]] = message
+        return io.BytesIO(b"{}")
+
+    monkeypatch.setattr(type(service), "configured", property(lambda _: True))
+    monkeypatch.setattr(service, "_service_account", lambda: {"project_id": "test"})
+    monkeypatch.setattr(service, "_project_id", lambda _: "test")
+    monkeypatch.setattr(service, "_get_access_token", lambda _: "test")
+    monkeypatch.setattr(native_push.urllib.request, "urlopen", capture)
+    service.send_notification(
+        recipient_user_id=38, title="Письмо", body="Текст", channel="mail",
+        route="/mail", app_badge_count=3, data={"mailbox_id": "box", "message_id": "msg"},
+    )
+    ios = messages["apple-fcm"]
+    assert "android" not in ios
+    payload = ios["apns"]["payload"]
+    assert payload["aps"]["alert"]["body"] == "Текст"
+    assert payload["aps"]["badge"] == 3
+    assert payload["aps"]["category"] == native_push.FCM_MAIL_CATEGORY_ID
+    assert payload["body"]["recipient_user_id"] == "38"
+    assert payload["body"]["mailbox_id"] == "box"
+    assert payload["body"]["message_id"] == "msg"
+    assert "apns" not in messages["android-fcm"]
+    assert messages["android-fcm"]["data"]["categoryId"] == native_push.FCM_MAIL_CATEGORY_ID
+
+
 def test_native_chat_push_uses_private_chat_channel_and_reply_category(monkeypatch):
     service = native_push.NativePushService()
     captured = {}

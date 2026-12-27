@@ -26,7 +26,7 @@ it('refreshes every permitted non-core native module when coverage is missing', 
   await refreshStaleNativeOfflineData({
     userId: 17,
     isAdmin: false,
-    permissions: ['dashboard.read', 'tasks.read', 'mail.access', 'docflow.read', 'my_files.read', 'company_structure.read'],
+    permissions: ['dashboard.read', 'announcements.read', 'tasks.read', 'mail.access', 'docflow.read', 'my_files.read', 'company_structure.read'],
   });
 
   expect(mockPrepare).toHaveBeenCalledWith(expect.objectContaining({
@@ -65,7 +65,7 @@ it('skips fresh complete modules and refreshes a stale one', async () => {
     },
   });
 
-  await refreshStaleNativeOfflineData({ userId: 17, isAdmin: false, permissions: ['dashboard.read'] });
+  await refreshStaleNativeOfflineData({ userId: 17, isAdmin: false, permissions: ['dashboard.read', 'announcements.read'] });
 
   expect(mockPrepare).toHaveBeenCalledWith(expect.objectContaining({ dashboard: false, feed: true }));
 });

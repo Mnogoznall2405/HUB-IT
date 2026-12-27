@@ -1,3 +1,4 @@
+import iosPush from '../../modules/hubit-ios-push';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
@@ -15,6 +16,8 @@ import {
   revokeNativePushToken,
   syncNativePushToken,
 } from './nativePush';
+
+jest.mock('../../modules/hubit-ios-push', () => ({ __esModule: true, default: { getFcmTokenAsync: jest.fn() } }));
 
 jest.mock('expo-application', () => ({ applicationId: 'ru.zsgp.hubit.mobile' }));
 
@@ -137,6 +140,21 @@ describe('native push lifecycle', () => {
       message: 'Разрешение на уведомления не выдано',
     });
     expect(Notifications.getDevicePushTokenAsync).not.toHaveBeenCalled();
+  });
+
+  it('registers only the exchanged Firebase token for an iPhone', async () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    (Notifications.getDevicePushTokenAsync as jest.Mock).mockResolvedValueOnce({ type: 'ios', data: 'aabbcc' });
+    (iosPush!.getFcmTokenAsync as jest.Mock).mockResolvedValueOnce('fcm-iphone');
+    await expect(syncNativePushToken()).resolves.toMatchObject({ status: 'registered' });
+    expect(iosPush!.getFcmTokenAsync).toHaveBeenCalledWith('aabbcc');
+    expect(registerToken).toHaveBeenCalledWith('fcm-iphone', expect.any(String));
+    expect(Notifications.setNotificationChannelAsync).not.toHaveBeenCalled();
+    expect(Notifications.setNotificationCategoryAsync).toHaveBeenCalledWith(HUBIT_MAIL_MESSAGE_CATEGORY,
+      expect.arrayContaining([expect.objectContaining({
+        identifier: HUBIT_MAIL_REPLY_ACTION,
+        options: expect.objectContaining({ opensAppToForeground: true, isAuthenticationRequired: true }),
+      })]));
   });
 
   it('does not send an Apple device token to the Android FCM registration endpoint', async () => {

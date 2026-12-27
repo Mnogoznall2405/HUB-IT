@@ -19,7 +19,6 @@ import {
   MONITORING_REFRESH_MS,
   bucketSeries,
   defaultInterfaceId,
-  displayTargetName,
   eventTone,
   formatBps,
   formatDuration,
@@ -206,7 +205,7 @@ export function NativeMonitoringDetail({ target, tokens, canManage = false, offl
 
   return (
     <View testID="native-monitoring-detail" style={styles.stack}>
-      <AccountSectionCard tokens={tokens} title={displayTargetName(merged)} description={`${merged.address}${merged.port ? `:${merged.port}` : ''}${device.description ? ` · ${device.description}` : ''}`}>
+      <AccountSectionCard tokens={tokens} title={`${merged.address}${merged.port ? `:${merged.port}` : ''}`} description={device.description || undefined}>
         <View style={styles.statusRow}>
           <View style={[styles.dot, { backgroundColor: color }]} />
           <Text testID="native-monitoring-detail-status" style={[styles.statusText, { color }]}>{status.label}</Text>
@@ -362,12 +361,12 @@ const styles = StyleSheet.create({
   dot: { width: 10, height: 10, borderRadius: 5 },
   statusText: { fontSize: 15, fontWeight: '800' },
   note: { fontSize: 12, lineHeight: 17, marginTop: 4 },
-  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 12 },
-  metric: { minWidth: '45%', flexGrow: 1 },
+  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+  metric: { minWidth: 0, flexBasis: 135, flexGrow: 1 },
   metricLabel: { fontSize: 12, fontWeight: '600' },
   metricValue: { fontSize: 18, fontWeight: '800' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
-  charts: { gap: 16, marginTop: 12 },
+  charts: { gap: 12, marginTop: 8 },
   loader: { marginVertical: 12 },
   ifaceRow: { minHeight: 56, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
   ifaceMain: { flex: 1, minWidth: 0 },

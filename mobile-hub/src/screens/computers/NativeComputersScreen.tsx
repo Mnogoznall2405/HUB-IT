@@ -1,3 +1,4 @@
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -8,7 +9,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import type { ListRenderItemInfo } from 'react-native';
@@ -31,7 +31,6 @@ import {
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { heading, type FluentTokens, useWorkspaceTokens } from '../../theme/workspaceTokens';
-import { NativeFilterButton } from '../../components/ui/NativeFilterControls';
 import { NativeFilterSheet } from '../../components/ui/NativeFilterSheet';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
@@ -59,7 +58,9 @@ export function NativeComputersScreen() {
   return <ComputersContent key={key} initialQuery={initialQuery} />;
 }
 
-function ComputerSearch({ query, onSearch, offline, tokens }: {
+function ComputerSearch({ query, onSearch, offline, tokens, filterCount, onFilters }: {
+  filterCount: number;
+  onFilters: () => void;
   query: string;
   onSearch: (value: string) => void;
   offline: boolean;
@@ -74,27 +75,18 @@ function ComputerSearch({ query, onSearch, offline, tokens }: {
   }, [term, query, onSearch]);
 
   return (
-    <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
-      <MaterialCommunityIcons name="magnify" size={21} color={tokens.iconMuted} />
-      <TextInput
-        testID="native-computers-search"
-        value={draft}
-        onChangeText={setDraft}
-        editable={!offline}
-        autoCorrect={false}
-        placeholder="Имя, IP, MAC или сотрудник"
-        placeholderTextColor={tokens.textTertiary}
-        accessibilityLabel="Поиск компьютеров"
-        returnKeyType="search"
-        onSubmitEditing={() => onSearch(term)}
-        style={[styles.searchInput, { color: tokens.textPrimary }]}
-      />
-      {draft ? (
-        <Pressable onPress={() => { setDraft(''); onSearch(''); }} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.iconButton}>
-          <MaterialCommunityIcons name="close" size={19} color={tokens.iconMuted} />
-        </Pressable>
-      ) : null}
-    </View>
+    <NativeSearchRow
+      tokens={tokens}
+      testID="native-computers-search"
+      value={draft}
+      onChangeText={setDraft}
+      onClear={() => { setDraft(''); onSearch(''); }}
+      editable={!offline}
+      placeholder="Имя, IP, MAC или сотрудник"
+      accessibilityLabel="Поиск компьютеров"
+      onSubmitEditing={() => onSearch(term)}
+      filter={{ testID: 'native-computers-filters', count: filterCount, onPress: onFilters }}
+    />
   );
 }
 
@@ -303,28 +295,28 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
       ) : summaryError && !error ? (
         <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>{summaryError}</Text>
       ) : null}
-      <ComputerSearch query={query} onSearch={setQuery} offline={offlineMode} tokens={tokens} />
-      <NativeTabPicker
-        options={COMPUTER_STATUS_OPTIONS.map((option) => ({
-          value: option.id || 'all',
-          label: option.label,
-          icon: STATUS_ICONS[option.id || 'all'],
-        }))}
-        selected={status || 'all'}
-        onSelect={(value) => setStatus(value === 'all' ? '' : value as ComputerStatus)}
+      <ComputerSearch
+        query={query}
+        onSearch={setQuery}
+        offline={offlineMode}
         tokens={tokens}
-        testIDPrefix="native-computers-status"
-        title="Статус компьютера"
+        filterCount={[scope === 'all', changedOnly, hideVm172].filter(Boolean).length}
+        onFilters={() => setFiltersOpen(true)}
       />
-      <View>
-        <NativeFilterButton
-          testID="native-computers-filters"
-          count={[scope === 'all', changedOnly, hideVm172].filter(Boolean).length}
-          tokens={tokens}
-          onPress={() => setFiltersOpen(true)}
-        />
-      </View>
       <View style={styles.countRow}>
+        <NativeTabPicker
+          style={styles.statusPicker}
+          options={COMPUTER_STATUS_OPTIONS.map((option) => ({
+            value: option.id || 'all',
+            label: option.label,
+            icon: STATUS_ICONS[option.id || 'all'],
+          }))}
+          selected={status || 'all'}
+          onSelect={(value) => setStatus(value === 'all' ? '' : value as ComputerStatus)}
+          tokens={tokens}
+          testIDPrefix="native-computers-status"
+          title="Статус компьютера"
+        />
         <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>Найдено: {total}</Text>
         <Pressable
           onPress={refreshList}
@@ -408,13 +400,12 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
 const styles = StyleSheet.create({
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerContent: { gap: 9, paddingBottom: 10 },
-  totals: { flexDirection: 'row', flexWrap: 'wrap', borderRadius: 19, paddingVertical: 12, rowGap: 10 },
-  metric: { flexBasis: '25%', flexGrow: 1, alignItems: 'center', paddingHorizontal: 3, gap: 3 },
+  totals: { flexDirection: 'row', flexWrap: 'wrap', borderRadius: 19, paddingVertical: 8, rowGap: 8 },
+  metric: { flexBasis: '25%', minWidth: 75, flexGrow: 1, alignItems: 'center', paddingHorizontal: 3, gap: 3 },
   notice: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
-  searchBox: { minHeight: 48, borderRadius: 13, borderWidth: 1, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  searchInput: { flex: 1, minHeight: 46, fontSize: 15 },
 
-  countRow: { minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  countRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' },
+  statusPicker: { flexBasis: 154, flexGrow: 1, minWidth: 0 },
   count: { fontSize: 12, fontWeight: '700' },
   loading: { minHeight: 120, alignItems: 'center', justifyContent: 'center', gap: 9 },
   retry: { alignSelf: 'flex-start', minHeight: 42, borderRadius: 12, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },

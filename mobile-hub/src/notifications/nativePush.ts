@@ -1,3 +1,4 @@
+import iosPush from '../../modules/hubit-ios-push';
 import * as Application from 'expo-application';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Notifications from 'expo-notifications';
@@ -148,19 +149,19 @@ async function registerNotificationActions(): Promise<void> {
         submitButtonTitle: 'Отправить',
         placeholder: 'Сообщение',
       },
-      options: { opensAppToForeground: false },
+      options: { opensAppToForeground: Platform.OS === 'ios' },
     },
     {
       identifier: HUBIT_CHAT_MARK_READ_ACTION,
       buttonTitle: 'Прочитано',
-      options: { opensAppToForeground: false },
+      options: { opensAppToForeground: Platform.OS === 'ios' },
     },
   ]);
   await Notifications.setNotificationCategoryAsync(HUBIT_CHAT_REPLY_RETRY_CATEGORY, [
     {
       identifier: HUBIT_CHAT_RETRY_REPLY_ACTION,
       buttonTitle: 'Повторить отправку',
-      options: { opensAppToForeground: false },
+      options: { opensAppToForeground: Platform.OS === 'ios' },
     },
   ]);
   await Notifications.setNotificationCategoryAsync(HUBIT_MAIL_MESSAGE_CATEGORY, [
@@ -168,12 +169,12 @@ async function registerNotificationActions(): Promise<void> {
       identifier: HUBIT_MAIL_REPLY_ACTION,
       buttonTitle: 'Ответить',
       textInput: { submitButtonTitle: 'Отправить', placeholder: 'Ответ на письмо' },
-      options: { opensAppToForeground: false, isAuthenticationRequired: true },
+      options: { opensAppToForeground: Platform.OS === 'ios', isAuthenticationRequired: true },
     },
     {
       identifier: HUBIT_MAIL_MARK_READ_ACTION,
       buttonTitle: 'Прочитано',
-      options: { opensAppToForeground: false },
+      options: { opensAppToForeground: Platform.OS === 'ios' },
     },
   ]);
 }
@@ -234,11 +235,29 @@ async function replaceStoredPushToken(
   return { status: 'registered', message: 'Push-уведомления включены' };
 }
 
+async function registerDeviceToken(
+  token: Notifications.DevicePushToken,
+  onStage: (stage: PushStage) => void,
+): Promise<NativePushState> {
+  const raw = String(token.data || '').trim();
+  if (Platform.OS === 'ios') {
+    if (token.type !== 'ios' || !raw) return { status: 'error', message: 'Не получен токен Apple.' };
+    const fcm = await iosPush?.getFcmTokenAsync(raw);
+    if (!fcm || fcm === raw) return { status: 'disabled', message: 'В этой сборке не настроены уведомления Firebase для iOS.' };
+    return replaceStoredPushToken(fcm, onStage);
+  }
+  if (token.type === 'ios') return { status: 'unsupported', message: 'Токен другой платформы.' };
+  return replaceStoredPushToken(raw, onStage);
+}
+
+// Expo also emits the same APNs token through its listener during explicit registration.
+let pendingAppleRegistration = 0;
+
 export async function syncNativePushToken(options: {
   requestPermission?: boolean;
 } = {}): Promise<NativePushState> {
-  if (Platform.OS !== 'android') {
-    return { status: 'unsupported', message: 'Push прототипа поддерживается только на Android' };
+  if (Platform.OS !== 'android' && Platform.OS !== 'ios') {
+    return { status: 'unsupported', message: 'Уведомления доступны в мобильном приложении.' };
   }
 
   let stage: PushStage = 'channels';
@@ -253,12 +272,18 @@ export async function syncNativePushToken(options: {
       return { status: 'denied', message: 'Разрешение на уведомления не выдано' };
     }
     stage = 'device-token';
-    const tokenData = await Notifications.getDevicePushTokenAsync();
-    return trackPushRegistrationState(
-      await replaceStoredPushToken(String(tokenData.data || ''), (next) => { stage = next; }),
-      'sync',
-      stage,
-    );
+    const apple = Platform.OS === 'ios';
+    if (apple) pendingAppleRegistration += 1;
+    try {
+      const tokenData = await Notifications.getDevicePushTokenAsync();
+      return trackPushRegistrationState(
+        await registerDeviceToken(tokenData, (next) => { stage = next; }),
+        'sync',
+        stage,
+      );
+    } finally {
+      if (apple) pendingAppleRegistration -= 1;
+    }
   } catch (error) {
     return trackPushRegistrationState({
       status: 'error',
@@ -268,11 +293,12 @@ export async function syncNativePushToken(options: {
 }
 
 export async function handlePushTokenRotation(token: Notifications.DevicePushToken): Promise<void> {
-  // The current API registers FCM tokens. iOS returns an APNs token here.
-  if (Platform.OS !== 'android') return;
+  if (Platform.OS !== 'android' && Platform.OS !== 'ios') return;
+  if (Platform.OS === 'ios' && pendingAppleRegistration) return;
   let stage: PushStage = 'device-token';
   try {
-    const state = await replaceStoredPushToken(String(token.data || ''), (next) => { stage = next; });
+    if (Platform.OS === 'ios' && (await Notifications.getPermissionsAsync()).status !== 'granted') return;
+    const state = await registerDeviceToken(token, (next) => { stage = next; });
     trackPushRegistrationState(state, 'rotation', stage);
   } catch (error) {
     // AppLifecycle fires this listener without awaiting it: the failure is

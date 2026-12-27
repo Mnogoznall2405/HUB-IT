@@ -1,6 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { HUB_WEB_ORIGIN } from '../../api/config';
@@ -14,7 +14,9 @@ import {
 } from '../../dashboard/dashboardFormat';
 import { HomePinsStatus } from '../../dashboard/HomePins';
 import {
+  assistantTab,
   canAccessAdminArea,
+  canAccessNavigationItem,
   getVisibleNavigationItems,
   type MobileNavItem,
   type NavIconName,
@@ -74,14 +76,24 @@ export function NativeMenuScreen() {
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const bottomInset = useNativeBottomNavInset();
   const updater = useMobileUpdater();
-  const visibleItems = getVisibleNavigationItems({ user, hasPermission }).filter(item =>
-    !query || `${item.label} ${item.shortLabel}`.toLocaleLowerCase('ru').includes(query));
-  const workItems = visibleItems.filter((item) => item.group === 'main');
-  const toolItems = visibleItems
-    .filter((item) => item.group === 'tools')
-    .sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+  const sections = useMemo(() => {
+    const visible = getVisibleNavigationItems({ user, hasPermission });
+    const main = visible.filter(item => item.group === 'main');
+    const tools = visible.filter(item => item.group === 'tools')
+      .sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+    return { visible, main, tools };
+  }, [user, hasPermission]);
+  const matches = (item: MobileNavItem) => (
+    `${item.label} ${item.shortLabel}${item.path === '/my-files' ? ' мой диск' : ''}`.toLocaleLowerCase('ru').includes(query)
+  );
+  const showAssistant = query && matches(assistantTab) && canAccessNavigationItem(assistantTab, { user, hasPermission });
+  const showProfile = !query || 'профиль'.includes(query);
+  const showLogout = !query || 'выйти из аккаунта'.includes(query);
+  const workItems = query ? sections.main.filter(matches) : sections.main;
+  const toolItems = query ? sections.tools.filter(matches) : sections.tools;
   const { width: menuWidth, fontScale: menuFontScale } = useWindowDimensions();
   const offlineCompact = menuWidth / Math.max(menuFontScale, 1) < 260;
+  const canPin = Boolean(homePins) && hasPermission('dashboard.read');
   const showAdminArea = canAccessAdminArea({ user, hasPermission });
   const avatarUrl = resolveAvatarUrl(user?.avatar_url);
   const showOffline = !query || 'офлайн-данные автономная работа очередь отправки без сети синхронизация кэш'.includes(query);
@@ -89,7 +101,7 @@ export function NativeMenuScreen() {
   const showEvents = (!query || 'события уведомления'.includes(query))
     && ['dashboard.read', 'tasks.read', 'chat.read', 'mail.access'].some((key) => hasPermission(key));
   const showAdmin = showAdminArea && (!query || 'администрирование'.includes(query));
-  const noResults = !showEvents && !showOffline && !showSettings && !showAdmin && !workItems.length && !toolItems.length;
+  const noResults = !showProfile && !showLogout && !showAssistant && !showEvents && !showOffline && !showSettings && !showAdmin && !workItems.length && !toolItems.length;
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: tokens.pageBg }]} edges={['top', 'left', 'right']}>
@@ -99,7 +111,7 @@ export function NativeMenuScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <Pressable
+        {showProfile ? <Pressable
           testID="mobile-menu-profile-card"
           onPress={() => router.push('/(shell)/menu/profile' as never)}
           accessibilityRole="button"
@@ -133,7 +145,7 @@ export function NativeMenuScreen() {
             </Text>
             <HubConnectionInline showHub style={[styles.connectionStatus, { backgroundColor: tokens.panelSolid }]} />
           </View>
-        </Pressable>
+        </Pressable> : null}
 
         <View style={styles.find}>
           <View style={[styles.search, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
@@ -161,7 +173,7 @@ export function NativeMenuScreen() {
                 <IconBlock icon="bell-outline" color={ink.coral} />
                 <Text style={[styles.shortLabel, { color: tokens.textPrimary }]}>События</Text>
               </Pressable> : null}
-              {!query && visibleItems.some(item => item.path === '/my-files') ? (
+              {!query && sections.visible.some(item => item.path === '/my-files') ? (
                 <Pressable accessibilityRole="button" onPress={() => openPortalPath('/my-files')} style={[styles.shortcut, { backgroundColor: tokens.panelSolid }]}>
                   <IconBlock icon="folder-open-outline" color={ink.blue} />
                   <Text style={[styles.shortLabel, { color: tokens.textPrimary }]}>Мой диск</Text>
@@ -193,20 +205,21 @@ export function NativeMenuScreen() {
               {!offlineCompact ? <MaterialCommunityIcons name="chevron-right" size={21} color={tokens.iconMuted} /> : null}
             </Pressable>
           ) : null}
-          {!query && homePins && hasPermission('dashboard.read') && visibleItems.some((item) => item.path !== '/dashboard') ? (
+          {!query && canPin && sections.visible.some((item) => item.path !== '/dashboard') ? (
             <Text style={[styles.pinHint, { color: tokens.textSecondary }]}>Звезда закрепляет раздел на главной.</Text>
           ) : null}
           {noResults ? <Text accessibilityLiveRegion="polite" style={[styles.profileSub, { color: tokens.textSecondary }]}>Раздел не найден. Попробуйте другое название.</Text> : null}
         </View>
-        {workItems.length ? (
+        {workItems.length || showAssistant ? (
           <MenuSection title="Работа" tokens={tokens}>
-            {workItems.map((item) => <ModuleRow key={item.path} item={item} tokens={tokens} />)}
+            {showAssistant ? <ModuleRow item={assistantTab} tokens={tokens} canPin={false} /> : null}
+            {workItems.map((item) => <ModuleRow key={item.path} item={item} tokens={tokens} canPin={canPin} />)}
           </MenuSection>
         ) : null}
 
         {toolItems.length ? (
           <MenuSection title="Инструменты" tokens={tokens}>
-            {toolItems.map((item) => <ModuleRow key={item.path} item={item} tokens={tokens} />)}
+            {toolItems.map((item) => <ModuleRow key={item.path} item={item} tokens={tokens} canPin={canPin} />)}
           </MenuSection>
         ) : null}
 
@@ -235,8 +248,8 @@ export function NativeMenuScreen() {
           ) : null}
         </MenuSection> : null}
 
-        {!query ? <MenuSection title="Система" tokens={tokens}>
-          <MobileUpdateMenuRow updater={updater} tokens={tokens} />
+        {showLogout ? <MenuSection title="Система" tokens={tokens}>
+          {!query ? <MobileUpdateMenuRow updater={updater} tokens={tokens} /> : null}
           <MenuRow
             testID="mobile-menu-action-logout"
             label="Выйти из аккаунта"
@@ -356,11 +369,10 @@ function updateMenuSubtitle(state: MobileUpdaterState): string {
   return `Версия ${state.feed.version} · ${formatMobileUpdateSize(state.feed.sizeBytes)}`;
 }
 
-function ModuleRow({ item, tokens }: { item: MobileNavItem; tokens: FluentTokens }) {
+const ModuleRow = memo(function ModuleRow({ item, tokens, canPin }: { item: MobileNavItem; tokens: FluentTokens; canPin: boolean }) {
   const tone = toneForPath(item.path);
-  const { hasPermission } = useAuth();
   const { homePins: pins } = usePreferences();
-  const pinnable = item.path !== '/dashboard' && Boolean(pins) && hasPermission('dashboard.read');
+  const pinnable = item.path !== '/dashboard' && canPin;
   const row = (
     <MenuRow
       testID={`mobile-menu-item-${item.path.replace(/^\//, '')}`}
@@ -396,7 +408,7 @@ function ModuleRow({ item, tokens }: { item: MobileNavItem; tokens: FluentTokens
       </Pressable>
     </View>
   );
-}
+});
 
 function MenuSection({
   title,
@@ -454,19 +466,19 @@ function MenuRow({
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  scroll: { paddingHorizontal: 14, paddingTop: 12, gap: 15 },
+  scroll: { paddingHorizontal: 10, paddingTop: 8, gap: 10 },
   shortcuts: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  shortcut: { ...raised, flex: 1, minWidth: 82, paddingVertical: 12, paddingHorizontal: 3, alignItems: 'center', gap: 7 },
+  shortcut: { ...raised, flex: 1, minWidth: 82, paddingVertical: 8, paddingHorizontal: 3, alignItems: 'center', gap: 4 },
   shortLabel: { fontFamily: 'Manrope', fontWeight: '700', fontSize: 13, textAlign: 'center' },
   pressed: { opacity: 0.82 },
-  find: { gap: 10 },
+  find: { gap: 8 },
   search: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 12, minHeight: 48, borderWidth: 1, borderRadius: 14 },
   searchInput: { flex: 1, minWidth: 0, minHeight: 46, paddingVertical: 8, fontSize: 16 },
   clear: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  offline: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 18, borderWidth: 1 },
+  offline: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 18, borderWidth: 1 },
   offlineTile: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   offlineTitle: { fontSize: 16, lineHeight: 21, fontWeight: '800' },
-  profileHero: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, overflow: 'hidden', borderRadius: 23 },
+  profileHero: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, overflow: 'hidden', borderRadius: 23 },
   profileDetails: { flex: 1, minWidth: 0 },
   avatarShell: {
     width: 58,
@@ -494,14 +506,14 @@ const styles = StyleSheet.create({
   profileUsername: { marginTop: 3, fontSize: 14, lineHeight: 18, fontWeight: '600' },
   profileSub: { marginTop: 4, fontSize: 13, lineHeight: 18 },
   connectionStatus: { alignSelf: 'flex-start', marginTop: 7, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 },
-  section: { gap: 7 },
+  section: { gap: 4 },
   sectionTitle: {
     ...heading, paddingHorizontal: 2, fontSize: 17, lineHeight: 24,
   },
   sectionCard: { ...raised, overflow: 'hidden', paddingVertical: 5 },
   row: {
-    minHeight: 58,
-    paddingHorizontal: 14,
+    minHeight: 52,
+    paddingHorizontal: 12,
     paddingVertical: 7,
     flexDirection: 'row',
     alignItems: 'center',

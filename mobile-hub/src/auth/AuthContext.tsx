@@ -895,7 +895,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const assertCurrent = currentSessionGuard();
     if (!user) throw new Error('Сначала завершите вход');
     if (!biometricEnrollmentCode) {
-      throw new Error('Для включения отпечатка заново войдите в APK и подтвердите двухфакторный код');
+      throw new Error('Для включения биометрии заново войдите в приложение и подтвердите двухфакторный код');
     }
     const renewalToken = await authApi.enrollMobileBiometricSession(biometricEnrollmentCode);
     assertCurrent();
@@ -998,7 +998,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // shell on a server-side rejection or an internal error. Only a
         // transport failure (no response at all) means the device is offline.
         if (!isTransportFailure(error)) {
-          throw new Error('Сервер отклонил возобновление входа по отпечатку. Повторите попытку или войдите по логину и паролю.');
+          throw new Error('Сервер отклонил возобновление входа по биометрии. Повторите попытку или войдите по логину и паролю.');
         }
         // credential.user is only as fresh as the moment biometrics were
         // enabled; the session user cache is rewritten on every /auth/me and

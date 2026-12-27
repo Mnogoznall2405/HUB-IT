@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useRef, type PropsWithChildren } from 'react';
+import { useMemo, useRef, type MutableRefObject, type PropsWithChildren } from 'react';
 import { Animated, PanResponder, StyleSheet, Text, View } from 'react-native';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import {
@@ -26,6 +26,7 @@ function swipeVisual(action: NativeMailSwipeSetting | 'delete-forever', isRead: 
 
 export function NativeMailSwipeRow({
   children,
+  blockPressUntil,
   disabled,
   isRead,
   canArchive,
@@ -36,6 +37,7 @@ export function NativeMailSwipeRow({
   tokens,
   onAction,
 }: PropsWithChildren<{
+  blockPressUntil?: MutableRefObject<number>;
   disabled?: boolean;
   isRead: boolean;
   canArchive?: boolean;
@@ -49,8 +51,8 @@ export function NativeMailSwipeRow({
   const translateX = useRef(new Animated.Value(0)).current;
   const actionInProgress = useRef(false);
   const reduceMotion = useReducedMotion();
-  const current = useRef({ disabled, isRead, canArchive, canDelete, canDeleteForever, swipeRight, swipeLeft, onAction });
-  current.current = { disabled, isRead, canArchive, canDelete, canDeleteForever, swipeRight, swipeLeft, onAction };
+  const current = useRef({ reduceMotion, disabled, isRead, canArchive, canDelete, canDeleteForever, swipeRight, swipeLeft, onAction });
+  current.current = { reduceMotion, disabled, isRead, canArchive, canDelete, canDeleteForever, swipeRight, swipeLeft, onAction };
 
   const capabilities = { canArchive, canDelete, canDeleteForever };
   const leadingSetting: NativeMailSwipeSetting = swipeRight || 'toggle-read';
@@ -62,7 +64,7 @@ export function NativeMailSwipeRow({
     : trailingSetting !== 'none' && resolveNativeMailSwipeAvailability(trailingSetting, capabilities));
 
   const reset = () => {
-    if (reduceMotion) {
+    if (current.current.reduceMotion) {
       translateX.setValue(0);
       return;
     }
@@ -74,8 +76,17 @@ export function NativeMailSwipeRow({
     }).start();
   };
 
-  const panResponder = useRef(
+  const panResponder = useMemo(() =>
     PanResponder.create({
+      // A platform may dispatch a press from the same pointer-up as a pan.
+      // Reset at the next pointer-down so a new tap never has to wait.
+      onStartShouldSetPanResponderCapture: () => {
+        if (blockPressUntil) blockPressUntil.current = 0;
+        return false;
+      },
+      onPanResponderGrant: () => {
+        if (blockPressUntil) blockPressUntil.current = Infinity;
+      },
       onMoveShouldSetPanResponder: (_event, gesture) => {
         if (current.current.disabled || actionInProgress.current) return false;
         const leadingAllowed = resolveNativeMailSwipeAvailability(current.current.swipeRight || 'toggle-read', current.current);
@@ -92,6 +103,7 @@ export function NativeMailSwipeRow({
         translateX.setValue(clamped);
       },
       onPanResponderRelease: (_event, gesture) => {
+        if (blockPressUntil) blockPressUntil.current = Date.now() + 500;
         if (current.current.disabled || Math.abs(gesture.dy) >= Math.abs(gesture.dx)) { reset(); return; }
         const resolved = resolveNativeMailSwipeAction(gesture.dx, current.current);
         reset();
@@ -101,9 +113,11 @@ export function NativeMailSwipeRow({
           actionInProgress.current = false;
         });
       },
-      onPanResponderTerminate: () => reset(),
-    }),
-  ).current;
+      onPanResponderTerminate: () => {
+        if (blockPressUntil) blockPressUntil.current = Date.now() + 500;
+        reset();
+      },
+    }), [blockPressUntil, translateX]);
 
   const leading = leadingAvailable ? swipeVisual(leadingSetting, isRead) : null;
   const trailing = trailingAvailable ? swipeVisual(trailingSetting, isRead) : null;

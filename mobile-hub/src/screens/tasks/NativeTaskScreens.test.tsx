@@ -215,6 +215,22 @@ describe('Native Tasks screens', () => {
     jest.mocked(nativeTaskFiles.pickNativeTaskFile).mockClear();
   });
 
+  it('searches beyond the first page without requesting a forbidden department directory', async () => {
+    setAuth(['tasks.read', 'tasks.manage_all']);
+    const people = Array.from({ length: 101 }, (_, i) => ({ id: i + 1, full_name: 'Сотрудник ' + (i + 1) }));
+    (taskApi.searchTaskAssignees as jest.Mock).mockImplementation(async (query: string, limit: number) =>
+      people.filter(person => person.full_name.toLowerCase().includes(query)).slice(0, limit));
+    const view = await render(<NativeTasksInboxScreen />);
+    await fireEvent.press(await view.findByTestId('native-task-list-filters-toggle'));
+    await fireEvent.press(await view.findByTestId('native-task-assignee-selector'));
+    expect(view.queryByTestId('native-task-department-selector')).toBeNull();
+    expect(departmentsApi.listDepartments).not.toHaveBeenCalled();
+    await fireEvent.changeText(view.getByTestId('native-task-assignee-search'), 'Сотрудник 101');
+    await fireEvent.press(await view.findByTestId('native-task-assignee-101'));
+    await fireEvent.press(view.getByTestId('native-task-apply-filters'));
+    expect(await view.findByLabelText('Убрать фильтр: Исполнитель: Сотрудник 101')).toBeTruthy();
+  });
+
   it('ignores an older task response after navigating to another task', async () => {
     let resolveOld!: (value: unknown) => void;
     (taskApi.getTask as jest.Mock).mockImplementation((id) => id === 'old-task'
@@ -356,7 +372,7 @@ describe('Native Tasks screens', () => {
   });
 
   it('applies the native role, due, file, department and controller filters', async () => {
-    setAuth(['tasks.read', 'tasks.manage_all', 'tasks.review']);
+    setAuth(['tasks.read', 'tasks.manage_all', 'tasks.review', 'settings.read']);
     const view = await render(<NativeTasksInboxScreen />);
     await waitFor(() => expect(view.getByTestId('native-task-list-filters-toggle')).toBeTruthy());
     await act(async () => {
@@ -911,6 +927,7 @@ describe('Native Tasks screens', () => {
       source_task_id: 'task-1', reminder_id: 'rem-1', draft_id: 'd1', equipment_inv_nos: ['42', '11', '10'],
     }), 'BRANCH');
     await waitFor(() => expect(view.queryByTestId('native-task-upload-signed-act')).toBeNull());
+    await fireEvent.changeText(view.getByTestId('native-task-file-search'), 'a-17');
     await fireEvent.press(await view.findByText('scan.pdf'));
     expect(view.getAllByText('Документ № 17')).toHaveLength(1);
     expect(downloadEquipmentAct).toHaveBeenCalledWith(17, expect.objectContaining({ databaseId: 'BRANCH' }));
@@ -932,6 +949,46 @@ describe('Native Tasks screens', () => {
     expect(downloadEquipmentAct).toHaveBeenCalledWith(92, expect.objectContaining({ databaseId: 'BRANCH', invNo: '32' }));
   });
 
+  it('searches task files and signed acts together without reloading the reminder', async () => {
+    setAuth(['tasks.read', 'database.write']);
+    (taskApi.getTask as jest.Mock).mockResolvedValueOnce({
+      ...transferTask, status: 'done',
+      attachments: [{ ...transferTask.attachments[0], uploaded_by_username: 'Иванов' }],
+      integration_payload: { ...transferTask.integration_payload, pending_groups_total: 0, completed_groups_total: 2 },
+    });
+    (databaseApi.getTransferActReminder as jest.Mock).mockResolvedValueOnce({
+      reminder_id: 'rem-1', task_id: 'task-1', db_id: 'BRANCH',
+      completed_groups: [
+        { matched_doc_no: 92, matched_doc_number: 'A-17', inv_nos: ['32'] },
+        { matched_doc_no: 93, matched_doc_number: 'Б-28', inv_nos: ['45'] },
+      ],
+    });
+    const view = await render(<NativeTaskDetailScreen taskId="task-1" />);
+    await fireEvent.press(await view.findByTestId('native-task-tab-files'));
+    await view.findByText('Акт A-17.pdf');
+    const search = view.getByLabelText('Поиск по файлам задачи');
+    await fireEvent.changeText(search, ' б-28 ');
+    expect(view.getByText('Акт Б-28.pdf')).toBeTruthy();
+    expect(view.queryByText('Акт A-17.pdf')).toBeNull();
+    expect(view.queryByText('Акт перемещения · PDF')).toBeNull();
+    expect(view.getByText('Документы не найдены.')).toBeTruthy();
+    await fireEvent.changeText(search, '92');
+    expect(view.getByText('Акт A-17.pdf')).toBeTruthy();
+    expect(view.queryByText('Акт Б-28.pdf')).toBeNull();
+    await fireEvent.changeText(search, 'иванов');
+    expect(view.getByText('Акт перемещения · PDF')).toBeTruthy();
+    expect(view.queryByText('Акт A-17.pdf')).toBeNull();
+    expect(view.getByText('Акты не найдены.')).toBeTruthy();
+    await fireEvent.changeText(search, 'нет такого документа');
+    expect(view.getByText('Документы не найдены.')).toBeTruthy();
+    expect(view.getByText('Акты не найдены.')).toBeTruthy();
+    await fireEvent.press(view.getByRole('button', { name: 'Очистить поиск' }));
+    expect(view.getByText('Акт перемещения · PDF')).toBeTruthy();
+    expect(view.getByText('Акт A-17.pdf')).toBeTruthy();
+    expect(view.getByText('Акт Б-28.pdf')).toBeTruthy();
+    expect(databaseApi.getTransferActReminder).toHaveBeenCalledTimes(1);
+  });
+
   it('does not bind a PDF if the task lacks the full list of pending groups', async () => {
     setAuth(['tasks.read', 'database.write']);
     (taskApi.getTask as jest.Mock).mockResolvedValueOnce({
@@ -948,6 +1005,19 @@ describe('Native Tasks screens', () => {
     await fireEvent.press(await view.findByTestId('native-task-tab-files'));
     expect(view.getByText('Акт перемещения · PDF')).toBeTruthy();
     expect(view.queryByTestId('native-task-upload-signed-act')).toBeNull();
+  });
+
+  it('opens the missing assignee section on submit and clears its error after selection', async () => {
+    const view = await render(<NativeTaskCreateScreen />);
+    const submit = await view.findByTestId('native-task-create-submit');
+    await waitFor(() => expect(submit).toBeEnabled());
+    await fireEvent.changeText(view.getByTestId('native-task-create-title'), 'Выдать оборудование');
+    await fireEvent.press(submit);
+    expect(view.getByTestId('native-task-select-assignees').props.accessibilityState.expanded).toBe(true);
+    expect(view.getByText('Выберите хотя бы одного исполнителя.')).toBeTruthy();
+    await fireEvent.press(await view.findByTestId('native-task-assignee-7'));
+    expect(view.queryByText('Выберите хотя бы одного исполнителя.')).toBeNull();
+    expect(taskApi.createTask).not.toHaveBeenCalled();
   });
 
   it('uses the first assignee page once and keeps selected names when filtering offline', async () => {
@@ -1542,13 +1612,13 @@ describe('Native Tasks screens', () => {
         offset: 1,
       });
     const view = await render(<NativeTasksInboxScreen />);
-    await waitFor(() => expect(view.getByText('Загружено 1 из 60 задач. Доска/календарь может быть неполным.')).toBeTruthy());
+    await waitFor(() => expect(view.getByText('Загружено 1 из 60 задач')).toBeTruthy());
     expect(taskApi.getTasksPage).toHaveBeenCalledTimes(1);
     await act(async () => { fireEvent.press(view.getByTestId('native-tasks-load-more')); });
     await waitFor(() => expect(view.getByText('Вторая задача')).toBeTruthy());
     expect(taskApi.getTasksPage).toHaveBeenCalledTimes(2);
     expect(taskApi.getTasksPage).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 1, limit: 40 }));
-    expect(view.getByText('Загружено 2 из 60 задач. Доска/календарь может быть неполным.')).toBeTruthy();
+    expect(view.getByText('Загружено 2 из 60 задач')).toBeTruthy();
   });
 
   it('renders the calendar for task_mode=calendar and selects a day agenda', async () => {
@@ -1659,14 +1729,15 @@ describe('Native Tasks screens', () => {
     const view = await render(<NativeTasksInboxScreen />);
     await waitFor(() => expect(view.getByTestId('native-tasks-deadlines')).toBeTruthy());
     expect(taskApi.getTasksPage).toHaveBeenCalledWith(expect.objectContaining({ sort_by: 'due_at', sort_dir: 'asc' }));
-    ['overdue', 'today', 'this_week', 'next_week', 'no_due', 'later', 'done'].forEach((key) => {
-      expect(view.getByTestId(`native-tasks-deadline-bucket-${key}`)).toBeTruthy();
-    });
-    expect(within(view.getByTestId('native-tasks-deadline-bucket-overdue')).getByText('Просроченная задача')).toBeTruthy();
-    expect(within(view.getByTestId('native-tasks-deadline-bucket-today')).getByText('Задача на сегодня')).toBeTruthy();
-    expect(within(view.getByTestId('native-tasks-deadline-bucket-later')).getByText('Задача вдалеке')).toBeTruthy();
-    expect(within(view.getByTestId('native-tasks-deadline-bucket-no_due')).getByText('Задача без срока')).toBeTruthy();
-    expect(within(view.getByTestId('native-tasks-deadline-bucket-done')).getByText('Завершённая задача')).toBeTruthy();
+    const order = view.getAllByTestId(/^native-task(s-deadline-bucket-|-row-task-)/).map(row => row.props.testID);
+    expect(order).toEqual([
+      'native-tasks-deadline-bucket-overdue', 'native-task-row-task-overdue',
+      'native-tasks-deadline-bucket-today', 'native-task-row-task-today',
+      'native-tasks-deadline-bucket-this_week', 'native-tasks-deadline-bucket-next_week',
+      'native-tasks-deadline-bucket-no_due', 'native-task-row-task-nodue',
+      'native-tasks-deadline-bucket-later', 'native-task-row-task-later',
+      'native-tasks-deadline-bucket-done', 'native-task-row-task-done',
+    ]);
     expect(view.getByTestId('native-tasks-deadlines').props.onEndReached).toBeUndefined();
     await act(async () => { fireEvent.press(view.getByTestId('native-task-row-task-today')); });
     expect(router.push).toHaveBeenCalledWith({
@@ -1691,7 +1762,7 @@ describe('Native Tasks screens', () => {
         offset: 1,
       });
     const view = await render(<NativeTasksInboxScreen />);
-    await waitFor(() => expect(view.getByText('Загружено 1 из 60 задач. Доска/календарь может быть неполным.')).toBeTruthy());
+    await waitFor(() => expect(view.getByText('Загружено 1 из 60 задач')).toBeTruthy());
     expect(taskApi.getTasksPage).toHaveBeenCalledTimes(1);
     await act(async () => { fireEvent.press(view.getByTestId('native-tasks-load-more')); });
     await waitFor(() => expect(view.getByText('Вторая задача')).toBeTruthy());
@@ -1707,7 +1778,7 @@ describe('Native Tasks screens', () => {
       offset: 0,
     });
     const view = await render(<NativeTasksInboxScreen />);
-    await waitFor(() => expect(view.getByText('Загружено 1 из 60 задач. Доска/календарь может быть неполным.')).toBeTruthy());
+    await waitFor(() => expect(view.getByText('Загружено 1 из 60 задач')).toBeTruthy());
     mockAuth.offlineMode = true;
     await act(async () => { view.rerender(<NativeTasksInboxScreen />); });
     await waitFor(() => expect(view.getByText('Нет сети — остальные задачи недоступны.')).toBeTruthy());
@@ -1725,6 +1796,8 @@ describe('Native Tasks screens', () => {
       mockedUseLocalSearchParams.mockReturnValue({ taskMode: 'calendar' });
       const view = await render(<NativeTasksInboxScreen />);
       await waitFor(() => expect(view.getByTestId('native-tasks-calendar')).toBeTruthy());
+      const mode = view.getByTestId('native-task-page-mode-current');
+      expect(within(mode).getByText('Календарь').props.numberOfLines).toBe(2);
       const prev = view.getByTestId('native-task-calendar-prev');
       const today = view.getByTestId('native-task-calendar-today');
       const next = view.getByTestId('native-task-calendar-next');

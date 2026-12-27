@@ -602,6 +602,7 @@ export function NativeScanCenterScreen() {
         </ScrollView>
       ) : (
         <FlatList
+          keyboardShouldPersistTaps="handled"
           initialNumToRender={12}
           maxToRenderPerBatch={10}
           windowSize={7}
@@ -799,7 +800,7 @@ const styles = StyleSheet.create({
   listHeader: { gap: 8, paddingBottom: 10 },
   search: { minHeight: 48, borderWidth: 1, borderRadius: 14, paddingLeft: 12, paddingRight: 5, flexDirection: 'row', alignItems: 'center', gap: 8 },
   searchInput: { flex: 1, minWidth: 0, minHeight: 44, fontSize: 15 },
-  searchAction: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  searchAction: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   listMeta: { minHeight: 28, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   metaText: { flexShrink: 1, fontSize: 11, lineHeight: 16 },

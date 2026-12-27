@@ -8,7 +8,6 @@ import {
   isDocflowTaskOverdue,
 } from '../../docflow/nativeDocflowModel';
 import type { FluentTokens } from '../../theme/fluentTokens';
-import { IconBlock } from '../ui/WorkspaceVisuals';
 
 export const NativeDocflowTaskCard = memo(function NativeDocflowTaskCard({
   task,
@@ -42,26 +41,29 @@ export const NativeDocflowTaskCard = memo(function NativeDocflowTaskCard({
       ]}
     >
       <View style={styles.heading}>
-        <IconBlock icon="file-sign" color={overdue ? tokens.error : tokens.primary} size={36} />
-        <View style={styles.labels}>
-          <Text style={[styles.status, { color: statusColor, backgroundColor: tokens.accentSoft }]}>{status}</Text>
-          {task.task_type_label ? (
-            <Text numberOfLines={2} style={[styles.type, { color: tokens.textSecondary }]}>{task.task_type_label}</Text>
-          ) : null}
-        </View>
+        <Text numberOfLines={3} style={[styles.title, { color: tokens.textPrimary }]}>{task.title}</Text>
         <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} />
       </View>
-      <Text numberOfLines={3} style={[styles.title, { color: tokens.textPrimary }]}>{task.title}</Text>
-      {task.author ? (
-        <View style={styles.line}>
-          <MaterialCommunityIcons name="account-outline" size={16} color={tokens.iconMuted} />
-          <Text numberOfLines={2} style={[styles.author, { color: tokens.textSecondary }]}>{task.author}</Text>
-        </View>
-      ) : null}
-      {date ? (
-        <View style={styles.line}>
-          <MaterialCommunityIcons name={overdue ? 'clock-alert-outline' : 'calendar-blank-outline'} size={16} color={overdue ? tokens.error : tokens.iconMuted} />
-          <Text style={[styles.date, { color: overdue ? tokens.error : tokens.textSecondary }]}>{dateLabel}: {date}</Text>
+      <View style={styles.labels}>
+        <Text style={[styles.status, { color: statusColor, backgroundColor: tokens.accentSoft }]}>{status}</Text>
+        {task.task_type_label ? (
+          <Text numberOfLines={2} style={[styles.type, { color: tokens.textSecondary }]}>{task.task_type_label}</Text>
+        ) : null}
+      </View>
+      {task.author || date ? (
+        <View style={styles.metadata}>
+          {task.author ? (
+            <View style={styles.line}>
+              <MaterialCommunityIcons name="account-outline" size={16} color={tokens.iconMuted} />
+              <Text numberOfLines={2} style={[styles.author, { color: tokens.textSecondary }]}>{task.author}</Text>
+            </View>
+          ) : null}
+          {date ? (
+            <View style={styles.line}>
+              <MaterialCommunityIcons name={overdue ? 'clock-alert-outline' : 'calendar-blank-outline'} size={16} color={overdue ? tokens.error : tokens.iconMuted} />
+              <Text style={[styles.date, { color: overdue ? tokens.error : tokens.textSecondary }]}>{dateLabel}: {date}</Text>
+            </View>
+          ) : null}
         </View>
       ) : null}
     </Pressable>
@@ -69,13 +71,14 @@ export const NativeDocflowTaskCard = memo(function NativeDocflowTaskCard({
 });
 
 const styles = StyleSheet.create({
-  card: { borderRadius: 19, borderWidth: 1, padding: 13, marginBottom: 10, gap: 7 },
+  card: { borderRadius: 16, borderWidth: 1, padding: 12, marginBottom: 8, gap: 6 },
   heading: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  labels: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 9, rowGap: 4 },
+  labels: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 9, rowGap: 4 },
   status: { maxWidth: '100%', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 7, fontSize: 11, fontWeight: '700' },
   type: { maxWidth: '100%', fontSize: 12 },
-  title: { fontFamily: 'Manrope', fontSize: 16, lineHeight: 22, fontWeight: '800', marginBottom: 2 },
-  line: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
-  author: { flex: 1, minWidth: 0, fontSize: 12 },
-  date: { flex: 1, minWidth: 0, fontSize: 12, fontWeight: '600' },
+  title: { flex: 1, minWidth: 0, fontFamily: 'Manrope', fontSize: 16, lineHeight: 22, fontWeight: '800', marginBottom: 2 },
+  metadata: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 10, rowGap: 4 },
+  line: { maxWidth: '100%', flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
+  author: { flexShrink: 1, minWidth: 0, fontSize: 12 },
+  date: { flexShrink: 1, minWidth: 0, fontSize: 12, fontWeight: '600' },
 });

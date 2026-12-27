@@ -127,7 +127,6 @@ export function NativeSegmentedControl({ options, selected, onSelect, tokens, te
             ]}
           >
             <Text
-              numberOfLines={columns > 1 ? 1 : undefined}
               style={[styles.segmentText, { color: active ? tokens.onPrimary : tokens.textSecondary }]}
             >
               {option.label}
@@ -168,7 +167,7 @@ export function NativeFilterButton({ count, tokens, onPress, testID = 'native-fi
         <Text style={[styles.filterButtonText, { color: count > 0 ? tokens.primary : tokens.textSecondary }]}>{label}</Text>
       ) : null}
       {count > 0 ? (
-        <View style={[styles.filterBadge, { backgroundColor: tokens.primary }]}>
+        <View style={[styles.filterBadge, iconOnly && styles.cornerBadge, { backgroundColor: tokens.primary }]}>
           <Text style={[styles.filterBadgeText, { color: tokens.onPrimary }]}>{count > 9 ? '9+' : count}</Text>
         </View>
       ) : null}
@@ -194,7 +193,7 @@ const styles = StyleSheet.create({
   filterChipCount: { fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
   appliedChip: {
     maxWidth: 240,
-    minHeight: 34,
+    minHeight: 44,
     borderWidth: 1,
     borderRadius: 17,
     paddingLeft: 11,
@@ -258,6 +257,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   filterButtonText: { flexShrink: 1, fontSize: 13, fontWeight: '700' },
+  cornerBadge: { position: 'absolute', right: -3, top: -3 },
   filterBadge: {
     minWidth: 19,
     minHeight: 19,

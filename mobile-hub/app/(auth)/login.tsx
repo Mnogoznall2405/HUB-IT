@@ -77,7 +77,7 @@ export default function LoginScreen() {
       // Failed attempt: a pending session restore may still succeed and should
       // be allowed to navigate again.
       restoreVisible.current = true;
-      setError(formatApiError(e, 'Не удалось войти по отпечатку'));
+      setError(formatApiError(e, 'Не удалось войти по биометрии'));
     } finally {
       attemptInProgressRef.current = false;
       setBiometricSubmitting(false);
@@ -134,7 +134,7 @@ export default function LoginScreen() {
   return (
     <HubScreen backgroundColor={tokens.pageBg} scroll keyboardAvoiding>
       <View style={styles.hero}>
-        <Cover art="skyline" height={78} />
+        <Cover art="skyline" height={60} />
         <Image
           source={require('../../assets/icon.png')}
           style={styles.logoBadge}
@@ -230,9 +230,9 @@ export default function LoginScreen() {
               loading={biometricSubmitting}
               disabled={submitting || biometricSubmitting}
               style={styles.button}
-              accessibilityLabel="Войти по отпечатку пальца"
+              accessibilityLabel="Войти по биометрии"
             >
-              Войти по отпечатку
+              Войти по биометрии
             </HubButton>
             <Text style={styles.biometricHint}>
               Без интернета откроются только ранее загруженные данные в режиме чтения.
@@ -259,15 +259,15 @@ export default function LoginScreen() {
 }
 
 const createStyles = (tokens: FluentTokens) => StyleSheet.create({
-  hero: { alignItems: 'center', marginBottom: 16, borderRadius: 22, paddingTop: 46, paddingBottom: 12, overflow: 'hidden', backgroundColor: tokens.panelSolid },
+  hero: { alignItems: 'center', marginBottom: 10, borderRadius: 22, paddingTop: 28, paddingBottom: 10, overflow: 'hidden', backgroundColor: tokens.panelSolid },
   logoBadge: {
     width: 64,
     height: 64,
     borderRadius: 16,
-    marginBottom: 12,
+    marginBottom: 6,
   },
   title: { ...heading, fontSize: 28, color: tokens.textPrimary },
-  subtitle: { fontSize: 14, color: tokens.textSecondary, marginTop: 4 },
+  subtitle: { fontSize: 14, textAlign: 'center', color: tokens.textSecondary, marginTop: 4 },
   card: { backgroundColor: tokens.panelSolid, borderRadius: 22 },
   field: { marginBottom: 12 },
   button: { marginTop: 8 },

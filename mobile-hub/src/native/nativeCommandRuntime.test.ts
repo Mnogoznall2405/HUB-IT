@@ -1,8 +1,25 @@
+import { Linking, Platform } from 'react-native';
 import { writeNativeSnapshot } from '../cache/nativeSnapshotCache';
 import { clearDiagnosticEvents, recordDiagnosticEvent } from '../diagnostics/diagnostics';
 import { assertAppLockPayload, executeNativeCommand } from './nativeCommandRuntime';
 
 describe('nativeCommandRuntime', () => {
+  it('opens the iOS app settings from the offline queue', async () => {
+    const original = Platform.OS;
+    const settings = jest.spyOn(Linking, 'openSettings').mockResolvedValue();
+    try {
+      Platform.OS = 'ios';
+      await executeNativeCommand('system.openBackgroundSettings', {}, {
+        user: { id: 17 } as never, biometricEnabled: false,
+        enableBiometrics: jest.fn(), skipBiometrics: jest.fn(), updater: {} as never,
+      });
+      expect(settings).toHaveBeenCalledTimes(1);
+    } finally {
+      settings.mockRestore();
+      Platform.OS = original;
+    }
+  });
+
   it('accepts only known app-lock timeouts', () => {
     expect(assertAppLockPayload({ enabled: true, timeoutSeconds: 60 })).toEqual({
       enabled: true,

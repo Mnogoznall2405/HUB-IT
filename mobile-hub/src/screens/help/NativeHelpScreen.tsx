@@ -1,3 +1,4 @@
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -6,7 +7,6 @@ import {
   SectionList,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import {
@@ -19,7 +19,7 @@ import {
 } from '../../api/kbApi';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
-import { NativeFilterChip } from '../../components/ui/NativeFilterControls';
+import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
 import { NativeKbArticleSheet } from '../../components/help/NativeKbArticleSheet';
 import { openNativeFile, shareNativeFile } from '../../files/nativeAttachmentDownloads';
 import { downloadNativeKbAttachment } from '../../help/nativeKbFiles';
@@ -122,9 +122,8 @@ export function NativeHelpScreen() {
     };
   }, [load]);
 
-  // Chips need the full category set — the filtered list must not shrink them.
+  // Keep the category picker stable while search results change.
   const groupsAll = useMemo<ArticleGroup[]>(() => {
-    const normalizedQuery = normalizeHelpSearch(query);
     const byCategory = new Map<string, ArticleGroup>();
     const ordered: ArticleGroup[] = [];
     categories
@@ -143,17 +142,27 @@ export function NativeHelpScreen() {
     const other: ArticleGroup = { key: OTHER_CATEGORY_ID, title: 'Прочее', data: [] };
     articles.forEach((article) => {
       const group = byCategory.get(article.category.toLowerCase()) || other;
-      if (!articleMatchesQuery(article, group.title, normalizedQuery)) return;
       group.data.push(article);
     });
-    const visible = ordered.filter((group) => group.data.length > 0);
-    if (other.data.length > 0) visible.push(other);
-    return visible;
-  }, [articles, categories, query]);
+    return [...ordered, other].filter(group => group.data.length > 0);
+  }, [articles, categories]);
 
-  const groups = useMemo<ArticleGroup[]>(() => (
-    categoryFilter ? groupsAll.filter((group) => group.key === categoryFilter) : groupsAll
-  ), [groupsAll, categoryFilter]);
+  useEffect(() => {
+    if (categoryFilter && !groupsAll.some(group => group.key === categoryFilter)) setCategoryFilter('');
+  }, [groupsAll, categoryFilter]);
+
+  const matchingGroups = useMemo(() => {
+    const normalized = normalizeHelpSearch(query);
+    if (!normalized) return groupsAll;
+    return groupsAll.map(group => ({
+      ...group,
+      data: group.data.filter(article => articleMatchesQuery(article, group.title, normalized)),
+    }));
+  }, [groupsAll, query]);
+
+  const groups = useMemo(() => matchingGroups.filter(group =>
+    group.data.length > 0 && (!categoryFilter || group.key === categoryFilter)
+  ), [matchingGroups, categoryFilter]);
 
   const openArticle = useCallback(async (articleId: string) => {
     const id = String(articleId || '').trim();
@@ -217,52 +226,41 @@ export function NativeHelpScreen() {
         {offlineMode ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Требуется сеть: база знаний не сохраняется на устройстве.</Text> : null}
         {error ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{error}</Text> : null}
         {denied ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>Нет доступа к базе знаний.</Text> : null}
-        <View style={[styles.search, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-          <MaterialCommunityIcons name="magnify" size={21} color={tokens.iconMuted} />
-          <TextInput
-            testID="native-help-search"
-            value={query}
-            onChangeText={setQuery}
-            editable={!offlineMode}
-            placeholder="Поиск по статьям базы знаний"
-            placeholderTextColor={tokens.textTertiary}
-            accessibilityLabel="Поиск по базе знаний"
-            returnKeyType="search"
-            style={[styles.searchInput, { color: tokens.textPrimary }]}
-          />
-          {query ? (
-            <Pressable onPress={() => setQuery('')} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.iconButton}>
-              <MaterialCommunityIcons name="close" size={20} color={tokens.iconMuted} />
-            </Pressable>
-          ) : null}
-        </View>
-        {groupsAll.length > 1 || categoryFilter ? (
-          <View style={styles.categoryChips}>
-            <NativeFilterChip
-              key="__all__"
-              label="Все"
-              selected={!categoryFilter}
+        <View style={styles.searchControls}>
+          <View style={styles.searchField}>
+            <NativeSearchRow
               tokens={tokens}
-              onPress={() => setCategoryFilter('')}
-              testID="native-help-category-all"
+              testID="native-help-search"
+              value={query}
+              onChangeText={setQuery}
+              onClear={() => setQuery('')}
+              editable={!offlineMode}
+              placeholder="Поиск по статьям базы знаний"
+              accessibilityLabel="Поиск по базе знаний"
             />
-            {groupsAll.map((group) => (
-              <NativeFilterChip
-                key={group.key}
-                label={`${group.title} · ${group.data.length}`}
-                selected={categoryFilter === group.key}
-                tokens={tokens}
-                onPress={() => setCategoryFilter((current) => (current === group.key ? '' : group.key))}
-                testID={`native-help-category-${group.key}`}
-              />
-            ))}
           </View>
-        ) : null}
-        {!loading ? (
-          <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>
-            Статей: {groups.reduce((total, group) => total + group.data.length, 0)}
-          </Text>
-        ) : null}
+          <View style={styles.filters}>
+            {groupsAll.length > 1 || categoryFilter ? (
+              <NativeTabPicker
+                tokens={tokens}
+                title="Категория"
+                testIDPrefix="native-help-category"
+                style={styles.picker}
+                options={[
+                  { value: '', label: 'Все категории' },
+                  ...matchingGroups.map(group => ({ value: group.key, label: `${group.title} · ${group.data.length}` })),
+                ]}
+                selected={categoryFilter}
+                onSelect={setCategoryFilter}
+              />
+            ) : null}
+            {!loading ? (
+              <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>
+                Статей: {groups.reduce((total, group) => total + group.data.length, 0)}
+              </Text>
+            ) : null}
+          </View>
+        </View>
         {loading && articles.length === 0 ? (
           <View style={styles.loading}>
             <ActivityIndicator color={tokens.accentText} />
@@ -340,10 +338,10 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.82 },
   fixedHeader: { gap: 8, paddingBottom: 10 },
   notice: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
-  search: { minHeight: 48, borderWidth: 1, borderRadius: 13, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  searchInput: { flex: 1, minHeight: 46, fontSize: 15 },
-  iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  categoryChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  searchControls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  searchField: { flexBasis: 320, flexGrow: 1, flexShrink: 1 },
+  filters: { flexBasis: 290, flexGrow: 1, flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  picker: { flex: 1, minWidth: 0 },
   count: { minHeight: 24, fontSize: 12, lineHeight: 18, fontWeight: '700' },
   loading: { minHeight: 80, alignItems: 'center', justifyContent: 'center', gap: 8 },
   hint: { fontSize: 11, lineHeight: 16 },

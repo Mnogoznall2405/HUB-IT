@@ -1,3 +1,4 @@
+import { redirectSystemPath } from '../../app/+native-intent';
 import {
   clearPendingPortalPathForTests,
   consumePendingPortalPath,
@@ -6,6 +7,12 @@ import {
 } from './systemIntent';
 
 beforeEach(clearPendingPortalPathForTests);
+
+it('leaves navigation intact when an Apple share wakes the app', async () => {
+  await redirectSystemPath({ path: 'hubit://tasks?create=1', initial: true });
+  await expect(redirectSystemPath({ path: 'hubit://expo-sharing', initial: false })).resolves.toBeNull();
+  expect(consumePendingPortalPath()).toBe('/tasks?create=1');
+});
 
 it.each([
   ['https://hubit.zsgp.ru/tasks?view=mine', '/tasks'],

@@ -178,15 +178,15 @@ export default function SetupRequiredScreen() {
 }
 
 const createStyles = (tokens: FluentTokens) => StyleSheet.create({
-  title: { ...heading, fontSize: 21, marginBottom: 12, color: tokens.textPrimary },
-  body: { fontSize: 15, lineHeight: 22, color: tokens.textSecondary, marginBottom: 16 },
+  title: { ...heading, fontSize: 21, marginBottom: 8, color: tokens.textPrimary },
+  body: { fontSize: 15, lineHeight: 22, color: tokens.textSecondary, marginBottom: 10 },
   btn: { marginBottom: 8 },
   secretCard: { borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 10 },
   secretLabel: { fontSize: 12, fontWeight: '700' },
   secret: { marginTop: 6, fontSize: 18, lineHeight: 25, fontWeight: '800', letterSpacing: 1.2 },
   account: { marginTop: 6, fontSize: 12, lineHeight: 17 },
-  field: { marginTop: 6, marginBottom: 12 },
+  field: { marginBottom: 8 },
   error: { color: tokens.error, marginTop: 10, marginBottom: 8, fontSize: 13, lineHeight: 18, fontWeight: '700' },
-  codes: { borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 12, gap: 5 },
-  code: { fontFamily: 'monospace', fontSize: 16, lineHeight: 22, letterSpacing: 0.8 },
+  codes: { flexDirection: 'row', flexWrap: 'wrap', borderWidth: 1, borderRadius: 12, padding: 10, marginBottom: 10, gap: 8 },
+  code: { flexGrow: 1, minWidth: '46%', maxWidth: '100%', fontFamily: 'monospace', fontSize: 16, lineHeight: 22, letterSpacing: 0.8 },
 });

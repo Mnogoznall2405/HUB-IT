@@ -174,6 +174,7 @@ export function NativeWarehouse1CBalancesPanel({
         maxToRenderPerBatch={10}
         windowSize={7}
         testID="native-warehouse-1c-balances-list"
+        keyboardDismissMode="on-drag"
         data={items}
         keyExtractor={(item, index) => `${item.nomenclatureRef || item.nomenclatureCode}|${item.seriesRef}|${item.warehouseRef}|${index}`}
         keyboardShouldPersistTaps="handled"
@@ -258,7 +259,7 @@ export function NativeWarehouse1CBalancesPanel({
 const styles = StyleSheet.create({
   pressed: { opacity: 0.82 },
   root: { flex: 1 },
-  header: { gap: 8, paddingBottom: 8 },
+  header: { gap: 6, paddingBottom: 5 },
   notice: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
   toolbar: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   search: { flex: 1, minWidth: 0, minHeight: 44, borderWidth: 1, borderRadius: 13, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -295,7 +296,7 @@ const styles = StyleSheet.create({
   primaryAction: { minHeight: 44, borderRadius: 12, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
   primaryActionText: { color: '#fff', fontSize: 14, fontWeight: '800' },
   hint: { fontSize: 11, lineHeight: 16 },
-  count: { minHeight: 24, fontSize: 12, lineHeight: 18, fontWeight: '700' },
+  count: { fontSize: 12, lineHeight: 18, fontWeight: '700' },
   loading: { minHeight: 80, alignItems: 'center', justifyContent: 'center', gap: 8 },
   list: { paddingBottom: 8 },
   emptyList: { flexGrow: 1, paddingBottom: 60 },

@@ -109,7 +109,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   title: { flex: 1, fontSize: 14, fontWeight: '800' },
-  cancel: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  cancel: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   chooseMfu: { minHeight: 44, flexDirection: 'row', alignItems: 'center' },
   slots: { paddingHorizontal: 14, paddingBottom: 12, gap: 8 },
   slotRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

@@ -1,3 +1,4 @@
+import { useTaskPeopleSearch } from '../../tasks/useTaskPeopleSearch';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Clipboard from 'expo-clipboard';
 import { router } from 'expo-router';
@@ -596,23 +597,9 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
     }).finally(() => setEditMetaLoading(false));
   }, [canReadDepartments, task]);
 
-  const filteredEditAssignees = useMemo(() => {
-    const query = editDirectoryQuery.trim().toLocaleLowerCase('ru');
-    const items = query ? editAssignees.filter((item) => (
-      `${item.full_name || ''} ${item.username || ''} ${item.department || ''} ${item.job_title || ''}`
-        .toLocaleLowerCase('ru').includes(query)
-    )) : editAssignees;
-    return items.slice(0, 40);
-  }, [editAssignees, editDirectoryQuery]);
-
-  const filteredEditControllers = useMemo(() => {
-    const query = editDirectoryQuery.trim().toLocaleLowerCase('ru');
-    const items = query ? editControllers.filter((item) => (
-      `${item.full_name || ''} ${item.username || ''} ${item.department || ''}`
-        .toLocaleLowerCase('ru').includes(query)
-    )) : editControllers;
-    return items.slice(0, 40);
-  }, [editControllers, editDirectoryQuery]);
+  const searchPeople = editOpen && allowed && !offlineMode;
+  const assigneeSearch = useTaskPeopleSearch(editAssignees, editDirectoryQuery, searchTaskAssignees, searchPeople);
+  const controllerSearch = useTaskPeopleSearch(editControllers, editDirectoryQuery, searchTaskControllers, searchPeople);
 
   const editProjectObjects = useMemo(
     () => editObjects.filter((item) => !editProjectId || String(item.project_id) === editProjectId),
@@ -870,6 +857,8 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   const thread = detailTab === 'discussion' && task?.capabilities?.can_open_discussion;
   const transfer = task && transferActInfo(task);
   const reminder = transfer && task?.integration_payload;
+  const signedActReminderId = reminder?.reminder_id && (signedActs.length || transfer?.completed)
+    && !offlineMode && !cachedAt && hasPermission('database.write') ? reminder.reminder_id : undefined;
   const actTarget = hasPermission('database.write') && task?.id === taskId && !cachedAt ? transfer?.target : null;
   const files = task?.attachments ?? [];
   const menuFile = fileMenuId ? files.find(file => file.id === fileMenuId) : undefined;
@@ -1134,17 +1123,28 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
 
             </> : null}
             {detailTab === 'files' ? <>
-            {reminder?.reminder_id && (signedActs.length || transfer?.completed) && !offlineMode && !cachedAt && hasPermission('database.write') ? (
-              <TaskSignedActs key={`${reminder.reminder_id}:${reminder.db_id}`} taskId={taskId}
-                databaseId={reminder.db_id || undefined} reminderId={reminder.reminder_id} recent={signedActs}
+            {files.length > 1 || signedActReminderId || fileQuery ? (
+              <View style={[styles.fileSearch, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
+                <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
+                <TextInput testID="native-task-file-search" value={fileQuery} onChangeText={setFileQuery}
+                  placeholder={signedActReminderId ? 'Файл, автор или номер акта' : 'Имя файла или автор'}
+                  accessibilityLabel="Поиск по файлам задачи" placeholderTextColor={tokens.textTertiary}
+                  returnKeyType="search" autoCorrect={false} autoCapitalize="none"
+                  style={[styles.fileSearchInput, { color: tokens.textPrimary }]} />
+                {fileQuery ? (
+                  <Pressable onPress={() => setFileQuery('')} accessibilityRole="button"
+                    accessibilityLabel="Очистить поиск" style={styles.headerAction}>
+                    <MaterialCommunityIcons name="close" size={18} color={tokens.iconMuted} />
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+            {signedActReminderId && reminder ? (
+              <TaskSignedActs key={`${signedActReminderId}:${reminder.db_id}`} taskId={taskId}
+                databaseId={reminder.db_id || undefined} reminderId={signedActReminderId} recent={signedActs} fileTerm={fileTerm}
                 revision={transfer?.completed ?? 0} tokens={tokens} />
             ) : null}
             <AccountSectionCard tokens={tokens} title={`Документы · ${visibleFiles.length}`} description={task.capabilities?.can_upload_files ? 'До 20 МБ на файл.' : undefined}>
-              {files.length > 1 || fileQuery ? (
-                <TextInput testID="native-task-file-search" value={fileQuery} onChangeText={setFileQuery}
-                  placeholder="Имя файла или автор" accessibilityLabel="Поиск по файлам задачи" placeholderTextColor={tokens.textTertiary}
-                  style={[styles.input, { backgroundColor: tokens.panelInset, color: tokens.textPrimary, borderColor: tokens.borderSoft }]} />
-              ) : null}
               {visibleFiles.length ? visibleFiles.map((attachment) => (
                 <View key={attachment.id} style={[styles.fileRow, { borderColor: tokens.borderSoft }]}>
                   <Pressable
@@ -1180,7 +1180,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                     </Pressable>
                   ) : null}
                 </View>
-              )) : <Text style={{ color: tokens.textSecondary }}>{fileTerm ? 'Файлы не найдены.' : 'Файлов пока нет.'}</Text>}
+              )) : <Text style={{ color: tokens.textSecondary }}>{fileTerm ? 'Документы не найдены.' : 'Документов пока нет.'}</Text>}
               {task.capabilities?.can_upload_files ? (
                 <Pressable
                   testID="native-task-attachment-upload"
@@ -1343,36 +1343,43 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                       style={[styles.input, { color: tokens.textPrimary, borderColor: tokens.border }]}
                     />
 
+                    {assigneeSearch.pending || controllerSearch.pending ? <ActivityIndicator color={tokens.accentText} /> : null}
+                    {assigneeSearch.failed || controllerSearch.failed ? (
+                      <Text accessibilityRole="alert" style={{ color: tokens.error }}>Поиск на сервере недоступен. Показаны локальные совпадения.</Text>
+                    ) : null}
                     <Text style={[styles.editGroupTitle, { color: tokens.textPrimary }]}>Исполнители</Text>
                     <View style={styles.editDirectoryList}>
-                      {filteredEditAssignees.map((person) => {
-                        const personId = Number(person.id);
-                        const selected = editAssigneeIds.includes(personId);
-                        return (
-                          <Pressable
-                            key={`assignee-${person.id}`}
-                            testID={`native-task-edit-assignee-${person.id}`}
-                            onPress={() => {
-                              if (selected && editAssigneeIds.length === 1) return;
-                              setEditAssigneeIds((current) => selected
-                                ? current.filter((id) => id !== personId)
-                                : [...current, personId]);
-                              if (!selected) {
-                                setEditObserverIds((current) => current.filter((id) => id !== personId));
-                              }
-                            }}
-                            accessibilityRole="checkbox"
-                            accessibilityState={{ checked: selected, disabled: selected && editAssigneeIds.length === 1 }}
-                            style={[styles.editDirectoryRow, { borderColor: selected ? tokens.selectedBorder : tokens.borderSoft, backgroundColor: selected ? tokens.selected : tokens.actionBg }]}
-                          >
-                            <MaterialCommunityIcons name={selected ? 'checkbox-marked-outline' : 'checkbox-blank-outline'} size={20} color={selected ? tokens.primary : tokens.iconMuted} />
-                            <View style={styles.editDirectoryBody}>
-                              <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>{person.full_name || person.username || person.id}</Text>
-                              <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>{[person.job_title, person.department].filter(Boolean).join(' · ') || person.username}</Text>
-                            </View>
-                          </Pressable>
-                        );
-                      })}
+                      <PeoplePage key={editDirectoryQuery} people={assigneeSearch.people} selected={editAssigneeIds} tokens={tokens}>
+                        {(person) => {
+                          const personId = Number(person.id);
+                          const selected = editAssigneeIds.includes(personId);
+                          return (
+                            <Pressable
+                              key={`assignee-${person.id}`}
+                              testID={`native-task-edit-assignee-${person.id}`}
+                              onPress={() => {
+                                if (selected && editAssigneeIds.length === 1) return;
+                                if (!selected) setEditAssignees(items => includeCandidate(items, person));
+                                setEditAssigneeIds((current) => selected
+                                  ? current.filter((id) => id !== personId)
+                                  : [...current, personId]);
+                                if (!selected) {
+                                  setEditObserverIds((current) => current.filter((id) => id !== personId));
+                                }
+                              }}
+                              accessibilityRole="checkbox"
+                              accessibilityState={{ checked: selected, disabled: selected && editAssigneeIds.length === 1 }}
+                              style={[styles.editDirectoryRow, { borderColor: selected ? tokens.selectedBorder : tokens.borderSoft, backgroundColor: selected ? tokens.selected : tokens.actionBg }]}
+                            >
+                              <MaterialCommunityIcons name={selected ? 'checkbox-marked-outline' : 'checkbox-blank-outline'} size={20} color={selected ? tokens.primary : tokens.iconMuted} />
+                              <View style={styles.editDirectoryBody}>
+                                <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>{person.full_name || person.username || person.id}</Text>
+                                <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>{[person.job_title, person.department].filter(Boolean).join(' · ') || person.username}</Text>
+                              </View>
+                            </Pressable>
+                          );
+                        }}
+                      </PeoplePage>
                     </View>
 
                     <Text style={[styles.editGroupTitle, { color: tokens.textPrimary }]}>Контролёр</Text>
@@ -1387,49 +1394,57 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                         <MaterialCommunityIcons name={editControllerId == null ? 'radiobox-marked' : 'radiobox-blank'} size={20} color={editControllerId == null ? tokens.primary : tokens.iconMuted} />
                         <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>Без контролёра</Text>
                       </Pressable>
-                      {filteredEditControllers.map((person) => {
-                        const selected = editControllerId === Number(person.id);
-                        return (
-                          <Pressable
-                            key={`controller-${person.id}`}
-                            testID={`native-task-edit-controller-${person.id}`}
-                            onPress={() => setEditControllerId(Number(person.id))}
-                            accessibilityRole="radio"
-                            accessibilityState={{ selected }}
-                            style={[styles.editDirectoryRow, { borderColor: selected ? tokens.selectedBorder : tokens.borderSoft, backgroundColor: selected ? tokens.selected : tokens.actionBg }]}
-                          >
-                            <MaterialCommunityIcons name={selected ? 'radiobox-marked' : 'radiobox-blank'} size={20} color={selected ? tokens.primary : tokens.iconMuted} />
-                            <Text style={{ color: tokens.textPrimary, fontWeight: '800', flex: 1 }}>{person.full_name || person.username || person.id}</Text>
-                          </Pressable>
-                        );
-                      })}
+                      <PeoplePage key={editDirectoryQuery} people={controllerSearch.people} selected={editControllerId == null ? [] : [editControllerId]} tokens={tokens}>
+                        {(person) => {
+                          const selected = editControllerId === Number(person.id);
+                          return (
+                            <Pressable
+                              key={`controller-${person.id}`}
+                              testID={`native-task-edit-controller-${person.id}`}
+                              onPress={() => {
+                                setEditControllers(items => includeCandidate(items, person));
+                                setEditControllerId(Number(person.id));
+                              }}
+                              accessibilityRole="radio"
+                              accessibilityState={{ selected }}
+                              style={[styles.editDirectoryRow, { borderColor: selected ? tokens.selectedBorder : tokens.borderSoft, backgroundColor: selected ? tokens.selected : tokens.actionBg }]}
+                            >
+                              <MaterialCommunityIcons name={selected ? 'radiobox-marked' : 'radiobox-blank'} size={20} color={selected ? tokens.primary : tokens.iconMuted} />
+                              <Text style={{ color: tokens.textPrimary, fontWeight: '800', flex: 1 }}>{person.full_name || person.username || person.id}</Text>
+                            </Pressable>
+                          );
+                        }}
+                      </PeoplePage>
                     </View>
 
                     <Text style={[styles.editGroupTitle, { color: tokens.textPrimary }]}>Наблюдатели</Text>
                     <View style={styles.editDirectoryList}>
-                      {filteredEditAssignees.map((person) => {
-                        const personId = Number(person.id);
-                        const unavailable = editAssigneeIds.includes(personId);
-                        const selected = !unavailable && editObserverIds.includes(personId);
-                        return (
-                          <Pressable
-                            key={`observer-${person.id}`}
-                            testID={`native-task-edit-observer-${person.id}`}
-                            onPress={() => {
-                              if (unavailable) return;
-                              setEditObserverIds((current) => selected
-                                ? current.filter((id) => id !== personId)
-                                : [...current, personId]);
-                            }}
-                            accessibilityRole="checkbox"
-                            accessibilityState={{ checked: selected, disabled: unavailable }}
-                            style={[styles.editDirectoryRow, { borderColor: selected ? tokens.selectedBorder : tokens.borderSoft, backgroundColor: selected ? tokens.selected : tokens.actionBg }]}
-                          >
-                            <MaterialCommunityIcons name={selected ? 'checkbox-marked-outline' : 'checkbox-blank-outline'} size={20} color={selected ? tokens.primary : tokens.iconMuted} />
-                            <Text style={{ color: tokens.textPrimary, fontWeight: '800', flex: 1 }}>{person.full_name || person.username || person.id}</Text>
-                          </Pressable>
-                        );
-                      })}
+                      <PeoplePage key={editDirectoryQuery} people={assigneeSearch.people} selected={editObserverIds} tokens={tokens}>
+                        {(person) => {
+                          const personId = Number(person.id);
+                          const unavailable = editAssigneeIds.includes(personId);
+                          const selected = !unavailable && editObserverIds.includes(personId);
+                          return (
+                            <Pressable
+                              key={`observer-${person.id}`}
+                              testID={`native-task-edit-observer-${person.id}`}
+                              onPress={() => {
+                                if (unavailable) return;
+                                if (!selected) setEditAssignees(items => includeCandidate(items, person));
+                                setEditObserverIds((current) => selected
+                                  ? current.filter((id) => id !== personId)
+                                  : [...current, personId]);
+                              }}
+                              accessibilityRole="checkbox"
+                              accessibilityState={{ checked: selected, disabled: unavailable }}
+                              style={[styles.editDirectoryRow, { borderColor: selected ? tokens.selectedBorder : tokens.borderSoft, backgroundColor: selected ? tokens.selected : tokens.actionBg }]}
+                            >
+                              <MaterialCommunityIcons name={selected ? 'checkbox-marked-outline' : 'checkbox-blank-outline'} size={20} color={selected ? tokens.primary : tokens.iconMuted} />
+                              <Text style={{ color: tokens.textPrimary, fontWeight: '800', flex: 1 }}>{person.full_name || person.username || person.id}</Text>
+                            </Pressable>
+                          );
+                        }}
+                      </PeoplePage>
                     </View>
 
                   </TaskSection>
@@ -1622,7 +1637,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
             const linked = result.reminder_id === actTarget.reminderId && result.reminder_task_id === taskId
               && ['matched_partial', 'completed'].includes(result.reminder_status || '');
             if (linked) {
-              setSignedActs(previous => [...previous, { docNo: result.doc_no, name, invNo: result.linked_inv_nos[0] }]);
+              setSignedActs(previous => [...previous, { docNo: result.doc_no, docNumber: result.doc_number, name, invNo: result.linked_inv_nos[0] }]);
               setDetailTab('files');
               setFileQuery('');
               setActOpen(false);
@@ -1637,6 +1652,31 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
 
 const TITLE_LINES = 3;
 const TITLE_LINE_HEIGHT = 26;
+
+function includeCandidate(items: TaskAssignee[], person: TaskAssignee) {
+  return items.some(item => item.id === person.id) ? items : [person, ...items];
+}
+
+function PeoplePage({ people, selected, tokens, children }: {
+  people: TaskAssignee[];
+  selected: number[];
+  tokens: FluentTokens;
+  children: (person: TaskAssignee) => React.ReactNode;
+}) {
+  const [limit, setLimit] = useState(12);
+  const visible = people.filter((person, index) => index < limit || selected.includes(Number(person.id)));
+  return (
+    <>
+      {visible.map(children)}
+      {visible.length < people.length ? (
+        <Pressable accessibilityRole="button" onPress={() => setLimit(current => current + 12)}
+          style={[styles.editDirectoryRow, { borderColor: tokens.borderSoft }]}>
+          <Text style={{ color: tokens.accentText }}>Показать ещё</Text>
+        </Pressable>
+      ) : null}
+    </>
+  );
+}
 
 function TaskTitle({ title, tokens }: { title: string; tokens: FluentTokens }) {
   // Measure unclamped text first: Android can report only the visible lines after truncation.
@@ -1737,13 +1777,13 @@ function TaskEditChoiceGroup({
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  content: { gap: 14 },
+  content: { gap: 10 },
   emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   error: { fontSize: 13, fontWeight: '700' },
   message: { fontSize: 13, fontWeight: '700' },
   offlineText: { fontSize: 13, fontWeight: '700' },
   retryButton: { minHeight: 44, minWidth: 120, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  hero: { gap: 11, padding: 16, borderRadius: 21, elevation: 2, shadowColor: '#102744' },
+  hero: { gap: 9, padding: 12, borderRadius: 21, elevation: 2, shadowColor: '#102744' },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   metaText: { flex: 1, fontWeight: '700', fontSize: 14 },
   warning: { fontSize: 14, lineHeight: 20, padding: 12, borderRadius: 12 },
@@ -1773,6 +1813,8 @@ const styles = StyleSheet.create({
   addInput: { flex: 1, minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 15 },
   addButton: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   fileRow: { minHeight: 58, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  fileSearch: { minHeight: 48, borderWidth: 1, borderRadius: 14, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  fileSearchInput: { flex: 1, minHeight: 46, fontSize: 15 },
   fileOpen: { flex: 1, minWidth: 0, minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
   fileDelete: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   fileName: { fontSize: 14, lineHeight: 19, fontWeight: '800' },
@@ -1784,7 +1826,7 @@ const styles = StyleSheet.create({
   selectedFileRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
   actions: { gap: 8, padding: 10, borderRadius: 16 },
   sheetButtons: { gap: 8, marginTop: 4, flexDirection: 'column-reverse' },
-  tabBar: { flexDirection: 'row', flexWrap: 'wrap', borderRadius: 17, padding: 3, marginBottom: 12 },
+  tabBar: { flexDirection: 'row', flexWrap: 'wrap', borderRadius: 17, padding: 3, marginBottom: 8 },
   tab: { flexGrow: 1, maxWidth: '100%', minHeight: 44, borderRadius: 14, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
   tabLabel: { fontSize: 14, fontWeight: '700', textAlign: 'center' },
   actionButton: { minHeight: 48, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 10, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },

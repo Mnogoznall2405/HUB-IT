@@ -392,7 +392,8 @@ function NativeMailConversationContent() {
 
   return (
     <AccountScreenScaffold
-      title={conversation ? mailSubject(conversation) : 'Переписка'}
+      title="Переписка"
+      subtitle={conversation ? `Сообщений: ${conversation.messages_count || conversation.items.length} · Участников: ${(conversation.participants || []).length}` : undefined}
       tokens={tokens}
       onBack={() => requestLeave(() => goBackOrReplace('/(shell)/mail'))}
       scroll={false}
@@ -434,7 +435,6 @@ function NativeMailConversationContent() {
         <>
           <View style={styles.summary}>
             <Text style={[styles.summaryTitle, { color: tokens.textPrimary }]}>{mailSubject(conversation)}</Text>
-            <Text style={[styles.summaryMeta, { color: tokens.textSecondary }]}>{conversation.messages_count || conversation.items.length} сообщений · {(conversation.participants || []).length} участников</Text>
           </View>
           {conversation.items.some((item) => item.is_read === false) ? <Pressable
             accessibilityRole="button"
@@ -598,15 +598,15 @@ const styles = StyleSheet.create({
   loading: { minHeight: 220, alignItems: 'center', justifyContent: 'center' },
   error: { marginBottom: 8, fontSize: 13, lineHeight: 18, fontWeight: '700' },
   warning: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '700' },
-  summary: { marginBottom: 12 },
-  summaryTitle: { fontSize: 22, lineHeight: 28, fontWeight: '900' },
+  summary: { marginBottom: 6 },
+  summaryTitle: { fontSize: 18, lineHeight: 24, fontWeight: '900' },
   summaryMeta: { marginTop: 4, fontSize: 12, fontWeight: '700' },
   messages: { gap: 10 },
-  collapsedHeader: { minHeight: 64, borderWidth: 1, borderRadius: 12, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  collapsedHeader: { minHeight: 56, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 10 },
   readStateAction: { minHeight: 48, marginTop: 10, borderWidth: 1, borderRadius: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
   readStateText: { fontSize: 12, fontWeight: '900' },
   replyRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
   replyAction: { flex: 1, minHeight: 60, borderWidth: 1, borderRadius: 13, alignItems: 'center', justifyContent: 'center', gap: 3 },
   replyText: { fontSize: 11, fontWeight: '800' },
-  itemStar: { alignSelf: 'center', paddingHorizontal: 6 },
+  itemStar: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
 });

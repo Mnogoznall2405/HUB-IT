@@ -1,4 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { Dimensions, Keyboard, Platform, StyleSheet, type KeyboardEvent } from 'react-native';
 import type { TestInstance } from 'test-renderer';
 import { createOpenCodeSession, OPEN_CODE_PATH } from '../../api/mobileOpenCode';
 import { MobileOpenCodeScreen } from './MobileOpenCodeScreen';
@@ -39,7 +40,11 @@ jest.mock('../../api/client', () => ({
 let mockTokenListener: ((token: string | null) => void) | undefined;
 
 let mockFocused = true;
-jest.mock('expo-router', () => ({ useIsFocused: () => mockFocused }));
+const mockExit = jest.fn();
+jest.mock('expo-router', () => ({
+  useIsFocused: () => mockFocused,
+  router: { canGoBack: () => false, replace: (target: string) => mockExit(target) },
+}));
 
 jest.mock('../../auth/tokenStore', () => ({
   subscribeAccessTokenChanges: jest.fn((listener: (token: string | null) => void) => {
@@ -61,7 +66,7 @@ jest.mock('../../preferences/PreferencesContext', () => ({
 }));
 
 jest.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+  useSafeAreaInsets: () => ({ top: 24, right: 0, bottom: 16, left: 0 }),
 }));
 
 jest.mock('react-native-webview', () => {
@@ -139,6 +144,63 @@ it('creates a fresh one-time session, accepts an Android origin-only bridge even
   await navigateTop(current, OPEN_CODE_URL);
   await postMessage(current, { type: 'hubit-opencode-ready', userId: 7 }, `${ORIGIN}/`);
   await waitFor(() => expect(view.queryByText('Открываем OpenCode…')).toBeNull());
+  expect(view.queryByLabelText('Примеры запросов и действия OpenCode')).toBeNull();
+  expect(view.getByTestId('mobile-opencode-webview').props.pointerEvents).toBe('auto');
+});
+
+it('uses the full Android viewport and restores only the system inset after typing', async () => {
+  const os = Platform.OS;
+  const listener = jest.spyOn(Keyboard, 'addListener');
+  try {
+    Platform.OS = 'android';
+    const { view } = await renderConnected();
+    const layout = () => StyleSheet.flatten(view.getByTestId('mobile-opencode-screen').props.style);
+    expect(layout()).toMatchObject({ paddingTop: 24, paddingBottom: 16 });
+    const emit = async (event: 'keyboardDidShow' | 'keyboardDidHide', screenY = 0) => {
+      const callback = listener.mock.calls.find(([name]) => name === event)?.[1];
+      await act(async () => { callback?.({ endCoordinates: { screenY, height: 640 - screenY } } as KeyboardEvent); });
+    };
+    await emit('keyboardDidShow', 380);
+    expect(layout()).toMatchObject({ maxHeight: 380, paddingBottom: 0 });
+    await emit('keyboardDidShow', 316);
+    expect(layout().maxHeight).toBe(316);
+    await emit('keyboardDidHide');
+    expect(layout().paddingBottom).toBe(16);
+    expect(layout().maxHeight).toBeUndefined();
+    expect(mockApiPost).toHaveBeenCalledTimes(1);
+  } finally {
+    listener.mockRestore();
+    Platform.OS = os;
+  }
+});
+
+it('follows iPhone keyboard frame changes and preserves the viewport for a floating iPad keyboard', async () => {
+  const os = Platform.OS;
+  const listener = jest.spyOn(Keyboard, 'addListener');
+  try {
+    Platform.OS = 'ios';
+    const { view } = await renderConnected();
+    const layout = () => StyleSheet.flatten(view.getByTestId('mobile-opencode-screen').props.style);
+    const height = Dimensions.get('window').height;
+    const frame = listener.mock.calls.find(([key]) => key === 'keyboardWillChangeFrame')?.[1];
+    const emit = async (screenY: number, size: number) => {
+      await act(async () => { frame?.({ endCoordinates: { screenY, height: size } } as KeyboardEvent); });
+    };
+    expect(layout().paddingBottom).toBe(16);
+    await emit(height - 280, 280);
+    expect(layout()).toMatchObject({ maxHeight: height - 280, paddingBottom: 0 });
+    await emit(height - 330, 330);
+    expect(layout().maxHeight).toBe(height - 330);
+    await emit(100, 160);
+    expect(layout().maxHeight).toBeUndefined();
+    expect(layout().paddingBottom).toBe(16);
+    await fireEvent.press(view.getByLabelText('Назад из OpenCode'));
+    expect(mockExit).toHaveBeenCalledWith('/(shell)/menu');
+    expect(mockApiPost).toHaveBeenCalledTimes(1);
+  } finally {
+    listener.mockRestore();
+    Platform.OS = os;
+  }
 });
 
 it('rejects external, login, portal, file and top-level GUI navigation while allowing the exact bootstrap and shared subframe', async () => {

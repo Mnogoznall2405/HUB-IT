@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
@@ -47,9 +48,25 @@ describe('biometric login credential', () => {
     expect(Crypto.getRandomBytesAsync).toHaveBeenCalledWith(32);
   });
 
+  it('allows enrolled Face ID on iOS while keeping the Android fingerprint requirement', async () => {
+    const original = Platform.OS;
+    const face = [LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION];
+    try {
+      Platform.OS = 'ios';
+      jest.mocked(LocalAuthentication.supportedAuthenticationTypesAsync).mockResolvedValueOnce(face);
+      const credential = await enableBiometricLogin(user, renewalToken);
+      await expect(unlockBiometricLogin()).resolves.toEqual(credential);
+      await disableBiometricLogin();
+      Platform.OS = 'android';
+      jest.mocked(LocalAuthentication.supportedAuthenticationTypesAsync).mockResolvedValueOnce(face);
+      await expect(enableBiometricLogin(user, renewalToken)).rejects.toThrow('не настроен вход');
+      expect(await isBiometricLoginEnabled()).toBe(false);
+    } finally { Platform.OS = original; }
+  });
+
   it('refuses opt-in when a fingerprint is not enrolled', async () => {
     jest.mocked(LocalAuthentication.isEnrolledAsync).mockResolvedValueOnce(false);
-    await expect(enableBiometricLogin(user, renewalToken)).rejects.toThrow('не настроен вход по отпечатку');
+    await expect(enableBiometricLogin(user, renewalToken)).rejects.toThrow('не настроен вход по биометрии');
     expect(await isBiometricLoginEnabled()).toBe(false);
   });
 
@@ -58,7 +75,7 @@ describe('biometric login credential', () => {
     await disableBiometricLogin();
     expect(await isBiometricLoginEnabled()).toBe(false);
     expect(await getBiometricLoginUserId()).toBeNull();
-    await expect(unlockBiometricLogin()).rejects.toThrow('Вход по отпечатку недоступен');
+    await expect(unlockBiometricLogin()).rejects.toThrow('Вход по биометрии недоступен');
   });
 
   it('enables biometric login with app lock off by default', async () => {
@@ -121,7 +138,7 @@ it('does not re-enable app lock after a preceding disable and accepts a later en
   await enableBiometricLogin(user, renewalToken);
   const disable = disableBiometricLogin();
   const settings = setAppLockSettings({ enabled: true, timeoutSeconds: 30 });
-  await expect(settings).rejects.toThrow('Сначала включите вход по отпечатку');
+  await expect(settings).rejects.toThrow('Сначала включите вход по биометрии');
   await disable;
   await enableBiometricLogin(user, renewalToken);
   expect(await getAppLockSettings()).toEqual({ enabled: false, timeoutSeconds: 900 });

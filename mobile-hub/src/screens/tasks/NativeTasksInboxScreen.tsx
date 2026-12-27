@@ -1,3 +1,8 @@
+import { earlyListSnapshot } from '../../cache/earlyListSnapshot';
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
+import { reuseListRows } from '../../utils/reuseListRows';
+import { HeaderCreateButton } from '../../components/ui/HeaderCreateButton';
+import { useTaskPeopleSearch } from '../../tasks/useTaskPeopleSearch';
 import { russianDateFormat } from '../../utils/formatTime';
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
@@ -15,7 +20,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { formatApiError } from '../../api/formatError';
@@ -54,7 +59,6 @@ import {
   nativeTaskDateKey,
   normalizeNativeTaskPageMode,
   type NativeTaskCalendarDay,
-  type NativeTaskDeadlineBucket,
   type NativeTaskGanttRow,
   type NativeTaskPageMode,
 } from '../../tasks/nativeTaskViews';
@@ -95,7 +99,8 @@ type TaskFeedRow =
   | { key: string; kind: 'task'; task: HubTask }
   | { key: string; kind: 'completed-toggle'; count: number };
 
-type TaskBoardRow =
+type TaskGroupedRow =
+  | { key: string; kind: 'deadline'; title: string; count: number; color: string }
   | { key: string; kind: 'section'; title: string; count: number; color: string }
   | { key: string; kind: 'task'; task: HubTask };
 
@@ -163,6 +168,12 @@ function personOption(person: TaskAssignee): DirectoryOption {
   };
 }
 
+function selectedPersonLabel(people: TaskAssignee[], id?: number): string {
+  if (!id) return '';
+  const person = people.find(item => item.id === id);
+  return person ? personOption(person).label : String(id);
+}
+
 function taskCountLabel(value: number): string {
   const count = Math.max(0, Number(value) || 0);
   const mod100 = count % 100;
@@ -192,11 +203,14 @@ export function NativeTasksInboxScreen() {
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
+  const { width, fontScale } = useWindowDimensions();
+  const compactPickers = width / Math.max(1, fontScale) < 360;
   const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const sheetBottom = Math.max(16, (insets?.bottom || 0) + 6);
   const allowed = hasPermission('tasks.read');
   const canCreate = hasPermission('tasks.create') || hasPermission('tasks.write');
-  const listBottom = navInset + (canCreate ? 72 : 8);
+  const listBottom = navInset + 8;
+  const canReadDepartments = hasPermission('settings.read') || hasPermission('departments.manage');
   const [boardFocus, setBoardFocus] = useState('');
   const [localDraft, setLocalDraft] = useState<{ owner: number; title: string } | null>(null);
   useFocusEffect(useCallback(() => {
@@ -275,6 +289,8 @@ export function NativeTasksInboxScreen() {
     && (option.permission !== 'review' || canReview)
   ));
 
+  // The calendar, deadline groups and Gantt chart use the same server page.
+  const requestSort = pageMode === 'board' ? 'status' : pageMode === 'list' && !sortByDue ? 'updated_at' : 'due_at';
   const loadPage = useCallback(async ({ reset, refresh = false, silent = false }: { reset: boolean; refresh?: boolean; silent?: boolean }) => {
     // FlatList can fire onEndReached twice before React commits loadingMore.
     // Pagination must never supersede a refresh or append during an outage.
@@ -287,7 +303,6 @@ export function NativeTasksInboxScreen() {
       else setLoadingMore(true);
     }
     setError('');
-    const deadlineMode = pageMode === 'calendar' || pageMode === 'gantt' || pageMode === 'deadlines';
     const request = {
       q: debouncedQuery.trim(),
       status: filters.status,
@@ -300,8 +315,8 @@ export function NativeTasksInboxScreen() {
       assignee_user_id: filters.viewMode === 'all' ? filters.assigneeUserId : undefined,
       has_attachments: filters.hasAttachments,
       unread_comments_only: filters.unreadCommentsOnly,
-      sort_by: pageMode === 'board' ? 'status' : deadlineMode || sortByDue ? 'due_at' : 'updated_at',
-      sort_dir: pageMode === 'board' || deadlineMode || sortByDue ? 'asc' : 'desc',
+      sort_by: requestSort,
+      sort_dir: requestSort === 'updated_at' ? 'desc' : 'asc',
       limit: PAGE_SIZE,
       offset: reset ? 0 : items.length,
     } as const;
@@ -317,11 +332,13 @@ export function NativeTasksInboxScreen() {
       setItems([]);
       setTotal(0);
     }
+    const livePage = offlineMode ? null : getTasksPage({
+      ...request, limit: Math.min(500, Math.max(PAGE_SIZE, refreshCount)),
+    });
     if (reset && !cached && userId) {
-      const snapshot = await readNativeCollectionSnapshot<{ signature: string; page: TaskListPage }>(
-        'tasks-inbox',
-        userId,
-        signature,
+      const snapshot = await earlyListSnapshot(
+        readNativeCollectionSnapshot<{ signature: string; page: TaskListPage }>('tasks-inbox', userId, signature),
+        livePage,
       );
       if (requestId !== requestRef.current) return;
       if (snapshot?.data.signature === signature) {
@@ -332,7 +349,7 @@ export function NativeTasksInboxScreen() {
         setLoading(false);
       }
     }
-    if (offlineMode) {
+    if (!livePage) {
       if (requestId === requestRef.current) {
         pagePending.current = false;
         if (!cached) setError('Нет подключения и сохранённых задач.');
@@ -343,7 +360,7 @@ export function NativeTasksInboxScreen() {
       return;
     }
     try {
-      let page = await getTasksPage({ ...request, limit: Math.min(500, Math.max(PAGE_SIZE, refreshCount)) });
+      let page = await livePage;
       while (page.items.length < refreshCount && page.items.length < page.total) {
         if (requestId !== requestRef.current) return;
         const next = await getTasksPage({ ...request, offset: page.items.length, limit: Math.min(500, refreshCount - page.items.length) });
@@ -353,7 +370,7 @@ export function NativeTasksInboxScreen() {
       if (requestId !== requestRef.current) return;
       const cachedItems = uniqueTasks(reset ? page.items : [...items, ...page.items]);
       loadedScopeRef.current = dataScope;
-      setItems(cachedItems);
+      setItems(current => reuseListRows(current, cachedItems, task => String(task.id)));
       setTotal(page.total);
       if (userId) {
         void writeNativeCollectionSnapshot('tasks-inbox', userId, signature, {
@@ -380,12 +397,12 @@ export function NativeTasksInboxScreen() {
         setLoadingMore(false);
       }
     }
-  }, [debouncedQuery, filters, items, offlineMode, pageMode, sortByDue, user?.id]);
+  }, [debouncedQuery, filters, items, offlineMode, requestSort, user?.id]);
 
   useEffect(() => {
     if (allowed) void loadPage({ reset: true });
     return () => { requestRef.current += 1; };
-  }, [allowed, debouncedQuery, filters, sortByDue, pageMode, offlineMode, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [allowed, debouncedQuery, filters, requestSort, offlineMode, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setPageMode(normalizeInboxPageMode(requestedTaskMode));
@@ -397,36 +414,39 @@ export function NativeTasksInboxScreen() {
     subscribe: useCallback((refresh: () => void) => [hubRealtimeSocket.onTaskChanged(refresh)], []),
   });
 
-  // In-flight guard via ref: keeping `directoriesLoading` in deps would
-  // retrigger the effect the moment the flag resets and loop requests while
-  // filters stay open after a partial failure.
-  const directoriesLoadingRef = useRef(false);
+  const [directoryError, setDirectoryError] = useState('');
   useEffect(() => {
-    if (offlineMode || !filtersVisible || directoriesLoaded || directoriesLoadingRef.current) return;
-    directoriesLoadingRef.current = true;
+    if (!allowed || offlineMode || !filtersVisible || directoriesLoaded) return;
+    let active = true;
+    setDirectoryError('');
     setDirectoriesLoading(true);
     void Promise.allSettled([
-      listDepartments(),
+      canReadDepartments ? listDepartments() : Promise.resolve([]),
       searchTaskControllers('', 100),
       canManageAll ? searchTaskAssignees('', 100) : Promise.resolve([]),
-    ]).then((results) => {
-      const [departmentsResult, controllersResult, assigneesResult] = results;
+    ]).then(([departmentsResult, controllersResult, assigneesResult]) => {
+      if (!active) return;
+      const failed: string[] = [];
       if (departmentsResult.status === 'fulfilled') setDepartments(departmentsResult.value);
+      else failed.push('отделы');
       if (controllersResult.status === 'fulfilled') setControllers(controllersResult.value);
+      else failed.push('контролёры');
       if (assigneesResult.status === 'fulfilled') setAssignees(assigneesResult.value);
-      const failed = results.filter((result) => result.status === 'rejected');
-      if (failed.length) {
-        // Keep directoriesLoaded=false so reopening filters retries the
-        // failed requests; data that did load is still usable.
-        setError('Не удалось загрузить часть справочников. Закройте фильтры и повторите попытку.');
-      } else {
-        setDirectoriesLoaded(true);
-      }
-    }).finally(() => {
-      directoriesLoadingRef.current = false;
+      else failed.push('исполнители');
+      if (failed.length) setDirectoryError('Не загрузились справочники: ' + failed.join(', ') + '. Откройте фильтры повторно.');
+      else setDirectoriesLoaded(true);
       setDirectoriesLoading(false);
     });
-  }, [canManageAll, directoriesLoaded, filtersVisible, offlineMode]);
+    return () => { active = false; };
+  }, [allowed, canManageAll, canReadDepartments, directoriesLoaded, filtersVisible, offlineMode]);
+
+  const searchEnabled = filtersVisible && !offlineMode && allowed;
+  const controllerSearch = useTaskPeopleSearch(controllers, expandedDirectory === 'controller' ? directoryQuery : '',
+    searchTaskControllers, searchEnabled);
+  const assigneeSearch = useTaskPeopleSearch(assignees, expandedDirectory === 'assignee' ? directoryQuery : '',
+    searchTaskAssignees, searchEnabled && canManageAll && filterDraft.viewMode === 'all');
+  const peopleSearch = expandedDirectory === 'controller' ? controllerSearch
+    : expandedDirectory === 'assignee' ? assigneeSearch : null;
 
   const activeFilterCount = Number(Boolean(filters.status))
     + Number(Boolean(filters.dueState))
@@ -437,18 +457,19 @@ export function NativeTasksInboxScreen() {
     + Number(Boolean(filters.assigneeUserId));
   const hasSearchOrFilters = Boolean(query.trim()) || activeFilterCount > 0;
   const scopeLabel = availableViews.find((option) => option.value === filters.viewMode)?.label || 'Область';
-  const departmentOptions = departments.map((department) => ({
+  const departmentOptions = useMemo(() => departments.map((department) => ({
     value: String(department.id),
     label: String(department.name || department.id),
-  }));
-  const controllerOptions = controllers.map(personOption);
-  const assigneeOptions = assignees.map(personOption);
+  })), [departments]);
+  const controllerOptions = useMemo(() => controllerSearch.people.map(personOption), [controllerSearch.people]);
+  const assigneeOptions = useMemo(() => assigneeSearch.people.map(personOption), [assigneeSearch.people]);
   const departmentLabel = departmentOptions.find((option) => option.value === filters.departmentId)?.label || filters.departmentId;
-  const controllerLabel = controllerOptions.find((option) => option.value === String(filters.controllerUserId))?.label || String(filters.controllerUserId || '');
-  const assigneeLabel = assigneeOptions.find((option) => option.value === String(filters.assigneeUserId))?.label || String(filters.assigneeUserId || '');
+  const controllerLabel = selectedPersonLabel(controllers, filters.controllerUserId);
+  const assigneeLabel = selectedPersonLabel(assignees, filters.assigneeUserId);
+  const todayKey = nativeTaskDateKey(new Date());
   const taskFeedRows = useMemo<TaskFeedRow[]>(() => {
     if (pageMode !== 'list' || !items.length) return [];
-    const taskListSections = buildNativeTaskListSections(items);
+    const taskListSections = buildNativeTaskListSections(items, new Date(), sortByDue);
     const rows: TaskFeedRow[] = [{
       key: 'section-active',
       kind: 'section',
@@ -473,11 +494,11 @@ export function NativeTasksInboxScreen() {
       }));
     }
     return rows;
-  }, [completedTasksOpen, items, pageMode, sortByDue]);
+  }, [completedTasksOpen, items, pageMode, sortByDue, todayKey]);
 
   const boardSections = useMemo(() => pageMode === 'board' ? buildNativeTaskBoardSections(items) : [], [items, pageMode]);
-  const boardRows = useMemo<TaskBoardRow[]>(() => {
-    const rows: TaskBoardRow[] = [];
+  const boardRows = useMemo<TaskGroupedRow[]>(() => {
+    const rows: TaskGroupedRow[] = [];
     boardSections.forEach((section) => {
       if (boardFocus && boardFocus !== section.key) return;
       rows.push({
@@ -494,16 +515,30 @@ export function NativeTasksInboxScreen() {
 
   const calendar = useMemo(
     () => (pageMode === 'calendar' ? buildNativeTaskCalendar(items, calendarMonth) : null),
-    [calendarMonth, items, pageMode],
+    [calendarMonth, items, pageMode, todayKey],
   );
   const gantt = useMemo(
     () => (pageMode === 'gantt' ? buildNativeTaskGantt(items) : null),
     [items, pageMode],
   );
-  const deadlineBuckets = useMemo(
-    () => (pageMode === 'deadlines' ? buildNativeTaskDeadlines(items) : []),
-    [items, pageMode],
-  );
+  const ganttRows = useMemo<Array<NativeTaskGanttRow | TaskGroupedRow>>(() => {
+    if (!gantt) return [];
+    if (!gantt.noDueItems.length) return gantt.rows;
+    return [
+      ...gantt.rows,
+      { kind: 'section', key: 'no-due', title: 'Без срока', count: gantt.noDueItems.length, color: tokens.borderSoft },
+      ...gantt.noDueItems.map(task => ({ kind: 'task' as const, key: `no-due-${task.id}`, task })),
+    ];
+  }, [gantt, tokens.borderSoft]);
+  const deadlineRows = useMemo<TaskGroupedRow[]>(() => {
+    if (pageMode !== 'deadlines') return [];
+    const rows: TaskGroupedRow[] = [];
+    for (const bucket of buildNativeTaskDeadlines(items)) {
+      rows.push({ kind: 'deadline', key: bucket.key, title: bucket.label, count: bucket.items.length, color: bucket.color });
+      bucket.items.forEach(task => rows.push({ kind: 'task', key: `task-${task.id}`, task }));
+    }
+    return rows;
+  }, [items, pageMode, todayKey]);
   const calendarWeeks = useMemo<NativeTaskCalendarDay[][]>(() => {
     if (!calendar) return [];
     const weeks: NativeTaskCalendarDay[][] = [];
@@ -601,7 +636,16 @@ export function NativeTasksInboxScreen() {
 
   const taskPersonRole = filters.viewMode === 'assignee' ? 'created_by' : 'assignee';
 
-  const renderTaskBoardRow = useCallback(({ item }: ListRenderItemInfo<TaskBoardRow>) => {
+  const renderTaskGroupedRow = useCallback(({ item }: { item: TaskGroupedRow }) => {
+    if (item.kind === 'deadline') {
+      return (
+        <View testID={`native-tasks-deadline-bucket-${item.key}`} style={styles.deadlineBucketHeader}>
+          <View style={[styles.deadlineBucketDot, { backgroundColor: item.color }]} />
+          <Text accessibilityRole="header" style={[styles.deadlineBucketTitle, { color: item.key === 'overdue' ? tokens.error : tokens.textPrimary }]}>{item.title}</Text>
+          <Text style={[styles.deadlineBucketCount, { color: tokens.textPrimary, backgroundColor: `${item.color}1f` }]}>{item.count}</Text>
+        </View>
+      );
+    }
     if (item.kind === 'section') {
       return (
         <View style={[styles.taskSectionHeader, { borderLeftWidth: 4, borderLeftColor: item.color, paddingLeft: 9 }]}>
@@ -629,7 +673,8 @@ export function NativeTasksInboxScreen() {
     />
   ), [openTask, taskPersonRole, tokens]);
 
-  const renderTaskGanttRow = useCallback(({ item }: ListRenderItemInfo<NativeTaskGanttRow>) => {
+  const renderTaskGanttRow = useCallback(({ item }: ListRenderItemInfo<NativeTaskGanttRow | TaskGroupedRow>) => {
+    if ('kind' in item) return renderTaskGroupedRow({ item });
     const title = String(item.task.title || '').trim() || 'Задача';
     const statusKey = String(item.task.status || '').trim().toLowerCase();
     const color = item.task.is_overdue
@@ -663,33 +708,12 @@ export function NativeTasksInboxScreen() {
         </View>
       </Pressable>
     );
-  }, [openTask, tokens]);
-
-  const renderDeadlineBucket = useCallback(({ item }: ListRenderItemInfo<NativeTaskDeadlineBucket>) => (
-    <View testID={`native-tasks-deadline-bucket-${item.key}`} style={[styles.deadlineBucket, { borderColor: tokens.borderSoft }]}>
-      <View style={styles.deadlineBucketHeader}>
-        <View style={[styles.deadlineBucketDot, { backgroundColor: item.color }]} />
-        <Text accessibilityRole="header" style={[styles.deadlineBucketTitle, { color: item.key === 'overdue' ? tokens.error : tokens.textPrimary }]}>{item.label}</Text>
-        <Text style={[styles.deadlineBucketCount, { color: tokens.textPrimary, backgroundColor: `${item.color}1f` }]}>{item.items.length}</Text>
-      </View>
-      {item.items.length ? item.items.map((task) => (
-        <NativeTaskRow
-          key={String(task.id)}
-          task={task}
-          tokens={tokens}
-          personRole={taskPersonRole}
-          onPress={openTask}
-        />
-      )) : (
-        <Text style={[styles.deadlineBucketEmpty, { color: tokens.textSecondary }]}>Нет задач.</Text>
-      )}
-    </View>
-  ), [openTask, taskPersonRole, tokens]);
+  }, [openTask, renderTaskGroupedRow, tokens]);
 
   const partialTasksFooter = items.length < total ? (
     <View>
       <Text accessibilityLiveRegion="polite" style={[styles.partialNotice, { color: tokens.textSecondary }]}>
-        {`Загружено ${items.length} из ${total} задач. Доска/календарь может быть неполным.`}
+        {`Загружено ${items.length} из ${total} задач`}
       </Text>
       <Pressable
         testID="native-tasks-load-more"
@@ -721,29 +745,6 @@ export function NativeTasksInboxScreen() {
       <View style={[styles.ganttNoDueChip, { backgroundColor: tokens.panelInset }]}>
         <Text style={[styles.ganttNoDueText, { color: tokens.textSecondary }]}>{`Без срока: ${gantt.noDueItems.length}`}</Text>
       </View>
-    </View>
-  ) : null;
-
-  const ganttFooter = gantt ? (
-    <View>
-      {gantt.noDueItems.length ? (
-        <View>
-          <View style={styles.taskSectionHeader}>
-            <Text accessibilityRole="header" style={[styles.taskSectionTitle, { color: tokens.textPrimary }]}>Без срока</Text>
-            <Text style={[styles.taskSectionCount, { color: tokens.textSecondary }]}>{`Загружено ${gantt.noDueItems.length}`}</Text>
-          </View>
-          {gantt.noDueItems.map((task) => (
-            <NativeTaskRow
-              key={String(task.id)}
-              task={task}
-              tokens={tokens}
-              personRole={taskPersonRole}
-              onPress={openTask}
-            />
-          ))}
-        </View>
-      ) : null}
-      {partialTasksFooter}
     </View>
   ) : null;
 
@@ -866,6 +867,15 @@ export function NativeTasksInboxScreen() {
       contentUnderNav
       rightAction={(
         <View style={styles.headerActions}>
+          {canCreate ? (
+            <HeaderCreateButton
+              testID="native-task-create"
+              label="Создать задачу"
+              backgroundColor={tokens.primary}
+              color={tokens.onPrimary}
+              onPress={() => router.push('/(shell)/tasks/create' as never)}
+            />
+          ) : null}
           <Pressable
             testID="native-task-search-toggle"
             accessibilityRole="button"
@@ -903,34 +913,23 @@ export function NativeTasksInboxScreen() {
       )}
     >
       {searchVisible ? (
-        <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-          <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
-          <TextInput
+        <View style={styles.searchBox}>
+          <NativeSearchRow
+            tokens={tokens}
             testID="native-tasks-search"
             autoFocus={!query}
             value={query}
             onChangeText={setQuery}
+            onClear={() => setQuery('')}
             placeholder="Поиск по названию и описанию"
-            placeholderTextColor={tokens.textTertiary}
             accessibilityLabel="Поиск по названию и описанию задачи"
-            returnKeyType="search"
-            style={[styles.searchInput, { color: tokens.textPrimary }]}
           />
-          {query ? (
-            <Pressable
-              onPress={() => setQuery('')}
-              accessibilityRole="button"
-              accessibilityLabel="Очистить поиск"
-              style={({ pressed }) => [styles.clearButton, pressed && styles.pressed]}
-            >
-              <MaterialCommunityIcons name="close" size={18} color={tokens.iconMuted} />
-            </Pressable>
-          ) : null}
         </View>
       ) : null}
 
       <View style={[styles.toolbarRow, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
         <NativeTabPicker
+          compact={compactPickers}
           title="Чьи задачи"
           fallbackIcon="account-circle-outline"
           options={availableViews}
@@ -944,6 +943,7 @@ export function NativeTasksInboxScreen() {
         />
         <View style={[styles.divider, { backgroundColor: tokens.border }]} />
         <NativeTabPicker
+          compact={compactPickers}
           title="Вид задач"
           options={NATIVE_TASK_PAGE_MODES}
           selected={pageMode}
@@ -957,7 +957,7 @@ export function NativeTasksInboxScreen() {
             testID="native-task-sort-due"
             onPress={() => setSortByDue((value) => !value)}
             accessibilityRole="button"
-            accessibilityLabel={sortByDue ? 'Сортировка: ближайший срок. Выбрать сначала обновлённые' : 'Сортировка: сначала обновлённые. Выбрать ближайший срок'}
+            accessibilityLabel={sortByDue ? 'Сортировка: ближайший срок. Вернуть обычный порядок' : 'Сортировка: обычный порядок. Выбрать ближайший срок'}
             style={({ pressed }) => [styles.headerAction, pressed && styles.pressed]}
           >
             <MaterialCommunityIcons name={sortByDue ? 'calendar-arrow-right' : 'sort-clock-descending-outline'} size={21} color={sortByDue ? tokens.primary : tokens.iconMuted} />
@@ -966,7 +966,7 @@ export function NativeTasksInboxScreen() {
       </View>
 
       {activeFilterCount ? (
-        <ScrollView horizontal style={styles.appliedFilters} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.appliedFiltersRow}>
+        <ScrollView horizontal keyboardShouldPersistTaps="handled" style={styles.appliedFilters} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.appliedFiltersRow}>
           {filters.status ? <NativeAppliedChip label={TASK_STATUS_OPTIONS.find((item) => item.value === filters.status)?.label || filters.status} tokens={tokens} onRemove={() => setFilters((current) => ({ ...current, status: '' }))} /> : null}
           {filters.dueState ? <NativeAppliedChip label={DUE_OPTIONS.find((item) => item.value === filters.dueState)?.label || filters.dueState} tokens={tokens} onRemove={() => setFilters((current) => ({ ...current, dueState: '' }))} /> : null}
           {filters.hasAttachments ? <NativeAppliedChip label="С файлами" tokens={tokens} onRemove={() => setFilters((current) => ({ ...current, hasAttachments: false }))} /> : null}
@@ -1023,7 +1023,7 @@ export function NativeTasksInboxScreen() {
           onRefresh={() => { void loadPage({ reset: true, refresh: true }); }}
           contentContainerStyle={[styles.listContent, { paddingBottom: listBottom }]}
           ListFooterComponent={partialTasksFooter}
-          renderItem={renderTaskBoardRow}
+          renderItem={renderTaskGroupedRow}
         />
       ) : pageMode === 'calendar' ? (
         <FlatList
@@ -1050,8 +1050,8 @@ export function NativeTasksInboxScreen() {
           maxToRenderPerBatch={8}
           windowSize={7}
           testID="native-tasks-gantt"
-          data={gantt?.rows || []}
-          keyExtractor={(row) => String(row.task.id)}
+          data={ganttRows}
+          keyExtractor={row => 'kind' in row ? row.key : `gantt-${row.task.id}`}
           keyboardShouldPersistTaps="handled"
           refreshing={refreshing}
           onRefresh={() => { void loadPage({ reset: true, refresh: true }); }}
@@ -1060,23 +1060,23 @@ export function NativeTasksInboxScreen() {
           ListEmptyComponent={error ? null : (
             <Text style={[styles.emptyText, styles.calendarEmptyText, { color: tokens.textSecondary }]}>Нет задач со сроком для диаграммы</Text>
           )}
-          ListFooterComponent={ganttFooter}
+          ListFooterComponent={partialTasksFooter}
           renderItem={renderTaskGanttRow}
         />
       ) : pageMode === 'deadlines' ? (
         <FlatList
-          initialNumToRender={7}
-          maxToRenderPerBatch={7}
+          initialNumToRender={12}
+          maxToRenderPerBatch={8}
           windowSize={7}
           testID="native-tasks-deadlines"
-          data={deadlineBuckets}
-          keyExtractor={(bucket) => bucket.key}
+          data={deadlineRows}
+          keyExtractor={row => row.key}
           keyboardShouldPersistTaps="handled"
           refreshing={refreshing}
           onRefresh={() => { void loadPage({ reset: true, refresh: true }); }}
           contentContainerStyle={[styles.listContent, { paddingBottom: listBottom }]}
           ListFooterComponent={partialTasksFooter}
-          renderItem={renderDeadlineBucket}
+          renderItem={renderTaskGroupedRow}
         />
       ) : (
         <FlatList
@@ -1119,13 +1119,6 @@ export function NativeTasksInboxScreen() {
         />
       )}
 
-      {canCreate ? (
-        <Pressable testID="native-task-create" accessibilityRole="button" accessibilityLabel="Создать задачу"
-          onPress={() => router.push('/(shell)/tasks/create' as never)}
-          style={({ pressed }) => [styles.fab, { bottom: navInset + 8, backgroundColor: tokens.primary, boxShadow: tokens.bottomNavShadow }, pressed && styles.pressed]}>
-          <MaterialCommunityIcons name="plus" size={29} color={tokens.onPrimary} />
-        </Pressable>
-      ) : null}
       <Modal visible={filtersVisible} transparent animationType="slide" onRequestClose={() => setFiltersVisible(false)}>
         <KeyboardAvoidingView style={styles.modalBackdrop} {...chatKeyboardAvoidingProps()}>
           <Pressable style={styles.backdropDismissLayer} accessibilityRole="button" accessibilityLabel="Закрыть фильтры" onPress={() => setFiltersVisible(false)} />
@@ -1173,8 +1166,10 @@ export function NativeTasksInboxScreen() {
               </FilterSection>
 
               <FilterSection title="Участники и отдел" tokens={tokens}>
-                {directoriesLoading ? <ActivityIndicator color={tokens.accentText} style={styles.directoryLoader} /> : null}
-                <DirectorySelector
+                {directoryError ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{directoryError}</Text> : null}
+                {peopleSearch?.failed ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>Поиск на сервере недоступен. Показаны локальные совпадения.</Text> : null}
+                {directoriesLoading || peopleSearch?.pending ? <ActivityIndicator color={tokens.accentText} style={styles.directoryLoader} /> : null}
+                {canReadDepartments ? <DirectorySelector
                   kind="department"
                   label="Конкретный отдел"
                   selectedValue={filterDraft.departmentId}
@@ -1185,7 +1180,7 @@ export function NativeTasksInboxScreen() {
                   onToggle={() => { setExpandedDirectory((current) => current === 'department' ? null : 'department'); setDirectoryQuery(''); }}
                   onQueryChange={setDirectoryQuery}
                   onSelect={(value) => { setFilterDraft((current) => ({ ...current, departmentId: value })); setExpandedDirectory(null); }}
-                />
+                /> : null}
                 <DirectorySelector
                   kind="controller"
                   label="Контролёр"
@@ -1196,7 +1191,13 @@ export function NativeTasksInboxScreen() {
                   tokens={tokens}
                   onToggle={() => { setExpandedDirectory((current) => current === 'controller' ? null : 'controller'); setDirectoryQuery(''); }}
                   onQueryChange={setDirectoryQuery}
-                  onSelect={(value) => { setFilterDraft((current) => ({ ...current, controllerUserId: value ? Number(value) : undefined })); setExpandedDirectory(null); }}
+                  pending={controllerSearch.pending}
+                  onSelect={(value) => {
+                    const match = controllerSearch.people.find(person => String(person.id) === value);
+                    if (match) setControllers(items => items.some(item => item.id === match.id) ? items : [match, ...items]);
+                    setFilterDraft(current => ({ ...current, controllerUserId: value ? Number(value) : undefined }));
+                    setExpandedDirectory(null);
+                  }}
                 />
                 {filterDraft.viewMode === 'all' ? (
                   <DirectorySelector
@@ -1209,7 +1210,13 @@ export function NativeTasksInboxScreen() {
                     tokens={tokens}
                     onToggle={() => { setExpandedDirectory((current) => current === 'assignee' ? null : 'assignee'); setDirectoryQuery(''); }}
                     onQueryChange={setDirectoryQuery}
-                    onSelect={(value) => { setFilterDraft((current) => ({ ...current, assigneeUserId: value ? Number(value) : undefined })); setExpandedDirectory(null); }}
+                    pending={assigneeSearch.pending}
+                    onSelect={(value) => {
+                      const match = assigneeSearch.people.find(person => String(person.id) === value);
+                      if (match) setAssignees(items => items.some(item => item.id === match.id) ? items : [match, ...items]);
+                      setFilterDraft(current => ({ ...current, assigneeUserId: value ? Number(value) : undefined }));
+                      setExpandedDirectory(null);
+                    }}
                   />
                 ) : null}
               </FilterSection>
@@ -1265,8 +1272,9 @@ function ToggleRow({ label, selected, tokens, onPress, testID }: { label: string
   );
 }
 
-function DirectorySelector({ kind, label, selectedValue, options, expanded, query, tokens, onToggle, onQueryChange, onSelect }: {
+function DirectorySelector({ kind, pending, label, selectedValue, options, expanded, query, tokens, onToggle, onQueryChange, onSelect }: {
   kind: DirectoryKind;
+  pending?: boolean;
   label: string;
   selectedValue: string;
   options: DirectoryOption[];
@@ -1279,7 +1287,10 @@ function DirectorySelector({ kind, label, selectedValue, options, expanded, quer
 }) {
   const selectedLabel = options.find((option) => option.value === selectedValue)?.label || (selectedValue || 'Любой');
   const normalizedQuery = query.trim().toLowerCase();
-  const visibleOptions = options.filter((option) => !normalizedQuery || option.label.toLowerCase().includes(normalizedQuery)).slice(0, 12);
+  const [limit, setLimit] = useState(12);
+  const matchingOptions = kind === 'department' && normalizedQuery
+    ? options.filter(option => option.label.toLowerCase().includes(normalizedQuery)) : options;
+  const visibleOptions = matchingOptions.slice(0, limit);
   const testPrefix = `native-task-${kind}`;
   return (
     <View style={styles.directoryBlock}>
@@ -1289,11 +1300,24 @@ function DirectorySelector({ kind, label, selectedValue, options, expanded, quer
       </Pressable>
       {expanded ? (
         <View style={[styles.directoryOptions, { borderColor: tokens.borderSoft }]}>
-          <View style={[styles.directorySearch, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}><MaterialCommunityIcons name="magnify" size={18} color={tokens.iconMuted} /><TextInput testID={`${testPrefix}-search`} value={query} onChangeText={onQueryChange} placeholder={`Найти: ${label.toLowerCase()}`} placeholderTextColor={tokens.textTertiary} accessibilityLabel={`Поиск: ${label}`} style={[styles.directorySearchInput, { color: tokens.textPrimary }]} /></View>
+          <NativeSearchRow
+            tokens={tokens}
+            testID={`${testPrefix}-search`}
+            value={query}
+            busy={pending}
+            onChangeText={value => { setLimit(12); onQueryChange(value); }}
+            onClear={() => { setLimit(12); onQueryChange(''); }}
+            placeholder={`Найти: ${label.toLowerCase()}`}
+            accessibilityLabel={`Поиск: ${label}`}
+          />
           <DirectoryOptionRow testID={`${testPrefix}-any`} label="Любой" selected={!selectedValue} tokens={tokens} onPress={() => onSelect('')} />
           {visibleOptions.map((option) => <DirectoryOptionRow key={option.value} testID={`${testPrefix}-${option.value}`} label={option.label} selected={selectedValue === option.value} tokens={tokens} onPress={() => onSelect(option.value)} />)}
-          {!visibleOptions.length ? <Text style={[styles.directoryEmpty, { color: tokens.textSecondary }]}>Ничего не найдено</Text> : null}
-          {options.length > visibleOptions.length && !normalizedQuery ? <Text style={[styles.directoryHint, { color: tokens.textSecondary }]}>Показаны первые 12. Используйте поиск.</Text> : null}
+          {!pending && !visibleOptions.length ? <Text style={[styles.directoryEmpty, { color: tokens.textSecondary }]}>Ничего не найдено</Text> : null}
+          {matchingOptions.length > limit ? (
+            <Pressable accessibilityRole="button" style={styles.directoryOption} onPress={() => setLimit(count => count + 12)}>
+              <Text style={{ color: tokens.accentText }}>Показать ещё</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -1320,13 +1344,10 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.82, transform: [{ scale: 0.96 }] },
   offline: { minHeight: 42, borderRadius: 12, paddingHorizontal: 11, marginBottom: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
   offlineText: { flex: 1, fontSize: 13, lineHeight: 18, fontWeight: '700' },
-  searchBox: { marginBottom: 8, minHeight: 48, borderWidth: 1, borderRadius: 14, paddingLeft: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  searchInput: { flex: 1, minHeight: 46, fontSize: 15 },
-  clearButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  searchBox: { marginBottom: 6 },
   toolbarRow: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 13, marginBottom: 6 },
   toolbarButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 8 },
   scopeButton: { flex: 1.25, minWidth: 0, borderWidth: 0 },
-  fab: { position: 'absolute', right: 18, width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
   modeButton: { flex: 1, minWidth: 0, borderWidth: 0, gap: 5, paddingHorizontal: 8 },
   divider: { width: StyleSheet.hairlineWidth, height: 20 },
   toolbarText: { flexShrink: 1, textAlign: 'center', fontSize: 13, fontWeight: '800' },
@@ -1335,10 +1356,10 @@ const styles = StyleSheet.create({
   count: { fontSize: 13, fontWeight: '700' },
   errorCard: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, marginBottom: 9, flexDirection: 'row', alignItems: 'center', gap: 8 },
   error: { flex: 1, fontSize: 13, lineHeight: 18, fontWeight: '700' },
-  retryButton: { minHeight: 40, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
+  retryButton: { minHeight: 44, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
   retryText: { fontSize: 13, fontWeight: '900' },
   listContent: { paddingBottom: 8 },
-  taskSectionHeader: { minHeight: 36, marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
+  taskSectionHeader: { minHeight: 32, marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
   taskSectionTitle: { flex: 1, fontSize: 14, fontWeight: '900' },
   taskSectionCount: { fontSize: 12, fontWeight: '900' },
   completedToggle: { minHeight: 46, borderRadius: 13, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -1381,12 +1402,10 @@ const styles = StyleSheet.create({
   ganttTrack: { height: 18, borderRadius: 9, borderWidth: 1, overflow: 'hidden' },
   tick: { position: 'absolute', top: 0, bottom: 0, width: 1 },
   ganttBar: { position: 'absolute', top: 2, bottom: 2, borderRadius: 7, borderWidth: 1, minWidth: 3 },
-  deadlineBucket: { borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 8 },
   deadlineBucketHeader: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
   deadlineBucketDot: { width: 8, height: 8, borderRadius: 4 },
   deadlineBucketTitle: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: '900' },
   deadlineBucketCount: { borderRadius: 9, overflow: 'hidden', fontSize: 12, fontWeight: '900', paddingHorizontal: 8, paddingVertical: 2 },
-  deadlineBucketEmpty: { fontSize: 13, fontWeight: '700', paddingHorizontal: 12, paddingVertical: 6 },
   modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.42)' },
   backdropDismissLayer: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   filterSheet: { maxHeight: '90%', minHeight: '68%', borderWidth: 1, borderBottomWidth: 0, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: 'hidden' },
@@ -1405,12 +1424,9 @@ const styles = StyleSheet.create({
   directoryLabel: { fontSize: 11, lineHeight: 15, fontWeight: '800' },
   directoryValue: { fontSize: 14, lineHeight: 19, fontWeight: '800', marginTop: 1 },
   directoryOptions: { borderWidth: 1, borderRadius: 14, padding: 8, gap: 2 },
-  directorySearch: { minHeight: 44, borderWidth: 1, borderRadius: 11, paddingLeft: 10, marginBottom: 4, flexDirection: 'row', alignItems: 'center', gap: 7 },
-  directorySearchInput: { flex: 1, minHeight: 42, fontSize: 14 },
   directoryOption: { minHeight: 44, borderRadius: 10, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
   directoryOptionText: { flex: 1, fontSize: 14, lineHeight: 19, fontWeight: '700' },
   directoryEmpty: { textAlign: 'center', fontSize: 13, paddingVertical: 14 },
-  directoryHint: { fontSize: 12, lineHeight: 17, paddingHorizontal: 10, paddingVertical: 6 },
   filterActions: { borderTopWidth: 1, paddingHorizontal: 16, paddingTop: 12, flexDirection: 'row', gap: 10 },
   secondaryAction: { minHeight: 48, borderWidth: 1, borderRadius: 14, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },
   primaryAction: { flex: 1, minHeight: 48, borderRadius: 14, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },

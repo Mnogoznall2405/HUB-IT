@@ -3,7 +3,7 @@ import React from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 
 const mockUnlock = jest.fn(async () => {
-  throw new Error('Не удалось подтвердить отпечаток');
+  throw new Error('Не удалось подтвердить личность');
 });
 const mockUser = { id: 7, username: 'test-user' };
 const mockLogout = jest.fn(async () => undefined);
@@ -75,8 +75,8 @@ it('keeps the biometric lock controls scrollable after returning from background
 
   expect(await screen.findByTestId('app-lock-scroll')).toBeTruthy();
   expect(screen.getByRole('header', { name: 'HUB-IT заблокирован' })).toBeTruthy();
-  expect(screen.getByRole('alert')).toHaveTextContent('Не удалось подтвердить отпечаток');
-  expect(screen.getByRole('button', { name: 'Разблокировать HUB-IT отпечатком пальца' }))
+  expect(screen.getByRole('alert')).toHaveTextContent('Не удалось подтвердить личность');
+  expect(screen.getByRole('button', { name: 'Разблокировать HUB-IT с помощью биометрии' }))
     .toBeEnabled();
 
   expect(screen.getByRole('header')).toHaveStyle({ color: workspaceTokens('light').textPrimary });

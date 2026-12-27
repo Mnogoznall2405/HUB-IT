@@ -608,7 +608,7 @@ export function useThreadSend({
       if (cause instanceof NativeFilePermissionError) {
         Alert.alert(
           'Нет доступа к камере',
-          'Разрешите HUB-IT использовать камеру в настройках Android.',
+          'Разрешите HUB-IT использовать камеру в настройках устройства.',
           [
             { text: 'Отмена', style: 'cancel' },
             { text: 'Открыть настройки', onPress: () => void openAppPermissionSettings() },
@@ -656,7 +656,7 @@ export function useThreadSend({
       if (!permission.granted) {
         Alert.alert(
           'Нет доступа к геопозиции',
-          'Разрешите HUB-IT определять местоположение в настройках Android.',
+          'Разрешите HUB-IT определять местоположение в настройках устройства.',
           [
             { text: 'Отмена', style: 'cancel' },
             { text: 'Открыть настройки', onPress: () => void openAppPermissionSettings() },
@@ -709,7 +709,7 @@ export function useThreadSend({
       if (!permission.granted) {
         Alert.alert(
           'Нет доступа к контактам',
-          'Разрешите HUB-IT читать контакты в настройках Android.',
+          'Разрешите HUB-IT читать контакты в настройках устройства.',
           [
             { text: 'Отмена', style: 'cancel' },
             { text: 'Открыть настройки', onPress: () => void openAppPermissionSettings() },

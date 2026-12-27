@@ -152,7 +152,7 @@ export function AppLockGate() {
       await ScreenCapture.allowScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => undefined);
       void hapticSuccess();
     } catch (cause: unknown) {
-      setError(cause instanceof Error ? cause.message : 'Не удалось подтвердить отпечаток');
+      setError(cause instanceof Error ? cause.message : 'Не удалось подтвердить личность');
       setCredentialLost(cause instanceof BiometricUnavailableError);
       void hapticError();
     } finally {
@@ -196,7 +196,7 @@ export function AppLockGate() {
               importantForAccessibility="no"
             />
             <Text style={styles.title} accessibilityRole="header">HUB-IT заблокирован</Text>
-            <Text style={styles.body}>{settingsError || 'Подтвердите отпечаток, чтобы вернуться к открытой странице.'}</Text>
+            <Text style={styles.body}>{settingsError || 'Подтвердите личность, чтобы вернуться к открытой странице.'}</Text>
             {error ? (
               <Text style={styles.error} accessibilityRole="alert" accessibilityLiveRegion="assertive">
                 {error}
@@ -218,7 +218,7 @@ export function AppLockGate() {
                 onPress={() => { void unlock(); }}
                 loading={unlocking}
                 disabled={unlocking}
-                accessibilityLabel="Разблокировать HUB-IT отпечатком пальца"
+                accessibilityLabel="Разблокировать HUB-IT с помощью биометрии"
               >
                 Разблокировать
               </HubButton>

@@ -1,3 +1,4 @@
+import { reuseListRows } from '../../utils/reuseListRows';
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
@@ -250,10 +251,11 @@ export function useInboxData({
             const byId = new Map(current.map((item) => [item.id, item]));
             page.items.forEach((item) => byId.set(item.id, { ...byId.get(item.id), ...item }));
             const merged = [...byId.values()];
-            return page.has_more ? merged : merged.filter((item) => pageIds.has(item.id));
+            const next = page.has_more ? merged : merged.filter(item => pageIds.has(item.id));
+            return reuseListRows(current, next, item => item.id);
           });
         } else {
-          setItems(page.items);
+          setItems(current => reuseListRows(current, page.items, item => item.id));
         }
         setHasMore(page.has_more);
         setNextCursor(page.next_cursor);

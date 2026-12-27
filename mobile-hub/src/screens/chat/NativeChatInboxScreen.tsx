@@ -1,3 +1,5 @@
+import { HeaderCreateButton } from '../../components/ui/HeaderCreateButton';
+import { useSharedValue } from 'react-native-reanimated';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -24,11 +26,14 @@ import type {
 } from '../../api/types';
 import { useAuth } from '../../auth/AuthContext';
 import {
+  ARCHIVED_CHAT_FOLDER_KEY,
   DEFAULT_CHAT_FOLDER_KEY,
+  getChatFolderNavigationList,
   buildFolderUnreadCounts,
   filterConversationsByFolder,
   isRegularSidebarConversation,
   resolveFolderSwipeTarget,
+  sortInboxConversations,
 } from '../../chat/chatFolders';
 import { isAiConversation, type ChatWorkspaceKey } from '../../chat/chatAiWorkspace';
 import { filterConversationsByLocalQuery } from '../../chat/nativeChatLocalSearch';
@@ -40,7 +45,6 @@ import { ChatFolderManagerSheet } from '../../components/chat/ChatFolderManagerS
 import { ChatFolderTabs } from '../../components/chat/ChatFolderTabs';
 import { ChatConversationSkeleton } from '../../components/chat/ChatListSkeleton';
 import { FolderSwipeHost } from '../../components/chat/FolderSwipeHost';
-import { ChatConversationRow } from '../../components/chat/ChatConversationRow';
 import { ChatKeyboardAvoiding } from '../../components/chat/ChatKeyboardAvoidingHost';
 import { ChatConfirmHost } from '../../components/chat/ChatConfirmDialog';
 import { NewChatSheet } from '../../components/chat/NewChatSheet';
@@ -57,9 +61,7 @@ type InboxListRow =
   | { key: string; type: 'conversation'; item: ChatConversationSummary }
   | { key: string; type: 'message'; item: ChatGlobalMessageSearchHit };
 
-// Rows drawn for a neighbouring folder while swiping: about one screenful.
-const FOLDER_PREVIEW_ROWS = 12;
-const noop = () => undefined;
+const inboxRowKey = (row: InboxListRow) => row.key;
 
 // Legacy workspace=ai links return to chats too.
 export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspaceKey } = {}) {
@@ -209,26 +211,14 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     [conversationIdsByFolder, customFolders, items, systemUnreadCounts],
   );
 
+  // The active tab and both swipe previews share one chronological order.
+  const sortedItems = useMemo(() => sortInboxConversations(items), [items]);
   const filtered = useMemo(() => {
     const query = search.trim();
-    const scoped = query
-      ? (searchItems ?? filterConversationsByLocalQuery(items, query)).filter(isRegularSidebarConversation)
-      : filterConversationsByFolder(items, activeFolderKey, conversationIdsByFolder);
-    return scoped.sort((left, right) => {
-      const leftPinned = left.is_pinned ? 1 : 0;
-      const rightPinned = right.is_pinned ? 1 : 0;
-      if (leftPinned !== rightPinned) return rightPinned - leftPinned;
-      const leftTime = new Date(left.last_message_at || 0).getTime();
-      const rightTime = new Date(right.last_message_at || 0).getTime();
-      return rightTime - leftTime;
-    });
-  }, [
-    activeFolderKey,
-    conversationIdsByFolder,
-    items,
-    search,
-    searchItems,
-  ]);
+    if (!query) return filterConversationsByFolder(sortedItems, activeFolderKey, conversationIdsByFolder);
+    const matches = searchItems ?? filterConversationsByLocalQuery(items, query);
+    return sortInboxConversations(matches.filter(isRegularSidebarConversation));
+  }, [activeFolderKey, conversationIdsByFolder, items, search, searchItems, sortedItems]);
 
   const listRows = useMemo<InboxListRow[]>(() => {
     if (!search.trim()) {
@@ -255,13 +245,12 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     return rows;
   }, [filtered, items, search, searchItems, searchMessages]);
 
-  const showCompose = !searchOpen;
-  const listContentStyle = useMemo(() => ({
-    paddingBottom: bottomInset + (showCompose ? 80 : 0),
-  }), [bottomInset, showCompose]);
-
-  // Folder pager: which folders lie beside the active one, and what they look like
-  // while a swipe is in progress (only the first screenful, drawn on demand).
+  const listContentStyle = useMemo(() => ({ paddingBottom: bottomInset }), [bottomInset]);
+  // The archive is outside normal paging and has one exit back to personal.
+  const pageIndex = useMemo(() => activeFolderKey === ARCHIVED_CHAT_FOLDER_KEY ? 1
+    : Math.max(0, getChatFolderNavigationList(customFolders).findIndex(tab => tab.key === activeFolderKey)),
+  [activeFolderKey, customFolders]);
+  const pagePosition = useSharedValue(pageIndex);
   const prevFolderKey = useMemo(
     () => resolveFolderSwipeTarget(activeFolderKey, 'prev', customFolders),
     [activeFolderKey, customFolders],
@@ -270,27 +259,12 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     () => resolveFolderSwipeTarget(activeFolderKey, 'next', customFolders),
     [activeFolderKey, customFolders],
   );
-  const renderNeighborFolder = useCallback((side: 'prev' | 'next') => {
-    const key = side === 'prev' ? prevFolderKey : nextFolderKey;
-    if (!key) return null;
-    const rows = filterConversationsByFolder(items, key, conversationIdsByFolder)
-      .sort((left, right) => {
-        const pinned = Number(Boolean(right.is_pinned)) - Number(Boolean(left.is_pinned));
-        if (pinned) return pinned;
-        return new Date(right.last_message_at || 0).getTime() - new Date(left.last_message_at || 0).getTime();
-      })
-      .slice(0, FOLDER_PREVIEW_ROWS);
-    if (!rows.length) return <Text style={styles.empty}>По заданным условиям диалогов нет</Text>;
-    return rows.map((item) => (
-      <ChatConversationRow
-        key={item.id}
-        item={item}
-        onPress={noop}
-        typingText={typingByConversation[item.id] || undefined}
-        draftText={draftPreviews.get(item.id) || undefined}
-      />
-    ));
-  }, [conversationIdsByFolder, draftPreviews, items, nextFolderKey, prevFolderKey, styles, typingByConversation]);
+  const neighborRows = useMemo(() => {
+    const rowsFor = (key: string | null): InboxListRow[] =>
+      !key || search.trim() ? [] : filterConversationsByFolder(sortedItems, key, conversationIdsByFolder)
+        .map(item => ({ key: `c-${item.id}`, type: 'conversation', item }));
+    return { prev: rowsFor(prevFolderKey), next: rowsFor(nextFolderKey) };
+  }, [conversationIdsByFolder, sortedItems, nextFolderKey, prevFolderKey, search]);
 
   const renderInboxRow = useCallback(({ item }: ListRenderItemInfo<InboxListRow>) => {
     if (item.type === 'header') {
@@ -337,16 +311,60 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
     typingByConversation,
   ]);
 
-  const emptyLabel = search.trim() || activeFolderKey !== DEFAULT_CHAT_FOLDER_KEY
-    ? 'По заданным условиям диалогов нет'
-    : 'Диалогов пока нет';
+  const renderFolderList = (key: string, rows: InboxListRow[], active: boolean) => {
+    const emptyLabel = search.trim() || key !== DEFAULT_CHAT_FOLDER_KEY
+      ? 'По заданным условиям диалогов нет'
+      : 'Диалогов пока нет';
+    return (
+      <FlatList
+        testID={active ? 'native-chat-inbox-list' : undefined}
+        data={rows}
+        keyExtractor={inboxRowKey}
+        contentContainerStyle={listContentStyle}
+        renderItem={renderInboxRow}
+        directionalLockEnabled
+        scrollEnabled={active}
+        refreshControl={(
+          <RefreshControl
+            enabled={active && !folderSwipeActive}
+            refreshing={active && refreshing}
+            onRefresh={refreshInbox}
+            tintColor={chatTokens.composerActionBg}
+            colors={[chatTokens.composerActionBg]}
+          />
+        )}
+        onEndReached={active ? handleEndReached : undefined}
+        onEndReachedThreshold={0.35}
+        initialNumToRender={12}
+        maxToRenderPerBatch={10}
+        windowSize={active ? 7 : 3}
+        keyboardShouldPersistTaps="handled"
+        ListHeaderComponent={searchError || (items.length > 0 && (error || offlineMode)) ? (
+          <View style={styles.notice} accessibilityLiveRegion="polite">
+            <MaterialCommunityIcons name="cloud-off-outline" size={18} color={chatTokens.warningText} />
+            <Text style={styles.noticeText}>
+              {searchError || error || (search.trim() ? 'Поиск по сохранённым диалогам' : 'Нет сети. Показаны сохранённые диалоги.')}
+            </Text>
+          </View>
+        ) : null}
+        ListEmptyComponent={searchError ? null : (
+          <Text style={styles.empty}>
+            {searching ? 'Ищем диалоги и сообщения…' : emptyLabel}
+          </Text>
+        )}
+        ListFooterComponent={active && loadingMore && !searchItems ? (
+          <ActivityIndicator style={styles.moreLoader} color={chatTokens.composerActionBg} />
+        ) : null}
+      />
+    );
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <ChatKeyboardAvoiding style={styles.keyboard}>
       {searchOpen ? (
         <View style={styles.header}>
-          <IconButton icon="arrow-left" accessibilityLabel="Закрыть поиск чатов" onPress={closeSearch} />
+          <IconButton style={styles.headerButton} icon="arrow-left" accessibilityLabel="Закрыть поиск чатов" onPress={closeSearch} />
           <TextInput
             autoFocus
             value={search}
@@ -360,25 +378,33 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
             returnKeyType="search"
           />
           {search ? (
-            <IconButton icon="close" accessibilityLabel="Очистить поиск" onPress={() => setSearch('')} />
+            <IconButton style={styles.headerButton} icon="close" accessibilityLabel="Очистить поиск" onPress={() => setSearch('')} />
           ) : null}
         </View>
       ) : (
         <View style={styles.header}>
           <View style={styles.headerTitleBlock}>
             <Text style={styles.headerTitle} accessibilityRole="header">Чаты</Text>
-            <HubConnectionInline showHub />
+            <HubConnectionInline showHub style={styles.connection} />
           </View>
 
-          <IconButton icon="tray-arrow-up" accessibilityLabel="Очередь отправки" onPress={() => router.push('/(shell)/chat/outbox')} />
-          <IconButton icon="magnify" accessibilityLabel="Открыть поиск чатов" onPress={() => setSearchOpen(true)} />
-          <IconButton icon="dots-vertical" accessibilityLabel="Управление папками" onPress={() => setFolderManagerOpen(true)} />
+          <HeaderCreateButton
+            label={offlineMode ? 'Черновик группы' : 'Создать диалог'}
+            disabled={!canCreateChat}
+            backgroundColor={chatTokens.composerActionBg}
+            color={chatTokens.composerActionText}
+            onPress={() => offlineMode ? setNewChatOpen(true) : void openNewChat()}
+          />
+          <IconButton style={styles.headerButton} icon="tray-arrow-up" accessibilityLabel="Очередь отправки" onPress={() => router.push('/(shell)/chat/outbox')} />
+          <IconButton style={styles.headerButton} icon="magnify" accessibilityLabel="Открыть поиск чатов" onPress={() => setSearchOpen(true)} />
+          <IconButton style={styles.headerButton} icon="dots-vertical" accessibilityLabel="Управление папками" onPress={() => setFolderManagerOpen(true)} />
         </View>
       )}
       <ChatFolderTabs
         activeFolderKey={activeFolderKey}
         customFolders={customFolders}
         unreadCounts={unreadCounts}
+        pagePosition={loading || (error && !items.length) || activeFolderKey === ARCHIVED_CHAT_FOLDER_KEY ? undefined : pagePosition}
         onFolderChange={changeFolder}
       />
 
@@ -409,66 +435,23 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
           enabled={!search.trim()}
           capture
           folderKey={activeFolderKey}
-          hasPrev={Boolean(prevFolderKey)}
-          hasNext={Boolean(nextFolderKey)}
-          renderNeighbor={renderNeighborFolder}
+          key={ownerId}
+          pageIndex={pageIndex}
+          pagePosition={pagePosition}
+          prevKey={prevFolderKey}
+          nextKey={nextFolderKey}
+          renderNeighbor={side => renderFolderList(
+            (side === 'prev' ? prevFolderKey : nextFolderKey) ?? activeFolderKey, neighborRows[side], false,
+          )}
           onSwipeFolder={swipeFolder}
           onSwipeEngage={setFolderSwipeActive}
         >
-        <FlatList
-          testID="native-chat-inbox-list"
-          data={listRows}
-          keyExtractor={(item) => item.key}
-          contentContainerStyle={listContentStyle}
-          renderItem={renderInboxRow}
-          refreshControl={folderSwipeActive ? undefined : (
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={refreshInbox}
-              tintColor={chatTokens.composerActionBg}
-              colors={[chatTokens.composerActionBg]}
-            />
-          )}
-          onEndReached={handleEndReached}
-          onEndReachedThreshold={0.35}
-          initialNumToRender={12}
-          maxToRenderPerBatch={10}
-          windowSize={7}
-          keyboardShouldPersistTaps="handled"
-          ListHeaderComponent={searchError || (items.length > 0 && (error || offlineMode)) ? (
-            <View style={styles.notice} accessibilityLiveRegion="polite">
-              <MaterialCommunityIcons name="cloud-off-outline" size={18} color={chatTokens.warningText} />
-              <Text style={styles.noticeText}>
-                {searchError || error || (search.trim() ? 'Поиск по сохранённым диалогам' : 'Нет сети. Показаны сохранённые диалоги.')}
-              </Text>
-            </View>
-          ) : null}
-          ListEmptyComponent={searchError ? null : (
-            <Text style={styles.empty}>
-              {searching ? 'Ищем диалоги и сообщения…' : emptyLabel}
-            </Text>
-          )}
-          ListFooterComponent={loadingMore && !searchItems ? (
-            <ActivityIndicator style={styles.moreLoader} color={chatTokens.composerActionBg} />
-          ) : null}
-        />
+          {renderFolderList(activeFolderKey, listRows, true)}
         </FolderSwipeHost>
       )}
 
-      {showCompose ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={offlineMode ? 'Черновик группы' : 'Создать диалог'}
-          disabled={!canCreateChat}
-          accessibilityState={{ disabled: !canCreateChat }}
-          onPress={() => offlineMode ? setNewChatOpen(true) : void openNewChat()}
-          style={({ pressed }) => [styles.compose, { bottom: bottomInset + 14 }, (pressed || !canCreateChat) && styles.pressed]}
-        >
-          <MaterialCommunityIcons name="pencil" size={24} color="#fff" />
-        </Pressable>
-      ) : null}
       <ChatFolderManagerSheet
-        key={ownerId}
+        key={`folders-${ownerId}`}
         visible={folderManagerOpen}
         folders={customFolders}
         conversations={folderManagerOpen ? items.filter(isRegularSidebarConversation) : undefined}
@@ -519,7 +502,7 @@ export function NativeChatInboxScreen(_props: { requestedWorkspace?: ChatWorkspa
         }}
       />
       <NewChatSheet
-        key={ownerId}
+        key={`new-chat-${ownerId}`}
         ownerId={ownerId}
         visible={canCreateChat && newChatOpen}
         offline={offlineMode}
@@ -559,7 +542,7 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: chatTokens.sidebarBg },
   keyboard: { flex: 1 },
   header: {
-    minHeight: 56,
+    minHeight: 50,
     flexDirection: 'row',
     alignItems: 'center',
     paddingRight: 4,
@@ -570,27 +553,14 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   headerTitleBlock: {
     flex: 1,
     minWidth: 0,
-    marginLeft: 16,
+    marginLeft: 14,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
   headerTitle: { fontSize: 20, lineHeight: 24, fontWeight: '700', color: chatTokens.textPrimary },
-  compose: {
-    position: 'absolute',
-    right: 16,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: chatTokens.composerActionBg,
-    alignItems: 'center',
-    justifyContent: 'center',
-    elevation: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.18,
-    shadowRadius: 4,
-  },
+  connection: { flexShrink: 1 },
+  headerButton: { margin: 0, width: 44, height: 44 },
   search: {
     flex: 1,
     minWidth: 0,

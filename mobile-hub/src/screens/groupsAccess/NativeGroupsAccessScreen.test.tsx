@@ -65,6 +65,9 @@ it('loads only the bounded folder snapshot and exposes its freshness', async () 
   expect(view.getByText('608')).toBeTruthy();
   expect(view.getByText('515')).toBeTruthy();
   expect(view.queryByText('Обновить снимок')).toBeNull();
+  await fireEvent.press(view.getByRole('button', { name: 'Закрыть' }));
+  expect(view.queryByText('608')).toBeNull();
+  expect(view.getByText('Общие/Проекты')).toBeTruthy();
   await view.unmount();
 });
 

@@ -31,7 +31,7 @@ export const PERSONAL_SETTINGS_SECTIONS: AccountSection[] = [
   {
     key: 'notifications',
     label: 'Уведомления',
-    description: 'Каналы и Android push',
+    description: 'Каналы и push-уведомления',
     icon: 'bell-outline',
     nativeHref: '/(shell)/menu/settings/notifications',
   },
@@ -45,14 +45,14 @@ export const PERSONAL_SETTINGS_SECTIONS: AccountSection[] = [
   {
     key: 'app',
     label: 'Приложение',
-    description: 'Обновление APK, блокировка и диагностика',
+    description: 'Обновления, блокировка и диагностика',
     icon: 'cellphone-cog',
     nativeHref: '/(shell)/menu/settings/app',
   },
   {
     key: 'about',
     label: 'О HUB-IT',
-    description: 'Версия APK и канал preview',
+    description: 'Версия и номер сборки',
     icon: 'information-outline',
     nativeHref: '/(shell)/menu/settings/about',
   },

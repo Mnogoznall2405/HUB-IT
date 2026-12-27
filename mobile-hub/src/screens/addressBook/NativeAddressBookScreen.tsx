@@ -1,3 +1,4 @@
+import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -9,7 +10,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
@@ -199,23 +199,16 @@ const AddressBookSearchField = memo(function AddressBookSearchField({
     return () => clearTimeout(timer);
   }, [offline, onCommit, text]);
   return (
-    <View style={[styles.searchBox, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-      <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
-      <TextInput
+    <View style={styles.searchBox}>
+      <NativeSearchRow
+        tokens={tokens}
         testID="address-book-search-input"
         value={text}
         onChangeText={setText}
+        onClear={() => setText('')}
         placeholder={SEARCH_PLACEHOLDER}
-        placeholderTextColor={tokens.textTertiary}
-        style={[styles.search, { color: tokens.textPrimary }]}
         accessibilityLabel="Поиск в адресной книге"
-        returnKeyType="search"
       />
-      {text ? (
-        <Pressable onPress={() => setText('')} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.headerAction}>
-          <MaterialCommunityIcons name="close" size={18} color={tokens.iconMuted} />
-        </Pressable>
-      ) : null}
     </View>
   );
 });
@@ -458,7 +451,7 @@ function AddressBookContent() {
         .then((stored) => {
           if (job !== deferredWriteJobRef.current || directoryRef.current !== payload) return;
           failedWriteRef.current = stored ? null : payload;
-          setSnapshotError(stored ? '' : 'Адресная книга загружена, но offline-копию обновить не удалось.');
+          setSnapshotError(stored ? '' : 'Адресная книга загружена, но офлайн-копию обновить не удалось.');
         });
     };
     InteractionManager.runAfterInteractions(() => {
@@ -954,42 +947,44 @@ function AddressBookContent() {
       scroll={false}
       contentUnderNav
     >
-      {canViewDismissed ? (
-        <View style={styles.modesRow} accessibilityLabel="Вкладки адресной книги">
-          {([
-            { key: 'active', label: 'Сотрудники', testID: 'address-book-tab-active' },
-            { key: 'dismissed', label: 'Уволенные', testID: 'address-book-tab-dismissed' },
-          ] as const).map((segment) => {
-            const active = (tab === 'dismissed') === (segment.key === 'dismissed');
-            return (
-              <Pressable
-                key={segment.key}
-                testID={segment.testID}
-                onPress={() => handleTabChange(segment.key)}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                accessibilityLabel={segment.label}
-                style={[
-                  styles.modeSegment,
-                  {
-                    borderBottomColor: active ? tokens.accentText : tokens.borderSoft,
-                  },
-                ]}
-              >
-                <Text
+      <View style={styles.searchControls}>
+        {canViewDismissed ? (
+          <View style={styles.modesRow} accessibilityLabel="Вкладки адресной книги">
+            {([
+              { key: 'active', label: 'Сотрудники', testID: 'address-book-tab-active' },
+              { key: 'dismissed', label: 'Уволенные', testID: 'address-book-tab-dismissed' },
+            ] as const).map((segment) => {
+              const active = (tab === 'dismissed') === (segment.key === 'dismissed');
+              return (
+                <Pressable
+                  key={segment.key}
+                  testID={segment.testID}
+                  onPress={() => handleTabChange(segment.key)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={segment.label}
                   style={[
-                    styles.modeSegmentLabel,
-                    { color: active ? tokens.accentText : tokens.textSecondary },
+                    styles.modeSegment,
+                    {
+                      borderBottomColor: active ? tokens.accentText : tokens.borderSoft,
+                    },
                   ]}
                 >
-                  {segment.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      ) : null}
-      <AddressBookSearchField tokens={tokens} onCommit={handleSearchCommit} offline={offlineMode} />
+                  <Text
+                    style={[
+                      styles.modeSegmentLabel,
+                      { color: active ? tokens.accentText : tokens.textSecondary },
+                    ]}
+                  >
+                    {segment.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+        <AddressBookSearchField tokens={tokens} onCommit={handleSearchCommit} offline={offlineMode} />
+      </View>
       {remoteItems.length > 0 ? (
         <Text style={[styles.updated, { color: tokens.textSecondary }]}>
           {offlineMode ? 'Последние результаты с сервера. Весь справочник без сети недоступен.'
@@ -1105,7 +1100,7 @@ function AddressBookContent() {
           testID="address-book-entry-list"
           ListHeaderComponent={favoritesCount && listMode === 'all' && !query.trim() ? (
             <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 8, paddingVertical: 10 }} accessibilityLabel="Избранные сотрудники">
+              contentContainerStyle={{ gap: 8, paddingBottom: 6 }} accessibilityLabel="Избранные сотрудники">
               {favoriteCodes.map(code => {
                 const index = liveCodes.get(code);
                 if (index == null) return null;
@@ -1114,11 +1109,11 @@ function AddressBookContent() {
                 return (
                   <Pressable key={code} accessibilityRole="button" accessibilityLabel={`Избранное: ${name}`}
                     onPress={() => handleSelectEntry(person, getEntryKey(person, index))}
-                    style={{ width: 82, alignItems: 'center', gap: 5 }}>
-                    <View style={{ backgroundColor: identityColor(name), width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' }}>
+                    style={{ minHeight: 44, maxWidth: 200, flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 8, borderRadius: 12, backgroundColor: tokens.panelSolid }}>
+                    <View style={{ backgroundColor: identityColor(name), width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' }}>
                       <Text style={{ color: '#fff', fontWeight: '800' }}>{getInitials(name)}</Text>
                     </View>
-                    <Text numberOfLines={1} style={{ color: tokens.textPrimary, fontSize: 13 }}>{name.split(' ')[0]}</Text>
+                    <Text numberOfLines={1} style={{ color: tokens.textPrimary, fontSize: 13, flexShrink: 1 }}>{name}</Text>
                   </Pressable>
                 );
               })}
@@ -1200,11 +1195,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  searchControls: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 },
   modesRow: {
+    flexBasis: 280,
+    flexGrow: 1,
+    flexShrink: 1,
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 6,
-    marginBottom: 8,
   },
   modeSegment: {
     flexGrow: 1,
@@ -1225,17 +1223,7 @@ const styles = StyleSheet.create({
   },
   modeClearLabel: { fontSize: 13 },
   updated: { fontSize: 12, marginBottom: 10 },
-  searchBox: {
-    minHeight: 44,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 8,
-  },
-  search: { flex: 1, minHeight: 40, fontSize: 15 },
+  searchBox: { flexBasis: 320, flexGrow: 1, flexShrink: 1 },
   list: { flex: 1 },
   warning: { fontSize: 12, fontWeight: '600', marginBottom: 8 },
   emptyList: { flexGrow: 1, justifyContent: 'center', paddingVertical: 32 },

@@ -1,5 +1,7 @@
+import { Platform } from 'react-native';
 import apiClient from './client';
 import {
+  registerNativePushToken,
   getMailUnreadCount,
   getMailUnreadSnapshot,
   getMailNotificationFeed,
@@ -28,6 +30,17 @@ const mockedClient = apiClient as unknown as {
 
 describe('notificationApi inbox contract', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  it.each(['ios', 'android'] as const)('registers the correct delivery platform for %s', async platform => {
+    const original = Platform.OS;
+    try {
+      Platform.OS = platform;
+      (apiClient.put as jest.Mock).mockResolvedValueOnce({ data: { registered: true } });
+      await registerNativePushToken('fcm', 'phone');
+      expect(apiClient.put).toHaveBeenCalledWith('/settings/notifications/native-push-token',
+        expect.objectContaining({ platform, device_id: 'phone', token: 'fcm' }));
+    } finally { Platform.OS = original; }
+  });
 
   it('loads the unread HUB inbox with bounded parameters', async () => {
     mockedClient.get.mockResolvedValue({

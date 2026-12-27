@@ -85,6 +85,7 @@ describe('NativeMenuScreen', () => {
     const view = await render(<NativeMenuScreen />);
     const search = view.getByLabelText('Поиск по меню');
     await fireEvent.changeText(search, '  ЗаДаЧ ');
+    expect(view.queryByTestId('mobile-menu-profile-card')).toBeNull();
     expect(view.getByLabelText('Открыть Задачи')).toBeTruthy();
     expect(view.queryByLabelText('Открыть настройки')).toBeNull();
     await fireEvent.changeText(search, 'нет-такого-раздела');
@@ -93,7 +94,21 @@ describe('NativeMenuScreen', () => {
     await fireEvent.press(view.getByLabelText('Офлайн-данные и очередь отправки'));
     expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/menu/settings/app', params: { section: 'offline' } });
     await fireEvent.press(view.getByLabelText('Очистить поиск'));
+    expect(view.getByTestId('mobile-menu-profile-card')).toBeTruthy();
     expect(view.getByLabelText('Открыть настройки')).toBeTruthy();
+  });
+
+  it('finds the visible drive name and account and assistant actions', async () => {
+    const view = await render(<NativeMenuScreen />);
+    const search = view.getByLabelText('Поиск по меню');
+    await fireEvent.changeText(search, 'Мой диск');
+    expect(view.getByLabelText('Открыть Мои файлы')).toBeTruthy();
+    await fireEvent.changeText(search, 'OpenCode');
+    expect(view.getByLabelText('Открыть OpenCode')).toBeTruthy();
+    await fireEvent.changeText(search, 'Профиль');
+    expect(view.getByTestId('mobile-menu-profile-card')).toBeTruthy();
+    await fireEvent.changeText(search, 'Выйти');
+    expect(view.getByTestId('mobile-menu-action-logout')).toBeTruthy();
   });
 
   it('shows the compact update action only when a newer APK is available', async () => {

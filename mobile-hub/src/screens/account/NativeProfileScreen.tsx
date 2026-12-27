@@ -263,7 +263,7 @@ export function NativeProfileScreen() {
     >
       {!passwordOpen ? <AccountStatusText tokens={tokens} error={status.error} message={status.message} /> : null}
       <View style={[styles.hero, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-        <Cover height={102} />
+        <Cover height={66} />
         <View style={{ padding: 4, borderRadius: 52, backgroundColor: tokens.panelSolid }}>
           {avatarUrl ? (
             <Image source={{ uri: avatarUrl }} style={styles.avatarImage} />
@@ -464,17 +464,17 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     alignItems: 'center',
     padding: 14,
-    paddingTop: 50,
-    gap: 12,
+    paddingTop: 24,
+    gap: 8,
   },
   avatar: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
+    width: 80,
+    height: 80,
+    borderRadius: 40,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarImage: { width: 96, height: 96, borderRadius: 48 },
+  avatarImage: { width: 80, height: 80, borderRadius: 48 },
   avatarText: { color: '#fff', fontWeight: '900', fontSize: 22 },
   avatarBusy: {
     ...StyleSheet.absoluteFill,

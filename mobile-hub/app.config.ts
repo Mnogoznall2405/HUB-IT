@@ -7,6 +7,7 @@ const { readMobileVersionMetadata } = require('./scripts/mobile-version.cjs') as
   readMobileVersionMetadata: () => { version: string; versionCode: number };
 };
 
+const iosGoogleServicesFile = process.env.EXPO_IOS_GOOGLE_SERVICES_FILE?.trim();
 const googleServicesFile = String(process.env.EXPO_GOOGLE_SERVICES_FILE || '').trim();
 const easProjectId = String(process.env.EXPO_EAS_PROJECT_ID || '').trim();
 const androidHttpsAppLinks = buildAndroidHttpsAppLinksConfig(
@@ -25,7 +26,12 @@ const config: ExpoConfig = {
   ios: {
     bundleIdentifier: 'ru.zsgp.hubit.mobile',
     buildNumber: String(mobileVersion.versionCode),
+    supportsTablet: true,
+    ...(iosGoogleServicesFile ? { googleServicesFile: iosGoogleServicesFile } : {}),
     infoPlist: {
+      CFBundleDevelopmentRegion: 'ru',
+      FirebaseMessagingAutoInitEnabled: false,
+      FirebaseAppDelegateProxyEnabled: false,
       NSContactsUsageDescription: 'Разрешить HUB-IT выбрать контакт для отправки в чат.',
     },
   },
@@ -62,6 +68,7 @@ const config: ExpoConfig = {
     ],
     'expo-asset',
     ['expo-font', {
+      ios: { fonts: ['./assets/Manrope-Bold.ttf', './assets/Manrope-ExtraBold.ttf'] },
       android: {
         fonts: [{
           fontFamily: 'Manrope',
@@ -90,7 +97,21 @@ const config: ExpoConfig = {
         enableBackgroundPlayback: false,
       },
     ],
-    'expo-sharing',
+    './plugins/withHubitIosShare',
+    ['expo-sharing', {
+      ios: {
+        enabled: true,
+        appGroupId: 'group.ru.zsgp.hubit.mobile',
+        activationRule: {
+          supportsText: true,
+          supportsWebUrlWithMaxCount: 50,
+          supportsImageWithMaxCount: 50,
+          supportsMovieWithMaxCount: 50,
+          supportsFileWithMaxCount: 50,
+          supportsAttachmentsWithMaxCount: 50,
+        },
+      },
+    }],
     [
       'expo-media-library',
       {
@@ -101,6 +122,8 @@ const config: ExpoConfig = {
     [
       'expo-location',
       {
+        locationAlwaysPermission: false,
+        locationAlwaysAndWhenInUsePermission: false,
         locationWhenInUsePermission: 'Разрешить HUB-IT определять местоположение для отправки геопозиции.',
       },
     ],
@@ -117,6 +140,7 @@ const config: ExpoConfig = {
       'expo-notifications',
       {
         defaultChannel: 'hubit_default',
+        enableBackgroundRemoteNotifications: true,
       },
     ],
     [
@@ -131,6 +155,9 @@ const config: ExpoConfig = {
     [
       'expo-build-properties',
       {
+        ios: {
+          extraPods: [{ name: 'GoogleUtilities', modular_headers: true }],
+        },
         android: {
           compileSdkVersion: 36,
           targetSdkVersion: 36,
