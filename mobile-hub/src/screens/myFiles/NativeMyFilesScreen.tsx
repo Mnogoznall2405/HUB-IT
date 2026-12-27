@@ -251,7 +251,8 @@ function NativeMyFilesContent({ libraryId, onSwitch }: { libraryId?: string; onS
   const [fileQuery, setFileQuery] = useState('');
   const [offlineFileIds, setOfflineFileIds] = useState<Set<string>>(() => new Set());
   const [quota, setQuota] = useState<MyFilesQuota | null>(null);
-  const [retentionDays, setRetentionDays] = useState<number | null>(null);
+  const [personalRetentionDays, setRetentionDays] = useState<number | null>(null);
+  const retentionDays = libraryId ? 0 : personalRetentionDays;
   const [pendingFiles, setPendingFiles] = useState<NativeMyFileUpload[]>([]);
   const [pickingFiles, setPickingFiles] = useState(false);
   const [expiringOnly, setExpiringOnly] = useState(false);
@@ -1658,7 +1659,7 @@ function NativeMyFilesContent({ libraryId, onSwitch }: { libraryId?: string; onS
           </Pressable>
         ) : null}
         {canWrite && view !== 'trash' && view !== 'offline' ? (
-          <Pressable testID="native-my-files-open-upload" accessibilityRole="button" accessibilityLabel="Загрузить" onPress={() => { setRetentionDays(libraryId ? 0 : null); setPendingFiles([]); setUploadRetryReady(false); setUploadOpen(true); }} style={[styles.uploadButton, { backgroundColor: tokens.primary }]}>
+          <Pressable testID="native-my-files-open-upload" accessibilityRole="button" accessibilityLabel="Загрузить" onPress={() => { setRetentionDays(null); setPendingFiles([]); setUploadRetryReady(false); setUploadOpen(true); }} style={[styles.uploadButton, { backgroundColor: tokens.primary }]}>
             <MaterialCommunityIcons name="cloud-upload-outline" size={18} color="#fff" />
             <Text style={styles.uploadButtonText}>{uploadState || packingFolder ? 'Загрузка…' : 'Загрузить'}</Text>
           </Pressable>

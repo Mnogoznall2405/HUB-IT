@@ -149,7 +149,7 @@ it('uses the current shared folder role, not a stale edit permission or a person
   expect(view.queryByTestId('native-my-file-share-link-f-1')).toBeNull();
 });
 
-it('uploads into the selected library root without a personal expiry', async () => {
+it('uploads consecutive batches into the selected library without a personal expiry', async () => {
   const library = { id: 'team', name: 'Проект', my_role: 'edit' };
   jest.mocked(myFilesApi.listMyFileLibraries).mockResolvedValue([library]);
   const view = await render(<NativeMyFilesScreen />);
@@ -165,6 +165,14 @@ it('uploads into the selected library root without a personal expiry', async () 
   await pressAndFlush(view.getByTestId('native-my-files-add-files'));
   await pressAndFlush(view.getByTestId('native-my-files-upload'));
   expect(transfers.uploadNativeMyFile).toHaveBeenCalledWith(file, 0, expect.objectContaining({ libraryId: 'team', folderId: null }));
+
+  const nextFile = { ...file, uri: 'file://b.txt', name: 'b.txt' };
+  (transfers.pickNativeMyFiles as jest.Mock).mockResolvedValueOnce([nextFile]);
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await pressAndFlush(view.getByTestId('native-my-files-upload'));
+  expect(transfers.uploadNativeMyFile).toHaveBeenNthCalledWith(
+    2, nextFile, 0, expect.objectContaining({ libraryId: 'team', folderId: null }),
+  );
 });
 
 it('loads quota and opens a ready file through the native viewer', async () => {
