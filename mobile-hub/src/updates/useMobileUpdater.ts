@@ -39,6 +39,7 @@ export const MOBILE_UPDATE_AUTO_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
 export type MobileUpdaterState = {
   status: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'paused' | 'verifying' | 'ready' | 'installing' | 'error';
+  checkFailed?: boolean;
   backgroundState?: 'queued' | 'running';
   currentVersion: string;
   currentBuild: string;
@@ -160,6 +161,7 @@ export function useMobileUpdaterController() {
       updateState((current) => ({
         ...current,
         status: 'checking',
+        checkFailed: false,
         message: 'Проверяем обновления…',
         canOpenInstallerSettings: false,
       }));
@@ -211,14 +213,11 @@ export function useMobileUpdaterController() {
       } catch (error) {
         return updateState((current) => ({
           ...current,
-          // A cached feed must not mask the failed check as «Готово.»: the
-          // menu's «Повторить» re-fetches instead of installing a stale
-          // version silently.
+          // Never install from the last successful feed after a failed refresh.
           status: 'error',
+          checkFailed: true,
           lastCheckedAt: checkedAt,
-          message: current.feed
-            ? `${getMobileUpdateErrorMessage(error)} Ранее найденная версия ${current.feed.version} остаётся доступной для установки.`
-            : getMobileUpdateErrorMessage(error),
+          message: getMobileUpdateErrorMessage(error),
         }));
       }
     })();
@@ -248,6 +247,8 @@ export function useMobileUpdaterController() {
     const current = stateRef.current;
     const feed = feedOverride || current.feed;
     if (!feed || isBusy(current.status) || installInFlightRef.current) return current;
+    if (current.checkFailed) return checkForUpdate();
+    if (feed !== current.feed || !hasPendingMobileUpdate(current)) return current;
     if (current.status === 'checking' || checkInFlightRef.current) return current;
     installInFlightRef.current = true;
     installerStartedRef.current = false;
@@ -257,6 +258,7 @@ export function useMobileUpdaterController() {
       ...latest,
       feed,
       status: latest.status === 'ready' ? 'verifying' : 'downloading',
+      message: progressMessage(feed, latest.status === 'ready' ? 'verifying' : 'downloading'),
       canOpenInstallerSettings: false,
     }));
     try {
@@ -292,6 +294,8 @@ export function useMobileUpdaterController() {
         await downloadAndInstallMobileUpdate(feed, (progress) => applyProgress(feed, progress));
       }
       void recordReleaseHealthMetric('update_installer_opened');
+      // Android may resume the app before the activity promise resolves.
+      if (stateRef.current.status === 'ready') return stateRef.current;
       return updateState((latest) => ({
         ...latest,
         feed,
@@ -344,7 +348,7 @@ export function useMobileUpdaterController() {
     } finally {
       installInFlightRef.current = false;
     }
-  }, [applyProgress, updateState]);
+  }, [applyProgress, checkForUpdate, updateState]);
 
   const pauseUpdate = useCallback(async () => {
     if (stateRef.current.status !== 'downloading' || stateRef.current.backgroundState) {
@@ -393,6 +397,7 @@ export function useMobileUpdaterController() {
       reopenAfterSettingsRef.current = false;
       try {
         await installPreparedMobileUpdate(current.feed, (progress) => applyProgress(current.feed!, progress));
+        if (stateRef.current.status === 'ready') return stateRef.current;
         return updateState((latest) => ({
           ...latest,
           status: 'installing',
@@ -418,7 +423,9 @@ export function useMobileUpdaterController() {
     return current;
   }, [applyProgress, updateState]);
 
-  const backgroundActive = state.status === 'downloading' && Boolean(state.backgroundState) && Boolean(state.feed);
+  // Keep the same polling effect alive while adopting a completed file.
+  const backgroundActive = (state.status === 'downloading' || state.status === 'verifying')
+    && Boolean(state.backgroundState) && Boolean(state.feed);
   const backgroundFeed = state.feed;
 
   useEffect(() => {
@@ -433,11 +440,22 @@ export function useMobileUpdaterController() {
       try {
         // Only the native job is queried while polling: the full inspect
         // (SecureStore + directory scan) belongs to the initial feed check.
-        const snapshot = await inspectBackgroundWork(feed);
+        const snapshot = await inspectBackgroundWork(feed, () => {
+          const latest = stateRef.current;
+          if (cancelled || latest.feed !== feed || !latest.backgroundState) return;
+          updateState({
+            ...latest,
+            status: 'verifying',
+            message: progressMessage(feed, 'verifying'),
+            progress: 1,
+            bytesWritten: feed.sizeBytes,
+            totalBytes: feed.sizeBytes,
+          });
+        });
         if (cancelled) return;
         failures = 0;
         const latest = stateRef.current;
-        if (latest.feed !== feed || latest.status !== 'downloading' || !latest.backgroundState) return;
+        if (latest.feed !== feed || !latest.backgroundState) return;
         if (!snapshot || snapshot.kind === 'empty') {
           // No job at all (e.g. cache eviction): stop polling and leave an
           // explicit retry; the downloaded byte count stays visible.
@@ -487,9 +505,10 @@ export function useMobileUpdaterController() {
       } catch (error) {
         if (cancelled) return;
         const latest = stateRef.current;
-        if (latest.feed !== feed || latest.status !== 'downloading' || !latest.backgroundState) return;
-        if (error instanceof MobileUpdateError && (error.code === 'download_hash' || error.code === 'download_size')) {
-          // Corrupt download: surface the integrity error, never loop on it.
+        if (latest.feed !== feed || !latest.backgroundState) return;
+        if (latest.status === 'verifying' || (error instanceof MobileUpdateError
+          && (error.code === 'download_hash' || error.code === 'download_size'))) {
+          // Failed adoption or integrity check: require explicit retry.
           updateState({
             ...latest,
             status: 'error',
@@ -564,11 +583,14 @@ export function MobileUpdateProvider({ children }: { children: ReactNode }) {
     })) return;
     lastAutoCheckAtRef.current = now;
     void checkForUpdate();
-  }, [checkForUpdate, offlineMode, updaterState.status, user]);
+  }, [checkForUpdate, offlineMode, updaterState.lastCheckedAt, updaterState.status, user]);
 
   useEffect(() => {
+    if (Platform.OS !== 'android' || !user?.id || offlineMode) return;
     autoCheck();
-  }, [autoCheck, user?.id]);
+    const timer = setInterval(autoCheck, MOBILE_UPDATE_AUTO_CHECK_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [autoCheck, offlineMode, user?.id]);
 
   useEffect(() => {
     // WorkManager downloads are process-independent and network-constrained

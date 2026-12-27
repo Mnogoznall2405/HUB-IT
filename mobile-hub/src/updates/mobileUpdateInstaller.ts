@@ -21,7 +21,8 @@ import {
 const APK_MIME_TYPE = 'application/vnd.android.package-archive';
 const ANDROID_VIEW_ACTION = 'android.intent.action.VIEW';
 const FLAG_GRANT_READ_URI_PERMISSION = 0x00000001;
-const HASH_CHUNK_BYTES = 512 * 1024;
+const HASH_CHUNK_BYTES = 128 * 1024;
+const HASH_SLICE_MS = 8;
 const DOWNLOAD_STATE_KEY = 'hubit_mobile_update_download_v1';
 
 export type MobileUpdateProgress = {
@@ -66,13 +67,16 @@ async function hashUpdateFile(file: File): Promise<string> {
   const hash = sha256.create();
   const handle = file.open(FileMode.ReadOnly);
   try {
-    let chunkCount = 0;
+    // Yield to gestures and the progress UI even on slower devices.
+    let deadline = performance.now() + HASH_SLICE_MS;
     while (handle.offset !== null && handle.size !== null && handle.offset < handle.size) {
       const remaining = handle.size - handle.offset;
-      hash.update(handle.readBytes(Math.min(HASH_CHUNK_BYTES, remaining)));
-      chunkCount += 1;
-      if (chunkCount % 8 === 0) {
+      const chunk = handle.readBytes(Math.min(HASH_CHUNK_BYTES, remaining));
+      if (!chunk.length) throw new MobileUpdateError('download_size');
+      hash.update(chunk);
+      if (performance.now() >= deadline) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        deadline = performance.now() + HASH_SLICE_MS;
       }
     }
     return bytesToHex(hash.digest());
@@ -237,6 +241,7 @@ async function adoptCompletedBackgroundUpdate(
 
 export async function inspectBackgroundWork(
   feed: MobileUpdateFeed,
+  onVerifying?: () => void,
 ): Promise<MobileUpdateDownloadSnapshot | null> {
   if (!hasBackgroundUpdateSupport()) return null;
   // A rejected native query is a real failure the caller must see: mapping it
@@ -244,7 +249,10 @@ export async function inspectBackgroundWork(
   const work = await HubitDeviceHealthModule!.getUpdateWorkAsync!(feed.version, feed.sha256, feed.sizeBytes);
   if (!work) return null;
   const bytesWritten = backgroundWorkBytes(work.bytesWritten, feed);
-  if (work.state === 'complete') return adoptCompletedBackgroundUpdate(feed);
+  if (work.state === 'complete') {
+    onVerifying?.();
+    return adoptCompletedBackgroundUpdate(feed);
+  }
   if (work.state === 'running' || work.state === 'queued') {
     return { kind: work.state, bytesWritten, totalBytes: feed.sizeBytes };
   }
