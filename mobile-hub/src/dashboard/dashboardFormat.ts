@@ -17,16 +17,19 @@ export function getFirstName(user: HubUser | null | undefined): string {
   return parts[0] || 'коллега';
 }
 
+export function formatAbsenceDay(value?: string | null): string {
+  const day = value?.slice(0, 10);
+  if (!day) return '';
+  const date = new Date(`${day}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
+}
+
 export function formatAbsenceRange(item: { starts_on?: string | null; ends_on?: string | null }): string {
-  const start = String(item?.starts_on || '').slice(0, 10);
-  const end = String(item?.ends_on || '').slice(0, 10);
-  if (!start) return '';
-  if (!end || end === start) {
-    return new Date(`${start}T00:00:00`).toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
-  }
-  const startLabel = new Date(`${start}T00:00:00`).toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
-  const endLabel = new Date(`${end}T00:00:00`).toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
-  return `${startLabel} — ${endLabel}`;
+  const start = formatAbsenceDay(item.starts_on);
+  const end = formatAbsenceDay(item.ends_on);
+  if (!start || !end || item.starts_on === item.ends_on) return start || end;
+  return `${start} — ${end}`;
 }
 
 export function absenceInitials(name: unknown): string {

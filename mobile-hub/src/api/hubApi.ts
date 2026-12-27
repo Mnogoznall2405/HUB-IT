@@ -36,6 +36,7 @@ export type HubDashboardAbsence = {
   kind_label?: string | null;
   starts_on?: string | null;
   ends_on?: string | null;
+  returns_on?: string | null;
   [key: string]: unknown;
 };
 
@@ -92,4 +93,15 @@ export async function getHubDashboard(options: {
     },
   });
   return data;
+}
+
+export async function getHubAbsences(on: string | undefined, signal: AbortSignal): Promise<HubDashboardAbsence[]> {
+  const { data } = await apiClient.get<{ items: HubDashboardAbsence[]; zup_items?: HubDashboardAbsence[] }>(
+    '/hub/absences', { params: { on, limit: 500 }, signal },
+  );
+  // Match employee_absence_service.dashboard_embed: ZUP has priority over manual entries.
+  const zup = data.zup_items ?? [];
+  const name = (row: HubDashboardAbsence) => row.display_name?.trim().toLowerCase();
+  const names = new Set(zup.map(name).filter(Boolean));
+  return [...zup, ...data.items.filter(row => !names.has(name(row)))];
 }

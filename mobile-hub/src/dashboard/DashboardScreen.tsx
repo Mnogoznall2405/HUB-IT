@@ -39,6 +39,7 @@ import { radius, type as typeScale } from '../theme/typography';
 import { hubRealtimeSocket } from '../realtime/hubRealtimeSocket';
 import { useFocusedRealtimeRefresh } from '../realtime/useFocusedRealtimeRefresh';
 import { DashboardCustomizeSheet, SECTION_META } from './DashboardCustomizeSheet';
+import { DashboardAbsences, DashboardAbsenceList } from './DashboardAbsences';
 import { DashboardLocalSearch } from './DashboardLocalSearch';
 import { HomePins, HomePinsStatus } from './HomePins';
 import {
@@ -96,6 +97,7 @@ function DashboardContent() {
   const [refreshing, setRefreshing] = useState(false);
   const [updatedAt, setUpdatedAt] = useState(0);
   const [error, setError] = useState('');
+  const [absencesOpen, setAbsencesOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [customizeSaving, setCustomizeSaving] = useState(false);
   const [customizeError, setCustomizeError] = useState('');
@@ -310,7 +312,13 @@ function DashboardContent() {
     () => buildAttentionItems(taskItems, announcementItems, user),
     [announcementItems, taskItems, user],
   );
-  const nearestTasks = useMemo(() => nearestOpenTasks(taskItems), [taskItems]);
+  const highlightedIds = useMemo(() => new Set(
+    attentionItems.filter(entry => entry.type === 'task').map(entry => entry.id),
+  ), [attentionItems]);
+  const nearestTasks = useMemo(
+    () => nearestOpenTasks(taskItems.filter(task => !highlightedIds.has(String(task.id)))),
+    [highlightedIds, taskItems],
+  );
   const newsItems = useMemo(() => latestNews(announcementItems), [announcementItems]);
   const absences = useMemo(
     () => (canReadAbsences ? listDashboardAbsences(payload) : { count: 0, items: [] }),
@@ -333,6 +341,11 @@ function DashboardContent() {
 
   const tasksVisible = sections.includes('tasks');
   const showSummary = loading || updatedAt > 0;
+  const showAbsences = sections.includes('absences') && showSummary && !loading && absences.count > 0;
+  useEffect(() => {
+    if (!showAbsences) setAbsencesOpen(false);
+  }, [showAbsences]);
+  const openAbsences = () => setAbsencesOpen(true);
   const showAttention = attentionItems.length > 0 || (!offlineMode && !error && showSummary);
   const secondaryKeys = sections.filter((key) => (
     key === 'absences' || key === 'communication' || key === 'news'
@@ -355,10 +368,12 @@ function DashboardContent() {
           tokens={tokens}
           greeting={`${getGreeting()}, ${getFirstName(user)}`}
           summary={showSummary && !loading ? [
-            tasksVisible && canReadTasks && `Задачи: ${unreadCounts.tasks_open_total ?? unreadCounts.tasks_open ?? payload.my_tasks?.total ?? nearestTasks.length}`,
+            tasksVisible && canReadTasks && `Задачи: ${unreadCounts.tasks_open_total ?? unreadCounts.tasks_open ?? payload.my_tasks?.total ?? nearestTasks.length + highlightedIds.size}`,
             canReadMail && `Почта: ${communicationCounts.mail}`,
-          ].filter(Boolean).join('   ·   ') : ''}
+          ].filter(Boolean).join('  ·  ') : ''}
           todayLabel={formatTodayLabel()}
+          absenceCount={showAbsences ? absences.count : 0}
+          onAbsences={openAbsences}
           offline={offlineMode}
           onRefresh={() => { void loadDashboard(); }}
           customizeDisabled={preferencesLoading}
@@ -399,6 +414,7 @@ function DashboardContent() {
             canReadDocflow={canReadDocflow}
             docflowSummary={docflowSummary}
             tasks={nearestTasks}
+            hasHighlightedTasks={highlightedIds.size > 0}
           />
         ) : null}
 
@@ -406,13 +422,17 @@ function DashboardContent() {
           if (key === 'absences') {
             if (!showSummary) return <NativeDocflowAbsencesSection key={key} tokens={tokens} />;
             return (
-              <AbsencesSection
+              <SectionCard
                 key="absences"
                 tokens={tokens}
-                loading={loading}
-                count={absences.count}
-                items={absences.items}
-              />
+                sectionKey="absences"
+                headerRight={absences.count > 0 ? <CountChip tokens={tokens} value={absences.count} tone="muted" /> : null}
+              >
+                {loading ? <SkeletonCard tokens={tokens} height={56} /> : (
+                  <DashboardAbsences tokens={tokens} items={absences.items} count={absences.count} onOpen={openAbsences} />
+                )}
+                <NativeDocflowAbsencesSection tokens={tokens} />
+              </SectionCard>
             );
           }
           if (!showSummary) return null;
@@ -440,6 +460,16 @@ function DashboardContent() {
         })}
       </ScrollView>
 
+      {absencesOpen && showAbsences ? (
+        <DashboardAbsenceList
+          key={payload.absences_today?.on}
+          tokens={tokens}
+          {...absences}
+          on={payload.absences_today?.on}
+          offline={offlineMode}
+          close={() => setAbsencesOpen(false)}
+        />
+      ) : null}
       {customizeOpen ? (
         <DashboardCustomizeSheet
           open={customizeOpen}
@@ -508,6 +538,8 @@ function TodayHeader({
   greeting,
   summary,
   todayLabel,
+  absenceCount,
+  onAbsences,
   offline,
   onRefresh,
   customizeDisabled = false,
@@ -517,6 +549,8 @@ function TodayHeader({
   greeting: string;
   summary: string;
   todayLabel: string;
+  absenceCount: number;
+  onAbsences: () => void;
   offline: boolean;
   onRefresh: () => void;
   customizeDisabled?: boolean;
@@ -530,7 +564,7 @@ function TodayHeader({
   const { width, fontScale } = useWindowDimensions();
   const stacked = width / fontScale < 355;
   return (
-    <View testID="dashboard-today-header" style={{ gap: 10 }}>
+    <View testID="dashboard-today-header" style={{ gap: 6 }}>
       <View style={styles.headerRow}>
         <Pressable accessibilityRole="button" accessibilityLabel="Мой профиль" onPress={() => router.push('/(shell)/menu/profile' as never)}
           accessibilityHint={[name, department].filter(Boolean).join(', ')}
@@ -541,7 +575,7 @@ function TodayHeader({
               : <Text maxFontSizeMultiplier={1.3} style={{ color: tokens.onPrimary, fontWeight: '800' }}>{getAccountInitials(user)}</Text>}
           </View>
           <View style={styles.headerText}>
-            <Text numberOfLines={stacked ? 2 : 1} style={[heading, { fontSize: 16, color: tokens.textPrimary }]}>{name}</Text>
+            <Text numberOfLines={stacked ? 2 : 1} style={[heading, { fontSize: 16, color: tokens.textPrimary }]}>{name.split(/\s+/).slice(0, 2).join(' ')}</Text>
             {department ? <Text numberOfLines={1} style={[typeScale.meta, { color: tokens.textSecondary }]}>{department}</Text> : null}
           </View>
         </Pressable>
@@ -551,18 +585,36 @@ function TodayHeader({
       </View>
       <View style={styles.greeting}>
         <Cover />
-        <View testID="dashboard-greeting-block"
-        style={{ gap: 6 }}
-        accessible
-        accessibilityActions={offline ? undefined : [{ name: 'refresh', label: 'Обновить главную' }]}
-        onAccessibilityAction={(event) => {
-          if (!offline && event.nativeEvent.actionName === 'refresh') onRefresh();
-        }}
-      >
-        <Text style={[typeScale.caption, { color: '#e3efff', marginRight: stacked ? 44 : 0 }]}>{todayLabel}</Text>
-        <Text style={[styles.welcome, stacked && { marginRight: 40 }]}>{greeting}</Text>
-        {summary ? <Text style={styles.summary}>{summary}</Text> : null}
+        <View
+          testID="dashboard-greeting-block"
+          style={[styles.greetingText, stacked && { marginRight: 42 }]}
+          accessible
+          accessibilityActions={offline ? undefined : [{ name: 'refresh', label: 'Обновить главную' }]}
+          onAccessibilityAction={(event) => {
+            if (!offline && event.nativeEvent.actionName === 'refresh') onRefresh();
+          }}
+        >
+          <Text style={[typeScale.meta, { color: '#e3efff' }]}>{todayLabel}</Text>
+          <Text style={styles.welcome}>{greeting}</Text>
         </View>
+        {summary || absenceCount ? (
+          <View style={styles.summaryRow}>
+            {summary ? <Text style={styles.summary}>{summary}</Text> : null}
+            {absenceCount > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Отсутствуют сегодня: ${absenceCount}`}
+                onPress={onAbsences}
+                style={({ pressed }) => [styles.absenceAction, pressed && styles.pressed]}
+              >
+                <View style={styles.absenceBadge}>
+                  <Text style={styles.absenceLabel}>Отсутствуют: {absenceCount}</Text>
+                  <MaterialCommunityIcons name="chevron-right" size={16} color="#fff" />
+                </View>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
         {stacked ? <View style={[styles.compactCustomize, { backgroundColor: tokens.panelSolid }]}>
           <RoundButton tokens={tokens} icon="tune-variant" label="Настроить главную" loading={customizeDisabled} onPress={onCustomize} />
         </View> : null}
@@ -701,6 +753,55 @@ function CountChip({ tokens, value, tone = 'accent' }: { tokens: FluentTokens; v
   );
 }
 
+function PendingActs({ acts, tokens }: {
+  acts: ReturnType<typeof buildAttentionItems>;
+  tokens: FluentTokens;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Акты перемещения, задач: ${acts.length}`}
+        accessibilityState={{ expanded }}
+        onPress={() => setExpanded(value => !value)}
+        style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+      >
+        <IconTile tokens={tokens} icon="file-sign" />
+        <View style={styles.rowText}>
+          <Text style={[typeScale.body, { color: tokens.textPrimary }]}>Акты перемещения</Text>
+          <Text style={[typeScale.caption, { color: tokens.textSecondary }]}>Нужны подписанные акты</Text>
+        </View>
+        <CountChip tokens={tokens} value={acts.length} />
+        <MaterialCommunityIcons name={expanded ? 'chevron-up' : 'chevron-down'} size={22} color={tokens.iconMuted} />
+      </Pressable>
+      {expanded && acts.map(({ item, id }) => {
+        const task = item as HubDashboardTask;
+        const author = task.created_by_full_name?.trim() || task.created_by_username?.trim();
+        return (
+          <Pressable
+            key={id}
+            testID="dashboard-task-row"
+            accessibilityRole="button"
+            onPress={() => openPortalPath(`/tasks?task=${encodeURIComponent(id)}`)}
+            style={({ pressed }) => [styles.actRow, { borderTopColor: tokens.borderSoft }, pressed && styles.pressed]}
+          >
+            <View style={styles.rowText}>
+              <Text style={[typeScale.caption, { color: tokens.accentText }]}>
+                {[id.length > 12 ? `#${id.slice(0, 8)}` : `№ ${id}`, author].filter(Boolean).join(' · ')}
+              </Text>
+              <Text numberOfLines={2} style={[typeScale.caption, { color: tokens.textPrimary }]}>
+                {task.title || 'Загрузить подписанный акт'}
+              </Text>
+            </View>
+            <MaterialCommunityIcons name="chevron-right" size={18} color={tokens.iconMuted} />
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 function AttentionBlock({
   tokens,
   loading,
@@ -724,6 +825,7 @@ function AttentionBlock({
       </View>
     );
   }
+  const acts = items.filter(entry => entry.kind === 'signature');
   return (
     <SectionCard
       tokens={tokens}
@@ -731,6 +833,9 @@ function AttentionBlock({
       headerRight={<CountChip tokens={tokens} value={items.length} tone="error" />}
     >
       {items.map((entry, index) => {
+        if (acts.length > 1 && entry.kind === 'signature') {
+          return entry === acts[0] ? <PendingActs key="acts" acts={acts} tokens={tokens} /> : null;
+        }
         if (index === 0 && entry.type === 'task') {
           const task = entry.item as HubDashboardTask;
           const author = task.created_by_full_name?.trim() || task.created_by_username?.trim();
@@ -738,12 +843,16 @@ function AttentionBlock({
           return (
             <Pressable key={`task-${entry.id}`} testID="dashboard-task-row" accessibilityRole="button"
               onPress={() => openPortalPath(`/tasks?task=${encodeURIComponent(entry.id)}`)}
-              style={({ pressed }) => [styles.featuredTask, pressed && styles.pressed]}>
+              style={({ pressed }) => [
+                styles.featuredTask,
+                items.length > 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: tokens.borderSoft },
+                pressed && styles.pressed,
+              ]}>
               <View style={[styles.reason, { backgroundColor: `${tint}15` }]}>
                 <MaterialCommunityIcons name={entry.kind === 'signature' ? 'file-sign' : entry.kind === 'overdue' ? 'clock-alert-outline' : 'clipboard-text-outline'} size={17} color={tint} />
                 <Text style={{ color: tint, flexShrink: 1, fontWeight: '700', fontSize: 13 }}>{attentionSecondary(entry)}</Text>
               </View>
-              <Text numberOfLines={3} style={[typeScale.section, { color: tokens.textPrimary }]}>{task.title || 'Задача'}</Text>
+              <Text numberOfLines={3} style={[typeScale.body, { color: tokens.textPrimary, fontWeight: '700' }]}>{task.title || 'Задача'}</Text>
               <View style={styles.featuredFooter}>
                 {author ? <View style={styles.taskAuthor}>
                   <View style={[styles.authorAvatar, { backgroundColor: identityColor(author) }]}>
@@ -802,12 +911,14 @@ function TasksSection({
   canReadDocflow,
   docflowSummary,
   tasks,
+  hasHighlightedTasks,
 }: {
   tokens: FluentTokens;
   loading: boolean;
   canReadDocflow: boolean;
   docflowSummary: DocflowInboxSummary;
   tasks: ReturnType<typeof nearestOpenTasks>;
+  hasHighlightedTasks: boolean;
 }) {
   return (
     <SectionCard
@@ -873,54 +984,11 @@ function TasksSection({
             </View>
           </Pressable>
         );
-      }) : (
+      }) : hasHighlightedTasks ? (
+        <Text style={[typeScale.caption, styles.sectionNote, { color: tokens.textSecondary }]}>Задачи, требующие внимания, показаны выше</Text>
+      ) : (
         <EmptyState tokens={tokens} title="Открытых задач нет" text="Новые задачи появятся здесь автоматически." />
       )}
-    </SectionCard>
-  );
-}
-
-function AbsencesSection({
-  tokens,
-  loading,
-  count,
-  items,
-}: {
-  tokens: FluentTokens;
-  loading: boolean;
-  count: number;
-  items: Array<{ id?: string | number; display_name?: string | null; kind?: string | null; kind_label?: string | null }>;
-}) {
-  return (
-    <SectionCard
-      tokens={tokens}
-      sectionKey="absences"
-      headerRight={count > 0 ? <CountChip tokens={tokens} value={count} tone="muted" /> : null}
-    >
-      {loading ? <SkeletonCard tokens={tokens} height={56} /> : items.length ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.absenceStrip}>
-          {items.map((item) => (
-            <View key={String(item.id)} style={[styles.absenceChip, { backgroundColor: tokens.panelInset }]}>
-              <View style={[styles.absenceAvatar, { backgroundColor: tokens.accentSoft }]}>
-                <Text style={[styles.absenceInitials, { color: tokens.accentText }]}>
-                  {absenceInitials(item.display_name)}
-                </Text>
-              </View>
-              <View style={styles.absenceText}>
-                <Text numberOfLines={1} style={[typeScale.caption, { color: tokens.textPrimary, fontWeight: '500' }]}>
-                  {item.display_name}
-                </Text>
-                <Text numberOfLines={1} style={[typeScale.meta, { color: tokens.textSecondary }]}>
-                  {item.kind_label || item.kind}
-                </Text>
-              </View>
-            </View>
-          ))}
-        </ScrollView>
-      ) : (
-        <EmptyState tokens={tokens} title="Сегодня все на месте" text="Записи об отпусках и неявках появятся здесь." />
-      )}
-      <NativeDocflowAbsencesSection tokens={tokens} />
     </SectionCard>
   );
 }
@@ -940,6 +1008,7 @@ function CommunicationSection({
   chatCount: number;
   notificationCount: number;
 }) {
+  const { fontScale } = useWindowDimensions();
   const rows = [
     canReadMail ? {
       key: 'mail',
@@ -977,12 +1046,16 @@ function CommunicationSection({
               accessibilityRole="button"
               accessibilityLabel={`${row.title}: ${hasUnread ? `${row.count} непрочитанных` : 'нет непрочитанных'}`}
               onPress={row.onPress}
-              style={({ pressed }) => [styles.statTile, { backgroundColor: tokens.panelInset }, pressed && styles.pressed]}
+              style={({ pressed }) => [
+                styles.statTile,
+                { backgroundColor: tokens.panelInset, minWidth: (row.key === 'notifications' ? 100 : 48) * fontScale + 20 },
+                pressed && styles.pressed,
+              ]}
             >
               <Text style={[typeScale.title, { color: hasUnread ? tokens.accentText : tokens.textSecondary, fontWeight: hasUnread ? '700' : '500' }]}>
                 {row.count}
               </Text>
-              <Text numberOfLines={1} style={[typeScale.caption, { color: tokens.textSecondary }]}>{row.title}</Text>
+              <Text style={[typeScale.caption, { color: tokens.textSecondary }]}>{row.title}</Text>
             </Pressable>
           );
         })}
@@ -1112,7 +1185,7 @@ function RoundButton({
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  scroll: { paddingHorizontal: 10, paddingTop: 6, gap: 10 },
+  scroll: { paddingHorizontal: 10, paddingTop: 6, paddingBottom: 12, gap: 8 },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1124,15 +1197,22 @@ const styles = StyleSheet.create({
   profileLink: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9 },
   profilePhoto: { width: 44, height: 44, borderRadius: 22 },
   compactCustomize: { position: 'absolute', top: 8, right: 8, borderRadius: 22 },
-  featuredTask: { gap: 10, paddingVertical: 8 },
+  featuredTask: { gap: 6, marginHorizontal: 16, paddingTop: 2, paddingBottom: 10 },
+  actRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', marginHorizontal: 16, gap: 8, paddingVertical: 8, borderTopWidth: StyleSheet.hairlineWidth },
+  sectionNote: { paddingHorizontal: 16, paddingBottom: 8 },
   reason: { alignSelf: 'flex-start', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 5, paddingHorizontal: 9, borderRadius: 12 },
   featuredFooter: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
   taskAuthor: { flexDirection: 'row', alignItems: 'center', flexGrow: 1, flexBasis: 145, gap: 8 },
-  authorAvatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
-  openTask: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, minHeight: 44, borderRadius: 15, maxWidth: '100%' },
-  greeting: { borderRadius: 23, overflow: 'hidden', minHeight: 118, padding: 14, justifyContent: 'center', gap: 6 },
-  welcome: { ...heading, fontSize: 25, lineHeight: 32, maxWidth: '90%', color: '#fff', textShadowColor: '#122b49', textShadowRadius: 5 },
-  summary: { alignSelf: 'flex-start', backgroundColor: '#071f42bb', color: '#fff', paddingVertical: 7, paddingHorizontal: 12, borderRadius: 13, marginTop: 5, fontWeight: '700' },
+  authorAvatar: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  openTask: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, minHeight: 44, borderRadius: 14, maxWidth: '100%' },
+  greeting: { borderRadius: 20, overflow: 'hidden', paddingHorizontal: 14, paddingTop: 10, paddingBottom: 4 },
+  greetingText: { gap: 2 },
+  summaryRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 6, minHeight: 44 },
+  absenceAction: { minHeight: 44, justifyContent: 'center', maxWidth: '100%' },
+  absenceBadge: { flexDirection: 'row', alignItems: 'center', paddingLeft: 9, paddingRight: 4, paddingVertical: 5, borderRadius: 10, backgroundColor: '#0a284def' },
+  absenceLabel: { color: '#fff', fontSize: 13, lineHeight: 18, fontWeight: '700', flexShrink: 1 },
+  welcome: { ...heading, fontSize: 20, lineHeight: 26, color: '#fff', textShadowColor: '#122b49', textShadowRadius: 5 },
+  summary: { backgroundColor: '#071f42bb', color: '#fff', fontSize: 13, lineHeight: 18, paddingVertical: 5, paddingHorizontal: 9, borderRadius: 10, fontWeight: '700' },
   roundButton: {
     width: 44,
     height: 44,
@@ -1141,13 +1221,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  quickTile: { alignItems: 'center', gap: 6, minWidth: 0 },
+  quickTile: { alignItems: 'center', gap: 3, minWidth: 0 },
   quickTileQuarter: { flexBasis: '23%', flexGrow: 1 },
   quickTileHalf: { flexBasis: '47%', flexGrow: 1 },
   quickIconBox: {
-    width: 50,
-    height: 48,
-    borderRadius: 17,
+    width: 44,
+    height: 44,
+    borderRadius: 15,
     elevation: 2,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1167,10 +1247,10 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   sectionTitleFlexible: { flex: 1, minWidth: 0 },
-  sectionAction: { minHeight: 44, justifyContent: 'center', flexShrink: 0 },
+  sectionAction: { minHeight: 44, minWidth: 44, alignItems: 'flex-end', justifyContent: 'center', flexShrink: 0 },
   row: {
-    minHeight: 60,
-    paddingVertical: 8,
+    minHeight: 54,
+    paddingVertical: 6,
     paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1186,7 +1266,7 @@ const styles = StyleSheet.create({
   rowText: { flex: 1, minWidth: 0 },
   countChip: {
     minWidth: 28,
-    height: 24,
+    minHeight: 24,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1205,41 +1285,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
-    paddingHorizontal: 12,
+    paddingHorizontal: 16,
     paddingBottom: 6,
   },
   statTile: {
-    flexBasis: '30%',
+    flexBasis: 0,
     flexGrow: 1,
-    minWidth: 96,
+    maxWidth: '100%',
     borderRadius: radius.control,
     paddingVertical: 8,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
   },
   offlineTop: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 8 },
   offlineLink: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 6, paddingHorizontal: 12 },
   offlineLinkText: { fontSize: 14, flex: 1, fontWeight: '600' },
   errorBox: { borderRadius: radius.control, padding: 10 },
   errorText: { fontWeight: '600' },
-  absenceStrip: { gap: 8, paddingHorizontal: 12, paddingBottom: 6 },
-  absenceChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderRadius: radius.control,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    maxWidth: 260,
-  },
-  absenceAvatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  absenceInitials: { fontSize: 14, fontWeight: '600' },
-  absenceText: { maxWidth: 190 },
   newsRow: { paddingVertical: 8, paddingHorizontal: 16, gap: 2 },
   newsMeta: { flexDirection: 'row', alignItems: 'center', marginBottom: 2, gap: 8 },
   empty: { padding: 16, gap: 2 },

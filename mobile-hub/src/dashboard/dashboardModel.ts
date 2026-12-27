@@ -74,7 +74,16 @@ export function buildAttentionItems(
       seen.add(`announcement:${id}`);
       result.push({ type: 'announcement', kind: 'ack', id, item });
     });
-  return result.slice(0, limit);
+  // The collapsible signature group occupies one slot. Keep every member accessible.
+  let slots = 0;
+  let grouped = false;
+  return result.filter(entry => {
+    if (entry.kind === 'signature' && grouped) return true;
+    if (slots >= limit) return false;
+    if (entry.kind === 'signature') grouped = true;
+    slots += 1;
+    return true;
+  });
 }
 
 export function nearestOpenTasks(tasks: HubDashboardTask[], limit = 5): HubDashboardTask[] {
@@ -121,7 +130,7 @@ export function listDashboardAbsences(payload: HubDashboard): {
   const absences = payload?.absences_today;
   const items = Array.isArray(absences?.items) ? absences.items : [];
   return {
-    count: Number(absences?.count || items.length || 0),
+    count: Math.max(items.length, count(absences?.count)),
     items,
   };
 }
